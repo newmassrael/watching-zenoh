@@ -168,7 +168,10 @@ Out of scope:
   that fill each other's stream would wait for each other for good. The wait is bounded by the
   session's lease (`BoxedLinkDriver::set_lease`, stated at establishment): a lease with no byte
   taken ends the link as lost (`Timeout`), as upstream's link ends when its lease runs out, and
-  every byte taken starts it again.
+  every byte taken starts it again. The frame lets go of the link's send half for each wait, so
+  no send or read of the link on another thread spins for the half meanwhile; the stack's own
+  wait for room is what wakes the frame, and the bytes the stream took, counted under the half
+  (`TxHold::took`), are its progress, whichever thread wrote them.
 - The drive offers the kept batches: `SessionLinkActions::offer_kept` walks the conduits in
   ascending band under a try of each lock, and only while the transport's `kept` mark is up. A
   pump step calls it after the link's service (`session_drive`), and so does every

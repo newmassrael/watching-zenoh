@@ -1303,6 +1303,10 @@ mod tx_half {
         /// The lease of the link's session, in milliseconds: the longest a frame waits for the
         /// stream to take none of what is before it (`StreamFlow::begin`).
         lease_ms: Cell<u32>,
+        /// How many bytes the stream has taken of what the link wrote it, wrapping: a frame that
+        /// waits for the stream with the half let go of reads the stream's progress here, which a
+        /// write on another thread makes as well as its own.
+        taken: Cell<usize>,
     }
 
     impl<C: CellFlag> TxHalf<C> {
@@ -1316,6 +1320,7 @@ mod tx_half {
                 last: Cell::new(None),
                 hold_last: Cell::new(false),
                 lease_ms: Cell::new(DEFAULT_LEASE_MS),
+                taken: Cell::new(0),
             }
         }
 
@@ -1328,9 +1333,8 @@ mod tx_half {
         }
 
         /// The half, held, once a holder that has it now lets go: no holder waits for its stream
-        /// while it holds the half, so this waits for writes that do not wait, but for a frame
-        /// behind one that waits already, which waits for the stream within the session's lease
-        /// (`StreamFlow::begin`). No reach of the
+        /// while it holds the half (a frame that waits for the stream lets go of it for each
+        /// wait, `StreamFlow::begin`), so this waits for writes that do not wait. No reach of the
         /// half is made from inside another's hold on the same thread: each step under a hold is
         /// handed that hold.
         pub(super) fn hold(&self) -> TxHold<'_, C> {
@@ -1410,6 +1414,18 @@ mod tx_half {
         /// The lease of the link's session, in milliseconds.
         pub(super) fn lease_ms(&self) -> &Cell<u32> {
             &self.half.lease_ms
+        }
+
+        /// How many bytes the stream has taken of the link's writes, wrapping.
+        pub(super) fn taken(&self) -> usize {
+            self.half.taken.get()
+        }
+
+        /// The stream took `bytes` more of a write.
+        pub(super) fn took(&self, bytes: usize) {
+            self.half
+                .taken
+                .set(self.half.taken.get().wrapping_add(bytes));
         }
     }
 
@@ -1999,10 +2015,11 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     /// Write the framing's own units, once no frame is owed before them: `true` once nothing
     /// of them is left (or the stream failed, which ends the link).
     fn write_control(&self, tx: &TxHold<'_, C>) -> bool {
-        match self
-            .framing
-            .write_control(&mut |bytes| self.socket.write(bytes))
-        {
+        match self.framing.write_control(&mut |bytes| {
+            let taken = self.socket.write(bytes)?;
+            tx.took(taken);
+            Ok(taken)
+        }) {
             Ok(done) => done,
             Err(e) => {
                 self.fail(tx, e);
@@ -2058,11 +2075,13 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             let written = self.socket.write(rest);
             match written {
                 Ok(taken) if taken < want => {
+                    tx.took(taken);
                     front.from = front.from.saturating_add(taken);
                     tx.owed().set(Some(front));
                     return false;
                 }
                 Ok(_) => {
+                    tx.took(want);
                     tx.owed().set(None);
                     tx.region().release(front.slot);
                 }
@@ -2351,17 +2370,6 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             .set(u32::try_from(lease_ms).unwrap_or(u32::MAX));
     }
 
-    /// The bytes the link owes the stream: the rest of the frame it began, and the frame that
-    /// waits behind it.
-    fn owed_bytes(tx: &TxHold<'_, C>) -> usize {
-        [tx.owed().get(), tx.waiting().get()]
-            .into_iter()
-            .flatten()
-            .fold(0, |bytes, owed| {
-                bytes.saturating_add(owed.end.saturating_sub(owed.from))
-            })
-    }
-
     /// Whether the frame `start .. start + len` of `slot` is a bare KeepAlive: its one byte is the
     /// message's header, which carries no flag.
     fn keep_alive(tx: &TxHold<'_, C>, slot: TxSlot, start: usize, len: usize) -> bool {
@@ -2437,7 +2445,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         }
         #[cfg(not(feature = "quic"))]
         let _ = reliability;
-        let tx = self.tx.hold();
+        let mut tx = self.tx.hold();
         let mut clear = self.write_owed(&tx);
         // A frame no place keeps, behind one that waits already, waits here for the stream to take
         // what is before it: a window's batch the session flushes without asking for room first
@@ -2447,13 +2455,16 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         // message that may not be dropped waits for
         // (`vendor/zenoh-pico/src/transport/common/tx.c` @
         // `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`).
-        // pico's peer is read by a task of its own meanwhile; this link is not read while it
-        // waits, so two ends that each fill the other's stream would wait for each other for
-        // good. The wait ends with the session's lease of time in which the stream took none of
+        // pico's peer is read by a task of its own meanwhile; a cooperative link whose read
+        // shares the sender's thread is not read while it waits, so two ends that each fill the
+        // other's stream would wait for each other for good. The wait ends with the session's lease of time in which the stream took none of
         // what the link owes, and the link ends as lost, as upstream's link ends once its lease
         // runs out (`io/zenoh-transport/src/unicast/universal/link.rs` @
         // `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`);
-        // every byte the stream takes starts the lease again.
+        // every byte the stream takes starts the lease again. The half is let go of for each wait,
+        // as no holder waits for its stream inside its hold: a send or a read of the link on
+        // another thread holds it meanwhile, and none spins for it while the stream is full; the
+        // stack's own wait for room is what wakes this one.
         let lease_us = u64::from(tx.lease_ms().get()).saturating_mul(1_000);
         let mut stalled_us = 0u64;
         while wait
@@ -2466,13 +2477,15 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 self.drop_owed(&tx);
                 break;
             }
-            let before = Self::owed_bytes(&tx);
+            let before = tx.taken();
+            drop(tx);
             let (_, waited_us) = self.socket.wait_writable(SERVICE_WAIT_US);
+            tx = self.tx.hold();
             clear = self.write_owed(&tx);
-            stalled_us = if Self::owed_bytes(&tx) < before {
-                0
-            } else {
+            stalled_us = if tx.taken() == before {
                 stalled_us.saturating_add(waited_us)
+            } else {
+                0
             };
         }
         if self.lost.get().is_some() {
@@ -3026,6 +3039,9 @@ mod tests {
         /// What every wait for room leaves the writes that do not wait taking, the peer reading
         /// that much by the end of the whole wait; `None` leaves them as they were.
         trickle: Cell<Option<usize>>,
+        /// A wait for room the stream has none for sleeps its whole time, as a stack's wait
+        /// does, rather than returning at once.
+        sleeps: Cell<bool>,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3094,6 +3110,9 @@ mod tests {
                 self.takes.set(Some(takes));
             }
             let room = !self.full.get() && self.takes.get() != Some(0);
+            if !room && self.sleeps.get() {
+                std::thread::sleep(core::time::Duration::from_micros(timeout_us));
+            }
             (room, if room { 0 } else { timeout_us })
         }
 
@@ -5915,6 +5934,160 @@ mod tests {
         assert!(
             link.owes(),
             "the frame that waited is owed, the third waits behind it"
+        );
+    }
+
+    /// While a frame waits behind a waiting one for a stream that takes nothing, the link's send
+    /// half is not held: a hold asked on another thread meanwhile is had at once, and neither
+    /// thread spends the wait on a CPU. The stream's wait for room sleeps its time, as a stack's
+    /// does, and the send ends as lost once the lease runs out. Each thread's time on a CPU is
+    /// the kernel's account of it. Turned red by a send that keeps the half held while it waits,
+    /// which keeps the other thread spinning in `TxHalf::hold` for the rest of the lease, or by
+    /// a wait that loops without sleeping.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_frame_waiting_for_the_stream_keeps_no_thread_spinning() {
+        use core::sync::atomic::{AtomicBool, Ordering};
+        use core::time::Duration;
+        use std::time::Instant;
+
+        /// The link, handed to the thread that sends on it.
+        struct Sending<'a>(&'a StreamFlow);
+
+        // SAFETY: the sending thread alone reaches the link's stream (the test's `Pipe`) while it
+        // runs; the test's thread reaches only the send half, under its hold, which is atomic, and
+        // it joins the sending thread before it reads the link again.
+        unsafe impl Send for Sending<'_> {}
+
+        impl<'a> Sending<'a> {
+            fn link(self) -> &'a StreamFlow {
+                self.0
+            }
+        }
+
+        /// The calling thread's time on a CPU so far, as the kernel accounts it.
+        fn cpu_time() -> Duration {
+            let stat = std::fs::read_to_string("/proc/thread-self/schedstat")
+                .expect("the kernel accounts each thread's time on a CPU");
+            let ns = stat
+                .split_whitespace()
+                .next()
+                .and_then(|ns| ns.parse::<u64>().ok())
+                .expect("the account opens with the time in nanoseconds");
+            Duration::from_nanos(ns)
+        }
+
+        const LEASE_MS: u64 = 600;
+        let link = StreamFlow::over(Pipe::<true>::default(), buffer(), slotted(4, 32));
+        link.set_lease(LEASE_MS);
+        assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+        assert_eq!(send_lent(&link, b"waits", Some(0)), LinkSendOutcome::Sent);
+        let third = lend(&link, b"third");
+        let other = link
+            .tx_slot_acquire(16, Priority::DEFAULT)
+            .expect("a fourth slot");
+        link.pipe().sleeps.set(true);
+        let (sending, sent) = (AtomicBool::new(false), AtomicBool::new(false));
+        let ((outcome, sender_cpu, waited), (held_after, holder_cpu, still_waiting)) =
+            std::thread::scope(|scope| {
+                let to_send = Sending(&link);
+                let (sending, sent) = (&sending, &sent);
+                let sender = scope.spawn(move || {
+                    let link = to_send.link();
+                    let (cpu, at) = (cpu_time(), Instant::now());
+                    sending.store(true, Ordering::SeqCst);
+                    let outcome = link.tx_slot_send(
+                        third.slot,
+                        third.headroom,
+                        b"third".len(),
+                        Reliability::Reliable,
+                        Priority::DEFAULT,
+                    );
+                    sent.store(true, Ordering::SeqCst);
+                    (outcome, cpu_time() - cpu, at.elapsed())
+                });
+                while !sending.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                std::thread::sleep(Duration::from_millis(LEASE_MS / 4));
+                let (cpu, at) = (cpu_time(), Instant::now());
+                link.tx_slot_abort(other.slot);
+                let held = (at.elapsed(), cpu_time() - cpu, !sent.load(Ordering::SeqCst));
+                (sender.join().expect("the sending thread"), held)
+            });
+        assert!(
+            still_waiting,
+            "the hold was had while the send still waited for the stream"
+        );
+        assert!(
+            held_after < Duration::from_millis(LEASE_MS / 4),
+            "the hold was had at once, not after the lease: {held_after:?}"
+        );
+        assert!(
+            holder_cpu < Duration::from_millis(LEASE_MS / 10),
+            "the thread that asked for the hold did not spin for it: {holder_cpu:?}"
+        );
+        assert_eq!(
+            outcome,
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+            "the lease ran out with nothing taken"
+        );
+        assert_eq!(link.lost(), Some(LostCause::Timeout));
+        assert!(
+            waited >= Duration::from_millis(LEASE_MS),
+            "the send slept a lease of waits: {waited:?}"
+        );
+        assert!(
+            sender_cpu < waited / 4,
+            "the waiting send slept through its wait: {sender_cpu:?} of {waited:?}"
+        );
+        let slots: Vec<_> =
+            core::iter::from_fn(|| link.tx_slot_acquire(16, Priority::DEFAULT)).collect();
+        assert_eq!(slots.len(), 4, "every slot is back");
+        for grant in slots {
+            link.tx_slot_abort(grant.slot);
+        }
+    }
+
+    /// A KeepAlive handed over while the stream owes the rest of a frame and nothing waits takes
+    /// the waiting cell, and a frame handed over behind it waits for the stream to take the rest
+    /// of the owed one: one wait for each byte of that rest, on a stream that takes a byte in
+    /// every wait. The KeepAlive is written once, between the two. The CONTROL is a KeepAlive
+    /// behind a frame that waits already, answered sent and not written
+    /// (`a_keep_alive_behind_a_waiting_frame_is_answered_sent`). Turned red by a KeepAlive behind
+    /// an owed frame answered sent and not written, which leaves the cell to the frame behind it.
+    #[test]
+    fn a_frame_behind_a_keep_alive_behind_an_owed_frame_waits_for_the_stream() {
+        let link = StreamFlow::over(Pipe::<true>::default(), buffer(), slotted(4, 32));
+        let keep = wz_session_core::wire_const::T_MID_KEEP_ALIVE;
+        assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+        assert_eq!(
+            send_lent(&link, &[keep], Some(0)),
+            LinkSendOutcome::Sent,
+            "the KeepAlive waits behind the owed frame"
+        );
+        assert!(
+            link.pipe().room_waits.borrow().is_empty(),
+            "the KeepAlive took the free cell without waiting"
+        );
+        link.pipe().trickle.set(Some(1));
+        assert_eq!(
+            send_lent(&link, b"other", Some(0)),
+            LinkSendOutcome::Sent,
+            "the frame waits behind the KeepAlive"
+        );
+        assert_eq!(
+            *link.pipe().room_waits.borrow(),
+            [SERVICE_WAIT_US; 4],
+            "one wait for each byte of the owed frame's rest"
+        );
+        link.pipe().trickle.set(None);
+        link.pipe().takes.set(None);
+        link.service();
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            [batch(b"first"), batch(&[keep]), batch(b"other")].concat(),
+            "the owed frame, the KeepAlive once, then the frame behind it"
         );
     }
 
