@@ -1,0 +1,18 @@
+{
+  "integrators": {
+    "m6a944ec3ba29": {
+      "capacity": {
+        "cores": 4,
+        "memory_mb": 4221
+      },
+      "expires": 1796580142,
+      "fit": true,
+      "format": 1,
+      "machine": "m6a944ec3ba29",
+      "pid": 3531296,
+      "reason": "candidate",
+      "release": "b9f9e24146a76dd2b2e718391de9c3f50c24248e",
+      "said": "runs, fit, and stands for the lease: it takes a free one when no integrator ranked above it takes it first (docs/rfc/0024, 4.4h)"
+    }
+  }
+}
