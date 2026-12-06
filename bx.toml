@@ -551,7 +551,9 @@ when = ["docs/abi/pending/*.toml"]
 # THE LEDGER ROUND A COMMIT CARRIES (`scripts/file-round.sh`): a descriptor under
 # `docs/rounds/pending/` is the round's prose and impact ids without its number; the action takes the
 # number the store gives it on the candidate (last round + 1), files the round and deletes the
-# descriptor. A candidate with no descriptor changes nothing. This is what a queue integrator runs
+# descriptor. A candidate with no descriptor changes nothing. The number is written in the gate
+# headers that cite `R<landing>` too (`gate_provenance_lint.py --fill`), which is why the action
+# writes under scripts/lib. This is what a queue integrator runs
 # after it cherry-picks an item onto the remote tip (`bx --land`, bx RFC 0024), because the number
 # is a fact of the tree it lands on and not of the commit. `scripts/land.sh` writes a descriptor
 # from an author's append-round arguments and submits it, so there is one way to file a round.
@@ -570,7 +572,7 @@ inputs = [
     "scripts/append-round.sh",
     "scripts/lib/**",
 ]
-outputs = ["docs/.atomic/**", "docs/rounds/pending/**"]
+outputs = ["docs/.atomic/**", "docs/rounds/pending/**", "scripts/lib/**"]
 # Run only when a candidate carries a round descriptor; with none it is a recorded no-op.
 when = ["docs/rounds/pending/*.toml"]
 
@@ -627,7 +629,9 @@ local = "never"
 # filed on the candidate, with the numbers the register and the store give them there, and the
 # derived commit carries the fixed message below. The message states no number because the register
 # and the store are the places that know them; nothing here reads a number from a commit subject.
-# The two write disjoint files, so neither waits on the other. `regen-codegen` is not derived:
+# The two write disjoint files. `file-round` writes the gate headers under scripts/lib, which
+# `abi-file` reads, so `abi-file` runs after it (bx RFC 0029, 4.8); `file-round` reads nothing
+# `abi-file` writes, so the order has one direction. `regen-codegen` is not derived:
 # `scripts/land.sh` never regenerated either, and each candidate would pay a whole regeneration.
 #
 # `window_max` is 1, so the integrator does not speculate: the hook is heavy and the workstation's
