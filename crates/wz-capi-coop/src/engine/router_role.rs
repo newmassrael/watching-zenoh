@@ -995,9 +995,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The router's deadlines (a destination's hold, a query's) are the session's: on its
             // clock, which a program may move, and not the wall's.
             let router = match self.live() {
-                Some(held) => {
-                    CoopRouter::with_clock(zid, router_clock(held.0.engine.clock.clone()))
-                }
+                Some(held) => Self::router_of(&held.0.engine, zid),
                 None => CoopRouter::new(zid),
             };
             let role = RouterRole::new(router, self.reader_wake.clone());
@@ -1016,6 +1014,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.host_session_entities();
         }
         self.turned().filter(|face| self.route_face(face)).count()
+    }
+
+    /// The router of the session `engine` holds, of the zid `zid`, on the session's clock: the
+    /// node its config states (`CoopConfig::node`), of the session's role, under its policies
+    /// and limits and keeping its south apart as the node states; a router under zenoh's own
+    /// values for a session that states none.
+    fn router_of(
+        engine: &EngineHalf<L, C, Abi>,
+        zid: wz_routing_graph::Zid,
+    ) -> CoopRouter<L, C, Abi> {
+        let clock = router_clock(engine.clock.clone());
+        let Some(node) = engine.config.node.as_ref() else {
+            return CoopRouter::with_clock(zid, clock);
+        };
+        let router = CoopRouter::for_node_with_clock(
+            engine.config.whatami,
+            zid,
+            clock,
+            node.timestamping,
+            &engine.policy,
+            &node.runtime_limits,
+        )
+        .with_limits(&engine.config.limits)
+        .with_south_partition(node.south.clone());
+        // Whether the graphs the router floods carry the nodes past the next hop
+        // (`scouting/gossip/multihop`).
+        #[cfg(feature = "gossip")]
+        if let Some(gossip) = &engine.config.gossip {
+            router.set_gossip_multihop(gossip.multihop);
+        }
+        router
     }
 
     /// Have the router host each subscriber the session holds as the router is made

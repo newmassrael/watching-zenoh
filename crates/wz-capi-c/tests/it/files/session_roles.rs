@@ -301,6 +301,30 @@ fn a_router_opened_through_the_c_abi_forwards_between_its_clients() {
     }
 }
 
+/// On the cooperative engine the session is the router, and a router's plan that asks it for what
+/// the session's router does not carry yet is refused with `Z_EINVAL`, by the key, rather than
+/// opened as a router that would drop it: the aggregates of the session's declarations here. A
+/// peer, which forwards for no one, opens with the same key.
+#[cfg(all(feature = "router-node", feature = "os-host"))]
+#[test]
+fn a_cooperative_router_asked_to_aggregate_is_refused_and_a_peer_is_not() {
+    let aggregation = r#"{ subscribers: ["wz/session-roles/**"] }"#;
+    let mut router = stated("router", Some(free_port()), None);
+    router.push(("aggregation", aggregation.to_owned()));
+    // SAFETY: a fresh config and session.
+    let (rc, session) = unsafe { open_with(&router) };
+    assert_eq!(rc, Z_EINVAL, "a router asked to aggregate its declarations");
+    // SAFETY: a gravestone, which drops as a no-op.
+    unsafe { close_session(session) };
+    let mut peer = stated("peer", Some(free_port()), None);
+    peer.push(("aggregation", aggregation.to_owned()));
+    // SAFETY: a fresh config and session.
+    let (rc, session) = unsafe { open_with(&peer) };
+    assert_eq!(rc, Z_OK, "a peer asked to aggregate its declarations");
+    // SAFETY: a live session this test opened.
+    unsafe { close_session(session) };
+}
+
 /// A client fails its open when it has nothing to dial, whether or not it states a listener:
 /// zenoh's `start_client` bails once scouting is off and no peer is stated.
 #[test]

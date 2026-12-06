@@ -409,9 +409,10 @@ pub use engine::ProgramTaskRefused;
 pub use engine::{
     ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
     EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, LeaseBesideRead,
-    LivelinessToSelf, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil,
-    PaceRule, Refusal, ScoutAnswerAsk, SessionCompression, SessionMaxLinks, SessionNamespace,
-    SessionPubKey, SessionShm, SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StepReport,
+    LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry,
+    OpenUntil, PaceRule, Refusal, ScoutAnswerAsk, SessionCompression, SessionMaxLinks,
+    SessionNamespace, SessionPubKey, SessionShm, SessionTrafficPolicy, SessionTransport,
+    SessionUsrPwd, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane

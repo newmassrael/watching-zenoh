@@ -3244,7 +3244,7 @@ C_ENGINE_FEATURES = {"tokio": "engine-tokio", "coop": BASE_ENGINE_FEATURE}
 def tokio_only_features(table: dict) -> set[str]:
     """The features of the zenoh-c ABI's manifest (`table`, its `[features]`) that turn the tokio
     engine on, that engine's own feature among them: what only the tokio engine runs, which a build on
-    the cooperative engine cannot name (crates/wz-capi-c/src/lib.rs refuses each beside `os-host`).
+    the cooperative engine cannot name (crates/wz-capi-c/src/lib.rs refuses both engines in one).
     The manifest's `default` is not one: it is a build, not a capability."""
     tokio = C_ENGINE_FEATURES["tokio"]
     return {f for f in table if f != "default" and tokio in enabled_features(table, [f])}
@@ -8314,11 +8314,10 @@ def cmd_selftest() -> int:
     expect("an engine the zenoh-c ABI has not is refused", refused_engine)
     c_coop = default_on_engine(c_good, "coop")
     expect("the zenoh-c ABI's default on the cooperative engine names os-host first, nothing that "
-           "turns the tokio engine on, and the default's roles beside it",
+           "turns the tokio engine on, and the default's roles beside it, the router among them",
            c_coop[0] == "os-host" and not set(c_coop) & tokio_only_features(c_good)
-           and {"peer", "query", "queryable", "liveliness"} <= set(c_coop)
-           and "engine-tokio" in enabled_features(c_good, ["router-node"])
-           and "router-node" not in c_coop)
+           and {"peer", "query", "queryable", "liveliness", "router-node"} <= set(c_coop)
+           and "engine-tokio" not in enabled_features(c_good, ["router-node"]))
     expect("a missing forward to a core that carries only the name is none, and the pico ABI "
            "hands nothing to the core",
            check_manifest(decl, "c", nofwd, names_only | {"query"}) == []

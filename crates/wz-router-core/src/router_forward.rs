@@ -5240,7 +5240,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         policy: &wz_session_core::policy::SessionPolicy,
         limits: &wz_session_core::limits::RuntimeLimits,
     ) -> Self {
-        Self::build(
+        Self::for_node_with_clock(
             node_mode,
             self_zid,
             Box::new(Instant::now),
@@ -5248,6 +5248,19 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             policy,
             limits,
         )
+    }
+
+    /// [`Self::for_node`] on an injected monotonic clock, as [`Self::with_clock`] is
+    /// [`Self::new`] on one: the clock of the engine that holds the node, whose sessions read it.
+    pub fn for_node_with_clock(
+        node_mode: WhatAmI,
+        self_zid: Zid,
+        clock: Box<dyn Fn() -> Instant + Send + Sync>,
+        timestamping: wz_node_time::node_clock::TimestampingEnabled,
+        policy: &wz_session_core::policy::SessionPolicy,
+        limits: &wz_session_core::limits::RuntimeLimits,
+    ) -> Self {
+        Self::build(node_mode, self_zid, clock, timestamping, policy, limits)
     }
 
     /// The snapshot a forwarder made by [`new`](Self::new) or [`with_clock`](Self::with_clock),

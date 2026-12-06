@@ -1017,6 +1017,13 @@ files::decl_watch_doors::"
     # build, which no other leg compiles, so a door whose engine calls moved to another port trait
     # fails here and not after a landing. One test of the engine's open stands for the build.
     "wz-capi-c|hook|-default,os-host|session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key"
+    # The router on the cooperative engine (`router-node` on `os-host`): the session itself routes
+    # between the clients that dial it, and a router's plan that asks it for what its router does
+    # not carry yet is refused by the key, a peer's not.
+    "wz-capi-c|hook|-default,os-host,router-node|\
+files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients"
+    "wz-capi-c|hook|-default,os-host,router-node|\
+files::session_roles::a_cooperative_router_asked_to_aggregate_is_refused_and_a_peer_is_not"
     # The traffic policy on the cooperative engine: a config's access control is the session's
     # through `z_open` (`interceptors`), and a build without it refuses the config by its key.
     "wz-capi-c|hook|-default,os-host,interceptors|\
@@ -1219,6 +1226,11 @@ session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_hist
     # it): the routing session's own buffer, put or asked with, sent to each face as its
     # descriptor or its bytes as that face negotiated (`tests::router_role::routed_shared_memory::`).
     "wz-capi-coop|hook|router,transport-shm,local-queryable,get-to-peer|tests::router_role::routed_shared_memory::"
+    # A router's plan opens the session as a node (`CoopConfig::node`), a client's as none, and a
+    # node's plan that asks its router for what it does not carry yet is refused by name; with
+    # `routing-namespace` a namespace is one of those asks.
+    "wz-capi-coop|hook|open-plan,router|open_plan::tests::a_routers_plan_"
+    "wz-capi-coop|hook|open-plan,router,routing-namespace|open_plan::tests::a_nodes_plan_"
     # The same suite in the form the C library ships for pico's single-threaded arm: no `threads`,
     # so the rows count their calls on the latch of one thread, a delivery is one flag and no read
     # task starts (`row_callback::OneThread`). The tests a read task or a second thread on one

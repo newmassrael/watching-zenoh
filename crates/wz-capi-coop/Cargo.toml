@@ -438,6 +438,7 @@ router = [
     "listen",
     "dep:wz-router-core",
     "dep:wz-routing-graph",
+    "dep:wz-node-time",
     "wz-router-core/router",
     "wz-router-core/pubsub-put",
     "wz-router-core/pubsub-delete",

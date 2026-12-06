@@ -274,6 +274,42 @@ fn a_put_one_face_reads_is_routed_to_the_face_that_declared_its_key() {
     });
 }
 
+/// A session whose config states a node (`CoopConfig::node`) routes from its open, as a node of
+/// its role: the router is made before any face comes up, so a put B sends reaches C with no call
+/// of `route_faces`, and the router holds both faces once they are up. The CONTROL is the test
+/// above, whose hub states no node and forwards nothing until it is told to route. Turned red by
+/// an open that makes no router for a node (`CoopEngine::open_links_until`: C hears nothing).
+#[test]
+fn a_session_that_states_a_node_routes_from_its_open() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let node = CoopConfig {
+            whatami: WhatAmI::Router,
+            node: Some(crate::NodeAsk {
+                south: wz_session_core::region_partition::SouthPartition::Auto,
+                timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+                runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+            }),
+            ..hub_config()
+        };
+        let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node));
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        let heard = hearing(&c, KEY);
+        sim.turns_to_rest();
+        put(&b, KEY, b"routed");
+        sim.turns_until("C to hear the put the router sent it", || {
+            heard.lock().unwrap().iter().any(|got| got == b"routed")
+        });
+        assert_eq!(
+            hub.route_faces(),
+            2,
+            "the router the open made holds both faces"
+        );
+    });
+}
+
 /// A put a face sends reaches the routing session's own subscribers through the router: one the
 /// session declared before the router was made and one it declared after each hear B's put once,
 /// and one that takes the session's own puts alone is not hosted and hears nothing. Once the later
