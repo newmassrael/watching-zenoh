@@ -265,6 +265,15 @@ multicast-transport = [
 multicast-beside-unicast = [
     "wz-capi-coop?/multicast-beside-unicast",
 ]
+# `group-shared-port`: two groups of a session on one port, each group's link keeping the datagrams
+# sent to its own group by the address the host tells it each was sent to (`wz-capi-coop`'s
+# feature of the same name) (wz-own). Off, as zenoh-pico has none of it, a later group on an
+# earlier one's port is refused by its row (`Z_ERR_CONFIG_INVALID_VALUE`), and no reading of a
+# datagram's destination is linked.
+group-shared-port = [
+    "multicast-beside-unicast",
+    "wz-capi-coop?/group-shared-port",
+]
 # Open-debt item 913 — pico's `Z_FEATURE_MULTICAST_DECLARATIONS` (vendor default 0), off here
 # as there. The engine tells a group the session's keyexprs, asks it for its members' on it and
 # reads each member's keys by that member's own declarations: its group reads the declarations the open hands it, and keeps the members'
@@ -1381,6 +1390,7 @@ pinning-lock = [
     "query-replies-with-final",
     "multicast-send-hold",
     "multicast-beside-unicast",
+    "group-shared-port",
     "advanced-source-retention",
     "advanced-node-clock",
     "advanced-time-grammar",

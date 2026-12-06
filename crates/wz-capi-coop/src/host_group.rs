@@ -106,8 +106,8 @@ impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
     }
 
     // Each group's reader keeps the datagrams sent to its group, where the host's sockets tell
-    // where each was sent. Only a build that holds more than one group reads it.
-    #[cfg(feature = "multicast-beside-unicast")]
+    // where each was sent. Only a build that lets groups share a port reads it.
+    #[cfg(feature = "group-shared-port")]
     fn tells_groups_apart(&self) -> bool {
         S::GIVES_DESTINATION
     }
@@ -269,5 +269,30 @@ mod tests {
         b.close();
         assert!(!b.recv_with(&mut |_, _| panic!("a datagram for a member that left")));
         assert!(b.carrier_up(), "a released link is not a failed one");
+    }
+
+    /// The host's sockets tell a group's datagrams apart by where each was sent exactly where the
+    /// build reads it (`group-shared-port`) and the host tells it: the open then lets two groups
+    /// share a port. Red when the joiner claims a reading the build did not link.
+    #[cfg(feature = "group-shared-port")]
+    #[test]
+    fn a_build_that_reads_destinations_tells_groups_apart_where_the_host_tells_them() {
+        assert_eq!(
+            groups().tells_groups_apart(),
+            cfg!(any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "macos",
+                target_os = "windows"
+            ))
+        );
+    }
+
+    /// A build that reads no destination tells no groups apart, so the open refuses a group on an
+    /// earlier one's port. Red when a joiner without the reading lets two groups share a port.
+    #[cfg(not(feature = "group-shared-port"))]
+    #[test]
+    fn a_build_that_reads_no_destination_tells_no_groups_apart() {
+        assert!(!groups().tells_groups_apart());
     }
 }

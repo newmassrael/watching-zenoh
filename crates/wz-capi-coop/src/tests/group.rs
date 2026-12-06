@@ -23,7 +23,8 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
 use super::group_stack::{
-    member_config, open_member, profile, source, Engine, MemberStack, Network, Table, GROUP,
+    group_on, member_config, open_member, profile, source, Engine, MemberStack, Network, Table,
+    GROUP,
 };
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
@@ -221,7 +222,8 @@ fn a_group_the_stack_does_not_join_fails_the_open_by_name() {
 #[cfg(feature = "multicast-beside-unicast")]
 #[test]
 fn a_group_the_stack_does_not_join_is_passed_over_where_the_open_goes_on_without_it() {
-    let refused = "udp/239.9.9.9:7447#iface=lan9";
+    // On a port of its own: a group on [`GROUP`]'s port is refused before the stack is asked.
+    let refused = "udp/239.9.9.9:7449#iface=lan9";
     let config = |listen_required| {
         let mut config = member_config(1, GROUP);
         let mut other = config.groups[0].clone();
@@ -376,7 +378,14 @@ fn a_group_past_the_task_cells_is_refused_for_want_of_a_task() {
     let told = |groups: usize, max_faces: usize| {
         let mut config = member_config(1, GROUP);
         let join = config.groups[0].clone();
-        config.groups = vec![join; groups];
+        // Each on a port of its own, as this stack tells no group's datagrams apart.
+        config.groups = (0..groups)
+            .map(|at| {
+                let mut on_its_port = join.clone();
+                on_its_port.endpoint = group_on(7447 + u16::try_from(at).expect("a port"));
+                on_its_port
+            })
+            .collect();
         config.max_faces = max_faces;
         config
     };
@@ -389,6 +398,48 @@ fn a_group_past_the_task_cells_is_refused_for_want_of_a_task() {
             "max_faces {max_faces}"
         );
     }
+}
+
+/// A group on the port of an earlier group of the session, over the program's transport, which
+/// tells no group's datagrams apart, is refused by its row naming the earlier one, before the stack
+/// is asked to join it: the program's stack would hand each group's link the other's datagrams.
+/// Port 0, which asks for a port of its own, is never shared. The CONTROL is the same groups each
+/// on a port of its own, which the session joins. Turned red by a refusal that is not read from the
+/// earlier plans' ports (`Core::plan_group`), or that names another row.
+#[cfg(feature = "multicast-beside-unicast")]
+#[test]
+fn a_group_on_an_earlier_groups_port_is_refused_where_the_links_tell_them_apart_by_nothing() {
+    use crate::{EndpointAt, Refusal};
+
+    let with = |second: &str, third: &str| {
+        let mut config = member_config(1, GROUP);
+        for endpoint in [second, third] {
+            let mut other = config.groups[0].clone();
+            other.endpoint = endpoint.to_owned();
+            config.groups.push(other);
+        }
+        config.persistence.listen_required = true;
+        config
+    };
+    let network = Arc::new(Network::default());
+    match open_member(&network, 1, with(&group_on(7448), &group_on(7447))) {
+        Err(OpenError::Group(refused)) => {
+            assert_eq!(refused.endpoint, EndpointAt::Group(2), "{refused}");
+            assert_eq!(refused.why, Refusal::GroupsNotToldApart { with: 0 });
+        }
+        Err(other) => panic!("refused as {other:?}"),
+        Ok(_) => panic!("opened"),
+    }
+    assert_eq!(
+        network.joins_of(1),
+        2,
+        "the groups before it were joined, and it was not"
+    );
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, with(&group_on(7448), &group_on(0)))
+        .expect("CONTROL: each on a port of its own, and port 0");
+    assert_eq!(network.joins_of(1), 3, "CONTROL: the stack joined each");
+    SessionDrive::close(&*member);
 }
 
 /// A member's stack that joins [`GROUP`] as [`MemberStack`] does and, once it has joined, has the
@@ -2106,8 +2157,8 @@ mod watched {
     use wz_session_core::link::LinkKind;
 
     use super::{
-        eventually, member_config, open_member, until_members_know_each_other, Engine, Network,
-        GROUP,
+        eventually, group_on, member_config, open_member, until_members_know_each_other, Engine,
+        Network, GROUP,
     };
     use crate::CoopConfig;
 
@@ -2121,7 +2172,8 @@ mod watched {
     #[cfg(feature = "multicast-beside-unicast")]
     #[test]
     fn each_groups_members_rows_name_its_own_endpoint_kind_and_shm() {
-        let shm_group = format!("{GROUP};pad=2");
+        // On a port of its own: this stack tells no group's datagrams apart.
+        let shm_group = group_on(7448);
         let mut config = member_config(1, GROUP);
         let mut shm = config.groups[0].clone();
         shm.endpoint = shm_group.clone();
@@ -5275,7 +5327,7 @@ mod link_slots {
     use crate::EngineHold;
 
     /// The second group the session joins, row 1 of its list: slot 33.
-    const SECOND: &str = "udp/239.7.7.8:7447#iface=lan7";
+    const SECOND: &str = "udp/239.7.7.8:7448#iface=lan7";
 
     /// What the session sent on its groups.
     #[derive(Default)]

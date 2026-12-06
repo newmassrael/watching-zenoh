@@ -112,7 +112,8 @@ pub enum Refusal {
     /// The group's endpoint states the port of the group of this row, an earlier group of the same
     /// session, and the session's links do not keep each datagram by the address it was sent to:
     /// a datagram on that port could not be told to be one group's and not the other's
-    /// (`wz_capi_port::group::first_not_told_apart`).
+    /// (`wz_capi_port::group::first_not_told_apart` for the tokio engine, the port of each group's
+    /// plan for the cooperative engine).
     GroupsNotToldApart {
         /// The row of the earlier group.
         with: usize,

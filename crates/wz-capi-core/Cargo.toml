@@ -492,6 +492,10 @@ multicast-send-hold = []
 # this engine holds its groups beside its links whatever is named, so the feature only carries the
 # capability's name.
 multicast-beside-unicast = []
+# Two groups of a session on one port (`wz-capi-pico/group-shared-port`): this engine's group links
+# over the host's sockets keep each datagram by the address it was sent to whatever is named, so
+# the feature only carries the capability's name.
+group-shared-port = []
 # The advanced subscriber's sweep of the sources that went away
 # (`wz-capi-pico/advanced-source-retention`): this engine's runtime compiles it with `advanced`
 # whatever is named, and a pico session asks for it by its policy, so the feature only carries

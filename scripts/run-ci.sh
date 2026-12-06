@@ -23676,11 +23676,22 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
         cargo test -p wz-capi-c "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 || return 1
     # The cooperative engine's groups on the host's own sockets (`group-host`): one member's
     # datagram reaches another from the sender's own send socket, and two sessions learn each
-    # other by their JOINs and a put of one crosses the group to the other. Serial, for the
-    # group space. 2 = the `#[ignore]`d tests the filter selects (the joiner's and the engine's).
-    _runci_guarded_test "M cooperative groups on the host's sockets" 2 \
-        cargo test -p wz-capi-coop --features group-host --lib host_group:: \
+    # other by their JOINs and a put of one crosses the group to the other. With two groups of one
+    # session on one port (`group-shared-port`), each group's datagrams reach its own group's
+    # subscriber alone, beside a control of one group on that port. Serial, for the group space.
+    # 4 = the `#[ignore]`d tests the filter selects (the joiner's, the engine's and the two on
+    # one port).
+    _runci_guarded_test "M cooperative groups on the host's sockets" 4 \
+        cargo test -p wz-capi-coop --features group-host,group-shared-port --lib host_group:: \
         -- --ignored --test-threads=1 || return 1
+    # The host's group links that read where each datagram was sent (`wz-runtime-posix`'s
+    # `group-destinations`): two links on one port each read their own group's datagram, and a
+    # link whose socket also joined another group drops that group's, each judged beside its
+    # unjudged twin that reports what the host hands over. 4 = the `#[ignore]`d tests of
+    # `multicast::tests`, all of that feature.
+    _runci_guarded_test "M group links on one port read their own groups" 4 \
+        cargo test -p wz-runtime-posix --features host-multicast,group-destinations \
+        --lib multicast::tests:: -- --ignored --test-threads=1 || return 1
     # The same groups in the form of one thread (no `threads`): no read task, each session opened,
     # called and read on a thread of its own. 2 = the joiner's `#[ignore]`d test and the engine's
     # twin of the one above (`tests::host_group`).

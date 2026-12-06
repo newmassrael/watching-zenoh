@@ -1354,6 +1354,10 @@ engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # only a `udp/` endpoint that names a multicast group is joined, and the session's two link
     # policies reach its sockets. The group a real host joins is `#[ignore]`d and Layer M's.
     "wz-capi-coop|hook|group-host|host_group::"
+    # The same module where two groups of a session may share a port (`group-shared-port`): the
+    # joiner tells their datagrams apart where the host tells where each was sent. The two groups
+    # a real host joins on one port are `#[ignore]`d and Layer M's.
+    "wz-capi-coop|hook|group-host,group-shared-port|host_group::"
     # The same module with the `reth/` groups beside them (`raweth`, which re-exports the
     # joiner the pico ABI wraps the host's groups in): a `reth/` group is opened on a raw packet
     # socket and a `udp/` group still on the host's UDP sockets. The interface named is one no
@@ -1643,7 +1647,7 @@ tests::arena::"
     # `scouting::tests`), which only that feature compiles. The whole crate, as the row above.
     "wz-runtime-posix|hook|host-multicast,scout-group-socket|"
     # Each group link's datagrams read with where they were sent (`group-destinations`), which a
-    # build that holds more than one group turns on: a link keeps its own group's datagram and
+    # build that lets groups share a port turns on: a link keeps its own group's datagram and
     # counts the one it drops, over unicast datagrams on the loopback address. The others of the
     # feature (two links on one port, a socket that joined another group) need a multicast route
     # and are ignored here (Layer M runs them). One build for the two rows.

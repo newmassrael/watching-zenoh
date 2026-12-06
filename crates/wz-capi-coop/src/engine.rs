@@ -1201,20 +1201,10 @@ fn admit_carrier(config: &CoopConfig<Counted>) -> Result<(), OpenError> {
     Ok(())
 }
 
-/// Whether the groups `config` names may be joined side by side over links that do, or do not
-/// (`tells_apart`), keep each datagram by the address it was sent to: where they do not, the
-/// first group that states the port of an earlier one is refused, by its row, before anything is
-/// reserved or joined (`wz_capi_port::group::first_not_told_apart`). A build without
-/// `multicast-beside-unicast` holds one group (`admit_carrier`), so no port is shared.
+/// The port of the UDP group `plan` read, `None` for a group of another kind.
 #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-fn admit_group_ports<E>(config: &CoopConfig<E>, tells_apart: bool) -> Result<(), OpenError> {
-    match wz_capi_port::group::first_not_told_apart(&config.groups, tells_apart) {
-        Some(shared) => Err(OpenError::Group(EndpointRefusal::new(
-            EndpointAt::Group(shared.row),
-            Refusal::GroupsNotToldApart { with: shared.with },
-        ))),
-        None => Ok(()),
-    }
+fn udp_port(plan: &wz_runtime_coop::transport::GroupPlan) -> Option<u16> {
+    plan.locator().udp().map(|group| group.group().port())
 }
 
 /// The session limits a session `CoopEngine::open` opens from `config` holds its tables to: the
@@ -8712,9 +8702,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(join) = config.groups.get_mut(at) else {
             return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
         };
-        let plan = transport
-            .plan_group(&join.endpoint)
-            .map_err(|why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(at), why)))?;
+        let refused = |why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(at), why));
+        let plan = transport.plan_group(&join.endpoint).map_err(refused)?;
+        // Two groups on one port are told apart only by where each datagram was sent: over links
+        // that do not read it, the host hands each group's link the other's datagrams, so the later
+        // group is refused. The port is the one the plan read, compared with the earlier plans',
+        // so no endpoint is read again; port 0 asks the host for a port of its own.
+        #[cfg(feature = "multicast-beside-unicast")]
+        if !transport.links.links().tells_groups_apart() {
+            let shared = udp_port(&plan).filter(|port| *port != 0).and_then(|port| {
+                (0..at).find(|&row| groups.plan(row).and_then(udp_port) == Some(port))
+            });
+            if let Some(with) = shared {
+                return Err(refused(Refusal::GroupsNotToldApart { with }));
+            }
+        }
         join.endpoint = String::new();
         groups.set_plan(at, plan);
         Ok(())
@@ -10725,8 +10727,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         admit_carrier(&config)?;
-        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-        admit_group_ports(&config, links.tells_groups_apart())?;
         #[cfg(feature = "shared-key-ids")]
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
         #[cfg(not(feature = "shared-key-ids"))]
