@@ -94,6 +94,16 @@ impl wz_session_core::extshm::ShmResolver for NoSharedMemory {
     }
 }
 
+/// The router's clock over the session's `clock`: the instant it is read, as far past the instant the
+/// router was made as the session's clock moved on since.
+fn router_clock<C: ClockSource + Clone>(
+    clock: C,
+) -> Box<dyn Fn() -> std::time::Instant + Send + Sync> {
+    let made = std::time::Instant::now();
+    let made_us = clock.now_us();
+    Box::new(move || made + Duration::from_micros(clock.now_us().saturating_sub(made_us)))
+}
+
 /// The router of a session over `L`, its faces handles on the session's rows.
 pub(super) type CoopRouter<L, C, Abi> = FaceRouter<CoopFace<L, C, Abi>, HostRouter<CoopHost<L, C>>>;
 
@@ -488,11 +498,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and never from a callback a read makes.
     pub fn route_faces(&self) -> usize {
         self.router.get_or_init(|| {
-            let zid = wz_capi_port::SessionApi::zid(self);
-            let role = RouterRole::new(
-                CoopRouter::new(wz_routing_graph::Zid::from_slice(&zid)),
-                self.reader_wake.clone(),
-            );
+            let zid = wz_routing_graph::Zid::from_slice(&wz_capi_port::SessionApi::zid(self));
+            // The router's deadlines (a destination's hold, a query's) are the session's: on its
+            // clock, which a program may move, and not the wall's.
+            let router = match self.live() {
+                Some(held) => {
+                    CoopRouter::with_clock(zid, router_clock(held.0.engine.clock.clone()))
+                }
+                None => CoopRouter::new(zid),
+            };
+            let role = RouterRole::new(router, self.reader_wake.clone());
             // The first tick is due at once: the session's next turn of its own entry takes it.
             if let Some(mut held) = self.live() {
                 held.0.engine.router_tick_us = 0;

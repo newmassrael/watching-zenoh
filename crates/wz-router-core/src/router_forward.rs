@@ -5520,9 +5520,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         );
     }
 
-    /// As [`new`](Self::new), but with an INJECTED monotonic clock — the dependency
-    /// injection a deterministic pending-query-timeout test uses to advance "now"
-    /// across a deadline.
+    /// As [`new`](Self::new), but with an INJECTED monotonic clock: the engine's own, so that the
+    /// router's deadlines (a destination's hold, a pending query's) run on the clock its sessions
+    /// read, and a test's, which advances "now" across a deadline.
     pub fn with_clock(self_zid: Zid, clock: Box<dyn Fn() -> Instant + Send + Sync>) -> Self {
         Self::build(
             WhatAmI::Router,
