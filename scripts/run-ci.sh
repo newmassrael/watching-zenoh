@@ -28833,6 +28833,20 @@ layer_c1cc_api_compat_c() {
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
             --exact "${WZ_TEST_PREFIX}$leg" || return 1
     done
+    # The zenoh-ext families (`ze_publication_cache`, `ze_querying_subscriber`) on the
+    # cooperative engine. Layer C1ce runs the same three legs on the tokio build of the
+    # `unstable` arm; this lane's oracle declares `Z_FEATURE_UNSTABLE_API` too, so here they
+    # measure the library a Kconfig-derived zenoh-c build is against the published archive.
+    for leg in \
+        the_zenoh_ext_families_behave_identically_on_wz_and_libzenohc \
+        the_publication_cache_filters_by_the_querys_time_range_identically_on_wz_and_libzenohc \
+        a_querying_subscriber_merges_replies_and_live_samples_identically_on_wz_and_libzenohc; do
+        wz_test_args wz-integration-tests zenoh_c_ext_families_twice_and_diff
+        _runci_guarded_test "C1cc $leg" 1 \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+    done
     # REPORTED, never enforced — see the script's own header for why a ratchet
     # needs a committed baseline and is a separate decision.
     python3 scripts/lib/capi_c_coverage.py || return 1
