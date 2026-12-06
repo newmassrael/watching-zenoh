@@ -1017,6 +1017,16 @@ session::coop_engine::tests::a_peer_of_a_build_without_peer_answers_no_scout"
     # the lane's thread (`offload::tests`) and a callback that blocks while the session's read task
     # goes on (`coop_engine`'s offloaded test). The filter is the shared word.
     "wz-capi-c|hook|-default,os-host,rx-callback-offload|offload"
+    # zenoh-ext's publication cache and querying subscriber on the cooperative engine: a session
+    # whose clock stamps nothing is refused a cache (with `timestamping`, beside its control, a
+    # session that stamps), and a stamping peer's cached history reaches a client's querying
+    # subscriber at its declaration, then the peer's puts and the history asked again.
+    "wz-capi-c|hook|-default,os-host,query,queryable|\
+session::coop_engine::tests::a_publication_cache_is_refused_a_session_that_stamps_nothing"
+    "wz-capi-c|hook|-default,os-host,query,queryable,timestamping|\
+session::coop_engine::tests::a_publication_cache_is_refused_a_session_that_stamps_nothing"
+    "wz-capi-c|hook|-default,os-host,query,queryable,local-subscriber,timestamping|\
+session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_history_then_its_puts"
     # The same document through the pico ABI's document door, over which its key-id doors go,
     # and against the reader the zenoh-c ABI's open reads it with (`key_ids::tests`, built with
     # `shared-key-ids` and `config-document`); and the twin of a build with the document door and

@@ -5679,12 +5679,30 @@ mod tests {
         }
     }
 
-    /// The lengths of the payloads an advanced subscriber's closure was handed, in order.
-    #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
-    #[derive(Default)]
+    /// The lengths of the payloads a sample closure was handed, in order.
+    #[cfg(any(
+        all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")),
+        all(
+            feature = "query",
+            feature = "queryable",
+            feature = "local-subscriber",
+            feature = "timestamping",
+            not(feature = "zenoh-c-no-unstable-api")
+        )
+    ))]
+    #[derive(Debug, Default)]
     struct Lengths(std::sync::Mutex<Vec<usize>>);
 
-    #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
+    #[cfg(any(
+        all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")),
+        all(
+            feature = "query",
+            feature = "queryable",
+            feature = "local-subscriber",
+            feature = "timestamping",
+            not(feature = "zenoh-c-no-unstable-api")
+        )
+    ))]
     unsafe extern "C" fn note_length(
         sample: *const crate::abi::z_loaned_sample_t,
         context: *mut std::ffi::c_void,
@@ -5698,7 +5716,16 @@ mod tests {
     }
 
     /// A sample closure whose samples `lengths` records.
-    #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
+    #[cfg(any(
+        all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")),
+        all(
+            feature = "query",
+            feature = "queryable",
+            feature = "local-subscriber",
+            feature = "timestamping",
+            not(feature = "zenoh-c-no-unstable-api")
+        )
+    ))]
     fn length_closure(lengths: &'static Lengths) -> crate::abi::z_owned_closure_sample_t {
         // SAFETY: the closure is a local handed on by move; the context is 'static.
         unsafe {
@@ -6478,6 +6505,261 @@ mod tests {
                     Z_OK
                 );
             }
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A publication cache of this engine through its door, `key`'s, of history `history`,
+    /// declared on `session`: the code the door answered and the handle it wrote.
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    unsafe fn publication_cache(
+        session: &z_owned_session_t,
+        key: &str,
+        history: usize,
+    ) -> (ZResult, crate::zenoh_ext::ze_owned_publication_cache_t) {
+        use crate::abi::z_view_keyexpr_t;
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::zenoh_ext::{
+            ze_declare_publication_cache, ze_publication_cache_options_default,
+            ze_publication_cache_options_t,
+        };
+        let key = CString::new(key).unwrap();
+        // SAFETY: the key, the options and the handle are locals; the session is the caller's.
+        unsafe {
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut options = std::mem::MaybeUninit::<ze_publication_cache_options_t>::uninit();
+            ze_publication_cache_options_default(options.as_mut_ptr());
+            let mut options = options.assume_init();
+            options.history = history;
+            let mut cache: crate::zenoh_ext::ze_owned_publication_cache_t = std::mem::zeroed();
+            let code = ze_declare_publication_cache(
+                z_session_loan(session),
+                &mut cache,
+                z_view_keyexpr_loan(&view),
+                &mut options,
+            );
+            (code, cache)
+        }
+    }
+
+    /// A publication cache answers a query's `_time` range by the stamps of its samples, so on
+    /// this engine, as upstream's (`zenoh-ext/src/publication_cache.rs` @
+    /// `if conf.session.hlc().is_none() {`), a session whose clock stamps nothing is refused one,
+    /// `Z_EGENERIC`, the handle left a gravestone; a build without `timestamping` has no session
+    /// that stamps. The CONTROL, in a build with it, is a session told to stamp, whose cache is
+    /// declared. Turned red by a cache declared over a session that stamps nothing, or the
+    /// engine's clock read as stamping whatever the config says.
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    #[test]
+    fn a_publication_cache_is_refused_a_session_that_stamps_nothing() {
+        use crate::abi::z_moved_session_t;
+        use crate::zenoh_ext::ze_internal_publication_cache_check;
+        let session_of = |stamps: bool| {
+            let mut entries = vec![("mode", "\"peer\"".to_owned())];
+            if stamps {
+                entries.push(("timestamping", "{ enabled: { peer: true } }".to_owned()));
+            }
+            // SAFETY: the session is a local handed back to the test.
+            let (code, session) = unsafe { open_stating(&entries) };
+            assert_eq!(code, Z_OK, "the peer opens");
+            session
+        };
+        // SAFETY: every handle is a local of the test's, dropped by move.
+        unsafe {
+            let mut silent = session_of(false);
+            let (code, cache) = publication_cache(&silent, "wz/coop/ext/refused", 1);
+            assert_eq!(code, crate::result::Z_EGENERIC);
+            assert!(!ze_internal_publication_cache_check(&cache), "a gravestone");
+            z_session_drop((&mut silent as *mut z_owned_session_t).cast::<z_moved_session_t>());
+
+            #[cfg(feature = "timestamping")]
+            {
+                use crate::zenoh_ext::{
+                    ze_moved_publication_cache_t, ze_undeclare_publication_cache,
+                };
+                let mut stamping = session_of(true);
+                let (code, mut cache) = publication_cache(&stamping, "wz/coop/ext/declared", 1);
+                assert_eq!(code, Z_OK, "CONTROL: a session that stamps holds a cache");
+                assert!(ze_internal_publication_cache_check(&cache));
+                assert_eq!(
+                    ze_undeclare_publication_cache(
+                        (&mut cache as *mut crate::zenoh_ext::ze_owned_publication_cache_t)
+                            .cast::<ze_moved_publication_cache_t>()
+                    ),
+                    Z_OK
+                );
+                z_session_drop(
+                    (&mut stamping as *mut z_owned_session_t).cast::<z_moved_session_t>(),
+                );
+            }
+        }
+    }
+
+    /// Wait for `lengths` to hold `count` within a bound that only names a stall: whether it did.
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        feature = "local-subscriber",
+        feature = "timestamping",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    fn holds_within(lengths: &Lengths, count: usize) -> bool {
+        let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < stall {
+            if lengths.0.lock().unwrap().len() >= count {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// zenoh-ext's two families over this engine, end to end: a peer that stamps keeps what it
+    /// publishes in a publication cache, and a client's querying subscriber is handed that history
+    /// at its declaration, merged by timestamp (`crate::fetching`), then the peer's live puts,
+    /// and the history again when `ze_querying_subscriber_get` asks for it, as upstream's
+    /// (`zenoh-ext/src/querying_subscriber.rs` @ `pub struct QueryingSubscriberBuilder`). Each
+    /// sample is told apart by its length. Turned red by a cache that keeps nothing of its own
+    /// session's puts (a session-local subscriber the engine does not deliver to), a reply that
+    /// loses its stamp or order, or a get the subscriber does not merge.
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        feature = "local-subscriber",
+        feature = "timestamping",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    #[test]
+    fn a_querying_subscriber_is_handed_a_peers_cached_history_then_its_puts() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_closure_sample_t, z_moved_session_t, z_owned_closure_sample_t,
+            z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::zenoh_ext::{
+            ze_declare_querying_subscriber, ze_moved_publication_cache_t,
+            ze_moved_querying_subscriber_t, ze_owned_publication_cache_t,
+            ze_owned_querying_subscriber_t, ze_querying_subscriber_get,
+            ze_querying_subscriber_loan, ze_undeclare_publication_cache,
+            ze_undeclare_querying_subscriber,
+        };
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let lengths: &'static Lengths = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+                ("timestamping", "{ enabled: { peer: true } }".to_owned()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens and stamps");
+            let (code, mut cache) = publication_cache(&peer, "wz/coop/ext/history", 3);
+            assert_eq!(code, Z_OK, "the peer holds a cache");
+
+            let key = CString::new("wz/coop/ext/history").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let put = |len: usize| {
+                let mut payload = payload_of(len);
+                crate::put::z_put(
+                    z_session_loan(&peer),
+                    ke,
+                    (&mut payload as *mut crate::abi::z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+                    std::ptr::null_mut(),
+                )
+            };
+            for len in [1, 2, 3] {
+                assert_eq!(put(len), Z_OK);
+            }
+
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let mut closure = length_closure(lengths);
+            let mut subscriber: ze_owned_querying_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                ze_declare_querying_subscriber(
+                    z_session_loan(&client),
+                    &mut subscriber,
+                    ke,
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            assert!(holds_within(lengths, 3), "the cached history: {lengths:?}");
+            assert_eq!(
+                lengths.0.lock().unwrap()[..3],
+                [1, 2, 3],
+                "the history in the order it was stamped"
+            );
+
+            // The subscriber's declaration reaches the peer after its door returns, so the live
+            // put is sent until it is heard.
+            let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !lengths.0.lock().unwrap().contains(&10) {
+                assert!(
+                    std::time::Instant::now() < stall,
+                    "no live put: {lengths:?}"
+                );
+                assert_eq!(put(10), Z_OK);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+
+            // The puts sent before the first was heard arrive first; the history the cache holds is
+            // its last three puts, all of them handed back by a query that consolidates none (the
+            // default, `Z_CONSOLIDATION_MODE_AUTO`, is upstream's latest per key).
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let before = lengths.0.lock().unwrap().len();
+            let mut options = std::mem::MaybeUninit::<crate::get::z_get_options_t>::uninit();
+            crate::get::z_get_options_default(options.as_mut_ptr());
+            let mut options = options.assume_init();
+            options.consolidation = crate::get::z_query_consolidation_none();
+            assert_eq!(
+                ze_querying_subscriber_get(
+                    ze_querying_subscriber_loan(&subscriber),
+                    ke,
+                    &mut options
+                ),
+                Z_OK
+            );
+            assert!(
+                holds_within(lengths, before + 3),
+                "the history asked again: {lengths:?}"
+            );
+
+            assert_eq!(
+                ze_undeclare_querying_subscriber(
+                    (&mut subscriber as *mut ze_owned_querying_subscriber_t)
+                        .cast::<ze_moved_querying_subscriber_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                ze_undeclare_publication_cache(
+                    (&mut cache as *mut ze_owned_publication_cache_t)
+                        .cast::<ze_moved_publication_cache_t>()
+                ),
+                Z_OK
+            );
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
