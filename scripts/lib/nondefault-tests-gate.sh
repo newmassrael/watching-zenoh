@@ -1548,6 +1548,9 @@ tests::arena::"
     "wz-capi-coop|hook|connectivity,listen,transport-multilink|tests::multilink_offer::"
     # A second link to a peer a face is up to joins that face, or is refused with why.
     "wz-capi-coop|hook|connectivity,listen,transport-multilink|tests::multilink_join::"
+    # The same with the band an endpoint states (`session-extqos`): a send at a priority rides
+    # the link whose settled band holds it, both ways.
+    "wz-capi-coop|hook|connectivity,listen,session-extqos,transport-multilink|tests::multilink_join::"
     # The access control of a session's faces (`interceptors`): a put the ingress rules deny is
     # handed nowhere, a rule naming a peer governs that peer's face alone, a put the egress rules
     # deny leaves nothing on the link, and a key declared before the link is up is read by its gate.

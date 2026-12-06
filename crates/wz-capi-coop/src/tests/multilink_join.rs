@@ -25,6 +25,8 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::WhatAmI;
 
 use super::multilink_offer::holding;
+#[cfg(feature = "session-extqos")]
+use super::sim::SESSION_HOST;
 use super::sim::{each_seed, HandedSession, Sim};
 use super::transport_mode::{dialler, hear, listener};
 use super::{client_config, config_zid};
@@ -202,6 +204,102 @@ fn a_dialled_link_past_the_count_joins() {
         sim.turns_to_rest();
         hold(&listener, &client, (2, 2));
         put_until_heard(&sim, &client, "lab/rig", &heard, b"over-three-links");
+    });
+}
+
+/// Whether `stream` holds `bytes` anywhere.
+#[cfg(feature = "session-extqos")]
+fn carried(stream: &[u8], bytes: &[u8]) -> bool {
+    stream.windows(bytes.len()).any(|window| window == bytes)
+}
+
+/// A send at a priority goes on the link whose band holds it, at both ends, where the second link
+/// was dialled to an endpoint that states a band (`prio=6-7`) and the first to one that states
+/// none: the listener, whose port states none, adopts the band the client's link offered, as
+/// upstream's acceptor takes the initiator's narrower band, and each end routes a priority to
+/// the link whose settled band holds it, else to the first
+/// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `ps.filter(|ps| ps.contains(&priority))`).
+/// Read on the second link's port: a background put crosses it both ways, a put at the default
+/// priority (`Data`), which the band does not hold, does not. Turned red by an endpoint's band
+/// not offered by its link, or not settled on it, where every put rides the first link, or by a
+/// send that ignores the band.
+#[cfg(feature = "session-extqos")]
+#[test]
+fn a_send_at_a_priority_rides_the_link_whose_band_holds_it() {
+    use wz_session_core::qos::Priority;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let qos = || CoopConfig {
+            transport_mode: Some(crate::SessionTransport::Qos),
+            ..holding(2)
+        };
+        let engine = sim.open_ip_on(
+            SESSION_HOST,
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                listen: vec![format!("tcp/{SESSION_HOST}:0"); 2],
+                ..qos()
+            },
+        );
+        let ports = engine.listening();
+        assert_eq!(ports.len(), 2, "two ports are bound");
+        let listener = sim.hand(engine);
+        let client = dialler(&sim, &listener, &ports[0], qos());
+        let second: SocketAddr = ports[1]
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("the second port's address");
+        sim.tap_streams_at(second);
+        client
+            .attach_face(&format!("{}?prio=6-7", ports[1]))
+            .expect("the dial to the second port reaches it");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        let heard = hear(&listener, "lab/**");
+        let back = hear(&client, "back/**");
+        let remote = PublishOptions::put().with_locality(Locality::Remote);
+        let low = remote.clone().with_priority(Priority::Background);
+        for (from, key, at, opts, text) in [
+            (&client, "lab/low", &heard, &low, b"low-band-out".as_slice()),
+            (
+                &client,
+                "lab/data",
+                &heard,
+                &remote,
+                b"data-band-out".as_slice(),
+            ),
+            (
+                &listener,
+                "back/low",
+                &back,
+                &low,
+                b"low-band-back".as_slice(),
+            ),
+            (
+                &listener,
+                "back/data",
+                &back,
+                &remote,
+                b"data-band-back".as_slice(),
+            ),
+        ] {
+            sim.turns_until("the put to be heard", || {
+                let _ = from.publish_on_wire_all(key, &WireKey::literal(), text, opts);
+                at.lock().unwrap().iter().any(|(_, got)| got == text)
+            });
+        }
+        let tapped = sim.tapped();
+        assert!(
+            carried(&tapped.towards, b"low-band-out") && carried(&tapped.from, b"low-band-back"),
+            "a background put rides the link whose band holds it, both ways"
+        );
+        assert!(
+            !carried(&tapped.towards, b"data-band-out")
+                && !carried(&tapped.from, b"data-band-back"),
+            "a put the band does not hold rides the first link"
+        );
     });
 }
 
