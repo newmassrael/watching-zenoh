@@ -109,15 +109,6 @@ pub enum Refusal {
     /// longer than the row a member's link is reported in (`MAX_GROUP_ENDPOINT_LEN` bytes), is no
     /// multicast group, or states a key no group is joined with.
     GroupEndpoint(GroupLocatorError),
-    /// The group's endpoint states the port of the group of this row, an earlier group of the same
-    /// session, and the session's links do not keep each datagram by the address it was sent to:
-    /// a datagram on that port could not be told to be one group's and not the other's
-    /// (`wz_capi_port::group::first_not_told_apart` for the tokio engine, the port of each group's
-    /// plan for the cooperative engine).
-    GroupsNotToldApart {
-        /// The row of the earlier group.
-        with: usize,
-    },
 }
 
 /// The refusal with its endpoint named by its row ([`EndpointAt`]); [`EndpointRefusal::reads_as`]
@@ -180,11 +171,6 @@ impl core::fmt::Display for Refusal {
             }
             Refusal::TextTooLong => f.write_str("the endpoint is longer than MAX_LOCATOR_LEN"),
             Refusal::GroupEndpoint(why) => write!(f, "{why}"),
-            Refusal::GroupsNotToldApart { with } => write!(
-                f,
-                "the port of group {with} is stated again, and these links read no datagram's \
-                 destination"
-            ),
         }
     }
 }
@@ -278,6 +264,11 @@ pub enum LinkOpenError {
     /// The local address the link binds is held by another socket (a port
     /// listened on that another holds). Worth trying again once it is let go.
     AddressInUse,
+    /// A group on the port another group the session joined is on, over links
+    /// that do not keep each datagram by the address it was sent to: each
+    /// group's link would be handed the other's datagrams. Permanent for the
+    /// session: the other group is the session's for as long as it is open.
+    GroupPortShared,
 }
 
 #[cfg(test)]

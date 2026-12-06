@@ -401,15 +401,19 @@ fn a_group_past_the_task_cells_is_refused_for_want_of_a_task() {
 }
 
 /// A group on the port of an earlier group of the session, over the program's transport, which
-/// tells no group's datagrams apart, is refused by its row naming the earlier one, before the stack
-/// is asked to join it: the program's stack would hand each group's link the other's datagrams.
-/// Port 0, which asks for a port of its own, is never shared. The CONTROL is the same groups each
-/// on a port of its own, which the session joins. Turned red by a refusal that is not read from the
-/// earlier plans' ports (`Core::plan_group`), or that names another row.
+/// tells no group's datagrams apart, is refused at its join by the links, by its row, before the
+/// program is asked to join it: the program's stack would hand each group's link the other's
+/// datagrams. The refusal is not tried again under the open's listen retry, as the earlier group
+/// holds the port for as long as the session is open. Port 0, which asks for a port of its own,
+/// is never shared. The CONTROL is the same groups each on a port of its own, which the session
+/// joins. Turned red by a refusal the links do not make at the join (`AppLinks::open_group`), one
+/// that names another row, or one the open waits out its retry for.
 #[cfg(feature = "multicast-beside-unicast")]
 #[test]
 fn a_group_on_an_earlier_groups_port_is_refused_where_the_links_tell_them_apart_by_nothing() {
     use crate::{EndpointAt, Refusal};
+    use wz_session_core::link_life::OpenRetry;
+    use wz_session_core::transport_refusal::LinkOpenError;
 
     let with = |second: &str, third: &str| {
         let mut config = member_config(1, GROUP);
@@ -422,14 +426,22 @@ fn a_group_on_an_earlier_groups_port_is_refused_where_the_links_tell_them_apart_
         config
     };
     let network = Arc::new(Network::default());
-    match open_member(&network, 1, with(&group_on(7448), &group_on(7447))) {
+    let mut retried = with(&group_on(7448), &group_on(7447));
+    // Past what the assertion below admits, so a refusal tried again is red, not a hang.
+    retried.persistence.listen = OpenRetry::For { ms: 10_000 };
+    let started = Instant::now();
+    match open_member(&network, 1, retried) {
         Err(OpenError::Group(refused)) => {
             assert_eq!(refused.endpoint, EndpointAt::Group(2), "{refused}");
-            assert_eq!(refused.why, Refusal::GroupsNotToldApart { with: 0 });
+            assert_eq!(refused.why, Refusal::Link(LinkOpenError::GroupPortShared));
         }
         Err(other) => panic!("refused as {other:?}"),
         Ok(_) => panic!("opened"),
     }
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the open did not wait out its listen retry"
+    );
     assert_eq!(
         network.joins_of(1),
         2,

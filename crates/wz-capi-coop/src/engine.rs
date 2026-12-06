@@ -8943,25 +8943,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(join) = config.groups.get_mut(at) else {
             return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
         };
-        let planned = transport
+        let plan = transport
             .plan_group(&join.endpoint)
-            .map(|plan| groups.set_plan(at, plan));
-        // Two groups on one port are told apart only by where each datagram was sent: over links
-        // that do not read it, the host hands each group's link the other's datagrams, so the later
-        // group is refused. The port is the one its plan read, kept in its row, which a refused
-        // open lets go of with the table; the config's text stays, as the refusal names it.
-        #[cfg(feature = "multicast-beside-unicast")]
-        let planned = planned.and_then(|()| {
-            if transport.links.links().tells_groups_apart() {
-                return Ok(());
-            }
-            groups
-                .keep_port(at)
-                .map_or(Ok(()), |with| Err(Refusal::GroupsNotToldApart { with }))
-        });
-        planned
             .map_err(|why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(at), why)))?;
         join.endpoint = String::new();
+        groups.set_plan(at, plan);
         Ok(())
     }
 
@@ -8987,7 +8973,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let id = self.engine.transport.links.next_face_id();
         let held = HeldFace::new(at_place, id);
         let group = self.listen_retrying(
-            |refused| matches!(refused, OpenError::Group(why) if matches!(why.why, Refusal::Link(_))),
+            // A group on another's port is refused for as long as the other is joined.
+            |refused| {
+                matches!(refused, OpenError::Group(why)
+                    if matches!(why.why, Refusal::Link(link)
+                        if link != wz_session_core::transport_refusal::LinkOpenError::GroupPortShared))
+            },
             |core| core.join_group(held, at, &mut *column),
         )?;
         self.make_group_face(at, held)?;

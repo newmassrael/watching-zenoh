@@ -354,13 +354,6 @@ pub(super) struct GroupTable<
     Abi: EngineCallbacks,
 > {
     rows: GroupSlots<K, C, G, Abi>,
-    /// The UDP port each row's plan states, by row, kept when the open checks the row's group
-    /// against the earlier ones (`Self::keep_port`): one word a row side by side, so each later
-    /// group's check reads them and no row's plan. 0 where the row holds no plan, its group is of
-    /// another kind, or it was not checked, and 0 asks the host for a port of its own, which no
-    /// row shares.
-    #[cfg(feature = "multicast-beside-unicast")]
-    ports: [Cell<u16>; crate::arena::GROUP_FACES],
 }
 
 /// The endpoints of the session's groups, as written, by the config's row of each: what a member's
@@ -451,11 +444,7 @@ impl<
                 break;
             }
         }
-        Self {
-            rows: table,
-            #[cfg(feature = "multicast-beside-unicast")]
-            ports: [const { Cell::new(0) }; crate::arena::GROUP_FACES],
-        }
+        Self { rows: table }
     }
 
     /// The row of the config's group `row`; `None` past the table.
@@ -499,26 +488,6 @@ impl<
             // SAFETY: as in `Self::plan`: the table is borrowed unique.
             unsafe { *slot.plan.get() = Some(plan) };
         }
-    }
-
-    /// Keep the UDP port the plan of the group of `row` states, and name the first earlier row
-    /// that kept the same: two groups on one port, which links that do not read where each
-    /// datagram was sent cannot tell apart. Port 0 asks the host for a port of its own, so it is
-    /// shared with no row. The open asks it of each group in the config's order, so each earlier
-    /// row's port is kept, 0 for one whose plan was refused. Out of the open's body.
-    #[cfg(feature = "multicast-beside-unicast")]
-    #[inline(never)]
-    pub(super) fn keep_port(&self, row: usize) -> Option<usize> {
-        let port = self
-            .plan(row)
-            .and_then(|plan| plan.locator().udp())
-            .map_or(0, |group| group.group().port());
-        let (kept, earlier) = self.ports.get(..=row)?.split_last()?;
-        kept.set(port);
-        if port == 0 {
-            return None;
-        }
-        earlier.iter().position(|kept| kept.get() == port)
     }
 
     /// The handle on the row of the config's group `row`; `None` past the table.
