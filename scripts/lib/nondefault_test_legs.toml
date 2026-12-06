@@ -1593,16 +1593,23 @@
 "wz-capi-coop:tests::router_role:::240be29a local-queryable" = ""
 "wz-capi-coop:tests::router_role:::240be29a router" = ""
 
-# A node refused the key ids every node shares and a key-wire form other than `declared`.
-"wz-capi-coop:tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused:0d4f52c6" = "wz-capi-coop|hook|tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused|"
-"wz-capi-coop:tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused:0d4f52c6 router" = ""
-"wz-capi-coop:tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused:0d4f52c6 shared-key-ids" = ""
+# A node refused only the `shared` key-wire form, which names keys by the dictionary's ids,
+# and opened under `declared` or `literal`, with the dictionary or without it.
+"wz-capi-coop:tests::router_role::a_node_is_refused_only_a_form_that_names_keys_by_shared_ids:0d4f52c6" = "wz-capi-coop|hook|tests::router_role::a_node_is_refused_only_a_form_that_names_keys_by_shared_ids|"
+"wz-capi-coop:tests::router_role::a_node_is_refused_only_a_form_that_names_keys_by_shared_ids:0d4f52c6 router" = ""
+"wz-capi-coop:tests::router_role::a_node_is_refused_only_a_form_that_names_keys_by_shared_ids:0d4f52c6 shared-key-ids" = ""
 
 # A node's own gossip (`gossip`): the peers its router's link-state names, dialled as its
 # autoconnect admits, and its ports named in the lists it sends.
 "wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f" = "wz-capi-coop|hook|tests::router_role::node_autoconnect::|"
 "wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f gossip" = ""
 "wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f router" = ""
+
+# A node that holds the dictionary (`shared-key-ids`) reads a peer's put named by its ids, on a
+# face it took and on one it dialled, and one without the dictionary routes none of them.
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6" = "wz-capi-coop|hook|tests::router_role::node_shared_key_ids::|"
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 router" = ""
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 shared-key-ids" = ""
 
 # A node's traffic policy installed on its router (`interceptors`): what a face reads judged by
 # the ingress rules before it is routed, what the router sends on a face by the egress rules.
@@ -3218,6 +3225,7 @@
 "wz-router-core:*:b9786d2c routing-token-tables" = ""
 "wz-router-core:*:b9786d2c session-extauth" = ""
 "wz-router-core:*:b9786d2c session-extshm" = ""
+"wz-router-core:*:b9786d2c shared-key-ids" = ""
 "wz-router-core:*:b9786d2c time-hlc" = ""
 "wz-router-core:*:b9786d2c transport-batching" = ""
 "wz-router-core:*:b9786d2c transport-fragmentation" = ""
