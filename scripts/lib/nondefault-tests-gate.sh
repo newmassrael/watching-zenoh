@@ -1471,6 +1471,12 @@ engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # the readers waiting for it.
     "wz-capi-coop|hook|listen,query,queryable,read-team|team"
     "wz-capi-coop|hook|listen,query,queryable,read-team|engine::seat::tests::"
+    # The whole of `tests::listen_host` in the team's form, as it ships in the zenoh-c preset: the
+    # passes on the kept set and a round trip's cost hold there too, and a thread of the team that
+    # watches the face it stepped gives it back at its due, the stop and the close. The watches'
+    # own record of who watches and who recalls is `engine::watch`.
+    "wz-capi-coop|hook|listen,query,queryable,read-team|tests::listen_host::"
+    "wz-capi-coop|hook|listen,query,queryable,read-team|engine::watch::"
     # The same team in the one-lock form, which keeps the read correct and steps no face in
     # parallel: two peers' callbacks in turn, both heard.
     "wz-capi-coop|hook|@env:WZ_COOP_VALUE_LOCKS=off,listen,query,queryable,read-team|in_the_one_lock_form_a_read_team"
