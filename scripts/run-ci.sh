@@ -3007,6 +3007,10 @@ layer_c0_test_discipline() {
     # crates and the libraries' features that reach them, read off the manifests, only falling.
     _runci_leg tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --selftest
     _runci_leg tokio_exit_ratchet --after tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --check
+    # The row tables (scripts/lib/row_table.py): the reader's fixtures, then every table of the tree
+    # in the form its readers take.
+    _runci_leg row_table.selftest -- python3 scripts/lib/row_table.py --selftest
+    _runci_leg row_table --after row_table.selftest -- python3 scripts/lib/row_table.py --check
     # Its performance rule (A5): a build's default moves to the cooperative engine only with every
     # cell of its swap measured on both engines and held.
     _runci_leg engine_swap_perf_gate.selftest --after tokio_exit_ratchet.selftest -- python3 scripts/lib/engine_swap_perf_gate.py --selftest

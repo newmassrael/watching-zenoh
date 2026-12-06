@@ -63,7 +63,10 @@ import sys
 from typing import Callable, NamedTuple, Optional
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-LEGS_FILE = "scripts/lib/nondefault-tests-gate.sh"
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import row_table  # noqa: E402 -- after the path insert
+
+LEGS_FILE = row_table.LEGS_TABLE
 
 #: The crates whose every non-default feature must be turned on by a leg or excused by a row.
 GOVERNED: tuple[str, ...] = (
@@ -141,8 +144,8 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         (
             ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/group"'),
             (
-                "scripts/lib/nondefault-tests-gate.sh",
-                '"wz-capi-coop|hook|app-transport,group|tests::group::"',
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::group:::65bc6508 group" = ""',
             ),
         ),
     ),
@@ -154,8 +157,8 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         (
             ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/query"'),
             (
-                "scripts/lib/nondefault-tests-gate.sh",
-                '"wz-capi-coop|hook|app-transport,group,query,queryable|tests::group::"',
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::group:::5925a59e query" = ""',
             ),
         ),
     ),
@@ -167,8 +170,8 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         (
             ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/queryable"'),
             (
-                "scripts/lib/nondefault-tests-gate.sh",
-                '"wz-capi-coop|hook|app-transport,group,query,queryable|tests::group::"',
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::group:::5925a59e queryable" = ""',
             ),
         ),
     ),
@@ -180,8 +183,8 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         (
             ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/transport-compression"'),
             (
-                "scripts/lib/nondefault-tests-gate.sh",
-                '"wz-capi-coop|hook|connectivity,listen,transport-compression|tests::compression::"',
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::compression:::259c0c9b transport-compression" = ""',
             ),
         ),
     ),
@@ -193,8 +196,8 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         (
             ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/transport-shm"'),
             (
-                "scripts/lib/nondefault-tests-gate.sh",
-                '"wz-capi-coop|hook|connectivity,listen,transport-shm|tests::shared_memory::"',
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::shared_memory:::65ef5be8 transport-shm" = ""',
             ),
         ),
     ),
@@ -206,8 +209,8 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         (
             ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/shared-key-ids"'),
             (
-                "scripts/lib/nondefault-tests-gate.sh",
-                '"wz-capi-coop|hook|listen,liveliness,liveliness-get,query,queryable,shared-key-ids|tests::shared_key_ids::"',
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::shared_key_ids:::da050f60 shared-key-ids" = ""',
             ),
         ),
     ),
@@ -274,26 +277,12 @@ def closure(features: dict[str, list[str]], start: list[str]) -> set[str]:
 
 
 def legs(text: str) -> list[Leg]:
-    """The rows of the `LEGS=(...)` table, a backslash-newline joining a row's lines as bash does."""
-    m = re.search(r"(?m)^LEGS=\($(.*?)^\)$", text, re.S)
-    if m is None:
-        raise ValueError(f"no LEGS=( ... ) table in {LEGS_FILE}")
-    body = re.sub(r"\\\n", "", m.group(1))
+    """The legs of the table of legs, as `row_table.legs` reads them; `ValueError` where it is none."""
     out: list[Leg] = []
-    for line in body.splitlines():
-        row = line.strip()
-        if not row.startswith('"'):
-            continue
-        fields = row[1 : row.rindex('"')].split("|")
-        if len(fields) < 3:
-            raise ValueError(f"a LEGS row of fewer than three fields: {row}")
+    for leg in row_table.legs(row_table.parse(text)):
         # An `@env:NAME=VALUE` token sets the leg's environment and turns no feature on.
-        names = [
-            f for f in re.sub(r"\s", "", fields[2]).split(",") if f and not f.startswith("@env:")
-        ]
-        out.append(
-            Leg(fields[0], tuple(n for n in names if n != "-default"), "-default" in names)
-        )
+        names = [t for t in leg.tokens if not t.startswith("@env:")]
+        out.append(Leg(leg.package, tuple(n for n in names if n != "-default"), "-default" in names))
     return out
 
 
@@ -585,7 +574,7 @@ q = []
 
 
 def _legs(*rows: str) -> str:
-    return "#!/usr/bin/env bash\nLEGS=(\n" + "\n".join(rows) + "\n)\n\nSKIPS=(\n)\n"
+    return row_table.legs_text(list(rows))
 
 
 def selftest() -> int:
@@ -605,10 +594,10 @@ def selftest() -> int:
     except ValueError:
         pass
 
-    table = legs(_legs('    "a|hook|\\', "        z,\\", '        w|mod::"', '    "b|hook|q|"'))
-    expect("a row over lines", table[0] == Leg("a", ("z", "w"), False), table)
-    expect("-default is a flag", legs(_legs('    "a|hook|-default,y|"'))[0].no_default, "")
-    env_leg = legs(_legs('    "a|lane|@env:WZ_X_ALLOWS_ON=off,y|"'))[0]
+    table = legs(_legs("a|hook|z,w|mod::", "b|hook|q|"))
+    expect("a leg's features are its token rows", table[0] == Leg("a", ("w", "z"), False), table)
+    expect("-default is a flag", legs(_legs("a|hook|-default,y|"))[0].no_default, "")
+    env_leg = legs(_legs("a|lane|@env:WZ_X_ALLOWS_ON=off,y|"))[0]
     expect("an @env: token is no feature", env_leg == Leg("a", ("y",), False), env_leg)
 
     gov = ("a",)
@@ -617,26 +606,26 @@ def selftest() -> int:
         "crates/b/Cargo.toml": _B,
         "lane.txt": "the lane runs a with feature w",
     }
-    clean = _legs('    "a|hook|z,w|"', '    "b|hook|q|"')
+    clean = _legs("a|hook|z,w|", "b|hook|q|")
     report = verdict(_fake({**files, LEGS_FILE: clean}), gov, {})
     expect("the clean tree passes", report.findings == [], report.findings)
     want = ["a: 3 non-default, 3 turned on by a leg, 0 forward, 0 lane, 0 gap"]
     expect("the summary counts", report.summary == want, report.summary)
 
-    report = verdict(_fake({**files, LEGS_FILE: _legs('    "a|hook|y|"', '    "b|hook|q|"')}), gov, {})
+    report = verdict(_fake({**files, LEGS_FILE: _legs("a|hook|y|", "b|hook|q|")}), gov, {})
     both = any("a / z" in f for f in report.findings) and any("a / w" in f for f in report.findings)
     expect("a feature in no leg fails", both, report.findings)
     expect("a covered one does not", not any("a / y:" in f for f in report.findings), report.findings)
 
-    report = verdict(_fake({**files, LEGS_FILE: _legs('    "a|hook|z,w,nope|"')}), gov, {})
+    report = verdict(_fake({**files, LEGS_FILE: _legs("a|hook|z,w,nope|")}), gov, {})
     expect("a leg naming an undeclared feature fails", any("`nope`" in f for f in report.findings), report.findings)
 
-    dep_leg = _legs('    "a|hook|z,w,b/q|"', '    "b|hook|q|"')
+    dep_leg = _legs("a|hook|z,w,b/q|", "b|hook|q|")
     report = verdict(_fake({**files, LEGS_FILE: dep_leg}), gov, {})
     expect("a dependency's declared feature passes", report.findings == [], report.findings)
-    report = verdict(_fake({**files, LEGS_FILE: _legs('    "a|hook|z,w,b/nope|"', '    "b|hook|q|"')}), gov, {})
+    report = verdict(_fake({**files, LEGS_FILE: _legs("a|hook|z,w,b/nope|", "b|hook|q|")}), gov, {})
     expect("a dependency's undeclared feature fails", any("`b/nope`" in f for f in report.findings), report.findings)
-    report = verdict(_fake({**files, LEGS_FILE: _legs('    "a|hook|z,w,c/q|"', '    "b|hook|q|"')}), gov, {})
+    report = verdict(_fake({**files, LEGS_FILE: _legs("a|hook|z,w,c/q|", "b|hook|q|")}), gov, {})
     expect("a crate it does not depend on fails", any("`c/q`" in f for f in report.findings), report.findings)
     expect("a dev table names a dependency", _depends_on("[dev-dependencies]\nb = \"1\"\n", "b"), "")
     expect("a dependency's own table names it", _depends_on("[dependencies.b]\npath = \"../b\"\n", "b"), "")
@@ -645,12 +634,12 @@ def selftest() -> int:
     report = verdict(_fake({**files, LEGS_FILE: _legs()}), gov, {})
     expect("an empty table fails", any("no leg" in f for f in report.findings), report.findings)
 
-    no_w = _legs('    "a|hook|z|"', '    "b|hook|q|"')
+    no_w = _legs("a|hook|z|", "b|hook|q|")
     fwd = {("a", "w"): Exemption("forward", "it forwards")}
     report = verdict(_fake({**files, LEGS_FILE: no_w}), gov, fwd)
     expect("a forward whose target a leg turns on passes", report.findings == [], report.findings)
 
-    report = verdict(_fake({**files, LEGS_FILE: _legs('    "a|hook|y|"')}), gov, {("a", "z"): fwd[("a", "w")], ("a", "w"): fwd[("a", "w")]})
+    report = verdict(_fake({**files, LEGS_FILE: _legs("a|hook|y|")}), gov, {("a", "z"): fwd[("a", "w")], ("a", "w"): fwd[("a", "w")]})
     expect("a forward whose target no leg turns on fails", any("forwards to b/q" in f for f in report.findings), report.findings)
 
     sited = _fake({**files, LEGS_FILE: no_w}, {"a": [("crates/a/src/lib.rs", '#[cfg(feature = "w")]\nfn f() {}\n')]})
@@ -682,7 +671,7 @@ def selftest() -> int:
     report = verdict(_fake({**files, LEGS_FILE: no_w}), gov, {("a", "w"): Exemption("maybe", "r")})
     expect("an unknown kind fails", any("none of" in f for f in report.findings), report.findings)
 
-    defaultless = _legs('    "a|hook|-default,y,z,w|"', '    "b|hook|q|"')
+    defaultless = _legs("a|hook|-default,y,z,w|", "b|hook|q|")
     report = verdict(_fake({**files, LEGS_FILE: defaultless}), gov, {})
     expect("a -default leg still covers what it names", report.findings == [], report.findings)
 

@@ -136,6 +136,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import runci_plan  # noqa: E402  (a sibling: the dispatch table, read one way)
 import plan_store  # noqa: E402
+import row_table  # noqa: E402
 
 RUNCI = "scripts/run-ci.sh"
 #: The file whose ERE names the lines of a build log that carry an error: one statement of it.
@@ -3234,33 +3235,20 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
 
 LEGS_GATE = "scripts/lib/nondefault-tests-gate.sh"
 FEATURES_GATE = "scripts/lib/nondefault-features-gate.sh"
-_LEGS = re.compile(r"(?m)^LEGS=\($(.*?)^\)$", re.S)
 
 
 def leg_rows(text: str) -> list[tuple[str, str, list[str], str]]:
-    """The rows of a `LEGS=( ... )` table: (package, scope, feature tokens, filter), read as
-    `nondefault_feature_legs_gate.legs` reads them."""
-    m = _LEGS.search(text)
-    if m is None:
-        raise ValueError(f"no LEGS=( ... ) table in {LEGS_GATE}")
-    rows = []
-    for line in re.sub(r"\\\n", "", m.group(1)).splitlines():
-        row = line.strip()
-        if not row.startswith('"'):
-            continue
-        fields = row[1:row.rindex('"')].split("|")
-        if len(fields) < 3:
-            raise ValueError(f"a LEGS row of fewer than three fields: {row}")
-        tokens = [t for t in re.sub(r"\s", "", fields[2]).split(",") if t]
-        rows.append((fields[0].strip(), fields[1].strip(), tokens, re.sub(r"\s", "", fields[3]) if len(fields) > 3 else ""))
-    return rows
+    """The legs of the gate's table of legs (`row_table.LEGS_TABLE`): (package, scope, feature tokens,
+    filter), in key order, as `row_table.legs` reads them."""
+    return [(leg.package, leg.scope, list(leg.tokens), leg.filter)
+            for leg in row_table.legs(row_table.parse(text))]
 
 
 def legs_provider(tree: Tree, args: list, here: str) -> tuple[list, list]:
     """`nondefault-tests-gate.sh`: one `cargo test` in crates/ per leg it runs (every row with
     `--all-legs` or `--plan`, the `hook` rows with no argument), as its `leg_feature_args` and
     `leg_filter_args` spell it."""
-    text = tree.text(LEGS_GATE) or ""
+    text = tree.text(row_table.LEGS_TABLE) or ""
     calls: list[Call] = []
     unread: list[Unread] = []
     mode = args[0] if args else ""
@@ -4325,13 +4313,14 @@ def selftest() -> int:
     expect("a name is a function of the command", clip.name() == call(
         ["clippy", "--all-targets", "-p", "x", "--", "-D", "warnings"]).name())
 
-    legs_text = ('LEGS=(\n    # a comment\n    "wz-a|hook|f1, f2|--test=own"\n'
-                 '    "wz-a|lane|-default,@env:WZ_K=v,g|--test-target=it"\n    "wz-b|lane|h|mod::"\n)\n')
-    legs_tree = DictTree({**_FIXTURE_FILES, LEGS_GATE: legs_text})
+    legs_text = row_table.legs_text(["wz-a|hook|f2,f1|--test=own",
+                                     "wz-a|lane|-default,@env:WZ_K=v,g|--test-target=it",
+                                     "wz-b|lane|h|mod::"])
+    legs_tree = DictTree({**_FIXTURE_FILES, row_table.LEGS_TABLE: legs_text})
     calls, unread = legs_provider(legs_tree, ["--all-legs"], "here")
-    expect("LEGS rows as the gate spells them", [(c.env, c.argv) for c in calls] == [
-        ([], ["test", "-p", "wz-a", "--features", "f1,f2", "--test", "own"]),
+    expect("the legs as the gate spells them", [(c.env, c.argv) for c in calls] == [
         (["WZ_K=v"], ["test", "-p", "wz-a", "--no-default-features", "--features", "g", "--test", "it"]),
+        ([], ["test", "-p", "wz-a", "--features", "f1,f2", "--test", "own"]),
         ([], ["test", "-p", "wz-b", "--features", "h"]),
     ] and unread == [], (calls, unread))
     calls, _ = legs_provider(legs_tree, [], "here")
