@@ -189,6 +189,14 @@ impl CoopSession {
             // that calls the callbacks, so a callback that blocks does not starve the lease.
             lease_beside_read: Some(LeaseBesideRead),
         };
+        // The key ids the configuration's `zext/key-ids` states, which a link names keys by where
+        // its form says so. The plan's document is zenoh's configuration alone, so they are read
+        // off the member. A build without the capability hands none, and the engine refuses any
+        // form but `declared` rather than open a session that names its keys otherwise.
+        #[cfg(feature = "shared-key-ids")]
+        let key_ids = OpenKeyIds::new(config.resolve_key_ids()?);
+        #[cfg(not(feature = "shared-key-ids"))]
+        let key_ids = OpenKeyIds::none();
         let PlannedOpen { config, policy, .. } =
             PlannedOpen::of(plan, choices).map_err(|refused| match refused {
                 PlanNotOpened::Refused(refusal) => open_document::refusal_error(refusal),
@@ -200,7 +208,7 @@ impl CoopSession {
             host::entropy(),
             config,
             policy,
-            OpenKeyIds::none(),
+            key_ids,
         )
         .map_err(|error| open_error(error, dialled))?;
         let drive = CoopEngine::into_drive(engine);
@@ -944,6 +952,91 @@ mod tests {
                 .target_peer(zid)
                 .callback(|_| {})
                 .wait(),
+        );
+    }
+
+    /// What a listener that holds no dictionary hears of a dialler's puts on `lab/rig/alpha`,
+    /// `lab/rig/gamma` and `lab/mark`, in that order, when the dialler holds a dictionary that
+    /// covers the first two and states `form` for the endpoint between them. Read once the last
+    /// key is heard, which the link carries after the two put before it.
+    #[cfg(feature = "shared-key-ids")]
+    fn heard_under(form: &str) -> std::collections::BTreeSet<String> {
+        const KEYS: [&str; 3] = ["lab/rig/alpha", "lab/rig/gamma", "lab/mark"];
+        let endpoint = format!("tcp/127.0.0.1:{}", free_port());
+        let quoted = format!(r#""{endpoint}""#);
+        let listener = crate::open(peer(&quoted, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
+        let (told, marked) = std::sync::mpsc::channel();
+        let told = std::sync::Mutex::new(told);
+        let keeping = heard.clone();
+        let subscriber = listener
+            .declare_subscriber("lab/**")
+            .callback(move |sample| {
+                let key = sample.key_expr().as_str().to_owned();
+                let last = key == KEYS[2];
+                keeping.lock().unwrap().insert(key);
+                if last {
+                    let _ = told.lock().unwrap().send(());
+                }
+            })
+            .wait()
+            .expect("declares");
+        let mut config = peer("", &quoted);
+        config
+            .insert_json5(
+                "zext/key-ids",
+                &format!(
+                    r#"{{ dictionary: [ {{ id: 40, key: "lab/rig" }}, {{ id: 41, key: "lab/rig/alpha" }} ],
+                          links: [ {{ locator: "{endpoint}", form: "{form}" }} ] }}"#
+                ),
+            )
+            .expect("the member takes an object");
+        let dialler = crate::open(config).wait().expect("the dialling peer opens");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            for key in KEYS {
+                dialler.put(key, "x").wait().expect("puts");
+            }
+            if marked.recv_timeout(Duration::from_millis(100)).is_ok() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{} never heard under {form}",
+                KEYS[2]
+            );
+        }
+        subscriber.undeclare().wait().expect("undeclares");
+        let heard = heard.lock().unwrap().clone();
+        heard
+    }
+
+    /// Under `shared` the dialler names the two keys the dictionary covers by their ids, which the
+    /// listener has no dictionary to read, and the uncovered one by its text: the listener hears
+    /// that one alone. Turned red by an open that does not hand the engine the document's key ids,
+    /// whose links then name every key by its declaration.
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn a_put_names_a_covered_key_by_its_id_on_a_shared_link() {
+        assert_eq!(
+            heard_under("shared"),
+            std::collections::BTreeSet::from(["lab/mark".to_owned()]),
+            "the covered keys went by their ids"
+        );
+    }
+
+    /// CONTROL: under `literal` every key goes as its text and the listener hears all three, so
+    /// the silence above is the form's and not a harness that delivers nothing.
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn a_put_names_every_key_by_its_text_on_a_literal_link() {
+        assert_eq!(
+            heard_under("literal"),
+            ["lab/mark", "lab/rig/alpha", "lab/rig/gamma"]
+                .map(str::to_owned)
+                .into(),
         );
     }
 

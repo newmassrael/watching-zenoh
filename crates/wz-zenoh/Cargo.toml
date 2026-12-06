@@ -121,7 +121,13 @@ open-policies = ["engine-tokio"]
 # the dictionary and the key-wire form of one endpoint apart from the session's, which the open
 # hands its session. No item of the surface; off by default because a stock peer cannot read a key
 # named by an id it never saw declared, and a build without it refuses the member at the open.
-shared-key-ids = ["engine-tokio", "wz-capi-core?/shared-key-ids", "wz-session-core?/shared-key-ids"]
+# Either engine names a link's keys by the dictionary, so it selects neither, and a build with no
+# engine refuses it (`build.rs`).
+shared-key-ids = [
+    "wz-capi-core?/shared-key-ids",
+    "wz-capi-coop?/shared-key-ids",
+    "wz-session-core?/shared-key-ids",
+]
 # `transport_tcp` is what gives the configuration its default listening endpoints (`tcp/[::]:7447`
 # for a router, `tcp/[::]:0` for a peer), as it does upstream; the engine carries the link always.
 transport_tcp = ["zenoh-config/transport_tcp"]

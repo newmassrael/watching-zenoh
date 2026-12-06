@@ -110,10 +110,10 @@
         "atomic-publish",
         "default",
         "engine-tokio",
-        "open-policies",
-        "shared-key-ids"
+        "open-policies"
       ],
       "forward": [
+        "shared-key-ids",
         "shared-memory",
         "tracing-instrument",
         "transport_quic",
