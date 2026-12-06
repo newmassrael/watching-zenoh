@@ -215,6 +215,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.pin_and_call(held, Handed::Token(sample), &mut fan, past_close);
     }
 
+    /// Hand the session's own token `sample` tells of, declared or retracted on this thread, to each
+    /// of its own liveliness subscribers it reaches, by the walk a peer's token takes
+    /// ([`Self::hand_peer_token`]), behind no link, so every subscriber's links admit it: zenoh's
+    /// session hears its own token back from its tables as it hears a peer's
+    /// (`zenoh/src/api/session.rs` @ `zenoh_protocol::network::DeclareBody::DeclareToken(m) => {`),
+    /// where zenoh-pico's tells its own subscribers nothing, so only a session whose ABI tells
+    /// them (`CoopConfig::liveliness_to_self`) tells them. A closed session tells nobody.
+    #[cfg(feature = "liveliness-to-self")]
+    pub(super) fn hand_own_token(&self, sample: LivelinessSample<'_>) {
+        let mut fan = PinnedFanOut::token(sample.keyexpr, false);
+        let Some(held) = self.live() else {
+            return;
+        };
+        self.pin_and_call(held, Handed::Token(sample), &mut fan, false);
+    }
+
     /// Hand the tokens the session already knows to the liveliness subscriber `handle` names, the
     /// history its declaration is owed (`CoopEngine::hand_history`), one at a time by the one
     /// hand-out every sample and token takes ([`Self::call_pinned`]): under the session's lock the
@@ -248,12 +264,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 else {
                     break;
                 };
-                let Some((at, token_id, text)) = registry::next_history_token(
+                // The session's own tokens follow its peers' where the ABI tells them to it.
+                #[cfg(feature = "liveliness-to-self")]
+                let next = registry::next_history_or_own_token(
                     &core.0.session.app,
                     &core.0.session.faces,
                     u64::from(id),
                     cursor,
-                ) else {
+                    core.0.engine.config.liveliness_to_self.is_some(),
+                );
+                #[cfg(not(feature = "liveliness-to-self"))]
+                let next = registry::next_history_token(
+                    &core.0.session.app,
+                    &core.0.session.faces,
+                    u64::from(id),
+                    cursor,
+                );
+                let Some((at, token_id, text)) = next else {
                     break;
                 };
                 key.clear();
@@ -389,6 +416,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         }
                         #[cfg(not(feature = "queryable"))]
                         ListenerCall::Queries(call) => match call {},
+                        // A fan reaches no listener's row either.
+                        ListenerCall::Matching(call) => {
+                            // SAFETY: the call was begun on its row by the pin and is ended once,
+                            // with no lock held.
+                            unsafe { call.finish() }
+                        }
                     };
                     // A row undeclared while this call ran is let go of as its last call ends.
                     self.entity_call_ended(end);

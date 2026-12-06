@@ -155,7 +155,6 @@ fn matching_sink(closure: z_owned_closure_matching_status_t) -> crate::session::
 ///
 /// # Safety
 /// [`crate::callbacks::PicoMatching::c`]'s.
-#[cfg(not(feature = "engine-tokio"))]
 #[inline(always)]
 unsafe fn held_matching(
     call: Option<wz_capi_port::CCall>,
@@ -164,22 +163,6 @@ unsafe fn held_matching(
 ) -> crate::session::Matching {
     // SAFETY: the caller's.
     unsafe { crate::callbacks::PicoMatching::c(call, context, drop, None) }
-}
-
-/// A C matching closure's parts as the tokio engine's row holds them: the port's sink, with the
-/// matching marshal beside them.
-///
-/// # Safety
-/// `wz_capi_port::MatchingSink::c`'s, with `marshal_matching` as its marshal.
-#[cfg(feature = "engine-tokio")]
-#[inline(always)]
-unsafe fn held_matching(
-    call: Option<wz_capi_port::CCall>,
-    context: *mut c_void,
-    drop: Option<wz_capi_port::CDrop>,
-) -> crate::session::Matching {
-    // SAFETY: the caller's.
-    unsafe { wz_capi_port::MatchingSink::c(marshal_matching, call, context, drop, None) }
 }
 
 /// Owned matching listener (pico `z_owned_matching_listener_t`, 24 B measured).
@@ -609,17 +592,17 @@ mod tests {
         assert_eq!(DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
     }
 
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     static LISTENER_DROPS: core::sync::atomic::AtomicUsize =
         core::sync::atomic::AtomicUsize::new(0);
 
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     unsafe extern "C" fn count_listener_drop(_context: *mut c_void) {
         LISTENER_DROPS.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
     }
 
     /// A matching closure that calls nothing and counts its drop.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     fn counted_closure() -> z_owned_closure_matching_status_t {
         z_owned_closure_matching_status_t {
             context: core::ptr::null_mut(),
@@ -637,7 +620,7 @@ mod tests {
     /// undeclaration that leaves the closure held, a publisher whose undeclaration leaves a
     /// listener standing, or a listener's row that answers what the engine found
     /// (`crate::entity_handle::undeclare_code` reading no listener's tag).
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_listeners_handle_holds_its_engine_and_its_filter_retires_the_rest() {
         use crate::abi::z_loaned_keyexpr_t;

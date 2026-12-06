@@ -230,8 +230,9 @@ impl CopiedLane {
             return None;
         };
         scratch.clear();
-        scratch.extend_from_slice(&self.area[head.offset..head.offset + head.bytes]);
-        self.meta[head.index].take()
+        let end = head.offset.checked_add(head.bytes)?;
+        scratch.extend_from_slice(self.area.get(head.offset..end)?);
+        self.meta.get_mut(head.index)?.take()
     }
 
     /// The callback for the head sample has run: its charges come back.
@@ -272,19 +273,44 @@ impl CopiedLane {
         meta: SampleMeta,
     ) -> Result<(), Refusal> {
         let reservation = self.lane.reserve(total)?;
-        let (index, mut at) = (reservation.index(), reservation.offset());
-        for part in parts.into_iter().flatten() {
-            self.area[at..at + part.len()].copy_from_slice(part);
-            at += part.len();
+        let index = reservation.index();
+        // The reservation is the lane's word that the bytes from its offset and its event slot are
+        // this sample's; one the area or the records do not hold is given back, the sample refused.
+        if !self.copy_in(reservation.offset(), parts) || self.meta.get(index).is_none() {
+            self.lane.cancel(reservation);
+            return Err(Refusal::BytesFull);
         }
-        self.meta[index] = Some(meta);
+        self.set_meta(index, Some(meta));
         // One callback: the lane is one subscription's. A refusal here can only be the callback
         // budget, which the event bound reaches first unless a snapshot states it lower.
         if let Err(why) = self.lane.publish(reservation, 1) {
-            self.meta[index] = None;
+            self.set_meta(index, None);
             return Err(why);
         }
         Ok(())
+    }
+
+    /// Copy `parts` one after another into the area from `at`: `false`, with what fitted
+    /// written, when they run past the area.
+    fn copy_in(&mut self, mut at: usize, parts: [Option<&[u8]>; 4]) -> bool {
+        for part in parts.into_iter().flatten() {
+            let Some(end) = at.checked_add(part.len()) else {
+                return false;
+            };
+            let Some(place) = self.area.get_mut(at..end) else {
+                return false;
+            };
+            place.copy_from_slice(part);
+            at = end;
+        }
+        true
+    }
+
+    /// The record of the event slot `index`, which the lane's reservation named.
+    fn set_meta(&mut self, index: usize, meta: Option<SampleMeta>) {
+        if let Some(slot) = self.meta.get_mut(index) {
+            *slot = meta;
+        }
     }
 
     /// Write a held sample, which `fits` said the lane has room for.
@@ -319,7 +345,7 @@ impl CopiedLane {
             let Some(index) = self.lane.evict_latest() else {
                 return;
             };
-            if let Some(taken) = self.meta[index].take() {
+            if let Some(taken) = self.meta.get_mut(index).and_then(Option::take) {
                 self.lose(taken.reliability);
             }
         }
@@ -358,7 +384,7 @@ fn parts_of<'a>(bytes: &'a [u8], meta: &SampleMeta) -> Parts<'a> {
         key,
         payload,
         attachment,
-        schema: meta.schema.map(|len| &rest[..len]),
+        schema: meta.schema.and_then(|len| rest.get(..len)),
     }
 }
 
@@ -441,6 +467,20 @@ mod tests {
         let n = u16::from_le_bytes([payload[0], payload[1]]);
         lane.complete();
         Some(n)
+    }
+
+    /// Parts that run past the byte area are not written past it: the copy says so, and the lane
+    /// gives its reservation back rather than panic. Turned red by a copy that slices past the area
+    /// or adds past the address space.
+    #[test]
+    fn a_copy_past_the_area_says_so() {
+        let mut lane = CopiedLane::new(&SessionLimits::defaults());
+        let end = lane.area.len();
+        assert!(lane.copy_in(end - 2, [Some(&b"ab"[..]), None, None, None]));
+        assert_eq!(&lane.area[end - 2..], b"ab");
+        assert!(!lane.copy_in(end - 2, [Some(&b"ab"[..]), Some(&b"c"[..]), None, None]));
+        assert!(!lane.copy_in(usize::MAX, [Some(&b"a"[..]), None, None, None]));
+        assert!(lane.copy_in(end, [None, Some(&b""[..]), None, None]));
     }
 
     /// A sample goes into the lane with every part it holds and comes out of it the same: the key,

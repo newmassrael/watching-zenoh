@@ -831,12 +831,7 @@ pub(crate) mod tests {
 
     /// The doors over sessions of the cooperative engine, opened from configs that state the
     /// session's `entity-link-restriction` and the entities the tests hold.
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "config-policy",
-        feature = "config-limits"
-    ))]
+    #[cfg(all(feature = "peer", feature = "config-policy", feature = "config-limits"))]
     pub(crate) mod sessions {
         use core::ffi::{c_void, CStr};
         use core::sync::atomic::{AtomicUsize, Ordering};

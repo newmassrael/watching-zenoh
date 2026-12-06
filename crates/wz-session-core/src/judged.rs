@@ -238,8 +238,10 @@ impl<'a> JudgedFacts<'a> {
 
     /// These facts, naming `literal` as the message's key: the literal a group member's own alias
     /// resolves to (`multicast-declarations`), which a policy judges in place of an alias it holds
-    /// no table for, as the owned form judged the member's key rewritten to its literal.
-    #[cfg(feature = "multicast-declarations")]
+    /// no table for, as the owned form judged the member's key rewritten to its literal, and the
+    /// literal a link's own declaration names, which the link's egress gate is handed in place of
+    /// the id it sends.
+    #[cfg(any(feature = "multicast-declarations", wz_egress_gate))]
     pub fn with_literal_key<'b>(self, literal: &'b str) -> JudgedFacts<'b>
     where
         'a: 'b,
@@ -252,6 +254,45 @@ impl<'a> JudgedFacts<'a> {
                 senders: false,
             }),
             ..shorter
+        }
+    }
+
+    /// The facts of a message a link sends written from its parts, with no message built to read
+    /// them off: its kind, the key it names as it is sent, and its frame's reliability. What a
+    /// data message carries beside its key is added by [`Self::carrying`].
+    #[cfg(all(
+        wz_egress_gate,
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest"
+        )
+    ))]
+    pub(crate) fn of_sent(kind: JudgedKind, key: Option<JudgedKey<'a>>, reliable: bool) -> Self {
+        Self {
+            key,
+            ..Self::bare(kind, reliable)
+        }
+    }
+
+    /// These facts, of a data message sent from its parts, with the QoS it carries, its payload's
+    /// bytes and its attachment, measured only by a build that reads attachments, as
+    /// [`Self::attachment_len`] says.
+    #[cfg(all(wz_egress_gate, any(feature = "codec-push", feature = "codec-request")))]
+    pub(crate) fn carrying(self, qos: QosLevel, payload_len: usize, attachment: &[u8]) -> Self {
+        #[cfg(not(feature = "attachment-bytes"))]
+        let _ = attachment;
+        Self {
+            qos: Some(qos),
+            payload_len,
+            #[cfg(feature = "attachment-bytes")]
+            attachment_len: attachment.len(),
+            #[cfg(not(feature = "attachment-bytes"))]
+            attachment_len: 0,
+            ..self
         }
     }
 
@@ -290,7 +331,7 @@ impl<'a> JudgedFacts<'a> {
     }
 
     #[cfg(feature = "codec-push")]
-    fn of_push(push: &'a crate::wire::PushOwned, reliable: bool) -> Self {
+    pub(crate) fn of_push(push: &'a crate::wire::PushOwned, reliable: bool) -> Self {
         use wz_codecs::push::PushOwnedVariant as B;
         let (arm, payload_len, attachment_len) = match &push.body {
             B::CodecZenohMsgPut(put) => (

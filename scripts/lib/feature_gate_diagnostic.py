@@ -406,14 +406,16 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "swaps the private reader and writer of an address's text behind public paths that "
             "exist in every build, which the census re-derives every run"
         ),
-        # A build of the pico ABI on the tokio engine (`wz-capi-pico`'s `engine-tokio` forwards
-        # it): the generated domain and default of each policy that engine runs one way read it as
-        # `cfg!(feature = ..)`, a boolean that holds the policy at that value. The public paths a
-        # document is selected through exist in every build.
-        "fixed-by-engine-tokio": (
-            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
-            "appears only as `cfg!(feature = ..)` in the generated domain and default of the "
-            "policies the tokio engine runs one way, which the census re-derives every run"
+        # The QoS a link's egress gate may give what it admits. Its condition is stated once in
+        # the build script, as the build cfg `wz_egress_qos` beside `wz_egress_gate` (`build.rs`),
+        # so no `#[cfg]` in the package names the feature: what that cfg gates is the private
+        # `with_qos`, the variant `EgressVerdict::AdmitWith` of a type every gated build has, and
+        # the statements of the sends that write a message with the QoS it names.
+        "egress-qos-overwrite": (
+            "no `#[cfg]` in this package names this feature; its condition is the build cfg "
+            "`wz_egress_qos` (`build.rs`), which gates a private function, one variant of "
+            "`EgressVerdict` and statements of the sends that apply it, which the census "
+            "re-derives every run"
         ),
     } | {
         # The carriers of a capability a policy turns on (`carries-<capability>`): each is read

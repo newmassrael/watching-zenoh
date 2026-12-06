@@ -19,7 +19,7 @@
 //! `replay_publisher`); here the build's own values are read and asserted. The profile is
 //! synthetic.
 
-#![cfg(all(feature = "replay-cache", feature = "engine-tokio", feature = "peer"))]
+#![cfg(all(feature = "replay-cache", feature = "peer"))]
 
 use std::ffi::{c_void, CStr, CString};
 use std::sync::{Arc, Mutex};

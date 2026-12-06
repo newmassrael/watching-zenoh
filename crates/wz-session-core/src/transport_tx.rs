@@ -1101,7 +1101,21 @@ impl<W: crate::runtime_cell::WordCell> LentRecord<W> {
         Self { slot: W::new(0) }
     }
 
-    /// The word that names `slot` as held.
+    /// The word that names `slot` as held: written where a data send records its slot, read where
+    /// a send of open batches asks for it.
+    #[cfg(any(
+        feature = "transport-batching",
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    ))]
     fn word_of(slot: crate::link::TxSlot) -> u64 {
         u64::from(slot.0) + 1
     }
@@ -1174,7 +1188,7 @@ impl<W: crate::runtime_cell::WordCell> LentRecord<W> {
 
     /// Clear the record, with the slot it held.
     pub(crate) fn take(&self) -> Option<crate::link::TxSlot> {
-        // The word is a `u32` name plus one (`Self::word_of`), so the name fits.
+        // The word is a `u32` name plus one, so the name fits.
         let held = self
             .slot
             .load(core::sync::atomic::Ordering::Relaxed)
@@ -4338,10 +4352,11 @@ impl BatchTx {
     /// A conduit with nothing staged whose first frame on either channel is numbered
     /// `initial_sn`.
     fn numbered_from(initial_sn: u64) -> Self {
-        Self {
-            sn: ConduitTxSn::new(initial_sn),
-            ..Self::default()
-        }
+        // Seeded on the default conduit rather than written as a literal that takes the rest from
+        // it: a build with neither the stage nor the counts has no rest to take.
+        let mut batch = Self::default();
+        batch.sn.reset(initial_sn);
+        batch
     }
 
     /// The stage back to its initial state and the numbers to `initial_sn`, the counts kept.
@@ -5682,7 +5697,7 @@ impl BatchLendCounts {
 }
 
 /// R311y214 — one conduit's outbound Frame SN generator, SPLIT per reliability channel, held
-/// under the conduit's lock ([`BatchTx::sn`]). Both zenoh and zenoh-pico split the TX SN by
+/// under the conduit's lock (`BatchTx::sn`). Both zenoh and zenoh-pico split the TX SN by
 /// reliability even at one priority conduit: zenoh's non-QoS `TransportPriorityTx { reliable,
 /// best_effort }` still holds two generators (`io/zenoh-transport/src/common/priority.rs`), and
 /// pico's `_z_transport_tx_get_sn(ztc, reliability)` mints from `_sn_tx_reliable` /

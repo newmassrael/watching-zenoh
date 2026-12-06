@@ -199,6 +199,21 @@ pub enum SendWireError {
     /// downstream crates surface a non-exhaustive-match warning rather
     /// than silently rebind a prior variant.
     NoRoom,
+    /// The link's egress gate (`SessionLinkActions::set_egress_gate`) refused a message whose
+    /// sender waits for an answer to it over the link: a request, or the Interest of a liveliness
+    /// get. Nothing was emitted, and no answer will come over the link, so the sender ends its
+    /// wait on the link now, as upstream ends a refused request with its Final and a refused
+    /// current Interest with its rejection
+    /// (`zenoh/src/net/primitives/mux.rs` @ `face.reject_interest(interest_id);`). A send of any
+    /// other message the gate refuses answers as one that was sent.
+    ///
+    /// Present in every build, for the reason [`Self::NoRoom`] is: a session with no gate never
+    /// answers it.
+    ///
+    /// Variant ordering: appended at end so existing match arms in
+    /// downstream crates surface a non-exhaustive-match warning rather
+    /// than silently rebind a prior variant.
+    EgressRefused,
 }
 
 impl fmt::Display for SendWireError {
@@ -260,6 +275,10 @@ impl fmt::Display for SendWireError {
                 "send_wire: the session tries for room and the link had none \
                  now — no bytes were emitted and nothing was counted; send it \
                  again once the link has room",
+            ),
+            Self::EgressRefused => f.write_str(
+                "send_wire: the link's egress gate refused a message its sender waits for an \
+                 answer to — no bytes were emitted and no answer will come over the link",
             ),
         }
     }

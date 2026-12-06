@@ -2303,6 +2303,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sce-contract-observer"
+version = "0.1.0"
+
+[[package]]
 name = "sce-decimal"
 version = "0.1.0"
 
@@ -2351,6 +2355,7 @@ dependencies = [
  "heapless",
  "log",
  "portable-atomic",
+ "sce-contract-observer",
  "sce-forge-runtime",
  "sce-json-text",
  "sce-portable-bytes",
@@ -3944,6 +3949,7 @@ dependencies = [
  "wz-ext-pubsub",
  "wz-node-time",
  "wz-open-plan",
+ "wz-router-core",
  "wz-runtime-posix",
  "wz-runtime-tokio",
  "wz-runtime-tokio-test-support",
@@ -3996,6 +4002,7 @@ dependencies = [
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
+ "wz-ext-pubsub",
  "wz-open-plan",
  "wz-platform",
  "wz-routing-graph",
@@ -4027,14 +4034,13 @@ dependencies = [
  "base64",
  "getrandom 0.2.17",
  "libc",
- "tokio",
  "windows-sys 0.61.2",
  "wz-abi-stamp",
  "wz-app-frame",
  "wz-capi-coop",
- "wz-capi-core",
  "wz-capi-port",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-conformance-build",
  "wz-ext-pubsub",
  "wz-host-sync",
@@ -4324,7 +4330,6 @@ dependencies = [
  "wz-abi-stamp",
  "wz-auth",
  "wz-capi-dissect",
- "wz-capi-pico",
  "wz-capture",
  "wz-codecs",
  "wz-codegen-build",
@@ -4354,6 +4359,7 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "lwip-sys",
+ "sce-portable-bytes",
  "wz-link-lwip",
  "wz-runtime-core",
 ]
@@ -4565,6 +4571,7 @@ dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
+ "sce-portable-bytes",
  "wz-auth",
  "wz-heap",
  "wz-host-sync",
@@ -4624,6 +4631,7 @@ dependencies = [
  "rocksdb",
  "rustls-pemfile",
  "sce-forge-runtime",
+ "sce-portable-bytes",
  "sce-rust-runtime",
  "serde_json",
  "socket2",

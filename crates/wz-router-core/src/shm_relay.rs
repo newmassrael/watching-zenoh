@@ -28,7 +28,7 @@
 
 //!
 //! The relay is the router's; the resolver it holds chunks through is the engine's
-//! ([`RouterEngine::shm_resolver`](crate::router_engine::RouterEngine::shm_resolver)), as is the
+//! ([`RouterEngine::shm_resolver`]), as is the
 //! lock its passes are kept under.
 
 use alloc::boxed::Box;

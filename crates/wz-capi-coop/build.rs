@@ -96,6 +96,13 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     println!("cargo:rustc-check-cfg=cfg(wz_owed_let_go)");
+    println!("cargo:rustc-check-cfg=cfg(wz_own_snapshot)");
+    // A snapshot of a session whose own tokens answer it holds a leg on the session itself, and
+    // its place past the faces' in a get's column: where the build tells the session its own
+    // tokens (`liveliness-to-self`) and asks snapshots (`liveliness-get`).
+    if set("CARGO_FEATURE_LIVELINESS_TO_SELF") && set("CARGO_FEATURE_LIVELINESS_GET") {
+        println!("cargo:rustc-cfg=wz_own_snapshot");
+    }
     // A let-go is owed past the session's lock where a row leaves its tables under it with a call
     // of it, or its drop, still to come with no lock held, which a join of the session's let-goes
     // waits for: a periodic job's row (`ticker`) and a get's callback (`query`).
@@ -211,6 +218,8 @@ fn main() {
         "CARGO_FEATURE_INTEREST_ANSWER",
         "CARGO_FEATURE_REMOTE_DECLARATION_WATCH",
         "CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT",
+        // The ingress rules read the face's peer off its actions.
+        "CARGO_FEATURE_INTERCEPTORS",
         "CARGO_FEATURE_TRANSPORT_SHM",
     ]
     .into_iter()

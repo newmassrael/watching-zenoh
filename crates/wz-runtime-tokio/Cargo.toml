@@ -535,6 +535,8 @@ ext-pubsub-sample-miss-detection = [
 # advanced-pubsub @adv family (its own wire + KE namespace).
 ext-pubsub-group-membership = [
     "wz-session-core/ext-pubsub-group-membership",
+    # The publish options of the group's events, which every host of a group derives the same way.
+    "wz-ext-pubsub/group-events",
     "declare-subscriber",
     "query-queryable",
     "codec-response-final",
@@ -2258,6 +2260,10 @@ wz-session-core = { path = "../wz-session-core", features = ["alloc", "deferred-
 # `adminspace-core`, which every admin feature here composes.
 wz-admin = { path = "../wz-admin", default-features = false, optional = true }
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime" }
+# The generational slot index the generated buffer pools re-export (the reassembly and session rx pools): SCE ADR 0195 moved
+# `SlotIndex` out of each emitted pool into the SCE portable runtime, so every crate that
+# includes a pool names that runtime itself. No allocator and no default features.
+sce-portable-bytes = { path = "../../vendor/sce/backends/rust/portable-bytes", default-features = false }
 # The statechart runtime without its BasicHTTP event processor (`http-send`, one of the runtime's
 # defaults): no machine of this tree sends over HTTP and nothing here registers the processor's
 # transport, so the processor would be a callback slot in every engine and code no send reaches.

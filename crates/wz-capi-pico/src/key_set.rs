@@ -361,12 +361,7 @@ mod tests {
     }
 
     /// Sessions of the cooperative engine opened through `z_open`, which installs the gate.
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "config-policy",
-        feature = "config-limits"
-    ))]
+    #[cfg(all(feature = "peer", feature = "config-policy", feature = "config-limits"))]
     mod sessions {
         use core::ffi::CStr;
         use std::ffi::CString;

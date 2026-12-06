@@ -290,6 +290,17 @@ enum State {
     Retired,
 }
 
+impl State {
+    /// The state a walk looks for: a retired row's, or a live one's.
+    fn walked(retired: bool) -> Self {
+        if retired {
+            Self::Retired
+        } else {
+            Self::Live
+        }
+    }
+}
+
 /// One slot's metadata, apart from its row so the core reads no row.
 #[derive(Clone, Copy, Debug)]
 struct Meta {
@@ -1286,6 +1297,22 @@ pub trait SlotColumns<T> {
         find_row(meta, at.rows, stride, place, generation, retired_too)
     }
 
+    /// The next slot at or after `cursor` that holds a live row, or with `retired` a retired
+    /// one, the cursor moved past it, the set lending `lend`: its handle and the place of its row,
+    /// `stride` the bytes of a row's place (`next_row`).
+    fn next(
+        &self,
+        lend: Self::Lend,
+        stride: usize,
+        cursor: &mut usize,
+        retired: bool,
+    ) -> Option<(RawHandle, NonNull<u8>)> {
+        let at = self.at(lend);
+        // SAFETY: the metadata of the slots made, which the columns' borrow keeps from change.
+        let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
+        next_row(meta, at.rows, stride, cursor, State::walked(retired))
+    }
+
     /// Add a slot after every slot made to both columns, its row `None` and its metadata a free
     /// slot's: `false`, nothing added, when either column has no place for it.
     fn grow(&mut self, lend: Self::Lend) -> bool;
@@ -1433,6 +1460,23 @@ impl SpanCols {
         let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
         find_in(meta, at.rows, stride, place, generation, retired_too)
     }
+
+    /// [`SlotColumns::next`] of every table whose set lends it its rows, whatever their type: one
+    /// body, as [`Self::find`] is, which takes the columns from the set's handle and steps the walk
+    /// in one call, so a walk of such a table inlined in its caller is that call alone.
+    #[inline(never)]
+    fn next(
+        &self,
+        lend: SetHandle,
+        stride: usize,
+        cursor: &mut usize,
+        retired: bool,
+    ) -> Option<(RawHandle, NonNull<u8>)> {
+        let at = self.place(lend);
+        // SAFETY: the metadata of the slots made, which the columns' borrow keeps from change.
+        let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
+        next_in_slots(meta, at.rows, stride, cursor, State::walked(retired))
+    }
 }
 
 /// The columns of a slot map whose set lends it its rows, of rows `T` ([`SpanCols`]). The table
@@ -1504,6 +1548,16 @@ impl<T, const N: usize> SlotColumns<T> for SpanSlots<T, N> {
         // The rows lie in the set's block, reached from its handle and not through the table, so
         // the one body that reads them reaches them to change as well.
         self.cols.find(lend, stride, place, generation, retired_too)
+    }
+
+    fn next(
+        &self,
+        lend: SetHandle,
+        stride: usize,
+        cursor: &mut usize,
+        retired: bool,
+    ) -> Option<(RawHandle, NonNull<u8>)> {
+        self.cols.next(lend, stride, cursor, retired)
     }
 
     fn grow(&mut self, lend: SetHandle) -> bool {
@@ -1764,6 +1818,53 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
         )?;
         // SAFETY: the place of a live row of this table, reached through its mutable borrow.
         unsafe { row.cast::<Option<T>>().as_mut() }.as_mut()
+    }
+
+    /// The next live row at or after `cursor`, the cursor moved past it, `lend` what the table's
+    /// set lends it: [`SlotsRef::next_from`] of [`Self::lend_ref`] in one call, whose body is one
+    /// for every table of the lent and the region policies.
+    pub fn next_from_in(
+        &self,
+        lend: SlotsLend<T, N, P>,
+        cursor: &mut usize,
+    ) -> Option<(Handle<K>, &T)> {
+        self.next_lent(lend, cursor, false)
+    }
+
+    /// The next retired row at or after `cursor`, the cursor moved past it, `lend` what the
+    /// table's set lends it: [`SlotsRef::next_retired_from`] of [`Self::lend_ref`] in one call.
+    pub fn next_retired_from_in(
+        &self,
+        lend: SlotsLend<T, N, P>,
+        cursor: &mut usize,
+    ) -> Option<(Handle<K>, &T)> {
+        self.next_lent(lend, cursor, true)
+    }
+
+    /// Every live row, in slot order, `lend` what the table's set lends it: [`SlotsRef::iter`]
+    /// of [`Self::lend_ref`], each step one call ([`Self::next_from_in`]).
+    pub fn iter_in(&self, lend: SlotsLend<T, N, P>) -> impl Iterator<Item = (Handle<K>, &T)> + '_ {
+        let mut cursor = 0;
+        core::iter::from_fn(move || self.next_from_in(lend, &mut cursor))
+    }
+
+    /// The walk of [`Self::next_from_in`] and [`Self::next_retired_from_in`].
+    fn next_lent(
+        &self,
+        lend: SlotsLend<T, N, P>,
+        cursor: &mut usize,
+        retired: bool,
+    ) -> Option<(Handle<K>, &T)> {
+        loop {
+            let (handle, row) =
+                self.cols
+                    .next(lend, core::mem::size_of::<Option<T>>(), cursor, retired)?;
+            // SAFETY: the place of a slot this table made, whose `Option<T>` the table's borrow
+            // keeps from change.
+            if let Some(row) = unsafe { row.cast::<Option<T>>().as_ref() }.as_ref() {
+                return Some((handle.tag(), row));
+            }
+        }
     }
 
     /// The table's slots and rows to read and change, `lend` what its set lends it

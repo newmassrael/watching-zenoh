@@ -689,6 +689,32 @@ impl<'a> KeysLocked<'a> {
         })
     }
 
+    /// The key whose text lies at `text`, `len` bytes, one of its block's holders again, under the
+    /// hold this proves: the block is the one whose header lies just before the text, so a holder
+    /// apart from the rows keeps the text's address alone, as a loan names it, and no place of its
+    /// block beside it.
+    ///
+    /// # Safety
+    /// `text` and `len` are the text of a key of this arena ([`KeyRef::as_str`] of a key kept
+    /// apart by [`KeyRef::into_raw`]), whose holder they still are, and are not used again.
+    pub unsafe fn adopt_text(&self, text: NonNull<u8>, len: usize) -> KeyRef {
+        // An empty key takes no block; any other lies a header's bytes into its block.
+        let at = match len {
+            0 => NIL,
+            _ => {
+                // SAFETY: the caller's: the text lies in a block of this arena's blocks.
+                let blocks = unsafe { self.keys.store.as_ref() }.blocks.as_ptr();
+                // The caller's contract puts the text a header's bytes past its block's start, so
+                // the differences do not wrap.
+                (text.as_ptr() as usize)
+                    .wrapping_sub(blocks as usize)
+                    .wrapping_sub(BLOCK_HEADER) as u32
+            }
+        };
+        // SAFETY: the place and length the key's `into_raw` gave, found again from its text.
+        unsafe { self.adopt(at, len as u32) }
+    }
+
     /// `text` for a holder outside the arena's rows: the block the arena keeps it in already, one
     /// holder more, whoever holds it, or a block of its own; refused, taking nothing, as a row's
     /// key is (the session's `MAX_KEYEXPR_BYTES`, or no room).
@@ -1550,6 +1576,38 @@ mod tests {
         assert_eq!(key.as_str(), "demo/raw");
         drop(key);
         assert_eq!(keys.counts().used, 0);
+    }
+
+    /// A key kept apart by its text alone is adopted back as the holder of its block, found from the
+    /// text's address, behind a second key so its block does not start the blocks; the empty key is
+    /// adopted as no block. Turned red by a block found at another place than the one the text's
+    /// header lies at, which reads another key's text or lets go of the wrong block.
+    #[test]
+    fn a_key_kept_apart_by_its_text_is_adopted_back_by_it() {
+        let keys = keys_of(256);
+        let first = keys.key("demo/first").expect("room");
+        let second = keys.key("demo/second/key").expect("room");
+        let text = NonNull::from(second.as_str().as_bytes()).cast::<u8>();
+        let len = second.as_str().len();
+        let _ = second.into_raw();
+        let used = keys.counts().used;
+        // SAFETY: no lock guards the arena, which the test holds alone.
+        let locked = unsafe { KeysLocked::vouched(&keys) };
+        // SAFETY: the text of a key of this arena kept apart, adopted once.
+        let key = unsafe { locked.adopt_text(text, len) };
+        assert_eq!(key.as_str(), "demo/second/key");
+        drop(key);
+        assert!(
+            keys.counts().used < used,
+            "the adopted key's block went back"
+        );
+        assert_eq!(first.as_str(), "demo/first", "the other block is untouched");
+        drop(first);
+        assert_eq!(keys.counts().used, 0);
+        // SAFETY: the empty key takes no block; its text is read nowhere.
+        let adopted = unsafe { locked.adopt_text(NonNull::dangling(), 0) };
+        assert_eq!(adopted.as_str(), "");
+        assert_eq!(adopted.0.parts().0, NIL, "the empty key holds no block");
     }
 
     /// A holder kept apart keeps the block after the row that held the key lets go of it: the text

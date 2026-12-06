@@ -196,7 +196,7 @@ impl<S: InterestStorage> InterestIn<S> {
     /// Decode the next frame from `cursor`. On success the cursor advances
     /// past the consumed bytes; on a refusal it does not move, so a caller that
     /// receives `NeedMoreBytes` reads the frame again from the same place once
-    /// more bytes have arrived (RFC §synth-5-B L494-519, docs/adr/0128).
+    /// more bytes have arrived (RFC §synth-5-B, docs/adr/0128).
     pub fn decode<'f>(cursor: &mut SceCursor<'f>) -> Result<Self, CodecError> where S: InterestFrom<'f> {
         let mut _out = Self::default();
         Self::decode_into(cursor, &mut _out)?;
@@ -867,7 +867,7 @@ impl<'a> InterestView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, _, 0>(cursor, &INTEREST_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, &mut ());
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &INTEREST_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, None);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -1035,7 +1035,7 @@ impl<'a, D> InterestIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: Interes
             header: self.header,
             interest_id: self.interest_id,
             header_c_or_f: match self.header_c_or_f { Some(InterestHeaderCOrF::C { body }) => Some(InterestHeaderCOrF::C { body: body.try_into_owned_in::<S>()? }), Some(InterestHeaderCOrF::F { body }) => Some(InterestHeaderCOrF::F { body: body.try_into_owned_in::<S>()? }), Some(InterestHeaderCOrF::CF { body }) => Some(InterestHeaderCOrF::CF { body: body.try_into_owned_in::<S>()? }), None => None },
-            extensions: self.extensions.into_option().map(|_v| ::sce_forge_runtime::codec::try_collect_bounded(_v, |_e| _e.try_into_owned_in::<S>())).transpose()?.into(),
+            extensions: ::sce_forge_runtime::codec::try_collect_optional(self.extensions, |_e| _e.try_into_owned_in::<S>())?,
         })
     }
 
@@ -1139,7 +1139,7 @@ impl<'a, D> InterestIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: Interes
             header: self.header,
             interest_id: self.interest_id,
             header_c_or_f: match self.header_c_or_f { Some(InterestHeaderCOrF::C { body }) => Some(InterestHeaderCOrF::C { body: body.try_into_owned_in_origin::<S>(origin)? }), Some(InterestHeaderCOrF::F { body }) => Some(InterestHeaderCOrF::F { body: body.try_into_owned_in_origin::<S>(origin)? }), Some(InterestHeaderCOrF::CF { body }) => Some(InterestHeaderCOrF::CF { body: body.try_into_owned_in_origin::<S>(origin)? }), None => None },
-            extensions: self.extensions.into_option().map(|_v| ::sce_forge_runtime::codec::try_collect_bounded(_v, |_e| _e.try_into_owned_in_origin::<S>(origin))).transpose()?.into(),
+            extensions: ::sce_forge_runtime::codec::try_collect_optional(self.extensions, |_e| _e.try_into_owned_in_origin::<S>(origin))?,
         })
     }
 }

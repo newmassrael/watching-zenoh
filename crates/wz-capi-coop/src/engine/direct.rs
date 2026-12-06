@@ -74,7 +74,8 @@ use wz_runtime_coop::faces::SitePlacing;
 #[cfg(any(wz_transmit_hold, feature = "group", not(feature = "listen")))]
 use wz_runtime_coop::faces::SiteSend;
 use wz_runtime_coop::faces::{
-    Dial, FaceAt, FaceSite, LinkEnd, ReadFacts, SendParts, WireParts, WriteMark,
+    Dial, FaceSite, LinkEnd, PlacedLink, ReadFacts, SendParts, SiteRow, SiteWire, WireParts,
+    WriteMark,
 };
 use wz_runtime_coop::link_cells::{FaceHeld, FaceParts};
 use wz_runtime_coop::pump_rows::PumpRows;
@@ -214,6 +215,11 @@ pub(crate) trait RecordActions:
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, event: &IterationEvent<'_, '_>);
 
+    /// The face's peer as the session's ingress rules read it, `None` for a face they do not
+    /// govern.
+    #[cfg(feature = "interceptors")]
+    fn ingress_peer(&self) -> Option<&dyn super::ingress::FacePeer>;
+
     /// What the face's tables read of the shared memory its peer names, as the face's link's
     /// session holds it now (`registry::ShmStamp`); `None` for a face no handshake stamps.
     #[cfg(feature = "transport-shm")]
@@ -246,6 +252,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, event: &IterationEvent<'_, '_>) {
         self.note_requests(event);
+    }
+
+    #[cfg(feature = "interceptors")]
+    fn ingress_peer(&self) -> Option<&dyn super::ingress::FacePeer> {
+        Some(*self)
     }
 
     #[cfg(feature = "transport-shm")]
@@ -293,6 +304,12 @@ where
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, _event: &IterationEvent<'_, '_>) {}
 
+    // Upstream installs no access control on a multicast transport.
+    #[cfg(feature = "interceptors")]
+    fn ingress_peer(&self) -> Option<&dyn super::ingress::FacePeer> {
+        None
+    }
+
     // A group negotiates nothing with its members, so no handshake stamps its tables.
     #[cfg(feature = "transport-shm")]
     fn shm_stamp(&self) -> Option<super::registry::ShmStamp> {
@@ -335,6 +352,14 @@ impl<A: RecordActions, G: RecordActions> RecordActions for FaceSink<A, G> {
         match self {
             FaceSink::Link(link) => link.keep_request_keys(event),
             FaceSink::Group(group) => group.keep_request_keys(event),
+        }
+    }
+
+    #[cfg(feature = "interceptors")]
+    fn ingress_peer(&self) -> Option<&dyn super::ingress::FacePeer> {
+        match self {
+            FaceSink::Link(link) => link.ingress_peer(),
+            FaceSink::Group(group) => group.ingress_peer(),
         }
     }
 
@@ -1187,6 +1212,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.hold_again(held);
     }
 
+    // A record is judged where the session states ingress rules; a group's step hands its
+    // members' records unjudged, as upstream governs no multicast transport.
+    #[cfg(feature = "interceptors")]
+    fn judges(&self) -> bool {
+        #[cfg(feature = "group")]
+        if self.group.is_some() {
+            return false;
+        }
+        !self.engine.ingress.is_empty()
+    }
+
+    // Judged under the session's lock, which the face's key is read under: the hold the step is
+    // made under where it has one, else a take of its own.
+    #[cfg(feature = "interceptors")]
+    fn admit(
+        &mut self,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        let Some(peer) = self.records.answer.ingress_peer() else {
+            return wz_session_core::driver_loop::Admission::Deliver;
+        };
+        let face = self.records.face;
+        let rules = &self.engine.ingress;
+        #[cfg(feature = "threads")]
+        if let Some(held) = self.held.as_mut() {
+            return super::ingress::admission(rules, &mut held.0, face, facts, peer);
+        }
+        match self.engine.live() {
+            Some(mut held) => super::ingress::admission(rules, &mut held.0, face, facts, peer),
+            // A closed session hands no record out.
+            None => wz_session_core::driver_loop::Admission::Drop,
+        }
+    }
+
     // No plane reads a fragment, and the chain it completes is handed out as records. Handed to
     // the face's tables, it would count as a write of them and owe the session's bookkeeping at
     // the face's next look, for every fragment of a stream of long messages.
@@ -1325,9 +1384,14 @@ const _: fn(
 ) -> PhantomData<wz_runtime_coop::sync::Confined<crate::form::UnderFaceLocks>> =
     core::convert::identity;
 
-/// The link the session's record of the face holds while it is up or in its handshake: a handle
-/// on the place of the link's parts, which holds none of them.
-pub(super) type DirectWire<L, C, Abi> = FaceAt<DirectLock, DirectParts<L, C, Abi>, DirectEnd>;
+/// The link of a face while it is up or in its handshake, as the session reads it: a view of what
+/// the session's record keeps of the link ([`DirectPlaced`]), which reaches the face's place, the
+/// link's parts in it, through its handle on the face's row; made for each read.
+pub(super) type DirectWire<'w, L, C, Abi> = SiteWire<'w, DirectFace<L, C, Abi>>;
+
+/// What the session's record of a face keeps of the link placed in the face's row: a handle on the
+/// row, the waits the session owns and what the link counts (`CoopEngine::place_link_session`).
+pub(super) type DirectPlaced<L, C, Abi> = PlacedLink<DirectFace<L, C, Abi>>;
 
 /// The place of the one link's send part.
 type DirectSite<L, C, Abi> = FaceSite<DirectLock, DirectParts<L, C, Abi>>;
@@ -2714,7 +2778,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     #[inline]
     fn held_of<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
-        link: &DirectWire<L, C, Abi>,
+        link: &DirectWire<'_, L, C, Abi>,
     ) -> Option<Option<&'a Wire<C, D>>> {
         match self.held {
             #[cfg(not(wz_plans))]
@@ -2749,7 +2813,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     #[inline]
     pub(super) fn held_wire<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
-        link: &DirectWire<L, C, Abi>,
+        link: &DirectWire<'_, L, C, Abi>,
     ) -> Option<Option<&'a Wire<C, D>>> {
         self.held_of(link)
     }
@@ -2760,7 +2824,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     #[inline(always)]
     pub(super) fn held_wire<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
-        _link: &DirectWire<L, C, Abi>,
+        _link: &DirectWire<'_, L, C, Abi>,
     ) -> Option<Option<&'a Wire<C, D>>> {
         Some(self.wire)
     }
@@ -2771,7 +2835,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     #[inline(always)]
     pub(super) fn held_wire<L: CoopLinks + 'static>(
         &self,
-        _link: &DirectWire<L, C>,
+        _link: &DirectWire<'_, L, C>,
     ) -> Option<Option<&'a Wire<C, D>>> {
         None
     }
@@ -2800,7 +2864,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     #[inline(always)]
     pub(super) fn held_wire<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
-        _link: &DirectWire<L, C, Abi>,
+        _link: &DirectWire<'_, L, C, Abi>,
     ) -> Option<Option<&'a Wire<C, D>>> {
         None
     }
@@ -2848,7 +2912,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     #[inline(always)]
     pub(super) fn reaches<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
-        _link: &DirectWire<L, C, Abi>,
+        _link: &DirectWire<'_, L, C, Abi>,
     ) -> bool {
         true
     }
@@ -3413,7 +3477,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             session
                 .faces
                 .face(self.at())
-                .is_none_or(|record| record.link.wire().is_none()),
+                .is_none_or(|record| record.link.placed().is_none()),
             "a face's link is dropped only once its record holds no wire"
         );
         self.drop_link(
@@ -3931,6 +3995,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     }
 }
 
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
+    /// The end a wire of the face's link holds.
+    fn end_handle(&self) -> DirectEnd {
+        DirectEnd {
+            flags: NonNull::from(&self.end),
+        }
+    }
+}
+
+/// A view of the face's link reads its place and its end off the face's row.
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> SiteRow
+    for DirectFace<L, C, Abi>
+{
+    type Kind = DirectLock;
+    type Parts = DirectParts<L, C, Abi>;
+    type End = DirectEnd;
+
+    #[inline(always)]
+    fn site(&self) -> &DirectSite<L, C, Abi> {
+        &self.site
+    }
+
+    #[inline(always)]
+    fn end(&self) -> DirectEnd {
+        self.end_handle()
+    }
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     DirectFace<L, C, Abi>
 {
@@ -4044,13 +4136,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let due_ms = wz_session_core::due_word::wait_due_ms(&self.due_word.0);
         epoch_us.saturating_add(due_ms.saturating_mul(1000))
-    }
-
-    /// The end a wire of the face's link holds.
-    fn end_handle(&self) -> DirectEnd {
-        DirectEnd {
-            flags: NonNull::from(&self.end),
-        }
     }
 
     /// Let go of the link's receive half with the face owned whole, and leave the group whose
@@ -8556,6 +8641,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             limits: resolve_limits(&half.config),
             #[cfg(feature = "routing-namespace")]
             namespace: half.config.namespace.as_ref(),
+            #[cfg(feature = "interceptors")]
+            traffic_policy: half.config.traffic_policy.as_ref(),
         };
         let placed = half.transport.place_wire(
             &mut calls,
@@ -8650,17 +8737,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A pump not stepped yet is due at once: the read that placed it sends its first frame,
         // and the next wait, the open's too, is none.
         self.arm_pump(face, 0);
-        // SAFETY: the site lies in its face, which stays where it lies for the engine's life: in
-        // its row of the faces' table, inline in the engine's fixed place or lent from the
-        // session's arena (`FaceSlots`). The session's state, which holds this handle, reaches the
-        // site only while the engine stands (its drop ends the links before the face goes), and
-        // the handle does nothing in its own drop but let go of the count it keeps.
-        let wire = unsafe { FaceAt::new(&face.site, face.end_handle(), input, room) };
+        // The record keeps a handle on the face's row, which every read of the link goes through
+        // (`PlacedLink::wire`). This is the one place the engine places a link, so the one place
+        // such a handle is made.
+        // SAFETY: the row outlives every read of the handle, by order. (1) The row lies in the
+        // engine's table of rows (`FaceSlots`), inline in the engine's fixed place, lent from the
+        // session's arena or in an allocation of its own made at its place's first use; each is
+        // made once and none moves or is let go of before the table goes, with the engine. (2) The
+        // record that keeps the handle is the session's state's, read only under the engine. (3)
+        // The handle goes with the record's link: a link let go of or placed over (`put_link`,
+        // the link's drop) takes it, and a link placed again is placed from the same row, here.
+        // (4) The engine's drop ends the links (`end_links`: each record's link let go of)
+        // before its fields go, the table of rows among them; the session's state goes with
+        // them, holding no placed link.
+        let placed = unsafe { DirectPlaced::new(face, input, room) };
         #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
-        let wire = wire.counted_by(count);
+        let placed = placed.counted_by(count);
         half.transport
             .links
-            .put_link(&mut session.faces, face.at(), Link::Wire(wire));
+            .put_link(&mut session.faces, face.at(), Link::Placed(placed));
         Ok(())
     }
 
@@ -10788,7 +10883,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn faces_reached_by_an_operation(&self) -> (usize, usize) {
         self.as_an_operation(|core, tx| {
             core.up_wires_at().fold((0, 0), |(held, tried), (_, wire)| {
-                if tx.held_wire(wire).flatten().is_some() {
+                if tx.held_wire(&wire).flatten().is_some() {
                     (held + 1, tried)
                 } else {
                     (held, tried + 1)

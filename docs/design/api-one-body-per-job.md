@@ -300,7 +300,7 @@ here is an estimate from the line table, not a reading.
 | SP2 | one writer per leg in `write_plan`'s one loop (try or wait) | `write_leg_now`, `write_leg_waiting`, `write_pass`, `any_at_turn` | -400 to -800 | sp-1206 |
 | SP3 | a Final refused during the walk marked in place and put back by one pass | the side list of `MAX_PENDING_FINALS` and its overflow branch | -300 to -500 | sp-1206 |
 | H3 | a get's end handed out by the get row in one body (U6-4) | `hand_ended_gets`'s closure, `fan_ended`, `retire_gets_by` (of 7,735 B) | -3,000 to -4,500 | the same lane, after SP |
-| H5 | the matching listener one more kind in A1's one declare and undeclare | `undeclare_listener`, `publish_verdicts`, `unwatch` (of 4,462 B) | -2,000 to -2,700 | the same lane |
+| H5 | the matching listener one more kind in A1's one declare and undeclare (`h5-matching-listener-row.md`) | `undeclare_listener`, `publish_verdicts`, `unwatch` (of 4,462 B) | -2,000 to -2,700 | the same lane |
 | H6 | `remove_row` and `walk_column` in A1's list | (of 2,601 B) | about -1,000 | the same lane |
 | H7 | `z_open`, the engine's drop and its zid in A5 and A7 | (of 3,972 B) | -1,500 to -2,500 | U1 |
 | R1 | `wz_session_core::face` and `face_table` one store (`d8-rust-residue.md` D8.3) | `face`'s own place walk (6,503 B beside 3,714 B at position 145) | -1,500 to -3,500 | the plan's lane, after H6 |
@@ -318,6 +318,27 @@ the row's drop, read under different holds (an ended get under `unreleased`, a c
 ended get's call made one (`c81377dc4c`, withdrawn) read the twin +33 B and `pico-default` +20 B:
 the one begin's result is carried past the held reply's branch, where each of the two stood in the
 branch that makes its call. The rest of the row's range is U6-4's get row.
+
+H7, closed (2026-12-06). `z_open` was 7,006 B on the twin (`guarded` with `open_on_coop` inlined
+6,510 B of it), read by line on `peerit-1206`'s debug image. Three steps landed, each measured:
+the connect list read in one walk where four walks were inlined (`stated_dials` counts what it
+writes, `Counted::and` adds the scout's; `2d220623f6`: nostd -930, `pico-default` -473, twin
+-990), the scout's answers judged out of line (`36772e0432`: -287, twin -91: still unrolled for
+the array's 8 rows) and then over rows of data length (`bounded::rows_of_mut`, `19a4a093a0`:
+-260, twin -288). Together: nostd -930, `pico-default` -1,020, twin -1,369, short of the row's
+-1,500 to -2,500. What is left in `z_open` is one diet each, none a body to delete, read by line on
+the image before the three steps:
+
+| residue | B |
+|---|---:|
+| the engine's config and the open's input written field by field (`CoopConfig`, `OpenInput`) | about 1,000 |
+| the open's refusals and `open_assembled_until` | about 250 |
+| the host's links and their receive capacity (`coop_host::links`, `with_rx_capacity`) | 251 |
+| the storage over the host's links (`PRESET_OPEN.over_host`) | 224 |
+| the transport's endpoint kept as a string for the admin space (`admin-space`) | about 155 |
+| the joined group's `Vec` and its one entry (`multicast-transport`) | about 150 |
+
+The engine's drop and its zid, the row's other two names, were not read apart from the open.
 
 Two readings move earlier rows. C1: every lock take and release is already a call (289 takes, 332
 releases), and merging the repeated takes saves at most about 2,700 B (`docs/c-abi-migration/twin-areas.md`

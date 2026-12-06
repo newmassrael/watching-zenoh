@@ -18,8 +18,8 @@
 //!     --test it files::client_only_dials_a_listener::
 //! ```
 //!
-//! and again with `engine-tokio` in place of `os-host`, and each without `queryable`. Layer
-//! C1co runs the four (`scripts/run-ci.sh`).
+//! and again without `queryable`, and with the advanced plane. Layer C1co runs the three
+//! (`scripts/run-ci.sh`).
 //!
 //! A missing example is a failure and not a skip: a test that passes by not running would say a
 //! stripped build connects when nothing has shown it.

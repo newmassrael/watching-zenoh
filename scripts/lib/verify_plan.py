@@ -393,7 +393,7 @@ def selftest() -> int:
     args = parse_profile_args("--no-default-features --features os-host,peer,query\n")
     assert args == ("--no-default-features", "--features", "os-host,peer,query"), args
     assert library_features(args) == "peer,query"
-    for bad, needle in (("--no-default-features --features engine-tokio,peer", "cooperative engine"),
+    for bad, needle in (("--no-default-features --features peer,query", "cooperative engine"),
                         ("--no-default-features", "not "),
                         ("--features os-host extra words", "not ")):
         try:

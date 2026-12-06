@@ -522,10 +522,29 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "the simulated world; `transport-multilink` gates `SessionMaxLinks`, the count of links "
         "to one peer `CoopConfig::max_links` runs the multilink extension under (an empty enum of "
         "the same name without it), which the crate's own `tests::multilink_offer` runs between "
-        "two sessions of the simulated world; `transport-shm` gates `SessionShm`, the reader "
+        "two sessions of the simulated world; `interceptors` gates `SessionTrafficPolicy`, the "
+        "traffic policy `CoopConfig::traffic_policy` judges each record a face's peer sends and "
+        "each message a link sends by (an empty enum of the same name without it), which the "
+        "crate's own `tests::access_rules` and `tests::traffic_rules` run between two sessions "
+        "of the simulated world; `lease-beside-read` gates `LeaseTurn`, "
+        "`LeaseTurnRefused` and `CoopEngine::lease_turn`, the keep-alives a thread of the ABI's "
+        "sends beside the read, and `LeaseBesideRead`, what `CoopConfig::lease_beside_read` "
+        "holds (an empty enum of the same name without it), which the crate's own "
+        "`tests::lease_turn` runs over the simulated world and the zenoh-c ABI's cooperative "
+        "session turns on; "
+        "`transport-shm` gates `SessionShm`, the reader "
         "of the shared memory `CoopConfig::shared_memory` offers on each link (an empty enum of "
         "the same name without it), which the crate's own `tests::shared_memory` runs between "
-        "two sessions of the simulated world",
+        "two sessions of the simulated world; "
+        "`liveliness-to-self` gates `LivelinessToSelf`, a "
+        "session's own tokens told to its own liveliness subscribers and answering its own "
+        "liveliness get (an empty enum of the same name without it, so "
+        "`CoopConfig::liveliness_to_self` is named in either build), which the C ABI crate's "
+        "`liveliness` turns on and the crate's own `tests::liveliness` and `tests::snapshot` run; "
+        "`scout-survey` gates `scout::survey`, zenoh's scout that asks again each window and "
+        "lends each Hello as it arrives, and `scout::AskSockets`, the interfaces, hop limit and "
+        "loopback its sockets are opened with, which the C ABI crate's `scout` runs `z_scout` "
+        "and a client's lookup on and `scout::tests` runs against a responder on loopback",
         frozenset(
             {
                 "advanced-cache",
@@ -535,9 +554,12 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "gossip",
                 "group",
                 "group-host",
+                "interceptors",
                 "key-set-closed",
+                "lease-beside-read",
                 "link-peer",
                 "listen",
+                "liveliness-to-self",
                 "node-clock",
                 "open-plan",
                 "query",
@@ -549,6 +571,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "runtime-plan",
                 "scout",
                 "scout-datagram",
+                "scout-survey",
                 "serial-host",
                 "shared-key-ids",
                 "time-base",
@@ -1018,7 +1041,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`engine-host` (the subscriber hosted on an engine's port, which the cooperative "
         "engine's C ABI turns on), and `callback-outlet` (the subscriber's machine handing its "
         "samples and holes to callbacks it holds itself, which the tokio runtime's subscriber "
-        "turns on and every test build of this crate keeps). `host-sync` is the one this "
+        "turns on and every test build of this crate keeps), and `group-events` (zenoh-ext's "
+        "group membership, `group`, whose `group-membership` adds the union and the host over "
+        "the engine's port inside it, which the tokio runtime's `ext-pubsub-group-membership` "
+        "and the C ABI's `group` turn on). `host-sync` is the one this "
         "crate's tests do not turn on: its "
         "one public item is `advanced_cache`, the module `std` gates, behind a cfg of either, and "
         "what it changes is the lock beneath it, the host's own calls in place of `std`'s, for the "
@@ -1037,6 +1063,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "engine-host",
                 "callback-outlet",
                 "ext-pubsub-sample-miss-detection",
+                "group-events",
+                "group-membership",
             }
         ),
     ),
@@ -1179,6 +1207,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `unixpipe` joins: the locator of a link over a pair of named FIFOs (`Locator::Unixpipe`,
         # `UnixpipeLocator`, `UnixpipePath`, `UNIXPIPE_PATH_LEN` in `pub mod session_drive`), selected
         # by the pico ABI's `transport-link-unixpipe`; the shape `serial`'s have.
+        # `unixsock-stream` joins: the locator of a link over a Unix-domain stream socket
+        # (`Locator::UnixsockStream`, `UnixsockLocator`, `UnixsockPath`, `UNIXSOCK_PATH_LEN` in
+        # `pub mod session_drive`), selected by the C ABI's `transport_unixsock-stream` through
+        # `wz-runtime-posix`, and the link over a host's sockets (`pub mod unixsock_link`), the
+        # shape `quic`'s sites have.
         # `quic` joins the same way: the locator of a QUIC link (`Locator::Quic`, `QuicLocator`,
         # `Locator::quic`, `Locator::as_quic`, `quic_ends_fit` and the two lengths in
         # `pub mod session_drive`), selected by the pico ABI's `transport-link-quic`, and the link
@@ -1246,6 +1279,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "quic",
                 "udp-listen",
                 "unixpipe",
+                "unixsock-stream",
                 "ws",
             }
         ),
@@ -1566,7 +1600,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`serial` gates the host's ttys as serial lines (`serial`), which the cooperative engine's "
         "serial links open and this crate's own tests run; `unixpipe` gates the host's named FIFOs "
         "(`unixpipe`), which the cooperative engine's unixpipe links open and this crate's own "
-        "tests run; `raweth` gates the host's raw packet sockets (`raweth`), which the "
+        "tests run; `unixsock-stream` gates the host's Unix-domain stream sockets (`unixsock`), "
+        "which the cooperative engine's unixsock-stream links open and this crate's own tests "
+        "run; `raweth` gates the host's raw packet sockets (`raweth`), which the "
         "cooperative engine's `reth/` groups open and this crate's own tests run; `ws` gates "
         "the opener of the cooperative engine's WebSocket links over the host's TCP (`ws`), "
         "which this crate's own tests run; `scout-group-socket` gates the socket a scouting "
@@ -1581,6 +1617,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "serial",
                 "session-slot",
                 "unixpipe",
+                "unixsock-stream",
                 "ws",
             }
         ),
@@ -1965,7 +2002,8 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `PORT_PEER_BACKLOG`) sit inside `pub mod udp_link` behind `all(udp-listen,
     # not(session-slot))`, compound and nested, which the second clause reads off the sites.
     # `serial` joins with its OFF_AXIS row: its sites sit inside `pub mod session_drive`, nested,
-    # which the second clause reads off the sites. `ws`, `unixpipe` and `quic` join the same way;
+    # which the second clause reads off the sites. `ws`, `unixpipe`, `unixsock-stream` and `quic`
+    # join the same way;
     # `quic`'s `pub mod quic_link` sits at the crate root behind `all(quic, not(session-slot))`,
     # the compound `raweth`'s site has.
     # `raweth` joins with its OFF_AXIS row: its one site, `pub mod raweth_group`, is at the crate
@@ -2012,6 +2050,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "quic",
             "udp-listen",
             "unixpipe",
+            "unixsock-stream",
             "ws",
         }
     ),
@@ -2136,6 +2175,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "serial",
             "session-slot",
             "unixpipe",
+            "unixsock-stream",
             "ws",
         }
     ),

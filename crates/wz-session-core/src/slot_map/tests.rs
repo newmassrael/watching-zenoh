@@ -150,6 +150,14 @@ impl<T, const N: usize> RegionMap<T, N> {
         self.table_mut().get_mut_in(lend, handle)
     }
 
+    fn iter_in(&self) -> impl Iterator<Item = (Handle<Test>, &T)> + '_ {
+        self.table().iter_in(self.lend())
+    }
+
+    fn next_retired_from_in(&self, cursor: &mut usize) -> Option<(Handle<Test>, &T)> {
+        self.table().next_retired_from_in(self.lend(), cursor)
+    }
+
     fn get_mut(&mut self, handle: Handle<Test>) -> Option<&mut T> {
         self.write().into_mut(handle)
     }
@@ -1557,6 +1565,65 @@ fn a_tables_one_call_read_finds_what_its_lend_finds() {
         "lent no rows, finds none"
     );
     assert_eq!(region.get_in(SetHandle::default(), kept), None);
+}
+
+/// A table's one-call walk (`SlotMap::iter_in`, `next_from_in`, `next_retired_from_in`) visits
+/// what a walk through its lend visits, in slot order, on every policy: the live rows of a wide
+/// type where they lie and not a retired one a pin still holds, which the walk of retired rows
+/// visits alone, and nothing in a table lent no rows. Turned red by `SpanCols::next` stepping at a
+/// stride other than the table's or reading a retired row as live, or by the default
+/// `SlotColumns::next` answering other than `SlotsRef::next_from`.
+#[test]
+fn a_tables_one_call_walk_visits_what_its_lend_visits() {
+    let mut wide = placed::<[u64; 4], 4>();
+    let w0 = wide.insert([1; 4]).unwrap();
+    let w1 = wide.insert([2; 4]).unwrap();
+    let w2 = wide.insert([3; 4]).unwrap();
+    let pin = wide.pin(w1).unwrap();
+    assert_eq!(wide.remove(w1), Some(Removal::AfterCalls));
+
+    let walked: std::vec::Vec<(Handle<Test>, [u64; 4])> =
+        wide.iter_in().map(|(h, row)| (h, *row)).collect();
+    let lent: std::vec::Vec<(Handle<Test>, [u64; 4])> =
+        wide.read().iter().map(|(h, row)| (h, *row)).collect();
+    assert_eq!(walked, lent, "the walk its lend makes");
+    assert_eq!(walked, [(w0, [1; 4]), (w2, [3; 4])]);
+    assert!(
+        core::ptr::eq(wide.iter_in().nth(1).unwrap().1, wide.get(w2).unwrap()),
+        "the row where it lies"
+    );
+    let mut cursor = 0;
+    assert_eq!(
+        wide.next_retired_from_in(&mut cursor)
+            .map(|(h, row)| (h, *row)),
+        Some((w1, [2; 4])),
+        "the retired row, to the walk of retired rows alone"
+    );
+    assert_eq!(wide.next_retired_from_in(&mut cursor), None);
+    assert_eq!(wide.unpin(pin), Some([2; 4]));
+    assert_eq!(wide.iter_in().count(), 2);
+
+    let mut fixed = Map::<4>::new();
+    let a = fixed.insert(7).unwrap();
+    let b = fixed.insert(8).unwrap();
+    let mut cursor = 0;
+    assert_eq!(fixed.next_from_in((), &mut cursor), Some((a, &7)));
+    assert_eq!(fixed.next_from_in((), &mut cursor), Some((b, &8)));
+    assert_eq!(fixed.next_from_in((), &mut cursor), None);
+    assert_eq!(
+        fixed.iter_in(()).collect::<std::vec::Vec<_>>(),
+        fixed.iter().collect::<std::vec::Vec<_>>()
+    );
+
+    let lent = SlotMap::<Test, u32, 4, Lent>::new();
+    assert_eq!(
+        lent.iter_in(SetHandle::default()).count(),
+        0,
+        "lent no rows, walks none"
+    );
+    // SAFETY: a table of the region policy is `ZeroEmpty`.
+    let region: SlotMap<Test, u32, 4, Region> = unsafe { core::mem::zeroed() };
+    assert_eq!(region.iter_in(SetHandle::default()).count(), 0);
 }
 
 /// A table's one-call change (`SlotMap::get_mut_in`) reaches the row a change through its lend

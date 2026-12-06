@@ -179,11 +179,7 @@ mod tests {
 
     /// The doors over sessions of the cooperative engine, opened from configs that state the
     /// session's `publisher-admission-retry`.
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "config-policy"
-    ))]
+    #[cfg(all(feature = "peer", feature = "config-policy"))]
     mod sessions {
         use core::ffi::{c_void, CStr};
         use core::sync::atomic::{AtomicUsize, Ordering};

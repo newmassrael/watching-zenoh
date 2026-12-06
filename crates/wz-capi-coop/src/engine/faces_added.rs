@@ -163,7 +163,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             LinkRole::Added { row: endpoint },
             self.engine.transport.endpoints.dials(),
         );
-        if !self.push_face(held, Link::Idle, life, super::link_sets::attached()) {
+        if !self.push_face(held, life, super::link_sets::attached()) {
             return Err(Refusal::FacesFull);
         }
         let answer = match begun {
@@ -228,7 +228,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Its life dials its one endpoint once: the dial begun above is that dial, under way, and
         // its answer is asked at the steps that follow.
         let life = (self.link_times(), LinkRole::Taken, 1);
-        if self.push_face(held, Link::Idle, life, super::link_sets::attached()) {
+        if self.push_face(held, life, super::link_sets::attached()) {
             self.engine.transport.links.put_dial(
                 &mut self.session.faces,
                 at,
@@ -271,7 +271,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine.transport.links.advance_face_id();
         let at = held.at();
         let life = (self.link_times(), LinkRole::Taken, 0);
-        self.push_face(held, Link::Idle, life, super::link_sets::taken(port))
+        self.push_face(held, life, super::link_sets::taken(port))
             .then_some(at)
     }
 
@@ -330,17 +330,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(HeldFace::new(at, id))
     }
 
-    /// Add a face whose link is `link` at the free place `held` names: a dial under way or a
-    /// handshake, or none yet. It is told the session's declarations at the session's pace, as
-    /// every face is, those of an entity limited to a set when `slot` is of the set. Its life is
-    /// `life`: the times it is counted in, its role beside the dial role's and how many endpoints
-    /// it walks, not opened yet; its tables are built in its record. A place the table has no room
-    /// at, which the callers refuse before they make the face, lets the link go: whether the face
-    /// was placed.
+    /// Add a face, with no link yet, at the free place `held` names: its link is placed in its row
+    /// once made. It is told the session's declarations at the session's pace, as every face is,
+    /// those of an entity limited to a set when `slot` is of the set. Its life is `life`: the
+    /// times it is counted in, its role beside the dial role's and how many endpoints it walks,
+    /// not opened yet; its tables are built in its record. Whether the face was placed: a place
+    /// the table has no room at, which the callers refuse before they make the face, is not.
     fn push_face(
         &mut self,
         held: HeldFace,
-        link: Link<FaceLink<C, L, Abi>, L::Dial>,
         life: (LinkTimes, LinkRole, usize),
         slot: wz_session_core::link_restriction::FaceLink,
     ) -> bool {
@@ -369,23 +367,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             })
         };
         if row.is_none() {
-            if let Some(wire) = link.wire() {
-                wire.abort();
-            }
             return false;
         }
         let Some(place) = transport.links.vacant_place(&mut session.faces, at) else {
             // The row is the table's taken just above, free of a face, so this is not reached;
-            // were it, the row and the link go as a refused place's do.
-            if let Some(wire) = link.wire() {
-                wire.abort();
-            }
+            // were it, the row goes as a refused place's does.
             session.faces.let_go(at);
             return false;
         };
         // SAFETY: nothing else reaches the place.
         let placed = place
-            .fill(|place| unsafe { Face::make_in(place, link) })
+            .fill(|place| unsafe { Face::make_in(place, Link::Idle) })
             .is_some();
         if placed {
             session.matching.wrote();
