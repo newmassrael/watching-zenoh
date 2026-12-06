@@ -259,9 +259,9 @@ mod form_precedence_tests {
         assert_eq!(<RowPolicy as Storage>::TAKEN, Taken::AtFirstUse);
     }
 }
-/// The storage policy of the tables the session core's queries' plane and round keep for the
-/// engine (the Finals its queryables hold and the requests they refused, the round's records,
-/// callbacks and keys, the publishes it keeps for its other faces) and of the texts of its
+/// The storage policy of the tables the session core's queries' plane keeps for the engine (the
+/// Finals its queryables hold and the requests they refused, the publishes it keeps for its other
+/// faces) and of the texts of its
 /// endpoints (`wz_runtime_coop::transport::TransportFaces::Policy`): lent, where the open lends
 /// them from its arena or the region places them, whichever policy the registry's tables are of;
 /// and taken at each table's first row where the tables take their memory on use. A get's rows
@@ -306,15 +306,15 @@ impl ChainGrowth for wz_session_core::table_growth::GrowingTable {
 // How the engine's calls stand to its threads, and the locks that choice decides.
 mod form;
 
-/// How the handles on the parts of one link of the engine's sessions are counted: what a stack
-/// the engine opens its links over is counted by (`counted_by`) before it is handed to the open.
-/// One task's count where one thread steps the session, or where the build gives no value a lock
-/// of its own; one face's where several threads drive the session's faces, each face's link
-/// handles moved between threads with the face whole. The terms are the form's (`threads`
-/// without the round, which the build script keeps where the target has no host's lock), whose
-/// lock kind counts a link's parts so. Each part
-/// made of the tables the open lent and of nothing else: the open lends them before any link
-/// opens, so no stack of the engine names the heap for a link's cell or buffers.
+/// How the handles on the parts of one link of the engine's sessions are counted: what a stack the
+/// engine opens its links over is counted by (`counted_by`) before it is handed to the open. One
+/// task's count where one thread steps the session, or where the build gives no value a lock of its
+/// own; one face's where several threads drive the session's faces, each face's link handles moved
+/// between threads with the face whole. The terms are the form's (`threads` outside the one-lock
+/// form, which the build script takes where the target has no host's lock), whose lock kind counts
+/// a link's parts so. Each part made of the tables the open lent and of nothing else: the open
+/// lends them before any link opens, so no stack of the engine names the heap for a link's cell or
+/// buffers.
 #[cfg(all(feature = "threads", not(wz_one_lock), not(wz_on_use)))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneFace>;
 /// How the handles on the parts of one link of the engine's sessions are counted: one task's,

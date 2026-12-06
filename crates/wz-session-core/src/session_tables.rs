@@ -6031,8 +6031,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// [`Self::release_drained_row`] for the pending gets: a get retired while a call of
-    /// it ran, whose last call has ended since, where that call ended with no handle of the get
-    /// (a reply a round of deliveries held).
+    /// it ran, whose last call has ended since, where that call ended with no handle of the get.
     pub fn release_drained_get(&mut self, cursor: &mut usize) -> Option<PendingGet<F, P>> {
         release_drained_by(self.kept_pending_gets_mut()?, cursor, |row| {
             row.callback.drained()
@@ -7532,8 +7531,8 @@ pub struct PinnedFanOut<'k> {
 /// go of, so it takes no heap; its cost is stack: [`PINNED_ROWS`] calls and a length. A call is a
 /// row's address where the build keeps no liveliness subscriber (100 subscribers, 808 bytes on a
 /// 64-bit target), and that address and its kind where it keeps them. A callback that puts on its
-/// own session from inside the call holds a second one in a frame above the first, as a put holds
-/// the calls the round captured for it.
+/// own session from inside the call holds a second one in a frame above the first: the put's own
+/// pin of the subscribers it reaches.
 pub type PinnedSubscribers<F> =
     crate::bounded::PinnedCalls<<SubscriberCallback<F> as RowCallback>::Call, PINNED_ROWS>;
 

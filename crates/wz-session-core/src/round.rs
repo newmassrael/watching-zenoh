@@ -34,9 +34,6 @@ pub trait SampleCall: RoundCall {
 /// A call of a liveliness subscriber's callback, which a token's appearance or retraction is
 /// handed to.
 pub trait TokenCall: RoundCall {
-    /// Whether `other` is a call of the same row.
-    fn same_row(&self, other: &Self) -> bool;
-
     /// Hand `sample` to the row's callback.
     fn hand(&self, sample: LivelinessSample<'_>);
 }
@@ -99,12 +96,6 @@ pub trait RoundCalls: 'static {
     type TablePolicy: SeqsGrow;
 }
 
-/// The records a delivery of one thread holds at once: the most one message makes, a token's
-/// appearance or retraction held for the liveliness subscribers and, as a record of its own, for
-/// the declaration watches. Such a delivery takes no further message while it holds one, and the
-/// sources that write records unasked write one a delivery.
-pub const ONE_THREAD_RECORDS: usize = 2;
-
 /// What the session's planes are made of in an engine's own types beyond the calls of its rows:
 /// whether the session's own queryables answer its gets, and the locks the planes keep their state
 /// and their queues under. The query plane ([`crate::query_plane`]) reads them.
@@ -133,10 +124,6 @@ impl SampleCall for Infallible {
 }
 
 impl TokenCall for Infallible {
-    fn same_row(&self, _other: &Self) -> bool {
-        match *self {}
-    }
-
     fn hand(&self, _sample: LivelinessSample<'_>) {
         match *self {}
     }

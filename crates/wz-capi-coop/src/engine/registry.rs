@@ -381,12 +381,11 @@ impl Departed {
         }
     }
 
-    /// The next token a face whose link was lost owes the liveliness subscribers, its row
-    /// unbound and its `Delete` written into `news`, for a read that hands it to them one row at
-    /// a time with the session let go of: whether there was one. They go in the order
-    /// `Dispatch::retract_owed` hands them where the round does: the sets `faces` walks
-    /// (`FaceSets::each_retracting`), each face's in ascending id. A face left owing none retracts
-    /// no more.
+    /// The next token a face whose link was lost owes the liveliness subscribers, its row unbound
+    /// and its `Delete` written into `news`, for a read that hands it to them one row at a time
+    /// with the session let go of: whether there was one. They go in the order of the sets `faces`
+    /// walks (`FaceSets::each_retracting`), each face's in ascending id. A face left owing none
+    /// retracts no more.
     #[cfg(feature = "liveliness")]
     pub(super) fn take_lost_token(
         &mut self,
@@ -1376,13 +1375,10 @@ fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str) -> bool {
 }
 
 /// What the read takes of a face's records itself, ahead of the face's dispatch: every query of
-/// the face (`queries`), with queryables its Final owed in the query's row of the plane, handed
-/// to the queryables by the read where it steps its one link itself and by
-/// `Dispatch::dispatch_query_record` where the round hands them, and without them dropped
-/// unread, so no plane stages a reply or a Final the engine would have to drain; and, in a build
-/// whose read steps its link itself, every peer token, handed to the liveliness subscribers
-/// (`tokens`) with liveliness. A build without leaves the tokens to their plane, which hands them
-/// through the round.
+/// the face (`queries`), with queryables its Final owed in the query's row of the plane and
+/// handed to the queryables by the read, and without them dropped unread, so no plane stages a
+/// reply or a Final the engine would have to drain; and, with liveliness, every peer token,
+/// handed to the liveliness subscribers by the read (`tokens`).
 const READ_TAKES: TakenAhead = TakenAhead {
     queries: true,
     tokens: cfg!(feature = "liveliness"),
@@ -1655,7 +1651,8 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
     /// What a lost link of face `id` takes with it: what its peer declared, the gets asked of it,
     /// each leg on it ended on its get's row (`SessionTables::lose_face_legs`) as its peer can send
     /// no Final now, the last leg of a get ending it answered, which the delivery after the hold hands
-    /// out; and its peer's tokens, retracted as the round of deliveries takes each, the rest owed.
+    /// out; and its peer's tokens, retracted as the session hands each out
+    /// (`CoopEngine::hand_lost_tokens`), the rest owed.
     /// The face's tables keep their rows for the link that comes up next.
     pub(super) fn lose_face(&mut self, id: FaceId) {
         self.flush_declarations_on_link_loss(id);
@@ -1862,9 +1859,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
 
     /// What a face's legs and the gets' rows take of `record`, lent where its frame lies, which
     /// the dispatch of a Declare or a reply hands it after the planes: a ResponseFinal ends its leg at the
-    /// last its face owes, and then that leg of its get's row, a DeclFinal a snapshot's alike; in a
-    /// build that keeps a round, a Response and an alive token answering a pending snapshot are
-    /// admitted to their get's row and offered to the round.
+    /// last its face owes, and then that leg of its get's row, a DeclFinal a snapshot's alike.
     #[cfg(feature = "query")]
     fn take_lent_answer(&mut self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
         if let Some(response_final) = record.response_final() {
@@ -2386,7 +2381,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
 
     /// Admit `reply`, the alive token claimed for the snapshot `interest_id` names on face `face`
     /// (`Self::claim_token`), to that snapshot's row, as [`Self::admit_reply`] admits a peer's
-    /// reply: the call begun for it, to make once the session is let go of, or to offer the round.
+    /// reply: the call begun for it, to make once the session is let go of.
     /// A face the face table no longer holds, and a snapshot no leg of it names, begin none.
     #[cfg(feature = "liveliness-get")]
     pub(super) fn admit_token(
@@ -3628,10 +3623,8 @@ mod tests {
     /// A face that went before its lost link's tokens were retracted keeps its place, with its set
     /// and the tokens' rows in the session's pool, read by no lookup of the faces, and taken by no
     /// face that comes; the tokens are retracted from the places in their order, each face's in
-    /// ascending id, and the place goes once it is owed nothing. Where the round is kept they are
-    /// handed through it, and the CONTROL is a retraction refused for room, which hands nothing
-    /// and keeps every token owed. Where the read hands each token itself it takes them one at a
-    /// time (`Departed::take_lost_token`), and the CONTROL is that the session still owes them once
+    /// ascending id, and the place goes once it is owed nothing. The read takes them one at a time
+    /// (`Departed::take_lost_token`), and the CONTROL is that the session still owes them once
     /// both faces went. Turned red by a set given back as its face goes rather than kept with its
     /// place (`EngineHalf::keep_departed`), by a retraction that skips a departed face's set
     /// (`FaceSets::each_retracting`), by a place let go of while its tokens are owed
@@ -3866,7 +3859,7 @@ mod tests {
     }
 
     /// A dispatch hands its planes the delivery it borrows, the one the session's state holds, and
-    /// no copy of it: what a plane offers the round goes through the state's own handles. Turned
+    /// no copy of it: what a plane reaches through it is the state's own. Turned
     /// red by a dispatch that hands `with` a delivery of its own.
     #[test]
     fn a_dispatch_hands_its_planes_the_states_own_delivery() {

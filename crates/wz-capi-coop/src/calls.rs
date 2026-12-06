@@ -99,10 +99,6 @@ impl<V: PortLiveliness> RoundCall for LivelinessCall<V> {
 
 #[cfg(feature = "liveliness")]
 impl<V: PortLiveliness> wz_session_core::round::TokenCall for LivelinessCall<V> {
-    fn same_row(&self, other: &Self) -> bool {
-        LivelinessCall::same_row(self, other)
-    }
-
     fn hand(&self, sample: LivelinessSample<'_>) {
         LivelinessCall::hand(self, sample);
     }

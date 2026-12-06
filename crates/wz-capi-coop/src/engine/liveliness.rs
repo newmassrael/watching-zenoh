@@ -80,13 +80,6 @@ impl<V: PortLiveliness> LivelinessCall<V> {
         Self { call }
     }
 
-    /// Whether `other` is a call of the same row. Read by the round's token call (`calls`), and
-    /// compiled where that module is.
-    #[cfg(feature = "queryable")]
-    pub(crate) fn same_row(&self, other: &Self) -> bool {
-        self.call.0 == other.call.0
-    }
-
     /// The subscriber row whose column walks the row's changes, for a side row the engine hands by
     /// its route; none for a callback's.
     #[cfg(feature = "advanced")]
