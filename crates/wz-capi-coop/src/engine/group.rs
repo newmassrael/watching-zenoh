@@ -639,7 +639,7 @@ pub(super) struct RowCells {
     /// The Interest of a member whose answer the group's socket refused, kept to be answered again
     /// whole by the row's next walk ([`GroupNotes::answer_owed`]): one at most. Reached by the
     /// holder of the group's read slot alone, as every answer is written by it.
-    owed: RefCell<Option<OwedAsk>>,
+    owed: Cell<Option<OwedAsk>>,
     /// Whether [`Self::owed`] holds an ask, read with no hold by the group's due.
     answer_owed: AtomicBool,
     /// The spacing of the transport messages the session receives (`resource-snapshot`), retired
@@ -663,7 +663,7 @@ impl RowCells {
             gap_lost: RefCell::new(GapLost::new(room)),
             asks_again: Cell::new(false),
             join_asked: AtomicBool::new(false),
-            owed: RefCell::new(None),
+            owed: Cell::new(None),
             answer_owed: AtomicBool::new(false),
             #[cfg(feature = "resource-snapshot")]
             meter: wz_session_core::interval_meter::BuildIntervalMeter::new(),
@@ -685,7 +685,7 @@ impl RowCells {
     /// Keep `ask`, whose answer the group's socket refused, for the row's next walk to answer
     /// again, in the place of any kept before.
     fn owe_answer(&self, ask: OwedAsk) {
-        *self.owed.borrow_mut() = Some(ask);
+        self.owed.set(Some(ask));
         self.answer_owed.store(true, Ordering::Release);
     }
 
@@ -697,7 +697,7 @@ impl RowCells {
     /// The ask whose answer is owed, taken: none is owed after it.
     fn take_owed(&self) -> Option<OwedAsk> {
         self.answer_owed.store(false, Ordering::Release);
-        self.owed.borrow_mut().take()
+        self.owed.take()
     }
 
     /// The meter the transport messages the session receives are spaced on.
