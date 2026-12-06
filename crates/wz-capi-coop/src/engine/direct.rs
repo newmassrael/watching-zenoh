@@ -5785,6 +5785,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 whole = true;
                 continue;
             };
+            // A face whose link came up in a turn on the kept set goes to an owner now, as a pass
+            // gathered whole gives it, not at the next such pass, which a quiet session makes only
+            // at its wait's bound.
+            #[cfg(wz_owners)]
+            if let Some(entry) = held.0.rx().input_on.filter(|_| self.ownable(face)) {
+                if self.give_owner(at, entry) {
+                    lent.lend(at);
+                    whole = true;
+                    continue;
+                }
+            }
             let claim = Claim {
                 face,
                 held,
@@ -6241,7 +6252,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// set and `base` plus a row the key its wait answers the row by: a turn of each face the wait
     /// found ready (`came`), that holds input or owes its stack a write, or whose due came, made as
     /// a read that stood up turns the faces it claimed (`Self::step_lent`), each face's read slot
-    /// held for its turn. A face no longer the owner's once its slot is held (another owner took
+    /// held for its own turn alone. A face no longer the owner's once its slot is held (another owner took
     /// it, or a stop on the owner's thread let go of it) is not turned, and one whose turn left it
     /// no longer the set's to wait on goes back (`Self::keeps_owned`); one that owes its stack a
     /// write is waited on for its room as well until it has written. Over once the run is over,
@@ -6273,11 +6284,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A face whose slot was held elsewhere is looked at again soon.
         let mut pending = false;
         let due = &self.core.due;
-        let now_us = due.clock.now_us();
-        let now_ms = now_us.saturating_sub(self.epoch_us) / 1000;
-        let mut claims = Claims::new_static();
-        let mut ready = ReadyRun::new_static();
-        let mut every = false;
+        let mut now_us = due.clock.now_us();
+        let mut stepped = false;
+        // Each face is turned under a claim of its own, its slot let go of before the next face's
+        // is taken: a callback that blocks in one face's turn holds that face alone, and an owner
+        // not in a turn takes the others (`owners`).
         for owned in mine.faces.iter_mut() {
             let Some(face) = self.direct.get(owned.at) else {
                 continue;
@@ -6306,9 +6317,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             owned.fresh = false;
-            if came && ready.push(owned.on).is_err() {
-                every = true;
+            // A turn before this one may have run for long in a callback.
+            if stepped {
+                now_us = due.clock.now_us();
             }
+            stepped = true;
+            let mut ready = ReadyRun::new_static();
+            let every = came && ready.push(owned.on).is_err();
+            let mut claims = Claims::new_static();
             let claim = Claim {
                 face,
                 held,
@@ -6317,46 +6333,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             if claims.push(claim).is_err() {
                 pending = true;
+                continue;
             }
-        }
-        let mut read = Ok(());
-        if !claims.is_empty() {
             let pass = PassReading {
                 now_us,
-                now_ms,
+                now_ms: now_us.saturating_sub(self.epoch_us) / 1000,
                 every,
                 kept: false,
             };
             #[cfg(test)]
             self.takes.owner_steps[0].fetch_add(1, Ordering::Release);
-            read = self.step_lent(&mut claims, pass.with(&ready));
+            let read = self.step_lent(&mut claims, pass.with(&ready));
             #[cfg(test)]
             self.takes.owner_steps[1].fetch_add(1, Ordering::Release);
-            for claim in claims.iter() {
-                let at = claim.face.at();
-                // Let go of by a stop the turn made on this thread: the set holds it no more.
-                if !self.owners.owns(at, member, run) {
-                    continue;
-                }
-                if !self.keeps_owned(claim) {
-                    gone.lend(at);
-                    continue;
-                }
-                let owes = claim.face.site.facts().owes_write();
-                if let Some(owned) = mine.faces.iter_mut().find(|owned| owned.at == at) {
-                    if owes != owned.room && set.hold(owned.on, base.wrapping_add(at), owes) {
+            // Let go of by a stop the turn made on this thread: the set holds it no more.
+            if self.owners.owns(owned.at, member, run) {
+                if claims.iter().any(|claim| self.keeps_owned(claim)) {
+                    let owes = face.site.facts().owes_write();
+                    if owes != owned.room && set.hold(owned.on, base.wrapping_add(owned.at), owes) {
                         owned.room = owes;
                     }
+                } else {
+                    gone.lend(owned.at);
                 }
             }
-        }
-        // Every slot is let go of before a row goes back, so the seat finds it free.
-        drop(claims);
-        if read.is_err() {
-            return super::owners::Pass {
-                gone,
-                wait_ms: None,
-            };
+            // The slot is let go of before a row goes back, so the seat finds it free.
+            drop(claims);
+            if read.is_err() {
+                return super::owners::Pass {
+                    gone,
+                    wait_ms: None,
+                };
+            }
         }
         let wait_ms = self.owned_wait_ms(&mine.faces, pending);
         #[cfg(test)]
