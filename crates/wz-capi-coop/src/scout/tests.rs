@@ -740,6 +740,44 @@ fn a_survey_with_no_socket_waits_out_its_budget() {
     );
 }
 
+/// A survey that can be stopped and has no budget ends once it is told to, whether it is told
+/// within a window, as it reads a socket nobody answers on, or between windows, with no socket to
+/// read: only the stop ends it, so a survey that did not look at it would not return. Turned red
+/// by a window that waits past its stop, or a wait between windows that does not look.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn a_survey_for_a_sessions_life_ends_once_it_is_told_to_stop() {
+    for members in [
+        ScoutMembers::<PosixUdpSocket>::asking([asking(SocketAddr::from((
+            Ipv4Addr::LOCALHOST,
+            9,
+        )))]),
+        ScoutMembers::<PosixUdpSocket>::asking([]),
+    ] {
+        let looks = core::cell::Cell::new(0usize);
+        let stop = || {
+            looks.set(looks.get() + 1);
+            looks.get() > 3
+        };
+        let mut lent = 0usize;
+        survey_over_until::<true, _>(
+            &mut HostIo {
+                members,
+                clock: &PosixClock,
+            },
+            ask(SocketAddr::from((Ipv4Addr::LOCALHOST, 9)), None, u64::MAX),
+            &mut [0u8; 64],
+            |_| {
+                lent += 1;
+                true
+            },
+            &stop,
+        );
+        assert_eq!(lent, 0);
+        assert!(looks.get() > 3, "the survey ended before it was told to");
+    }
+}
+
 /// A survey ends as soon as its hand-off declines: on a clock that never moves its budget never
 /// passes, so only the decline ends it, after one Scout and with the Hello it declined at the only
 /// one lent. Turned red by a survey that went on reading, or asking, after the hand-off declined.

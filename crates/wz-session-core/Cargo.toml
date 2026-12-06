@@ -158,6 +158,8 @@ carries-tx-fragment-credit = []
 carries-tx-held-wait = []
 carries-dial-in-flight = []
 carries-dial-address-reader = []
+carries-listen-in-background = []
+carries-accept-pending-close = []
 carries-interest-future = []
 carries-interest-answer = []
 carries-query-replies-with-final = []
@@ -460,6 +462,13 @@ ext-pubsub-group-membership = ["alloc", "wire-bincode"]
 # alloc-independent so the no-alloc MCU reassembly lane (Layer G.8) is
 # unaffected (the alloc-gated `inbound` module is simply not compiled there).
 reassembly = ["dep:sce-rust-runtime", "codec-frame", "wz-codecs/codec-fragment"]
+
+# `growing-chains`: a table of the allocator's chain buffers whose buffers start empty and grow as
+# their chain is written, up to the table's bound (`HeapByteCells::try_growing`), as upstream's
+# defragmentation buffer grows to its `max_message_size`
+# (`io/zenoh-transport/src/common/defragmentation.rs` @ `if new_len > self.capacity {`). For the
+# zenoh-c preset on a host; a build without it keeps every buffer at its claimed room.
+growing-chains = ["alloc", "reassembly"]
 
 # transport-fragmentation (R311jm) — TX-side fragmentation: the action
 # layer splits an oversize FRAME into a `T_MID_FRAGMENT` chain
@@ -938,8 +947,10 @@ retry-schedule = ["session-unicast"]
 # (`zenoh_build` in `deploy/wz-config.toml`) defaults to zenoh's own value of that key, and the
 # preset opens upstream's own document: the zenoh-c ABI on the cooperative engine turns it on.
 # Cargo unifies it over a graph, so the build script states it (`links`) and a C ABI crate's
-# conformance statement reads what was compiled. Off, every limit keeps the declared default.
-limits-zenoh = []
+# conformance statement reads what was compiled. Off, every limit keeps the declared default. The
+# host's pool of threads is sized by a limit too, in `wz-host-sync` below this crate, which reads
+# the same declaration under its own feature of the name, forwarded here.
+limits-zenoh = ["wz-platform?/limits-zenoh"]
 
 # `link-dial-walk`: the life of a face's link (`link_life`) walks the session's endpoints itself,
 # dialling each and running its handshake in the machine's `Dialing` and `Handshaking`, and stands

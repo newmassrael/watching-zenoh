@@ -316,6 +316,20 @@ where it is formatted, with no formatting linked for it. No door, type or value 
 asks whether the library was built with it by its id, as it asks of every other capability.
 '''
 
+[[revision]]
+revision = 24
+major = 1
+records = ["listen-and-accept-as-zenoh"]
+summary = '''
+Two capabilities of the pico ABI, each off in its default build and in the zenoh-pico preset:
+`listen-in-background`, under which a listen locator the open does not require is tried once and
+the open goes on, one the network refuses listened on again behind it, and
+`accept-pending-close`, under which a connection that arrives while as many handshakes are under
+way as accept_pending admits is closed at once. Each turns on the session policy of its name,
+whose zenoh and zenoh-c originals are on. Nothing a program built against the revision before
+calls changes.
+'''
+
 [[capability]]
 id = 1
 name = "link-udp"
@@ -764,3 +778,13 @@ since = 19
 id = 110
 name = "panic-report-formatted"
 since = 23
+
+[[capability]]
+id = 111
+name = "listen-in-background"
+since = 24
+
+[[capability]]
+id = 112
+name = "accept-pending-close"
+since = 24

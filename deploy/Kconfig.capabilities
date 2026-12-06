@@ -848,6 +848,22 @@ config WZ_CAP_DIAL_ADDRESS_READER
 	  A dial reads the address its endpoint writes with wz's own reader, held to zenoh's grammar of a socket address, and hands the host's resolver names alone, a name being a text whose last label opens with a letter. Off, every host a dial names over a network that resolves, an address as well as a name, is handed to the resolver, as zenoh-pico hands it to getaddrinfo, so an address is read by the C library's grammar and a text it reads no address in is refused as a host it answers none for.
 	  Exported by: pico.
 
+config WZ_CAP_LISTEN_IN_BACKGROUND
+	bool "listen-in-background"
+	default n
+	select WZ_CAP_PEER
+	help
+	  A listen locator the open does not require is tried once and the open goes on: one the network refuses is listened on again behind it at the pace of its retry, and none it could not listen on fails it, as zenoh's open does, a peer or a router left with nothing to open starting alone. Off, the open retries the locator in the call and fails when it is left with nothing to open, as zenoh-pico's does.
+	  Exported by: pico, c.
+
+config WZ_CAP_ACCEPT_PENDING_CLOSE
+	bool "accept-pending-close"
+	default n
+	select WZ_CAP_PEER
+	help
+	  A connection that arrives while as many handshakes are under way as accept_pending admits is taken and closed at once, as zenoh closes it. Off, it waits on its port until a handshake ends, as zenoh-pico's accept task leaves the next connection queued while it runs a handshake.
+	  Exported by: pico, c.
+
 config WZ_CAP_CONFIG_LIMITS
 	bool "config-limits"
 	default y

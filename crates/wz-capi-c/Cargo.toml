@@ -137,6 +137,11 @@ default = [
     # answers and keeps them (`deploy/wz-config.toml`, `interest-answer`, `interest-future`).
     "interest-answer",
     "interest-future",
+    # A listen locator tried once behind the open, and a connection past the handshakes closed at
+    # once, as zenoh-c's session does (`deploy/wz-config.toml`, `listen-in-background`,
+    # `accept-pending-close`).
+    "listen-in-background",
+    "accept-pending-close",
 ]
 # The engine a session runs on (docs/design/tokio-engine-exit.md, T3), one a build, as the pico
 # C ABI's are (docs/capi-pico-on-coop-engine.md, D4). `engine-tokio`: the session on its own
@@ -171,17 +176,30 @@ os-host = [
     # watch through the port. Those doors are on every arm but zenoh-c's `nounstable` ones, which
     # a feature cannot name the absence of, so the engine keeps the faces on every arm.
     "wz-capi-coop/connectivity",
+    # What a remote peer adds grows on the allocator, as zenoh-c's does: a message rejoins up to
+    # the session's `transport/link/rx/max_message_size` (upstream's 1 GiB by default) in a buffer
+    # grown as its fragments come, and a group admits members up to its `max_sessions`; the
+    # zenoh-pico preset's bounds of the build (`PICO_FRAG_MAX_BYTES`, `MAX_GROUP_MEMBERS`) are
+    # not this preset's.
+    "wz-capi-coop/grow-with-peers",
+    # The session's read task is a team of threads whose reads lead and follow each other, so the
+    # callbacks of two peers run at once, as zenoh-c's receive tasks run on its runtime's two.
+    "wz-capi-coop/read-team",
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
-# Each engine holds them, the cooperative one as its listening role (`wz-capi-coop`'s `listen`)
-# and its answer to the Scouts of the session's scouting group (`scout-answer`), which zenoh's
-# peer gives, so it selects neither.
+# Each engine holds them, the cooperative one as its listening role (`wz-capi-coop`'s `listen`,
+# `udp/` among its ports as zenoh-c's peer listens on one), its answer to the Scouts of the
+# session's scouting group (`scout-answer`), which zenoh's peer gives, and its connection to the
+# nodes its scouting finds (`scout-autoconnect`), as zenoh's runtime connects every role whose
+# autoconnect is on, so it selects neither.
 peer = [
     "scout",
     "wz-capi-core?/peer",
     "wz-capi-coop?/listen",
+    "wz-capi-coop?/udp-listen",
     "wz-capi-coop?/scout-answer",
+    "wz-capi-coop?/scout-autoconnect",
 ]
 # A `udp/` endpoint to dial; `scout` implies it, the scouting group being a UDP one. Each engine
 # dials one, the cooperative engine over the host's datagram links, which a build without it does
@@ -231,6 +249,22 @@ local-queryable = [
     "wz-capi-core?/local-queryable",
     "wz-capi-coop?/local-queryable",
     "wz-session-core/carries-local-queryable",
+]
+# A listen locator the open does not require tried once and the open going on, one the network
+# refuses listened on again behind it, and a connection that arrives past `accept_pending`
+# handshakes closed at once, as zenoh-c's session does: the session's `listen-in-background` and
+# `accept-pending-close` policies turn each on, and the zenoh-c original's own values are on
+# (`deploy/wz-config.toml`). The tokio engine does both whatever is named, so neither forwards
+# to it.
+listen-in-background = [
+    "peer",
+    "wz-capi-coop?/listen-in-background",
+    "wz-session-core/carries-listen-in-background",
+]
+accept-pending-close = [
+    "peer",
+    "wz-capi-coop?/accept-pending-close",
+    "wz-session-core/carries-accept-pending-close",
 ]
 # The answering end of a peer's Interest on a unicast face, the session's declarations it reaches
 # and its `DeclareFinal`, and the row a peer's subscriber Interest keeps, through which a later
@@ -343,11 +377,22 @@ group = [
     "wz-ext-pubsub/group-membership",
     "wz-ext-pubsub/pubsub-qos",
 ]
-# A session told of a node by one it holds a link to dials it.
-gossip = ["engine-tokio", "peer", "wz-capi-core/gossip"]
+# A session told of a node by one it holds a link to dials it. Both engines run it, so it selects
+# neither: the cooperative engine's gossip dials the node it is told of as a face beside the dial
+# role's, under the policy the plan resolves from `scouting/gossip`.
+gossip = ["peer", "wz-capi-core?/gossip", "wz-capi-coop?/gossip"]
 # Open-debt item 913 — a UDP multicast group in `listen/endpoints`, joined as one transport to
 # every member of the group, as zenoh's runtime joins one (its listener of a multicast locator).
-multicast-transport = ["engine-tokio", "link-udp", "peer", "wz-capi-core/multicast-transport"]
+# Both engines join it, so it selects neither: the cooperative one over the host's sockets
+# (`wz-capi-coop`'s `group-host`), its groups held beside its unicast links as zenoh's runtime
+# holds them (`multicast-beside-unicast`).
+multicast-transport = [
+    "link-udp",
+    "peer",
+    "wz-capi-core?/multicast-transport",
+    "wz-capi-coop?/group-host",
+    "wz-capi-coop?/multicast-beside-unicast",
+]
 # A session that forwards between the faces it holds (`wz-capi-core`'s `router-node`), where
 # the registry of faces joins none: a config that keeps its south apart (`gateway/south` names
 # subregions) opens as one, since only a node places a remote by a subregion. Not in a default
@@ -789,6 +834,9 @@ zenoh-core = { path = "../wz-zenoh-core", optional = true }
 wz-shm-host = { path = "../wz-shm-host", optional = true }
 
 [dev-dependencies]
+# `host_threads_bound` holds every thread of the host's pool (`spawn_fn`) to show an open past it is
+# refused. Dev-only; already in the graph under the cooperative engine.
+wz-host-sync = { path = "../wz-host-sync" }
 # The joiner the segment sender's integration test reads its pieces back with
 # (`segment_chain`), an oracle that is the analysis plane's and never the
 # library's: the library's `segment-sender` links `wz-app-frame` alone. Named as
