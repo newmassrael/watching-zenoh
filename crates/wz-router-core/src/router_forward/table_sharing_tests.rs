@@ -14,9 +14,9 @@ use super::test_session::TestRouter as RouterForwarder;
 use super::test_session::{SessionLinkActions, TestFace};
 use super::*;
 use crate::route_cache::TEST_KEYS;
-use crate::Reliability;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
+use wz_session_core::reliability::Reliability;
 
 /// The publishers' threads, each a face forwarding Puts without pause.
 const PUBLISHERS: u64 = 8;
@@ -89,7 +89,7 @@ fn bring_frame(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessage
 
 /// `messages` brought by `face` as its receive reads one frame: each record handed as it is read,
 /// then the frame's end, through the read the router makes of the face's link
-/// (`FaceForwarder::read_unit`). Every frame's records reach the router so (`bring_frame`).
+/// (`RouterInbound::read_unit`). Every frame's records reach the router so (`bring_frame`).
 fn bring_records(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessage>) {
     bring_frame(fwd, face, messages);
 }

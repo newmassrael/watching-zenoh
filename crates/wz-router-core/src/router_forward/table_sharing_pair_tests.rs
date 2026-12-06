@@ -4,7 +4,7 @@
 //! The pair of behaviour tests of the `routing-table-sharing` policy
 //! (`docs/router-table-snapshots.md`, phase 4): what a reader and a writer of the router's tables
 //! do to each other under each value, and what a reader of a `snapshot` cell sees. Each test names
-//! its value with [`RouterForwarder::with_table_sharing`], so both run in every build whatever
+//! its value with [`FaceRouter::with_table_sharing`], so both run in every build whatever
 //! value the build states.
 
 use super::test_engine::TestLocks;
@@ -536,7 +536,7 @@ fn routing_table_sharing_a_writer_keeps_the_routes_of_its_draft_when_the_draft_m
 /// sees, and a write dropped unpublished is not seen under `snapshot`. Turned red by a contract
 /// method that answers for another form of the cell or skips the publish.
 fn the_holder_through_the_contract_is_the_cell(sharing: RoutingTableSharing) {
-    use wz_router_core::tables_hold::{Publish, TablesHold};
+    use crate::tables_hold::{Publish, TablesHold};
     type Cell = TablesCell<TestFace, TestLocks>;
     let tables = Tables::clone(&RouterForwarder::new(zid(0x01)).tables.read());
     let cell = <Cell as TablesHold<Tables<TestFace, TestLocks>>>::new(tables, sharing);

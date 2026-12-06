@@ -27,7 +27,7 @@ use crate::runtime_cell::WordCell;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 mod walk;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
-pub use walk::{FaceRead, FaceRx, ReadInput, Walked};
+pub use walk::{FaceRead, FaceRx, ReadInput, ThroughInput, Walked};
 
 /// What a row of a table of faces holds, as a walk of the rows reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

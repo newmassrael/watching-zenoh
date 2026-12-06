@@ -320,7 +320,7 @@ pub(crate) type SessionLinkActions =
     wz_session_core::session_actions::SessionLinkActions<TestRuntime, TestClock>;
 
 /// A session's face as the router holds it in the tests.
-pub(crate) type TestFace = wz_router_core::session_face::SessionFace<TestRuntime, TestClock>;
+pub(crate) type TestFace = crate::session_face::SessionFace<TestRuntime, TestClock>;
 
 /// The router the tests run: the test sessions as faces, over [`TestLocks`].
 pub(crate) type TestRouter = FaceRouter<TestFace, TestLocks>;
@@ -408,7 +408,7 @@ pub(crate) fn established_actions(
     // The engine's bound of what its receivers stage, which its sessions refuse to send past.
     #[cfg(feature = "transport-fragmentation")]
     actions.set_max_reassembly_bytes(
-        <TestLocks as wz_router_core::router_engine::RouterEngine>::REASSEMBLY_CHAIN_CAP,
+        <TestLocks as crate::router_engine::RouterEngine>::REASSEMBLY_CHAIN_CAP,
     );
     actions.enter_established();
     actions
@@ -496,13 +496,10 @@ pub(crate) fn assert_emits_no_alias_of_its_own(
         };
         let records = parse_frame_payload(&payload).expect("the forwarder's own batch parses");
         for record in records {
-            let facts = wz_router_core::interceptor::JudgedFacts::of_message(&record, true);
-            let as_literal =
-                wz_router_core::interceptor::keyexpr::resolve_governed_keyexpr(&facts, &empty);
-            let via_source = wz_router_core::interceptor::keyexpr::resolve_governed_keyexpr(
-                &facts,
-                source_aliases,
-            );
+            let facts = crate::interceptor::JudgedFacts::of_message(&record, true);
+            let as_literal = crate::interceptor::keyexpr::resolve_governed_keyexpr(&facts, &empty);
+            let via_source =
+                crate::interceptor::keyexpr::resolve_governed_keyexpr(&facts, source_aliases);
             match (as_literal, via_source) {
                 (Some(k), _) => literals.push(k),
                 (None, Some(k)) => passed_through.push(k),

@@ -24,8 +24,6 @@ use wz_router_core::router_inbound::RouterInbound;
 use super::{RouterForwarder, TokioFace};
 use crate::accept_loop::{FaceForwarder, FaceId};
 use crate::session_glue::SessionLinkActions;
-#[cfg(feature = "session-extauth")]
-use crate::sync::PlainLocks;
 
 impl FaceForwarder for RouterForwarder {
     fn register(&self, id: FaceId, actions: &Arc<SessionLinkActions>) {
@@ -48,8 +46,7 @@ impl FaceForwarder for RouterForwarder {
     /// every face's thread reads them, so a loop stopped on them is told by who holds them and
     /// how long the oldest writer has waited.
     fn liveness_probe(&self) -> Option<crate::liveness::Probe> {
-        let tables = Arc::clone(&self.tables);
-        Some(Arc::new(move || tables.contention_text()))
+        Some(Arc::new(self.tables_contention()))
     }
 
     fn read_gate(&self, id: FaceId) -> Option<Arc<tokio::sync::Notify>> {
@@ -124,10 +121,7 @@ impl FaceForwarder for RouterForwarder {
 
     #[cfg(feature = "session-extauth")]
     fn session_auth(&self) -> Option<crate::accept_loop::SessionAuth> {
-        <PlainLocks as wz_session_core::plane_lock::RwLockFamily>::read(
-            &self.session_auth,
-            |session_auth| session_auth.clone(),
-        )
+        RouterForwarder::session_auth(self)
     }
 
     #[cfg(feature = "router-multicast-faces")]
