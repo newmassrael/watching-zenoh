@@ -531,10 +531,11 @@ SYSTEM_IMPORTS = frozenset({
     "advapi32.dll", "bcryptprimitives.dll", "ws2_32.dll", "iphlpapi.dll",
 })
 # The C runtime's names the library defines for itself and must not export: the memory functions,
-# the heap, the string searches, the stack probe, the floating-point marker, the entry, the frame
-# handler, the buffer security check's runtime and x86's 64-bit helpers.
+# the heap, the string searches, the floating remainder, the stack probe, the floating-point marker,
+# the entry, the frame handler, the buffer security check's runtime and x86's 64-bit helpers.
 RUNTIME_SYMBOLS = frozenset({
     "memcpy", "memmove", "memset", "memcmp", "strlen", "strchr", "strstr", "malloc", "free", "realloc",
+    "fmod", "fmodf",
     "abort", "__chkstk", "_chkstk", "_fltused", "_DllMainCRTStartup", "__CxxFrameHandler3",
     "__security_cookie", "__security_check_cookie", "__GSHandlerCheck", "__report_rangecheckfailure",
     "_alldiv", "_aulldiv", "_allrem", "_aullrem", "_allmul",

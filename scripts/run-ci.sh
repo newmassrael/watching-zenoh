@@ -1503,14 +1503,16 @@ layer_0_preflight_lints() {
     # dirty workspace costs one full hosted round-trip PER dirty workspace;
     # reporting all of them is one push instead of N.
     #
-    # READ THE OUTPUT AS FILES, NOT AS A WORKSPACE COUNT. These seven
-    # workspaces OVERLAP: every deploy/* one path-depends on crates/, and
-    # `cargo fmt --all` follows that, so ONE dirty file under crates/ makes
-    # all seven report FAIL (measured at R311y415). That is not seven
-    # problems — the fail-fast form simply hid the redundancy by returning
-    # on the first. The `Diff in <path>` lines cargo prints above each FAIL
-    # are the actual defect list. The unique reach of the six deploy lanes
-    # is their OWN sources, which nothing else in the repo fmt-checks.
+    # EACH WORKSPACE ITS OWN MEMBERS, NOT `--all`. `cargo fmt --all` also
+    # formats every path dependency, and runs `cargo metadata` again for each:
+    # every deploy/* workspace path-depends on crates/, so each of the
+    # twenty-odd workspaces re-checked crates/ and vendor/sce (4,939 distinct
+    # files and 10,698 visits for deploy/host-slot-node, whose own are 7;
+    # 70.7 s against 0.3 s, measured 2026-12-07). On the hosted runner that was
+    # 650 s of Layer 0 with no output. Each member is now checked by its own
+    # workspace, a tracked source no member holds by 0.1b below, and
+    # vendor/sce, a submodule outside the index, is not wz's to format
+    # (scripts/lib/rust-fmt-scope.sh): the same population, once.
     local fdir fmt_rc=0 owed owed_here fmt_log fmt_reached
     fmt_reached="$(mktemp)"
     for owed in "${fmt_owed[@]}"; do
@@ -1529,7 +1531,7 @@ layer_0_preflight_lints() {
             [[ "$fdir" == "$owed" ]] && owed_here=1
         done
         if (( owed_here == 1 )); then
-            if (cd "$fdir" && cargo "+${fmt_channel}" fmt --all -- --check --color=never >/dev/null 2>&1); then
+            if (cd "$fdir" && cargo "+${fmt_channel}" fmt -- --check --color=never >/dev/null 2>&1); then
                 echo "  Layer0 FAIL: ${fdir} is fmt-clean now; remove it from fmt_owed so it stays graded" >&2
                 fmt_rc=1
             else
@@ -1540,14 +1542,14 @@ layer_0_preflight_lints() {
         # --verbose names every file cargo fmt reaches, so 0.1b below can grade the
         # ones it does not.
         fmt_log="$(mktemp)"
-        if ! (cd "$fdir" && cargo "+${fmt_channel}" fmt --all -- --check --color=never --verbose) \
+        if ! (cd "$fdir" && cargo "+${fmt_channel}" fmt -- --check --color=never --verbose) \
             >"$fmt_log" 2>&1; then
             command grep -avE '^(Formatting |Spent )' "$fmt_log" || true
             # R311y415 — ` FAIL: ` exactly, not the older ` FAIL `: that is
             # the token y414's GitHub `::error` extractor lifts. With the
             # old spelling every Layer 0 red produced an EMPTY annotation
             # body, the same defect y414 fixed for the count guards.
-            echo "  Layer0 FAIL: fmt --check ${fdir} — run \`(cd ${fdir} && cargo +${fmt_channel} fmt --all)\`" >&2
+            echo "  Layer0 FAIL: fmt --check ${fdir} — run \`(cd ${fdir} && cargo +${fmt_channel} fmt)\`" >&2
             fmt_rc=1
         fi
         sed -n 's/^Formatting //p' "$fmt_log" >>"$fmt_reached"
@@ -28228,8 +28230,7 @@ layer_c1cc_api_compat_c() {
     # with one of a different layout (84 entries against 98 on an oracle without
     # the unstable API).
     # On the cooperative engine (docs/design/tokio-engine-exit.md, T6): every leg from here reads
-    # the library a Kconfig-derived zenoh-c build is, but the legs of the roles only the tokio
-    # engine runs, which the end of the lane runs on that engine's build.
+    # the library a Kconfig-derived zenoh-c build is, a router's and gossip's roles among them.
     _runci_build_capi_c_for_oracle C1cc coop || return 1
     local c_e2e_bin c_e2e_out
     c_e2e_bin="$(mktemp -d)/c_e2e_sender_consumer"
@@ -28863,6 +28864,20 @@ layer_c1cc_api_compat_c() {
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
             --exact "${WZ_TEST_PREFIX}$leg" || return 1
     done
+    # The zenoh-ext families (`ze_publication_cache`, `ze_querying_subscriber`) on the
+    # cooperative engine. Layer C1ce runs the same three legs on the tokio build of the
+    # `unstable` arm; this lane's oracle declares `Z_FEATURE_UNSTABLE_API` too, so here they
+    # measure the library a Kconfig-derived zenoh-c build is against the published archive.
+    for leg in \
+        the_zenoh_ext_families_behave_identically_on_wz_and_libzenohc \
+        the_publication_cache_filters_by_the_querys_time_range_identically_on_wz_and_libzenohc \
+        a_querying_subscriber_merges_replies_and_live_samples_identically_on_wz_and_libzenohc; do
+        wz_test_args wz-integration-tests zenoh_c_ext_families_twice_and_diff
+        _runci_guarded_test "C1cc $leg" 1 \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+    done
     # REPORTED, never enforced — see the script's own header for why a ratchet
     # needs a committed baseline and is a separate decision.
     python3 scripts/lib/capi_c_coverage.py || return 1
@@ -28885,10 +28900,6 @@ layer_c1cc_api_compat_c() {
         # read of them: the moving-type population is derived from all four.
         python3 scripts/lib/capi_c_abi_provenance.py || return 1
     fi
-    # The legs of the roles only the tokio engine runs (crates/wz-capi-c/src/lib.rs, `tokio_only!`:
-    # a router, gossip), on the drop-in built on that engine for the same arm. They are the lane's
-    # last, so the library the lanes after this one read is the tokio build they read before.
-    _runci_build_capi_c_for_oracle C1cc || return 1
     # R3067 -- the ROLES of a session: what `z_open` makes of the endpoints a config states. A
     # peer or router with none opens alone (wz answered -1), a client with none, or with only a
     # listener, fails with -4 (wz answered -1 and opened the listener), a node that listens and
@@ -29231,6 +29242,9 @@ layer_c1cc_api_compat_c() {
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_nodes_clock_follows_its_role_and_its_config_on_wz_and_libzenohc" \
         || return 1
+    # The manifest's default build back in place of the cooperative one: the lanes after this
+    # one read the library at the same path and were judged on that build.
+    _runci_build_capi_c_for_oracle "C1cc restore" || return 1
 }
 
 # ─── Layer C1ce — §5.27 api-compat-c against the UNSTABLE oracle ────────

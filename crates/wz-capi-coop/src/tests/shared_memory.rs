@@ -7,8 +7,8 @@
 //! shared memory and hold the counters the peer named to acknowledge it by; a link either end of
 //! which offers none runs without it, as upstream ANDs the two offers.
 //!
-//! A put of a buffer of shared memory (`SessionApi::publish_shm_on_wire_all`), plain or by
-//! passes of an admission retry, and a get whose value is one (`SessionApi::get_shm_on_wire`),
+//! A put of a buffer of shared memory (`SessionApi::publish_shm_on_wire_all`), plain, by passes
+//! of an admission retry or to all of its faces or none, and a get whose value is one (`SessionApi::get_shm_on_wire`),
 //! then go to a peer that negotiated it as the buffer's descriptor, which the peer reads the buffer
 //! through, and to any other as the bytes.
 //!
@@ -181,6 +181,10 @@ enum Sends {
     /// room (`LinkLeg::offer_to`), from a client whose `publisher-admission-retry` is on.
     #[cfg(feature = "admission-retry")]
     RetriedPut,
+    /// A put that states the all-or-none form, sent to each face under its promise of room
+    /// (`CoopEngine::atomic_on_faces`), from a client whose `multi-route-atomic-tx` is on.
+    #[cfg(wz_atomic_tx)]
+    AtomicPut,
     /// A get whose value is the buffer, which a queryable of the listener is handed.
     #[cfg(all(feature = "query", feature = "queryable"))]
     Get,
@@ -196,6 +200,12 @@ impl Sends {
                     wz_session_core::policy::PublisherAdmissionRetry::On,
                 )
                 .expect("a build with admission-retry admits it on");
+        }
+        #[cfg(wz_atomic_tx)]
+        if matches!(self, Self::AtomicPut) {
+            policy
+                .select_multi_route_atomic_tx(wz_session_core::policy::MultiRouteAtomicTx::On)
+                .expect("a build with atomic-tx admits it on");
         }
         let _ = (self, policy);
     }
@@ -259,6 +269,17 @@ impl Sends {
                 client
                     .publish_shm_on_wire_all("shm/rig", &WireKey::literal(), buffer, &retried)
                     .expect("the client puts the buffer by passes");
+            }
+            #[cfg(wz_atomic_tx)]
+            Self::AtomicPut => {
+                client
+                    .publish_shm_on_wire_all(
+                        "shm/rig",
+                        &WireKey::literal(),
+                        buffer,
+                        &remote.with_atomic_tx(),
+                    )
+                    .expect("the client puts the buffer to all of its faces or none");
             }
             #[cfg(all(feature = "query", feature = "queryable"))]
             Self::Get => {
@@ -378,6 +399,28 @@ fn a_buffer_put_by_passes_of_a_retry_goes_as_its_descriptor_where_the_peer_reads
             SEEDS[0],
             Sends::RetriedPut
         ),
+        Buffered::handed(true),
+        "CONTROL: neither offers"
+    );
+}
+
+/// A buffer of shared memory put to all of its faces or none reaches a peer that negotiated shared
+/// memory as its descriptor, promised and sent under the promise as a Push of bytes is: upstream
+/// maps the message its transport schedules, not the way it is admitted. The CONTROL is the same
+/// put over a link that did not negotiate it, which goes as the bytes. Turned red by a promised
+/// Push that is the bytes on every link (`LinkLeg::atomic_push` passing over `shm_push`: the
+/// owner then holds the buffer alone).
+#[cfg(wz_atomic_tx)]
+#[test]
+fn a_buffer_put_to_all_of_its_faces_or_none_goes_as_its_descriptor_where_the_peer_reads_it() {
+    each_seed(|seed| {
+        assert_eq!(
+            send_buffer(offering(), offering(), seed, Sends::AtomicPut),
+            Buffered::handed(false)
+        );
+    });
+    assert_eq!(
+        send_buffer(client_config(), client_config(), SEEDS[0], Sends::AtomicPut),
         Buffered::handed(true),
         "CONTROL: neither offers"
     );

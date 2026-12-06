@@ -78,9 +78,32 @@ on:
 #   C1bnl  the feature-only tests compile in C1bf, and the lanes of the session planes,
 #          the transport modes and the feature gates run their own features' tests;
 #          the table's other legs run at night.
-#   Vmiri  the same units' tests run under ASan and TSan (Vasan, Vtsan) and natively
-#          (C1); what only the interpreter sees, an aliasing or provenance breach,
-#          waits for the night.
+#   Vmiri  the same units' tests run natively (C1); what only the interpreter sees,
+#          an aliasing or provenance breach, waits for the night.
+#
+# Measured again 2026-12-07 (docs/verdicts-in-the-fleet.md, "One push in six slots"): with
+# no paid plan and no runner of its own, a push may hold about six of the account's twenty
+# slots, and the postsubmit lanes below move to the night as well, about 140 job-minutes
+# and twelve jobs of a push run. A postsubmit lane that nothing on a push stands in for
+# (C1cs, F, C1cap, C1bz, C1cf) stays on the push, so that a red there is seen before the
+# next landing builds on it.
+#   C0mut  each verdict leg's own selftest runs in C0 (validate-codegen); whether the
+#          leg still fails on a mutated subject waits for the night.
+#   C1ob   every committed lock resolves (L, in `ci`); a build script that reaches the
+#          network or a vendored source that is missing waits for the night.
+#   Vasan, Vtsan, Vcov  the same tests run natively (C1 and the feature lanes); a
+#          memory or thread error only a sanitizer sees, and the coverage figure, wait
+#          for the night.
+#   Z8     the e2e lanes against a real zenohd (interop); upstream's own test suite over
+#          the patched graph waits for the night.
+#   C1pl   the pico C library builds on each engine (C1pc, feature-gates); its build by
+#          reference from a pinning repository waits for the night.
+#   C1bn   the analyzer crates' lanes (analyzer-crates); the passive-dissection feature
+#          set as a whole waits for the night.
+#   0      every .rs a landing adds or changes is formatted (pre-push gate 1c, the
+#          landing judge), as each commit's is (pre-commit); a workflow file GitHub
+#          cannot read fails the push run itself. The whole-tree rustfmt, shellcheck
+#          and actionlint wait for the night (preflight-lints).
 #
 # Every job says which run it belongs to, and scripts/lib/lanes_gate.py (CADENCE) holds
 # that to each lane's declared cadence: a push job's `if` holds
@@ -449,10 +472,11 @@ jobs:
         uses: ./.github/actions/rocksdb-engine
 
       # R3416 — Layer 0 (fmt, actionlint, shellcheck) and its two pinned
-      # installs MOVED to `validate-codegen`, the static-lint job: 177s of the
-      # 1750s cold run that took this job to 97%, and a lane that compiles
-      # nothing has no use for the cargo cache this job exists to build. See
-      # this job's `Budget margin` step for the measurement.
+      # installs MOVED out of this job: 177s of the 1750s cold run that took
+      # this job to 97%, and a lane that compiles nothing has no use for the
+      # cargo cache this job exists to build. It runs once a night now
+      # (`preflight-lints`). See this job's `Budget margin` step for the
+      # measurement.
 
       # R2525 — Layer C0 MOVED OUT of this job, to `defaults-off` below. It was
       # 336s of the 1811s that took `job-budget-margin.sh` from warning at 90%
@@ -876,121 +900,6 @@ jobs:
           path: ~/.cache/wz-apt
           key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
 
-      # R3416 — Layer 0 and its two pinned linters moved here from the `ci` job,
-      # unchanged: this is the job of the lints that compile nothing, and Layer 0
-      # took 177s of the cold run that took the `ci` job to 97% of its clock (see
-      # that job's `Budget margin` step). Its checkout is recursive, as fmt needs.
-      - name: Install shellcheck (pinned + checksum-verified)
-        # Same contract as the actionlint step below, and for the same reason:
-        # an unpinned linter turns an upstream release — or here, a runner
-        # IMAGE bump — into a spontaneous red on an unrelated push.
-        #
-        # WHY IT MATTERS MORE NOW than when R311y417 disclosed it as "latent,
-        # not live". That assessment measured 0.8.0 / 0.9.0 / 0.10.0 agreeing
-        # on this tree, but Layer 0 then linted only the `run:` blocks inside
-        # .github/workflows/ via actionlint. R311y419 put scripts/*.sh,
-        # scripts/lib/*.sh and .githooks/* in scope, and on THAT surface the
-        # versions do not agree at all: 0.11.0 finds 5 SC2086 that 0.8.0 misses
-        # (unquoted `return $fail`, all fixed in the same commit) plus SC2329,
-        # a check 0.8.0 does not have. The exposure went live the moment the
-        # lint surface grew, which is why the pin lands with it.
-        #
-        # 0.11.0 rather than the 0.8.0-2 the ubuntu-22.04 image ships: pinning
-        # forward gets the newer checks, and pinning to the floating value
-        # would have frozen a 2021 release to avoid triaging its successors'
-        # findings. Bumping this pin is a deliberate commit — expect new
-        # findings, and expect them in BOTH the Layer 0.2 script lane and
-        # actionlint's SC* integration, which shares this binary.
-        env:
-          SHELLCHECK_VERSION: "0.11.0"
-          SHELLCHECK_SHA256: "b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6"
-        run: |
-          set -euo pipefail
-          tgz="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.gz"
-          trap 'rm -rf "$tgz" "shellcheck-v${SHELLCHECK_VERSION}"' EXIT
-          curl -sSLf --retry 3 --retry-all-errors --retry-delay 2 \
-            --connect-timeout 10 --max-time 120 -o "$tgz" \
-            "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/${tgz}"
-          echo "${SHELLCHECK_SHA256}  ${tgz}" | sha256sum -c -
-          tar xzf "$tgz" "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
-          sudo install -m 0755 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" \
-            /usr/local/bin/shellcheck
-          shellcheck --version
-
-      - name: Install actionlint (pinned + checksum-verified)
-        # R311y416 — Layer 0's actionlint half had never once executed:
-        # nothing installed the binary, and the ONE hosted run the lane ever
-        # had before this (30233462393) logged `actionlint SKIP`. R311y414
-        # and R311y415 both DISCLOSED that rather than closing it; this is
-        # the close. (R311y417 narrowed "SKIPping on every runner", which
-        # implied a history of runners; there was exactly one.)
-        #
-        # A pinned release tarball, not `go install ...@latest`: an unpinned
-        # linter turns an upstream release into a spontaneous red on an
-        # unrelated push, which is the same reproducibility trade
-        # rust-toolchain.toml and scripts/install-mnemosyne-cli.sh's
-        # MNEMOSYNE_REV already make in this repo. The sha256 is the one
-        # published in the release's own checksums.txt.
-        # Bumping the pin is a deliberate commit — expect new findings.
-        env:
-          ACTIONLINT_VERSION: "1.7.12"
-          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
-        run: |
-          set -euo pipefail
-          tgz="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          # R311y417 — `trap` so a checksum mismatch or a truncated fetch does
-          # not leave a partial tarball in $GITHUB_WORKSPACE for later steps.
-          trap 'rm -f "$tgz" actionlint' EXIT
-          # R311y417 — retries. A single transient network blip on an
-          # unrelated push would otherwise red the build, which the repo's
-          # no-flaky-ever rule does not accept for a provisioning step.
-          # Still LOUD on a real failure: -f keeps HTTP errors non-zero and
-          # the sha256 check below is unconditional.
-          curl -sSLf --retry 3 --retry-all-errors --retry-delay 2 \
-            --connect-timeout 10 --max-time 120 -o "$tgz" \
-            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tgz}"
-          echo "${ACTIONLINT_SHA256}  ${tgz}" | sha256sum -c -
-          tar xzf "$tgz" actionlint
-          sudo install -m 0755 actionlint /usr/local/bin/actionlint
-          actionlint --version
-
-      - name: Layer 0 — preflight lints (cargo fmt --check + actionlint)
-        # R311y415 — Layer 0 existed in run-ci.sh but appeared in NO hosted
-        # `--layer` set, and .githooks/pre-push stopped running it at
-        # R311y386 (the fast-gate reversal, whose own header lists fmt among
-        # what it deliberately no longer covers).
-        #
-        # `.githooks/pre-commit` Check 2 grades the staged bytes of every
-        # workspace's `.rs` at commit time, the population this step grades
-        # too (scripts/lib/rust-fmt-scope.sh). This step grades the whole
-        # tree, and it is the backstop for the hook path, which
-        # `--no-verify` or an uninstalled core.hooksPath skips.
-        #
-        # It ran first in the `ci` job so a fmt-dirty push was rejected before
-        # the expensive lanes; in a job of its own beside them it reports at
-        # least as early. `cargo fmt --check` compiles nothing and rustfmt is
-        # materialised by rust-toolchain.toml's `components`. MEASURED HOSTED:
-        # 23s on run 30233462393 (fmt only — actionlint was still SKIPping
-        # there), 29s on run 30235292100 once R311y416 armed the actionlint
-        # half, and 177s on run 39758930599, the fmt sweep having grown to
-        # every auto-discovered workspace. What the measurements settle is the
-        # ORDER, not a ratio; measure the lane.
-        #
-        # It DOES need the recursive checkout above: `cargo fmt --all`
-        # resolves the whole workspace manifest, so a tree without
-        # vendor/sce fails in `cargo metadata` before rustfmt ever runs.
-        # R311y416 — Layer 0's actionlint half is REAL here now. The step
-        # above installs a pinned, checksum-verified binary, and
-        # WZ_LINT_REQUIRE=1 makes an absent actionlint OR an absent
-        # shellcheck FATAL instead of a SKIP, so a broken download reds the
-        # lane rather than quietly restoring the state y414/y415 disclosed.
-        # R311y419 — WZ_LINT_REQUIRE also arms lane 0.2: shellcheck over the
-        # repo's own scripts/*.sh + .githooks/*, a surface disjoint from the
-        # workflow `run:` blocks actionlint covers.
-        env:
-          WZ_LINT_REQUIRE: "1"
-        run: bash scripts/run-ci.sh --layer 0
-
       - name: Install mnemosyne-cli (pinned)
         # R311y417 — the `|| { ::warning; MNEMOSYNE_SKIP=1 }` fallback that used
         # to wrap this is GONE, and with it the `if: env.MNEMOSYNE_SKIP != '1'`
@@ -1379,7 +1288,7 @@ jobs:
   # `scripts/lib/shard_matrix_binding.py` holds the list to the count.
   verdict-legs:
     name: verdict-leg mutation gate (Layer C0mut, shard ${{ matrix.shard }}/4)
-    if: github.event_name != 'schedule'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -2067,9 +1976,10 @@ jobs:
 
       - name: Gather every census shard's units
         # A shard that handed on nothing leaves no artifact; the join then names
-        # its units as missing, which is the verdict, so a download that finds
-        # fewer artifacts than shards is not this step's failure.
-        continue-on-error: true
+        # its units as missing, which is the verdict. download-artifact@v4 does
+        # not fail when a `pattern` matches fewer artifacts than shards, or none
+        # (src/download-artifact.ts, the pattern filter), so this step fails only
+        # when a download itself fails, and that is a red of the job.
         uses: actions/download-artifact@v4
         with:
           pattern: c1cn-census-units-*
@@ -2595,7 +2505,7 @@ jobs:
   # to be set from the first hosted reading.
   pinned-library:
     name: a pinning repository's C library, built by reference (Layer C1pl)
-    if: github.event_name != 'schedule'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 150
     steps:
@@ -2785,7 +2695,7 @@ jobs:
   # the alarm. The two numbers are one fact (`job_budget_binding.py`), so move that and move this.
   z8-upstream:
     name: upstream's tests against the patched graph (Layer Z8)
-    if: github.event_name != 'schedule'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -2897,7 +2807,7 @@ jobs:
   # rust-cache key is new and therefore cold.
   dissect:
     name: passive-dissection feature set (Layer C1bn)
-    if: github.event_name != 'schedule'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -3073,7 +2983,7 @@ jobs:
   # `timeout-minutes` is a ceiling until then.
   verify-coverage:
     name: line and branch coverage (Layer Vcov)
-    if: github.event_name != 'schedule'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -3101,7 +3011,7 @@ jobs:
 
   verify-tsan:
     name: ThreadSanitizer over the tests and the C programs (Layer Vtsan)
-    if: github.event_name != 'schedule'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -3129,7 +3039,7 @@ jobs:
 
   verify-asan:
     name: AddressSanitizer over the tests and the C programs (Layer Vasan)
-    if: github.event_name != 'schedule'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -3170,7 +3080,7 @@ jobs:
   # exactly what the sandbox must not see.
   offline-build:
     name: consumer bundles built offline (Layer C1ob)
-    if: github.event_name != 'schedule'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -8811,10 +8721,10 @@ jobs:
           host="$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')"
           python scripts/lib/platform_surface_matrix.py --run "$host"
 
-  # NIGHTLY VERDICT ON THE PUSH RUNS. The nightly lanes (NIGHTLY LANES, at the top) are
-  # judged by the scheduled run, which nobody reading the push runs would open. This job
-  # names every job of the newest finished scheduled run that failed, ran out of time or
-  # was cancelled, as `nightly red: <lane>, run <id>`, in the run's summary and as a
+  # NIGHTLY VERDICT ON THE PUSH RUNS. The nightly lanes (NIGHTLY LANES, at the top) and
+  # platform.yml, which runs once a night, are judged by scheduled runs, which nobody
+  # reading the push runs would open. This job names every job of each workflow's newest
+  # finished scheduled run that failed, ran out of time or was cancelled, as `nightly red: <lane>, <workflow> run <id>`, in the run's summary and as a
   # warning annotation, on every push run after it until a night is green again. It does
   # not fail the push run: the red belongs to the commit the night judged, and its repair
   # is a round of its own. It reads the Actions API alone: no checkout, no code of the
@@ -8827,34 +8737,186 @@ jobs:
     permissions:
       actions: read
     steps:
-      - name: Name every red job of the newest finished scheduled run
+      - name: Name every red job of the newest finished scheduled run of each workflow
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          newest="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=schedule&branch=main&status=completed&per_page=1" \
-            --jq '.workflow_runs[0] | select(. != null) | "\(.id) \(.head_sha)"')"
-          if [ -z "$newest" ]; then
-            echo "nightly-verdict: no scheduled run of ci.yml has finished on main yet" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          read -r id sha <<<"$newest"
-          gh api --paginate "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
-            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \
-            > "$RUNNER_TEMP/nightly-red.txt"
-          if [ ! -s "$RUNNER_TEMP/nightly-red.txt" ]; then
-            echo "nightly-verdict: run $id (${sha:0:10}) is green" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          while IFS= read -r job; do
-            lane="unnamed"
-            if [[ "$job" =~ Layer\ ([A-Za-z0-9]+) ]]; then
-              lane="${BASH_REMATCH[1]}"
+          # ci.yml's nightly lanes are named by their `Layer <lane>` job; platform.yml's
+          # jobs are one lane, Platform.
+          for pair in "ci.yml:unnamed" "platform.yml:Platform"; do
+            wf="${pair%%:*}"
+            fallback="${pair#*:}"
+            newest="$(gh api "repos/$REPO/actions/workflows/$wf/runs?event=schedule&branch=main&status=completed&per_page=1" \
+              --jq '.workflow_runs[0] | select(. != null) | "\(.id) \(.head_sha)"')"
+            if [ -z "$newest" ]; then
+              echo "nightly-verdict: no scheduled run of $wf has finished on main yet" | tee -a "$GITHUB_STEP_SUMMARY"
+              continue
             fi
-            line="nightly red: $lane, run $id (${sha:0:10}): $job"
-            echo "$line" | tee -a "$GITHUB_STEP_SUMMARY"
-            echo "::warning title=nightly red::$line"
-          done < "$RUNNER_TEMP/nightly-red.txt"
+            read -r id sha <<<"$newest"
+            gh api --paginate "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \
+              > "$RUNNER_TEMP/nightly-red.txt"
+            if [ ! -s "$RUNNER_TEMP/nightly-red.txt" ]; then
+              echo "nightly-verdict: $wf run $id (${sha:0:10}) is green" | tee -a "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            while IFS= read -r job; do
+              lane="$fallback"
+              if [[ "$job" =~ Layer\ ([A-Za-z0-9]+) ]]; then
+                lane="${BASH_REMATCH[1]}"
+              fi
+              line="nightly red: $lane, $wf run $id (${sha:0:10}): $job"
+              echo "$line" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "::warning title=nightly red::$line"
+            done < "$RUNNER_TEMP/nightly-red.txt"
+          done
+
+
+  # PREFLIGHT LINTS, ONCE A NIGHT (lane 0: rustfmt over every workspace, shellcheck over
+  # the shell scripts and hooks, actionlint over the workflows). A push may hold about six of the
+  # account's twenty concurrent jobs (docs/verdicts-in-the-fleet.md, "One push in six slots").
+  # What a push still judges of each: the landing judge's gate 1c formats every .rs a landing
+  # adds or changes, its merge included (.githooks/pre-push), as pre-commit formats each
+  # commit's; a workflow file GitHub cannot read fails the push run it starts, before any job;
+  # a shell script's syntax is `bash -n` at commit time. A red is printed on the next push run
+  # by `nightly-verdict`. Moved from `validate-codegen` on 2026-12-07, steps unchanged.
+  preflight-lints:
+    name: preflight lints (Layer 0)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Budget stamp — start this job's own clock
+        run: date +%s > "$RUNNER_TEMP/wz_job_start"
+
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Install shellcheck (pinned + checksum-verified)
+        # Same contract as the actionlint step below, and for the same reason:
+        # an unpinned linter turns an upstream release — or here, a runner
+        # IMAGE bump — into a spontaneous red on an unrelated push.
+        #
+        # WHY IT MATTERS MORE NOW than when R311y417 disclosed it as "latent,
+        # not live". That assessment measured 0.8.0 / 0.9.0 / 0.10.0 agreeing
+        # on this tree, but Layer 0 then linted only the `run:` blocks inside
+        # .github/workflows/ via actionlint. R311y419 put scripts/*.sh,
+        # scripts/lib/*.sh and .githooks/* in scope, and on THAT surface the
+        # versions do not agree at all: 0.11.0 finds 5 SC2086 that 0.8.0 misses
+        # (unquoted `return $fail`, all fixed in the same commit) plus SC2329,
+        # a check 0.8.0 does not have. The exposure went live the moment the
+        # lint surface grew, which is why the pin lands with it.
+        #
+        # 0.11.0 rather than the 0.8.0-2 the ubuntu-22.04 image ships: pinning
+        # forward gets the newer checks, and pinning to the floating value
+        # would have frozen a 2021 release to avoid triaging its successors'
+        # findings. Bumping this pin is a deliberate commit — expect new
+        # findings, and expect them in BOTH the Layer 0.2 script lane and
+        # actionlint's SC* integration, which shares this binary.
+        env:
+          SHELLCHECK_VERSION: "0.11.0"
+          SHELLCHECK_SHA256: "b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6"
+        run: |
+          set -euo pipefail
+          tgz="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.gz"
+          trap 'rm -rf "$tgz" "shellcheck-v${SHELLCHECK_VERSION}"' EXIT
+          curl -sSLf --retry 3 --retry-all-errors --retry-delay 2 \
+            --connect-timeout 10 --max-time 120 -o "$tgz" \
+            "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/${tgz}"
+          echo "${SHELLCHECK_SHA256}  ${tgz}" | sha256sum -c -
+          tar xzf "$tgz" "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          sudo install -m 0755 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" \
+            /usr/local/bin/shellcheck
+          shellcheck --version
+
+      - name: Install actionlint (pinned + checksum-verified)
+        # R311y416 — Layer 0's actionlint half had never once executed:
+        # nothing installed the binary, and the ONE hosted run the lane ever
+        # had before this (30233462393) logged `actionlint SKIP`. R311y414
+        # and R311y415 both DISCLOSED that rather than closing it; this is
+        # the close. (R311y417 narrowed "SKIPping on every runner", which
+        # implied a history of runners; there was exactly one.)
+        #
+        # A pinned release tarball, not `go install ...@latest`: an unpinned
+        # linter turns an upstream release into a spontaneous red on an
+        # unrelated push, which is the same reproducibility trade
+        # rust-toolchain.toml and scripts/install-mnemosyne-cli.sh's
+        # MNEMOSYNE_REV already make in this repo. The sha256 is the one
+        # published in the release's own checksums.txt.
+        # Bumping the pin is a deliberate commit — expect new findings.
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+        run: |
+          set -euo pipefail
+          tgz="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          # R311y417 — `trap` so a checksum mismatch or a truncated fetch does
+          # not leave a partial tarball in $GITHUB_WORKSPACE for later steps.
+          trap 'rm -f "$tgz" actionlint' EXIT
+          # R311y417 — retries. A single transient network blip on an
+          # unrelated push would otherwise red the build, which the repo's
+          # no-flaky-ever rule does not accept for a provisioning step.
+          # Still LOUD on a real failure: -f keeps HTTP errors non-zero and
+          # the sha256 check below is unconditional.
+          curl -sSLf --retry 3 --retry-all-errors --retry-delay 2 \
+            --connect-timeout 10 --max-time 120 -o "$tgz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tgz}"
+          echo "${ACTIONLINT_SHA256}  ${tgz}" | sha256sum -c -
+          tar xzf "$tgz" actionlint
+          sudo install -m 0755 actionlint /usr/local/bin/actionlint
+          actionlint --version
+
+      - name: Layer 0 — preflight lints (cargo fmt --check + actionlint)
+        # R311y415 — Layer 0 existed in run-ci.sh but appeared in NO hosted
+        # `--layer` set, and .githooks/pre-push stopped running it at
+        # R311y386 (the fast-gate reversal, whose own header lists fmt among
+        # what it deliberately no longer covers).
+        #
+        # `.githooks/pre-commit` Check 2 grades the staged bytes of every
+        # workspace's `.rs` at commit time, the population this step grades
+        # too (scripts/lib/rust-fmt-scope.sh). This step grades the whole
+        # tree, and it is the backstop for the hook path, which
+        # `--no-verify` or an uninstalled core.hooksPath skips.
+        #
+        # It ran first in the `ci` job so a fmt-dirty push was rejected before
+        # the expensive lanes; in a job of its own beside them it reports at
+        # least as early. `cargo fmt --check` compiles nothing and rustfmt is
+        # materialised by rust-toolchain.toml's `components`. MEASURED HOSTED:
+        # 23s on run 30233462393 (fmt only — actionlint was still SKIPping
+        # there), 29s on run 30235292100 once R311y416 armed the actionlint
+        # half, and 177s on run 39758930599, the fmt sweep having grown to
+        # every auto-discovered workspace. What the measurements settle is the
+        # ORDER, not a ratio; measure the lane.
+        #
+        # It DOES need the recursive checkout above: `cargo fmt` reads each
+        # workspace's manifest through `cargo metadata`, which fails on a tree
+        # without vendor/sce before rustfmt ever runs. Each workspace is checked
+        # over its own members (run-ci.sh, layer_0_preflight_lints): with
+        # `--all` every workspace re-checked crates/ and vendor/sce through its
+        # path dependencies, 650 s of this step on run 47576409937 against 24 s
+        # for all of them each once, measured on a workstation 2026-12-07.
+        # R311y416 — Layer 0's actionlint half is REAL here now. The step
+        # above installs a pinned, checksum-verified binary, and
+        # WZ_LINT_REQUIRE=1 makes an absent actionlint OR an absent
+        # shellcheck FATAL instead of a SKIP, so a broken download reds the
+        # lane rather than quietly restoring the state y414/y415 disclosed.
+        # R311y419 — WZ_LINT_REQUIRE also arms lane 0.2: shellcheck over the
+        # repo's own scripts/*.sh + .githooks/*, a surface disjoint from the
+        # workflow `run:` blocks actionlint covers.
+        env:
+          WZ_LINT_REQUIRE: "1"
+        run: bash scripts/run-ci.sh --layer 0
+
+      - name: Budget margin — this job's own clock
+        if: always()
+        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1200 90 20 '${{ job.status }}'
 
   # Open-debt item 945: a manifest change makes every rust-cache saver write a new
   # generation while the previous one stays until `cache-prune.yml` runs, which is
