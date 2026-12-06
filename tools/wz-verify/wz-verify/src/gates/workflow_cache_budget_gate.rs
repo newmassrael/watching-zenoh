@@ -66,6 +66,9 @@ const CHURN: [&str; 3] = ["pinned", "manifest", "run"];
 const TARGET_FRACTION: f64 = 0.85;
 const EVICT_JOB: &str = "evict-superseded";
 const EVICTING_WORKFLOWS: [&str; 2] = ["ci.yml", "platform.yml"];
+/// The events whose run on the default branch the eviction job may take: a push, or a workflow's
+/// schedule (platform.yml runs on a schedule alone). Neither reaches a pull request.
+const MAIN_EVENTS: [&str; 2] = ["push", "schedule"];
 const SPEC_OUTPUT: &str = "${{ steps.cache-series.outputs.spec }}";
 
 static EXPR: LazyLock<Re> = LazyLock::new(|| Re::new(r"\$\{\{(.*?)\}\}", pyre::NONE));
@@ -1266,10 +1269,14 @@ pub fn check_evict(docs: &Docs, rows: &[Row]) -> Vec<String> {
             ));
         }
         let cond = s_or_empty(get(job, "if"));
-        if !cond.contains("github.event_name == 'push'") || !cond.contains(MAIN_ONLY) {
+        let main_event = MAIN_EVENTS
+            .iter()
+            .any(|e| cond.contains(&format!("github.event_name == '{e}'")));
+        if !main_event || !cond.contains(MAIN_ONLY) {
             fails.push(format!(
-                "{path} [{EVICT_JOB}]: `if` must require `github.event_name == 'push'` and \
-                 `{MAIN_ONLY}`; a pull request, a fork's included, must never get this token"
+                "{path} [{EVICT_JOB}]: `if` must require `github.event_name == 'push'` or \
+                 `== 'schedule'`, and `{MAIN_ONLY}`; a pull request, a fork's included, must \
+                 never get this token"
             ));
         }
         let steps: Vec<&Y> = items(get(job, "steps"))
@@ -1784,7 +1791,7 @@ fn evict_job<'d>(d: &'d mut Docs, file: &str) -> &'d mut Y {
 }
 
 fn evict_cases() -> Vec<(&'static str, EvictMutation, Option<&'static str>)> {
-    let cases: [(&'static str, EvictMutation, Option<&'static str>); 8] = [
+    let cases: [(&'static str, EvictMutation, Option<&'static str>); 10] = [
         (
             "an eviction job that waits for exactly the savers stays clean",
             |_| {},
@@ -1813,6 +1820,31 @@ fn evict_cases() -> Vec<(&'static str, EvictMutation, Option<&'static str>)> {
                     evict_job(d, "ci.yml"),
                     "if",
                     ys("always() && github.ref == 'refs/heads/main'"),
+                )
+            },
+            Some("must never get this token"),
+        ),
+        (
+            "an eviction job that takes its workflow's scheduled run on the default branch",
+            |d| {
+                set(
+                    evict_job(d, "platform.yml"),
+                    "if",
+                    ys("always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'"),
+                )
+            },
+            None,
+        ),
+        (
+            "an eviction job that takes a manual dispatch",
+            |d| {
+                set(
+                    evict_job(d, "platform.yml"),
+                    "if",
+                    ys(
+                        "always() && github.event_name == 'workflow_dispatch' && github.ref == \
+                        'refs/heads/main'",
+                    ),
                 )
             },
             Some("must never get this token"),
@@ -2001,7 +2033,7 @@ mod tests {
         assert_eq!(bad, 0, "{}", lines.join("\n"));
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("  34/34 arm(s) behaved as claimed")
+            Some("  36/36 arm(s) behaved as claimed")
         );
     }
 

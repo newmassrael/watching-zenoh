@@ -2064,6 +2064,12 @@ mod own_locked {
 
     #[cfg(feature = "transport-stats")]
     impl Listed for crate::stats_registry::TransportMetrics {}
+
+    #[cfg(feature = "session-extshm")]
+    impl Listed for crate::transport_tx::ShmTxSlot {}
+
+    #[cfg(feature = "session-extshm")]
+    impl Listed for crate::extshm::ShmAuthDispatch {}
 }
 
 #[cfg(all(
@@ -2079,6 +2085,12 @@ impl OwnLocked for Option<TxQueueShape> {}
 
 #[cfg(feature = "transport-stats")]
 impl OwnLocked for crate::stats_registry::TransportMetrics {}
+
+#[cfg(feature = "session-extshm")]
+impl OwnLocked for crate::transport_tx::ShmTxSlot {}
+
+#[cfg(feature = "session-extshm")]
+impl OwnLocked for crate::extshm::ShmAuthDispatch {}
 
 /// The heap had no room for a value a runtime keeps behind its pointer
 /// ([`ShareValues::share`], `WrapsActions::wrap_actions` with `alloc` and no `session-slot`).

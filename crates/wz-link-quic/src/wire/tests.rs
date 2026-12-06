@@ -565,6 +565,144 @@ fn a_listener_is_due_at_once_for_a_connection_another_call_drove_in() {
     assert!(listening.accept().expect("a sound listener").is_some());
 }
 
+/// A waker that counts its wakes.
+#[derive(Default)]
+struct Wakes(AtomicUsize);
+
+impl std::task::Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A listener given a waker wakes it when a call over another connection of its socket drives a
+/// new connection's handshake on, and while that connection waits to be taken it answers that it
+/// is asked at every step; once taken, again only when a wait finds it ready. CONTROL: with no
+/// connection under way it is asked when ready. Turned red by a listener that wakes no one for a
+/// connection that came or ended its handshake (`Wire::woke` unset in `Wire::receive` or on
+/// `Event::Connected`), or one that answers it is asked when ready with a connection under way.
+/// A connection taken and let go of again is the endpoint's to close, and leaves the listener
+/// asked when ready.
+#[test]
+fn a_listener_wakes_its_owner_for_a_connection_another_call_drove_in() {
+    let pki = Pki::new();
+    let host = pki.host();
+    let (_dial, accepted, listening) = meet(&host, &host, QuicStreams::DEFAULT);
+    let wakes = Arc::new(Wakes::default());
+    listening.wake_on_progress(&Waker::from(Arc::clone(&wakes)));
+    assert!(listening.asked_when_ready(), "CONTROL: nothing under way");
+    let mut second = host
+        .dial(
+            listening.local(),
+            QuicStreams::DEFAULT.into(),
+            DialPeer::NONE,
+        )
+        .expect("a dial");
+    // The accepted end's reads drive the endpoint it shares with the listener.
+    until(|| {
+        let _ = second.connected();
+        assert_eq!(accepted.try_read(&mut [0u8; 8]), Ok(None));
+        (listening.step_due_ms() == Some(0)).then_some(())
+    });
+    assert!(
+        wakes.0.load(Ordering::SeqCst) > 0,
+        "the listener's owner was woken"
+    );
+    assert!(
+        !listening.asked_when_ready(),
+        "a connection waiting to be taken is asked at every step"
+    );
+    let taken = listening
+        .accept()
+        .expect("a sound listener")
+        .expect("the connection waiting");
+    assert!(
+        listening.asked_when_ready(),
+        "taken, asked when ready again"
+    );
+    drop(taken);
+    assert!(
+        listening.asked_when_ready(),
+        "a connection let go of is closing, not under way"
+    );
+}
+
+/// A taken connection's input that a call other than its read drove in (the listener's ask, a
+/// write over another connection) wakes the listener's owner, as no wait on the socket finds it
+/// there; input its own read drives in wakes no one. CONTROL: the connection's own read. Turned
+/// red by a drive that wakes no one for a taken connection's input (`Wire::woke` unset on
+/// `Event::Stream`), or one that wakes the owner for what the connection's own read took.
+#[test]
+fn a_listener_wakes_its_owner_for_input_another_call_took_off_a_taken_connection() {
+    let pki = Pki::new();
+    let host = pki.host();
+    let (dial, accepted, listening) = meet(&host, &host, QuicStreams::DEFAULT);
+    let wakes = Arc::new(Wakes::default());
+    listening.wake_on_progress(&Waker::from(Arc::clone(&wakes)));
+    let sent = frame(b"read by the connection's own read");
+    write_all(&dial, &sent, Priority::Control);
+    assert_eq!(read(&accepted, &dial, sent.len()), sent);
+    assert_eq!(
+        wakes.0.load(Ordering::SeqCst),
+        0,
+        "CONTROL: the connection's own read"
+    );
+    let sent = frame(b"driven in by a call that reads nothing");
+    write_all(&dial, &sent, Priority::Control);
+    until(|| {
+        assert!(listening.accept().expect("a sound listener").is_none());
+        (accepted.step_due_ms() == Some(0)).then_some(())
+    });
+    assert!(
+        wakes.0.load(Ordering::SeqCst) > 0,
+        "the listener's owner was woken"
+    );
+    assert_eq!(read(&accepted, &dial, sent.len()), sent);
+}
+
+/// A dialled connection whose host was given a waker wakes it for input a call other than its
+/// read (a write) took off its socket, as no wait on the socket finds it there; input its own
+/// read takes wakes no one. CONTROL: the connection's own read. Turned red by a host that hands
+/// its dials no waker (`QuicHost::wake_on_progress` keeping none, or `QuicConnection::dial`
+/// leaving `Wire::waker` unset).
+#[test]
+fn a_dial_wakes_its_hosts_owner_for_input_a_write_took() {
+    let pki = Pki::new();
+    let mut dialler = pki.host();
+    let wakes = Arc::new(Wakes::default());
+    dialler.wake_on_progress(&Waker::from(Arc::clone(&wakes)));
+    let listener = pki.host();
+    let (dial, accepted, _listening) = meet(&dialler, &listener, QuicStreams::DEFAULT);
+    // The dial opens the stream the accepted end answers on.
+    let opening = frame(b"opens the stream");
+    write_all(&dial, &opening, Priority::Control);
+    assert_eq!(read(&accepted, &dial, opening.len()), opening);
+    let sent = frame(b"read by the connection's own read");
+    write_all(&accepted, &sent, Priority::Control);
+    assert_eq!(read(&dial, &accepted, sent.len()), sent);
+    assert_eq!(
+        wakes.0.load(Ordering::SeqCst),
+        0,
+        "CONTROL: the connection's own read"
+    );
+    let sent = frame(b"driven in by a write");
+    write_all(&accepted, &sent, Priority::Control);
+    until(|| {
+        // An empty write drives the endpoint and reads nothing.
+        let _ = dial.write_lane(&[], Priority::Control);
+        (dial.step_due_ms() == Some(0)).then_some(())
+    });
+    assert!(
+        wakes.0.load(Ordering::SeqCst) > 0,
+        "the dialling host's owner was woken"
+    );
+    assert_eq!(read(&dial, &accepted, sent.len()), sent);
+}
+
 /// A server whose chain the dial's roots do not reach is refused, and the listener yields no
 /// connection. Turned red by a dial that takes a server it cannot verify.
 #[test]
