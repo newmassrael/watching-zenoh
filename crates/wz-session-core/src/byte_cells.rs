@@ -719,10 +719,13 @@ struct HeapCells {
     holders: Cell<usize>,
     /// How many buffers are lent.
     lent: Cell<usize>,
-    /// The length of every buffer.
+    /// The length of every buffer: where buffers grow, the most a buffer grows to.
     size: usize,
     /// The most buffers lent at once.
     count: usize,
+    /// Whether a buffer starts empty and takes room as it is written ([`HeapByteCells::try_growing`]).
+    #[cfg(feature = "growing-chains")]
+    grows: bool,
 }
 
 /// A table of `count` buffers of `size` bytes whose memory the allocator gives: each buffer taken
@@ -759,6 +762,31 @@ impl HeapByteCells {
                 lent: Cell::new(0),
                 size,
                 count,
+                #[cfg(feature = "growing-chains")]
+                grows: false,
+            });
+        }
+        Some(Self { at })
+    }
+
+    /// A table of `count` buffers, each taking no room when it is claimed and room as it is
+    /// written, up to `bound` bytes; `None` where the allocator refuses the table's count. A write
+    /// the allocator has no room for is refused as one past the bound is. Upstream's
+    /// defragmentation buffer is so: empty when its chain starts and grown by each fragment up to
+    /// its capacity (`io/zenoh-transport/src/common/defragmentation.rs` @
+    /// `if new_len > self.capacity {`).
+    #[cfg(feature = "growing-chains")]
+    pub fn try_growing(bound: usize, count: usize) -> Option<Self> {
+        let at = crate::on_use::take_block(core::alloc::Layout::new::<HeapCells>(), false)?
+            .cast::<HeapCells>();
+        // SAFETY: as in `Self::try_new`.
+        unsafe {
+            at.as_ptr().write(HeapCells {
+                holders: Cell::new(1),
+                lent: Cell::new(0),
+                size: bound,
+                count,
+                grows: true,
             });
         }
         Some(Self { at })
@@ -778,7 +806,11 @@ impl HeapByteCells {
             return None;
         }
         let mut bytes = alloc::vec::Vec::new();
-        bytes.try_reserve_exact(cells.size).ok()?;
+        #[cfg(feature = "growing-chains")]
+        let room = if cells.grows { 0 } else { cells.size };
+        #[cfg(not(feature = "growing-chains"))]
+        let room = cells.size;
+        bytes.try_reserve_exact(room).ok()?;
         // Below the count.
         cells.lent.set(cells.lent.get().saturating_add(1));
         Some(OwnBuf {
@@ -860,18 +892,23 @@ impl OwnBuf {
     }
 
     /// The room left after what was written: the table's length, which the buffer took room for
-    /// when it was claimed, less what was written.
+    /// when it was claimed or, in a growing table, grows to, less what was written.
     #[cfg(any(test, feature = "reassembly"))]
     fn room(&self) -> usize {
         self.table.size().saturating_sub(self.bytes.len())
     }
 
     /// Write `bytes` after what was written, in the room the buffer was claimed with; `false`,
-    /// nothing written, past it. The buffer never grows: no path here asks the allocator.
+    /// nothing written, past it. A buffer of a growing table takes the room as it is written, and
+    /// a write the allocator has no room for is refused as well; any other never grows.
     #[cfg(any(test, feature = "reassembly"))]
     pub(crate) fn append(&mut self, bytes: &[u8]) -> bool {
         let start = self.bytes.len();
         if bytes.len() > self.room() {
+            return false;
+        }
+        #[cfg(feature = "growing-chains")]
+        if self.bytes.try_reserve(bytes.len()).is_err() {
             return false;
         }
         // The claim reserved the table's length, so the spare capacity holds the room.
@@ -895,6 +932,8 @@ impl OwnBuf {
         if want > self.room() {
             return None;
         }
+        #[cfg(feature = "growing-chains")]
+        self.bytes.try_reserve(want).ok()?;
         let free = self.bytes.spare_capacity_mut().get_mut(..want)?;
         for byte in free.iter_mut() {
             byte.write(0);
@@ -1310,6 +1349,43 @@ mod tests {
             buf.as_slice().as_ptr(),
             base,
             "every write lies where the claim took it"
+        );
+    }
+
+    /// A buffer of a growing table takes no room when it is claimed and grows as it is written, up
+    /// to the table's bound and no further, its count kept as a table of fixed buffers keeps it.
+    /// The CONTROL is a table of fixed buffers of the same bound, which takes the whole room at the
+    /// claim. Turned red by a growing claim that reserves the bound (`HeapByteCells::claim`), a
+    /// write that does not grow (`OwnBuf::append` without the reserve), or a write past the bound
+    /// let through.
+    #[cfg(feature = "growing-chains")]
+    #[test]
+    fn a_growing_buffer_takes_room_as_it_is_written_up_to_its_bound() {
+        let fixed = HeapByteCells::try_new(64, 1).expect("the allocator has the count");
+        let claimed = fixed.claim().expect("the fixed table's buffer");
+        assert!(
+            claimed.bytes.capacity() >= 64,
+            "CONTROL: a fixed buffer takes its room at the claim"
+        );
+        let table = HeapByteCells::try_growing(64, 1).expect("the allocator has the count");
+        let mut buf = table.claim().expect("the growing table's buffer");
+        assert_eq!(buf.bytes.capacity(), 0, "no room taken at the claim");
+        assert!(table.claim().is_none(), "the count holds");
+        let chunk = [7u8; 24];
+        assert!(buf.append(&chunk));
+        assert!(buf.append(&chunk), "the buffer grows past what it held");
+        let tail = buf.lend_tail(16).expect("a tail within the bound");
+        tail.fill(3);
+        assert_eq!(buf.as_slice().len(), 64);
+        assert!(!buf.append(&[1]), "past the bound");
+        assert!(buf.lend_tail(1).is_none(), "a tail past the bound");
+        assert_eq!(&buf.as_slice()[..48], &[7u8; 48][..]);
+        assert_eq!(&buf.as_slice()[48..], &[3u8; 16][..]);
+        drop(buf);
+        assert_eq!(
+            table.in_use(),
+            0,
+            "dropped, the buffer is the table's again"
         );
     }
 

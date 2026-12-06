@@ -659,6 +659,30 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "listen-in-background": {
+              "description": "Whether the open waits for a listen locator it does not require.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
+            "accept-pending-close": {
+              "description": "What becomes of a connection that arrives while as many handshakes are under way as accept_pending admits.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
             "query-replies-with-final": {
               "description": "Whether the replies a queryable's callbacks make leave with the query's Final.",
               "enum": [

@@ -38,6 +38,10 @@ description = "gc-3 carry #2 — the wz-ap-demo live application machine (statec
 # path the dispatch uses needs no allocator.
 default = ["alloc"]
 alloc = ["sce-forge-runtime/alloc"]
+# The machine on a session's subscribers (`session::attach`): one subscriber for each pattern of
+# the sidecar's rows hands its samples to the switchboard. It reads the session API alone and turns
+# no engine on; the binary that opens the session chooses one.
+session = ["dep:zenoh"]
 
 [dependencies]
 # keyexpr_matches (un-gated) — the generated dispatch's matcher.
@@ -51,6 +55,7 @@ sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime" }
 # Census W10 — the sidecar model: the generated `switchboard_spec()` builds a
 # `SwitchboardSpec` value that `register_bindings` hands to `apply_spec`.
 wz-switchboard-schema = { path = "../wz-switchboard-schema" }
+zenoh = { path = "../wz-zenoh", default-features = false, optional = true }
 
 # R311y22c — no [build-dependencies]: the switchboard 2-stage codegen
 # (sce-codegen --emit-ast + wz-switchboard-codegen) moved to the committed
@@ -61,11 +66,26 @@ wz-switchboard-schema = { path = "../wz-switchboard-schema" }
 # The value-path observer fan-out integration test (tests/fan_out_value_path.rs)
 # drives an inbound wire Push through the PRODUCTION ApplicationLayerObserver
 # switchboard fan-out into the app engine via the generated SensorMonitorInjector
-# — the exact path the wz-ap-demo binary wires. `switchboard` brings the
-# observer.switchboard field + dispatch_switchboard (and implies codec-push for
-# the Push type); wz-codecs supplies the wire Push / Wireexpr builders.
-wz-runtime-tokio = { path = "../wz-runtime-tokio", features = ["switchboard"] }
+# — the exact path the wz-ap-demo binary wires. The observer, the frame walk and
+# the message are the session core's, whichever engine drives them: `switchboard`
+# brings the observer.switchboard field + dispatch_switchboard (and codec-push for
+# the Push type), `alloc` the observer, `storage-profile` the owned wire forms and
+# `session-unicast` the walk that lends a frame's records, `rx-push` its reading of a
+# Push; wz-codecs supplies the wire Push / Wireexpr builders.
+wz-session-core = { path = "../wz-session-core", features = [
+    "switchboard",
+    "alloc",
+    "storage-profile",
+    "session-unicast",
+    "rx-push",
+] }
 wz-codecs = { path = "../wz-codecs" }
+# The session tests open their sessions on the cooperative engine, the one T9 moves the demo to.
+zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-coop"] }
+
+[[test]]
+name = "switchboard_on_session"
+required-features = ["session"]
 
 [lints]
 workspace = true

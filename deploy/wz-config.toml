@@ -2423,6 +2423,46 @@ implies = []
 help = "A dial reads the address its endpoint writes with wz's own reader, held to zenoh's grammar of a socket address, and hands the host's resolver names alone, a name being a text whose last label opens with a letter. Off, every host a dial names over a network that resolves, an address as well as a name, is handed to the resolver, as zenoh-pico hands it to getaddrinfo, so an address is read by the C library's grammar and a text it reads no address in is refused as a host it answers none for."
 
 [[capability]]
+id = "listen-in-background"
+kconfig = "WZ_CAP_LISTEN_IN_BACKGROUND"
+# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's open retries a
+# listen locator in the call and fails when it is left with nothing to open
+# (`vendor/zenoh-pico/src/net/session.c` @
+# `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`). zenoh adds
+# a listener its open need not wait for on a task of its own and steps past one it could not add
+# (`zenoh/src/net/runtime/orchestrator.rs` @ `self.spawn_add_listener(endpoint, retry_config).await`),
+# and zenoh-c's session is zenoh's. A behaviour of the cooperative engine's open (wz-runtime-coop's
+# feature of the same name keeps a port that never listened), not a door; the tokio engine binds
+# its listeners as zenoh does whatever is named.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
+implies = ["peer"]
+help = "A listen locator the open does not require is tried once and the open goes on: one the network refuses is listened on again behind it at the pace of its retry, and none it could not listen on fails it, as zenoh's open does, a peer or a router left with nothing to open starting alone. Off, the open retries the locator in the call and fails when it is left with nothing to open, as zenoh-pico's does."
+
+[[capability]]
+id = "accept-pending-close"
+kconfig = "WZ_CAP_ACCEPT_PENDING_CLOSE"
+# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's accept task takes
+# no connection while it runs the handshake of the one it took
+# (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+# `ret = _z_unicast_handshake_listen(&param, ztu->_common._link,`), so the next waits on its port.
+# zenoh closes a link that arrives past accept_pending handshakes at once
+# (`io/zenoh-transport/src/unicast/manager.rs` @
+# `tracing::trace!("Closing link for preventing potential DoS: {}", link);`), and zenoh-c's session
+# is zenoh's. A behaviour of the cooperative engine's ports, not a door; the tokio engine closes
+# such a link whatever is named.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
+implies = ["peer"]
+help = "A connection that arrives while as many handshakes are under way as accept_pending admits is taken and closed at once, as zenoh closes it. Off, it waits on its port until a handshake ends, as zenoh-pico's accept task leaves the next connection queued while it runs a handshake."
+
+[[capability]]
 id = "config-limits"
 kconfig = "WZ_CAP_CONFIG_LIMITS"
 # On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's config is a map
@@ -2562,6 +2602,22 @@ abis = ["core", "pico"]
 implies = []
 help = "A session's groups held beside its unicast links, and more than one group (wz-own). Off, a session's transport is its unicast links or one group, as zenoh-pico's session holds one transport: an open that names a group beside an endpoint to dial or listen on, or a second group, is refused by name before anything is built."
 
+
+# Two groups of a session on one port, told apart by where each datagram was sent. A host that
+# binds each group's socket on the port's wildcard hands it the datagrams of every group joined on
+# that port; with this, each group's link over the host's sockets reads the address each datagram
+# was sent to (IP_PKTINFO / IPV6_RECVPKTINFO, WSARecvMsg on Windows) and keeps its own group's. wz's
+# own, off in every original: zenoh-pico holds one group, and off a later group on an earlier one's
+# port is refused at its join, before its socket is bound, with no reading linked.
+[[capability]]
+id = "group-shared-port"
+kconfig = "WZ_CAP_GROUP_SHARED_PORT"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+default = "off"
+abis = ["core", "pico"]
+implies = ["multicast-beside-unicast"]
+help = "Two groups of a session on one port, each group's link keeping the datagrams sent to its own group by the address the host tells it each was sent to (wz-own). Off, a group on the port of an earlier group of the session is refused by its row before it is joined, and no reading of a datagram's destination is linked."
 [[capability]]
 id = "udp-listen"
 kconfig = "WZ_CAP_UDP_LISTEN"
@@ -3948,6 +4004,35 @@ allocates each session it opens.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the sessions a process opens: zenoh-pico allocates each session on its heap (`vendor/zenoh-pico/src/api/api.c` @ `(_z_session_t *)z_malloc(sizeof(_z_session_t));`) and reaches it from a weak handle there. The count binds a build on the fixed storage policy, whose table lies in static memory, two words a row under one lock (4 KiB on a 64-bit host); a build on the heap policy takes a row of the heap for an open that finds none vacant and keeps it for the next open, so nothing bounds its sessions but the heap, as zenoh-pico's. Two hundred fifty-six rows hold the sessions a host program opens at once, and the parallel run of a test suite, whose tests open their sessions side by side in one process, stays under them."
+
+[[limit]]
+id = "HOST_THREADS"
+kconfig = "WZ_LIMIT_HOST_THREADS"
+kind = "bound"
+driven = "local"
+default = 64
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+crate = "wz-host-sync"
+help = '''
+The threads a host process runs at once through the library: the records of
+the one pool a host's threads are started from, which lie in static memory, a
+read task of each open session among them (two each for a library whose read
+task is a team). A thread past them is refused as a system that gives no
+thread refuses it, and the open that asked for it fails. An MCU image sizes
+its own kernel's threads in its own Kconfig and holds no such pool.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds the threads a process runs: zenoh runs every session of a process on the worker threads of its one runtime, and zenoh-pico starts each session's tasks on the system's threads with no count of its own. A host build holds 64 records (one word of the pool's taken bits, 88 bytes a record on a 64-bit host, about 5.6 KiB), which a program of a few sessions never reaches."
+
+[limit.zenoh_preset]
+value = 1024
+reason = "A zenoh preset bounds no sessions of a process, so its threads must not bind before the engine table does: 1024 records start the two-thread read team of 512 sessions, twice the 256 rows of ENGINE_ROWS's fixed table, so the table binds first on the fixed policy and a heap-policy program opens five hundred sessions at once. It costs 1024 records of 88 bytes and sixteen 8-byte words of taken bits, about 88 KiB of zeroed static memory, resident only as records are taken."
 
 [[limit]]
 id = "HELD_SAMPLES"
@@ -7827,6 +7912,65 @@ zenoh = "on"
 zenoh-c = "on"
 
 [[policy]]
+id = "listen-in-background"
+kind = "bool"
+kconfig = "WZ_POLICY_LISTEN_IN_BACKGROUND"
+default = "off"
+capability = "listen-in-background"
+upstream = "zenoh-pico's open retries a listen locator in the call and fails when it is left with nothing to open (`vendor/zenoh-pico/src/net/session.c` @ `_Z_ERROR(\"Failed to establish primary transport via listen or connect locators\");`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "timing"
+since = 2
+help = '''
+Whether the open waits for a listen locator it does not require. Off, as
+zenoh-pico's open, the locator is retried in the call for as long as its retry
+lasts, and an open left with nothing to listen on, dial or join fails. On, it is
+tried once and the open goes on: one the network refuses is listened on again
+behind the open at the pace of its retry, and a locator it could not listen on
+fails no open, as zenoh's and zenoh-c's opens add such a listener on a task of
+their own; a peer or a router left with nothing to open starts alone, as theirs
+do. A locator the open requires is waited for either way. A build without
+the listen-in-background capability has only off.
+'''
+
+[policy.original_default]
+# zenoh adds a listener its open need not wait for on a task of its own and steps past one it
+# could not add (`zenoh/src/net/runtime/orchestrator.rs` @
+# `self.spawn_add_listener(endpoint, retry_config).await`), and zenoh-c's session is zenoh's.
+zenoh = "on"
+zenoh-c = "on"
+
+[[policy]]
+id = "accept-pending-close"
+kind = "bool"
+kconfig = "WZ_POLICY_ACCEPT_PENDING_CLOSE"
+default = "off"
+capability = "accept-pending-close"
+upstream = "zenoh-pico's accept task takes no connection while it runs the handshake of the one it took (`vendor/zenoh-pico/src/transport/unicast/accept.c` @ `ret = _z_unicast_handshake_listen(&param, ztu->_common._link,`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "timing"
+since = 2
+help = '''
+What becomes of a connection that arrives while as many handshakes are under way
+as accept_pending admits. Off, as zenoh-pico's accept task, it waits on its port,
+neither taken nor closed, until a handshake ends. On, it is taken and closed at
+once, as zenoh's and zenoh-c's sessions close it. A build without the
+accept-pending-close capability has only off.
+'''
+
+[policy.original_default]
+# zenoh closes a link that arrives past accept_pending handshakes at once
+# (`io/zenoh-transport/src/unicast/manager.rs` @
+# `tracing::trace!("Closing link for preventing potential DoS: {}", link);`), and zenoh-c's session
+# is zenoh's.
+zenoh = "on"
+zenoh-c = "on"
+
+[[policy]]
 id = "query-replies-with-final"
 kind = "bool"
 kconfig = "WZ_POLICY_QUERY_REPLIES_WITH_FINAL"
@@ -8027,6 +8171,8 @@ dial-in-flight = "off"
 dial-address-reader = "off"
 interest-future = "off"
 interest-answer = "off"
+listen-in-background = "off"
+accept-pending-close = "off"
 query-replies-with-final = "off"
 multicast-send-hold = "off"
 link-admission = "off"
@@ -8101,6 +8247,8 @@ dial-in-flight = "off"
 dial-address-reader = "off"
 interest-future = "off"
 interest-answer = "off"
+listen-in-background = "off"
+accept-pending-close = "off"
 query-replies-with-final = "off"
 multicast-send-hold = "off"
 link-admission = "off"
@@ -8172,6 +8320,8 @@ dial-in-flight = "on"
 dial-address-reader = "on"
 interest-future = "on"
 interest-answer = "on"
+listen-in-background = "on"
+accept-pending-close = "on"
 query-replies-with-final = "on"
 multicast-send-hold = "on"
 link-admission = "on"

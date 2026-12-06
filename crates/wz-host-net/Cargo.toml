@@ -40,6 +40,9 @@ locator-iface = []
 
 [dependencies]
 log = "0.4"
+# Where each datagram of a group link was sent, read from the host's control messages, and which
+# of them the link keeps by that: the one reading the cooperative engine's group links take too.
+wz-dgram-dest = { path = "../wz-dgram-dest" }
 # The multicast socket: the options that must be set before the bind (`SO_REUSE*`), the egress
 # interface, the memberships and the hop limit are the platform's own calls, which `std` does not
 # expose. The same crate and version as the tokio runtime's, so the graph gains nothing.

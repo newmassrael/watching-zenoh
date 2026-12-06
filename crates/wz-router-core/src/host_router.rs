@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A host's locks, wake and dial queue as a router's engine ([`HostRouter`]): the standard
+//! library's mutex, condition and channel, and a reader-writer lock whose read is taken again
+//! while a writer waits. An engine of a host runs the router over it and names, through
+//! [`HostSide`], only what is its own: the runtime the node's link registry is kept on, the bound
+//! of its reassembly, where a long send runs, and its groups and shared memory.
+//!
+//! A lock a panic left is taken as it was left: the tables a holder panicked inside are read by the
+//! next holder as they are, as every engine's own locks give them.
+
+use core::convert::Infallible;
+use core::fmt;
+use core::marker::PhantomData;
+use core::mem::MaybeUninit;
+use core::ptr::NonNull;
+use core::time::Duration;
+use std::sync::{mpsc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
+
+use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use wz_session_core::plane_lock::{made_value, LockFamily, RwLockFamily};
+
+use crate::router_engine::RouterEngine;
+use crate::router_locks::RouterLocks;
+
+/// What a host engine names to run a router over [`HostRouter`]: what is the engine's own.
+pub trait HostSide: 'static {
+    /// The engine's runtime services ([`RouterEngine::Runtime`]).
+    type Runtime: wz_runtime_core::Runtime;
+
+    /// Why a send handed to [`offload`](Self::offload) could not be started.
+    type OffloadRefused: fmt::Display;
+
+    /// What the router sends a multicast group's publications through
+    /// ([`RouterEngine::GroupTx`]).
+    #[cfg(feature = "router-multicast-faces")]
+    type GroupTx: Send + 'static;
+
+    /// The longest message a receiver of the engine stages from a chain of fragments
+    /// ([`RouterEngine::REASSEMBLY_CHAIN_CAP`]).
+    const REASSEMBLY_CHAIN_CAP: usize;
+
+    /// Run `send` off the routing thread, or on it ([`RouterEngine::offload`]).
+    fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), Self::OffloadRefused>;
+
+    /// Put `send` on the group `tx` is the producer of ([`RouterEngine::group_push`]).
+    #[cfg(feature = "router-multicast-faces")]
+    fn group_push(tx: &Self::GroupTx, send: wz_session_core::owned_send::OwnedSend) -> bool;
+
+    /// The engine's reader of the process's shared-memory segments
+    /// ([`RouterEngine::shm_resolver`]).
+    #[cfg(feature = "transport-shm")]
+    fn shm_resolver() -> std::sync::Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync>;
+}
+
+/// The host's locks as a router family, and with a [`HostSide`] `S`, the router's engine. A
+/// name that holds nothing: no value of it is ever made.
+///
+/// The reader-writer lock is not the standard library's: a reader of that one may wait behind a
+/// writer that waits, which [`RouterLocks::read_guard`] rules out (a thread that holds a read
+/// takes it again, and a step that keeps the writers out lets the readers in). A read here is
+/// recursive, so it never queues behind a waiting writer; only
+/// [`RouterLocks::read_behind_a_writer_waiting`] does.
+pub struct HostRouter<S = ()>(Infallible, PhantomData<fn() -> S>);
+
+impl<S> Clone for HostRouter<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S> Copy for HostRouter<S> {}
+
+impl<S> fmt::Debug for HostRouter<S> {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {}
+    }
+}
+
+impl<S: 'static> LockFamily for HostRouter<S> {
+    type Lock<T> = Mutex<T>;
+
+    unsafe fn init_at<T>(
+        place: NonNull<Mutex<T>>,
+        make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T,
+    ) {
+        // SAFETY: the caller hands a place for a lock, unwritten and not yet shared.
+        unsafe { place.as_ptr().write(Mutex::new(made_value(make))) }
+    }
+
+    fn with<T, R>(lock: &Mutex<T>, f: impl FnOnce(&mut T) -> R) -> R {
+        f(&mut lock.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl<S: 'static> RwLockFamily for HostRouter<S> {
+    type RwLock<T> = RwLock<T>;
+
+    unsafe fn init_rw_at<T>(
+        place: NonNull<RwLock<T>>,
+        make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T,
+    ) {
+        // SAFETY: as for `init_at`.
+        unsafe { place.as_ptr().write(RwLock::new(made_value(make))) }
+    }
+
+    fn read<T, R>(lock: &RwLock<T>, f: impl FnOnce(&T) -> R) -> R {
+        f(&lock.read_recursive())
+    }
+
+    fn write<T, R>(lock: &RwLock<T>, f: impl FnOnce(&mut T) -> R) -> R {
+        f(&mut lock.write())
+    }
+}
+
+impl<S: 'static> RouterLocks for HostRouter<S> {
+    type Guard<'a, T: 'a> = MutexGuard<'a, T>;
+    type ReadGuard<'a, T: 'a> = RwLockReadGuard<'a, T>;
+    type WriteGuard<'a, T: 'a> = RwLockWriteGuard<'a, T>;
+    type Contention = &'static str;
+
+    fn mutex<T>(value: T) -> Mutex<T> {
+        Mutex::new(value)
+    }
+
+    fn rw_lock<T>(value: T) -> RwLock<T> {
+        RwLock::new(value)
+    }
+
+    fn guard<'a, T: 'a>(lock: &'a Mutex<T>) -> MutexGuard<'a, T> {
+        lock.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn try_with<T, R>(lock: &Mutex<T>, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        match lock.try_lock() {
+            Ok(mut held) => Some(f(&mut held)),
+            Err(TryLockError::Poisoned(poisoned)) => Some(f(&mut poisoned.into_inner())),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    fn is_held<T>(lock: &Mutex<T>) -> bool {
+        matches!(lock.try_lock(), Err(TryLockError::WouldBlock))
+    }
+
+    fn read_guard<'a, T: 'a>(lock: &'a RwLock<T>) -> RwLockReadGuard<'a, T> {
+        lock.read_recursive()
+    }
+
+    fn write_guard<'a, T: 'a>(lock: &'a RwLock<T>) -> RwLockWriteGuard<'a, T> {
+        lock.write()
+    }
+
+    // No writer's wait is timed here, so this reader queues behind any writer that waits: a
+    // thread that reads over and over must not keep a writer out for ever, and it holds no guard
+    // that the writer could be waiting for.
+    fn read_behind_a_writer_waiting<'a, T: 'a>(
+        lock: &'a RwLock<T>,
+        _longer_than: Duration,
+    ) -> RwLockReadGuard<'a, T> {
+        lock.read()
+    }
+
+    fn contention<T>(_lock: &RwLock<T>) -> &'static str {
+        "unknown"
+    }
+}
+
+/// A wake kept until it is taken: a flag and the condition its waiter waits on, and what else
+/// a wake tells where the engine's own wait is not that condition ([`Self::tell_also`]).
+#[derive(Default)]
+pub struct HostWake {
+    woken: Mutex<bool>,
+    changed: Condvar,
+    also: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl HostWake {
+    /// Whether a wake came within `within`, taking it.
+    pub fn take(&self, within: Duration) -> bool {
+        let woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut woken, _) = self
+            .changed
+            .wait_timeout_while(woken, within, |woken| !*woken)
+            .unwrap_or_else(PoisonError::into_inner);
+        core::mem::take(&mut *woken)
+    }
+
+    /// Wake the one that waits, or, when none waits now, the next to wait, and tell what
+    /// [`Self::tell_also`] was handed.
+    pub fn wake(&self) {
+        *self.woken.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.changed.notify_all();
+        if let Some(tell) = self.also.get() {
+            tell();
+        }
+    }
+
+    /// Have every wake from now on call `tell` too, on the thread that wakes, after the flag is
+    /// set: what an engine whose read waits on its own wait (not this condition) is told by. Like
+    /// a link's room notice, `tell` must do no more than wake a task. `false`, with nothing
+    /// changed, where a `tell` was handed before.
+    pub fn tell_also(&self, tell: impl Fn() + Send + Sync + 'static) -> bool {
+        self.also.set(Box::new(tell)).is_ok()
+    }
+}
+
+/// A node the router names to dial.
+pub struct HostDial {
+    /// Its zid, as the wire carried it.
+    pub zid: Vec<u8>,
+    /// The locators it advertised.
+    pub locators: Vec<String>,
+}
+
+impl<S: HostSide> RouterEngine for HostRouter<S> {
+    type Wake = HostWake;
+    type DialQueue = mpsc::Sender<HostDial>;
+    type DialDrain = mpsc::Receiver<HostDial>;
+    type OffloadRefused = S::OffloadRefused;
+    #[cfg(feature = "router-multicast-faces")]
+    type GroupTx = S::GroupTx;
+    type Runtime = S::Runtime;
+
+    const REASSEMBLY_CHAIN_CAP: usize = S::REASSEMBLY_CHAIN_CAP;
+
+    fn now() -> Duration {
+        static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        EPOCH.get_or_init(std::time::Instant::now).elapsed()
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn shm_resolver() -> std::sync::Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
+        S::shm_resolver()
+    }
+
+    #[cfg(feature = "router-multicast-faces")]
+    fn group_push(tx: &S::GroupTx, send: wz_session_core::owned_send::OwnedSend) -> bool {
+        S::group_push(tx, send)
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn relay_holds(
+        relay: &crate::shm_relay::ShmRelay<Self>,
+    ) -> &dyn wz_session_core::extshm::ShmRelayHolds {
+        relay
+    }
+
+    fn wake_new() -> HostWake {
+        HostWake::default()
+    }
+
+    fn wake(wake: &HostWake) {
+        wake.wake();
+    }
+
+    fn dial(queue: &mpsc::Sender<HostDial>, zid: Vec<u8>, locators: Vec<String>) -> bool {
+        queue.send(HostDial { zid, locators }).is_ok()
+    }
+
+    fn dial_queue() -> (mpsc::Sender<HostDial>, mpsc::Receiver<HostDial>) {
+        mpsc::channel()
+    }
+
+    fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), S::OffloadRefused> {
+        S::offload(send)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::router_locks::LockCell;
+    use std::format;
+
+    /// A cell answers the value it was last given, a replace answers the one before it, and an
+    /// update answers the value it made and leaves it there. Turned red by a cell method that
+    /// writes another value than it is given or answers the wrong side of a replace.
+    #[test]
+    fn a_cell_answers_what_it_was_last_given() {
+        let cell = LockCell::<HostRouter, u64>::new(3);
+        assert_eq!(cell.get(), 3);
+        cell.set(4);
+        assert_eq!(cell.get(), 4);
+        assert_eq!(
+            cell.replace(9),
+            4,
+            "a replace answers the value it took the place of"
+        );
+        assert_eq!(cell.get(), 9);
+        assert_eq!(cell.update(|value| value + 1), 10);
+        assert_eq!(cell.get(), 10);
+        assert_eq!(format!("{cell:?}"), "LockCell(10)");
+    }
+
+    /// A cell is shared by threads through the family's lock: every update of every thread is
+    /// counted. Turned red by an update that reads and writes under two holds of the lock.
+    #[test]
+    fn the_updates_of_two_threads_are_each_counted() {
+        let cell = LockCell::<HostRouter, u64>::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    for _ in 0..1000 {
+                        cell.update(|value| value + 1);
+                    }
+                });
+            }
+        });
+        assert_eq!(cell.get(), 2000);
+    }
+
+    /// A wake given before the wait is taken by it, and two wakes before one wait are taken as
+    /// one. Turned red by a wake that is lost when no one waits, or counted.
+    #[test]
+    fn a_wake_is_kept_until_it_is_taken_once() {
+        let wake = HostWake::default();
+        assert!(!wake.take(Duration::ZERO), "CONTROL: no wake was given");
+        wake.wake();
+        wake.wake();
+        assert!(wake.take(Duration::ZERO), "the wake given is taken");
+        assert!(
+            !wake.take(Duration::ZERO),
+            "two wakes before a wait are taken as one"
+        );
+    }
+
+    /// A wake tells what it was handed besides keeping itself for its waiter, every time, and a
+    /// second hand is refused with the first kept. Turned red by a wake that tells nothing, tells
+    /// before its flag is set (the waiter it rouses would find no wake), or a second hand that
+    /// replaces the first.
+    #[test]
+    fn a_wake_tells_what_it_was_handed_after_its_flag_is_set() {
+        let wake = std::sync::Arc::new(HostWake::default());
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (seen, into) = (std::sync::Arc::downgrade(&wake), told.clone());
+        assert!(wake.tell_also(move || {
+            let flagged = seen
+                .upgrade()
+                .is_some_and(|wake| *wake.woken.lock().unwrap_or_else(PoisonError::into_inner));
+            into.lock().unwrap().push(flagged);
+        }));
+        assert!(
+            !wake.tell_also(|| unreachable!("a second hand is refused")),
+            "a second hand is refused"
+        );
+        wake.wake();
+        wake.wake();
+        assert_eq!(
+            *told.lock().unwrap(),
+            [true, true],
+            "each wake told, flag set"
+        );
+        assert!(
+            wake.take(Duration::ZERO),
+            "CONTROL: the wake is still kept for its waiter"
+        );
+    }
+}

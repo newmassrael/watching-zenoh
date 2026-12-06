@@ -41,6 +41,10 @@ wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, featu
 # cannot resolve, a scouting membership the kernel refused): records where a build turns on
 # `wz-session-core/log`, nothing otherwise, so a library that installs no logger links no facade.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["no_std"] }
+# Where each datagram of a group link was sent, read from the host's control messages, and which
+# of them the link keeps by that: the one reading the tokio engine's group links take too. Only
+# `group-destinations` reads it.
+wz-dgram-dest = { path = "../wz-dgram-dest", optional = true }
 
 # The POSIX hosts' system calls (`clock_gettime`, `getrandom`, `socket`, `poll`, `recvfrom`,
 # `write`). No `std` feature: this crate is `#![no_std]`, and `libc` is the C library's own names.
@@ -55,7 +59,8 @@ wz-host-sync = { path = "../wz-host-sync" }
 
 # The Windows host's (`src/windows/`): the system's random number generator, the precise system
 # time and Winsock, each feature one namespace the module calls into
-# (`System_IO` because `WSASend` and `WSAIoctl` name its overlapped structure and it holds the
+# (`Devices_Communication` for a COM port's state, timeouts and events,
+# `System_IO` because `WSASend` and `WSAIoctl` name its overlapped structure and it holds the
 # completion port's calls, `Storage_FileSystem` for the call that skips a completion in place and
 # `System_WindowsProgramming` for its modes, `System_Threading` for the process id a duplicated
 # socket is made for). Already in this workspace's graph at this
@@ -63,6 +68,7 @@ wz-host-sync = { path = "../wz-host-sync" }
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
 features = [
+    "Win32_Devices_Communication",
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
@@ -123,13 +129,21 @@ session-slot = ["wz-runtime-coop/session-slot"]
 # build without it still lays a group link's two sockets from the same plan (`multicast::lay_link`),
 # which holds no heap.
 host-multicast = ["alloc"]
+# Each datagram of a group link read with the address it was sent to and the interface it arrived
+# on, and kept only where it was sent to the link's group or a `#join=` group of it
+# (`wz-dgram-dest`): what lets several group links of one host share a port, the host handing
+# each socket every group joined on that port (Linux does). Without it a link keeps every datagram
+# its joined socket is handed, as zenoh-pico's link does, which is all a build that holds one
+# group needs, and its links say they tell no groups apart, so two groups on one port are refused.
+group-destinations = ["host-multicast", "dep:wz-dgram-dest"]
 # A scouting window's socket joined to the scouting group beside its ask sockets (`scouting`), a
 # behaviour zenoh-pico's scout does not have: it hears a Hello sent to the group rather than to the
 # asker, and asks itself when no interface could be asked on. Without it a window has its ask
 # sockets alone. Read only with `host-multicast`, which holds the window.
 scout-group-socket = []
-# The host's ttys as the lines of the cooperative engine's `serial/` links (`serial`:
-# `PosixSerialLine`, set as zenoh-pico's POSIX tty sets one, on Linux and Android). The heap
+# The host's serial lines as the lines of the cooperative engine's `serial/` links (`serial`:
+# `PosixSerialLine`, a tty set as zenoh-pico's POSIX tty sets one, on Linux, Android and macOS;
+# `windows::serial::WindowsSerialLine`, a COM port set the same way, on Windows). The heap
 # profile's, as the engine's serial links are.
 serial = ["alloc", "wz-runtime-coop/serial"]
 # The host's TCP connections, clock and entropy as what the cooperative engine's `ws/` links open
@@ -138,14 +152,19 @@ serial = ["alloc", "wz-runtime-coop/serial"]
 ws = ["alloc", "wz-runtime-coop/ws"]
 
 # The host's named FIFOs as the ends of the cooperative engine's `unixpipe/` links (`unixpipe`:
-# `PosixFifo`, opened and locked as zenoh's unixpipe link opens its own, on Linux and Android).
+# `PosixFifo`, opened and locked as zenoh's unixpipe link opens its own, on Linux, Android and
+# macOS).
 # The heap profile's, as the engine's unixpipe links are.
 unixpipe = ["alloc", "wz-runtime-coop/unixpipe"]
 # The host's Unix-domain stream sockets as the ends of the cooperative engine's `unixsock-stream/`
-# links (`unixsock`: `PosixUnixSocket`, its listener holding the path by a lock file as zenoh's
+# links (`unixsock`: `PosixUnixListener`, holding the path by a lock file as zenoh's
 # unixsock-stream link holds it, on every POSIX host). The heap profile's, as the engine's
 # unixsock-stream links are.
 unixsock-stream = ["alloc", "wz-runtime-coop/unixsock-stream"]
+# The host's vsock sockets as the ends of the cooperative engine's `vsock/` links (`vsock`:
+# `PosixVsockOpen`, on Linux, where zenoh's vsock link runs). The heap profile's, as the engine's
+# vsock links are.
+vsock = ["alloc", "wz-runtime-coop/vsock"]
 # The host's raw packet sockets as the devices of the cooperative engine's `reth/` groups
 # (`raweth`: `PosixRawEth`, an `AF_PACKET` socket bound to the endpoint's interface, as zenoh-pico
 # opens its raweth socket, on Linux). The heap profile's, as the engine's groups are.

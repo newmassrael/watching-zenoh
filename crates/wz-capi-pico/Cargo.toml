@@ -267,6 +267,15 @@ multicast-transport = [
 multicast-beside-unicast = [
     "wz-capi-coop?/multicast-beside-unicast",
 ]
+# `group-shared-port`: two groups of a session on one port, each group's link keeping the datagrams
+# sent to its own group by the address the host tells it each was sent to (`wz-capi-coop`'s
+# feature of the same name) (wz-own). Off, as zenoh-pico has none of it, a later group on an
+# earlier one's port is refused by its row (`Z_ERR_CONFIG_INVALID_VALUE`), and no reading of a
+# datagram's destination is linked.
+group-shared-port = [
+    "multicast-beside-unicast",
+    "wz-capi-coop?/group-shared-port",
+]
 # Open-debt item 913 — pico's `Z_FEATURE_MULTICAST_DECLARATIONS` (vendor default 0), off here
 # as there. The engine tells a group the session's keyexprs, asks it for its members' on it and
 # reads each member's keys by that member's own declarations: its group reads the declarations the open hands it, and keeps the members'
@@ -839,6 +848,24 @@ dial-address-reader = [
     "wz-capi-coop?/dial-address-reader",
     "wz-session-core/carries-dial-address-reader",
 ]
+# `listen-in-background`: a listen locator the open does not require is tried once and the open
+# goes on, one the network refuses listened on again behind it, for a session whose policy of the
+# same name is on, as zenoh's open adds such a listener. Off, or with the policy off, the open
+# retries it in the call and fails when it is left with nothing to open, as zenoh-pico's does.
+listen-in-background = [
+    "peer",
+    "wz-capi-coop?/listen-in-background",
+    "wz-session-core/carries-listen-in-background",
+]
+# `accept-pending-close`: a connection that arrives while as many handshakes are under way as
+# `accept_pending` admits is taken and closed at once, for a session whose policy of the same name
+# is on, as zenoh closes it. Off, or with the policy off, it waits on its port until a handshake
+# ends, as zenoh-pico's accept task leaves it queued.
+accept-pending-close = [
+    "peer",
+    "wz-capi-coop?/accept-pending-close",
+    "wz-session-core/carries-accept-pending-close",
+]
 # `handshake-regions`: the region extensions of the unicast establishment, which zenoh-pico's
 # transport does not have: the peer's region name and the bound it announces for this node read,
 # a malformed one refusing the handshake, and the bound this node announces for the peer decided
@@ -1248,12 +1275,12 @@ multi-thread = ["wz-capi-coop?/threads"]
 single-thread = ["wz-host-sync?/one-thread"]
 # The `unixpipe/<path>[#file_mask=<mode>]` link, dial and accept: a pair of named FIFOs for each
 # peer, made as zenoh's unixpipe link makes them. zenoh-pico has no such link, so this is a link of
-# wz's past the pico preset, off by default. The engine opens it over the host's named FIFOs (`wz-runtime-posix`'s `unixpipe`, Linux
-# and Android) beside its sockets (`src/coop_host.rs`). Another Unix host is refused by name
-# (`src/lib.rs`); on a host with no named FIFO (Windows) the feature is inert, as upstream's
-# unixpipe link is. Without it a `unixpipe/` endpoint is a locator no link opens, and the open
-# fails.
-transport-link-unixpipe = ["wz-runtime-posix?/unixpipe"]
+# wz's past the pico preset, off by default. The engine opens it over the host's named FIFOs beside
+# its sockets, as every ABI composes them (`wz-capi-coop`'s `unixpipe-host`: `wz-runtime-posix`'s
+# `unixpipe`, Linux, Android and macOS). Another Unix host is refused by name there; on a host with
+# no named FIFO (Windows) the feature is inert, as upstream's unixpipe link is. Without it a
+# `unixpipe/` endpoint is a locator no link opens, and the open fails.
+transport-link-unixpipe = ["wz-capi-coop?/unixpipe-host"]
 
 # The `quic/` link, dial and accept, off by default. Like unixpipe, quic is no zenoh-pico link:
 # zenoh-pico has no quic scheme to dial or accept, so both sides are wz's. Its TLS is the twelve
@@ -1308,9 +1335,9 @@ tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "link-tl
 transport-link-ws = ["wz-runtime-posix?/ws"]
 # The `serial/<device>#baudrate=<n>` link, dial and accept: zenoh-pico's
 # `Z_FEATURE_LINK_SERIAL` (default 0). The listener serves one peer at a time, as one line
-# carries one; the dial runs the serial-link handshake before the session's, over the host's ttys
-# (`wz-runtime-posix`'s `serial`, Linux and Android) beside its sockets, composed as the engine
-# composes them for every ABI (`wz-capi-coop`'s `serial-host`).
+# carries one; the dial runs the serial-link handshake before the session's, over the host's serial
+# lines (`wz-runtime-posix`'s, ttys on Linux, Android and macOS, COM ports on Windows) beside its
+# sockets, composed as the engine composes them for every ABI (`wz-capi-coop`'s `serial-host`).
 # Without it a `serial/` endpoint is a locator no link opens, and the open fails.
 transport-link-serial = ["wz-capi-coop?/serial-host"]
 # Never built: every other feature of this crate but `default`, for a repository that pins wz and
@@ -1379,6 +1406,8 @@ pinning-lock = [
     "tx-held-wait",
     "dial-in-flight",
     "dial-address-reader",
+    "listen-in-background",
+    "accept-pending-close",
     "handshake-regions",
     "lease-expiry-close",
     "ext-body-rules",
@@ -1389,6 +1418,7 @@ pinning-lock = [
     "query-replies-with-final",
     "multicast-send-hold",
     "multicast-beside-unicast",
+    "group-shared-port",
     "advanced-source-retention",
     "advanced-node-clock",
     "advanced-time-grammar",

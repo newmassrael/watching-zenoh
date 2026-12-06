@@ -59,6 +59,17 @@
 #                                             is what deploy/upstream_parity.json holds. The run is left under
 #                                             target/pico-compare/parity-runs/host-<family>-<time>/ (its verdict.txt,
 #                                             rows.json and record.txt beside the boots)
+#   scripts/pico-compare.sh parity c-engines [boots] [sizes]
+#                                             the same boots with the engine as the one thing that differs: wz-capi-c
+#                                             built twice for the peer role (and its answer to an Interest) and the
+#                                             layout arm of the installed
+#                                             zenoh-c's headers, on the tokio engine (arm P) and on the cooperative
+#                                             engine (arm W), upstream's z_ping, z_pong and z_pub_thr and
+#                                             scripts/host-bench/work_sub.c built from one source against each. Unless
+#                                             PICO_CMP_STEPS and PICO_CMP_FAN_IN say otherwise its boots run the round
+#                                             trip and three fan-ins (1:0,4:0,4:1: publishers and microseconds of work
+#                                             in the subscriber's callback), the cells of an engine swap
+#                                             (deploy/engine_swap_perf.json)
 #   scripts/pico-compare.sh fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs]
 #                                             several publishers of large samples to one subscriber (defaults 4
 #                                             rounds of each arm, 3 publishers of 4,000,000 bytes at 20 Hz for 10 s,
@@ -140,6 +151,8 @@
 # PICO_CMP_TRANSPORT (`subprofile`, `opprofile`): tcp, the default, or multicast, the transport the pair
 # measured runs on (the transport of subprofile and opprofile, below). PICO_CMP_SEPARATE_THREADS=1 (`opprofile`):
 # the op role's callgrind keeps each thread apart, and its line is read by thread too (THE THREADS, below).
+# PICO_CMP_STEPS and PICO_CMP_FAN_IN (`parity`): the steps a boot runs and its fan-in steps (parity.py --steps, and
+# one --fan-in N:W[:S] per comma-separated item); unset, every step and no fan-in, but for `parity c-engines`.
 #
 # What it does NOT show: anything about an MCU, and the cost in CPU of a lower round trip: read the
 # per-process CPU separately before claiming a latency win.
@@ -2429,7 +2442,10 @@ nodrop_c() {
 PARITY_PROGRAMS=(z_put z_sub z_get z_queryable z_pub_thr z_sub_thr z_ping z_pong)
 # The paced pair of the throughput cell (parity.py's no-drop search), scripts/host-bench's C sources, built for the
 # C families against each arm's library as the examples are; the Rust family has none.
-PARITY_BENCHES=(paced_pub count_sub)
+PARITY_BENCHES=(paced_pub count_sub work_sub)
+# What the engine pair builds of upstream's examples: the programs of the round trip and of the fan-in. The pair's
+# builds hold the peer role and no query, which a query program does not link against.
+PARITY_ENGINE_PROGRAMS=(z_ping z_pong z_pub_thr)
 
 parity_fail() {
     echo "pico-compare: NOT-MEASURED, $*"
@@ -2547,16 +2563,23 @@ parity_c_cargo_words() {
     printf '%s\n' "$1${arm:+ $arm}"
 }
 
-parity_build_c() {
-    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$HOME/zenoh-c-ref}"
-    local args env_lines example variant name
-    local -a build_env=()
+# parity_zenoh_c_original <dir> <prefix> <ref>: zenoh-c's source at <ref> and its default arm installed under
+# <prefix>, whose headers and examples every build of the zenoh-c family compiles its programs from.
+parity_zenoh_c_original() {
+    local dir="$1" prefix="$2" ref="$3"
     if [ ! -f "$ref/examples/z_ping.c" ]; then
         WZ_ZENOH_C_REF="$ref" bash scripts/install-zenoh-c.sh >"$dir/build-zenoh-c-source.log" 2>&1 \
             || parity_fail "the zenoh-c source did not install (see $dir/build-zenoh-c-source.log)"
     fi
     WZ_ZENOH_C_REF="$ref" bash scripts/install-zenoh-c-arm.sh nounstable "$prefix" >"$dir/build-zenoh-c.log" 2>&1 \
         || parity_fail "zenoh-c's default arm did not build (see $dir/build-zenoh-c.log)"
+}
+
+parity_build_c() {
+    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$HOME/zenoh-c-ref}"
+    local args env_lines example variant name
+    local -a build_env=()
+    parity_zenoh_c_original "$dir" "$prefix" "$ref"
     args="$(parity_preset_args zenoh-c)" || exit 2
     args="$(parity_c_cargo_words "$args" "$prefix/include/zenoh_configure.h")" || parity_fail "$args"
     env_lines="$(parity_preset_env zenoh-c)" || exit 2
@@ -2593,6 +2616,51 @@ parity_build_c() {
     PARITY_NOTES="original=zenoh-c nounstable arm built from $ref ($(sed -n 's/^ *channel *= *"\([^"]*\)".*/\1/p' "$ref/rust-toolchain.toml" | head -1) toolchain)
 wz_cargo_args=-p wz-capi-c $args
 wz_build_env=${build_env[*]}"
+}
+
+# parity_engine_words <engine> <header>: the cargo words of a wz-capi-c build on <engine> (engine-tokio or os-host)
+# with the peer role and the answer to a peer's Interest, and the layout arm of <header>, which the programs are
+# compiled against (parity_c_cargo_words). The answer is the one capability of the default beside the role a pair
+# needs: a publisher that connects after its subscriber declared learns of it only from the answer to its Interest,
+# and a peer without it is told of no subscriber to put to.
+parity_engine_words() {
+    parity_c_cargo_words "--no-default-features --features $1,peer,interest-answer" "$2"
+}
+
+# The engine pair: wz-capi-c on the tokio engine (arm P) and on the cooperative engine (arm W), each its own build
+# of the same role and layout arm, so the one thing the pair differs in is the engine. Neither is given a preset's
+# limits or policies: both build at the same constants. The programs are compiled from zenoh-c's own examples and
+# headers, as `parity c` compiles them.
+parity_build_c_engines() {
+    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$HOME/zenoh-c-ref}"
+    local engine variant words example notes=""
+    parity_zenoh_c_original "$dir" "$prefix" "$ref"
+    for variant in P W; do
+        engine="engine-tokio"
+        [ "$variant" = W ] && engine="os-host"
+        words="$(parity_engine_words "$engine" "$prefix/include/zenoh_configure.h")" || parity_fail "$words"
+        # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+        (cd crates && cargo build --profile "$wz_profile" -p wz-capi-c $words) >"$dir/build-wz-$engine.log" 2>&1 \
+            || parity_fail_log "$dir/build-wz-$engine.log" "wz-capi-c did not build on $engine (see $dir/build-wz-$engine.log)"
+        cp "$wz_lib/libwz_capi_c.so" "$dir/lib-$variant/" || parity_fail "the wz library on $engine did not copy"
+        for example in "${PARITY_ENGINE_PROGRAMS[@]}"; do
+            cc -std=gnu11 -O2 "$ref/examples/$example.c" -I"$ref/examples" -I"$prefix/include" \
+                -o "$dir/bin/${example}_$variant" -L"$dir/lib-$variant" -lwz_capi_c "-Wl,-rpath,$dir/lib-$variant" -lpthread \
+                2>"$dir/build-${example}_$variant.log" \
+                || parity_fail "$example against $variant did not build (see $dir/build-${example}_$variant.log)"
+        done
+        cc -std=gnu11 -O2 -DBENCH_ZENOHC "$root/scripts/host-bench/work_sub.c" -I"$prefix/include" \
+            -o "$dir/bin/work_sub_$variant" -L"$dir/lib-$variant" -lwz_capi_c "-Wl,-rpath,$dir/lib-$variant" -lpthread \
+            2>"$dir/build-work_sub_$variant.log" \
+            || parity_fail "work_sub against $variant did not build (see $dir/build-work_sub_$variant.log)"
+        notes="$notes
+wz_cargo_args_$variant=-p wz-capi-c $words"
+    done
+    PARITY_REFERENCE="wz-zenoh-c-engine-tokio"
+    PARITY_IMAGE="wz-zenoh-c-os-host"
+    PARITY_SIZE_P="$dir/lib-P/libwz_capi_c.so"
+    PARITY_SIZE_W="$dir/lib-W/libwz_capi_c.so"
+    PARITY_NOTES="original=wz-capi-c on the tokio engine, image=wz-capi-c on the cooperative engine, programs from $ref$notes"
 }
 
 # zenoh: upstream's examples package of the pinned tree, generated twice (z8_upstream_suite.py examples): `stock`
@@ -2652,27 +2720,41 @@ parity_build_arms() {
         || parity_fail "the heap shim did not build (see $dir/build-heap-shim.log)"
     cc -O2 -o "$dir/bin/fork_rss" "$root/scripts/host-bench/fork_rss.c" 2>"$dir/build-fork-rss.log" \
         || parity_fail "the launcher that reads a peak resident set did not build (see $dir/build-fork-rss.log)"
-    "parity_build_$family" "$dir"
+    "parity_build_${family//-/_}" "$dir"
 }
 
-# parity <family> [boots] [sizes]
+# parity <family> [boots] [sizes]; c-engines runs parity.py's zenoh-c family on the engine pair.
 parity() {
-    local family="${1:-}" boots="${2:-24}" sizes="${3:-8,1024}" dir tag run rc
+    local family="${1:-}" boots="${2:-24}" sizes="${3:-8,1024}" dir tag run rc runner steps fan spec
+    local -a fan_args=() specs=()
     case "$family" in
-        pico | c | rust) ;;
-        *) echo "usage: $0 parity <pico|c|rust> [boots] [sizes]" >&2; exit 2 ;;
+        pico | c | rust)
+            runner="$family"
+            steps="${PICO_CMP_STEPS:-}"
+            fan="${PICO_CMP_FAN_IN:-}"
+            ;;
+        c-engines)
+            runner=c
+            steps="${PICO_CMP_STEPS:-rtt,fanin}"
+            fan="${PICO_CMP_FAN_IN:-1:0,4:0,4:1}"
+            ;;
+        *) echo "usage: $0 parity <pico|c|rust|c-engines> [boots] [sizes]" >&2; exit 2 ;;
     esac
+    IFS=, read -ra specs <<<"$fan"
+    for spec in "${specs[@]}"; do
+        fan_args+=(--fan-in "$spec")
+    done
     dir="$out/parity/$family"
     bench_build_locked parity_build_arms "$dir" "$family"
     tag="host-$family-$(date -u +%Y%m%dT%H%M%S)-$$"
     run="$out/parity-runs/$tag"
-    python3 -I "$root/scripts/host-bench/parity.py" --family "$family" --bin-dir "$dir/bin" --run "$run" \
+    python3 -I "$root/scripts/host-bench/parity.py" --family "$runner" --bin-dir "$dir/bin" --run "$run" \
         --boots "$boots" --sizes "$sizes" --image "$PARITY_IMAGE" --reference "$PARITY_REFERENCE" \
         --client-cpus "$client_cpus" --server-cpus "$server_cpus" \
         --pings "${PICO_CMP_PINGS:-20000}" --warmup-s "${PICO_CMP_WARMUP_S:-3}" --window-s "${PICO_CMP_WINDOW_S:-10}" \
         --nodrop-trial-s "${PICO_CMP_NODROP_TRIAL_S:-3}" \
         --heap-shim "$dir/bin/heap_peak.so" --rss-wrapper "$dir/bin/fork_rss" \
-        --size-binary "P=$PARITY_SIZE_P" --size-binary "W=$PARITY_SIZE_W"
+        --size-binary "P=$PARITY_SIZE_P" --size-binary "W=$PARITY_SIZE_W" --steps "$steps" "${fan_args[@]}"
     rc=$?
     [ -d "$run" ] || parity_fail "the boots did not start (parity.py exit $rc)"
     {
@@ -2686,6 +2768,7 @@ parity() {
         echo "cc=$(cc --version | head -1)"
         echo "rustc=$(cd crates && rustc -V)"
         echo "boots=$boots of each image, alternating; sizes=$sizes"
+        echo "steps=${steps:-all} fan_in=${fan:-none}"
         echo "client_cpus=$client_cpus server_cpus=$server_cpus"
         echo "reference=$PARITY_REFERENCE image=$PARITY_IMAGE"
         echo "$PARITY_NOTES"
@@ -3262,6 +3345,10 @@ time.sleep(30)' "$port" &
     selftest_check "parity_c_cargo_words: a header of the unstable arm leaves the preset's words as they are" \
         "$(parity_c_cargo_words "--no-default-features --features peer" "$dir/zenoh_configure.h")" \
         "--no-default-features --features peer"
+    printf '%s\n' '#define Z_FEATURE_TRANSPORT_TCP' >"$dir/zenoh_configure.h"
+    selftest_check "parity_engine_words: an arm of the engine pair is its engine and the peer role, with the header's arm" \
+        "$(parity_engine_words os-host "$dir/zenoh_configure.h")" \
+        "--no-default-features --features os-host,peer,interest-answer --features wz-capi-c/zenoh-c-no-unstable-api"
     held="$(parity_c_cargo_words "--no-default-features" "$dir/absent.h")"
     held="$held rc=$?"
     selftest_check "parity_c_cargo_words: a header absent is refused" "$held" \
@@ -3323,7 +3410,7 @@ case "$mode" in
     fanin) fanin "$@" ;;
     selftest) selftest ;;
     *)
-        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | parity <pico|c|rust> [boots] [sizes] | perf [reps] [sizes,comma,separated] | run-text | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
+        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | parity <pico|c|rust|c-engines> [boots] [sizes] | perf [reps] [sizes,comma,separated] | run-text | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
         exit 2
         ;;
 esac

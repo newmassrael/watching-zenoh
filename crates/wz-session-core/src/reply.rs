@@ -1299,6 +1299,19 @@ impl ReplyReceive {
         self.inbound_reply(response, peer_keyexpr_table.into(), None)
     }
 
+    /// [`Self::take_response`] for a reply whose Put value the caller has read already into
+    /// `payload`, as [`ReplyRegistry::dispatch_response_read`] reads one: a router node reads the
+    /// chunk of shared memory a reply to its own session names as it routes the reply.
+    #[cfg(all(feature = "codec-response", feature = "alloc"))]
+    pub fn take_response_read<'a, PS: Storage, OS: Storage>(
+        &mut self,
+        response: &ResponseOwned,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        payload: crate::link::RxBytes,
+    ) -> Option<InboundReply> {
+        self.inbound_reply(response, peer_keyexpr_table.into(), Some(payload))
+    }
+
     /// The reply a `Response` is delivered as, its Put value being `read` when the caller read it
     /// and the response's own otherwise; `None` for one that is dropped.
     #[cfg(all(feature = "codec-response", feature = "alloc"))]

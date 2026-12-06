@@ -149,9 +149,9 @@ use wz_runtime_coop::link_cells::CountKind;
 use wz_runtime_coop::link_storage::HeapBuffers;
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::link_storage::{LentBuffers, LinkTables};
-#[cfg(wz_on_use)]
+#[cfg(any(wz_on_use, feature = "grow-with-peers"))]
 use wz_runtime_coop::reassembly_rx::HeapChains;
-#[cfg(not(wz_on_use))]
+#[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
 use wz_runtime_coop::reassembly_rx::LentChainTable;
 use wz_runtime_coop::reassembly_rx::LENT_CHAINS;
 #[cfg(all(feature = "udp-listen", wz_on_use))]
@@ -163,7 +163,7 @@ use wz_runtime_coop::RuntimePlace;
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::TableLender;
 use wz_session_core::bounded::{Arena, LendRefused, ARENA_ALIGN};
-#[cfg(wz_on_use)]
+#[cfg(any(wz_on_use, feature = "grow-with-peers"))]
 use wz_session_core::byte_cells::HeapByteCells;
 use wz_session_core::byte_cells::LentByteCells;
 #[cfg(not(wz_on_use))]
@@ -383,9 +383,10 @@ const ENDPOINT_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// the places are: none where the tables take their memory on use, whose links take their own as
 /// they open.
 const LINK_ROWS: usize = (5 + 2 * cfg!(feature = "listen") as usize) * !cfg!(wz_on_use) as usize;
-/// The reassembly buffers' flags and the buffers: none where the tables take their memory on use,
-/// whose chains each take a buffer of their own at their first fragment.
-const REASSEMBLY_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
+/// The reassembly buffers' flags and the buffers: none where the tables take their memory on use
+/// or chains grow (`grow-with-peers`), whose chains each take a buffer of their own at their first
+/// fragment.
+const REASSEMBLY_ROWS: usize = 2 * !(cfg!(wz_on_use) || cfg!(feature = "grow-with-peers")) as usize;
 /// The read slots and send places of the faces, where each face is read where it lies
 /// (`crate::engine::direct`) and the session has places past the dial role's (`TAKES_FACES`): a
 /// build of the dial role's face alone has none, its one row lying inline in the engine's place. A session whose tables take their
@@ -1526,8 +1527,14 @@ impl TransportRows {
 
     /// The transport's tables, lent by `lend` in the order the plan laid them out: each made in
     /// its field of the value handed back, whose fields are made in the order they are written.
+    /// Where chains grow (`grow-with-peers`) their table is `reassembly`, of the allocator
+    /// ([`Self::growing_chains`]), and none is lent.
     #[cfg(not(wz_on_use))]
-    pub(crate) fn lent_from(&self, lend: &mut TableLender<'_>) -> TransportTables {
+    pub(crate) fn lent_from(
+        &self,
+        lend: &mut TableLender<'_>,
+        #[cfg(feature = "grow-with-peers")] reassembly: HeapChains,
+    ) -> TransportTables {
         let (dials, listens) = self.endpoint_rows;
         TransportTables {
             links: LentBuffers::lent(self.links_from(lend)),
@@ -1536,10 +1543,13 @@ impl TransportRows {
             cells: self.cells_from(lend),
             // A chain's buffer is claimed when its first fragment arrives and given back when it
             // ends; the session holds the table for its life.
+            #[cfg(not(feature = "grow-with-peers"))]
             reassembly: LentChainTable::over(
                 lend.byte_cells(self.reassembly_bytes, self.reassembly_chains),
                 self.face_chains,
             ),
+            #[cfg(feature = "grow-with-peers")]
+            reassembly,
             endpoints: EndpointTexts::over(lend.table(dials), lend.table(listens)),
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             handed: HandedTable::over(
@@ -1560,6 +1570,7 @@ impl TransportRows {
     #[cfg(wz_on_use)]
     pub(crate) fn counted(&self) -> Result<TransportTables, ArenaRefused> {
         let (dials, listens) = self.endpoint_rows;
+        #[cfg(not(feature = "grow-with-peers"))]
         let reassembly = HeapChains::try_sized(
             self.reassembly_bytes,
             self.reassembly_chains,
@@ -1568,6 +1579,8 @@ impl TransportRows {
         .ok_or(ArenaRefused::NoMemory {
             bytes: HeapByteCells::COUNT_BYTES,
         })?;
+        #[cfg(feature = "grow-with-peers")]
+        let reassembly = self.growing_chains()?;
         Ok(TransportTables {
             links: HeapBuffers::sized(self.link_bytes, LINK_TX_SLOTS),
             #[cfg(feature = "group")]
@@ -1577,6 +1590,20 @@ impl TransportRows {
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             handed: HandedTable::counted(self.link_bytes, self.handed_legs),
         })
+    }
+
+    /// The session's chain table where chains grow (`grow-with-peers`): the plan's count of
+    /// buffers, each taken empty of the allocator as its chain starts and grown as the chain is
+    /// written, up to the session's `transport/link/rx/max_message_size`, which its Routers hold
+    /// a chain to; and the most chains one Router holds open at once. Refused where the allocator
+    /// has no room for the table's count, the one thing taken now.
+    #[cfg(feature = "grow-with-peers")]
+    pub(crate) fn growing_chains(&self) -> Result<HeapChains, ArenaRefused> {
+        HeapChains::try_growing(self.reassembly_chains, self.face_chains).ok_or(
+            ArenaRefused::NoMemory {
+                bytes: HeapByteCells::COUNT_BYTES,
+            },
+        )
     }
 
     /// The source of a listening session's links where the tables take their memory on use,
@@ -2273,9 +2300,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             }
         }
         // The session's reassembly buffers, which its links share (`TransportRows::lent_from`).
-        // Where the tables take their memory on use each chain takes its own, and none is laid
-        // out.
-        #[cfg(not(wz_on_use))]
+        // Where the tables take their memory on use, or chains grow, each chain takes its own,
+        // and none is laid out.
+        #[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
         self.put_table(
             [ArenaPart::ReassemblyFlags, ArenaPart::ReassemblyBuffers],
             self.transport.reassembly_chains,

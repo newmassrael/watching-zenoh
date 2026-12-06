@@ -1740,6 +1740,16 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         self.plane
     }
 
+    /// Whether it is a publisher's or a querier's, and not a matching listener's declared on a
+    /// key, which upstream has no entity for.
+    pub fn is_entitys(&self) -> bool {
+        match self.owner {
+            FilterOwner::Entity => true,
+            #[cfg(feature = "key-matching-listener")]
+            FilterOwner::KeyListener { .. } => false,
+        }
+    }
+
     /// The Interest it holds, `None` when it asks the peers nothing.
     pub fn interest(&self) -> Option<FilterInterest<'_>> {
         let FilterName::Asks(held) = self.named else {
@@ -3889,10 +3899,7 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
     /// with nothing held but what the refusal kept. The place stays where it is: a put that hands
     /// it on hands a pointer to it, not its fields made again into a value of their own.
     fn number(&mut self) -> Result<EntityId, (RegisterError, HeldKeyexprs)> {
-        number_and_hold(
-            self.ids.as_deref_mut(),
-            core::mem::replace(&mut self.holds, [None, None]),
-        )
+        number_and_hold(self.ids.as_deref_mut(), core::mem::take(&mut self.holds))
     }
 
     /// Write the row `make` builds of the entity's id `id`, which [`Self::number`] gave it, and

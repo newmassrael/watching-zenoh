@@ -122,6 +122,9 @@ members = [
     # built from it: the one reading both the tokio runtime and the cooperative host use, so the
     # policy under a multicast socket is written once.
     "wz-host-net",
+    # Where a datagram was sent, as the host tells it with each one, and which of a group link's
+    # datagrams it keeps by that: the one reading both engines' group links read through.
+    "wz-dgram-dest",
     # The two ways a TLS config key hands over PEM material (a file path, a base64 token), resolved
     # into the PEM bytes both the tokio engine's rustls configs and the cooperative engine's Mbed
     # TLS channel take, so the refusal of an empty file is written once.

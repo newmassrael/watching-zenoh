@@ -93,6 +93,10 @@ default = [
     # writes (deploy/wz-config.toml, `dial-in-flight`, `dial-address-reader`).
     "dial-in-flight",
     "dial-address-reader",
+    # A listen locator tried once behind the open, and a connection past the handshakes closed at
+    # once, as this engine's listeners do (`listen-in-background`, `accept-pending-close`).
+    "listen-in-background",
+    "accept-pending-close",
     # The handshake's region extensions zenoh-pico's transport does not have (`handshake-regions`).
     "handshake-regions",
     # A Close told to a peer whose lease expired, as zenoh-pico's lease task tells it
@@ -338,9 +342,10 @@ instance-key = []
 # the validators and the emitter it reaches are the runtime's, used by those doors alone
 # (`wz-capi-c/config-verdict`).
 config-verdict = []
-# The identity a client presents over TLS, made on the computer it runs on: the runtime's maker
-# (`wz_runtime_tokio::tls_identity`), behind the C ABI's door `wz_capi_c_identity_make`.
-identity-make = ["transport_tls", "wz-runtime-tokio/tls-identity-make"]
+# The identity a client presents over TLS, made on the computer it runs on. The name alone: the
+# maker is the C ABI's door `wz_capi_c_identity_make`, on the host's files on either engine, so the
+# model hands the tokio engine nothing for it.
+identity-make = ["transport_tls"]
 # A node's lifecycle verbs from a client. The model has nothing behind it: the doors are the zenoh-c
 # ABI's own (`wz-capi-c/lifecycle-doors`) over `wz_session_core::lifecycle_wire`, which every build
 # has, so this feature only carries the capability's name, as `e2e-sender`'s does.
@@ -442,6 +447,13 @@ dial-in-flight = []
 # engine reads its locators with its own parser whatever is named, so the feature only carries the
 # capability's name.
 dial-address-reader = []
+# A listen locator tried once behind the open (`wz-capi-pico/listen-in-background`): this engine
+# adds a listener its open need not wait for on a task of its own whatever is named, so the
+# feature only carries the capability's name.
+listen-in-background = []
+# A connection past the handshakes closed at once (`wz-capi-pico/accept-pending-close`): this
+# engine's intake closes it whatever is named, so the feature only carries the capability's name.
+accept-pending-close = []
 # The handshake's region extensions (`wz-capi-pico/handshake-regions`): this engine's runtime takes
 # the session core with its defaults, which read and decide them, so the feature only carries the
 handshake-regions = []
@@ -492,6 +504,10 @@ multicast-send-hold = []
 # this engine holds its groups beside its links whatever is named, so the feature only carries the
 # capability's name.
 multicast-beside-unicast = []
+# Two groups of a session on one port (`wz-capi-pico/group-shared-port`): this engine's group links
+# over the host's sockets keep each datagram by the address it was sent to whatever is named, so
+# the feature only carries the capability's name.
+group-shared-port = []
 # The advanced subscriber's sweep of the sources that went away
 # (`wz-capi-pico/advanced-source-retention`): this engine's runtime compiles it with `advanced`
 # whatever is named, and a pico session asks for it by its policy, so the feature only carries
@@ -826,16 +842,15 @@ remote-declaration-watch = ["wz-runtime-tokio/remote-declaration-watch"]
 local-subscriber = ["wz-session-core/carries-local-subscriber"]
 local-queryable = ["wz-session-core/carries-local-queryable"]
 # The tracing span current where a session is opened rides onto every task and thread the drive
-# runs it on (`caller_span`), and the runtime's own spawns carry it on from there, as upstream's
-# `tracing-instrument` makes its runtime's spawns carry it. No door of an ABI: the facade crate
-# `zenoh` turns it on with its feature of that name.
-tracing-instrument = ["dep:tracing", "wz-runtime-tokio/tracing-instrument"]
+# runs it on (the platform's `caller_span`, which the cooperative engine crosses with too), and
+# the runtime's own spawns carry it on from there, as upstream's `tracing-instrument` makes its
+# runtime's spawns carry it. No door of an ABI: the facade crate `zenoh` turns the platform's
+# and the runtime's on with its feature of that name.
+tracing-instrument = ["wz-platform/tracing-instrument", "wz-runtime-tokio/tracing-instrument"]
 
 [dependencies]
 # The shared memory of the process (`docs/shm-transport.md`, section 6), behind `transport-shm`.
 wz-shm-host = { path = "../wz-shm-host", optional = true }
-# The span `tracing-instrument` carries. Optional, pulled only by that feature.
-tracing = { version = "0.1.41", optional = true }
 # OS entropy for the per-session zid, as zenoh-pico does at `z_open`
 # (`~/zenoh-pico/src/api/api.c:846-855`). Moved here with `fresh_zid`.
 getrandom = "0.2"
@@ -995,9 +1010,6 @@ wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", fea
 # `node_auth`'s tests write the dictionary files a config names. Already in `crates/Cargo.lock`
 # through the C ABI crate's tests.
 tempfile = "3"
-# The witness of `tracing-instrument` (`caller_span`'s test) needs a subscriber that gives spans
-# ids; the registry is the smallest, and the runtime crate's witness takes the same one.
-tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 # Paused time (`test-util`) for the multicast face's tests, whose beacons and lease then run
 # on their own schedule at no cost; the demo's group tests take it the same way.
 tokio = { version = "1", features = ["test-util"] }

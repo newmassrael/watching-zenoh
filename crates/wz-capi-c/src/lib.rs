@@ -85,18 +85,33 @@ macro_rules! tokio_only {
         ));
     )*};
 }
-tokio_only!(
-    "gossip",
-    "multicast-transport",
-    "router-node",
-    "transport_tls",
-    "identity-make",
-    "transport_quic",
-    "transport_quic_datagram",
-    "transport_ws",
-    "transport_serial",
-    "transport_unixpipe",
-    "transport_vsock"
+tokio_only!("router-node",);
+// The cooperative engine's `serial/` links open the host's ttys, which `wz-runtime-posix` opens on
+// Linux and Android; on another host the build is refused by name rather than by the missing
+// opener of `src/session/coop_engine.rs`.
+#[cfg(all(
+    feature = "transport_serial",
+    feature = "os-host",
+    not(any(target_os = "linux", target_os = "android"))
+))]
+compile_error!(
+    "wz-capi-c: `transport_serial` on the cooperative engine (`os-host`) opens the host's ttys, \
+     which `wz-runtime-posix` opens on Linux and Android only: drop the feature from this \
+     library, or build the tokio engine's"
+);
+// Its `unixpipe/` links open the host's named FIFOs, on Linux and Android too. Another Unix host is
+// refused by name; on a host with no named FIFO (Windows) the feature is inert, as upstream's
+// unixpipe link is (`io/zenoh-links/zenoh-link-unixpipe/src/lib.rs` @ `#[cfg(unix)]`).
+#[cfg(all(
+    feature = "transport_unixpipe",
+    feature = "os-host",
+    unix,
+    not(any(target_os = "linux", target_os = "android"))
+))]
+compile_error!(
+    "wz-capi-c: `transport_unixpipe` on the cooperative engine (`os-host`) opens the host's \
+     named FIFOs, which `wz-runtime-posix` opens on Linux and Android only: drop the feature from \
+     this library, or build the tokio engine's"
 );
 
 pub mod abi;
@@ -252,7 +267,6 @@ pub mod session;
 // The merge `zenoh_ext`'s querying subscriber makes between its queries' replies and
 // the live samples that arrive meanwhile. Carries the same gate, for the same reason.
 #[cfg(all(
-    feature = "engine-tokio",
     feature = "query",
     feature = "queryable",
     not(feature = "zenoh-c-no-unstable-api")
@@ -308,10 +322,8 @@ pub mod timestamp;
 // symbols on the no-unstable arm — the direction R311y570's reverse census
 // exists to catch, and the y536 rule read forwards: every user of the option
 // structs' unstable fields is gated, so the module is.
-// The publication cache and the querying subscriber read the tokio engine's session state and
-// its time ranges, so they are built on that engine alone until their doors reach the port.
+// Both are made of this crate's own doors, so they are built on either engine.
 #[cfg(all(
-    feature = "engine-tokio",
     feature = "query",
     feature = "queryable",
     not(feature = "zenoh-c-no-unstable-api")

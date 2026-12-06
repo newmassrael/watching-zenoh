@@ -452,6 +452,8 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-handshake-regions",
             "carries-ext-body-rules",
             "carries-outbound-key-canon",
+            "carries-listen-in-background",
+            "carries-accept-pending-close",
         )
     },
     "wz-runtime-tokio": {
@@ -765,17 +767,13 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # `pub struct RouterMessagesView` gave it module-level sites under a simple cfg,
                 # which the axis probes; it had been here for the one method `OpenedSession::
                 # message_reading`, which is still a method and is now one of its sites.
-                "router-multicast-faces",
-                "routing-interceptor-hotreload",
-                "routing-token-tables",
+                # `router-multicast-faces`, `routing-interceptor-hotreload`,
+                # `routing-token-tables` and `transport-fragmentation` LEFT this list when the
+                # router moved to `wz-router-core`: the methods they gated are that crate's, under
+                # its features of the same names, which this package forwards.
                 # `shared-key-ids` gates one method of this package, `Session::install_link_keys`,
                 # which hands a face session the dictionary and its link's key-wire form.
                 "shared-key-ids",
-                # `transport-fragmentation` JOINED from this package's `NO_PUBLIC_PATH`, and the
-                # round that made that claim false is the one that typed this: it gates one
-                # method, `RouterForwarder::set_max_reassembly_bytes`, the node's own bound on
-                # the publication it originates (the fan-in lane's refused put, Round 4617).
-                "transport-fragmentation",
             )
         },
         # The THIRD reason, and the axis found it by building the probe and
@@ -949,6 +947,10 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # host's holdover bound passing, a METHOD under a simple cfg; the rest of what
                 # it changes in this package is a match arm and the body of a method.
                 "clock-source",
+                # `growing-chains` gates `HeapByteCells::try_growing`, a table whose buffers
+                # start empty and grow as they are written, a METHOD under a simple cfg; the
+                # rest is the table's private `grows` field and the claim's room.
+                "growing-chains",
                 "declare-interest",
                 # `link-loss-count` counts the frames a session handed a link that the link did
                 # not write. What it gates in public is METHODS under a simple cfg: the link's

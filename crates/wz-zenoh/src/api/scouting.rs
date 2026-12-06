@@ -192,7 +192,7 @@ where
     }
 }
 
-#[cfg(all(test, feature = "engine-tokio"))]
+#[cfg(all(test, wz_engine))]
 mod tests {
     use std::{
         sync::{

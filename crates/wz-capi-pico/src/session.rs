@@ -607,15 +607,9 @@ type TtyPlace = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
 
 /// [`TtyPlace`], and the two FIFOs a `unixpipe/` link holds beside it where the build opens
 /// them ([`PipeLinks`]).
-#[cfg(all(
-    feature = "transport-link-unixpipe",
-    any(target_os = "linux", target_os = "android")
-))]
+#[cfg(all(feature = "transport-link-unixpipe", unix))]
 type PipePlace = wz_capi_coop::OneOf<TtyPlace, crate::coop_host::PipeStream>;
-#[cfg(not(all(
-    feature = "transport-link-unixpipe",
-    any(target_os = "linux", target_os = "android")
-)))]
+#[cfg(not(all(feature = "transport-link-unixpipe", unix)))]
 type PipePlace = TtyPlace;
 
 /// [`PipePlace`], and the connection a `quic/` link holds beside it where the build has QUIC
@@ -644,15 +638,9 @@ type TtyLinks = NetLinks;
 /// (`transport-link-unixpipe`) on a host that opens them (`coop_host::WithUnixpipe`). On a host
 /// with no named FIFO (Windows) the feature is inert, so the fallback is negated with the feature
 /// AND its hosts together.
-#[cfg(all(
-    feature = "transport-link-unixpipe",
-    any(target_os = "linux", target_os = "android")
-))]
+#[cfg(all(feature = "transport-link-unixpipe", unix))]
 type PipeLinks = crate::coop_host::WithUnixpipe<TtyLinks>;
-#[cfg(not(all(
-    feature = "transport-link-unixpipe",
-    any(target_os = "linux", target_os = "android")
-)))]
+#[cfg(not(all(feature = "transport-link-unixpipe", unix)))]
 type PipeLinks = TtyLinks;
 
 /// The links a cooperative session opens over the host: [`PipeLinks`], and its QUIC connections
@@ -4364,10 +4352,7 @@ unsafe fn open_on_coop(
     let links = crate::coop_host::with_serial(links).waited_by_owner();
     // The host's named FIFOs are links beside those, waited for the same way: a `unixpipe/`
     // locator is dialled and listened on over them, on the hosts that open them.
-    #[cfg(all(
-        feature = "transport-link-unixpipe",
-        any(target_os = "linux", target_os = "android")
-    ))]
+    #[cfg(all(feature = "transport-link-unixpipe", unix))]
     let links = crate::coop_host::with_unixpipe(links).waited_by_owner();
     // The host's QUIC connections are links beside those, over its UDP sockets and waited for the
     // same way, under the TLS the config's keys name for its `tls/` links: a `quic/` locator is
@@ -4732,6 +4717,23 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         // `z_open` judged the form before this (`crate::key_ids::admit_at_open`), and the engine
         // judges it again with the same rule.
         OpenError::KeyWireForm(_) => crate::result::Z_EINVAL,
+        // Two groups the config states on one port over links that read no datagram's
+        // destination, refused at the later one's join: a statement the session cannot carry
+        // out, as the tokio engine answers it.
+        // Only a build that holds more than one group states them, so no other build reads the
+        // group's reason here; where one does, it is a pattern of the limits' row, which shares
+        // the row's answer where an arm of its own would make one more.
+        #[cfg(feature = "multicast-beside-unicast")]
+        OpenError::Arena(ArenaRefused::Limit { .. })
+        | OpenError::SnResolution(_)
+        | OpenError::Group(wz_capi_coop::EndpointRefusal {
+            why:
+                wz_capi_coop::Refusal::Link(
+                    wz_session_core::transport_refusal::LinkOpenError::GroupPortShared,
+                ),
+            ..
+        }) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
+        #[cfg(not(feature = "multicast-beside-unicast"))]
         OpenError::Arena(ArenaRefused::Limit { .. }) | OpenError::SnResolution(_) => {
             crate::result::Z_ERR_CONFIG_INVALID_VALUE
         }
@@ -4974,6 +4976,30 @@ mod coop_open_refusal_tests {
                 );
             }
         }
+    }
+
+    /// Two groups on one port, refused at the later group's join, are a statement of the config
+    /// the session cannot carry out, as on the tokio engine; any other refusal of a group, a
+    /// group's link the stack refused among them, is a transport that did not open. Red when the
+    /// shared port is answered as a failed transport, or another refused link as the config's.
+    #[cfg(feature = "multicast-beside-unicast")]
+    #[test]
+    fn two_groups_on_one_port_are_an_invalid_config_value() {
+        use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let group = |why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(1), why));
+        assert_eq!(
+            coop_open_refusal(&group(Refusal::Link(LinkOpenError::GroupPortShared))),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+        assert_eq!(
+            coop_open_refusal(&group(Refusal::Link(LinkOpenError::Refused))),
+            Z_ERR_TRANSPORT_OPEN_FAILED
+        );
+        assert_eq!(
+            coop_open_refusal(&group(Refusal::GroupLinkDidNotOpen)),
+            Z_ERR_TRANSPORT_OPEN_FAILED
+        );
     }
 }
 
@@ -7075,10 +7101,7 @@ mod socket_place_tests {
                 size_of::<crate::coop_host::SerialStream>(),
                 align_of::<crate::coop_host::SerialStream>(),
             ),
-            #[cfg(all(
-                feature = "transport-link-unixpipe",
-                any(target_os = "linux", target_os = "android")
-            ))]
+            #[cfg(all(feature = "transport-link-unixpipe", unix))]
             (
                 "unixpipe FIFOs",
                 size_of::<crate::coop_host::PipeStream>(),

@@ -35,7 +35,8 @@
 //! join it (`host_group`), as the tokio engine's group link does, without `std`.
 //!
 //! With `serial-host` an ABI composes `serial/` links over the host's ttys beside the links of its
-//! sockets (`host_serial`), one way for every ABI.
+//! sockets (`host_serial`), one way for every ABI, and with `unixpipe-host` `unixpipe/` links over
+//! its named FIFOs (`host_unixpipe`).
 //!
 //! With `remote-declaration-watch` or `declarations-synced-event` it tells a program's watch what
 //! the peers of its links declare and retract (`decl_watch`), as the tokio engine does.
@@ -114,15 +115,36 @@ compile_error!(
      with `scout-datagram` over its own stack"
 );
 
-// The host's ttys are `wz-runtime-posix`'s on Linux and Android, and the module is empty on another
-// system: a build for one is refused here by name, rather than by the paths it lacks.
+// The host's serial lines are `wz-runtime-posix`'s, ttys on Linux, Android and macOS and COM
+// ports on Windows, and the module is empty on another system: a build for one is refused here by name,
+// rather than by the paths it lacks.
 #[cfg(all(
     feature = "serial-host",
-    not(any(target_os = "linux", target_os = "android"))
+    not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    ))
 ))]
 compile_error!(
-    "wz-capi-coop: `serial-host` opens the host's ttys, which `wz-runtime-posix` opens on Linux \
-     and Android only"
+    "wz-capi-coop: `serial-host` opens the host's serial lines, which `wz-runtime-posix` opens \
+     on Linux, Android, macOS and Windows only"
+);
+
+// The host's named FIFOs are `wz-runtime-posix`'s on Linux, Android and macOS. Another Unix host
+// is refused here by name, rather than by the paths it lacks; a host with no named FIFO
+// (Windows) is not refused: there the feature is inert, as upstream's unixpipe link compiles
+// nothing off Unix (`io/zenoh-links/zenoh-link-unixpipe/src/lib.rs` @ `#[cfg(unix)]`), and an ABI
+// gates its composition on `unix`.
+#[cfg(all(
+    feature = "unixpipe-host",
+    unix,
+    not(any(target_os = "linux", target_os = "android", target_os = "macos"))
+))]
+compile_error!(
+    "wz-capi-coop: `unixpipe-host` opens the host's named FIFOs, which `wz-runtime-posix` opens \
+     on Linux, Android and macOS only"
 );
 
 // The memory a session's open reserves for what its limits size, and the rows it is laid out by.
@@ -249,6 +271,38 @@ pub(crate) type StatePolicy = wz_session_core::bounded::Lent;
 /// See the form of a build whose tables take their memory at the open.
 #[cfg(wz_on_use)]
 pub(crate) type StatePolicy = wz_session_core::bounded::OnUse;
+/// How what a remote peer adds to the session is held: the chains of the messages it fragments,
+/// and a group's members with their fragments' buffers and their rows among the faces' peers. One
+/// choice for all of them, as the peers add them all: the rows the build fixes alone, a peer past
+/// them refused; or, with `grow-with-peers`, rows grown on the allocator past them up to the bound
+/// the session states, whatever policy the tables are of.
+#[cfg(not(feature = "grow-with-peers"))]
+pub(crate) type PeerGrowth = wz_session_core::table_growth::FixedTable;
+/// See the form of a build that holds what the peers add to the build's rows.
+#[cfg(feature = "grow-with-peers")]
+pub(crate) type PeerGrowth = wz_session_core::table_growth::GrowingTable;
+
+/// Where the session's reassembly chains take their buffers
+/// (`wz_runtime_coop::reassembly_rx::ChainStore`), as [`PeerGrowth`] holds them.
+pub(crate) type ChainPolicy = <PeerGrowth as ChainGrowth>::Policy;
+
+/// The storage policy of the session's reassembly chains under a growth of what the peers add.
+pub(crate) trait ChainGrowth {
+    /// Where the chains take their buffers.
+    type Policy;
+}
+
+/// The chains held to the build's rows take their buffers as the tables take their memory.
+impl ChainGrowth for wz_session_core::table_growth::FixedTable {
+    type Policy = StatePolicy;
+}
+
+/// Chains that grow take their buffers of the allocator, each as its chain starts and grown as it
+/// is written, whatever policy the tables are of.
+#[cfg(feature = "grow-with-peers")]
+impl ChainGrowth for wz_session_core::table_growth::GrowingTable {
+    type Policy = wz_session_core::bounded::OnUse;
+}
 // How the engine's calls stand to its threads, and the locks that choice decides.
 mod form;
 
@@ -279,6 +333,21 @@ pub type LinkCount = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_c
 pub mod host_group;
 #[cfg(feature = "serial-host")]
 pub mod host_serial;
+#[cfg(all(
+    feature = "unixpipe-host",
+    any(target_os = "linux", target_os = "android", target_os = "macos")
+))]
+pub mod host_unixpipe;
+// Where the session's ports are reached, which a Hello, the admin space and the session's answer
+// to where it listens name.
+#[cfg(any(
+    feature = "host-locators",
+    all(feature = "admin-space", feature = "listen")
+))]
+mod advertised;
+// The runtime admin space a session of this engine answers.
+#[cfg(feature = "admin-space")]
+pub mod admin_space;
 // What an open reads its session's config from, and how the endpoints' texts reach its rows.
 #[cfg(feature = "open-plan")]
 pub mod open_plan;
@@ -324,6 +393,12 @@ pub const CARRIES_ADMISSION_RETRY: bool = cfg!(all(
     feature = "listen"
 ));
 
+/// Whether this build carries out a publish that states the all-or-none form (policy
+/// `multi-route-atomic-tx`): with `atomic-tx`, on the arm whose faces' legs are sent apart, of a
+/// build that takes faces on its ports and judges no send by an egress gate. Any other build
+/// refuses the form by name, whatever the session's policy.
+pub const CARRIES_ATOMIC_TX: bool = cfg!(wz_atomic_tx);
+
 #[cfg(feature = "time-base")]
 pub use engine::ClockMoves;
 /// A time base the program supplies as a session's clock and the word its reads wait on.
@@ -332,6 +407,9 @@ pub mod time_base;
 /// Why the share of the rows kept for history caches a session states was refused.
 #[cfg(feature = "queryable")]
 pub use engine::HistoryShareRefused;
+/// The thread that runs those turns beside the read, on a host with `std`.
+#[cfg(all(feature = "lease-beside-read", feature = "std"))]
+pub use engine::LeaseTask;
 /// Why a door of the read task run on the program's thread refused.
 #[cfg(feature = "threads")]
 pub use engine::ProgramTaskRefused;

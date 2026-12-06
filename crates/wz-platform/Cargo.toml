@@ -3,8 +3,8 @@
 #
 # wz-platform -- what an engine and a C ABI ask of the system they run on: the one lock their
 # shared state is held under (`sync`), the mutex, condition variable, threads and sleep of the
-# host or of an MCU kernel (`os`), and the TLS material an open carries, resolved to PEM bytes
-# (`tls_material`).
+# host or of an MCU kernel (`os`), the TLS material an open carries, resolved to PEM bytes
+# (`tls_material`), and the tracing span a session's work carries across threads (`caller_span`).
 #
 # It names no session: the session core, the engine port, the engines and the C ABIs are built on
 # it, and it is built on none of them (`scripts/lib/layer_direction_gate.py`). On a host the lock and
@@ -48,6 +48,14 @@ os-sys = []
 # as an image's do. Only a dev-dependency names it: an image links its kernel's, and beside `std`
 # or `os-sys` it adds nothing.
 image-stand-in = ["critical-section/std"]
+# A zenoh preset's build: the host's pool of threads at the preset's size (`wz-host-sync`'s
+# `limits-zenoh`), which the session core's `limits-zenoh` forwards here.
+limits-zenoh = ["wz-host-sync/limits-zenoh"]
+# The tracing span current where a session's work crosses onto another thread or task rides across
+# with it (`caller_span`), as upstream's `tracing-instrument` makes its runtime's spawns carry it.
+# Both engines cross through the same carrier, so the facade crate `zenoh` turns it on here with
+# its feature of that name. Without it the carrier is of no size and each crossing is the identity.
+tracing-instrument = ["std", "dep:tracing"]
 
 [dependencies]
 # The lock of a build of neither host form (src/sync.rs): the image links the implementation, as it
@@ -58,12 +66,17 @@ critical-section = "1"
 # image the typed lock over the kernel's mutex (`in_place::Mutex<T, KernelLock>`, src/os.rs), which
 # `wz-host-sync` builds from `core` alone on a target with no host.
 wz-host-sync = { path = "../wz-host-sync" }
+# The span `tracing-instrument` carries. Optional, pulled only by that feature.
+tracing = { version = "0.1.41", optional = true }
 
 [dev-dependencies]
 # A test build of neither host form takes the lock from a critical section (src/sync.rs), which an
 # image links and a test binary does not: critical-section's std one, as the runtime's own tests
 # take it (`wz-runtime-posix`). The kernel's functions come from `src/image_stand_in.rs`.
 critical-section = { version = "1", features = ["std"] }
+# The witness of `tracing-instrument` (`caller_span`'s test) needs a subscriber that gives spans
+# ids; the registry is the smallest, and the facade's witness takes the same one.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 
 [lints]
 workspace = true

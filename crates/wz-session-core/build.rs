@@ -74,6 +74,13 @@ fn main() {
         "cargo:interest_future={}",
         u8::from(on("CARGO_FEATURE_INTEREST_FUTURE"))
     );
+    // Whether this build answers the lifecycle verbs as a query (`lifecycle_query`, the condition
+    // of its module), which a router routes where the core answers them.
+    let lifecycle_query = on("CARGO_FEATURE_STORAGE_PROFILE")
+        && on("CARGO_FEATURE_SESSION_UNICAST")
+        && on("CARGO_FEATURE_SESSION_CLOSE_INGRESS")
+        && on("CARGO_FEATURE_ALLOC");
+    println!("cargo:session_close_ingress={}", u8::from(lifecycle_query));
     // Whether the scheme of the link of QUIC datagrams is a tag of the grammar
     // (`link-quic-datagram`), for a dependent whose match of the tags names each.
     println!(

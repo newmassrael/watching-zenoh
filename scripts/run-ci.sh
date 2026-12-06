@@ -3007,6 +3007,14 @@ layer_c0_test_discipline() {
     # crates and the libraries' features that reach them, read off the manifests, only falling.
     _runci_leg tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --selftest
     _runci_leg tokio_exit_ratchet --after tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --check
+    # The row tables (scripts/lib/row_table.py): the reader's fixtures, then every table of the tree
+    # in the form its readers take.
+    _runci_leg row_table.selftest -- python3 scripts/lib/row_table.py --selftest
+    _runci_leg row_table --after row_table.selftest -- python3 scripts/lib/row_table.py --check
+    # The merge of the derived files (scripts/lib/derived_merge.py): its fixtures and the replay of
+    # history's lock merges, then .gitattributes and [land.merge.derived] held to the derived files.
+    _runci_leg derived_merge.selftest -- python3 scripts/lib/derived_merge.py --selftest
+    _runci_leg derived_merge --after derived_merge.selftest -- python3 scripts/lib/derived_merge.py --check
     # Its performance rule (A5): a build's default moves to the cooperative engine only with every
     # cell of its swap measured on both engines and held.
     _runci_leg engine_swap_perf_gate.selftest --after tokio_exit_ratchet.selftest -- python3 scripts/lib/engine_swap_perf_gate.py --selftest
@@ -8421,8 +8429,12 @@ layer_c1ay_cargo_test_router_hat() {
     # 356 -> 360 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 360 -> 361 (2026-11-26, printed by guarded_count_gate.py --range 2435165c4..108afaa0d): the router's undeclared-extension test (a_forwarded_push_carries_only_the_extensions_a_push_declares).
     # 361 -> 358: the router's three tests over this engine's real write queue are in `writer_queue::router_egress_tests`, which this filter does not select.
-    _runci_guarded_test "C1AY router_forward 358" 358 \
-        cargo test -p wz-runtime-tokio --features routing-router-hat --lib router_forward --quiet || return 1
+    # 358 -> 374: the router and its tests are `wz-router-core`'s (`router`), run with the router
+    # features this engine's set turns on; printed by this command on a build host. Before the move
+    # the engine's command printed 380, 22 more than this guard held; the six it no longer selects
+    # are the engine's adapter's (`C1AY router_forward engine 6`).
+    _runci_guarded_test "C1AY router_forward 374" 374 \
+        cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
     # The c2 integration: 315 -> 329. MEASURED on pc2 on this exact command.
     # 2026-11-18 -- 329 -> 335, printed on pc2 (the six of the first guard's note).
     # 335 -> 343: the five and the three of the first guard's note.
@@ -8431,8 +8443,10 @@ layer_c1ay_cargo_test_router_hat() {
     # 361 -> 365 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 365 -> 366 (2026-11-26, printed by guarded_count_gate.py --range 2435165c4..108afaa0d): the router's undeclared-extension test (a_forwarded_push_carries_only_the_extensions_a_push_declares).
     # 366 -> 363: the router's three tests over this engine's real write queue are in `writer_queue::router_egress_tests`, which this filter does not select.
-    _runci_guarded_test "C1AY router_forward qos 363" 363 \
-        cargo test -p wz-runtime-tokio --features routing-router-hat,transport-qos --lib router_forward --quiet || return 1
+    # 363 -> 379: moved with the router as the first arm's count, printed by this command on a
+    # build host.
+    _runci_guarded_test "C1AY router_forward qos 379" 379 \
+        cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive,transport-qos --lib router_forward --quiet || return 1
     # The router's counts (`counter`): four UNGATED witnesses of the atomic count (it rises by one,
     # by n and to a peak; many threads lose none; a peak taken from many threads is the greatest
     # offered) and of the gauge (added to and subtracted from many threads, it returns to where it
@@ -8476,8 +8490,10 @@ layer_c1ay_cargo_test_router_hat() {
     # 385 -> 389 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 389 -> 390 (2026-11-26, printed by guarded_count_gate.py --range 2435165c4..108afaa0d): the router's undeclared-extension test (a_forwarded_push_carries_only_the_extensions_a_push_declares).
     # 390 -> 387: the router's three tests over this engine's real write queue are in `writer_queue::router_egress_tests`, which this filter does not select.
-    _runci_guarded_test "C1AY router_forward mcast-faces 387" 387 \
-        cargo test -p wz-runtime-tokio --features routing-router-hat,router-multicast-faces --lib router_forward --quiet || return 1
+    # 387 -> 403: moved with the router as the first arm's count, printed by this command on a
+    # build host.
+    _runci_guarded_test "C1AY router_forward mcast-faces 403" 403 \
+        cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,router-multicast-faces,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
     # R2346 — 140 -> 141, and ONLY this arm moves: the added test is
     # `#[cfg(feature = "access-acl")]`, so the five sibling resolutions that do
     # not enable it are unchanged. It witnesses open-debt 655 (a client whose
@@ -8510,8 +8526,10 @@ layer_c1ay_cargo_test_router_hat() {
     # 368 -> 369 (2026-11-26, printed by guarded_count_gate.py --range 2435165c4..108afaa0d): the router's undeclared-extension test (a_forwarded_push_carries_only_the_extensions_a_push_declares).
     # 369 -> 368: the inert arm of the typed config (`wzconfig_reconfigure_is_inert_without_config_mutate_runtime`) is graded with the config, in `config::forwarder_tests`, which this filter does not select.
     # 368 -> 365: the router's three tests over this engine's real write queue are in `writer_queue::router_egress_tests`, which this filter does not select.
-    _runci_guarded_test "C1AY router_forward 365" 365 \
-        cargo test -p wz-runtime-tokio --features routing-router-hat,access-acl --lib router_forward --quiet || return 1
+    # 365 -> 381: moved with the router as the first arm's count, printed by this command on a
+    # build host.
+    _runci_guarded_test "C1AY router_forward 381" 381 \
+        cargo test -p wz-router-core --features router,access-acl,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
     # R2348 — a NEW arm, and it exists because without it this round's central
     # tests would have been compiled out while the lane stayed green. The router
     # interceptor CACHE is `#[cfg(feature = "routing-interceptor-hotreload")]`
@@ -8539,8 +8557,10 @@ layer_c1ay_cargo_test_router_hat() {
     # 371 -> 372 (2026-11-26, printed by guarded_count_gate.py --range 2435165c4..108afaa0d): the router's undeclared-extension test (a_forwarded_push_carries_only_the_extensions_a_push_declares).
     # 372 -> 371: the inert arm of the typed config (`wzconfig_reconfigure_is_inert_without_config_mutate_runtime`) is graded with the config, in `config::forwarder_tests`, which this filter does not select.
     # 371 -> 368: the router's three tests over this engine's real write queue are in `writer_queue::router_egress_tests`, which this filter does not select.
-    _runci_guarded_test "C1AY router_forward hotreload 368" 368 \
-        cargo test -p wz-runtime-tokio --features routing-router-hat,routing-interceptor-hotreload,access-acl --lib router_forward --quiet || return 1
+    # 368 -> 384: moved with the router as the first arm's count, printed by this command on a
+    # build host.
+    _runci_guarded_test "C1AY router_forward hotreload 384" 384 \
+        cargo test -p wz-router-core --features router,access-acl,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,routing-interceptor-hotreload,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
     # R311y464 — 171 -> 173: y463 added token_current_future_interest_replies_with_a
     # _client_token and token_current_future_interest_matches_a_wildcard_target, both
     # cfg(routing-token-tables), so ONLY this arm of the six moves. The other five
@@ -8569,8 +8589,10 @@ layer_c1ay_cargo_test_router_hat() {
     # 418 -> 422 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 422 -> 423 (2026-11-26, printed by guarded_count_gate.py --range 2435165c4..108afaa0d): the router's undeclared-extension test (a_forwarded_push_carries_only_the_extensions_a_push_declares).
     # 423 -> 420: the router's three tests over this engine's real write queue are in `writer_queue::router_egress_tests`, which this filter does not select.
-    _runci_guarded_test "C1AY router_forward 420" 420 \
-        cargo test -p wz-runtime-tokio --features routing-router-hat,routing-token-tables --lib router_forward --quiet || return 1
+    # 420 -> 436: moved with the router as the first arm's count, printed by this command on a
+    # build host.
+    _runci_guarded_test "C1AY router_forward 436" 436 \
+        cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,routing-token-tables,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
     # R2415 — 146 -> 140. NOT this round's tests: `d7cd078f` re-gated the mcast
     # egress plane from `transport-multicast` onto `router-multicast-faces`, so six
     # tests that ran in this broad-feature lane now need the atom and no longer
@@ -8584,8 +8606,14 @@ layer_c1ay_cargo_test_router_hat() {
     # 356 -> 360 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 360 -> 361 (2026-11-26, printed by guarded_count_gate.py --range 2435165c4..108afaa0d): the router's undeclared-extension test (a_forwarded_push_carries_only_the_extensions_a_push_declares).
     # 361 -> 358: the router's three tests over this engine's real write queue are in `writer_queue::router_egress_tests`, which this filter does not select.
-    _runci_guarded_test "C1AY router_forward multicast 358" 358 \
-        cargo test -p wz-runtime-tokio --features routing-router-hat,transport-multicast --lib router_forward --quiet || return 1
+    # 358 -> no arm: the router is `wz-router-core`'s, and `transport-multicast` turns on none of its
+    # features (the group faces are `router-multicast-faces`, the arm above), so its run would be the
+    # first arm's again.
+    # What stayed with the engine when the router moved: its adapter's tests (`router_engine`) and
+    # the two fan-out tests over its write queue (`fanout_io_tests`, `transport-batching`, a
+    # default). Printed by this command on a build host.
+    _runci_guarded_test "C1AY router_forward engine 6" 6 \
+        cargo test -p wz-runtime-tokio --features routing-router-hat --lib router_forward --quiet || return 1
     # R2636 — 143 -> 144, and ONLY this arm of the seven moves. The added test
     # renders the router's `sessions[]` table and is `#[cfg(feature =
     # "adminspace-core")]`, which this is the only one of the seven to pull; the
@@ -8608,8 +8636,10 @@ layer_c1ay_cargo_test_router_hat() {
     # 361 -> 365 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 365 -> 366 (2026-11-26, printed by guarded_count_gate.py --range 2435165c4..108afaa0d): the router's undeclared-extension test (a_forwarded_push_carries_only_the_extensions_a_push_declares).
     # 366 -> 363: the router's three tests over this engine's real write queue are in `writer_queue::router_egress_tests`, which this filter does not select.
-    _runci_guarded_test "C1AY router_forward linkstate 363" 363 \
-        cargo test -p wz-runtime-tokio --features routing-router-hat,adminspace-router-linkstate --lib router_forward --quiet || return 1
+    # 363 -> 379: moved with the router as the first arm's count, printed by this command on a
+    # build host.
+    _runci_guarded_test "C1AY router_forward linkstate 379" 379 \
+        cargo test -p wz-router-core --features router,adminspace-router-linkstate,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
     # Item 751 step 7c — the peer node's FROZEN scenes (`router_forward/peer_scenes/*.txt`,
     # `peer_differential_tests::frozen`). A transcript names the lines of every plane the
     # node has, so it is taken and held with the token tables, delete, the admin
@@ -8638,10 +8668,12 @@ layer_c1ay_cargo_test_router_hat() {
     # 370 -> 374 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 374 -> 375 (2026-11-26, printed by guarded_count_gate.py --range 2435165c4..108afaa0d): the router's undeclared-extension test (a_forwarded_push_carries_only_the_extensions_a_push_declares).
     # 375 -> 372: the router's three tests over this engine's real write queue are in `writer_queue::router_egress_tests`, which this filter does not select.
-    _runci_guarded_test "C1AY router_forward interest broker 372" 372 \
-        cargo test -p wz-runtime-tokio --features routing-router-hat,routing-interest-pending-gc --lib router_forward --quiet || return 1
+    # 372 -> 388: moved with the router as the first arm's count, printed by this command on a
+    # build host.
+    _runci_guarded_test "C1AY router_forward interest broker 388" 388 \
+        cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,routing-interest-pending-gc,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
     _runci_guarded_test "C1AY peer scenes frozen 2" 2 \
-        cargo test -p wz-runtime-tokio --features routing-router-hat,routing-token-tables,pubsub-delete,adminspace-introspection-handlers,adminspace-router-linkstate --lib router_forward::peer_differential_tests::frozen --quiet || return 1
+        cargo test -p wz-router-core --features router,adminspace-introspection-handlers,adminspace-router-linkstate,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,routing-token-tables,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward::peer_differential_tests::frozen --quiet || return 1
     # R311y786 (§5.21 router-connect-reconcile) — the re-dial BACKOFF. Until y786
     # the loop slept a `const RECONNECT_BACKOFF_MS = 1000`, so an unreachable
     # configured peer was re-dialed at 1 Hz for as long as it stayed down; zenoh
@@ -11405,7 +11437,7 @@ pico_coop_reference_features() {
 }
 
 # The pico C library of zenoh-pico's reference header, the build the drop-in legs of Layers E, E5,
-# M and Z link (`PicoLibraryForm::Reference` in wz-integration-tests), in its own directory
+# E10, M and Z link (`PicoLibraryForm::Reference` in wz-integration-tests), in its own directory
 # (`pico_library_dir reference`): its features with the host's secure channel
 # (`pico_coop_reference_features`), the policies zenoh-pico built from the header runs
 # (`--env pico`), and the C library's crate without `std` (`pico_nostd_args`). The lanes build
@@ -12490,7 +12522,15 @@ layer_c1d_cargo_test_pubsub() {
     # 7 -> 9 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 9 -> 6: 95c0410cc1 deleted the plain-put receive lane and its three tests this filter took,
     # the frame of repeated keys among them; the owned path's own tests stay.
-    _runci_guarded_test "C1d match cache out" 6 \
+    # 6 -> 7: 85b7a7102b added pubsub's `a_region_match_memory_is_made_no_slot`, a test of the
+    # memory itself, which the filter takes. The seven: limits'
+    # `match_memo_slots_with_nothing_stated_holds_the_build_value` and
+    # `match_memo_slots_stated_is_the_count_the_cache_holds`; pubsub's
+    # `a_region_match_memory_is_made_no_slot`, `a_match_memory_of_zero_bytes_remembers_no_answer`,
+    # `the_match_memory_follows_the_subscriptions_and_the_locality`,
+    # `a_repeated_key_is_matched_once_with_slots_and_every_time_without` and
+    # `match_memo_position_tests`' one.
+    _runci_guarded_test "C1d match cache out" 7 \
         env WZ_LIMIT_MATCH_MEMO_SLOTS=0 \
         cargo test -p wz-session-core --features codec-push,codec-declare,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp \
         --lib --quiet -- match_mem repeated_key || return 1
@@ -12984,7 +13024,14 @@ layer_c1g_cargo_test_observer() {
     _runci_guarded_test C1g 8 \
         cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,codec-declare,declare-final,codec-response-final,session-slot --quiet -- record_walk_tests::control || return 1
     # 41 -> 42 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
-    _runci_guarded_test C1g 22 \
+    # 22 -> 23: declare::lent_tests compiles 8 here (its `interest-future` case is off) and
+    # peer_tables::lent_tests 15. 98073ae415 and 604c4b682b added the set's key handle cases
+    # (`a_set_names_one_key_handle_its_tables_share`,
+    # `every_view_a_set_lends_is_lent_the_sets_own_handle`,
+    # `tables_let_go_give_their_keys_back_through_the_sets_handle`); a459b8ea99 deleted
+    # `a_lent_stage_holds_a_replys_identities` with the reply stage and 9510a18f32
+    # `a_lent_peer_holds_a_liveliness_answer` when interest answers went to a writer.
+    _runci_guarded_test C1g 23 \
         cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,codec-declare,codec-request,codec-response,codec-response-final,declare-subscriber,declare-queryable,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,session-slot --quiet -- lent_tests || return 1
     # S9d -- the control messages WRITTEN from the caller's own text
     # (`lent_control`): every writer byte-equal to the owned builder it mirrors across
@@ -23703,11 +23750,22 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
         cargo test -p wz-capi-c "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 || return 1
     # The cooperative engine's groups on the host's own sockets (`group-host`): one member's
     # datagram reaches another from the sender's own send socket, and two sessions learn each
-    # other by their JOINs and a put of one crosses the group to the other. Serial, for the
-    # group space. 2 = the `#[ignore]`d tests the filter selects (the joiner's and the engine's).
-    _runci_guarded_test "M cooperative groups on the host's sockets" 2 \
-        cargo test -p wz-capi-coop --features group-host --lib host_group:: \
+    # other by their JOINs and a put of one crosses the group to the other. With two groups of one
+    # session on one port (`group-shared-port`), each group's datagrams reach its own group's
+    # subscriber alone, beside a control of one group on that port. Serial, for the group space.
+    # 4 = the `#[ignore]`d tests the filter selects (the joiner's, the engine's and the two on
+    # one port).
+    _runci_guarded_test "M cooperative groups on the host's sockets" 4 \
+        cargo test -p wz-capi-coop --features group-host,group-shared-port --lib host_group:: \
         -- --ignored --test-threads=1 || return 1
+    # The host's group links that read where each datagram was sent (`wz-runtime-posix`'s
+    # `group-destinations`): two links on one port each read their own group's datagram, and a
+    # link whose socket also joined another group drops that group's, each judged beside its
+    # unjudged twin that reports what the host hands over. 4 = the `#[ignore]`d tests of
+    # `multicast::tests`, all of that feature.
+    _runci_guarded_test "M group links on one port read their own groups" 4 \
+        cargo test -p wz-runtime-posix --features host-multicast,group-destinations \
+        --lib multicast::tests:: -- --ignored --test-threads=1 || return 1
     # The same groups in the form of one thread (no `threads`): no read task, each session opened,
     # called and read on a thread of its own. 2 = the joiner's `#[ignore]`d test and the engine's
     # twin of the one above (`tests::host_group`).
@@ -27578,7 +27636,7 @@ layer_e7s_router_hat_data_plane_scaling() {
 # SCE Mesh's Zenoh binding (SCE_MESH.md section 20) asks its client for four things: subscribe to
 # keys, subscribe to presence, declare presence, put. SCE publishes the kit a client must pass
 # (`sce_rust_mesh::conformance`, behind its `conformance` feature), and `wz-mesh-client` is this
-# repository's client: a wz session on a thread of its own behind the `ZenohClient` trait. The
+# repository's client: a session of wz's Rust API behind the `ZenohClient` trait. The
 # kit's functions run against a real `--router-hat` router, so the claim that this client does what
 # upstream's does is a test and not a sentence.
 #
@@ -27592,13 +27650,14 @@ layer_e7s_router_hat_data_plane_scaling() {
 # seconds, because the wait is the point). Four hold the raw capabilities the binding rides on, with
 # a demo process as the client and then with the library. Two mutations were measured to turn them
 # red: presence history switched off fails the four kit tests, and a put sent as `Drop` fails the
-# congestion one.
+# congestion one. One more holds the session-end notice alone: a client whose router is killed is
+# told, and the put after it is refused for good rather than left to a session dialling again.
 #
 # The build is the demo as a router WITH the liveliness plane (`routing-token-tables`), which the
 # binding's readiness rides on. It is not E7s's build: E7s measures a router and must not carry a
 # feature that changes what it measures. Every test fn name carries `wz_router_hat_`, because the
 # default Layer E sweep skips by the TEST name (`--skip wz_router`) and not by the file's, so the
-# `--skip` leaves all thirteen to this lane. The count guard is 13 so that a dropped `#[ignore]`
+# `--skip` leaves all fourteen to this lane. The count guard is 14 so that a dropped `#[ignore]`
 # (selecting none) or a renamed test reddens. The last two hold what a client relies on without
 # asking: a subscriber that stopped reading does not stop the router serving the faces that have
 # nothing to do with it (`Block` puts, and `Drop` puts as the control). With the router's credit
@@ -27607,7 +27666,7 @@ layer_e7s_router_hat_data_plane_scaling() {
 layer_e7m_wz_mesh_client_conformance() {
     (cd crates && cargo build -p wz-ap-demo --no-default-features --features preset-ap-client,router-hat-router,routing-token-tables --quiet) || return 1
     wz_test_args wz-integration-tests wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does
-    _runci_guarded_test "E7m wz mesh client conformance" 13 \
+    _runci_guarded_test "E7m wz mesh client conformance" 14 \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 --quiet || return 1
 }
@@ -27782,11 +27841,17 @@ layer_e8t_router_hat_hlc_stamp_pico() {
 # The pico count is printed and deliberately NOT gated -- asserting it is a
 # 15%-red lane, which is the trap this comment exists to keep shut.
 layer_e10_close_frame_on_teardown() {
+    # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
+    local -x WZ_PICO_LIBRARY_FORM=reference
     (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
         _pico_cli_unavailable "Layer E10" || return 1
         return 0
     fi
+    # The C ABI's closer is the drop-in of the pico CLI it is measured beside, so it links the
+    # build of the same reference header, as Layer E's drop-in legs do; built here, since a lane
+    # that read a library an earlier lane of its job left behind would judge nothing on its own.
+    pico_build_coop_reference || return 1
     wz_test_args wz-integration-tests close_frame_on_teardown
     _runci_guarded_test "E10 close frame on teardown" 1 \
         cargo test -p wz-integration-tests \
@@ -28030,8 +28095,11 @@ layer_e12_apfull_adminspace_pico() {
 # (C1cd, on the job that has zenohd), and two copies of an arm selection is two
 # places for the cdylib to be built for the wrong header. `$1` is the lane name,
 # for the message only.
+# `$2` names the engine: unset, the manifest's default build on the tokio engine; `coop`, the
+# default's features the cooperative engine runs, on `os-host` (`wz_config.py --default-on-engine`),
+# the build every Kconfig-derived zenoh-c build is on once its capabilities leave the tokio engine.
 _runci_build_capi_c_for_oracle() {
-    local lane="$1"
+    local lane="$1" engine="${2:-tokio}" engine_args=""
     local zc_configure="${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include/zenoh_configure.h"
     # TWO axes, not one (R311y540 measured the second). `Z_FEATURE_UNSTABLE_API`
     # moves 2 of the types wz declares and `Z_FEATURE_SHARED_MEMORY` moves 8, so
@@ -28067,8 +28135,15 @@ _runci_build_capi_c_for_oracle() {
     # library. `segment-sender`, `rx-callback-offload` and `time-base` are in the plane for the
     # same reason, so their doors are in the library the arm graded.
     local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base"
+    if [[ "$engine" == coop ]]; then
+        engine_args="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
+        echo "  Layer $lane: the drop-in on the cooperative engine ($engine_args)"
+    elif [[ "$engine" != tokio ]]; then
+        echo "  Layer $lane FAIL: no engine '$engine' of the zenoh-c ABI (tokio or coop)" >&2
+        return 1
+    fi
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-c $capi_c_args --features "$plane" --quiet)
+    (cd crates && cargo build -p wz-capi-c $engine_args $capi_c_args --features "$plane" --quiet)
 }
 
 # THE SHARED-MEMORY LEGS NEED LOCKABLE MEMORY, as E18's do and for the same reason: a session's
@@ -28143,7 +28218,10 @@ layer_c1cc_api_compat_c() {
     # with default features and so replaced the cdylib the footprint test reads
     # with one of a different layout (84 entries against 98 on an oracle without
     # the unstable API).
-    _runci_build_capi_c_for_oracle C1cc || return 1
+    # On the cooperative engine (docs/design/tokio-engine-exit.md, T6): every leg from here reads
+    # the library a Kconfig-derived zenoh-c build is, but the legs of the roles only the tokio
+    # engine runs, which the end of the lane runs on that engine's build.
+    _runci_build_capi_c_for_oracle C1cc coop || return 1
     local c_e2e_bin c_e2e_out
     c_e2e_bin="$(mktemp -d)/c_e2e_sender_consumer"
     c_e2e_out="$("${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
@@ -28628,6 +28706,180 @@ layer_c1cc_api_compat_c() {
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}the_shared_memory_mode_decides_whether_the_open_maps_the_subsystem_on_wz_and_libzenohc" \
         || return 1
+    # R3069 -- WHERE a delivery a session makes to itself runs: inside the call that causes it, on
+    # the calling thread, in the real library's order. A put's subscriber, a publisher's put, a
+    # delete, a put from inside a callback (the inner callback runs between the outer's first
+    # and last event), a get with its query, reply and final, a get from inside a callback and a
+    # subscriber declared from inside one. wz staged them for its drive thread and every row came
+    # out after the call returned. Needs only the oracle, not the SHM arm.
+    wz_test_args wz-integration-tests zenoh_c_local_delivery_inline_twice_and_diff
+    _runci_guarded_test \
+        "C1cc a_delivery_a_session_makes_to_itself_runs_inside_the_call_on_wz_and_libzenohc" 1 \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_delivery_a_session_makes_to_itself_runs_inside_the_call_on_wz_and_libzenohc" \
+        || return 1
+    wz_test_args wz-integration-tests zenoh_c_advanced_publisher_declare_twice_and_diff
+    _runci_guarded_test \
+        "C1cc an_advanced_subscriber_of_the_publishers_own_session_hears_it_on_wz_and_libzenohc" 1 \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}an_advanced_subscriber_of_the_publishers_own_session_hears_it_on_wz_and_libzenohc" \
+        || return 1
+    # R3061 -- what `z_bytes_to_string` does with bytes that are not text, one C program on
+    # both libraries: refused with `-1` by the real library, which wz copied until this round.
+    # Needs only the oracle, not the SHM arm.
+    wz_test_args wz-integration-tests zenoh_c_bytes_to_string_twice_and_diff
+    _runci_guarded_test \
+        "C1cc bytes_that_are_not_utf8_are_refused_by_to_string_on_wz_and_libzenohc" 1 \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}bytes_that_are_not_utf8_are_refused_by_to_string_on_wz_and_libzenohc" \
+        || return 1
+    # R2970 — what a session's links OFFER, read from its config: QoS by
+    # default, lowlatency and compression when asked, qos+lowlatency refused at
+    # the open, on the dialling and the accepting side alike. Before this round
+    # the session offered nothing on either side (`qos=0` where upstream says
+    # `1`). The shared-memory column was a held pin (open-debt item 823) until
+    # R3059, which found it already equal to the real library's and compares it as
+    # it stands. Needs the unstable arm; SKIPs without it.
+    wz_test_args wz-integration-tests zenoh_c_session_offer_twice_and_diff
+    _runci_guarded_test \
+        "C1cc a_sessions_transport_capabilities_follow_its_config_on_wz_and_libzenohc" 1 \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_sessions_transport_capabilities_follow_its_config_on_wz_and_libzenohc" \
+        || return 1
+    # `transport/link/tx/queue/batching/enabled`, read off the link a C session writes through
+    # a tap: with the key off no batch carries two puts, with it on a burst shares batches. The
+    # real library must show both first. Needs only the oracle, not the unstable arm.
+    wz_test_args wz-integration-tests zenoh_c_tx_batching_twice_and_diff
+    _runci_guarded_test \
+        "C1cc a_session_without_batching_writes_each_put_in_a_batch_of_its_own_on_wz_and_libzenohc" 1 \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_session_without_batching_writes_each_put_in_a_batch_of_its_own_on_wz_and_libzenohc" \
+        || return 1
+    # R311y500 — the CROSS-IMPL half, and it is a different question from the
+    # three legs above. Those establish that upstream's program LINKS wz and that
+    # wz's answers match the real `libzenohc.so`; every byte on their wire was
+    # still produced and consumed by wz, which is why Layer A4 refused a proof
+    # annotation on that file and `api-compat-c` sat UNPROVEN. These two put a
+    # REAL zenoh-pico CLI on the far side, so the counterparty is a foreign
+    # implementation that shares no code with either end.
+    #
+    # They need the pico CLIs as well as the zenoh-c oracle; ci.yml builds them
+    # ahead of this lane (moved there in this same commit for exactly that
+    # reason). The oracle guard above covers the zenoh-c half and returns before
+    # reaching here when it is absent. The CLIs are this lane's own precondition
+    # too: a run of the lane alone (a fleet run, a red re-run) has no earlier job
+    # to build them, and judged a missing program as a failed leg. Build them
+    # when absent, as the other pico-CLI layers do, so the lane judges the same
+    # tree wherever it runs.
+    if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
+        bash scripts/build-zenoh-pico-cli.sh || return 1
+    fi
+    for leg in \
+        upstream_z_sub_on_wz_capi_c_receives_from_a_real_pico_zput \
+        upstream_z_put_on_wz_capi_c_reaches_a_real_pico_zsub \
+        upstream_z_delete_on_wz_capi_c_is_decoded_by_a_real_pico_zsub \
+        upstream_z_pub_on_wz_capi_c_reaches_a_real_pico_zsub_and_sees_it_match \
+        upstream_z_liveliness_on_wz_capi_c_is_seen_alive_by_real_pico \
+        upstream_z_sub_liveliness_on_wz_capi_c_sees_a_real_pico_token_come_and_go \
+        upstream_z_queryable_on_wz_capi_c_answers_a_real_pico_zget \
+        upstream_z_get_on_wz_capi_c_is_answered_by_a_real_pico_queryable \
+        upstream_z_queryable_with_channels_on_wz_capi_c_answers_from_its_own_thread \
+        upstream_z_pull_on_wz_capi_c_pulls_a_real_pico_sample_out_of_a_ring \
+        upstream_z_ping_on_wz_capi_c_round_trips_against_a_real_pico_pong \
+        upstream_z_bytes_on_wz_capi_c_prints_identically_to_real_libzenohc \
+        upstream_z_pub_on_wz_capi_c_carries_its_put_encoding_to_a_real_pico \
+        upstream_z_pub_thr_on_wz_capi_c_carries_its_publisher_qos_to_a_real_pico \
+        a_wz_capi_c_queryable_reply_encoding_reaches_a_real_pico_as_it_does_on_libzenohc \
+        a_wz_capi_c_get_encoding_reaches_a_real_pico_queryable_as_it_does_on_libzenohc; do
+        wz_test_args wz-integration-tests zenoh_c_capi_c_pico_interop
+        _runci_guarded_test "C1cc $leg" 1 \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+    done
+    # R3100 — a zenoh peer that dials a pico LISTENER, the listener compiled once
+    # against the real zenoh-pico and once against `wz-capi-pico`. It stood in
+    # Layer E first, and Layer E runs in the `e2e-demo-pico` job (it ran in
+    # `e2e-demo` until item 898), which provisions no
+    # zenoh-c: the dialler is a real zenoh-c peer, so the row failed there for an
+    # oracle its job never had (run 37737894987, job 113186640039). This job
+    # provisions the oracle and the precheck above turns an absent one into a
+    # failure. The pico cdylib is built here under the rule the demo is: never
+    # SKIP (or crash) on a wz artifact we can just build. It is the default build, in the
+    # directory the test reads.
+    pico_build_default || return 1
+    wz_test_args wz-integration-tests pico_initial_interest_twice_and_diff
+    _runci_guarded_test "C1cc a pico listener ends what it replays" 1 \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_zenoh_peer_that_dials_a_pico_listener_is_not_left_waiting_on_wz_and_zenoh_pico" \
+        || return 1
+    # R2281 (open-debt item 617) — the SHARED-MEMORY legs, which lived on Layer
+    # C1ce while that lane was believed to hold the only SHM header. It does not
+    # and never did: `install-zenoh-c.sh` unpacks upstream's published archive
+    # and R2278 measured that archive as `unstable-shm`, so THIS lane's oracle
+    # declares `Z_FEATURE_SHARED_MEMORY` and C1ce's re-aimed one does not.
+    # `z_pub_shm` and `z_get_shm` do not compile against a no-SHM header at all
+    # (`cc -fsyntax-only`, measured); `z_sub_shm` does, and belongs with them
+    # because its subject is the SHM buffer type.
+    for leg in \
+        upstream_z_pub_shm_on_wz_capi_c_publishes_the_same_shm_chunk_on_both_arms \
+        upstream_z_sub_shm_on_wz_capi_c_reports_the_same_buffer_type_on_both_arms \
+        upstream_z_sub_shm_on_wz_capi_c_reports_the_same_buffer_type_for_a_shared_memory_publisher \
+        upstream_z_get_shm_on_wz_capi_c_runs_on_neither_arm_at_the_pinned_version \
+        a_shm_allocated_query_payload_reaches_a_real_pico_queryable_identically_on_wz_capi_c_and_libzenohc \
+        upstream_z_pub_shm_on_wz_capi_c_reaches_a_real_z_sub_shm_as_shared_memory \
+        a_chunk_put_on_a_declared_keyexpr_reaches_a_real_z_sub_shm_as_shared_memory_on_wz_capi_c \
+        a_get_whose_value_is_a_chunk_reaches_a_real_z_queryable_shm_as_shared_memory_on_wz_capi_c \
+        a_querier_get_whose_value_is_a_chunk_reaches_a_real_z_queryable_shm_as_shared_memory_on_wz_capi_c \
+        a_c_queryable_is_handed_a_value_from_shared_memory_as_shared_memory_on_wz_capi_c \
+        a_c_queryable_reply_that_is_a_chunk_reaches_a_real_z_get_shm_as_shared_memory_on_wz_capi_c \
+        a_c_getter_is_handed_a_real_z_queryable_shm_reply_as_shared_memory_on_wz_capi_c \
+        a_chunk_put_through_an_advanced_publisher_reaches_a_real_z_sub_shm_as_shared_memory_on_wz_capi_c \
+        a_cache_only_advanced_publisher_reaches_a_real_z_sub_shm_on_wz_capi_c \
+        upstream_two_shared_memory_slices_reach_wz_capi_c_as_two_slices_as_on_libzenohc; do
+        wz_test_args wz-integration-tests zenoh_c_shm_and_advanced_on_wz_capi_c
+        _runci_guarded_test "C1cc $leg" 1 \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+    done
+    # REPORTED, never enforced — see the script's own header for why a ratchet
+    # needs a committed baseline and is a separate decision.
+    python3 scripts/lib/capi_c_coverage.py || return 1
+    # R311y540 — the OTHER ABI arm. Everything above measures wz against the
+    # INSTALLED header, which exists for exactly one `Z_FEATURE_*` set, so the
+    # arm this machine did NOT provision is measured by nothing at all. That is
+    # where a 40-byte `z_owned_bytes_t` survived from R311y498 to R311y540.
+    #
+    # Behind a flag because a COLD run builds the zenoh dependency graph twice
+    # (minutes, and it needs network for zenoh-c's git dependency on zenoh) — the
+    # same on-demand shape `build-zenohd.sh` has. Re-runs are incremental. The
+    # script SKIPs loudly without zenoh-c's SOURCE checkout, and
+    # WZ_CAPI_C_ARMS_REQUIRE=1 turns that skip into a failure on a job that
+    # provisions it.
+    if [[ -n "${WZ_C1CC_OPAQUE_ARMS:-}" ]]; then
+        bash scripts/check-capi-c-opaque-arms.sh || return 1
+        # R2239 (open-debt item 586) — WHY each of those numbers is that number.
+        # Run HERE and not on its own because the script above is what leaves
+        # the four generator tables on disk, and this gate refuses a partial
+        # read of them: the moving-type population is derived from all four.
+        python3 scripts/lib/capi_c_abi_provenance.py || return 1
+    fi
+    # The legs of the roles only the tokio engine runs (crates/wz-capi-c/src/lib.rs, `tokio_only!`:
+    # a router, gossip), on the drop-in built on that engine for the same arm. They are the lane's
+    # last, so the library the lanes after this one read is the tokio build they read before.
+    _runci_build_capi_c_for_oracle C1cc || return 1
     # R3067 -- the ROLES of a session: what `z_open` makes of the endpoints a config states. A
     # peer or router with none opens alone (wz answered -1), a client with none, or with only a
     # listener, fails with -4 (wz answered -1 and opened the listener), a node that listens and
@@ -28658,20 +28910,6 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}two_peers_that_dial_each_other_keep_one_link_identically_on_wz_and_libzenohc" \
-        || return 1
-    # R3069 -- WHERE a delivery a session makes to itself runs: inside the call that causes it, on
-    # the calling thread, in the real library's order. A put's subscriber, a publisher's put, a
-    # delete, a put from inside a callback (the inner callback runs between the outer's first
-    # and last event), a get with its query, reply and final, a get from inside a callback and a
-    # subscriber declared from inside one. wz staged them for its drive thread and every row came
-    # out after the call returned. Needs only the oracle, not the SHM arm.
-    wz_test_args wz-integration-tests zenoh_c_local_delivery_inline_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_delivery_a_session_makes_to_itself_runs_inside_the_call_on_wz_and_libzenohc" 1 \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-        --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_delivery_a_session_makes_to_itself_runs_inside_the_call_on_wz_and_libzenohc" \
         || return 1
     # R3070 -- a session that SCOUTS: `z_open` of a config that states no endpoint and leaves
     # multicast scouting on, which every shipped example does without `-e` and which wz refused.
@@ -28972,14 +29210,6 @@ layer_c1cc_api_compat_c() {
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_node_scouting_by_an_interface_list_or_name_behaves_identically_on_wz_and_libzenohc" \
         || return 1
-    wz_test_args wz-integration-tests zenoh_c_advanced_publisher_declare_twice_and_diff
-    _runci_guarded_test \
-        "C1cc an_advanced_subscriber_of_the_publishers_own_session_hears_it_on_wz_and_libzenohc" 1 \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-        --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}an_advanced_subscriber_of_the_publishers_own_session_hears_it_on_wz_and_libzenohc" \
-        || return 1
     # R3064 -- which nodes hold a clock: a peer holds none unless the config says so, a router
     # holds one unless it says not, and `false` wins over a router's default, spelled as the key
     # a C program names or as the `timestamping/enabled` document. Nine rows, five of them
@@ -28992,154 +29222,6 @@ layer_c1cc_api_compat_c() {
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_nodes_clock_follows_its_role_and_its_config_on_wz_and_libzenohc" \
         || return 1
-    # R3061 -- what `z_bytes_to_string` does with bytes that are not text, one C program on
-    # both libraries: refused with `-1` by the real library, which wz copied until this round.
-    # Needs only the oracle, not the SHM arm.
-    wz_test_args wz-integration-tests zenoh_c_bytes_to_string_twice_and_diff
-    _runci_guarded_test \
-        "C1cc bytes_that_are_not_utf8_are_refused_by_to_string_on_wz_and_libzenohc" 1 \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-        --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}bytes_that_are_not_utf8_are_refused_by_to_string_on_wz_and_libzenohc" \
-        || return 1
-    # R2970 — what a session's links OFFER, read from its config: QoS by
-    # default, lowlatency and compression when asked, qos+lowlatency refused at
-    # the open, on the dialling and the accepting side alike. Before this round
-    # the session offered nothing on either side (`qos=0` where upstream says
-    # `1`). The shared-memory column was a held pin (open-debt item 823) until
-    # R3059, which found it already equal to the real library's and compares it as
-    # it stands. Needs the unstable arm; SKIPs without it.
-    wz_test_args wz-integration-tests zenoh_c_session_offer_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_sessions_transport_capabilities_follow_its_config_on_wz_and_libzenohc" 1 \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-        --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_sessions_transport_capabilities_follow_its_config_on_wz_and_libzenohc" \
-        || return 1
-    # `transport/link/tx/queue/batching/enabled`, read off the link a C session writes through
-    # a tap: with the key off no batch carries two puts, with it on a burst shares batches. The
-    # real library must show both first. Needs only the oracle, not the unstable arm.
-    wz_test_args wz-integration-tests zenoh_c_tx_batching_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_session_without_batching_writes_each_put_in_a_batch_of_its_own_on_wz_and_libzenohc" 1 \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-        --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_session_without_batching_writes_each_put_in_a_batch_of_its_own_on_wz_and_libzenohc" \
-        || return 1
-    # R311y500 — the CROSS-IMPL half, and it is a different question from the
-    # three legs above. Those establish that upstream's program LINKS wz and that
-    # wz's answers match the real `libzenohc.so`; every byte on their wire was
-    # still produced and consumed by wz, which is why Layer A4 refused a proof
-    # annotation on that file and `api-compat-c` sat UNPROVEN. These two put a
-    # REAL zenoh-pico CLI on the far side, so the counterparty is a foreign
-    # implementation that shares no code with either end.
-    #
-    # They need the pico CLIs as well as the zenoh-c oracle; ci.yml builds them
-    # ahead of this lane (moved there in this same commit for exactly that
-    # reason). The oracle guard above covers the zenoh-c half and returns before
-    # reaching here when it is absent. The CLIs are this lane's own precondition
-    # too: a run of the lane alone (a fleet run, a red re-run) has no earlier job
-    # to build them, and judged a missing program as a failed leg. Build them
-    # when absent, as the other pico-CLI layers do, so the lane judges the same
-    # tree wherever it runs.
-    if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
-        bash scripts/build-zenoh-pico-cli.sh || return 1
-    fi
-    for leg in \
-        upstream_z_sub_on_wz_capi_c_receives_from_a_real_pico_zput \
-        upstream_z_put_on_wz_capi_c_reaches_a_real_pico_zsub \
-        upstream_z_delete_on_wz_capi_c_is_decoded_by_a_real_pico_zsub \
-        upstream_z_pub_on_wz_capi_c_reaches_a_real_pico_zsub_and_sees_it_match \
-        upstream_z_liveliness_on_wz_capi_c_is_seen_alive_by_real_pico \
-        upstream_z_sub_liveliness_on_wz_capi_c_sees_a_real_pico_token_come_and_go \
-        upstream_z_queryable_on_wz_capi_c_answers_a_real_pico_zget \
-        upstream_z_get_on_wz_capi_c_is_answered_by_a_real_pico_queryable \
-        upstream_z_queryable_with_channels_on_wz_capi_c_answers_from_its_own_thread \
-        upstream_z_pull_on_wz_capi_c_pulls_a_real_pico_sample_out_of_a_ring \
-        upstream_z_ping_on_wz_capi_c_round_trips_against_a_real_pico_pong \
-        upstream_z_bytes_on_wz_capi_c_prints_identically_to_real_libzenohc \
-        upstream_z_pub_on_wz_capi_c_carries_its_put_encoding_to_a_real_pico \
-        upstream_z_pub_thr_on_wz_capi_c_carries_its_publisher_qos_to_a_real_pico \
-        a_wz_capi_c_queryable_reply_encoding_reaches_a_real_pico_as_it_does_on_libzenohc \
-        a_wz_capi_c_get_encoding_reaches_a_real_pico_queryable_as_it_does_on_libzenohc; do
-        wz_test_args wz-integration-tests zenoh_c_capi_c_pico_interop
-        _runci_guarded_test "C1cc $leg" 1 \
-            cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || return 1
-    done
-    # R3100 — a zenoh peer that dials a pico LISTENER, the listener compiled once
-    # against the real zenoh-pico and once against `wz-capi-pico`. It stood in
-    # Layer E first, and Layer E runs in the `e2e-demo-pico` job (it ran in
-    # `e2e-demo` until item 898), which provisions no
-    # zenoh-c: the dialler is a real zenoh-c peer, so the row failed there for an
-    # oracle its job never had (run 37737894987, job 113186640039). This job
-    # provisions the oracle and the precheck above turns an absent one into a
-    # failure. The pico cdylib is built here under the rule the demo is: never
-    # SKIP (or crash) on a wz artifact we can just build. It is the default build, in the
-    # directory the test reads.
-    pico_build_default || return 1
-    wz_test_args wz-integration-tests pico_initial_interest_twice_and_diff
-    _runci_guarded_test "C1cc a pico listener ends what it replays" 1 \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_zenoh_peer_that_dials_a_pico_listener_is_not_left_waiting_on_wz_and_zenoh_pico" \
-        || return 1
-    # R2281 (open-debt item 617) — the SHARED-MEMORY legs, which lived on Layer
-    # C1ce while that lane was believed to hold the only SHM header. It does not
-    # and never did: `install-zenoh-c.sh` unpacks upstream's published archive
-    # and R2278 measured that archive as `unstable-shm`, so THIS lane's oracle
-    # declares `Z_FEATURE_SHARED_MEMORY` and C1ce's re-aimed one does not.
-    # `z_pub_shm` and `z_get_shm` do not compile against a no-SHM header at all
-    # (`cc -fsyntax-only`, measured); `z_sub_shm` does, and belongs with them
-    # because its subject is the SHM buffer type.
-    for leg in \
-        upstream_z_pub_shm_on_wz_capi_c_publishes_the_same_shm_chunk_on_both_arms \
-        upstream_z_sub_shm_on_wz_capi_c_reports_the_same_buffer_type_on_both_arms \
-        upstream_z_sub_shm_on_wz_capi_c_reports_the_same_buffer_type_for_a_shared_memory_publisher \
-        upstream_z_get_shm_on_wz_capi_c_runs_on_neither_arm_at_the_pinned_version \
-        a_shm_allocated_query_payload_reaches_a_real_pico_queryable_identically_on_wz_capi_c_and_libzenohc \
-        upstream_z_pub_shm_on_wz_capi_c_reaches_a_real_z_sub_shm_as_shared_memory \
-        a_chunk_put_on_a_declared_keyexpr_reaches_a_real_z_sub_shm_as_shared_memory_on_wz_capi_c \
-        a_get_whose_value_is_a_chunk_reaches_a_real_z_queryable_shm_as_shared_memory_on_wz_capi_c \
-        a_querier_get_whose_value_is_a_chunk_reaches_a_real_z_queryable_shm_as_shared_memory_on_wz_capi_c \
-        a_c_queryable_is_handed_a_value_from_shared_memory_as_shared_memory_on_wz_capi_c \
-        a_c_queryable_reply_that_is_a_chunk_reaches_a_real_z_get_shm_as_shared_memory_on_wz_capi_c \
-        a_c_getter_is_handed_a_real_z_queryable_shm_reply_as_shared_memory_on_wz_capi_c \
-        a_chunk_put_through_an_advanced_publisher_reaches_a_real_z_sub_shm_as_shared_memory_on_wz_capi_c \
-        a_cache_only_advanced_publisher_reaches_a_real_z_sub_shm_on_wz_capi_c \
-        upstream_two_shared_memory_slices_reach_wz_capi_c_as_two_slices_as_on_libzenohc; do
-        wz_test_args wz-integration-tests zenoh_c_shm_and_advanced_on_wz_capi_c
-        _runci_guarded_test "C1cc $leg" 1 \
-            cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || return 1
-    done
-    # REPORTED, never enforced — see the script's own header for why a ratchet
-    # needs a committed baseline and is a separate decision.
-    python3 scripts/lib/capi_c_coverage.py || return 1
-    # R311y540 — the OTHER ABI arm. Everything above measures wz against the
-    # INSTALLED header, which exists for exactly one `Z_FEATURE_*` set, so the
-    # arm this machine did NOT provision is measured by nothing at all. That is
-    # where a 40-byte `z_owned_bytes_t` survived from R311y498 to R311y540.
-    #
-    # Behind a flag because a COLD run builds the zenoh dependency graph twice
-    # (minutes, and it needs network for zenoh-c's git dependency on zenoh) — the
-    # same on-demand shape `build-zenohd.sh` has. Re-runs are incremental. The
-    # script SKIPs loudly without zenoh-c's SOURCE checkout, and
-    # WZ_CAPI_C_ARMS_REQUIRE=1 turns that skip into a failure on a job that
-    # provisions it.
-    if [[ -n "${WZ_C1CC_OPAQUE_ARMS:-}" ]]; then
-        bash scripts/check-capi-c-opaque-arms.sh || return 1
-        # R2239 (open-debt item 586) — WHY each of those numbers is that number.
-        # Run HERE and not on its own because the script above is what leaves
-        # the four generator tables on disk, and this gate refuses a partial
-        # read of them: the moving-type population is derived from all four.
-        python3 scripts/lib/capi_c_abi_provenance.py || return 1
-    fi
 }
 
 # ─── Layer C1ce — §5.27 api-compat-c against the UNSTABLE oracle ────────

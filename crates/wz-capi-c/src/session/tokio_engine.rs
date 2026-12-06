@@ -523,7 +523,7 @@ fn open_failure(error: OpenError) -> ZResult {
         | OpenError::LinkFailed
         | OpenError::SchemeUnknown
         | OpenError::HandshakeFailed(_) => Z_ENETWORK,
-        OpenError::ClockRefused(_) => Z_EINVAL,
+        OpenError::ClockRefused(_) | OpenError::GroupsNotToldApart => Z_EINVAL,
     }
 }
 

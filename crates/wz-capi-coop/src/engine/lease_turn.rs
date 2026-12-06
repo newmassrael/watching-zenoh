@@ -66,7 +66,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OnLease {
             check_keepalive_deadline(actions, now_ms),
             KeepAliveCheckOutcome::Emitted
         ) {
-            self.sent.set(self.sent.get() + 1);
+            self.sent.set(self.sent.get().saturating_add(1));
         }
         // A deadline this turn did not end (a link whose transmission has closed) is the read's to
         // answer, and a turn owed at it would come round at once.
