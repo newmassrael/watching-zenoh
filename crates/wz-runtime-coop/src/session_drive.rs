@@ -234,8 +234,11 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// link for something of its own. A wait on its input would end at once and the step
     /// that follows would read nothing, so its owner leaves it out of the wait; the step that
     /// gives a buffer back is woken by the holder's own input, and the link is waited on again
-    /// once a buffer is free. The provided form answers `false`: a link that receives into a
-    /// buffer of its own always can. Only a build that accepts links has pools.
+    /// once a buffer is free. A `udp/` port's link answers so as well while a new source its
+    /// read took off the socket it shares with the port waits for the port's accept, which no
+    /// wait on the socket finds: its owner gathers a wait anew, which asks the port. The provided
+    /// form answers `false`: a link that receives into a buffer of its own always can. Only a
+    /// build that accepts links has pools.
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         false
@@ -1935,18 +1938,13 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// ([`CountKind::Ports`](crate::link_cells::CountKind::Ports)): the rows and the slots the
     /// session lent, or the heap's memory counted to what it stated. A
     /// peer or a datagram past the rows is dropped and counted, and a port that finds no memory to
-    /// read into is not opened; a stack whose session gave its ports nothing opens none. What the
-    /// session reads of the ports with nothing of theirs held, `None` for a stack that holds no
-    /// book ([`PortSources`](crate::udp_link::PortSources)); the bytes the heap refused when the
-    /// stack cannot hold the ports' book, which refuses the session's open. The default ignores
-    /// them, as a stack that opens no udp port does.
+    /// read into is not opened; a stack whose session gave its ports nothing opens none. The bytes
+    /// the heap refused when the stack cannot hold the ports' book, which refuses the session's
+    /// open. The default ignores them, as a stack that opens no udp port does.
     #[cfg(feature = "udp-listen")]
-    fn lend_ports(
-        &mut self,
-        ports: N::Ports,
-    ) -> Result<Option<crate::udp_link::PortSources<N>>, usize> {
+    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
         let _ = ports;
-        Ok(None)
+        Ok(())
     }
 
     /// Where the receive buffers of the multicast groups the stack joins from now on come from,
@@ -2148,10 +2146,10 @@ pub trait LinkListener<
     /// such a call took off the socket into the link's stack, where only the link's read finds
     /// it. The session's wake is what the node gives it, so a wait over the session's links ends
     /// for that work as it ends for their input. The provided form keeps nothing: a port whose
-    /// work every wait on its input finds, or whose session reads it off the port's stack, as a
-    /// `udp/` port's: a link that read a new source off the socket they share tells the session
-    /// through the ports' book (`crate::udp_link::PortSources`), and the port answers it is asked
-    /// at every step while the source waits for it ([`Self::asked_when_ready`]).
+    /// work every wait on its input finds, or whose links tell of it, as a `udp/` port's do: a
+    /// link that read a new source off the socket they share waits as a link waits for a buffer
+    /// ([`SessionDatagramLink::waits_for_buffer`]), and the port names no wait and is asked at
+    /// every step while the source waits for it ([`Self::asked_when_ready`]).
     fn wake_on_progress(&self, waker: &core::task::Waker) {
         let _ = waker;
     }

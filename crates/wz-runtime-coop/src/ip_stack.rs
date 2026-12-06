@@ -901,17 +901,13 @@ where
     }
 
     /// Every udp port these links listen on from now on keeps its peers and their datagrams in
-    /// what `ports` gives, which the ports share through one book on the heap, and the session
-    /// reads the word of the book's new sources: the bytes of its cell when the heap refuses it,
-    /// and the links open no port. A source that gives nothing (a session that lent its ports
-    /// nothing, or sized nothing) leaves the links with no port and the session with no word.
+    /// what `ports` gives, which the ports share through one book on the heap: the bytes of its
+    /// cell when the heap refuses it, and the links open no port. A source that gives nothing (a
+    /// session that lent its ports nothing, or sized nothing) leaves the links with no port.
     #[cfg(feature = "udp-listen")]
-    fn lend_ports(
-        &mut self,
-        ports: N::Ports,
-    ) -> Result<Option<crate::udp_link::PortSources<N>>, usize> {
+    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
         self.ports = crate::udp_link::shared_book::<N::Shared, N::Ports>(ports)?;
-        Ok(self.ports.as_ref().map(crate::udp_link::PortSources::of))
+        Ok(())
     }
 
     /// Every group these links join from now on takes its receive buffer through `groups`.
@@ -1255,15 +1251,22 @@ where
             .map(Some)
     }
 
+    // A source a read took off the socket first waits in the book, where no wait on the socket
+    // finds it: the port names no wait until a take finds none, and is looked at again as a port
+    // that names none is (`LinkSupervisor::idle_wait`), not waited on for a datagram gone.
     fn input_wait(&self) -> Option<WaitOn> {
-        self.port.input_wait()
+        if self.port.holds_fresh() {
+            None
+        } else {
+            self.port.input_wait()
+        }
     }
 
-    // A source a wait on the socket finds is taken once the wait found it; one a read took off
-    // the socket first waits in the book, where no wait finds it, and the port is asked at every
-    // step until a take finds none. An accept that took a source is followed by another while
-    // the wait's find stands, so a source past it is taken as well, and no accept of a udp port
-    // leaves work of its own under way (`LinkListener::accept_may_start_work`).
+    // A source a wait on the socket finds is taken once the wait found it; one in the book is
+    // asked for at every step until a take finds none. An accept that took a source is followed
+    // by another while the wait's find stands, so a source past it is taken as well, and no
+    // accept of a udp port leaves work of its own under way
+    // (`LinkListener::accept_may_start_work`).
     fn asked_when_ready(&self) -> bool {
         !self.port.holds_fresh()
     }
@@ -4596,6 +4599,10 @@ mod tests {
             fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
                 self.try_recv(buf)
             }
+            // A socket a wait may name, as a host's is.
+            fn input_wait(&self) -> Option<WaitOn> {
+                Some(WaitOn::Socket(7))
+            }
             fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
                 self.recvs.set(self.recvs.get() + 1);
                 Ok(self.queued.borrow_mut().pop_front().map(|(bytes, from)| {
@@ -4736,6 +4743,69 @@ mod tests {
                 LinkSendOutcome::Sent
             ));
             assert_eq!(*sent.borrow(), [(PEER_B, b"to-b".to_vec())]);
+        }
+
+        /// A new source whose `InitSyn` a peer's link read off the socket it shares with the port
+        /// waits in the port's book, where no wait on the socket finds it: until the listener's
+        /// take finds none, the port names no wait and is asked at every step, and the peer's link
+        /// waits as a link waits for a buffer, which gives its owner's wait on its kept set way to
+        /// one gathered anew. CONTROL: before the source came and once it is taken, the port names
+        /// its socket and is asked once a wait finds it, and the link waits for nothing. Turned red
+        /// by a port that names its socket while a source waits (`DatagramPort::input_wait`), one
+        /// asked only when ready meanwhile (`DatagramPort::asked_when_ready`), or a link that does
+        /// not wait for the port (`DatagramFlow::waits_for_buffer`).
+        #[cfg(feature = "session-unicast-accept")]
+        #[test]
+        fn a_source_a_peers_link_read_waits_for_the_port_that_names_no_wait() {
+            let (listener, queued, _sent) = listener();
+            queued.borrow_mut().push_back((SYN.to_vec(), PEER_A));
+            let a = listener
+                .accept()
+                .expect("a readable port")
+                .expect("A's link");
+            assert!(listener.accept().expect("a readable port").is_none());
+            let on = listener.input_wait();
+            assert!(on.is_some(), "CONTROL: the port names its socket");
+            assert!(
+                listener.asked_when_ready(),
+                "CONTROL: asked once a wait finds it ready"
+            );
+            assert!(
+                !a.pump().waits_for_buffer(),
+                "CONTROL: A's link waits for nothing"
+            );
+
+            queued.borrow_mut().push_back((SYN.to_vec(), PEER_B));
+            assert!(
+                read_all(&a).is_empty(),
+                "A's read takes B's InitSyn off the socket and does not read it"
+            );
+            assert_eq!(
+                listener.input_wait(),
+                None,
+                "no wait on the socket finds B's source"
+            );
+            assert!(
+                !listener.asked_when_ready(),
+                "the port is asked at every step"
+            );
+            assert!(
+                a.pump().waits_for_buffer(),
+                "A's link waits for the port to take B"
+            );
+
+            let b = listener
+                .accept()
+                .expect("a readable port")
+                .expect("B's link");
+            assert!(
+                listener.accept().expect("a readable port").is_none(),
+                "a take that finds none"
+            );
+            assert_eq!(listener.input_wait(), on, "the port names its socket again");
+            assert!(listener.asked_when_ready());
+            assert!(!a.pump().waits_for_buffer(), "A's link waits for nothing");
+            assert!(!b.pump().waits_for_buffer());
         }
 
         /// A datagram from a source with no link that opens no session is dropped and counted, and

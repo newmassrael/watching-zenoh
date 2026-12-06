@@ -259,6 +259,15 @@ pub trait DatagramSocket: Sized {
         false
     }
 
+    /// Whether a read of this socket's link took a new source off a socket the link shares with
+    /// its port (a listener's, `PortPeer`), which waits in the port's book for the port to take
+    /// it: no wait on the socket ends for it, so the link's owner asks the port. The provided
+    /// answer is no, for a socket that is its link's alone.
+    #[cfg(feature = "udp-listen")]
+    fn holds_port_source(&self) -> bool {
+        false
+    }
+
     /// Whether the platform opens datagram sockets at all. A stack asks before it claims any
     /// buffer, so a `udp/` locator on a stack with none is `LinkOpenError::Unsupported`
     /// (permanent) and never `LinkOpenError::Exhausted` (retried): the stream twin is
@@ -1304,7 +1313,12 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
 
     #[cfg(feature = "session-unicast-accept")]
     pub(crate) fn waits_for_buffer(&self) -> bool {
-        self.rx_buf.try_borrow().is_ok_and(|buf| buf.starved())
+        let starved = self.rx_buf.try_borrow().is_ok_and(|buf| buf.starved());
+        // A source the read took off a socket the link shares with its port waits for the port,
+        // which no wait on the socket finds (`SessionDatagramLink::waits_for_buffer`).
+        #[cfg(feature = "udp-listen")]
+        let starved = starved || self.socket.holds_port_source();
+        starved
     }
 
     // The datagram lies in the link's own receive buffer, which nothing writes until the link
@@ -1378,8 +1392,8 @@ pub struct UdpPort<
     /// The number this port's rows carry in the book its stack's ports share.
     id: u32,
     /// Whether a source this port's reads sorted may wait in the book for the listener
-    /// ([`Self::holds_fresh`]): what the session reads to ask the port at every step, with
-    /// nothing of the book held.
+    /// ([`Self::holds_fresh`]): what the port and its peers' links answer of it, with nothing of
+    /// the book held.
     fresh: N::Flag,
     book: SharedBook<N, P>,
     /// What each datagram is read into, what the datagrams sorted for a peer are held in, and
@@ -1815,48 +1829,11 @@ impl<F: CellFlag, P: PortSource<F>> PortBook<F, P> {
     }
 }
 
-/// What a stack's ports share: their book, held by one reader at a time, and the word that a read
-/// sorted a new source into it since the session last looked ([`PortSources`]), which is read
-/// with nothing of the book held.
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-pub(crate) struct PortShare<N: CountKind, P: PortSource<N::Flag>> {
-    told: N::Flag,
-    book: N::Local<PortBook<N::Flag, P>>,
-}
-
 /// The book a stack's ports share, as the sessions of the stack count a link's handles (`N`),
 /// over the memory of the source `P`.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-pub(crate) type SharedBook<N, P> = CellRc<PortShare<N, P>, N>;
-
-/// What the session of a stack's udp ports reads of them with nothing of theirs held: whether a
-/// read sorted a new source into their book since the session last looked. A link's read takes
-/// every datagram off the socket it shares with its port, a new source's `InitSyn` too, which
-/// then waits in the book where no wait on the socket finds it: a wait the session kept on its
-/// links gives way to one gathered anew, which asks the port. `N` is the links' kind, the one
-/// the session hands the stack its ports' memory as
-/// ([`SessionLinks::lend_ports`](crate::session_drive::SessionLinks::lend_ports)).
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-pub struct PortSources<N: CountKind>(SharedBook<N::Shared, N::Ports>);
-
-#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<N: CountKind> PortSources<N> {
-    /// The word of the ports that share `book`.
-    pub(crate) fn of(book: &SharedBook<N::Shared, N::Ports>) -> Self {
-        Self(book.clone())
-    }
-
-    /// Whether a read sorted a new source since the session last looked ([`Self::looked`]).
-    pub fn told(&self) -> bool {
-        self.0.told.load(Ordering::Acquire)
-    }
-
-    /// The session looks: it gathers its wait anew next, which asks each port how it stands, so
-    /// only a source sorted from here on is told again.
-    pub fn looked(&self) {
-        self.0.told.store(false, Ordering::Release);
-    }
-}
+pub(crate) type SharedBook<N, P> =
+    CellRc<<N as CountKind>::Local<PortBook<<N as CountKind>::Flag, P>>, N>;
 
 /// The book of the ports of a stack whose sessions count a link's handles as `N` does, over what
 /// `source` gives: `None` for a source that gives no port, and the bytes of the book's cell when
@@ -1870,14 +1847,11 @@ pub(crate) fn shared_book<N: CountKind, P: PortSource<N::Flag>>(
     };
     <SharedBook<N, P>>::in_cells_of(
         &crate::link_cells::HeapCells,
-        PortShare {
-            told: <N::Flag as FlagCell>::new(false),
-            book: N::new_local(PortBook {
-                rows,
-                reads,
-                next: 0,
-            }),
-        },
+        N::new_local(PortBook {
+            rows,
+            reads,
+            next: 0,
+        }),
     )
     .map(Some)
     .map_err(|_| <SharedBook<N, P>>::cell_bytes_of())
@@ -1901,7 +1875,7 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
     /// has nothing for the port (a lent table with no slot free, a heap with no room for the read
     /// buffer).
     pub(crate) fn in_book(socket: S, book: &SharedBook<N, P>) -> Option<Self> {
-        let (id, rx) = N::with_local::<PortBook<N::Flag, P>, _>(&book.book, PortBook::open_port)?;
+        let (id, rx) = N::with_local::<PortBook<N::Flag, P>, _>(book, PortBook::open_port)?;
         Some(Self {
             socket,
             id,
@@ -1917,12 +1891,12 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
 
     /// Run `f` on the book the stack's ports share.
     fn with_book<U>(&self, f: impl FnOnce(&mut PortBook<N::Flag, P>) -> U) -> U {
-        N::with_local::<PortBook<N::Flag, P>, U>(&self.book.book, f)
+        N::with_local::<PortBook<N::Flag, P>, U>(&self.book, f)
     }
 
     /// [`Self::with_book`] unless a holder has the book now: `None` then, and `f` has not run.
     fn try_with_book<U>(&self, f: impl FnOnce(&mut PortBook<N::Flag, P>) -> U) -> Option<U> {
-        N::try_with_local::<PortBook<N::Flag, P>, U>(&self.book.book, f)
+        N::try_with_local::<PortBook<N::Flag, P>, U>(&self.book, f)
     }
 
     /// Run `f` on what the port's reads keep.
@@ -2031,11 +2005,11 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
                         .is_some_and(|held| rows.enqueue(id, from, held))
             } else if is_init_syn(rx.read(len)) {
                 let taken = rx.keep(len).is_some_and(|held| rows.take(id, from, held));
-                // No wait on the socket finds the source now: the port is asked at every step
-                // until it is taken, and the session's kept wait gives way ([`PortSources`]).
+                // No wait on the socket finds the source now: the port names none and is asked at
+                // every step until a take finds none, and its links wait as for a buffer
+                // (`PortPeer::holds_port_source`).
                 if taken {
                     self.fresh.store(true, Ordering::Release);
-                    self.book.told.store(true, Ordering::Release);
                 }
                 taken
             } else {
@@ -2226,6 +2200,11 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
     fn holds_datagram(&self) -> bool {
         self.port.holds_for(self.peer)
     }
+
+    // A source the port's book holds for its listener, whichever read took it off the socket.
+    fn holds_port_source(&self) -> bool {
+        self.port.holds_fresh()
+    }
 }
 
 /// The socket of a datagram link of a stack that listens on `udp/`: a socket of the link's own (a
@@ -2363,6 +2342,13 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
         match self {
             Self::Own(socket) => socket.holds_datagram(),
             Self::Port(share) => share.holds_datagram(),
+        }
+    }
+
+    fn holds_port_source(&self) -> bool {
+        match self {
+            Self::Own(socket) => socket.holds_port_source(),
+            Self::Port(share) => share.holds_port_source(),
         }
     }
 }
@@ -2851,20 +2837,18 @@ mod tests {
 
     /// A source a peer's read took off the port's socket waits in the book, where no wait on the
     /// socket finds it: the port answers it may hold one until a take finds none, so the session
-    /// asks it at every step meanwhile (`DatagramPort::asked_when_ready`), and the book tells the
-    /// session of it once, until the session looks (`PortSources`). Turned red by a sort that
-    /// tells neither (`UdpPort::sort`), by a take that clears the port's word while it found a
-    /// source or keeps it once it found none (`UdpPort::take_fresh`), or by a look that leaves
-    /// the book's word told.
+    /// asks it at every step meanwhile (`DatagramPort::asked_when_ready`), and each peer's link
+    /// over the port tells its owner of it (`PortPeer::holds_port_source`), from the same word.
+    /// Turned red by a sort that leaves the word untold (`UdpPort::sort`), by a take that clears
+    /// it while it found a source or keeps it once it found none (`UdpPort::take_fresh`), or by a
+    /// share that answers another word than its port's.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_source_a_peers_read_took_is_held_fresh_until_the_listener_takes_it() {
         let port = shared(
             HeapPort::new(Loop::default(), HeapPorts::sized(2, 4, 64)).expect("the heap has room"),
         );
-        let sources = PortSources::<crate::link_cells::OnHeap<OneTask>>::of(&port.book);
         assert!(!port.holds_fresh(), "nothing sorted yet");
-        assert!(!sources.told(), "nor told");
         queued(&port.socket, SYN);
         let peer = UdpPort::take_fresh(&port)
             .expect("the socket reads")
@@ -2880,7 +2864,7 @@ mod tests {
             !port.holds_fresh(),
             "a take that found none clears the word"
         );
-        sources.looked();
+        assert!(!peer.holds_port_source(), "nor does the share tell of one");
 
         queued_from(&port.socket, SYN, Sender::Stranger);
         let mut buf = [0u8; 64];
@@ -2889,9 +2873,10 @@ mod tests {
             port.holds_fresh(),
             "the source the peer's read took waits for the listener"
         );
-        assert!(sources.told(), "and the book tells the session of it");
-        sources.looked();
-        assert!(!sources.told(), "told once, until the session looks");
+        assert!(
+            peer.holds_port_source(),
+            "and the peer's link tells its owner of it"
+        );
         assert!(UdpPort::take_fresh(&port)
             .expect("the socket reads")
             .is_some());
@@ -2899,6 +2884,7 @@ mod tests {
             .expect("the socket reads")
             .is_none());
         assert!(!port.holds_fresh(), "the listener took it");
+        assert!(!peer.holds_port_source(), "and the link tells of none");
     }
 
     /// A link over a socket of its own and one over a port's peer's share are one driver type

@@ -3137,10 +3137,7 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
             self.0.link_cell_bytes()
         }
 
-        fn lend_ports(
-            &mut self,
-            _ports: <LinkCount as CountKind>::Ports,
-        ) -> Result<Option<wz_runtime_coop::udp_link::PortSources<LinkCount>>, usize> {
+        fn lend_ports(&mut self, _ports: <LinkCount as CountKind>::Ports) -> Result<(), usize> {
             Err(BOOK_BYTES)
         }
     }
