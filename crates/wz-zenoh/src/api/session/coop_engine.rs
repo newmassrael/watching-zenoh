@@ -1116,6 +1116,8 @@ mod tests {
     mod auth;
     mod compression;
     mod gossip;
+    #[cfg(feature = "transport_udp")]
+    mod groups;
     #[cfg(feature = "unstable")]
     mod links;
 
