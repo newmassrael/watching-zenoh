@@ -9,7 +9,7 @@
 use core::cell::Cell;
 
 use wz_session_core::byte_cells::{CellFlag, CountedByteCells, LentByteCells};
-use wz_session_core::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxSlot, TxSlotGrant};
+use wz_session_core::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxLent, TxSlot};
 
 #[cfg(feature = "session-unicast-accept")]
 use crate::link_region::PoolClaim;
@@ -556,7 +556,7 @@ fn own_tx<F: CellFlag>(rx: usize, tx: TxAsk) -> Option<TxRegion<F>> {
 pub use wz_session_core::byte_cells::zeroed_bytes;
 
 /// A frame of `bytes` sent by `link` as it sends a slot it lent: a slot asked for as the session
-/// asks for one ([`BoxedLinkDriver::tx_slot_acquire`]), the bytes copied into it behind its
+/// asks for one ([`BoxedLinkDriver::tx_lend`]), the bytes copied into it behind its
 /// headroom, and the slot handed over ([`BoxedLinkDriver::tx_slot_send`]). The byte send of both
 /// links of this crate, written once over the link's table: a link has one way to put a frame on
 /// its wire, and its byte entries are a call here.
@@ -580,11 +580,8 @@ pub fn copied_send(
 /// ([`BoxedLinkDriver`]), and each flow's a link body is made of
 /// (`crate::link_body::LinkBody`), which is no link of its own and answers them for the body.
 pub(crate) trait SlotLink {
-    /// [`BoxedLinkDriver::tx_slot_acquire`].
-    fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant>;
-
-    /// [`BoxedLinkDriver::tx_slot_storage`].
-    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize);
+    /// [`BoxedLinkDriver::tx_lend`].
+    fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent>;
 
     /// [`BoxedLinkDriver::tx_slot_abort`].
     fn tx_slot_abort(&self, slot: TxSlot);
@@ -601,12 +598,8 @@ pub(crate) trait SlotLink {
 }
 
 impl<D: BoxedLinkDriver + ?Sized> SlotLink for D {
-    fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
-        BoxedLinkDriver::tx_slot_acquire(self, want, priority)
-    }
-
-    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        BoxedLinkDriver::tx_slot_storage(self, slot)
+    fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
+        BoxedLinkDriver::tx_lend(self, want, priority)
     }
 
     fn tx_slot_abort(&self, slot: TxSlot) {
@@ -636,22 +629,22 @@ pub(crate) fn send_copied<D: SlotLink + ?Sized>(
     reliability: Reliability,
     priority: Priority,
 ) -> LinkSendOutcome {
-    let Some(grant) = link.tx_slot_acquire(bytes.len(), priority) else {
+    let Some(lent) = link.tx_lend(bytes.len(), priority) else {
         return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
     };
-    let (base, capacity) = link.tx_slot_storage(grant.slot);
+    let grant = lent.grant;
     let fits = grant
         .headroom
         .checked_add(bytes.len())
-        .is_some_and(|end| end <= capacity);
+        .is_some_and(|end| end <= lent.len);
     if !fits {
         link.tx_slot_abort(grant.slot);
         return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
     }
-    // SAFETY: the slot was granted to this call alone, `capacity` bytes from `base`, and the
+    // SAFETY: the slot was lent to this call alone, `lent.len` bytes from `lent.base`, and the
     // bytes go behind its headroom, which with them is inside it (`fits`).
     unsafe {
-        core::ptr::copy_nonoverlapping(bytes.as_ptr(), base.add(grant.headroom), bytes.len());
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), lent.base.add(grant.headroom), bytes.len());
     }
     link.tx_slot_send(
         grant.slot,

@@ -987,11 +987,29 @@ session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_
 session::coop_engine::tests::a_pubkey_identity_is_asked_and_presented_on_the_sessions_links"
     "wz-capi-c|hook|-default,os-host|\
 session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states_an_identity"
+    # The multilink extension on the cooperative engine: a peer that dials another twice holds one
+    # transport over two links (`transport_multilink`), and a build without it refuses a config
+    # that asks for more than one link to a peer by its key.
+    "wz-capi-c|hook|-default,os-host,transport_multilink|\
+session::coop_engine::tests::a_peer_that_dials_twice_holds_one_transport_over_two_links"
+    "wz-capi-c|hook|-default,os-host|\
+session::coop_engine::tests::a_build_without_multilink_refuses_a_config_that_asks_for_more_links"
+    # A link that joins a transport is told to the link listener alone, put as it joins and
+    # deleted as it goes, and the transport listener is told the one transport.
+    "wz-capi-c|hook|-default,os-host,transport_multilink|\
+session::coop_engine::tests::a_link_that_joins_a_transport_is_a_link_event_and_no_transport_event"
     # The answer to a peer's Interest on the cooperative engine: a client's liveliness get is
     # answered by its peer's token under the session's `interest-answer` policy and by none with
     # the policy off.
     "wz-capi-c|hook|-default,os-host,interest-answer,liveliness-get|\
 session::coop_engine::tests::a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy"
+    # A peer on the cooperative engine answers the Scouts of its scouting group (`peer`, which
+    # turns the engine's `scout-answer` on): a client's lookup opens to it, and a build that
+    # scouts without `peer` opens a peer nobody finds.
+    "wz-capi-c|hook|-default,os-host,peer|\
+session::coop_engine::tests::a_client_finds_a_peer_that_answers_its_scouting_group"
+    "wz-capi-c|hook|-default,os-host,scout|\
+session::coop_engine::tests::a_peer_of_a_build_without_peer_answers_no_scout"
     # Shared memory on the cooperative engine: a large put copied into the client's provider
     # reaches a peer opened over a client storage as shared memory.
     "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"
@@ -1134,6 +1152,10 @@ session::coop_engine::tests::a_clients_liveliness_get_is_answered_by_its_peer_on
     # asking again each window and lending each Hello as it arrives (`scout-survey`). The two rows
     # above scout without them, so the one-count arm runs there.
     "wz-capi-coop|hook|scout,scout-group-socket,scout-rx-verdicts,scout-survey|scout::tests::"
+    # A session that answers the Scouts of its group (`scout-answer`): who it says it is
+    # (`scout_answer::tests`), a peer found by the engine's own scout over loopback and the refusals
+    # (`tests::scout_answer`), and the document's `listen` key read into the config (`open_plan`).
+    "wz-capi-coop|hook|open-plan,scout-answer|scout_answer"
     # The window's verdicts in the core (`scouting_host::`), in the four features that build the
     # module; the core's other legs read the one count.
     "wz-session-core|hook|scouting-active,codec-scout,codec-hello,scout-rx-verdicts|scouting_host::"

@@ -1576,26 +1576,27 @@ impl Connectivity {
     ///
     /// Arrival is the transport, at the face's first row, then each link; departure is each
     /// link, then the transport, at the face's last row. A face with no link is told by one row,
-    /// which is its transport alone.
+    /// which is its transport alone; a link that joined a face that stands, or left it, by its
+    /// link's row alone.
     pub(crate) fn on_face_row(&self, kind: FaceEventKind, told: &NumberedRow) {
         let row = &told.row;
         let has_link = row.links > 0;
-        match kind {
-            FaceEventKind::Up => {
-                if row.link == 0 {
-                    self.fan(ListenerPlane::Transports, Z_SAMPLE_KIND_PUT, told);
-                }
-                if has_link {
-                    self.fan(ListenerPlane::Links, Z_SAMPLE_KIND_PUT, told);
-                }
+        // A link that joined a face that stands or left it is its link's event alone: its
+        // transport neither came nor went.
+        let of_face = kind.of_face();
+        if kind.is_arrival() {
+            if of_face && row.link == 0 {
+                self.fan(ListenerPlane::Transports, Z_SAMPLE_KIND_PUT, told);
             }
-            FaceEventKind::Down => {
-                if has_link {
-                    self.fan(ListenerPlane::Links, Z_SAMPLE_KIND_DELETE, told);
-                }
-                if row.is_last_of_face() {
-                    self.fan(ListenerPlane::Transports, Z_SAMPLE_KIND_DELETE, told);
-                }
+            if has_link {
+                self.fan(ListenerPlane::Links, Z_SAMPLE_KIND_PUT, told);
+            }
+        } else {
+            if has_link {
+                self.fan(ListenerPlane::Links, Z_SAMPLE_KIND_DELETE, told);
+            }
+            if of_face && row.is_last_of_face() {
+                self.fan(ListenerPlane::Transports, Z_SAMPLE_KIND_DELETE, told);
             }
         }
     }

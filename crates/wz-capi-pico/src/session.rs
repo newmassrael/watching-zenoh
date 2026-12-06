@@ -4565,6 +4565,8 @@ unsafe fn open_on_coop(
                 // zenoh-pico judges nothing a peer sends.
                 traffic_policy: None,
                 shared_memory: None,
+                // zenoh-pico's peer answers no Scout.
+                scout_answer: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text, found),
             // What each link states apart from the session's, which the session holds and reads

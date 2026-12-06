@@ -57,7 +57,6 @@
         "identity-make",
         "multicast-transport",
         "router-node",
-        "transport_multilink",
         "transport_quic",
         "transport_quic_datagram",
         "transport_serial",
@@ -101,6 +100,7 @@
         "time-base",
         "timestamping",
         "transport_compression",
+        "transport_multilink",
         "transport_unixsock-stream",
         "zenoh-c-shared-memory"
       ]
