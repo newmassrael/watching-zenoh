@@ -974,6 +974,8 @@ mod tests {
 
     use crate::api::config::Config;
 
+    mod auth;
+
     /// A loopback port nothing holds, below every platform's ephemeral range, so a session that
     /// listens on port 0 is never handed it between the choice and the use; each number is handed
     /// out once, as the tests of a process run side by side.
