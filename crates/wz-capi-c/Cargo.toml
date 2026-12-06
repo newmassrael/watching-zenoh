@@ -749,7 +749,10 @@ wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", fea
 # runtime of its own, so the finding half is pinned alone. (R3071 made a session answer for
 # itself, and two rows there use one; the stand-in stays for the rows that need a node whose zid
 # and locator are the test's to choose.) Dev-only; both are already in the graph.
-wz-runtime-tokio = { path = "../wz-runtime-tokio", features = ["scouting-responder"] }
+# `listener_auth` dials a listener with credentials from the runtime's own dial
+# (`session-extauth`), the far end of a test of either engine's listener: a build on the
+# cooperative engine reaches the runtime's tokio half through no feature of this crate.
+wz-runtime-tokio = { path = "../wz-runtime-tokio", features = ["scouting-responder", "session-extauth"] }
 # The config doors' tests read the document they emit back through the reader, which a build of
 # the cooperative engine does not otherwise turn on. Dev-only; already in the graph.
 wz-open-plan = { path = "../wz-open-plan", features = ["zenoh-config"] }
