@@ -1606,6 +1606,15 @@ tx-held-wait = []
 # where its profile says so (`TxQueueConf::replies_with_final`): zenoh's always, pico's while the
 # session's policy of the same name is on.
 query-replies-with-final = []
+# `tx-paced-batching`: a unicast session whose link has no writer thread keeps its conduits' open
+# frames while the link wrote within a quiet floor, and a thread beside the session writes what is
+# left at the batching time limit (`SessionLinkActions::pace_batching`, `flush_paced`): a stream
+# leaves in few frames and few sends, as upstream's pipeline batches while its writer is busy,
+# and a message after a quiet line or after the peer spoke leaves at once. Named by the
+# cooperative engine's feature of the same name, for a session whose keep-alives a thread sends
+# beside its read; a build of one thread, zenoh-pico's, leaves it off and writes each message as
+# it is staged.
+tx-paced-batching = ["transport-batching", "session-unicast", "storage-profile"]
 
 # `multicast-locator-keys`: a group endpoint's `#ttl=`, `#bind=` and `#dscp=`, read into the group a
 # session joins (`group_locator::UdpGroup`) for its sockets. Without it each of the three is refused

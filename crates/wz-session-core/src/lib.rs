@@ -2420,6 +2420,11 @@ pub mod session_actions;
 ))]
 pub mod transport_tx;
 
+// The pacing of a unicast session's conduits that a thread beside it writes past the batching
+// time limit, kept with the transmit state (`transport_tx`) whose windows it reads.
+#[cfg(wz_paced_sends)]
+mod tx_pace;
+
 // The facts of a link the session reads, copied from its driver where the link is placed: its
 // frame bounds, its batch framing, its wire reports and the key its peer proved. Kept by the
 // transmit half of a link (`transport_tx`), and gated as it is.

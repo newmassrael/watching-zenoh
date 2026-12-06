@@ -9395,3 +9395,348 @@ mod stray_init {
         }
     }
 }
+
+/// Paced batching (`SessionLinkActions::pace_batching`) over a link that counts its writes, on a
+/// clock each test sets. The CONTROL is a session that is not paced, which writes each put as it
+/// is made: what a paced one holds is the pacing's, not the harness's.
+#[cfg(all(wz_paced_sends, feature = "codec-push", not(feature = "tx-lend-only")))]
+mod paced_batching {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use core::future::Future;
+    use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
+    use core::task::Waker;
+
+    use wz_runtime_core::{TimeSource, TimeoutElapsed};
+
+    use super::{params, CountingLink, NeverExpires, PlainRuntime};
+    use crate::link::BoxedLinkDriver;
+    use crate::qos::Priority;
+    use crate::session_actions::SessionLinkActions;
+    use crate::session_init_params::SessionInitParams;
+    use crate::tx_pace::QUIET_FLOOR_US;
+
+    /// Where each test's clock starts, in microseconds: in the 5,000th millisecond, past the
+    /// first, so a receipt stamped in an earlier millisecond is one before the first write.
+    const START_US: u64 = 5_000_100;
+
+    /// A clock the test sets, in microseconds.
+    struct SetClock(Arc<AtomicU64>);
+
+    impl TimeSource for SetClock {
+        fn now_monotonic_ms(&self) -> u64 {
+            self.0.load(SeqCst) / 1_000
+        }
+
+        fn now_monotonic_us(&self) -> u64 {
+            self.0.load(SeqCst)
+        }
+
+        fn sleep(&self, _ms: u64) -> impl Future<Output = ()> + Send + '_ {
+            core::future::ready(())
+        }
+
+        fn timeout<F>(
+            &self,
+            _ms: u64,
+            fut: F,
+        ) -> impl Future<Output = Result<F::Output, TimeoutElapsed>> + Send + '_
+        where
+            F: Future + Send + 'static,
+            F::Output: Send,
+        {
+            NeverExpires(alloc::boxed::Box::pin(fut))
+        }
+    }
+
+    /// The wakes of the thread beside the session, counted.
+    struct Wakes(AtomicUsize);
+
+    impl std::task::Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, SeqCst);
+        }
+    }
+
+    /// An established session over a [`CountingLink`], its clock and the wakes it gave.
+    struct Session {
+        actions: Arc<SessionLinkActions<PlainRuntime, SetClock>>,
+        link: Arc<CountingLink>,
+        now_us: Arc<AtomicU64>,
+        wakes: Arc<Wakes>,
+    }
+
+    impl Session {
+        /// A session of `params`, its clock at [`START_US`], not paced.
+        fn of(params: SessionInitParams) -> Self {
+            let link = Arc::new(CountingLink::default());
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let now_us = Arc::new(AtomicU64::new(START_US));
+            let actions = SessionLinkActions::<PlainRuntime, SetClock>::new_generic(
+                sink,
+                params,
+                SetClock(now_us.clone()),
+            )
+            .expect("the heap has room");
+            actions.enter_established();
+            Self {
+                actions,
+                link,
+                now_us,
+                wakes: Arc::new(Wakes(AtomicUsize::new(0))),
+            }
+        }
+
+        /// A session of the test parameters, paced.
+        fn paced() -> Self {
+            let session = Self::of(params());
+            assert!(session.pace(), "a queue that batches is paced");
+            session
+        }
+
+        /// Pace the session, woken through its counted wakes: whether it is paced.
+        fn pace(&self) -> bool {
+            self.actions
+                .pace_batching(Some(Waker::from(self.wakes.clone())))
+        }
+
+        /// Set the clock `us` past [`START_US`].
+        fn at(&self, us: u64) {
+            self.now_us.store(START_US + us, SeqCst);
+        }
+
+        /// A reliable put of a literal key, which the session takes.
+        fn put(&self) {
+            let key = crate::named_key::NamedKey::literal("home/paced").expect("a key");
+            let sent = self.actions.send_plain_put_qos(
+                key,
+                b"v",
+                None,
+                super::super::SendAs {
+                    reliable: true,
+                    express: false,
+                    priority: Priority::DEFAULT,
+                },
+            );
+            assert_eq!(sent, Some(Ok(())), "the put is taken");
+        }
+
+        /// How many writes the link was handed.
+        fn written(&self) -> usize {
+            self.link.written.load(SeqCst)
+        }
+
+        /// The length of each write, in order.
+        fn lengths(&self) -> Vec<usize> {
+            self.link
+                .frames
+                .lock()
+                .expect("no write panicked")
+                .iter()
+                .map(Vec::len)
+                .collect()
+        }
+
+        /// How many times the session woke the thread beside it.
+        fn wakes(&self) -> usize {
+            self.wakes.0.load(SeqCst)
+        }
+    }
+
+    /// CONTROL: a session that is not paced writes each put as it is made, three at one instant
+    /// in three writes, and wakes no one. Turned red by a harness that holds a put by itself.
+    #[test]
+    fn an_unpaced_session_writes_each_put_as_it_is_made() {
+        let session = Session::of(params());
+        for _ in 0..3 {
+            session.put();
+        }
+        assert_eq!(session.written(), 3, "a write a put");
+        assert_eq!(session.actions.flush_paced(), None, "nothing is paced");
+        assert_eq!(session.wakes(), 0);
+    }
+
+    /// A queue that does not batch (`TxQueueConf::batching` off) is not paced: the call is
+    /// refused and each put is written as it is made. Turned red by a pacing that reads the
+    /// build alone.
+    #[test]
+    fn a_queue_that_does_not_batch_is_not_paced() {
+        let mut unbatched = params();
+        unbatched.tx_queue.batching = false;
+        let session = Session::of(unbatched);
+        assert!(!session.pace(), "refused");
+        session.put();
+        session.at(1);
+        session.put();
+        assert_eq!(session.written(), 2, "each put written");
+    }
+
+    /// The first put of a paced session is written at once; the puts after it inside the quiet
+    /// floor stay in the open frame and wake the thread beside the session once, at the first;
+    /// the first put past the floor writes them and itself in one frame. Turned red by a pacing
+    /// that holds the first put (`writes_now`'s never), by one that writes inside the floor, by
+    /// a wake per held put, or by a write past the floor that leaves a frame of its own.
+    #[test]
+    fn puts_inside_the_floor_leave_with_the_first_past_it() {
+        let session = Session::paced();
+        session.put();
+        assert_eq!(session.written(), 1, "the first put leaves at once");
+        assert_eq!(session.wakes(), 0, "a write wakes no one");
+        session.at(1);
+        session.put();
+        session.at(2);
+        session.put();
+        assert_eq!(session.written(), 1, "inside the floor both are held");
+        assert_eq!(session.wakes(), 1, "one wake, where the hold began");
+        session.at(QUIET_FLOOR_US);
+        session.put();
+        assert_eq!(
+            session.written(),
+            2,
+            "the put past the floor writes the frame"
+        );
+        let lengths = session.lengths();
+        assert!(
+            lengths[1] > lengths[0],
+            "the frame holds the three puts, the first frame one: {lengths:?}"
+        );
+        assert_eq!(session.wakes(), 1, "a write wakes no one");
+    }
+
+    /// A put after the peer spoke is written at once inside the floor, with what was held: a turn
+    /// of a conversation, which pacing never holds. A receipt stamped before the last write holds
+    /// nothing back. Turned red by a pacing that reads only the floor, which would hold every
+    /// answer of a round trip shorter than it, or by one that counts a receipt before the write.
+    #[test]
+    fn a_put_after_the_peer_spoke_is_written_at_once() {
+        let session = Session::paced();
+        session.put();
+        session.at(2);
+        session.put();
+        assert_eq!(session.written(), 1, "CONTROL: nothing heard, held");
+        session.actions.link.note_received_at(START_US / 1_000 - 1);
+        session.at(3);
+        session.put();
+        assert_eq!(session.written(), 1, "heard before the write: held");
+        session.actions.link.note_received_at(START_US / 1_000);
+        session.at(4);
+        session.put();
+        assert_eq!(
+            session.written(),
+            2,
+            "heard since the write: written at once"
+        );
+    }
+
+    /// What is held leaves on the turn of the thread beside the session once the batching time
+    /// limit has passed since the hold began, and that turn answers how long until it is owed
+    /// before then and nothing once it wrote; a put held after that turn begins a hold of its
+    /// own and wakes the thread again. Turned red by a turn that writes before the limit, by one
+    /// that owes a turn with nothing held, or by a hold the turn leaves raised.
+    #[test]
+    fn the_held_tail_leaves_at_the_batching_time_limit() {
+        let limit_us = params().tx_queue.batching_time_limit_us;
+        let session = Session::paced();
+        session.put();
+        session.at(1);
+        session.put();
+        assert_eq!(
+            session.actions.flush_paced(),
+            Some(limit_us),
+            "owed a limit on"
+        );
+        session.at(limit_us);
+        assert_eq!(
+            session.actions.flush_paced(),
+            Some(1),
+            "owed a microsecond on"
+        );
+        assert_eq!(session.written(), 1, "nothing written before the limit");
+        session.at(1 + limit_us);
+        assert_eq!(session.actions.flush_paced(), None, "written, nothing owed");
+        assert_eq!(session.written(), 2, "the held put left");
+        assert_eq!(session.actions.flush_paced(), None, "nothing held");
+        session.at(2 + limit_us);
+        session.put();
+        assert_eq!(session.written(), 2, "inside the floor of the turn's write");
+        assert_eq!(session.wakes(), 2, "a new hold wakes the thread again");
+    }
+
+    /// A hold the caller's window opened over (`batch_start`) is the window's: the turn of the
+    /// thread beside the session writes nothing and owes nothing, and the window's stop writes
+    /// the held put with the window's. Turned red by a turn that drains the caller's window.
+    #[test]
+    fn a_hold_under_the_callers_window_leaves_with_its_stop() {
+        let limit_us = params().tx_queue.batching_time_limit_us;
+        let session = Session::paced();
+        session.put();
+        session.at(1);
+        session.put();
+        assert_eq!(session.actions.batch_start(), Ok(()));
+        session.at(1 + limit_us);
+        assert_eq!(session.actions.flush_paced(), None, "the window's to write");
+        assert_eq!(session.written(), 1, "nothing written");
+        assert_eq!(session.actions.batch_stop(), Ok(()));
+        assert_eq!(session.written(), 2, "the stop wrote the held put");
+    }
+
+    /// Stopping the pacing writes what was held, and every put after it is written as it is
+    /// made, inside the floor or not. Turned red by a stop that leaves the link's window open, or
+    /// what was held in it.
+    #[test]
+    fn stopping_the_pace_writes_what_was_held() {
+        let session = Session::paced();
+        session.put();
+        session.at(1);
+        session.put();
+        assert_eq!(session.written(), 1, "CONTROL: held while paced");
+        assert!(!session.actions.pace_batching(None), "no longer paced");
+        assert_eq!(session.written(), 2, "the stop wrote the held put");
+        session.at(2);
+        session.put();
+        assert_eq!(session.written(), 3, "inside the floor, written at once");
+        assert_eq!(session.actions.flush_paced(), None, "nothing paced");
+    }
+
+    /// A reply the face's read holds is left to the hold's release, which writes it on a paced
+    /// link as on one with no window of its own, so the replies and their Final leave together
+    /// and at once. Turned red by a release that leaves the paced link's frames to a writer it
+    /// does not have, or by a held reply judged as a put.
+    #[cfg(all(feature = "query-replies-with-final", feature = "codec-response"))]
+    #[test]
+    fn a_held_reply_leaves_at_the_release_of_its_hold() {
+        use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
+        use crate::response_sink::ResponseSink as _;
+        use crate::sample::QosLevel;
+        let session = Session::paced();
+        let raised = session.actions.hold_replies();
+        assert!(raised, "the hold is raised");
+        session.actions.send_reply_parts(ReplyParts {
+            rid: 5,
+            keyexpr: "demo/asked",
+            responder: Some((&[1, 2, 3, 4], 5)),
+            qos: QosLevel::DEFAULT,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: None,
+            kind: PartsKind::Reply {
+                body: PartsBody::Put(b"answer"),
+                encoding: None,
+                timestamp: None,
+                attachment: None,
+                source_info: None,
+            },
+        });
+        assert_eq!(session.written(), 0, "held for the release");
+        assert_eq!(
+            session.wakes(),
+            0,
+            "a held reply begins no hold of the pacing"
+        );
+        session.actions.release_replies(raised);
+        assert_eq!(session.written(), 1, "the release wrote it");
+    }
+}

@@ -5122,6 +5122,14 @@
 "wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_to_a_link_that_writes_inline_marks_its_line:c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_to_a_link_that_writes_inline_marks_its_line:c2f259c3 tx-lend-only" = ""
 
+# Paced batching (`tx-paced-batching`) over a link that counts its writes: the puts a paced
+# session holds inside the quiet floor, the write after its peer spoke, the tail the thread
+# beside it writes, and a held reply (`codec-response`) left to the release of its hold.
+"wz-session-core:session_actions::bundle_tests::paced_batching:::163cd2c9" = "wz-session-core|hook|session_actions::bundle_tests::paced_batching::|"
+"wz-session-core:session_actions::bundle_tests::paced_batching:::163cd2c9 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::paced_batching:::163cd2c9 codec-response" = ""
+"wz-session-core:session_actions::bundle_tests::paced_batching:::163cd2c9 tx-paced-batching" = ""
+
 # `reply-egress-gate`, the egress admission of the replies a session sends: a Response the
 # installed gate denies never reaches the link, one it admits is written, and with the gate
 # taken away it is written unasked. `codec-response` is the reply's codec, `session-unicast`
@@ -5358,6 +5366,11 @@
 "wz-session-core:transport_tx::group_conduit_tests:::3de1c3b1 session-multicast" = ""
 "wz-session-core:transport_tx::group_conduit_tests:::3de1c3b1 storage-profile" = ""
 "wz-session-core:transport_tx::group_conduit_tests:::3de1c3b1 transport-batching" = ""
+
+# The rule of paced batching (`tx-paced-batching`), in a build that sends (`codec-push`).
+"wz-session-core:tx_pace::tests:::4ea179a2" = "wz-session-core|hook|tx_pace::tests::|"
+"wz-session-core:tx_pace::tests:::4ea179a2 codec-push" = ""
+"wz-session-core:tx_pace::tests:::4ea179a2 tx-paced-batching" = ""
 
 # The unicast receive's per-path counts (`rx-in-place`, which the cooperative runtime forwards):
 # a receive built in place starts with none, and each path is counted under its own name. The

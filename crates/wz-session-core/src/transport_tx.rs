@@ -4120,6 +4120,10 @@ pub struct TxConduits<R: SessionRuntime> {
     /// lock may stand for the others.
     #[cfg(feature = "transport-batching")]
     window: R::Word,
+    /// The pacing of the link's window where no writer thread pulls the frames it holds
+    /// (`SessionLinkActions::pace_batching`): beside the windows, which it opens and reads.
+    #[cfg(wz_paced_sends)]
+    pace: crate::tx_pace::TxPace<R>,
     /// A control message was left in the Control conduit's open frame, for the control messages
     /// after it to join, and a message staged on another conduit is to follow that frame out.
     /// Raised by the sender of the control message once it has staged it, lowered under the
@@ -4251,6 +4255,8 @@ impl<R: SessionRuntime> TxConduits<R> {
         Self {
             #[cfg(feature = "transport-batching")]
             window: <R::Word as crate::runtime_cell::WordCell>::new(0),
+            #[cfg(wz_paced_sends)]
+            pace: crate::tx_pace::TxPace::new(),
             #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
             control_open: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             // A blocking sender keeps its conduit while it waits for room (a chain's fragments
@@ -4483,6 +4489,20 @@ impl<R: SessionRuntime> TxConduits<R> {
     #[cfg(all(feature = "transport-batching", feature = "session-unicast"))]
     pub(crate) fn set_auto(&self, auto: bool) {
         self.set_window(WINDOW_LINK, auto);
+    }
+
+    /// The pacing of the link's window.
+    #[cfg(wz_paced_sends)]
+    pub(crate) fn pace(&self) -> &crate::tx_pace::TxPace<R> {
+        &self.pace
+    }
+
+    /// Close the link's window and run `drain`, which sends what it left open, counted as a
+    /// drain under way, so a message staged as it closes either joins a frame the drain reaches
+    /// or sends the frame before itself.
+    #[cfg(wz_paced_sends)]
+    pub(crate) fn close_auto_and_drain(&self, drain: impl FnOnce()) {
+        close_and_drain(&self.window, WINDOW_LINK, drain);
     }
 
     /// Whether the face's read holds its replies ([`WINDOW_REPLIES`]). Gated as the conduit of a

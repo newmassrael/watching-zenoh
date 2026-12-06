@@ -11446,9 +11446,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // frames leave by its stop ([`Self::batch_stop`]), which asks for the flush; a
             // sender that read the window open let go of its conduit before the stop's
             // drain, which waits for each conduit's lock.
+            //
+            // A paced link has no writer to tell: this sender decides whether the frames leave
+            // now (`Self::pace_staged`).
             if !self.tx.conduits.caller_window_open() {
-                if let Some(link) = self.link.tx.hold() {
-                    link.tx_staged();
+                #[cfg(wz_paced_sends)]
+                let paced = self.pace_staged(held);
+                #[cfg(not(wz_paced_sends))]
+                let paced = false;
+                if !paced {
+                    if let Some(link) = self.link.tx.hold() {
+                        link.tx_staged();
+                    }
                 }
             }
         }
@@ -11690,7 +11699,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.tx
                 .conduits
                 .close_and_drain(crate::transport_tx::WINDOW_REPLIES, || {
-                    if !self.tx.conduits.caller_window_open() && !self.tx.conduits.is_auto() {
+                    // A paced link has no writer that pulls what the hold left: the release
+                    // writes it, as on a link with no window of its own.
+                    #[cfg(wz_paced_sends)]
+                    let writer_pulls =
+                        self.tx.conduits.is_auto() && self.tx.conduits.pace().limit_us().is_none();
+                    #[cfg(not(wz_paced_sends))]
+                    let writer_pulls = self.tx.conduits.is_auto();
+                    if !self.tx.conduits.caller_window_open() && !writer_pulls {
                         self.flush_open_batch();
                     }
                 });
@@ -11759,6 +11775,95 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return crate::link::IdleFlush::SenderHeld;
         }
         crate::link::IdleFlush::Drained
+    }
+
+    /// Pace this session's sends with the thread `wake` wakes (`Some`), or stop pacing them
+    /// (`None`): answers whether they are paced now.
+    ///
+    /// Paced, every network message joins its conduit's open frame (the link's window, as
+    /// [`Self::set_auto_batching`] opens it), and its sender writes the open frames at once when
+    /// the link never wrote, wrote at least a quiet floor ago, or heard its peer since it last
+    /// wrote (`tx_pace::writes_now`); otherwise the message stays, and the next message past the
+    /// floor writes it with the frames. The thread is woken where a hold begins and writes what is
+    /// held at the batching time limit ([`Self::flush_paced`]), so this is for a session that
+    /// has such a thread beside the one that steps it and no writer thread of its link's.
+    ///
+    /// Refused, nothing changed, where the session's queue does not batch
+    /// (`TxQueueConf::batching`). Stopping writes what is held, waiting for each conduit, and
+    /// closes the window; a session that was not paced is left as it is.
+    #[cfg(wz_paced_sends)]
+    pub fn pace_batching(&self, wake: Option<core::task::Waker>) -> bool {
+        let pace = self.tx.conduits.pace();
+        match wake {
+            Some(wake) => {
+                if !self.params.tx_queue.batching {
+                    return false;
+                }
+                pace.start(self.params.tx_queue.batching_time_limit_us, wake);
+                self.tx.conduits.set_auto(true);
+                true
+            }
+            None => {
+                if pace.stop() {
+                    self.tx
+                        .conduits
+                        .close_auto_and_drain(|| self.flush_open_batch());
+                }
+                false
+            }
+        }
+    }
+
+    /// The paced session's turn of the thread beside it ([`Self::pace_batching`]): write what
+    /// has been held for the batching time limit. Answers how long, in microseconds, until the
+    /// next turn is owed, or `None` while nothing is held. The write waits for no conduit: one a
+    /// sender holds is left open, and owed again a limit later.
+    ///
+    /// While the caller's window is open nothing is written and nothing owed: the window's stop
+    /// writes what was held before it opened, with its own frames.
+    #[cfg(wz_paced_sends)]
+    pub fn flush_paced(&self) -> Option<u64> {
+        let pace = self.tx.conduits.pace();
+        let limit_us = pace.limit_us()?;
+        let since = pace.held_since()?;
+        if self.tx.conduits.caller_window_open() {
+            pace.end_hold(since);
+            return None;
+        }
+        let now_us = self.clock.now_monotonic_us();
+        let due_us = since.saturating_add(limit_us);
+        if now_us < due_us {
+            return Some(due_us - now_us);
+        }
+        pace.end_hold(since);
+        pace.flushed(now_us);
+        if self.try_flush_open_batch() {
+            return None;
+        }
+        pace.hold_again(now_us);
+        Some(limit_us)
+    }
+
+    /// What a sender owes the paced link once it staged a message (`reply_held`: a reply the
+    /// face's read holds): whether the link is paced, so the sender has nothing to tell its
+    /// writer. A held reply is left to the hold's release ([`Self::release_replies`]), so the
+    /// replies and their `Final` leave in one frame.
+    #[cfg(wz_paced_sends)]
+    fn pace_staged(&self, reply_held: bool) -> bool {
+        let pace = self.tx.conduits.pace();
+        if pace.limit_us().is_none() {
+            return false;
+        }
+        if reply_held {
+            return true;
+        }
+        let now_us = self.clock.now_monotonic_us();
+        let heard_ms = self.link.stamps().last_inbound_at;
+        if pace.staged(now_us, heard_ms) == crate::tx_pace::Staged::Write {
+            // A conduit another sender holds is left open: that sender judges after it.
+            let _ = self.try_flush_open_batch();
+        }
+        true
     }
 
     /// R311jq — typed chokepoint entries: each hands its per-type body

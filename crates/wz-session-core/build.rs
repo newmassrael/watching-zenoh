@@ -211,4 +211,25 @@ fn main() {
     if egress_gate && on("CARGO_FEATURE_EGRESS_QOS_OVERWRITE") {
         println!("cargo:rustc-cfg=wz_egress_qos");
     }
+    // Whether a session's sends are paced (`tx-paced-batching`, `SessionLinkActions::pace_batching`):
+    // the switch in a build that sends a network message, whose dispatch is what judges each
+    // message staged. A build that sends none has nothing to pace and compiles none of it.
+    println!("cargo:rustc-check-cfg=cfg(wz_paced_sends)");
+    let sends = [
+        "CARGO_FEATURE_CODEC_PUSH",
+        "CARGO_FEATURE_CODEC_REQUEST",
+        "CARGO_FEATURE_CODEC_RESPONSE",
+        "CARGO_FEATURE_CODEC_RESPONSE_FINAL",
+        "CARGO_FEATURE_DECLARE_KEYEXPR",
+        "CARGO_FEATURE_DECLARE_SUBSCRIBER",
+        "CARGO_FEATURE_DECLARE_QUERYABLE",
+        "CARGO_FEATURE_DECLARE_TOKEN",
+        "CARGO_FEATURE_DECLARE_INTEREST",
+        "CARGO_FEATURE_LIVELINESS_TOKEN",
+    ]
+    .into_iter()
+    .any(on);
+    if on("CARGO_FEATURE_TX_PACED_BATCHING") && sends {
+        println!("cargo:rustc-cfg=wz_paced_sends");
+    }
 }
