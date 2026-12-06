@@ -235,7 +235,8 @@ impl CPlane {
     }
 
     /// Send a chunk of shared memory: the descriptor where a face negotiated shared memory, for a
-    /// chunk this runtime mapped; any other chunk goes as its bytes.
+    /// chunk this runtime mapped; any other chunk goes as its bytes. The tokio engine's registry
+    /// sends it; the cooperative engine is asked through the port, as a put of a chunk is.
     #[cfg(feature = "zenoh-c-shared-memory")]
     fn publish_shm(
         &self,
@@ -247,9 +248,20 @@ impl CPlane {
             .into_any()
             .downcast::<wz_shm_host::shm_buffer::IssuedBuffer>()
         {
+            #[cfg(feature = "engine-tokio")]
             Ok(chunk) => self
                 .shared
                 .publish_shm_all(keyexpr, chunk, options)
+                .map_err(|_| PublishError::ExceedsCapacity),
+            #[cfg(feature = "os-host")]
+            Ok(chunk) => self
+                .engine
+                .publish_shm_on_wire_all(
+                    keyexpr,
+                    &WireKey::literal(),
+                    wz_shm_host::shm_buffer::IssuedBuffer::into_send_handle(chunk),
+                    options,
+                )
                 .map_err(|_| PublishError::ExceedsCapacity),
             Err(_) => self.publish(keyexpr, payload.bytes(), options),
         }

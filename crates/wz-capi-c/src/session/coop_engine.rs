@@ -10,13 +10,9 @@
 //! the host's sockets and clock, and its read task starts with the open, as zenoh-c's runtime
 //! drives a session from its open.
 
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::thread::JoinHandle;
-use std::time::Duration;
-
 use wz_capi_coop::arena::ArenaRefused;
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
-use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, LeaseBesideRead, OpenError};
+use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError};
 use wz_open_plan::open_plan::{OpenPlan, OpenRefusal};
 #[cfg(feature = "scout")]
 use wz_open_plan::scouting_plan::ScoutingPlan;
@@ -457,69 +453,6 @@ pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
 /// woken by its links and timers); this is the cooperative engine's own, the one its tests and
 /// zenoh-pico's socket timeout run with.
 const READ_WAIT_MS: u32 = 100;
-
-/// The thread that sends a session's keep-alives beside its read (`CoopEngine::lease_turn`), as
-/// upstream zenoh's transmit task sends a link's KeepAlive apart from the receive task that calls
-/// the callbacks (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message:
-/// TransportMessage = KeepAlive.into();`): a callback that blocks past the lease leaves the peers
-/// hearing the session. It ends when it is stopped, or when the session it turns is closed.
-struct LeaseTask {
-    /// Whether the task is to end, and the condition its wait between turns is woken on.
-    stop: Arc<(Mutex<bool>, Condvar)>,
-    thread: Mutex<Option<JoinHandle<()>>>,
-}
-
-impl LeaseTask {
-    /// Start the turns of the keep-alives of `engine`'s session, or `None` where the host gives
-    /// no thread.
-    fn start(engine: EngineHold) -> Option<Self> {
-        let stop = Arc::new((Mutex::new(false), Condvar::new()));
-        let told = Arc::clone(&stop);
-        let thread = std::thread::Builder::new()
-            .name("wz-lease".to_owned())
-            .spawn(move || {
-                let (stopped, woken) = &*told;
-                // A refused turn is a closed session, which owes no keep-alive any more.
-                while let Ok(turn) = engine.lease_turn() {
-                    let wait = Duration::from_millis(turn.next_in_ms.max(1));
-                    let held = stopped.lock().unwrap_or_else(PoisonError::into_inner);
-                    let (held, _) = woken
-                        .wait_timeout_while(held, wait, |stopped| !*stopped)
-                        .unwrap_or_else(PoisonError::into_inner);
-                    if *held {
-                        break;
-                    }
-                }
-            })
-            .ok()?;
-        Some(Self {
-            stop,
-            thread: Mutex::new(Some(thread)),
-        })
-    }
-
-    /// End the turns and wait for the thread to have ended, so no keep-alive is sent once this
-    /// returns. Stopping a stopped task is nothing.
-    fn stop(&self) {
-        let (stopped, woken) = &*self.stop;
-        *stopped.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        woken.notify_all();
-        let thread = self
-            .thread
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(thread) = thread {
-            let _ = thread.join();
-        }
-    }
-}
-
-impl Drop for LeaseTask {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
 
 /// What the slot of a session holds: the engine's drive of the session, which closes it when it
 /// is dropped.
@@ -1142,7 +1075,7 @@ fn open_planned(
     drive.start_read_task().map_err(|_| NotOpened::ReadTask)?;
     // The keep-alives start with the read, beside it, where the session sends them there.
     let lease = lease
-        .map(|_| LeaseTask::start(drive.engine_hold().clone()).ok_or(NotOpened::LeaseTask))
+        .map(|_| drive.start_lease_task().ok_or(NotOpened::LeaseTask))
         .transpose()?;
     Ok(SessionHandle {
         lease,
@@ -6981,6 +6914,172 @@ mod tests {
                 .in_shm
                 .store(in_shm, std::sync::atomic::Ordering::SeqCst);
             hear(sample, (&heard.heard as *const Heard).cast_mut().cast());
+        }
+    }
+
+    /// A chunk of shared memory put through an advanced publisher of a client of the engine reaches
+    /// a peer that reads shared memory as the chunk, which the peer's subscriber is handed as shared
+    /// memory; the peer is opened over the process's client storage, as the put test below opens
+    /// it. The CONTROL is a put of plain bytes through the same publisher, handed as its bytes.
+    /// Turned red by an advanced publisher that sends a chunk as its bytes on this engine
+    /// (`CPlane::publish_shm` reaching no descriptor).
+    #[cfg(all(
+        feature = "advanced",
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    #[test]
+    fn a_chunk_put_through_an_advanced_publisher_reaches_a_peer_as_shared_memory() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_closure_sample_t, z_moved_session_t, z_moved_subscriber_t,
+            z_owned_bytes_t, z_owned_closure_sample_t, z_view_keyexpr_t,
+        };
+        use crate::advanced::{
+            ze_advanced_publisher_loan, ze_advanced_publisher_options_default,
+            ze_advanced_publisher_options_t, ze_advanced_publisher_put,
+            ze_declare_advanced_publisher, ze_moved_advanced_publisher_t,
+            ze_owned_advanced_publisher_t, ze_undeclare_advanced_publisher,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::shm::*;
+        use std::sync::atomic::Ordering::SeqCst;
+
+        const CHUNK: usize = 32;
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static HeardShm = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let mut storage: z_owned_shm_client_storage_t = std::mem::zeroed();
+            z_ref_shm_client_storage_global(&mut storage);
+            let (code, mut peer) = open_stating_by(
+                &[
+                    ("mode", "\"peer\"".to_owned()),
+                    ("listen/endpoints", endpoint.clone()),
+                ],
+                |session, config| {
+                    z_open_with_custom_shm_clients(
+                        session,
+                        config,
+                        z_shm_client_storage_loan(&storage),
+                    )
+                },
+            );
+            assert_eq!(code, Z_OK, "the peer listens over the storage it was given");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+
+            let key = CString::new("wz/coop/advanced/shm").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut closure,
+                Some(hear_shm),
+                None,
+                (heard as *const HeardShm).cast_mut().cast(),
+            );
+            let mut subscriber: crate::abi::z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                crate::sub::z_declare_subscriber(
+                    z_session_loan(&peer),
+                    &mut subscriber,
+                    ke,
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+
+            let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
+            ze_advanced_publisher_options_default(&mut options);
+            let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
+            assert_eq!(
+                ze_declare_advanced_publisher(
+                    z_session_loan(&client),
+                    &mut publisher,
+                    ke,
+                    &mut options
+                ),
+                Z_OK
+            );
+            let loaned = ze_advanced_publisher_loan(&publisher);
+            let put = |mut payload: z_owned_bytes_t| {
+                ze_advanced_publisher_put(
+                    loaned,
+                    (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+                    std::ptr::null_mut(),
+                )
+            };
+            assert!(
+                send_until_heard(&heard.heard, || put(payload_of(16))),
+                "a put of bytes"
+            );
+            assert_eq!(heard.heard.bytes.load(SeqCst), 16);
+            assert!(
+                !heard.in_shm.load(SeqCst),
+                "CONTROL: bytes are handed as bytes"
+            );
+
+            let mut provider = z_owned_shm_provider_t::null_value();
+            assert_eq!(z_shm_provider_default_new(&mut provider, 4096), Z_OK);
+            let chunk = || {
+                let mut alloc: z_buf_layout_alloc_result_t = std::mem::zeroed();
+                z_shm_provider_alloc(&mut alloc, z_shm_provider_loan(&provider), CHUNK);
+                assert_eq!(alloc.status, ZC_BUF_LAYOUT_ALLOC_STATUS_OK);
+                std::ptr::write_bytes(
+                    z_shm_mut_data_mut(z_shm_mut_loan_mut(&mut alloc.buf)),
+                    b'c',
+                    CHUNK,
+                );
+                let mut payload = z_owned_bytes_t::null_value();
+                assert_eq!(
+                    z_bytes_from_shm_mut(
+                        &mut payload,
+                        &mut alloc.buf as *mut z_owned_shm_mut_t as *mut z_moved_shm_mut_t,
+                    ),
+                    Z_OK
+                );
+                payload
+            };
+            // A put of bytes sent before the subscriber was heard may still be on its way: the
+            // chunk is the sample of its length, and nothing sent before it follows it on the link.
+            let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while heard.heard.bytes.load(SeqCst) != CHUNK {
+                assert!(std::time::Instant::now() < stall, "a put of a chunk");
+                assert_eq!(put(chunk()), Z_OK);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(
+                heard.in_shm.load(SeqCst),
+                "the chunk is handed as shared memory"
+            );
+
+            assert_eq!(
+                ze_undeclare_advanced_publisher(
+                    (&mut publisher as *mut ze_owned_advanced_publisher_t)
+                        .cast::<ze_moved_advanced_publisher_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut subscriber as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_shm_provider_drop((&mut provider as *mut z_owned_shm_provider_t).cast());
+            z_shm_client_storage_drop((&mut storage as *mut z_owned_shm_client_storage_t).cast());
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
     }
 
