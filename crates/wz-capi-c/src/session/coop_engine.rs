@@ -1099,6 +1099,82 @@ mod tests {
         );
     }
 
+    /// A peer opened by `z_open` that listens on the loopback and states `group`, on a port of
+    /// its own, for its scouting group by the loopback interface; and the open of a client with no
+    /// endpoint to dial that scouts the same group for `timeout_ms`. `check` reads the peer's
+    /// open code and the client's open while the peer is still open.
+    #[cfg(feature = "scout")]
+    fn a_client_scouts_for_a_peer(
+        group: &str,
+        timeout_ms: &str,
+        check: impl FnOnce(ZResult, Result<SessionHandle, NotOpened>),
+    ) {
+        let address = format!("\"{group}:{}\"", wz_runtime_tokio_test_support::free_port());
+        let listen = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        // SAFETY: the session is a local of the test's, dropped by move.
+        let (code, mut peer) = unsafe {
+            open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", listen),
+                ("scouting/multicast/address", address.clone()),
+                ("scouting/multicast/interface", "\"127.0.0.1\"".to_owned()),
+            ])
+        };
+        check(
+            code,
+            open_config(
+                stating(&[
+                    ("mode", "\"client\""),
+                    ("scouting/multicast/address", address.as_str()),
+                    ("scouting/multicast/interface", "\"127.0.0.1\""),
+                    ("scouting/timeout", timeout_ms),
+                ]),
+                NO_SHM_CLIENTS,
+            ),
+        );
+        // SAFETY: the session is the test's own, dropped once.
+        unsafe {
+            z_session_drop(
+                (&mut peer as *mut z_owned_session_t).cast::<crate::abi::z_moved_session_t>(),
+            )
+        };
+    }
+
+    /// A peer of a build that answers Scouts (`peer`) is found on its scouting group, as zenoh's
+    /// peer is: a client with no endpoint to dial that scouts the group opens to it. Turned red by
+    /// a session that leaves its group unanswered, whose client's lookup waits out its timeout.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_client_finds_a_peer_that_answers_its_scouting_group() {
+        a_client_scouts_for_a_peer("239.255.77.34", "5000", |code, found| {
+            assert_eq!(code, Z_OK, "the peer opens");
+            let found = found.expect("the client opens to the peer that answered");
+            assert_eq!(found.peer_identities().len(), 1);
+        });
+    }
+
+    /// A build without `peer` (`scout` alone) answers no Scout: a peer its test build's engine
+    /// opens, its document's `listen` key on as every default one is, is not refused for the key
+    /// and is found by nobody, so the client's lookup fails its open after the timeout. The
+    /// CONTROL is the build with it, whose client opens to the peer
+    /// (`a_client_finds_a_peer_that_answers_its_scouting_group`). Turned red by a session that
+    /// answers where its build carries no answer, or by an open refused for the key.
+    #[cfg(all(feature = "scout", not(feature = "peer")))]
+    #[test]
+    fn a_peer_of_a_build_without_peer_answers_no_scout() {
+        a_client_scouts_for_a_peer("239.255.77.35", "300", |code, found| {
+            assert_eq!(
+                code, Z_OK,
+                "CONTROL: the test build's engine opens the peer"
+            );
+            let refused = found.err();
+            assert!(matches!(refused, Some(NotOpened::NoneFound)), "{refused:?}");
+        });
+    }
+
     /// Through the door: a refused open leaves the slot a gravestone, which reads as closed and
     /// drops as nothing, and no slot or no config is `Z_ENULL` with the config left to its
     /// owner. The refusal is a client's with nothing to dial, which every build of this engine
