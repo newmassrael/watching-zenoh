@@ -928,7 +928,7 @@ files::decl_watch_doors::"
     # not for one it is inside of (`held_tick::tests::`).
     "wz-session-core|hook|held-tick|held_tick::tests::"
     # A node's book of its links where two to one node both ran the multilink extension.
-    "wz-session-core|hook|link-admission,transport-multilink|link_admission::tests::"
+    "wz-session-core|hook|link-admission,transport-multilink|link_admission::book_tests::links_that_both_ran"
     # The platform's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host
     # library without `std` runs its read task and holds its locks on: a test build with `std`
     # compiles the module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's
