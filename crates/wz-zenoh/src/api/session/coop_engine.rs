@@ -25,7 +25,7 @@ use zenoh_result::ZResult;
 
 use super::{
     open_document, port_glue, query_glue, GetsOwner, LivelinessRequest, LivelinessSubscription,
-    Publication, QueryRequest, QueryableDeclaration, Subscription,
+    Publication, PublisherDeclaration, QueryRequest, QueryableDeclaration, Subscription,
 };
 #[cfg(feature = "unstable")]
 use crate::api::info::FaceSink;
@@ -345,6 +345,45 @@ impl CoopSession {
         )
         .map_err(|refused| zerror!("the engine refused a subscriber: {refused}"))?;
         self.keep_row(declared.id, "subscriber")
+    }
+
+    /// Declare the publisher `publisher` says: the engine keeps a filter of the subscribers
+    /// matching its key, the session's own counted unless the publisher writes to its peers alone,
+    /// and asks the peers behind its links for theirs as upstream's declaration does, unless the
+    /// publisher writes to the session itself. Its data goes by the put path, each put stating its
+    /// own links, retry and form. The id is released by [`Self::undeclare_publisher`].
+    pub(super) fn declare_publisher(&self, publisher: PublisherDeclaration<'_>) -> ZResult<Id> {
+        let PublisherDeclaration {
+            key,
+            scope,
+            suffix,
+            destination,
+            links,
+            retry: _,
+            atomic: _,
+        } = publisher;
+        let wire = port_glue::wire_key_of(scope, suffix.clone());
+        let declared = SessionApi::declare_write_filter_on_link_set(
+            self.drive.engine_ref(),
+            wz_capi_port::FilterOrder {
+                plane: wz_capi_port::FilterPlane::Subscribers,
+                keyexpr: key,
+                wire: &wire,
+                ask: port_glue::interest_ask(scope, suffix.as_deref(), destination),
+                count_local: destination != crate::api::sample::Locality::Remote,
+                schema: None,
+            },
+            links,
+        )
+        .map_err(|refused| zerror!("the engine refused a publisher: {refused}"))?;
+        // A filter's id is the 32 bits an `Id` holds.
+        Ok(declared.id)
+    }
+
+    /// Let go of the publisher `id`: the engine retracts its interest once no other publisher on
+    /// the key holds it.
+    pub(super) fn undeclare_publisher(&self, id: Id) {
+        SessionApi::undeclare_write_filter(self.drive.engine_ref(), id);
     }
 
     /// Answer the queries for what `queryable` says through the engine, until
@@ -745,10 +784,76 @@ mod tests {
             panic!("a querier is refused");
         };
         assert!(refused.to_string().contains("a querier"), "{refused}");
-        let Err(refused) = session.declare_publisher("lab/a").wait() else {
-            panic!("a publisher is refused");
-        };
-        assert!(refused.to_string().contains("a publisher"), "{refused}");
+    }
+
+    /// A publisher's put and delete reach the other session's subscriber, a put of a publisher
+    /// that writes to its own session alone reaches that session's subscriber and not the peer's,
+    /// and an undeclared publisher is one the session no longer holds. Turned red by a publisher
+    /// the engine does not declare, or a publisher's put that does not keep its destination.
+    #[test]
+    fn a_publishers_data_reaches_the_subscribers_its_destination_names() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let key = "lab/coop/published";
+        let (callback, received) = heard();
+        let _subscriber = listener
+            .declare_subscriber(key)
+            .callback(callback)
+            .wait()
+            .expect("declares");
+        let publisher = dialler.declare_publisher(key).wait().expect("declares");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut first = None;
+        while first.is_none() && Instant::now() < deadline {
+            publisher.put("one").wait().expect("puts");
+            first = received.recv_timeout(Duration::from_millis(100)).ok();
+        }
+        assert_eq!(first.as_deref(), Some(format!("{key} Put one").as_str()));
+        publisher.delete().wait().expect("deletes");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut deleted = false;
+        while !deleted && Instant::now() < deadline {
+            if let Ok(heard) = received.recv_timeout(Duration::from_millis(100)) {
+                deleted = heard == format!("{key} Delete ");
+            }
+        }
+        assert!(deleted, "the publisher's delete reached the subscriber");
+
+        let own = "lab/coop/own";
+        let (own_callback, own_received) = heard();
+        let _own = dialler
+            .declare_subscriber(own)
+            .callback(own_callback)
+            .wait()
+            .expect("declares");
+        let (peer_callback, peer_received) = heard();
+        let _peer = listener
+            .declare_subscriber(own)
+            .callback(peer_callback)
+            .wait()
+            .expect("declares");
+        let local = dialler
+            .declare_publisher(own)
+            .allowed_destination(crate::sample::Locality::SessionLocal)
+            .wait()
+            .expect("declares");
+        local.put("here").wait().expect("puts");
+        assert_eq!(
+            next_heard(&own_received).as_deref(),
+            Some(format!("{own} Put here").as_str())
+        );
+        assert_eq!(
+            peer_received.recv_timeout(Duration::from_millis(500)).ok(),
+            None,
+            "a session-local publisher's put reached a peer"
+        );
+        publisher.undeclare().wait().expect("undeclares");
+        local.undeclare().wait().expect("undeclares");
     }
 
     /// What a subscriber's callback is handed, as `key kind payload`, and the receiver it is sent

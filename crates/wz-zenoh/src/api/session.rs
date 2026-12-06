@@ -1351,7 +1351,7 @@ impl Engine {
                     atomic: _,
                 } = publisher;
                 let wire = port_glue::wire_key_of(scope, suffix.clone());
-                let ask = tokio_engine::interest_of(scope, suffix, destination);
+                let ask = port_glue::interest_ask(scope, suffix.as_deref(), destination);
                 let id = state
                     .shared
                     .as_engine()
@@ -1359,7 +1359,7 @@ impl Engine {
                         wz_capi_core::faces::FilterPlane::Subscribers,
                         key,
                         &wire,
-                        ask.as_ref().map(|form| form.as_ask()),
+                        ask,
                         destination != Locality::Remote,
                         None,
                     )
@@ -1566,7 +1566,7 @@ impl Engine {
                     peer: _,
                 } = querier;
                 let wire = port_glue::wire_key_of(scope, suffix.clone());
-                let ask = tokio_engine::interest_of(scope, suffix, destination);
+                let ask = port_glue::interest_ask(scope, suffix.as_deref(), destination);
                 // Which queryables count for the matching of the querier depends on the target
                 // of each query, which the matching slice reads when it asks (slice Z4).
                 let id = state
@@ -1578,7 +1578,7 @@ impl Engine {
                         },
                         key,
                         &wire,
-                        ask.as_ref().map(|form| form.as_ask()),
+                        ask,
                         destination != Locality::Remote,
                         None,
                     )
@@ -2173,11 +2173,13 @@ impl Engine {
         self.coop().undeclare_subscriber(id)
     }
 
-    fn declare_publisher(&self, _publisher: PublisherDeclaration<'_>) -> ZResult<Id> {
-        Err(coop_engine::not_carried("a publisher"))
+    fn declare_publisher(&self, publisher: PublisherDeclaration<'_>) -> ZResult<Id> {
+        self.coop().declare_publisher(publisher)
     }
 
-    fn undeclare_publisher(&self, _id: Id) {}
+    fn undeclare_publisher(&self, id: Id) {
+        self.coop().undeclare_publisher(id)
+    }
 
     fn declare_queryable(&self, queryable: QueryableDeclaration<'_>) -> ZResult<Id> {
         self.coop().declare_queryable(queryable)
@@ -2622,10 +2624,9 @@ mod tokio_engine {
     use wz_capi_core::runtime::{
         qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
         reply_sink::ReplyRef,
-        session::InterestForm,
     };
     use wz_capi_port::MatchingSink;
-    use zenoh_protocol::core::{ExprId, WhatAmI};
+    use zenoh_protocol::core::WhatAmI;
     use zenoh_result::ZResult;
 
     use super::{Arc, Publication, QueryRequest};
@@ -2635,7 +2636,6 @@ mod tokio_engine {
         cancellation::SyncGroupNotifier,
         handlers::{Callback, Ordered},
         matching::{MatchingStatus, MatchingStatusType},
-        sample::Locality,
         Id,
     };
 
@@ -2778,21 +2778,6 @@ mod tokio_engine {
                 },
             ),
         }
-    }
-
-    /// How the peers are asked for the subscribers matching a publisher's key, or `None` when the
-    /// publisher writes to the session itself and nobody is asked. Upstream asks for the key as
-    /// the wire names it, once and for the future, with no aggregation.
-    pub(super) fn interest_of(
-        scope: ExprId,
-        suffix: Option<String>,
-        destination: Locality,
-    ) -> Option<InterestForm> {
-        (destination != Locality::SessionLocal).then_some(InterestForm {
-            mapping_id: scope,
-            suffix,
-            aggregate: false,
-        })
     }
 
     /// Put or delete `publication` on a router node, which publishes a payload (a put) with a
@@ -14023,24 +14008,6 @@ mod tests {
                 .wait()
                 .expect_err("not a key");
             assert!(error.to_string().contains("demo//bad"), "{error}");
-        }
-
-        #[test]
-        fn the_peers_are_asked_for_the_subscribers_of_a_key_unless_the_publisher_stays_in_the_session(
-        ) {
-            use super::super::tokio_engine::interest_of;
-
-            for destination in [Locality::Any, Locality::Remote] {
-                let ask = interest_of(7, Some("leaf".to_owned()), destination)
-                    .expect("the peers are asked");
-                assert_eq!(ask.mapping_id, 7);
-                assert_eq!(ask.suffix.as_deref(), Some("leaf"));
-                assert!(!ask.aggregate, "upstream asks for no aggregation");
-            }
-            assert!(
-                interest_of(7, None, Locality::SessionLocal).is_none(),
-                "nobody is asked for a publisher that writes to the session itself"
-            );
         }
 
         #[test]

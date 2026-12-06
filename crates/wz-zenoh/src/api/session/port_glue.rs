@@ -9,6 +9,7 @@
 
 use wz_capi_port::{FanoutError, SharedLivelinessFn, SubscriberSink, WireKey};
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+use wz_session_core::declare_form::InterestAsk;
 #[cfg(feature = "unstable")]
 use wz_session_core::reliability::Reliability as EngineReliability;
 #[cfg(feature = "unstable")]
@@ -244,6 +245,22 @@ pub(super) fn wire_key_of(scope: ExprId, suffix: Option<String>) -> WireKey {
     } else {
         WireKey::aliased(scope, suffix)
     }
+}
+
+/// How the peers are asked for the entities matching the key of a publisher or a querier that is
+/// `suffix` after the declaration `scope`, or `None` when it writes to the session itself and
+/// nobody is asked. Upstream asks for the key as the wire names it, once and for the future, with
+/// no aggregation.
+pub(super) fn interest_ask(
+    scope: ExprId,
+    suffix: Option<&str>,
+    destination: Locality,
+) -> Option<InterestAsk<'_>> {
+    (destination != Locality::SessionLocal).then_some(InterestAsk {
+        mapping_id: scope,
+        suffix,
+        aggregate: false,
+    })
 }
 
 /// The locality of the engine that is `locality`.
@@ -672,6 +689,28 @@ pub(super) fn face_sink(sink: FaceSink) -> FaceEventSink {
             }
         },
     ))
+}
+
+#[cfg(test)]
+mod interest_tests {
+    use super::*;
+
+    /// The peers are asked for the entities of the key as the wire names it, with no aggregation,
+    /// unless the entity writes to the session itself. Turned red by an ask made for a session-local
+    /// publisher, or one that renames the key or aggregates.
+    #[test]
+    fn the_peers_are_asked_for_a_key_unless_the_entity_stays_in_the_session() {
+        for destination in [Locality::Any, Locality::Remote] {
+            let ask = interest_ask(7, Some("leaf"), destination).expect("the peers are asked");
+            assert_eq!(ask.mapping_id, 7);
+            assert_eq!(ask.suffix, Some("leaf"));
+            assert!(!ask.aggregate, "upstream asks for no aggregation");
+        }
+        assert!(
+            interest_ask(7, None, Locality::SessionLocal).is_none(),
+            "nobody is asked for an entity that writes to the session itself"
+        );
+    }
 }
 
 #[cfg(test)]
