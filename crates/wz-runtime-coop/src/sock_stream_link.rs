@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The session's links over a connected socket of a family other than IP's, written once for
+//! every such family, and the stack that opens them beside the links of another.
+//!
+//! A family ([`SockFamilyOpen`]) says which locators are its own, connects to one, listens on
+//! one and names the two ends of each connection as upstream's link of the family names them; its
+//! sockets ([`FamilySocket`]) and listeners ([`FamilyListen`]) are a platform's. The rest is
+//! here: the batches cross the socket as over any stream, behind their length, through the stream
+//! link ([`StreamFlow`](crate::stream_link::StreamFlow)) over a [`SockStream`], and the links are
+//! placed by the stack they stand beside as its own stream links ([`PlacesStream`]).
+
+use alloc::string::String;
+use core::ffi::c_int;
+use core::fmt::Debug;
+use core::marker::PhantomData;
+
+use wz_session_core::group_locator::GroupLocator;
+use wz_session_core::link::LostCause;
+use wz_session_core::transport_refusal::LinkOpenError;
+
+use crate::erased_socket::HoldsSocket;
+use crate::ip_link::{PlacesStream, WrappedShape};
+use crate::link_cells::{CellRc, CountKind, OneTask};
+use crate::session_drive::{
+    LinkListener, ListenerBeside, Locator, OpenedLink, SessionLinks, WaitOn,
+};
+use crate::stream_link::{SockFamily, StreamEnds, StreamFlow, StreamSocket};
+
+/// One connected socket of a family, as a platform reads and writes it: what a [`SockStream`]
+/// holds. Only the one thread that drives the link touches it.
+pub trait FamilySocket: Sized {
+    /// Why a call failed, as the platform reports it. `Copy`, because a link keeps the last
+    /// failure for the deploy to report.
+    type Error: Copy + Debug;
+
+    /// Whether [`Self::write`] returns without waiting ([`StreamSocket::WRITES_NOW`]).
+    const WRITES_NOW: bool = false;
+
+    /// What a link ended by `error` lost its link for ([`StreamSocket::lost_cause_of`]).
+    fn lost_cause_of(error: &Self::Error) -> LostCause {
+        let _ = error;
+        LostCause::OsError(0)
+    }
+
+    /// Write `bytes` as far as the socket takes them ([`StreamSocket::write`]).
+    fn write(&self, bytes: &[u8]) -> Result<usize, Self::Error>;
+
+    /// Read what is queued into `buf` without blocking ([`StreamSocket::try_read`]).
+    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Self::Error>;
+
+    /// Block until bytes are queued or `timeout_ms` has passed ([`StreamSocket::wait_readable`]).
+    fn wait_readable(&self, timeout_ms: c_int);
+
+    /// Wait up to `timeout_us` microseconds for room ([`StreamSocket::wait_writable`]).
+    fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
+        let _ = timeout_us;
+        (true, 0)
+    }
+
+    /// End the connection both ways ([`StreamSocket::shutdown`]).
+    fn shutdown(&self);
+
+    /// What a thread other than the link's waits on for the socket's input; `None` when the
+    /// platform gives none.
+    fn input_wait(&self) -> Option<WaitOn> {
+        None
+    }
+
+    /// What a thread other than the link's waits on for room: by default the handle
+    /// [`Self::input_wait`] names.
+    fn room_wait(&self) -> Option<WaitOn> {
+        self.input_wait()
+    }
+}
+
+/// The accepting end of a family's address, as a platform holds it.
+pub trait FamilyListen {
+    /// The socket an accept yields.
+    type Socket: FamilySocket;
+
+    /// The connection waiting on the listener, taken without blocking: `Ok(None)` when none
+    /// waits. [`LinkOpenError::Exhausted`] when the platform had no descriptor to give it,
+    /// [`LinkOpenError::Unsupported`] when the listener itself is broken.
+    fn accept(&self) -> Result<Option<Self::Socket>, LinkOpenError>;
+
+    /// What a thread other than the one that accepts waits on for a connection; `None` when the
+    /// platform gives none.
+    fn input_wait(&self) -> Option<WaitOn> {
+        None
+    }
+}
+
+/// The names of a connected socket's two ends, each the text its locator is written with after
+/// its family's scheme.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SockEnds {
+    /// This end's name.
+    pub local: String,
+    /// The peer's.
+    pub peer: String,
+}
+
+/// A family of sockets the session's links run over, as a stack holds it: which locators are its
+/// own, how it connects to and listens at one, and how it names a connection's ends.
+pub trait SockFamilyOpen {
+    /// What a link of the family is dialled at and a listener holds: its locator's part.
+    type At: Copy;
+    /// The socket this family connects.
+    type Socket: FamilySocket;
+    /// The listener this family opens, which yields the same socket.
+    type Listener: FamilyListen<Socket = Self::Socket>;
+
+    /// The family, as the ends of its links report it.
+    const FAMILY: SockFamily;
+
+    /// The part of `locator` a link of the family is dialled or listened at, or `None` for a
+    /// locator of another kind.
+    fn at(locator: Locator) -> Option<Self::At>;
+
+    /// The locator of `at`.
+    fn locator(at: Self::At) -> Locator;
+
+    /// Connect to `at`: the socket and the names of its ends.
+    fn connect(&self, at: Self::At) -> Result<(Self::Socket, SockEnds), LinkOpenError>;
+
+    /// Listen at `at`: the listener and where it holds, which names what `at` left to the
+    /// platform to choose.
+    fn listen(&self, at: Self::At) -> Result<(Self::Listener, Self::At), LinkOpenError>;
+
+    /// The names of the ends of `socket`, accepted by a listener that holds `at`; `None` when
+    /// the platform cannot tell the peer's, which is a connection that gave up.
+    fn accepted(&self, at: Self::At, socket: &Self::Socket) -> Option<SockEnds>;
+}
+
+/// A connected socket and the names of its two ends, as the link reports them.
+pub struct SockStream<T> {
+    socket: T,
+    family: SockFamily,
+    ends: SockEnds,
+}
+
+impl<T: FamilySocket> StreamSocket for SockStream<T> {
+    type Error = T::Error;
+
+    const WRITES_NOW: bool = T::WRITES_NOW;
+
+    fn lost_cause_of(error: &T::Error) -> LostCause {
+        T::lost_cause_of(error)
+    }
+
+    fn ends(&self) -> StreamEnds<'_> {
+        StreamEnds::Socket {
+            family: self.family,
+            local: &self.ends.local,
+            peer: &self.ends.peer,
+        }
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<usize, T::Error> {
+        self.socket.write(bytes)
+    }
+
+    fn wait_readable(&self, timeout_ms: c_int) {
+        self.socket.wait_readable(timeout_ms);
+    }
+
+    fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
+        self.socket.wait_writable(timeout_us)
+    }
+
+    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, T::Error> {
+        self.socket.try_read(buf)
+    }
+
+    fn shutdown(&self) {
+        self.socket.shutdown();
+    }
+
+    fn input_wait(&self) -> Option<WaitOn> {
+        self.socket.input_wait()
+    }
+
+    fn room_wait(&self) -> Option<WaitOn> {
+        self.socket.room_wait()
+    }
+}
+
+/// The link over a socket, as a stack of the heap profile holds it: placed by the stack the
+/// family's links wrap as its own stream link ([`PlacesStream`]).
+pub type SockDriver<P, N> = StreamFlow<P, <N as CountKind>::Flag>;
+
+/// The accepting end of a family's address: the platform's listener, each connection it takes
+/// made a link of its own, placed by the stack `T` the family's links wrap.
+pub struct SockStreamListener<F: SockFamilyOpen, T, N: CountKind> {
+    family: F,
+    at: F::At,
+    shape: WrappedShape<N>,
+    listener: F::Listener,
+    placing: PhantomData<fn() -> T>,
+}
+
+impl<F, T, N> LinkListener<T::Pump, N> for SockStreamListener<F, T, N>
+where
+    F: SockFamilyOpen,
+    F::Socket: 'static,
+    <N as CountKind>::Flag: HoldsSocket<SockStream<F::Socket>>,
+    T: PlacesStream<N>,
+    N: CountKind,
+{
+    fn local(&self) -> Locator {
+        F::locator(self.at)
+    }
+
+    fn accept(&self) -> Result<Option<OpenedLink<T::Pump, N>>, LinkOpenError> {
+        let Some(socket) = self.listener.accept()? else {
+            return Ok(None);
+        };
+        let Some(ends) = self.family.accepted(self.at, &socket) else {
+            return Ok(None);
+        };
+        let stream = SockStream {
+            socket,
+            family: F::FAMILY,
+            ends,
+        };
+        self.shape.link::<_, T>(stream).map(Some)
+    }
+
+    fn input_wait(&self) -> Option<WaitOn> {
+        self.listener.input_wait()
+    }
+}
+
+/// The links of the stack `S` and the links of the family `F` beside them: a locator of the
+/// family is dialled and listened on here, any other is the stack's. The family's links take
+/// their buffers and cells from what the session lends the stack, and are placed by the stack as
+/// its own stream links ([`PlacesStream`]). `N` is how the sessions they serve count the handles
+/// on a link, as `S`'s sessions do.
+pub struct SockStreamLinks<S, F, N: CountKind = OneTask> {
+    pub(crate) links: S,
+    pub(crate) family: F,
+    pub(crate) shape: WrappedShape<N>,
+}
+
+impl<S, F: SockFamilyOpen> SockStreamLinks<S, F> {
+    /// The links of `links`, and the links of `family` beside them.
+    pub fn over(links: S, family: F) -> Self {
+        Self {
+            links,
+            family,
+            shape: WrappedShape::default(),
+        }
+    }
+}
+
+impl<S, F: SockFamilyOpen, N: CountKind> SockStreamLinks<S, F, N> {
+    /// The same links, for sessions that count the handles on a link as `M` does, over `links`,
+    /// the stack's links counted so: asked before a session is opened over them, which is when it
+    /// lends them its cells.
+    pub fn counted_by<M: CountKind, T>(self, links: T) -> SockStreamLinks<T, F, M> {
+        SockStreamLinks {
+            links,
+            family: self.family,
+            shape: self.shape.counted_by(),
+        }
+    }
+
+    /// The family's links, their owner waiting for their input as the stack's links that are told
+    /// so.
+    #[must_use]
+    pub fn waited_by_owner(mut self) -> Self {
+        self.shape.owner_waits = true;
+        self
+    }
+
+    /// The family's links, lending the session `slots` buffers of `bytes` each to encode its
+    /// frames into.
+    #[must_use]
+    pub fn with_tx_buffers(mut self, slots: usize, bytes: usize) -> Self {
+        self.shape.tx_slots = slots;
+        self.shape.tx_capacity = bytes;
+        self
+    }
+}
+
+impl<S, F, N: CountKind> SockStreamLinks<S, F, N>
+where
+    S: PlacesStream<N> + 'static,
+    F: SockFamilyOpen,
+    F::Socket: 'static,
+    <N as CountKind>::Flag: HoldsSocket<SockStream<F::Socket>>,
+{
+    /// The link to the listener `at` names, its connection made and its ends named by the family.
+    fn dial(&self, at: F::At) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
+        let (socket, ends) = self.family.connect(at)?;
+        let stream = SockStream {
+            socket,
+            family: F::FAMILY,
+            ends,
+        };
+        self.shape.link::<_, S>(stream)
+    }
+}
+
+impl<S, F, N: CountKind> SessionLinks<N> for SockStreamLinks<S, F, N>
+where
+    S: PlacesStream<N> + 'static,
+    F: SockFamilyOpen + Clone + 'static,
+    F::Socket: 'static,
+    F::Listener: 'static,
+    <N as CountKind>::Flag: HoldsSocket<SockStream<F::Socket>>,
+{
+    // A link of the family is one of the wrapped stack's own stream links, placed by it.
+    type Pump = S::Pump;
+
+    // A connection of the family is made when it is asked for, so the dial is the stack's own
+    // form of a link made at once.
+    type Dial = S::Dial;
+
+    type Group = S::Group;
+
+    type Listener = ListenerBeside<S::Listener, SockStreamListener<F, S, N>>;
+
+    const IPV6: bool = S::IPV6;
+
+    const RESOLVES: bool = S::RESOLVES;
+
+    fn resolve(
+        &self,
+        name: &crate::locator_text::NamedHost<'_>,
+        found: &mut [core::net::SocketAddr],
+    ) -> usize {
+        self.links.resolve(name, found)
+    }
+
+    fn resolves(&self) -> bool {
+        self.links.resolves()
+    }
+
+    type Waits = S::Waits;
+
+    fn waits(&self) -> S::Waits {
+        self.links.waits()
+    }
+
+    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
+        self.links.open_acceptor(port)
+    }
+
+    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
+        match F::at(to) {
+            Some(at) => self.dial(at),
+            None => self.links.open_initiator(to),
+        }
+    }
+
+    fn lend_buffers(&mut self, tables: N::Buffers) {
+        self.shape.lent = tables;
+        self.links.lend_buffers(tables);
+    }
+
+    // A stack that places its links on the heap has the family's links placed there too.
+    const LINK_CELL_BYTES: usize = match S::LINK_CELL_BYTES {
+        0 => 0,
+        links => {
+            crate::link_cells::larger_cell(links, CellRc::<SockDriver<S::Place, N>>::cell_bytes())
+        }
+    };
+
+    fn lend_cells(&mut self, cells: N::Cells) {
+        self.shape.cells = cells;
+        self.links.lend_cells(cells);
+    }
+
+    #[cfg(feature = "dial-in-flight")]
+    fn dial_in_flight(&mut self, in_flight: bool) {
+        self.links.dial_in_flight(in_flight);
+    }
+
+    #[cfg(feature = "dial-address-reader")]
+    fn read_dial_addresses(&mut self, reads: bool) {
+        self.links.read_dial_addresses(reads);
+    }
+
+    #[cfg(feature = "dial-address-reader")]
+    fn reads_dial_addresses(&self) -> bool {
+        self.links.reads_dial_addresses()
+    }
+
+    #[cfg(feature = "udp-listen")]
+    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
+        self.links.lend_ports(ports)
+    }
+
+    fn lend_groups(&mut self, groups: N::Groups) {
+        self.links.lend_groups(groups);
+    }
+
+    fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
+        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE)
+    }
+
+    fn begin_initiator_for(
+        &self,
+        to: Locator,
+        peer: crate::stream_link::DialPeer<'_>,
+    ) -> Result<Self::Dial, LinkOpenError> {
+        match F::at(to) {
+            Some(at) => self.dial(at).map(S::Dial::from),
+            None => self.links.begin_initiator_for(to, peer),
+        }
+    }
+
+    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
+        let Some(at) = F::at(at) else {
+            return self.links.open_listener(at).map(ListenerBeside::Stack);
+        };
+        let (listener, at) = self.family.listen(at)?;
+        Ok(ListenerBeside::Own(SockStreamListener {
+            family: self.family.clone(),
+            at,
+            shape: self.shape,
+            listener,
+            placing: PhantomData,
+        }))
+    }
+
+    fn open_group(&self, endpoint: &str, group: &GroupLocator) -> Result<S::Group, LinkOpenError> {
+        self.links.open_group(endpoint, group)
+    }
+}
+
+/// The stream links a stack wrapping these makes are placed by the stack these wrap, as these
+/// place their own.
+impl<S, F, N> PlacesStream<N> for SockStreamLinks<S, F, N>
+where
+    S: PlacesStream<N> + 'static,
+    F: SockFamilyOpen + Clone + 'static,
+    F::Socket: 'static,
+    F::Listener: 'static,
+    <N as CountKind>::Flag: HoldsSocket<SockStream<F::Socket>>,
+    N: CountKind,
+{
+    type Place = S::Place;
+    type Placed = S::Placed;
+
+    fn place(
+        cells: &N::Cells,
+        fits: bool,
+        make: impl FnOnce(
+            &mut core::mem::MaybeUninit<StreamFlow<S::Place, N::Flag>>,
+        ) -> &mut StreamFlow<S::Place, N::Flag>,
+    ) -> Result<Self::Placed, LinkOpenError> {
+        S::place(cells, fits, make)
+    }
+
+    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
+        S::opened(placed)
+    }
+}

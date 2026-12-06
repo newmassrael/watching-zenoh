@@ -207,6 +207,24 @@ fn pattern(len: usize) -> Vec<u8> {
 /// certificate, has none to name the client by. Turned red by a seal that loses or repeats a
 /// record's bytes (`Session::seal`'s `taken`), a read that drops what it had no room for
 /// (`on_state`'s `plain.push`), or a zid read off the wrong certificate (`Session::peer_zid`).
+/// An identity names the zid its end certificate's key names, which is the one a peer computes
+/// from the chain it is presented, and not its authority's. Turned red by a zid read off another
+/// certificate of the chain, or by another hash of the key.
+#[test]
+fn an_identity_names_the_zid_of_its_end_certificates_key() {
+    let authority = Authority::new();
+    let end = authority.client();
+    let chain = [end.cert.pem(), authority.cert.pem()].concat();
+    let identity =
+        Identity::from_pem(chain.as_bytes(), end.key.serialize_pem().as_bytes()).expect("a chain");
+    assert_eq!(identity.zid(), Ok(end.zid()));
+    assert_ne!(
+        identity.zid(),
+        Ok(zid_from_spki_der(&authority.key.public_key_der())),
+        "the end's key, not its authority's"
+    );
+}
+
 #[test]
 fn a_dial_by_name_meets_a_listener_and_carries_bytes_both_ways() {
     let ca = Authority::new();

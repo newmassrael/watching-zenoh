@@ -345,14 +345,25 @@ router-node = ["engine-tokio", "peer", "multicast-transport", "query", "queryabl
 # `transport/link/tls` (`root_ca_certificate`, `listen_certificate`, `listen_private_key`, each a
 # path) when it opens, and a path it cannot read fails the open; a `tls/` dial verifies the name
 # it dials against the peer's certificate, as upstream does when `verify_name_on_connect` is
-# left unstated.
-transport_tls = ["engine-tokio", "wz-runtime-tokio/transport-link-tls", "wz-capi-core/transport_tls"]
+# left unstated. On either engine: the tokio one's runtime link, and on the cooperative one
+# (`os-host`) the host's streams under rustls (`wz-capi-coop`'s `tls-rustls`), zenoh's own TLS
+# library, so the two engines' channels verify alike.
+transport_tls = [
+    # The reader of the `transport/link/tls` keys, which the plan reads the material by on
+    # either engine; without it a document that states them is refused by those keys.
+    "wz-open-plan/transport-link-tls",
+    "wz-capi-core?/transport_tls",
+    "wz-runtime-tokio?/transport-link-tls",
+    "wz-capi-coop?/tls-rustls",
+]
 # `wz_capi_c_identity_make` (`src/identity.rs`): the identity a client presents over TLS, made on
 # the computer it runs on by the contract of a declared node's `--make-identity`, answering the
 # zid a node's commander list names. OFF by default: the certificate writer it links cost the
 # default library 147,929 B (hosted C1cs) for a door a client calls once; a consumer that makes
-# its identity turns it on.
-identity-make = ["engine-tokio", "transport_tls", "wz-capi-core/identity-make"]
+# its identity turns it on. On either engine: the files are the host's own calls
+# (`wz-runtime-posix`'s `file`, a declared node's maker's), the key and certificate rcgen's, and
+# the read-back the rustls identity the coop engine's TLS link presents (`wz-tls-rustls`).
+identity-make = ["transport_tls", "dep:wz-runtime-posix", "dep:wz-tls-rustls", "dep:rcgen"]
 # `wz_capi_c_lifecycle_key` and `wz_capi_c_lifecycle_read` (`src/lifecycle.rs`): a node's lifecycle
 # verbs from a client. OFF by default: zenoh-c has no such doors, and they cost every build about
 # 19 KB (hosted C1cs); a client that asks a node's verbs turns it on. The doors are pure calls
@@ -411,8 +422,9 @@ switch-doors = [
 transport_quic = ["engine-tokio", "wz-runtime-tokio/transport-link-quic", "wz-capi-core/transport_quic"]
 # The `quic-datagram/` link, on the `quic/` link's connection.
 transport_quic_datagram = ["engine-tokio", "transport_quic", "wz-capi-core/transport_quic_datagram"]
-# The `ws/` link, dial and accept.
-transport_ws = ["engine-tokio", "wz-capi-core/transport_ws"]
+# The `ws/` link, dial and accept. On either engine: the tokio one's runtime link, and on the
+# cooperative one (`os-host`) the WebSocket links `wz-runtime-posix` lays over the host's TCP.
+transport_ws = ["wz-capi-core?/transport_ws", "wz-runtime-posix?/ws"]
 # The `unixsock-stream/` link, dial and accept, on a Unix target. Both engines carry it, the
 # cooperative one over the host's Unix-domain stream sockets (`wz-runtime-posix`'s
 # `unixsock-stream`), so it selects neither.
@@ -434,9 +446,11 @@ transport_multilink = ["wz-capi-core?/transport_multilink", "wz-capi-coop?/trans
 auth_pubkey = ["wz-capi-core?/auth_pubkey", "wz-capi-coop?/auth-pubkey"]
 # The links zenoh-c leaves out of its default set, and so does this crate: `serial/`, the
 # `unixpipe/` named pipe (Unix), and `vsock/` (Linux).
-transport_serial = ["engine-tokio", "wz-capi-core/transport-link-serial"]
-transport_unixpipe = ["engine-tokio", "wz-capi-core/transport-link-unixpipe"]
-transport_vsock = ["engine-tokio", "wz-capi-core/transport-link-vsock"]
+transport_serial = ["wz-capi-core?/transport-link-serial", "wz-capi-coop?/serial-host"]
+transport_unixpipe = ["wz-capi-core?/transport-link-unixpipe", "wz-capi-coop?/unixpipe-host"]
+# Both engines carry the `vsock/` link, the cooperative one over the host's vsock sockets
+# (`wz-runtime-posix`'s `vsock`), so it selects neither.
+transport_vsock = ["wz-capi-core?/transport-link-vsock", "wz-runtime-posix?/vsock"]
 # The per-link transport counters, off by default as zenoh-c's are. The counts are kept on each
 # session's link state (`SessionLinkActions::stats_report` in the runtime) and no door of this
 # ABI reads them: zenoh-c has no C surface for them either, and reports them through its admin
@@ -640,11 +654,18 @@ wz-open-plan = { path = "../wz-open-plan", features = ["open-plan"] }
 wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
 # The cooperative engine (`os-host`), at its host defaults (`std`, the read task's threads).
 wz-capi-coop = { path = "../wz-capi-coop", optional = true }
-# The host's sockets, clock and random source the cooperative engine's sessions run on (`os-host`).
+# The host's sockets, clock and random source the cooperative engine's sessions run on (`os-host`),
+# and the files the identity door makes and reads (`identity-make`).
 wz-runtime-posix = { path = "../wz-runtime-posix", optional = true }
 # The access control's types, which `wz_capi_c_config_acl_verdicts` judges a config's policy with
 # (`interceptors`), whichever engine the library runs on.
 wz-router-core = { path = "../wz-router-core", optional = true }
+# The identity door's read-back of the files it made (`identity-make`): the identity a `tls/` link
+# presents, which refuses a key that is not the certificate's, and the zid it names.
+wz-tls-rustls = { path = "../wz-tls-rustls", optional = true }
+# The identity door's key and self-signed certificate (`identity-make`), written as PEM; `ring`,
+# the provider every rustls config of the tree uses.
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"], optional = true }
 # `query-reply-err` is DECLARED rather than inherited from the default set, and
 # R311y568 is why: `z_query_reply_err` routes through
 # `ReplyOut::send_err`, whose body is `#[cfg(feature = "query-reply-err")]` and
