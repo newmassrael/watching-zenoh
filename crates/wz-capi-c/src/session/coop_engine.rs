@@ -25,8 +25,9 @@ use wz_session_core::WhatAmI;
 
 use super::{plan_of, refusal_code, take_config};
 
-// The session's own admin space, `@/<zid>/session/**`, which every session declares.
-#[cfg(feature = "queryable")]
+// The session's own admin space, `@/<zid>/session/**`, which every session declares where its
+// own gets reach its queryables: it answers those alone.
+#[cfg(all(feature = "queryable", feature = "local-queryable"))]
 mod session_admin;
 use crate::abi::{z_moved_config_t, z_owned_session_t, Handle};
 use crate::config::ConfigState;
@@ -910,7 +911,7 @@ fn declare_admin_space(
 /// faces the session holds as it is asked. Upstream lets a declaration it could not make go
 /// unsaid, and so does this: the session opens without it. Held weakly, as
 /// [`declare_admin_space`] holds it.
-#[cfg(feature = "queryable")]
+#[cfg(all(feature = "queryable", feature = "local-queryable"))]
 fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
     use wz_capi_port::{EngineHolder, EntityOrder, QueryRow, QueryableSink, SessionApi, WireKey};
     use wz_session_core::locality::Locality;
@@ -924,15 +925,12 @@ fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
             // A session that is gone answers nothing.
             if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
                 let faces = engine.face_snapshots();
-                eprintln!("DIAG sink {} faces {}", query.keyexpr, faces.len());
-                let r = engine.answer_query(row, query.keyexpr, &mut |out| {
-                    let n = admin.answer(&faces, query.keyexpr, advertised, out);
-                    eprintln!("DIAG answered {n}");
+                let _ = engine.answer_query(row, query.keyexpr, &mut |out| {
+                    admin.answer(&faces, query.keyexpr, advertised, out);
                 });
-                eprintln!("DIAG answer_query {:?}", r.is_ok());
             }
         });
-        let declared = engine.declare_entity_on_wire(
+        let _ = engine.declare_entity_on_wire(
             &key,
             WireKey::literal(),
             None,
@@ -943,7 +941,6 @@ fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
                 sink,
             },
         );
-        eprintln!("DIAG declared {key} {}", declared.is_ok());
     }
 }
 
@@ -1187,7 +1184,7 @@ fn open_planned(
         );
         declare_admin_space(drive.engine_hold(), space)?;
     }
-    #[cfg(feature = "queryable")]
+    #[cfg(all(feature = "queryable", feature = "local-queryable"))]
     declare_session_admin(drive.engine_hold(), &drive.zid());
     Ok(SessionHandle {
         lease,
@@ -3996,7 +3993,12 @@ mod tests {
     /// admin space; the peer's get of the client's is answered nothing, as the space answers its
     /// own session alone. Turned red by an open that declares no session space, a transport or a
     /// link answered under another key or with other fields, or a space another session reads.
-    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable",
+        feature = "peer"
+    ))]
     #[test]
     fn a_session_answers_its_own_transports_under_its_session_space() {
         use crate::abi::z_moved_session_t;

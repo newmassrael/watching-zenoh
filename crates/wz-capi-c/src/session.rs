@@ -26,13 +26,21 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_ENULL, Z_OK};
 // Read by the link doors (`crate::events`) and the session's admin space alone.
 #[cfg(any(
     not(feature = "zenoh-c-no-unstable-api"),
-    all(feature = "os-host", feature = "queryable")
+    all(
+        feature = "os-host",
+        feature = "queryable",
+        feature = "local-queryable"
+    )
 ))]
 pub(crate) use udp_mtu::ZENOH_UDP_MTU;
 
 #[cfg(any(
     not(feature = "zenoh-c-no-unstable-api"),
-    all(feature = "os-host", feature = "queryable")
+    all(
+        feature = "os-host",
+        feature = "queryable",
+        feature = "local-queryable"
+    )
 ))]
 mod udp_mtu {
     /// The MTU zenoh's UDP multicast link reports, by target
