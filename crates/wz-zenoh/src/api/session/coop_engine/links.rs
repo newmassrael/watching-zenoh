@@ -8,20 +8,22 @@
 //! one TLS block to both links. Material that cannot make a channel refuses the open, and never
 //! leaves a session without the protection the document asked for.
 
+use wz_open_plan::open_plan::OpenPlan;
+use zenoh_result::ZResult;
+
+use super::host;
+
 // How the host opens the connections a secure channel runs over.
 #[cfg(all(feature = "transport_tls", not(windows)))]
 use wz_runtime_posix::stream::PosixTcpDial as TcpDial;
 #[cfg(all(feature = "transport_tls", windows))]
 use wz_runtime_posix::windows::stream::WindowsTcpDial as TcpDial;
+
 // The datagram sockets the host's QUIC connections run over.
-use wz_open_plan::open_plan::OpenPlan;
 #[cfg(all(feature = "transport_quic", not(windows)))]
 use wz_runtime_posix::net::PosixUdpSocket as Udp;
 #[cfg(all(feature = "transport_quic", windows))]
 use wz_runtime_posix::windows::net::WindowsUdpSocket as Udp;
-use zenoh_result::ZResult;
-
-use super::host;
 
 /// The host's links, whose `tls/` links run over the secure channel where the build has it.
 #[cfg(feature = "transport_tls")]
