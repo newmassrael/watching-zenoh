@@ -140,4 +140,62 @@ mod tests {
         // SAFETY: given back once, and nothing reads it after.
         unsafe { release(base, bytes) };
     }
+    /// A block several huge pages long, written at one byte in its middle, is resident by that one
+    /// page, whatever the system's transparent huge page setting: the mapping is advised to take
+    /// none (`MADV_NOHUGEPAGE`). The CONTROL is the same block written nowhere, which holds no
+    /// page. Turned red by a mapping left to the system's setting where it is `always`, whose
+    /// write makes a whole huge page resident.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_block_past_a_huge_page_written_once_holds_one_page() {
+        const BYTES: usize = 8 << 20;
+        let page = page_bytes();
+        let base = reserve(BYTES).expect("the system has the pages");
+        assert_eq!(
+            resident_bytes(base, BYTES),
+            Some(0),
+            "CONTROL: nothing written"
+        );
+        // SAFETY: a byte inside the block, which is this test's alone.
+        unsafe { base.as_ptr().add(BYTES / 2).write_volatile(1) };
+        assert_eq!(resident_bytes(base, BYTES), Some(page));
+        // SAFETY: given back once, and nothing reads it after.
+        unsafe { release(base, BYTES) };
+    }
+
+    /// The mapping a block lies in is marked to take no huge page (`nh` among its `VmFlags` in
+    /// `/proc/self/smaps`), so the reading above holds under any setting and not only under this
+    /// host's. Turned red by a mapping made without the advice.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_blocks_mapping_is_marked_to_take_no_huge_page() {
+        const BYTES: usize = 4 << 20;
+        let base = reserve(BYTES).expect("the system has the pages");
+        let start = base.as_ptr() as usize;
+        let smaps = std::fs::read_to_string("/proc/self/smaps").expect("the system lists them");
+        let mut inside = false;
+        let mut flags = None;
+        for line in smaps.lines() {
+            if let Some((from, to)) = line
+                .split_whitespace()
+                .next()
+                .and_then(|range| range.split_once('-'))
+                .and_then(|(from, to)| {
+                    Some((
+                        usize::from_str_radix(from, 16).ok()?,
+                        usize::from_str_radix(to, 16).ok()?,
+                    ))
+                })
+            {
+                inside = from <= start && start < to;
+            } else if inside {
+                if let Some(rest) = line.strip_prefix("VmFlags:") {
+                    flags = Some(rest.split_whitespace().any(|flag| flag == "nh"));
+                }
+            }
+        }
+        // SAFETY: given back once, and nothing reads it after.
+        unsafe { release(base, BYTES) };
+        assert_eq!(flags, Some(true), "the block's mapping says nh");
+    }
 }

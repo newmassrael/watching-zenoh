@@ -540,7 +540,11 @@ pub(crate) fn sleep_us(us: u64) {
 }
 
 /// `bytes` bytes of an anonymous private mapping, which the system hands zero and makes resident a
-/// page at a time as each is first touched; `None` when it has none to map.
+/// page at a time as each is first touched; `None` when it has none to map. On Linux and Android
+/// the mapping is advised to take no transparent huge page (`MADV_NOHUGEPAGE`): where the
+/// system's setting is `always`, a first write would otherwise make a whole huge page resident
+/// around it, and a block whose rows are written sparsely would be resident by the huge pages
+/// those writes fall in rather than by the pages written.
 // One body for every table that reserves its pages.
 #[inline(never)]
 pub(crate) fn map_pages(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
@@ -557,10 +561,16 @@ pub(crate) fn map_pages(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
         )
     };
     if at == libc::MAP_FAILED {
-        None
-    } else {
-        core::ptr::NonNull::new(at.cast::<u8>())
+        return None;
     }
+    // A kernel built without transparent huge pages refuses the advice, and then has none to give
+    // the block: the answer changes nothing the block is.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: the range is the mapping just made, this call's alone; the advice writes no byte.
+    unsafe {
+        libc::madvise(at, bytes, libc::MADV_NOHUGEPAGE)
+    };
+    core::ptr::NonNull::new(at.cast::<u8>())
 }
 
 /// Unmap what [`map_pages`] mapped; its pages go back to the system at once.
