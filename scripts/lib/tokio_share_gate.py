@@ -276,8 +276,10 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = parser.add_mutually_exclusive_group(required=True)
-    for flag in ("--selftest", "--declared", "--check", "--fill"):
-        mode.add_argument(flag, action="store_true")
+    mode.add_argument("--selftest", action="store_true")
+    mode.add_argument("--declared", action="store_true")
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--fill", action="store_true")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
