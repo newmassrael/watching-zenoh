@@ -2619,12 +2619,6 @@ mod tokio_engine {
     pub(super) use wz_capi_core::faces::no_shm_clients;
     use wz_capi_core::runtime::reply_sink::ReplyRef;
     pub(super) use wz_capi_core::runtime::sink::SampleRef;
-
-    #[cfg(feature = "unstable")]
-    use wz_capi_core::runtime::{
-        locality::Locality as EngineLocality,
-        qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
-    };
     use zenoh_protocol::core::WhatAmI;
     use zenoh_result::ZResult;
 
