@@ -3122,7 +3122,6 @@
 "wz-router-core:*:b9786d2c routing-interest-pending-gc" = ""
 "wz-router-core:*:b9786d2c routing-namespace" = ""
 "wz-router-core:*:b9786d2c routing-token-tables" = ""
-"wz-router-core:*:b9786d2c session-close-ingress" = ""
 "wz-router-core:*:b9786d2c session-extauth" = ""
 "wz-router-core:*:b9786d2c session-extshm" = ""
 "wz-router-core:*:b9786d2c time-hlc" = ""
