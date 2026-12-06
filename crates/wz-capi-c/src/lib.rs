@@ -85,13 +85,7 @@ macro_rules! tokio_only {
         ));
     )*};
 }
-tokio_only!(
-    "gossip",
-    "multicast-transport",
-    "router-node",
-    "transport_quic",
-    "transport_quic_datagram",
-);
+tokio_only!("gossip", "multicast-transport", "router-node",);
 
 pub mod abi;
 // WHERE each footprint in `abi` comes from, as data rather than as a comment.
@@ -246,7 +240,6 @@ pub mod session;
 // The merge `zenoh_ext`'s querying subscriber makes between its queries' replies and
 // the live samples that arrive meanwhile. Carries the same gate, for the same reason.
 #[cfg(all(
-    feature = "engine-tokio",
     feature = "query",
     feature = "queryable",
     not(feature = "zenoh-c-no-unstable-api")
@@ -302,10 +295,8 @@ pub mod timestamp;
 // symbols on the no-unstable arm — the direction R311y570's reverse census
 // exists to catch, and the y536 rule read forwards: every user of the option
 // structs' unstable fields is gated, so the module is.
-// The publication cache and the querying subscriber read the tokio engine's session state and
-// its time ranges, so they are built on that engine alone until their doors reach the port.
+// Both are made of this crate's own doors, so they are built on either engine.
 #[cfg(all(
-    feature = "engine-tokio",
     feature = "query",
     feature = "queryable",
     not(feature = "zenoh-c-no-unstable-api")

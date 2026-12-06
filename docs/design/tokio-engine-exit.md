@@ -723,17 +723,21 @@ the open plan read, and a cooperative session asks and presents the config's RSA
 ### 3.5 T4q, QUIC on the cooperative engine for `wz-capi-c`
 
 `wz-capi-c` names three of zenoh-c's switches here: `transport_quic`, `transport_quic_datagram` and
-`transport_multilink`. Each still selects the tokio engine. They leave in three steps, in this order:
+`transport_multilink`. None selects the tokio engine any more: each is in the ratchet's `forward`,
+carried by whichever engine the build selects. They left in three steps, in this order:
 
 1. the link of QUIC datagrams alone on the cooperative engine (q1 below);
-2. D3-8, which lets a second link to a held peer join its transport (3.3, e2);
-3. `transport_multilink` moves to `forward`.
+2. D3-8, which lets a second link to a held peer join its transport (3.3, e2), after which
+   `transport_multilink` moved to `forward`;
+3. the wiring of `transport_quic` and `transport_quic_datagram` in `wz-capi-c` (q2 below), on
+   the cooperative `tls/` link's plan, which reads the certificate material
+   (`CoopBuild::CARRIES.tls`, the plan's `tls`).
 
-The wiring of `transport_quic` and `transport_quic_datagram` in `wz-capi-c` (q2 below) waits on the
-cooperative `tls/` link of another lane, whose plan reads the certificate material
-(`CoopBuild::CARRIES.tls`, the plan's `tls`). It is written after that lane lands, and not on top
-of it. `transport_multilink` does not move before e2. With only e1, a second link to a held peer
-would be a face of its own, where the tokio engine joins it to the transport.
+A cooperative session's `quic/` links share one UDP socket between a listener and the
+connections it took. A call over one of them drives the whole endpoint, so it can take another
+connection's input off the socket into that connection's stack. A read therefore steps a link
+whose stack is due now with no wait on its socket (`LinkSupervisor::idle_wait`), as quinn wakes
+a reader whichever task drove the connection.
 
 **What upstream does (1.10.2).**
 
@@ -838,7 +842,7 @@ best-effort.
   exchange puts both ways, and the listener's endpoint is answered with `rel=0`. A put longer than
   the MTU arrives in fragments. CONTROL: the same pair over the streamed `quic/` link.
 
-**q2, `wz-capi-c`, after the `tls/` lane lands.**
+**q2, `wz-capi-c`, on the `tls/` lane.**
 
 - `transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic"]`.
 - `transport_quic_datagram` = the same, with `"wz-capi-coop?/quic-datagram"`.
@@ -880,6 +884,31 @@ else of `wz-capi-c`'s default runs on the cooperative engine
 - The engine pair's cells (`deploy/engine_swap_perf.json`, swap `zenoh-c-client-peer`) are read by
   `scripts/pico-compare.sh parity c-engines` (arm P `engine-tokio`, arm W `os-host`, each with
   `peer` and `interest-answer`), before the case move of T6.
+
+### 3.7 T9, the REST bridge, the storage host and configuration hot reload
+
+Upstream writes the REST plugin and the storage manager over the zenoh API's `Session`
+(`plugins/zenoh-plugin-rest/src/lib.rs` @ `fn app(session: Session) -> Router {`), so these move onto
+`wz-zenoh`'s session on the cooperative engine (T7), not onto the engine's port directly.
+
+What the cooperative engine lacks for them, one item each:
+
+1. the router role (T5): `wz-zenoh`'s cooperative open refuses `mode` = `"router"`;
+2. the admin space, its reading half (`@/<zid>/**` answered by the engine) and its writing half
+   (a put under `@/<zid>/config/**`), which `wz-capi-coop` has neither of;
+3. a binding of `StorageService` that names no engine (the open question of T1), since
+   `RuntimeStorageManager`, `StorageService` and the storage's garbage collector are bound to the
+   tokio `Session` and to `tokio::spawn`;
+4. a change at run time: the policy, the connect list and the router's link weights are the
+   engine's at its open, and nothing replaces them on a session that stands.
+
+The order:
+
+- (a) once `wz-zenoh`'s cooperative session carries a get, `wz-rest` moves onto it (its query,
+  put and delete, and the event stream over a subscriber's callback);
+- (b) once the admin space is the engine's, the bridge's `rest` plugin record moves onto it;
+- (c) once T5 and the storage binding stand, the storage host and the hot reload
+  (`adminspace-config-hotreload`, `config-mutate-runtime`) move, and `wz-ap-demo` with them.
 
 ## 4. Interlocks: rows of other lanes that close by deletion
 

@@ -254,7 +254,9 @@ interest-future = [
 # `z_get` and the querier, the requesting end of a query.
 query = ["wz-capi-core?/query", "wz-capi-coop?/query"]
 # `z_declare_queryable` and the replies, the answering end of a query.
-queryable = ["wz-capi-core?/queryable", "wz-capi-coop?/queryable"]
+# The `_time` range a publication cache answers a query by is `wz-ext-pubsub`'s, the one reader the
+# advanced cache reads too, on either engine (`src/zenoh_ext.rs`).
+queryable = ["wz-capi-core?/queryable", "wz-capi-coop?/queryable", "dep:wz-ext-pubsub"]
 # The liveliness token and subscriber, which both engines declare through the port, so it selects
 # neither. zenoh's session tells its own subscribers its own tokens, which the cooperative engine
 # carries as `liveliness-to-self`.
@@ -422,10 +424,27 @@ switch-doors = [
     "wz-capi-coop?/publish-target",
     "wz-capi-coop?/get-to-peer",
 ]
-# The `quic/` link, over the same certificate material as `tls/`.
-transport_quic = ["engine-tokio", "wz-runtime-tokio/transport-link-quic", "wz-capi-core/transport_quic"]
-# The `quic-datagram/` link, on the `quic/` link's connection.
-transport_quic_datagram = ["engine-tokio", "transport_quic", "wz-capi-core/transport_quic_datagram"]
+# The `quic/` link, over the same certificate material as `tls/`. On either engine: the tokio
+# one's runtime link, and on the cooperative one (`os-host`) the host's QUIC connections over its
+# UDP sockets (`wz-capi-coop`'s `quic`, quinn-proto under rustls), whose TLS the material of
+# `transport/link/tls` makes as it makes the `tls/` link's.
+transport_quic = [
+    # The reader of the `transport/link/tls` keys, which the plan reads the material by on
+    # either engine; without it or `transport_tls` a document that states them is refused by
+    # those keys.
+    "wz-open-plan/transport-link-quic",
+    "wz-capi-core?/transport_quic",
+    "wz-runtime-tokio?/transport-link-quic",
+    "wz-capi-coop?/quic",
+]
+# The link of QUIC datagrams alone (`quic/...?rel=0`, `quic-datagram/`), on the `quic/` link's
+# connections and material; on the cooperative engine `wz-capi-coop`'s `quic-datagram`. Without
+# it a `rel=0` endpoint is a link the build does not carry, as upstream refuses it.
+transport_quic_datagram = [
+    "transport_quic",
+    "wz-capi-core?/transport_quic_datagram",
+    "wz-capi-coop?/quic-datagram",
+]
 # The `ws/` link, dial and accept. On either engine: the tokio one's runtime link, and on the
 # cooperative one (`os-host`) the WebSocket links `wz-runtime-posix` lays over the host's TCP.
 transport_ws = ["wz-capi-core?/transport_ws", "wz-runtime-posix?/ws"]
