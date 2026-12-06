@@ -52,7 +52,7 @@
 //! within the generous budget. Once B has pulled the entry the condition is
 //! monotonic (an aligned entry is not lost), so there is no settle window after.
 
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
@@ -73,6 +73,7 @@ use wz_session_core::sample::TimestampHint;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_storage::storage_backend::MemoryStorage;
 use wz_storage::storage_replication::ReplicationConfig;
+use wz_storage::storage_service::{Lock, SharedState};
 use wz_storage::storage_state::StorageState;
 
 const ITER_CAP: usize = 64;
@@ -83,8 +84,6 @@ const STORAGE_KEYEXPR: &str = "demo/**";
 /// The single entry source replica A holds that B must converge to.
 const DATA_KEY: &str = "demo/x";
 const DATA_VALUE: &[u8] = b"value-x-on-source-replica-A";
-
-type SharedState = Arc<StdMutex<StorageState<MemoryStorage>>>;
 
 /// Two wz replicas over a real loopback TCP link converge: source A holds an
 /// entry B lacks, and B's digest-driven aligner automatically pulls it off A's
@@ -148,18 +147,17 @@ async fn two_replicas_converge_via_digest_driven_alignment() {
     //    timestamp (so it lands in a live era), then declare the aligner answer
     //    queryable + spawn the periodic digest publisher. The service handles
     //    are held for the whole test (RAII: dropping undeclares / aborts).
-    let state_a: SharedState = Arc::new(StdMutex::new(
-        StorageState::new(MemoryStorage::new()).unwrap(),
-    ));
+    let state_a: SharedState<MemoryStorage> =
+        Arc::new(Lock::new(StorageState::new(MemoryStorage::new()).unwrap()));
     state_a
-        .lock()
-        .unwrap()
-        .process_put(
-            Some(DATA_KEY),
-            DATA_VALUE.to_vec(),
-            None,
-            TimestampHint::new(wall_clock_ntp64(), &zid_a).unwrap(),
-        )
+        .with(|st| {
+            st.process_put(
+                Some(DATA_KEY),
+                DATA_VALUE.to_vec(),
+                None,
+                TimestampHint::new(wall_clock_ntp64(), &zid_a).unwrap(),
+            )
+        })
         .expect("the in-memory backend commits");
     let observer_a = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
         ApplicationLayerObserver::new(),
@@ -186,9 +184,8 @@ async fn two_replicas_converge_via_digest_driven_alignment() {
     // ── Replica B (dest): starts EMPTY; wire the digest->aligner handoff
     //    (declares the Remote peer-digest subscriber whose on_diff auto-spawns
     //    the Diff pull against the diverging peer).
-    let state_b: SharedState = Arc::new(StdMutex::new(
-        StorageState::new(MemoryStorage::new()).unwrap(),
-    ));
+    let state_b: SharedState<MemoryStorage> =
+        Arc::new(Lock::new(StorageState::new(MemoryStorage::new()).unwrap()));
     let observer_b = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
         ApplicationLayerObserver::new(),
     ));
@@ -216,12 +213,9 @@ async fn two_replicas_converge_via_digest_driven_alignment() {
         let state_b = state_b.clone();
         async move {
             for _ in 0..400 {
-                {
-                    let guard = state_b.lock().unwrap();
-                    let held = guard.get_newest(Some(DATA_KEY)).unwrap();
-                    if held.as_ref().map(|s| s.payload.as_slice()) == Some(DATA_VALUE) {
-                        return;
-                    }
+                let held = state_b.with(|st| st.get_newest(Some(DATA_KEY)).unwrap());
+                if held.as_ref().map(|s| s.payload.as_slice()) == Some(DATA_VALUE) {
+                    return;
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
@@ -239,10 +233,8 @@ async fn two_replicas_converge_via_digest_driven_alignment() {
     //    the two replicas' replication digests are EQUAL at a single shared `now`
     //    (the strong, era-stable convergence proof).
     {
-        let gb = state_b.lock().unwrap();
-        let stored = gb
-            .get_newest(Some(DATA_KEY))
-            .unwrap()
+        let stored = state_b
+            .with(|st| st.get_newest(Some(DATA_KEY)).unwrap())
             .expect("B converged: the aligned entry is present in B's store");
         assert_eq!(
             stored.payload, DATA_VALUE,
@@ -251,14 +243,8 @@ async fn two_replicas_converge_via_digest_driven_alignment() {
     }
     let now = wall_clock_ntp64();
     let hot_upper = config.classify(now).0;
-    let digest_a = state_a
-        .lock()
-        .unwrap()
-        .replication_digest(&config, hot_upper);
-    let digest_b = state_b
-        .lock()
-        .unwrap()
-        .replication_digest(&config, hot_upper);
+    let digest_a = state_a.with(|st| st.replication_digest(&config, hot_upper));
+    let digest_b = state_b.with(|st| st.replication_digest(&config, hot_upper));
     assert_eq!(
         digest_a, digest_b,
         "after alignment the two replicas' replication digests are EQUAL (structural \

@@ -70,6 +70,10 @@ pub mod storage_volume;
 
 pub mod storage_manager;
 
+// A storage hosted on a session: the capture and the answer over a seam every session
+// implements (`storage_service::StorageHost`), and the data both share.
+pub mod storage_service;
+
 // R2785 — the §5.23 `adminspace-config-hotreload` DECLARATIVE input: the
 // storage manager's `plugins.storage_manager` document read the way upstream's
 // `PluginConfig` reader reads it, and upstream's `ConfigDiff` between two of

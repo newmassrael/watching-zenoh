@@ -73,7 +73,7 @@
 //! budget over zenohd's 1s digest interval. ([[feedback-no-flaky-ever]])
 
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -98,6 +98,7 @@ use wz_session_core::sample::TimestampHint;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_storage::storage_backend::MemoryStorage;
 use wz_storage::storage_replication::ReplicationConfig;
+use wz_storage::storage_service::{Lock, SharedState};
 use wz_storage::storage_state::StorageState;
 
 const ITER_CAP: usize = 256;
@@ -336,9 +337,8 @@ async fn wz_replica_converges_to_zenohd_storage_manager() {
     // ── The wz REPLICA store: a separate, empty StorageState. The wz session has
     //    NO capture subscriber on the storage keyexpr, so it gains the seeded
     //    entry only by pulling it back from zenohd through the aligner.
-    let replica: Arc<StdMutex<StorageState<MemoryStorage>>> = Arc::new(StdMutex::new(
-        StorageState::new(MemoryStorage::new()).unwrap(),
-    ));
+    let replica: SharedState<MemoryStorage> =
+        Arc::new(Lock::new(StorageState::new(MemoryStorage::new()).unwrap()));
 
     let observer = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
         ApplicationLayerObserver::new(),
@@ -371,13 +371,9 @@ async fn wz_replica_converges_to_zenohd_storage_manager() {
             // pulled zenohd's stored bytes verbatim, prefix included. Monotonic;
             // generous budget over zenohd's 1s digest interval.
             for _ in 0..400 {
-                {
-                    let held = replica.lock().unwrap().get_newest(Some(DATA_KEY)).unwrap();
-                    if held
-                        .is_some_and(|s| String::from_utf8_lossy(&s.payload).contains(SEED_VALUE))
-                    {
-                        return;
-                    }
+                let held = replica.with(|st| st.get_newest(Some(DATA_KEY)).unwrap());
+                if held.is_some_and(|s| String::from_utf8_lossy(&s.payload).contains(SEED_VALUE)) {
+                    return;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -392,10 +388,8 @@ async fn wz_replica_converges_to_zenohd_storage_manager() {
 
     // ── Converged: the wz replica holds zenohd's entry, pulled over the wire via
     //    the real zenoh replication aligner protocol.
-    let guard = replica.lock().unwrap();
-    let stored = guard
-        .get_newest(Some(DATA_KEY))
-        .unwrap()
+    let stored = replica
+        .with(|st| st.get_newest(Some(DATA_KEY)).unwrap())
         .expect("wz replica converged: zenohd's entry is present");
     let got = String::from_utf8_lossy(&stored.payload);
     assert!(
@@ -480,9 +474,8 @@ async fn wz_replica_registers_wildcard_event_from_zenohd_storage_manager() {
     // ── The wz REPLICA store: a separate, empty StorageState with no capture
     //    subscriber, so it can only gain the wildcard update by pulling it off
     //    zenohd's aligner.
-    let replica: Arc<StdMutex<StorageState<MemoryStorage>>> = Arc::new(StdMutex::new(
-        StorageState::new(MemoryStorage::new()).unwrap(),
-    ));
+    let replica: SharedState<MemoryStorage> =
+        Arc::new(Lock::new(StorageState::new(MemoryStorage::new()).unwrap()));
 
     let observer = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
         ApplicationLayerObserver::new(),
@@ -510,11 +503,8 @@ async fn wz_replica_registers_wildcard_event_from_zenohd_storage_manager() {
             // wildcard_puts registry gains an entry. Monotonic; generous budget
             // over zenohd's 1s digest interval.
             for _ in 0..400 {
-                {
-                    let guard = replica.lock().unwrap();
-                    if guard.wildcard_registry_lens().0 >= 1 {
-                        return;
-                    }
+                if replica.with(|st| st.wildcard_registry_lens().0) >= 1 {
+                    return;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -535,7 +525,7 @@ async fn wz_replica_registers_wildcard_event_from_zenohd_storage_manager() {
     //    aligner and decoded as `Action::WildcardPut` (not collapsed to a plain
     //    concrete Put). This is the align-path registration the concrete-value
     //    convergence does not exercise.
-    let (puts, deletes) = replica.lock().unwrap().wildcard_registry_lens();
+    let (puts, deletes) = replica.with(|st| st.wildcard_registry_lens());
     assert!(
         puts >= 1,
         "wz replica registered zenohd's WildcardPut event via cross-impl alignment; \
@@ -665,18 +655,17 @@ async fn zenohd_converges_to_wz_replica() {
     // ── The wz SOURCE replica: a StorageState holding the entry zenohd lacks,
     //    stamped with a wall-clock NTP64 timestamp so it lands in a live era (a
     //    zenoh storage requires a timestamp).
-    let replica: Arc<StdMutex<StorageState<MemoryStorage>>> = Arc::new(StdMutex::new(
-        StorageState::new(MemoryStorage::new()).unwrap(),
-    ));
+    let replica: SharedState<MemoryStorage> =
+        Arc::new(Lock::new(StorageState::new(MemoryStorage::new()).unwrap()));
     replica
-        .lock()
-        .unwrap()
-        .process_put(
-            Some(WZ_DATA_KEY),
-            WZ_SEED_VALUE.as_bytes().to_vec(),
-            None,
-            TimestampHint::new(wall_clock_ntp64(), &wz_zid).unwrap(),
-        )
+        .with(|st| {
+            st.process_put(
+                Some(WZ_DATA_KEY),
+                WZ_SEED_VALUE.as_bytes().to_vec(),
+                None,
+                TimestampHint::new(wall_clock_ntp64(), &wz_zid).unwrap(),
+            )
+        })
         .expect("the in-memory backend commits");
 
     let observer = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
@@ -729,10 +718,8 @@ async fn zenohd_converges_to_wz_replica() {
     // ── Converged: zenohd pulled wz's entry over the real zenoh replication
     //    aligner. wz still holds its source entry (sanity — the source side is
     //    unchanged by answering an alignment query).
-    let guard = replica.lock().unwrap();
-    let stored = guard
-        .get_newest(Some(WZ_DATA_KEY))
-        .unwrap()
+    let stored = replica
+        .with(|st| st.get_newest(Some(WZ_DATA_KEY)).unwrap())
         .expect("wz still holds its source entry after answering zenohd's alignment");
     assert_eq!(
         stored.payload,

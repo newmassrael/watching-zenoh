@@ -580,6 +580,8 @@ query-consolidation = ["query-get", "wz-session-core/query-consolidation"]
 # only loopback publishes works without them.
 storage-backend = [
     "dep:wz-storage",
+    # The host's lock under which the storage's capture, answer and drivers share its data.
+    "dep:wz-platform",
     "query-queryable",
     # The queryable's reply lifecycle ends in a terminating ResponseFinal
     # (the dispatch path stages `send_response_final` after the storage's
@@ -2192,6 +2194,9 @@ wz-auth = { path = "../wz-auth", optional = true }
 # volume, the manager and the features of their names. Optional — pulled by `storage-backend`
 # and every storage feature that implements or drives the seam.
 wz-storage = { path = "../wz-storage", optional = true }
+# The host's lock a hosted storage's data is shared under. wz-storage takes the platform naming no
+# host; this engine runs on one, so it names the host's. Pulled by `storage-backend`.
+wz-platform = { path = "../wz-platform", optional = true }
 # R311a1 — `default-features = false` + explicit `alloc` so the codec
 # emit/include of every codec-* is governed strictly by the matching
 # `codec-*` forward above. Without disabling defaults the codec

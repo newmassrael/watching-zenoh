@@ -249,14 +249,14 @@ where
     for (time, value) in [V1, V2, V3] {
         let verdict = storage
             .shared_state()
-            .lock()
-            .expect("seed lock")
-            .process_put(
-                Some(QUERY_KEY),
-                value.as_bytes().to_vec(),
-                None,
-                TimestampHint::new(time, &[0x02]).unwrap(),
-            )
+            .with(|st| {
+                st.process_put(
+                    Some(QUERY_KEY),
+                    value.as_bytes().to_vec(),
+                    None,
+                    TimestampHint::new(time, &[0x02]).unwrap(),
+                )
+            })
             .expect("the in-memory backend commits");
         assert!(
             !matches!(verdict, StorageInsertionResult::Outdated),
@@ -267,9 +267,7 @@ where
     }
     let stored_versions = storage
         .shared_state()
-        .lock()
-        .expect("count lock")
-        .matching_versions(QUERY_KEY)
+        .with(|st| st.matching_versions(QUERY_KEY))
         .first()
         .map_or(0, |(_key, versions)| versions.len());
 

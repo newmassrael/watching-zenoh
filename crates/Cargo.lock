@@ -4677,6 +4677,7 @@ dependencies = [
  "wz-node-time",
  "wz-open-plan",
  "wz-packet-socket",
+ "wz-platform",
  "wz-plugin-abi",
  "wz-router-core",
  "wz-routing-graph",
@@ -4837,6 +4838,7 @@ dependencies = [
  "bincode",
  "log",
  "serde",
+ "wz-platform",
  "wz-session-core",
  "xxhash-rust",
 ]

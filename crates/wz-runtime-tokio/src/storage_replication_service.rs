@@ -56,7 +56,7 @@
 //!   (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
 //!   @ `std::mem::swap(&mut events, &mut latest_updates_guard);`).
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
@@ -66,7 +66,7 @@ use wz_storage::storage_backend::StorageBackend;
 use wz_storage::storage_replication::{
     wire, zid_to_zenoh_hex, DigestDiff, JitterSequence, ReplicationConfig,
 };
-use wz_storage::storage_state::StorageState;
+use wz_storage::storage_service::SharedState;
 
 use crate::session::{
     PublishOptions, Session, SubscribeError, SubscribeOptions, Subscriber, Unicast,
@@ -142,17 +142,16 @@ pub fn digest_keyexpr_zid_hex(keyexpr: &str) -> Option<&str> {
 /// `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
 /// @ `Ok(_) => tracing::trace!("Published Digest: {digest:?}"),`).
 fn digest_frame<B: StorageBackend>(
-    state: &Arc<Mutex<StorageState<B>>>,
+    state: &SharedState<B>,
     config: &ReplicationConfig,
     local_zid: &[u8],
     now: u64,
 ) -> (String, Vec<u8>) {
     let hot_upper = config.classify(now).0;
     let digest = {
-        // `mut` since R2354: the digest is read off the storage's maintained
+        // `&mut` since R2354: the digest is read off the storage's maintained
         // replication log, and the first call under a configuration seeds it.
-        let mut guard = state.lock().expect("storage state mutex poisoned");
-        guard.replication_digest(config, hot_upper)
+        state.with(|st| st.replication_digest(config, hot_upper))
     };
     (digest_keyexpr(config, local_zid), wire::encode(&digest))
 }
@@ -194,7 +193,7 @@ impl DigestPublisher {
     /// dial that separates it from the link paths it must not stall.
     pub fn spawn<R, T, B>(
         session: &Session<R, T, Unicast>,
-        state: Arc<Mutex<StorageState<B>>>,
+        state: SharedState<B>,
         config: ReplicationConfig,
         local_zid: wz_session_core::session_zid::SessionZid,
     ) -> Self
@@ -225,7 +224,7 @@ impl DigestPublisher {
     pub fn spawn_on<R, T, B>(
         handle: tokio::runtime::Handle,
         session: &Session<R, T, Unicast>,
-        state: Arc<Mutex<StorageState<B>>>,
+        state: SharedState<B>,
         config: ReplicationConfig,
         local_zid: wz_session_core::session_zid::SessionZid,
     ) -> Self
@@ -259,7 +258,7 @@ impl DigestPublisher {
     pub fn spawn_on_aligned_by<R, T, B, W>(
         handle: tokio::runtime::Handle,
         session: &Session<R, T, Unicast>,
-        state: Arc<Mutex<StorageState<B>>>,
+        state: SharedState<B>,
         config: ReplicationConfig,
         local_zid: wz_session_core::session_zid::SessionZid,
         wall_now_unix_ms: W,
@@ -372,7 +371,7 @@ pub fn digest_subscribe_keyexpr(config: &ReplicationConfig) -> String {
 /// `None` on a config-fingerprint mismatch), is ignored — never fatal. Pure
 /// over the shared state: the deterministically tested core of the subscriber.
 fn handle_peer_digest<B: StorageBackend>(
-    state: &Arc<Mutex<StorageState<B>>>,
+    state: &SharedState<B>,
     config: &ReplicationConfig,
     peer_zid_hex: &str,
     peer_bytes: &[u8],
@@ -385,9 +384,8 @@ fn handle_peer_digest<B: StorageBackend>(
     };
     let hot_upper = config.classify(now).0;
     let local = {
-        // `mut` since R2354 — see `digest_frame`.
-        let mut guard = state.lock().expect("storage state mutex poisoned");
-        guard.replication_digest(config, hot_upper)
+        // `&mut` since R2354 — see `digest_frame`.
+        state.with(|st| st.replication_digest(config, hot_upper))
     };
     if let Some(diff) = local.diff(peer) {
         on_diff(peer_zid_hex, diff);
@@ -420,7 +418,7 @@ impl<R: SessionRuntime> DigestSubscriber<R> {
     /// (from the digest keyexpr) and the [`DigestDiff`].
     pub fn declare<T, B>(
         session: &Session<R, T, Unicast>,
-        state: Arc<Mutex<StorageState<B>>>,
+        state: SharedState<B>,
         config: ReplicationConfig,
         mut on_diff: impl FnMut(&str, DigestDiff) + Send + 'static,
     ) -> Result<Self, SubscribeError>
@@ -459,6 +457,8 @@ mod tests {
     use super::*;
     use wz_storage::storage_backend::MemoryStorage;
     use wz_storage::storage_replication::wire;
+    use wz_storage::storage_service::Lock;
+    use wz_storage::storage_state::StorageState;
 
     fn cfg() -> ReplicationConfig {
         // Short interval so the spawn loop's first tick is fast in tests; the
@@ -466,7 +466,7 @@ mod tests {
         ReplicationConfig::new("demo/**", None, 20, 5, 6, 30, 250)
     }
 
-    fn put_state(now: u64) -> Arc<Mutex<StorageState<MemoryStorage>>> {
+    fn put_state(now: u64) -> SharedState<MemoryStorage> {
         use wz_session_core::sample::TimestampHint;
         let mut st = StorageState::new(MemoryStorage::new()).unwrap();
         st.process_put(
@@ -476,7 +476,7 @@ mod tests {
             TimestampHint::new(now, &[0x01]).unwrap(),
         )
         .unwrap();
-        Arc::new(Mutex::new(st))
+        Arc::new(Lock::new(st))
     }
 
     fn state_with(keys: &[&str], now: u64) -> StorageState<MemoryStorage> {
@@ -518,7 +518,7 @@ mod tests {
             .diff(peer.replication_digest(&config, hot_upper));
         assert!(expected.is_some(), "peer has an extra key -> a diff exists");
 
-        let arc = Arc::new(Mutex::new(local));
+        let arc = Arc::new(Lock::new(local));
         let mut got = None;
         let mut got_zid = String::new();
         handle_peer_digest(&arc, &config, "ab01", &peer_bytes, now, &mut |zid, d| {
@@ -540,7 +540,7 @@ mod tests {
         let mut local = state_with(&["demo/a"], now);
         let peer_bytes = wire::encode(&local.replication_digest(&config, hot_upper));
 
-        let arc = Arc::new(Mutex::new(local));
+        let arc = Arc::new(Lock::new(local));
         let mut called = false;
         handle_peer_digest(&arc, &config, "ab01", &peer_bytes, now, &mut |_zid, _| {
             called = true
@@ -551,7 +551,7 @@ mod tests {
     #[test]
     fn handle_peer_digest_ignores_a_corrupt_payload() {
         let config = cfg();
-        let arc = Arc::new(Mutex::new(state_with(&["demo/a"], wall_clock_ntp64())));
+        let arc = Arc::new(Lock::new(state_with(&["demo/a"], wall_clock_ntp64())));
         let mut called = false;
         handle_peer_digest(
             &arc,
@@ -575,7 +575,7 @@ mod tests {
         let peer_bytes =
             wire::encode(&state_with(&["x/y"], now).replication_digest(&peer_config, hot_upper));
 
-        let arc = Arc::new(Mutex::new(state_with(&["demo/a"], now)));
+        let arc = Arc::new(Lock::new(state_with(&["demo/a"], now)));
         let mut called = false;
         handle_peer_digest(
             &arc,
@@ -689,7 +689,7 @@ mod tests {
         assert_eq!(keyexpr, digest_keyexpr(&config, &zid));
         // The bytes decode to exactly the state's digest at this hot bound.
         let hot_upper = config.classify(now).0;
-        let expected = state.lock().unwrap().replication_digest(&config, hot_upper);
+        let expected = state.with(|st| st.replication_digest(&config, hot_upper));
         assert_eq!(wire::decode(&bytes), Ok(expected));
         // The put landed, so the digest is non-empty.
         let decoded = wire::decode(&bytes).unwrap();
@@ -725,7 +725,8 @@ mod tests {
         let state = put_state(wall_clock_ntp64());
 
         // Loopback subscriber on the exact digest keyexpr, recording payloads.
-        let received: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+        let received: Arc<std::sync::Mutex<Vec<Vec<u8>>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
         let rx = Arc::clone(&received);
         let ke = digest_keyexpr(&config, &zid);
         let _sub = session
@@ -834,7 +835,7 @@ mod tests {
         let state = put_state(wall_clock_ntp64());
 
         let spawned_at = tokio::time::Instant::now();
-        let offsets: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+        let offsets: Arc<std::sync::Mutex<Vec<u64>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
         let landed = Arc::new(tokio::sync::Notify::new());
 
         let rx = Arc::clone(&offsets);

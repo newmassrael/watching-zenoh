@@ -54,8 +54,8 @@
 //!   query (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
 //!   @ `tokio::task::spawn(async move { replication.aligner(query).await });`) because its answer
 //!   awaits an async `RwLock` over the replication log / storage. wz's
-//!   [`StorageState::answer_alignment_query`] is synchronous and pure over the locked snapshot — it
-//!   returns the full `Vec<AlignmentResponse>` in one shot with no awaits mid-answer — so the
+//!   [`StorageState::answer_alignment_query`](wz_storage::storage_state::StorageState::answer_alignment_query)
+//!   is synchronous and pure over the locked snapshot — it returns the full `Vec<AlignmentResponse>` in one shot with no awaits mid-answer — so the
 //!   session's queryable registry fires the answer closure directly. There is
 //!   no per-query task to spawn and nothing to block the drive loop.
 //! - **No replication log.** zenoh reads `EventMetadata` and `Fingerprint`s out
@@ -113,7 +113,7 @@ use wz_storage::storage_aligner::{
 };
 use wz_storage::storage_backend::StorageBackend;
 use wz_storage::storage_replication::{zid_to_zenoh_hex, DigestDiff, ReplicationConfig};
-use wz_storage::storage_state::StorageState;
+use wz_storage::storage_service::SharedState;
 
 use crate::session::{
     QueryOptions, Queryable, QueryableError, QueryableOptions, Session, SubscribeError, Unicast,
@@ -226,7 +226,7 @@ pub fn aligner_keyexpr_for_hex(config: &ReplicationConfig, zid_hex: &str) -> Str
 /// retrieved value (a Put `Retrieval`) carries its payload + encoding. The
 /// serialized `AlignmentReply` always rides the attachment.
 fn answer_alignment_into<B: StorageBackend>(
-    state: &Arc<Mutex<StorageState<B>>>,
+    state: &SharedState<B>,
     config: &ReplicationConfig,
     local_zid: &[u8],
     view: &QueryRef<'_>,
@@ -248,10 +248,7 @@ fn answer_alignment_into<B: StorageBackend>(
         Err(_) => return,
     };
 
-    let responses = {
-        let guard = state.lock().expect("storage state mutex poisoned");
-        guard.answer_alignment_query(config, &query, local_zid, now)
-    };
+    let responses = state.with(|st| st.answer_alignment_query(config, &query, local_zid, now));
 
     for response in responses {
         let attachment = encode_alignment_reply(&response.reply);
@@ -317,7 +314,7 @@ where
     /// reaches the right queryable.
     pub fn declare<B>(
         session: &Session<R, T, Unicast>,
-        state: Arc<Mutex<StorageState<B>>>,
+        state: SharedState<B>,
         config: ReplicationConfig,
         local_zid: wz_session_core::session_zid::SessionZid,
     ) -> Result<Self, QueryableError>
@@ -527,7 +524,7 @@ where
 /// across the query await.
 async fn run_alignment<R, T, B>(
     session: &Session<R, T, Unicast>,
-    state: &Arc<Mutex<StorageState<B>>>,
+    state: &SharedState<B>,
     config: &ReplicationConfig,
     peer_aligner_ke: String,
     initial_query: AlignmentQuery,
@@ -562,18 +559,17 @@ async fn run_alignment<R, T, B>(
             replies.truncate(1);
         }
 
-        // Process the batch under the lock in a tight scope, collecting the
-        // followups; the guard (a non-Send std lock) never spans the next await.
+        // Process the batch under the lock, collecting the followups; the lock
+        // is a closure's, so it never spans the next await.
         let mut followups = Vec::new();
-        {
-            let mut guard = state.lock().expect("storage state mutex poisoned");
+        state.with(|st| {
             for (reply, value) in replies {
-                let followup = guard.process_alignment_reply(config, reply, value);
+                let followup = st.process_alignment_reply(config, reply, value);
                 if let Some(step) = next_query(followup, &ke, config) {
                     followups.push(step);
                 }
             }
-        }
+        });
         pending.extend(followups);
     }
 }
@@ -591,7 +587,7 @@ async fn run_alignment<R, T, B>(
 /// @ `pub(crate) fn spawn_query_replica_aligner(`).
 pub fn query_replica_aligner<R, T, B>(
     session: &Session<R, T, Unicast>,
-    state: Arc<Mutex<StorageState<B>>>,
+    state: SharedState<B>,
     config: ReplicationConfig,
     peer_aligner_ke: String,
     initial_query: AlignmentQuery,
@@ -631,7 +627,7 @@ where
 /// @ `pub(crate) fn spawn_query_replica_aligner(`).
 pub fn spawn_digest_aligner<R, T, B>(
     session: &Session<R, T, Unicast>,
-    state: Arc<Mutex<StorageState<B>>>,
+    state: SharedState<B>,
     config: ReplicationConfig,
 ) -> Result<DigestSubscriber<R>, SubscribeError>
 where
@@ -672,6 +668,8 @@ mod tests {
     use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
     use wz_session_core::sample::TimestampHint;
     use wz_storage::storage_backend::MemoryStorage;
+    use wz_storage::storage_service::Lock;
+    use wz_storage::storage_state::StorageState;
 
     fn cfg() -> ReplicationConfig {
         ReplicationConfig::new("demo/**", None, 20, 5, 6, 30, 250)
@@ -727,11 +725,7 @@ mod tests {
         }
     }
 
-    fn state_with_put(
-        key: &str,
-        payload: Vec<u8>,
-        now: u64,
-    ) -> Arc<Mutex<StorageState<MemoryStorage>>> {
+    fn state_with_put(key: &str, payload: Vec<u8>, now: u64) -> SharedState<MemoryStorage> {
         let mut st = StorageState::new(MemoryStorage::new()).unwrap();
         st.process_put(
             Some(key),
@@ -740,7 +734,7 @@ mod tests {
             TimestampHint::new(now, &[0x01]).unwrap(),
         )
         .unwrap();
-        Arc::new(Mutex::new(st))
+        Arc::new(Lock::new(st))
     }
 
     #[test]
@@ -798,10 +792,7 @@ mod tests {
 
         // The kernel's own answer for the SAME All query is the ground truth.
         let expected =
-            state
-                .lock()
-                .unwrap()
-                .answer_alignment_query(&config, &AlignmentQuery::All, &zid, now);
+            state.with(|st| st.answer_alignment_query(&config, &AlignmentQuery::All, &zid, now));
         assert!(
             !expected.is_empty(),
             "an All query over a stored Put yields at least one Retrieval"
@@ -889,7 +880,7 @@ mod tests {
         let session = TokioSession::new(actions, observer, clock);
 
         let config = cfg();
-        let state = Arc::new(Mutex::new(StorageState::new(MemoryStorage::new()).unwrap()));
+        let state = Arc::new(Lock::new(StorageState::new(MemoryStorage::new()).unwrap()));
         let aligner = AlignerService::declare(&session, state, config, [0x01].into());
         assert!(
             aligner.is_ok(),
@@ -983,10 +974,7 @@ mod tests {
         let now = wall_clock_ntp64();
         let source = state_with_put("demo/a", vec![1], now);
         let responses =
-            source
-                .lock()
-                .unwrap()
-                .answer_alignment_query(&config, &AlignmentQuery::All, &zid, now);
+            source.with(|st| st.answer_alignment_query(&config, &AlignmentQuery::All, &zid, now));
         let retrieval = responses
             .into_iter()
             .find(|r| matches!(r.reply, AlignmentReply::Retrieval(_)))
@@ -1109,10 +1097,7 @@ mod tests {
 
         // The source answers an All query (the replies a real aligner emits).
         let responses =
-            source
-                .lock()
-                .unwrap()
-                .answer_alignment_query(&config, &AlignmentQuery::All, &zid, now);
+            source.with(|st| st.answer_alignment_query(&config, &AlignmentQuery::All, &zid, now));
         assert!(
             !responses.is_empty(),
             "All over a stored Put yields replies"
@@ -1145,7 +1130,7 @@ mod tests {
         let hot = config.classify(now).0;
         assert_eq!(
             dest.replication_digest(&config, hot),
-            source.lock().unwrap().replication_digest(&config, hot),
+            source.with(|st| st.replication_digest(&config, hot)),
             "after pulling All, the destination converges to the source"
         );
     }
@@ -1201,7 +1186,7 @@ mod tests {
         let session = TokioSession::new(actions, observer, clock);
 
         let config = cfg();
-        let state = Arc::new(Mutex::new(StorageState::new(MemoryStorage::new()).unwrap()));
+        let state = Arc::new(Lock::new(StorageState::new(MemoryStorage::new()).unwrap()));
         // Wiring declares the digest subscriber; the on_diff -> pull spawn fires
         // only on a received divergent digest (a two-replica e2e, A11).
         let sub = spawn_digest_aligner(&session, state, config);

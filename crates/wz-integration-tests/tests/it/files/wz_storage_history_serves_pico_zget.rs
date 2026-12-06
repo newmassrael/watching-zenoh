@@ -235,14 +235,14 @@ where
     let seed_put = |time: u64, value: &str| {
         storage
             .shared_state()
-            .lock()
-            .expect("seed lock")
-            .process_put(
-                Some(QUERY_KEY),
-                value.as_bytes().to_vec(),
-                None,
-                TimestampHint::new(time, &[0x02]).unwrap(),
-            )
+            .with(|st| {
+                st.process_put(
+                    Some(QUERY_KEY),
+                    value.as_bytes().to_vec(),
+                    None,
+                    TimestampHint::new(time, &[0x02]).unwrap(),
+                )
+            })
             // The seam is fallible since R311y831; this fixture's backend is
             // in-memory, so an Err here is a harness fault, not a verdict.
             .expect("the in-memory backend commits")
@@ -256,9 +256,7 @@ where
     );
     let deleted = storage
         .shared_state()
-        .lock()
-        .expect("seed lock")
-        .process_delete(Some(QUERY_KEY), TimestampHint::new(4, &[0x02]).unwrap())
+        .with(|st| st.process_delete(Some(QUERY_KEY), TimestampHint::new(4, &[0x02]).unwrap()))
         .expect("the in-memory backend commits");
     assert!(
         matches!(deleted, StorageInsertionResult::Deleted),
