@@ -5,7 +5,7 @@
 //! from the configuration through the engine's factory of the open plan, as the tokio engine's is
 //! through its own, over the host's sockets and clock, and driven by a read task and a keep-alive
 //! thread beside it (the driver thread of 2.3). What the engine does not carry for this crate is
-//! refused by name ([`not_carried`]), never taken and left undone.
+//! refused by name, never taken and left undone.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -516,8 +516,9 @@ impl CoopSession {
     ///
     /// Upstream's declaration also asks its peers for their queryables on the key
     /// (`zenoh/src/api/session.rs` @ `options: InterestOptions::KEYEXPRS +
-    /// InterestOptions::QUERYABLES,`), which only the querier's matching reads: the engine does
-    /// not carry matching for this session yet, and routes each get as it routes the session's.
+    /// InterestOptions::QUERYABLES,`), which only the querier's matching reads. Here a matching
+    /// listener and a matching status read what the peers declared to the session themselves
+    /// ([`Self::matching_status`]), and each get is routed as the session's own is.
     pub(super) fn declare_querier(&self) -> ZResult<Id> {
         self.next_entity_id()
             .ok_or_else(|| zerror!("the engine has no entity id left for a querier").into())
@@ -686,12 +687,6 @@ impl CoopSession {
     pub(super) fn listen_locators(&self) -> Vec<String> {
         SessionApi::listen_locators(self.drive.engine_ref())
     }
-}
-
-/// The refusal of what the session's engine does not carry for this crate, named by `what`: a
-/// call that would otherwise be taken and do nothing.
-pub(super) fn not_carried(what: &str) -> zenoh_result::Error {
-    zerror!("the cooperative engine does not carry {what} for this session").into()
 }
 
 /// Start a scout for the roles `what` names, on the group, the interfaces and the hop limit the
@@ -1007,15 +1002,98 @@ mod tests {
         );
     }
 
-    /// An entity the engine does not carry for this crate yet is refused by its kind, on a session
-    /// that is open, and not declared to do nothing.
+    /// A publisher's put and delete reach the other session's subscriber, a put of a publisher
+    /// that writes to its own session alone reaches that session's subscriber and not the peer's,
+    /// and an undeclared publisher is one the session no longer holds. Turned red by a publisher
+    /// the engine does not declare, or a publisher's put that does not keep its destination.
     #[test]
-    fn an_entity_the_engine_does_not_carry_is_refused_by_its_kind() {
-        let session = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
+    fn a_publishers_data_reaches_the_subscribers_its_destination_names() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
             .wait()
-            .expect("a peer opens alone");
-        let Err(refused) = session.declare_publisher("lab/a").wait() else {
-            panic!("a publisher is refused");
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let key = "lab/coop/published";
+        let (callback, received) = heard();
+        let _subscriber = listener
+            .declare_subscriber(key)
+            .callback(callback)
+            .wait()
+            .expect("declares");
+        let publisher = dialler.declare_publisher(key).wait().expect("declares");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut first = None;
+        while first.is_none() && Instant::now() < deadline {
+            publisher.put("one").wait().expect("puts");
+            first = received.recv_timeout(Duration::from_millis(100)).ok();
+        }
+        assert_eq!(first.as_deref(), Some(format!("{key} Put one").as_str()));
+        publisher.delete().wait().expect("deletes");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut deleted = false;
+        while !deleted && Instant::now() < deadline {
+            if let Ok(heard) = received.recv_timeout(Duration::from_millis(100)) {
+                deleted = heard == format!("{key} Delete ");
+            }
+        }
+        assert!(deleted, "the publisher's delete reached the subscriber");
+
+        let own = "lab/coop/own";
+        let (own_callback, own_received) = heard();
+        let _own = dialler
+            .declare_subscriber(own)
+            .callback(own_callback)
+            .wait()
+            .expect("declares");
+        let (peer_callback, peer_received) = heard();
+        let _peer = listener
+            .declare_subscriber(own)
+            .callback(peer_callback)
+            .wait()
+            .expect("declares");
+        let local = dialler
+            .declare_publisher(own)
+            .allowed_destination(crate::sample::Locality::SessionLocal)
+            .wait()
+            .expect("declares");
+        local.put("here").wait().expect("puts");
+        assert_eq!(
+            next_heard(&own_received).as_deref(),
+            Some(format!("{own} Put here").as_str())
+        );
+        assert_eq!(
+            peer_received.recv_timeout(Duration::from_millis(500)).ok(),
+            None,
+            "a session-local publisher's put reached a peer"
+        );
+        publisher.undeclare().wait().expect("undeclares");
+        local.undeclare().wait().expect("undeclares");
+    }
+
+    /// A publisher's matching listener is told when a peer's subscriber on its key comes and when
+    /// it goes, and its matching status reads the same; a publisher that writes to its peers alone
+    /// does not count its own session's subscriber. Turned red by a matching listener or status the
+    /// engine does not carry, a destination not handed to the engine, or a peer's subscriber not
+    /// counted.
+    #[test]
+    fn a_publishers_matching_follows_the_subscribers_its_destination_counts() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let key = "lab/coop/matched";
+        let publisher = dialler.declare_publisher(key).wait().expect("declares");
+        let matching = |publisher: &crate::pubsub::Publisher<'_>| {
+            publisher
+                .matching_status()
+                .wait()
+                .expect("a matching status")
+                .matching()
         };
         assert!(!matching(&publisher), "nothing subscribes yet");
         let (sender, told) = std::sync::mpsc::channel();
