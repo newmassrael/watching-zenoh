@@ -895,7 +895,7 @@ fn an_entity_names_its_key_by_the_declaration_it_starts_with_and_holds_it() {
     assert_eq!(tables.undeclare_keyexpr(prefix.handle), None);
     // The subscriber's retraction retracts the declaration with it.
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
-    assert_eq!(undeclared.keyexpr, Some(prefix.id));
+    assert_eq!(undeclared.keyexpr.map(|gone| gone.id), Some(prefix.id));
     assert!(tables.keyexprs().is_empty());
 }
 
@@ -4500,8 +4500,83 @@ fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(undeclared.keyexpr, None, "its key was named whole");
-    assert_eq!(undeclared.named, Some(own.id));
+    assert_eq!(undeclared.named.map(|gone| gone.id), Some(own.id));
     assert_eq!(tables.keyexpr_by_id(own.id), None);
+}
+
+/// An entity's undeclaration hands back, for each declaration it held last, the rank it stood at
+/// as it went, the one of its own key read once the one its key is named by went before it, and
+/// the links it was told to; and the entity's own links. A row named as another kind than its
+/// table's name says is not undeclared.
+///
+/// # Control
+///
+/// Reading both ranks before either declaration goes (as a caller that ranks them while the rows
+/// stand does) reds the second rank where a pace is reachable; an `undeclare_entity` that skips
+/// the kind check reds the refusal.
+#[test]
+fn an_entitys_undeclaration_ranks_each_declaration_as_it_went() {
+    let mut tables = Tables::new();
+    let other = tables.declare_keyexpr("other").unwrap();
+    let prefix = tables.declare_keyexpr("demo").unwrap();
+    let own = tables.declare_keyexpr("demo/x").unwrap();
+    let form = KeyForm {
+        prefix: Some(prefix.handle),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::ById,
+    };
+    let sub = tables
+        .declare_subscriber("demo/x", Locality::Any, form, 1)
+        .unwrap();
+    assert_eq!(
+        tables.undeclare_keyexpr(prefix.handle),
+        None,
+        "the row holds it"
+    );
+    assert_eq!(
+        tables.undeclare_keyexpr(own.handle),
+        None,
+        "the row holds it"
+    );
+
+    let as_queryable = DeclaredRow {
+        table: DeclaredTable::Queryables,
+        row: DeclaredRow::of(sub.handle).row,
+    };
+    assert!(
+        tables.undeclare_entity(as_queryable).is_none(),
+        "a subscriber's row named as a queryable's"
+    );
+    assert!(tables.subscriber(sub.handle).is_some(), "it still stands");
+
+    let undeclared = tables
+        .undeclare_entity(DeclaredRow::of(sub.handle))
+        .unwrap();
+    assert_eq!(undeclared.id, sub.id);
+    assert_eq!(undeclared.links, RowLinks::ANY);
+    // `other` stands before both; `own` stood after `prefix`, which went first.
+    let (prefix_rank, own_rank) = if crate::replay_pacing::ReplayPacing::REACHABLE {
+        (1, 1)
+    } else {
+        (0, 0)
+    };
+    assert_eq!(
+        undeclared.keyexpr,
+        Some(KeyexprGone {
+            id: prefix.id,
+            links: RowLinks::ANY,
+            rank: prefix_rank,
+        })
+    );
+    assert_eq!(
+        undeclared.named,
+        Some(KeyexprGone {
+            id: own.id,
+            links: RowLinks::ANY,
+            rank: own_rank,
+        })
+    );
+    assert!(tables.keyexpr_by_id(other.id).is_some());
 }
 
 /// A liveliness subscriber goes through the undeclaration every kind does: it lets go of both
@@ -4538,8 +4613,8 @@ fn a_liveliness_subscriber_lets_go_of_both_declarations_it_holds() {
     let undeclared = tables.undeclare_liveliness_subscriber(live.handle).unwrap();
     assert_eq!(undeclared.id, live.id);
     assert_eq!(undeclared.taken, Some(3));
-    assert_eq!(undeclared.keyexpr, Some(prefix.id));
-    assert_eq!(undeclared.named, Some(own.id));
+    assert_eq!(undeclared.keyexpr.map(|gone| gone.id), Some(prefix.id));
+    assert_eq!(undeclared.named.map(|gone| gone.id), Some(own.id));
     assert_eq!(tables.keyexpr_by_id(prefix.id), None);
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert!(
@@ -4578,7 +4653,11 @@ fn a_subscribers_undeclaration_names_its_retraction_off_the_row_it_removes() {
         "the subscriber holds it"
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
-    assert_eq!(undeclared.named, Some(own.id), "it went with the row");
+    assert_eq!(
+        undeclared.named.map(|gone| gone.id),
+        Some(own.id),
+        "it went with the row"
+    );
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert_eq!(
         undeclared.retraction.as_ref().and_then(Retracting::names),
@@ -4662,7 +4741,11 @@ fn a_queryables_undeclaration_names_its_retraction_off_the_row_it_removes() {
         "the queryable holds it"
     );
     let undeclared = tables.undeclare_queryable(qbl.handle).unwrap();
-    assert_eq!(undeclared.named, Some(own.id), "it went with the row");
+    assert_eq!(
+        undeclared.named.map(|gone| gone.id),
+        Some(own.id),
+        "it went with the row"
+    );
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert_eq!(
         undeclared.retraction.as_ref().and_then(Retracting::names),
@@ -4744,7 +4827,7 @@ fn a_tokens_undeclaration_names_its_retraction_off_the_row_it_removes() {
     );
     let undeclared = tables.undeclare_token(token.handle).unwrap();
     assert_eq!(
-        undeclared.keyexpr,
+        undeclared.keyexpr.map(|gone| gone.id),
         Some(declared.id),
         "it went with the row"
     );
@@ -4792,7 +4875,7 @@ fn an_entity_retracted_by_its_id_hands_its_facts_past_its_row() {
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(
-        undeclared.keyexpr,
+        undeclared.keyexpr.map(|gone| gone.id),
         Some(declared.id),
         "it went with the row"
     );
@@ -4884,7 +4967,7 @@ fn one_declaration_named_twice_by_an_entity_is_held_once() {
     assert_eq!(tables.keyexprs().get(declared.handle).unwrap().holds(), 2);
     assert_eq!(tables.undeclare_keyexpr(declared.handle), None);
     let undeclared = tables.undeclare_token(token.handle).unwrap();
-    assert_eq!(undeclared.keyexpr, Some(declared.id));
+    assert_eq!(undeclared.keyexpr.map(|gone| gone.id), Some(declared.id));
     assert_eq!(undeclared.named, None);
     assert_eq!(tables.keyexpr_by_id(declared.id), None);
 }
@@ -4953,7 +5036,7 @@ fn an_entity_holds_the_declaration_of_its_own_key_its_form_states() {
         "the subscriber holds it"
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
-    assert_eq!(undeclared.named, Some(own.id));
+    assert_eq!(undeclared.named.map(|gone| gone.id), Some(own.id));
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert_eq!(
         KeyForm::default()
@@ -4986,7 +5069,7 @@ fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
         .unwrap();
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(
-        undeclared.named,
+        undeclared.named.map(|gone| gone.id),
         Some(own.id),
         "the row's hold was the last"
     );
@@ -5022,7 +5105,7 @@ fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
     assert_eq!(row.holds(), (Some(both.handle), None));
     let undeclared = tables.undeclare_token(token.handle).unwrap();
     assert_eq!(
-        undeclared.keyexpr,
+        undeclared.keyexpr.map(|gone| gone.id),
         Some(both.id),
         "the row's hold was the last"
     );

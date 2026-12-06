@@ -91,6 +91,7 @@ use crate::query::answer_queryable_interest;
 use crate::query::any_local_queryable;
 use crate::query::{fire_queryables, QueryableRef, QueryableRows};
 use crate::registry_error::RegisterError;
+use crate::replay_pacing::ReplayPacing;
 use crate::row_callback::{CallLatch, Listener, ListenerKind, RowCallback};
 use crate::session_zid::SessionZid;
 use crate::sink::RowAccess;
@@ -2685,16 +2686,19 @@ impl<C> fmt::Debug for Refused<C> {
 pub struct Undeclared<T, R = ()> {
     /// The id its retraction names.
     pub id: EntityId,
+    /// The links it was told to, which its retraction is told to.
+    pub links: RowLinks,
     /// What the caller drops where it holds no lock: the callback of a kind that has one, the row
     /// let go of around it, or the row of a kind that has none; `None` while a call of its
     /// callback runs, whose last unpin hands the row back.
     pub taken: Option<T>,
     /// The key expression declaration the entity's key was named by, when the entity held it
     /// last, retracted with it: its id goes on the wire after the entity's retraction.
-    pub keyexpr: Option<ExprId>,
+    pub keyexpr: Option<KeyexprGone>,
     /// The declaration of its own key ([`KeyForm::own`]), when that was another and the entity
-    /// held it last: retracted as [`Self::keyexpr`] is, after it.
-    pub named: Option<ExprId>,
+    /// held it last: retracted as [`Self::keyexpr`] is, after it, its rank read once that one
+    /// went.
+    pub named: Option<KeyexprGone>,
     /// The facts its retraction is told by, read off its row while the declarations the row held
     /// still stood.
     pub retraction: R,
@@ -2710,6 +2714,7 @@ impl<T, R> Undeclared<T, R> {
     fn taking<U>(self, into: impl FnOnce(T) -> U) -> Undeclared<U, R> {
         Undeclared {
             id: self.id,
+            links: self.links,
             taken: self.taken.map(into),
             keyexpr: self.keyexpr,
             named: self.named,
@@ -3223,6 +3228,8 @@ trait RetractedEntity: Entity {
     fn entity_kind(&self) -> ListenerKind;
     /// The origin of the traffic it took, or answered.
     fn entity_origin(&self) -> Locality;
+    /// The links it was told to.
+    fn entity_links(&self) -> RowLinks;
     /// Its callback and its key, the row let go of: the key for the retraction to name once the
     /// row went from the tables.
     fn into_parts(self) -> (Self::Callback, Self::Key);
@@ -3246,6 +3253,9 @@ where
     fn entity_origin(&self) -> Locality {
         self.origin
     }
+    fn entity_links(&self) -> RowLinks {
+        self.links
+    }
     fn into_parts(self) -> (Listener<S, L, T, Q, M>, Key) {
         (self.callback, self.key.key)
     }
@@ -3258,22 +3268,47 @@ where
 /// entity's own key when that is another ([`EntityKey::holds`]).
 pub type HeldKeyexprs = (Option<KeyexprHandle>, Option<KeyexprHandle>);
 
-/// Take one hold of the declaration `handle` names off it: its id when that was the last, and the
-/// declaration is gone.
+/// A key expression declaration that went with the last hold of it, as its retraction is told:
+/// its id, the links it was told to, and its rank among the declarations as they stood when it
+/// went, after any that went before it in the same undeclaration. A build that reaches no pace
+/// reads no place of a declaration (`ReplayPacing::REACHABLE`), so its rank is 0 there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyexprGone {
+    /// The id its retraction names.
+    pub id: ExprId,
+    /// The links it was told to.
+    pub links: RowLinks,
+    /// Its rank in the declarations' slot order as it went.
+    pub rank: usize,
+}
+
+/// Take one hold of the declaration `handle` names off it: what its retraction is told by
+/// ([`KeyexprGone`]) when that was the last, and the declaration is gone.
 // Out of line: each undeclaration inlined the release of its prefix's hold.
 #[inline(never)]
 fn release_keyexpr<P: Storage>(
     keyexprs: KeyexprsMut<'_, P>,
     handle: KeyexprHandle,
-) -> Option<ExprId> {
+) -> Option<KeyexprGone> {
+    // Read while the row stands, as the rows before it stand now: a declaration that went before
+    // it in the same undeclaration is out of the order already.
+    let rank = if ReplayPacing::REACHABLE {
+        keyexprs.read().rank_of(handle).unwrap_or(0)
+    } else {
+        0
+    };
     let entry = keyexprs.into_entry(handle)?;
     let row = entry.get()?;
     if !row.head.count().release() {
         return None;
     }
-    let id = row.id();
+    let gone = KeyexprGone {
+        id: row.id(),
+        links: row.links(),
+        rank,
+    };
     let _ = entry.discard();
-    Some(id)
+    Some(gone)
 }
 
 /// A declaration found with its row: the handle the table knows it by and the row it reads.
@@ -3295,6 +3330,7 @@ fn keyexpr_row_by_id<P: Storage>(keyexprs: KeyexprsRef<'_, P>, id: ExprId) -> Fo
 /// keeps in its slot.
 struct RowRead<Key> {
     id: EntityId,
+    links: RowLinks,
     holds: HeldKeyexprs,
     /// No call of the row runs, retired now: it leaves its slot at once.
     idle: bool,
@@ -3317,6 +3353,7 @@ fn read_row<P: Storage, R: RetractedEntity<Key = P::Key>>(
     let (wire, names) = retraction_names::<P>(keyexprs, key);
     RowRead {
         id: row.entity_id(),
+        links: row.entity_links(),
         holds: key.holds(),
         idle,
         kind: row.entity_kind(),
@@ -3332,10 +3369,11 @@ struct SlotUndeclared {
     /// The place of the row, whose slot is free again, for the caller to take the row out of
     /// once; `None` while a call of the row runs, which keeps it in its slot, retired.
     freed: Option<core::ptr::NonNull<u8>>,
-    /// The id of the declaration the key was named by, when the row held it last.
-    keyexpr: Option<ExprId>,
-    /// The id of the declaration of the entity's own key, when the row held it last.
-    named: Option<ExprId>,
+    /// The declaration the key was named by, when the row held it last.
+    keyexpr: Option<KeyexprGone>,
+    /// The declaration of the entity's own key, when the row held it last, gone after
+    /// [`Self::keyexpr`].
+    named: Option<KeyexprGone>,
 }
 
 /// Remove the entity row `handle` names from the table whose slots are `slots`, and its holds of
@@ -3397,6 +3435,7 @@ where
     });
     Some(Undeclared {
         id: read.id,
+        links: read.links,
         taken,
         keyexpr: gone.keyexpr,
         named: gone.named,
@@ -4234,6 +4273,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Let go of one hold of the declaration `handle` names: its id when that was the last, for
     /// its retraction to go on the wire.
     pub fn undeclare_keyexpr(&mut self, handle: KeyexprHandle) -> Option<ExprId> {
+        self.let_go_of_keyexpr(handle).map(|gone| gone.id)
+    }
+
+    /// Let go of one hold of the declaration `handle` names, as [`Self::undeclare_keyexpr`]
+    /// does: what its retraction is told by ([`KeyexprGone`]) when that was the last.
+    pub fn let_go_of_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprGone> {
         release_keyexpr::<P>(self.keyexprs_mut(), handle)
     }
 
@@ -4629,6 +4674,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let undeclared = self.undeclare_listener(handle)?;
         Some(Undeclared {
             id: undeclared.id,
+            links: undeclared.links,
             taken: undeclared.taken.and_then(Listener::into_samples),
             keyexpr: undeclared.keyexpr,
             named: undeclared.named,
@@ -4673,6 +4719,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let undeclared = self.undeclare_listener(handle.tag())?;
         Some(Undeclared {
             id: undeclared.id,
+            links: undeclared.links,
             taken: undeclared.taken.and_then(Listener::into_queries),
             keyexpr: undeclared.keyexpr,
             named: undeclared.named,
@@ -4750,6 +4797,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let undeclared = self.undeclare_listener(handle.tag())?;
         Some(Undeclared {
             id: undeclared.id,
+            links: undeclared.links,
             taken: undeclared.taken.and_then(Listener::into_tokens),
             keyexpr: undeclared.keyexpr,
             named: undeclared.named,
@@ -4905,6 +4953,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             self.undeclare_listener(handle)?
                 .taking(TakenRow::of_listener),
         )
+    }
+
+    /// Undeclare the entity `row` names, as [`Self::undeclare_row`] does, where its row is of the
+    /// kind its table's name says: `None`, nothing undeclared, for a row of another kind, whose
+    /// retraction would be told as the wrong kind's.
+    pub fn undeclare_entity(
+        &mut self,
+        row: DeclaredRow,
+    ) -> Option<RetractedUndeclared<TakenRow<F>, P::Key>> {
+        self.entity_row(row)?;
+        self.undeclare_row(row)
     }
 
     /// What a peer is told of the entity `row` names, read off its row: a subscriber's, a

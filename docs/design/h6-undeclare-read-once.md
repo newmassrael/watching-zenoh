@@ -35,16 +35,18 @@ lies after the second. Reached only where pacing is (`ReplayPacing::REACHABLE`).
 The tables' undeclaration reads the row once (`read_row`), while it stands. It reads there, too:
 
 - the row's links (a new `RetractedEntity::entity_links`), which `links_of` read;
-- the row's rank among the live rows of its table, where pacing is reachable (`Slots::rank_of`),
-  which `place_of` read;
-- for each declaration the row held last, its rank among the declarations and its links, at the
-  moment its retraction is told: the second's rank one less where the first went before it (1.1).
+- for each declaration the row held last, its rank among the declarations and its links, read as
+  it goes (`KeyexprGone`): the second's rank one less where the first went before it (1.1).
 
-`Undeclared` carries them (`links`, `rank`, and `keyexpr` and `named` as the gone
-declaration's id, rank and links). `remove_row` becomes one call of the tables and the three
-retractions, its place the start of the row's lap read before the call (`Core::place(table, 0)`)
-plus the rank. Deletes `entity_of`'s and `links_of`'s share of `remove_row` and the two
-`prefix_retraction` calls there; fixes 1.1.
+`Undeclared` carries them (`links`, and `keyexpr` and `named` as `KeyexprGone`). The entity's
+own place stays read by `place_of` before the call: it counts the declarations the row still
+holds, as every face's cursor does until their retractions are told, and a build that reaches no
+pace reads none. The kind check `entity_of` made (a row named as another kind than its table's
+name says is retracted by nothing) moves into the tables as `undeclare_entity`, as
+`undeclare_row` stays of any kind for the close's walk of the one table. `remove_row` becomes
+`place_of`, one call of the tables and the three retractions; a key's release
+(`let_go_of_keyexpr`) reads its place and links the same way, so `prefix_retraction` goes.
+Fixes 1.1.
 
 Estimate: -150 to -350 B on `api`, 0 to -150 on `nostd` and `pdef` (where pacing is not
 reachable, the ranks are not read).

@@ -9072,19 +9072,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// The place in the replay's order of the declaration `prefix` names, when the entity going is
-    /// the last that holds it, and the links it was told to: read while the rows stand. `None`
-    /// when the entity's key is named by no declaration, or another entity holds it too. The one
-    /// reading of a last hold for every kind of entity and for the key's own release.
-    #[inline(never)]
-    fn prefix_retraction(&self, prefix: Option<KeyexprHandle>) -> Option<(usize, RowLinks)> {
-        let prefix = prefix?;
-        let row = tables(&self.session.app)
-            .keyexpr(prefix)
-            .filter(|row| row.holds() <= 1)?;
-        Some((self.place_of(DeclaredRow::of(prefix)), row.links()))
-    }
-
     /// Take the entity `row` names out of the tables, of any kind: the one body of a row's going,
     /// an undeclaration's and a declaration's taken back whole alike. Its row goes, every face's
     /// replay is moved past its place, the key expression declarations it held last are
@@ -9100,26 +9087,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tell: bool,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> Option<Option<wz_session_core::session_tables::TakenRow<CoopRows<Abi>>>> {
-        // What the links are told is read while the row stands. A row of an earlier generation
-        // stands in no slot, and is retracted by nothing.
-        let (id, (prefix, named)) = tables(&self.session.app).entity_of(row)?;
-        // The links are asked while the rows stand, which are their places in the replay's order:
-        // the entity's, then the declarations', which come before every entity.
+        // The entity's place is read while the row and the declarations it holds stand, as every
+        // face's replay counts them until each retraction is told. A row of an earlier generation,
+        // or of another kind than its table's name says, is retracted by nothing.
         let place = self.place_of(row);
-        let keyexpr_place = self.prefix_retraction(prefix);
-        let named_place = self.prefix_retraction(named);
-        // The faces and groups told it are those its links admit.
-        let links = tables(&self.session.app).links_of(row);
-        let undeclared = tables_mut(&mut self.session.app).undeclare_row(row)?;
+        // What the links are told the tables read off the rows as they went: the entity's links,
+        // and the place and links of each declaration it held last.
+        let undeclared = tables_mut(&mut self.session.app).undeclare_entity(row)?;
         // The rows went before the links and the groups are told: a send never finds the tables
         // borrowed. The retraction names the key as the row named it, from the facts the row
         // handed as it went, which hold its key past the row.
         let gone = tell
-            .then(|| retraction_of(row.table, id, undeclared.retraction.as_ref()))
+            .then(|| retraction_of(row.table, undeclared.id, undeclared.retraction.as_ref()))
             .flatten();
-        self.retract(place, gone, links, legs);
-        self.retract_keyexpr(keyexpr_place, undeclared.keyexpr, legs);
-        self.retract_keyexpr(named_place, undeclared.named, legs);
+        self.retract(place, gone, undeclared.links, legs);
+        self.retract_keyexpr(undeclared.keyexpr, legs);
+        self.retract_keyexpr(undeclared.named, legs);
         Some(undeclared.taken)
     }
 
@@ -9174,10 +9157,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // let go of a hold through this one body.
     #[inline(never)]
     fn let_go_of_keyexpr(&mut self, row: KeyexprHandle, legs: &mut Legs<'_, C, L, Abi>) {
-        let place = self.prefix_retraction(Some(row));
-        let retracted = tables_mut(&mut self.session.app).undeclare_keyexpr(row);
+        let gone = tables_mut(&mut self.session.app).let_go_of_keyexpr(row);
         // The row went before the links are told: a send never finds the table borrowed.
-        self.retract_keyexpr(place, retracted, legs);
+        self.retract_keyexpr(gone, legs);
     }
 
     /// Take back the key expression declaration `row` names, which failed whole as it was announced
@@ -9191,20 +9173,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Tell the links whose peers were told of it, and each group the session joined, that the
-    /// declaration `mapping_id`, which lay at `place` in the replay's order and was told to the
-    /// links of its set, is retracted, once the tables let it go: what its last holder's going
-    /// sends, after the rows went, so a send never finds the tables borrowed.
+    /// declaration `gone` is retracted, at the place its rank gives it in the replay's order and
+    /// to the links of its set, once the tables let it go: what its last holder's going sends,
+    /// after the rows went, so a send never finds the tables borrowed. Nothing for a declaration
+    /// another holder still holds.
     #[inline(never)]
     fn retract_keyexpr(
         &mut self,
-        place: Option<(usize, RowLinks)>,
-        mapping_id: Option<ExprId>,
+        gone: Option<wz_session_core::session_tables::KeyexprGone>,
         legs: &mut Legs<'_, C, L, Abi>,
     ) {
-        let (Some((place, links)), Some(mapping_id)) = (place, mapping_id) else {
+        let Some(gone) = gone else {
             return;
         };
-        self.retract(place, Some(Delta::KeyexprGone(mapping_id)), links, legs);
+        let place = self.place(DeclaredTable::Keyexprs, gone.rank);
+        self.retract(place, Some(Delta::KeyexprGone(gone.id)), gone.links, legs);
     }
 
     /// Ask each link, through `legs`, and each group the session joined for the tokens of the
