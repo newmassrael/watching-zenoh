@@ -5892,6 +5892,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         watch.end();
         self.back_watched(face);
+        #[cfg(test)]
+        self.takes.watches_ended.fetch_add(1, Ordering::Release);
     }
 
     /// Give `face`, watched by this read (`Self::watch`), back to the reads in the seat: in it,

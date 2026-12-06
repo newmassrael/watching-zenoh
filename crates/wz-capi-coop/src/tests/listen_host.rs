@@ -2054,6 +2054,149 @@ fn a_read_teams_stop_ends_every_thread_at_once() {
     drop(peers);
 }
 
+/// A subscriber of the listener's on [`QUIET`] that counts what it hears, its count returned.
+#[cfg(wz_watches)]
+fn hearing(listener: &Engine) -> Arc<AtomicUsize> {
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            },
+        )
+        .expect("the listener declares the subscriber");
+    heard
+}
+
+/// Whether a thread of `session`'s read team watches a face now: the watches begun are read
+/// before those ended, so a watch counted begun and not ended ran across both reads.
+#[cfg(wz_watches)]
+fn watching(session: &Engine) -> bool {
+    let begun = session.takes.faces_watched.load(Ordering::SeqCst);
+    begun > session.takes.watches_ended.load(Ordering::SeqCst)
+}
+
+/// Put from `peer` until a thread of `listener`'s read team watches the face the puts come in
+/// on, each put heard first: the thread that stepped a put watches its face where the team's
+/// other thread sits in the seat as the step ends, which a put may not find.
+#[cfg(wz_watches)]
+fn until_watched(listener: &Engine, peer: &Engine, heard: &AtomicUsize) {
+    let stalled = Instant::now() + STALL;
+    while !watching(listener) {
+        assert!(Instant::now() < stalled, "STALL: a face watched");
+        let before = heard.load(Ordering::SeqCst);
+        put(peer);
+        until("the put heard", || heard.load(Ordering::SeqCst) > before);
+        let looked = Instant::now() + Duration::from_millis(50);
+        while !watching(listener) && Instant::now() < looked {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// A face a thread of the read team watches is given back at its due, which no other read waits
+/// for while the face is lent: a listener whose lease is short and whose wait bound is long keeps
+/// its client's link up across eight KeepAlives from a watch on. CONTROL: a thread watched the
+/// face, and a watch ended since. Turned red by a watch bounded past the face's due
+/// (`CoopEngine::watch`, its bound read off `CoopEngine::row_due_us`), whose keep-alive is then
+/// late past the lease the client holds the listener to.
+#[cfg(wz_watches)]
+#[test]
+fn a_watched_face_is_given_back_at_its_due() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 10_000;
+        config.lease_ms = 1_000;
+    });
+    let heard = hearing(&listener);
+    let peer = client(&endpoint, 0xc1);
+    until_known(&peer);
+    until_watched(&listener, &peer, &heard);
+    let (sent, ended) = (
+        keep_alives(&listener),
+        listener.takes.watches_ended.load(Ordering::SeqCst),
+    );
+    until("eight KeepAlives, or a face lost", || {
+        keep_alives(&listener) >= sent + 8 || listener.faces_up() != 1 || peer.faces_up() != 1
+    });
+    assert_eq!(
+        (listener.faces_up(), peer.faces_up()),
+        (1, 1),
+        "the link went while a thread of the team watched its face"
+    );
+    assert!(
+        listener.takes.watches_ended.load(Ordering::SeqCst) > ended,
+        "CONTROL: the watch ended"
+    );
+}
+
+/// The stop of the read task ends a thread's watch at once and gives its face back: the stop
+/// returns long before the watch's bound, and the team started again hears the face's next put.
+/// CONTROL: a thread watched the face as the stop began. Turned red by a stop that rings no
+/// watcher's wake (`CoopEngine::stop_reader`, `Watches::wake_all`), which holds the stop for the
+/// watch's bound, or by a watch that ends with its face kept (`CoopEngine::back_watched`), whose
+/// input no read of the team started again waits on.
+#[cfg(wz_watches)]
+#[test]
+fn the_read_tasks_stop_ends_a_watch_and_gives_its_face_back() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = hearing(&listener);
+    let peer = client(&endpoint, 0xc1);
+    until_known(&peer);
+    until_watched(&listener, &peer, &heard);
+    assert!(watching(&listener), "CONTROL: a thread watches the face");
+    let stopping = Instant::now();
+    SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+    let took = stopping.elapsed();
+    assert!(
+        took < Duration::from_secs(5),
+        "the stop took {took:?}, a thread watched its face past it"
+    );
+    assert!(!watching(&listener), "the watch ended with the stop");
+    SessionDrive::start_read_task(&*listener).expect("the team starts again");
+    let before = heard.load(Ordering::SeqCst);
+    put(&peer);
+    until("the put heard by the team started again", || {
+        heard.load(Ordering::SeqCst) > before
+    });
+}
+
+/// The close of a session one of whose faces a thread of the read team watches ends that watch at
+/// once: the close stops the read task first, whose stop rings the watcher's wake, and the
+/// watcher reads the session closed. CONTROL: a thread watched the face as the close began.
+/// Turned red by a watcher woken by neither the stop nor the close (`Watches::wake_all`), which
+/// holds the close, joining the team, for the watch's bound.
+#[cfg(wz_watches)]
+#[test]
+fn a_close_ends_a_watch_at_once() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = hearing(&listener);
+    let peer = client(&endpoint, 0xc1);
+    until_known(&peer);
+    until_watched(&listener, &peer, &heard);
+    assert!(watching(&listener), "CONTROL: a thread watches the face");
+    let closing = Instant::now();
+    drop(listener);
+    let took = closing.elapsed();
+    assert!(
+        took < Duration::from_secs(5),
+        "the close took {took:?}, a thread watched its face past it"
+    );
+    drop(peer);
+}
+
 /// With `read-team` a callback refuses to start or stop the read task from any thread of its team,
 /// not only from its first: a stop from a thread of the team would wait for that thread itself.
 /// Two peers put in turn, so the callbacks run on both of the team's threads: one thread steps a

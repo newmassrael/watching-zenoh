@@ -2912,6 +2912,9 @@ pub(crate) struct Takes {
     /// The watches a thread of the read team began on a face it stepped (`watch`).
     #[cfg(wz_watches)]
     pub(crate) faces_watched: core::sync::atomic::AtomicUsize,
+    /// The watches of [`Self::faces_watched`] that ended, their face given back.
+    #[cfg(wz_watches)]
+    pub(crate) watches_ended: core::sync::atomic::AtomicUsize,
     /// The faces stepped now, on every thread.
     #[cfg(wz_leaders)]
     pub(crate) steps_inside: core::sync::atomic::AtomicUsize,
