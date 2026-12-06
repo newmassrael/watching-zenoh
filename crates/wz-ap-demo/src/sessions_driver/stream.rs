@@ -138,7 +138,7 @@ pub(crate) fn schedule(args: &Args) -> Arrivals {
 /// Play a stream whose keys passed [`check`]: make each payload and hand it to `send` at its
 /// intended time, or at once when that time has passed, until `count` sends or `duration_ms` of
 /// intended time, then say how many were sent and how late the latest one was.
-pub(crate) async fn run(ctx: &Ctx, key: &str, mut send: impl FnMut(&[u8])) {
+pub(crate) async fn run<S>(ctx: &Ctx<S>, key: &str, mut send: impl FnMut(&[u8])) {
     let args = ctx.args();
     let payload = payload(args);
     let mut arrivals = schedule(args);

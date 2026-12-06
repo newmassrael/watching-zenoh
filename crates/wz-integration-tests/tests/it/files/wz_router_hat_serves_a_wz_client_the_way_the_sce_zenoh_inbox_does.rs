@@ -52,9 +52,11 @@
 //! so that this client does what that one does is a test and not a claim. Each runs on a router
 //! of its own, because the kit's machines carry fixed names.
 //!
-//! The resync one is what holds `WzClient::on_session_end`: the router is killed and started
-//! again on the same port, the machines that reconnect are told their session ended, and one that
-//! left during the gap is never believed to be up.
+//! The resync one is what holds `WzClient::on_session_end` through the kit: the router is killed
+//! and started again on the same port, the machines that reconnect are told their session ended,
+//! and one that left during the gap is never believed to be up. One more holds the notice alone: a
+//! client whose router is killed is told, and its session is closed rather than left to dial the
+//! router again behind the binding.
 //!
 //! Two more hold what a client of that binding relies on without asking for it: a subscriber
 //! that stopped reading does not stop the router serving the clients that have nothing to do
@@ -818,13 +820,54 @@ fn wz_router_hat_reports_a_wz_client_that_went_away_as_lost() {
 
 /// A machine whose router is lost comes back and learns who is still there. The kit kills the
 /// router and starts it again on the same address, and the machines that reconnect through
-/// `open_reconnecting` are told by the wz client, with no thread looking for it, that their session
-/// ended. Without that notice the binding keeps believing in the peers that left during the gap.
+/// `open_reconnecting` are told by the wz client, from its transport closing and not by looking,
+/// that their session ended. Without that notice the binding keeps believing in the peers that left during the gap.
 #[test]
 #[ignore = "opt-in: needs wz-ap-demo built with preset-ap-client, router-hat-router and routing-token-tables"]
 fn wz_router_hat_brings_a_wz_client_machine_back_and_resyncs_after_its_router_is_lost() {
     conformance::a_machine_that_loses_its_session_comes_back_and_resyncs(
         &RestartingWzHarness::start(),
+    );
+}
+
+/// A client whose router is lost is told its session ended, and the session is closed when it is
+/// told. A client session dials its endpoints again after its link closes, upstream's and wz's
+/// alike, so a client that only waited for its session to end would never hear it: the router's
+/// address answers nothing until it is started again, and the session would be made again behind
+/// the binding with nothing declared on it. The CONTROL is the silence and the put while the router
+/// is up. Turned red by a client that does not watch its transports, or that tells the end and
+/// leaves its session to dial again (the put after it is then not refused as terminal).
+#[test]
+#[ignore = "opt-in: needs wz-ap-demo built with preset-ap-client, router-hat-router and routing-token-tables"]
+fn wz_router_hat_that_is_lost_ends_a_wz_client_session_and_tells_it() {
+    let (mut router, port) = a_router();
+    let mut client = WzClient::connect(&[&format!("tcp/127.0.0.1:{port}")])
+        .expect("the wz client connects to the router");
+    let (told, notices) = std::sync::mpsc::channel();
+    client
+        .on_session_end(move |words| {
+            let _ = told.send(words);
+        })
+        .expect("the end of the session is watched");
+    client
+        .put("sce-mesh/1/to/hub/alice", b"up")
+        .expect("CONTROL: a put while the router is up");
+    assert!(
+        notices.recv_timeout(Duration::from_millis(500)).is_err(),
+        "CONTROL: an end was told while the router is up"
+    );
+
+    router.kill();
+    let words = notices
+        .recv_timeout(WITHIN)
+        .expect("the client was told its session ended after its router was killed");
+    eprintln!("the client was told: {words}");
+    let refused = client
+        .put("sce-mesh/1/to/hub/alice", b"gone")
+        .expect_err("a put after the session ended");
+    assert!(
+        !refused.retryable,
+        "a put on the ended session is refused for good, not left to a session dialling again: {refused:?}"
     );
 }
 
@@ -908,8 +951,8 @@ fn wz_router_hat_forwards_a_wz_client_put_with_block_congestion_control() {
 /// What a put does when the peer has stopped taking what it is sent. The binding puts with `Block`,
 /// which waits for room instead of dropping, and a wz session waits at most `wait_before_close`
 /// (5 seconds by upstream's default) before it gives the peer up as unresponsive and closes the
-/// session. `WzClient` runs the session and its callers' puts on one thread, so three things are
-/// held here, each of which a client could get wrong:
+/// session. `WzClient` puts on its caller's thread, so three things are held here, each of which a
+/// client could get wrong:
 ///
 /// - the wait ENDS, and is not reported as success: the put that waited its whole room answers
 ///   with a retryable error that says there was no room (a wz publish answers `Ok` there, as
@@ -919,7 +962,7 @@ fn wz_router_hat_forwards_a_wz_client_put_with_block_congestion_control() {
 ///   one put waits the full time, whatever the callers send next;
 /// - dropping the client returns.
 ///
-/// The writer that drains the queue lives on wz's own transmit runtime and not on the session's
+/// The writer that drains the queue lives on wz's own transmit runtime and not on the caller's
 /// thread, which is what makes the wait a wait and not a deadlock.
 ///
 /// A router that is frozen after the client has connected is the peer. The payloads are large
