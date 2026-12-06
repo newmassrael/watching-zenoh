@@ -1108,11 +1108,6 @@ fn open_planned(
     } = keeps;
     #[cfg(feature = "rx-callback-offload")]
     let limits = plan.session_limits;
-    // How many opening requests a WebSocket listener answers at once: the handshakes the session
-    // admits (`accept_pending`), as every listener of the session's does.
-    #[cfg(feature = "transport_ws")]
-    let handshakes = wz_capi_coop::arena::admitted_handshakes(&plan.session_limits)
-        .map_err(|refused| NotOpened::Engine(OpenError::Arena(refused)))?;
     // The program's word that its time moved on, which ends a read's wait beside the session's
     // links; none for a session on the host's clock, which moves by itself. Its room is set aside
     // here, so a heap that refuses it refuses the open.
@@ -3468,14 +3463,7 @@ mod tests {
 
     /// Whether a client that dials `endpoint` (a JSON list) reaches the peer listening there, and
     /// a put it makes over that link arrives whole at the peer's subscriber of `key`.
-    #[cfg(any(
-        feature = "transport_ws",
-        all(feature = "transport_unixsock-stream", unix),
-        all(
-            feature = "transport_unixpipe",
-            any(target_os = "linux", target_os = "android")
-        )
-    ))]
+    #[cfg(all(feature = "transport_unixsock-stream", unix))]
     fn a_put_crosses(endpoint: &str, key: &str) {
         use crate::abi::{
             z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
@@ -3533,13 +3521,7 @@ mod tests {
         not(feature = "transport_ws"),
         not(feature = "transport_serial"),
         all(not(feature = "transport_unixsock-stream"), unix),
-        all(
-            not(all(
-                feature = "transport_unixpipe",
-                any(target_os = "linux", target_os = "android")
-            )),
-            unix
-        )
+        all(not(feature = "transport_unixpipe"), unix)
     ))]
     fn refused_to_listen_and_dial(endpoint: &str) {
         for (mode, key) in [
