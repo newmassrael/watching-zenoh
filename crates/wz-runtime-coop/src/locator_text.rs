@@ -34,7 +34,7 @@ use crate::session_drive::{UnixpipeLocator, UnixpipePath};
 use wz_session_core::address_text::{read_socket_addr_v4, read_socket_addr_v6};
 use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 #[cfg(feature = "quic")]
-use wz_session_core::locator::QuicStreams;
+use wz_session_core::locator::{QuicCarriage, QuicStreams};
 #[cfg(feature = "serial")]
 use wz_session_core::locator_grammar::{read_serial_locator, SerialAddress, SerialTextError};
 #[cfg(feature = "unixpipe")]
@@ -74,9 +74,9 @@ pub enum NamedLink {
     /// A WebSocket link.
     #[cfg(feature = "ws")]
     Ws,
-    /// A QUIC link that offers these streams.
+    /// A QUIC link that carries its frames so.
     #[cfg(feature = "quic")]
-    Quic(QuicStreams),
+    Quic(QuicCarriage),
 }
 
 impl NamedLink {
@@ -103,7 +103,7 @@ impl NamedLink {
             #[cfg(feature = "ws")]
             NamedLink::Ws => Locator::ws(at),
             #[cfg(feature = "quic")]
-            NamedLink::Quic(streams) => Locator::quic(at, streams),
+            NamedLink::Quic(carriage) => Locator::quic_carrying(at, carriage),
         }
     }
 }
@@ -384,10 +384,10 @@ fn reading(endpoint: &str) -> Reading<'_> {
         // A QUIC link is reached at a socket address as a TCP one is; its `?metadata` keys are
         // read here and the address behind them by the IP reader, which refuses any part left.
         #[cfg(feature = "quic")]
-        Scheme::Quic => {
-            return match quic_streams(&view) {
-                Ok(streams) => Reading::Ip(
-                    NamedLink::Quic(streams),
+        Scheme::Quic | Scheme::QuicDatagram => {
+            return match quic_carriage(&view) {
+                Ok(carriage) => Reading::Ip(
+                    NamedLink::Quic(carriage),
                     EndpointView {
                         tail: false,
                         ..view
@@ -437,16 +437,21 @@ fn socket_addr<const IPV6: bool>(
     Ok(at)
 }
 
-/// The streams a `quic/` endpoint's text asks its link to offer, read off its `?metadata` span
-/// as upstream's QUIC link reads it
-/// (`io/zenoh-link-commons/src/quic/unicast.rs` @ `fn compute_alpn_protocols(`): `multistream`
-/// and `mixed_rel`, each `0`, `1` or `auto`, and `rel=1`, which names the streamed link this
-/// is. `rel=0` names upstream's link of QUIC datagrams alone, which this engine does not carry,
-/// and any other key no link here honours: both [`DialRefused::Unsupported`], as is a `#config`
-/// span, whose TLS material reaches the dial apart from the text. A value upstream refuses is
-/// [`DialRefused::BadAddress`], the text naming no link either reads.
+/// How a `quic/` endpoint's text asks its link to carry its frames, read off its `?metadata` span
+/// as upstream's QUIC links read it. `rel=0` names upstream's link of QUIC datagrams alone
+/// (`io/zenoh-link/src/lib.rs` @ `#[cfg(all(feature = "transport_quic", feature = "transport_quic_datagram"))]`),
+/// as wz's own `quic-datagram/` scheme does whatever its `rel`, as the session core reads it
+/// (`Proto::QuicDatagram`): a link of datagrams, which reads no stream key, as upstream's does not.
+/// Any other text names the streamed link, its `multistream` and `mixed_rel` keys, each `0`, `1`
+/// or `auto`, read as upstream's streamed link reads them
+/// (`io/zenoh-link-commons/src/quic/unicast.rs` @ `fn compute_alpn_protocols(`).
+///
+/// A key no link here honours is [`DialRefused::Unsupported`], as is a `#config` span, whose TLS
+/// material reaches the dial apart from the text, and a link of datagrams in a build without them
+/// (`quic-datagram`), as upstream refuses `rel=0` without `transport_quic_datagram`. A value
+/// upstream refuses is [`DialRefused::BadAddress`], the text naming no link either reads.
 #[cfg(feature = "quic")]
-fn quic_streams(view: &EndpointView<'_>) -> Result<QuicStreams, DialRefused> {
+fn quic_carriage(view: &EndpointView<'_>) -> Result<QuicCarriage, DialRefused> {
     use wz_session_core::locator::{config_span_keys, config_span_value};
     if !view.config.is_empty() {
         return Err(DialRefused::Unsupported);
@@ -458,12 +463,29 @@ fn quic_streams(view: &EndpointView<'_>) -> Result<QuicStreams, DialRefused> {
     }
     // Upstream parses `rel` as a `u8` and compares it with its two classes
     // (`commons/zenoh-protocol/src/core/mod.rs` @ `impl FromStr for Reliability {`).
-    match config_span_value(view.metadata, "rel").map(str::parse::<u8>) {
-        None | Some(Ok(1)) => {}
-        Some(Ok(0)) => return Err(DialRefused::Unsupported),
+    let best_effort = match config_span_value(view.metadata, "rel").map(str::parse::<u8>) {
+        None | Some(Ok(1)) => false,
+        Some(Ok(0)) => true,
         Some(_) => return Err(DialRefused::BadAddress),
+    };
+    if best_effort || view.scheme == Scheme::QuicDatagram {
+        return quic_datagrams();
     }
-    QuicStreams::from_metadata(view.metadata).map_err(|_| DialRefused::BadAddress)
+    QuicStreams::from_metadata(view.metadata)
+        .map(QuicCarriage::Streams)
+        .map_err(|_| DialRefused::BadAddress)
+}
+
+/// The carriage of a link of QUIC datagrams, in a build that carries one.
+#[cfg(feature = "quic-datagram")]
+fn quic_datagrams() -> Result<QuicCarriage, DialRefused> {
+    Ok(QuicCarriage::Datagrams)
+}
+
+/// A build without links of QUIC datagrams refuses the text that names one.
+#[cfg(all(feature = "quic", not(feature = "quic-datagram")))]
+fn quic_datagrams() -> Result<QuicCarriage, DialRefused> {
+    Err(DialRefused::Unsupported)
 }
 
 /// A `serial/` endpoint's text read into its locator. A line that cannot be read, or a device path
@@ -1079,16 +1101,15 @@ mod tests {
         );
     }
 
-    /// A `quic/` text that names what this engine's QUIC link does not carry is refused, never
-    /// opened without it: upstream's link of datagrams alone (`rel=0`), a key no link here
-    /// honours, a config part, and a value upstream refuses. Turned red by a reader that opens
-    /// a streamed link for any of them.
+    /// A `quic/` text that names what this engine's QUIC links do not carry is refused, never
+    /// opened without it: a key no link here honours, a config part, and a value upstream
+    /// refuses. Turned red by a reader that opens a link for any of them.
     #[cfg(feature = "quic")]
     #[test]
     fn a_quic_text_this_link_does_not_carry_is_refused() {
         for (text, why) in [
-            ("quic/127.0.0.1:7447?rel=0", DialRefused::Unsupported),
             ("quic/127.0.0.1:7447?prio=1", DialRefused::Unsupported),
+            ("quic/127.0.0.1:7447?rel=0;prio=1", DialRefused::Unsupported),
             (
                 "quic/127.0.0.1:7447?rel=1;prio=1-5",
                 DialRefused::Unsupported,
@@ -1126,15 +1147,84 @@ mod tests {
             multistream: wz_session_core::locator::QuicStreamChoice::Disabled,
             ..QuicStreams::DEFAULT
         };
-        std::assert_eq!(name.link(), NamedLink::Quic(streams));
+        std::assert_eq!(name.link(), NamedLink::Quic(streams.into()));
         std::assert!(!name.link().names_peer_by_address());
+        #[cfg(not(feature = "quic-datagram"))]
         std::assert_eq!(
             read_dial_target("quic/router.example:7447?rel=0", true),
             Err(DialRefused::Unsupported)
         );
+        #[cfg(feature = "quic-datagram")]
+        {
+            let Ok(DialTarget::Named(name)) =
+                read_dial_target("quic/router.example:7447?rel=0", true)
+            else {
+                panic!("a host name of a link of datagrams is handed to the resolver");
+            };
+            std::assert_eq!(name.link(), NamedLink::Quic(QuicCarriage::Datagrams));
+        }
         std::assert_eq!(
             read_dial_host("quic/router.example:7447?multistream=x"),
             Err(DialRefused::BadAddress)
+        );
+    }
+
+    /// A `quic/` text whose `rel` reads `0`, and wz's own `quic-datagram/` whatever its `rel`,
+    /// name a link of datagrams alone: read at their socket address, the stream keys beside them
+    /// not read, as upstream's link of datagrams reads none, and written back as upstream writes
+    /// that link's locator, `rel=0` alone. A key no link honours is still refused. Turned red by a
+    /// reader that opens a streamed link for `rel=0`, refuses a stream key beside it, or writes
+    /// the locator without its `rel=0`.
+    #[cfg(feature = "quic-datagram")]
+    #[test]
+    fn a_quic_text_of_datagrams_is_read_as_a_link_of_datagrams() {
+        let at = SocketAddr::from(([127, 0, 0, 1], 7447));
+        let datagrams = Locator::quic_carrying(at, QuicCarriage::Datagrams);
+        for text in [
+            "quic/127.0.0.1:7447?rel=0",
+            "quic/127.0.0.1:7447?rel=0;multistream=1;mixed_rel=x",
+            "quic-datagram/127.0.0.1:7447",
+            "quic-datagram/127.0.0.1:7447?rel=1",
+        ] {
+            std::assert_eq!(parse_locator(text), Ok(datagrams), "{text}");
+        }
+        std::assert_eq!(datagrams.text().finish(), Ok("quic/127.0.0.1:7447?rel=0"));
+        std::assert_eq!(
+            parse_listen_locator("quic/127.0.0.1:0?rel=0"),
+            Ok(Locator::quic_carrying(
+                SocketAddr::from(([127, 0, 0, 1], 0)),
+                QuicCarriage::Datagrams
+            ))
+        );
+        for text in [
+            "quic-datagram/127.0.0.1:7447?prio=1",
+            "quic-datagram/127.0.0.1:7447#root_ca_certificate=x",
+        ] {
+            std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
+        }
+        std::assert_eq!(
+            parse_locator("quic/127.0.0.1:7447?rel=1"),
+            Ok(Locator::quic(at, QuicStreams::DEFAULT)),
+            "CONTROL: rel=1 names the streamed link"
+        );
+    }
+
+    /// A build with QUIC links and none of QUIC datagrams refuses the texts that name one, as
+    /// upstream refuses `rel=0` without `transport_quic_datagram`, and reads a streamed link's
+    /// as before. Turned red by a reader that opens a streamed link for a text of datagrams.
+    #[cfg(all(feature = "quic", not(feature = "quic-datagram")))]
+    #[test]
+    fn a_build_without_quic_datagrams_refuses_the_texts_that_name_them() {
+        for text in ["quic/127.0.0.1:7447?rel=0", "quic-datagram/127.0.0.1:7447"] {
+            std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
+        }
+        std::assert_eq!(
+            parse_locator("quic/127.0.0.1:7447"),
+            Ok(Locator::quic(
+                SocketAddr::from(([127, 0, 0, 1], 7447)),
+                QuicStreams::DEFAULT
+            )),
+            "CONTROL: the streamed link"
         );
     }
 

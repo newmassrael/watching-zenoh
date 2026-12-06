@@ -1159,6 +1159,10 @@ session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_
     # The `quic/` link on a host (`quic`, which takes `tls-rustls`): a config's material makes a
     # dial and a listener that meet, and a role it gives no material for is refused.
     "wz-capi-coop|hook|quic|quic::tests::"
+    # Two sessions over the host's QUIC connections (`tests::host_quic`): over a link of datagrams
+    # alone (`quic-datagram`, `rel=0`) puts cross both ways, one in fragments, and over the
+    # streamed link, the CONTROL, the same.
+    "wz-capi-coop|hook|quic-datagram,listen|tests::host_quic::"
     # The unicast transport a session's links offer (`tests::transport_mode`): the QoS one alone,
     # the lean one alone, and the two with the batch compression, each over the world's streams;
     # the modes a build does not carry are refused at the open in each.
@@ -2021,6 +2025,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # keys choose and written back, a text naming what the link does not carry refused, a host name
     # handed on with its streams, and the widest text written whole.
     "wz-runtime-coop|hook|quic|quic"
+    # The link of QUIC datagrams alone (`quic-datagram`): `rel=0` and `quic-datagram/` read as it
+    # and written back with `rel=0`, and a link over a connection of datagrams carrying every frame
+    # apart; the streamed rows above as well.
+    "wz-runtime-coop|hook|quic-datagram|quic"
     # The lean transport's stream framing (`transport-lowlatency`): once lean, a link frames and
     # reads each batch behind a length of four bytes, and a length past its buffer ends it.
     "wz-runtime-coop|hook|alloc,session-unicast,transport-lowlatency|stream_link::tests::"

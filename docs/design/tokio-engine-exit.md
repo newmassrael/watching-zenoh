@@ -662,7 +662,7 @@ would be a face of its own, where the tokio engine joins it to the transport.
   - With `transport_quic` alone, `rel=0` is refused
     ("Cannot use unreliable QUIC without enabling the transport_quic_datagram feature").
 - **Its dial and listener open no stream.** They are built with `.streamed(false)` and offer the
-  legacy protocol `zenoh` alone (`io/zenoh-link-commons/src/quic/unicast.rs` @
+  legacy protocol `hq-29` alone (`io/zenoh-link-commons/src/quic/unicast.rs` @
   `client_crypto.client_config.alpn_protocols = vec![PROTOCOL_LEGACY.into()];`, the `else` arm
   under `// No streams: QUIC DATAGRAM`).
   - Each write is one datagram (`io/zenoh-links/zenoh-link-quic_datagram/src/unicast.rs` @
@@ -708,11 +708,11 @@ best-effort.
     locator.
 - **The reader.** With the new feature `quic-datagram` of `wz-runtime-coop` (it implies `quic`),
   `quic/...?rel=0` and `quic-datagram/...` read as `Datagrams`.
-  - `multistream` and `mixed_rel` beside `rel=0` are refused as keys no link of datagrams
-    honours.
+  - `multistream` and `mixed_rel` beside `rel=0` are not read, as upstream's link of datagrams
+    does not read them; a key no QUIC link honours is still refused.
   - Without the feature, `rel=0` stays `Unsupported`, as upstream refuses it without
     `transport_quic_datagram`.
-- **The connection** (`wz-link-quic`). A connection of `Datagrams` offers `zenoh` alone and lets
+- **The connection** (`wz-link-quic`). A connection of `Datagrams` offers `hq-29` alone and lets
   its peer open no stream, as upstream sets both counts to `0`
   (`io/zenoh-link-commons/src/quic/utils.rs` @ `self.0.max_concurrent_bidi_streams(0u8.into());`). Once its
   handshake is done:
@@ -721,14 +721,12 @@ best-effort.
     caches `max_datagram_size()`; a connection whose peer takes no datagram ends the dial
     (`UnsupportedByPeer`), since none of its frames could leave;
   - `apart_mtu` answers that MTU, and every frame is sent by `send_apart`;
-  - a read gives each datagram as a frame, the path the companion reads already;
-  - a datagram longer than the MTU this end announced is passed over, as the companion passes
-    over a datagram that cannot be a batch.
+  - a read gives each datagram as a frame, the path the companion reads already.
 - **The link** (`wz-runtime-coop/src/stream_link.rs`). `StreamSocket` gets `fn apart_only(&self)
   -> bool`, whose provided form answers `false`. A connection that answers `true` has every class
   carried apart:
   - `StreamFlow::apart_mtu(class)` answers the socket's MTU for `Reliable` too;
-  - `link_mtu()` is bounded by it, so the batch the open announces fits a datagram;
+  - `link_mtu_for(Reliable)` answers that MTU, so the batch the open announces fits a datagram;
   - no batch of either class is length-prefixed;
   - both classes report the carriage's last word.
   
@@ -742,17 +740,17 @@ best-effort.
 **Tests of q1.**
 
 - `wz-link-quic`: a dial of `Datagrams` to a listener of `Datagrams` reaches Established.
-  - Each frame crosses as one datagram, and the negotiated protocol is `zenoh`.
+  - Each frame crosses as one datagram, and the negotiated protocol is `hq-29`.
   - The MTU read at the handshake is the one `apart_mtu` answers afterwards.
-  - A dial of `Datagrams` to a streamed listener whose offer has no `zenoh` is refused by ALPN.
+  - A dial of `Datagrams` to a streamed listener whose offer has no `hq-29` is refused by ALPN.
   - CONTROL: the same pair of streams.
 - `wz-runtime-coop`, the link over a socket that answers `apart_only`: both classes are
   carried apart, at its MTU, with no length prefix. The reader reads `rel=0` and `quic-datagram/`
   as `Datagrams` and writes them back with `rel=0`. A build without `quic-datagram` refuses
-  `rel=0` (`Unsupported`), and `rel=0` beside `mixed_rel` is refused.
+  `rel=0` (`Unsupported`), and `rel=0` beside a key no link honours is refused.
 - `wz-capi-coop`, over the host's sockets: two sessions joined by a `quic/...?rel=0` link
-  exchange puts both ways, and the link reports `QuicDatagram`. A put longer than the MTU arrives
-  in fragments. CONTROL: the same pair over the streamed `quic/` link.
+  exchange puts both ways, and the listener's endpoint is answered with `rel=0`. A put longer than
+  the MTU arrives in fragments. CONTROL: the same pair over the streamed `quic/` link.
 
 **q2, `wz-capi-c`, after the `tls/` lane lands.**
 

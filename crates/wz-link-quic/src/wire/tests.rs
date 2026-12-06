@@ -17,7 +17,7 @@ use wz_runtime_coop::quic_link::QuicOpen;
 use wz_runtime_coop::session_drive::NoWaits;
 use wz_runtime_coop::stream_link::DialPeer;
 use wz_runtime_coop::udp_link::Received;
-use wz_session_core::locator::{QuicStreamChoice, QuicStreams};
+use wz_session_core::locator::{QuicCarriage, QuicStreamChoice, QuicStreams};
 use wz_tls_rustls::{Identity, Roots, RustlsTrust, WALL_CLOCK};
 
 use super::*;
@@ -214,16 +214,17 @@ fn until<T>(mut step: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-/// The two ends of a connection `dialler` makes to a listener of `listener`, both offering
-/// `streams`.
+/// The two ends of a connection `dialler` makes to a listener of `listener`, both carrying their
+/// frames as `carriage` says.
 fn meet(
     dialler: &QuicHost<Udp>,
     listener: &QuicHost<Udp>,
-    streams: QuicStreams,
+    carriage: impl Into<QuicCarriage>,
 ) -> (QuicConnection<Udp>, QuicConnection<Udp>, QuicListener<Udp>) {
-    let listening = listener.listen(LOOPBACK, streams).expect("a listener");
+    let carriage = carriage.into();
+    let listening = listener.listen(LOOPBACK, carriage).expect("a listener");
     let mut dial = dialler
-        .dial(listening.local(), streams, DialPeer::NONE)
+        .dial(listening.local(), carriage, DialPeer::NONE)
         .expect("a dial");
     let mut accepted = None;
     until(|| {
@@ -360,6 +361,90 @@ fn a_best_effort_batch_crosses_on_a_datagram_and_is_read_behind_its_length() {
     assert_eq!(read(&dial, &accepted, 6), frame(b"back"));
 }
 
+/// The application protocol a connection's handshake agreed on.
+fn protocol_of(end: &QuicConnection<Udp>) -> Option<Vec<u8>> {
+    end.with(|conn| {
+        conn.conn
+            .crypto_session()
+            .handshake_data()
+            .and_then(|data| data.downcast::<HandshakeData>().ok())
+            .and_then(|data| data.protocol)
+    })
+    .flatten()
+}
+
+/// Two ends of a connection of datagrams alone agree on the legacy protocol, open no stream, and
+/// carry each frame whole on a datagram of its own, read behind the length it came without, at
+/// the bound each read once its handshake was done; a frame past that bound is not taken, and a
+/// stream write takes nothing. Turned red by a connection of datagrams that opens a stream, offers
+/// a streamed protocol, reports no bound or one other than the one it read, or reads a datagram
+/// without its length.
+#[test]
+fn frames_cross_as_datagrams_on_a_connection_of_datagrams_alone() {
+    let pki = Pki::new();
+    let host = pki.host();
+    let (dial, accepted, _listening) = meet(&host, &host, QuicCarriage::Datagrams);
+    for end in [&dial, &accepted] {
+        assert_eq!(protocol_of(end).as_deref(), Some(b"hq-29".as_slice()));
+        assert!(end.apart_only());
+        assert!(matches!(
+            end.ends(),
+            StreamEnds::Quic {
+                datagrams: true,
+                ..
+            }
+        ));
+        assert_eq!(streams_of(end), (false, 0));
+        assert_eq!(end.with(|conn| conn.bi), Some(None), "no stream opened");
+        let mtu = end
+            .apart_mtu()
+            .expect("the bound of the connection's datagrams");
+        assert_eq!(end.with(|conn| conn.datagram_mtu), Some(Some(mtu)));
+        assert!((1_000..=usize::from(u16::MAX)).contains(&mtu), "{mtu}");
+    }
+    assert_eq!(dial.write_lane(b"on a stream", Priority::Control), Ok(0));
+    assert_eq!(dial.ms_since_apart(), None);
+    let control = b"a frame of the handshake, longer than the reader's buffer";
+    assert_eq!(dial.send_apart(control), Ok(true));
+    assert!(dial.ms_since_apart().is_some());
+    assert_eq!(read(&accepted, &dial, control.len() + 2), frame(control));
+    let mtu = dial.apart_mtu().expect("a bound");
+    let widest = vec![7u8; mtu];
+    assert_eq!(dial.send_apart(&widest), Ok(true), "as long as the bound");
+    assert_eq!(read(&accepted, &dial, mtu + 2), frame(&widest));
+    assert_eq!(dial.send_apart(&vec![0u8; mtu + 1]), Ok(false));
+    // And back, the listener's end sending as well.
+    assert_eq!(accepted.send_apart(b"back"), Ok(true));
+    assert_eq!(read(&dial, &accepted, 6), frame(b"back"));
+}
+
+/// A dial of datagrams offers the legacy protocol alone, so a listener whose streams leave it
+/// out refuses the handshake; the same dial reaches a listener of datagrams, the CONTROL. Turned
+/// red by a dial of datagrams that offers a streamed protocol.
+#[test]
+fn a_dial_of_datagrams_is_refused_by_a_listener_that_offers_no_legacy_protocol() {
+    let pki = Pki::new();
+    let host = pki.host();
+    let streamed = QuicStreams {
+        multistream: QuicStreamChoice::Enabled,
+        mixed_rel: QuicStreamChoice::Disabled,
+    };
+    let listening = host.listen(LOOPBACK, streamed.into()).expect("a listener");
+    let mut dial = host
+        .dial(listening.local(), QuicCarriage::Datagrams, DialPeer::NONE)
+        .expect("a dial");
+    until(|| {
+        assert!(listening.accept().expect("a sound listener").is_none());
+        match dial.connected() {
+            Ok(false) => None,
+            Ok(true) => panic!("a handshake with no protocol both offer"),
+            Err(_) => Some(()),
+        }
+    });
+    let (dial, _accepted, _listening) = meet(&host, &host, QuicCarriage::Datagrams);
+    assert!(dial.apart_only(), "CONTROL: a listener of datagrams");
+}
+
 /// A connection is due at once while the endpoint holds input for it that no read has taken,
 /// which a wait on the socket would not see, and otherwise at its next timer. Turned red by a
 /// connection whose owner sleeps past what a call over the shared socket drove in.
@@ -411,7 +496,7 @@ fn a_listener_sends_its_lost_answer_again_when_its_timer_comes_due() {
     let (server, client) = (Arc::new(Tally::default()), Arc::new(Tally::default()));
     let (listener, dialler) = (lossy_host(&pki, &server), lossy_host(&pki, &client));
     let listening = listener
-        .listen(LOOPBACK, QuicStreams::DEFAULT)
+        .listen(LOOPBACK, QuicStreams::DEFAULT.into())
         .expect("a listener");
     assert_eq!(
         listening.step_due_ms(),
@@ -420,7 +505,11 @@ fn a_listener_sends_its_lost_answer_again_when_its_timer_comes_due() {
     );
     client.lose_next.store(true, Ordering::SeqCst);
     let mut dial = dialler
-        .dial(listening.local(), QuicStreams::DEFAULT, DialPeer::NONE)
+        .dial(
+            listening.local(),
+            QuicStreams::DEFAULT.into(),
+            DialPeer::NONE,
+        )
         .expect("a dial");
     // The listener takes the dial's first flight and answers it, and the dialler loses the first
     // datagram of the answer.
@@ -461,7 +550,11 @@ fn a_listener_is_due_at_once_for_a_connection_another_call_drove_in() {
     let (_dial, accepted, listening) = meet(&host, &host, QuicStreams::DEFAULT);
     assert_ne!(listening.step_due_ms(), Some(0), "CONTROL: nothing to take");
     let mut second = host
-        .dial(listening.local(), QuicStreams::DEFAULT, DialPeer::NONE)
+        .dial(
+            listening.local(),
+            QuicStreams::DEFAULT.into(),
+            DialPeer::NONE,
+        )
         .expect("a dial");
     // The accepted end's reads drive the endpoint it shares with the listener.
     until(|| {
@@ -481,10 +574,14 @@ fn a_server_the_dials_roots_do_not_reach_is_refused() {
     let listener = theirs.host();
     let dialler = ours.host();
     let listening = listener
-        .listen(LOOPBACK, QuicStreams::DEFAULT)
+        .listen(LOOPBACK, QuicStreams::DEFAULT.into())
         .expect("a listener");
     let mut dial = dialler
-        .dial(listening.local(), QuicStreams::DEFAULT, DialPeer::NONE)
+        .dial(
+            listening.local(),
+            QuicStreams::DEFAULT.into(),
+            DialPeer::NONE,
+        )
         .expect("a dial");
     let refused = until(|| {
         assert!(listening.accept().expect("a sound listener").is_none());
@@ -505,12 +602,12 @@ fn a_host_opens_only_the_ends_its_trust_makes() {
     let dial_only = host(None, Some(pki.roots));
     let listen_only = host(Some(pki.server), None);
     assert!(matches!(
-        dial_only.listen(LOOPBACK, QuicStreams::DEFAULT),
+        dial_only.listen(LOOPBACK, QuicStreams::DEFAULT.into()),
         Err(LinkOpenError::Unsupported)
     ));
     let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 7447));
     assert!(matches!(
-        listen_only.dial(at, QuicStreams::DEFAULT, DialPeer::NONE),
+        listen_only.dial(at, QuicStreams::DEFAULT.into(), DialPeer::NONE),
         Err(LinkOpenError::Unsupported)
     ));
 }

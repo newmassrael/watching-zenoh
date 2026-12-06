@@ -161,6 +161,15 @@ pub trait StreamSocket: Sized {
         Ok(false)
     }
 
+    /// Whether the connection carries every frame apart, of either class, and has no stream to
+    /// carry one on: a QUIC connection of datagrams alone, as upstream's link of QUIC datagrams
+    /// writes each frame on a datagram of its own. Its [`Self::apart_mtu`] then bounds every
+    /// frame. Fixed once the connection is made. The provided form carries frames on its stream.
+    #[cfg(feature = "quic")]
+    fn apart_only(&self) -> bool {
+        false
+    }
+
     /// How long ago, in milliseconds, the connection last took a frame of [`Self::send_apart`],
     /// `None` before the first: the companion's last word, which the session keeps alive by its
     /// own clock since the peer leases it apart. The provided form never sent one.
@@ -511,15 +520,19 @@ pub enum StreamEnds<'a> {
         /// The FIFO this end writes.
         peer: &'a str,
     },
-    /// A QUIC connection: this end's address and port, then the peer's. Its locators are written
-    /// under `quic/` with no keys, as upstream writes a QUIC link's ends: the streams a link offers
-    /// are its dial's and its listener's, not its ends'.
+    /// A QUIC connection: this end's address and port, then the peer's, and whether it carries
+    /// its frames on its datagrams alone. Its locators are written under `quic/`
+    /// (`crate::session_drive::quic_ends`): a streamed link's with no keys, as upstream writes a
+    /// QUIC link's ends, the streams a link offers being its dial's and its listener's; a link of
+    /// datagrams writes `rel=0`, as upstream's link of datagrams writes its own.
     #[cfg(feature = "quic")]
     Quic {
         /// This end's address and port.
         local: SocketAddr,
         /// The other end's.
         peer: SocketAddr,
+        /// Whether the connection carries its frames on its datagrams alone.
+        datagrams: bool,
     },
     /// No value: it holds the lifetime of the branches a build without them does not carry.
     #[cfg(not(feature = "unixpipe"))]
@@ -538,9 +551,11 @@ impl<'a> StreamEnds<'a> {
                 LinkEnds::named(wz_session_core::link::LinkKind::Unixpipe, local, peer)
             }
             #[cfg(feature = "quic")]
-            Self::Quic { local, peer } => {
-                LinkEnds::ip(wz_session_core::link::LinkKind::Quic, local, peer)
-            }
+            Self::Quic {
+                local,
+                peer,
+                datagrams,
+            } => crate::session_drive::quic_ends(datagrams, local, peer),
             #[cfg(not(feature = "unixpipe"))]
             Self::Never(never, _) => match never {},
         }
@@ -561,7 +576,11 @@ impl<'a> StreamEnds<'a> {
                     <= wz_session_core::caps::MAX_LOCATOR_LEN
             }),
             #[cfg(feature = "quic")]
-            Self::Quic { local, peer } => crate::session_drive::quic_ends_fit(local, peer),
+            Self::Quic {
+                local,
+                peer,
+                datagrams,
+            } => crate::session_drive::quic_ends_fit(datagrams, local, peer),
             #[cfg(not(feature = "unixpipe"))]
             Self::Never(never, _) => match never {},
         }
@@ -575,7 +594,7 @@ impl<'a> StreamEnds<'a> {
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe { .. } => None,
             #[cfg(feature = "quic")]
-            Self::Quic { local, peer } => Some((local, peer)),
+            Self::Quic { local, peer, .. } => Some((local, peer)),
             #[cfg(not(feature = "unixpipe"))]
             Self::Never(never, _) => match never {},
         }
@@ -611,13 +630,21 @@ impl<'a> StreamEnds<'a> {
                 &UNIXPIPE
             }
             #[cfg(feature = "quic")]
-            Self::Quic { .. } => {
+            Self::Quic { datagrams, .. } => {
                 use wz_session_core::link::{LinkKind, LinkSubject};
                 static QUIC: LinkSubject = LinkSubject {
                     kind: Some(LinkKind::Quic),
                     ..LinkSubject::UNKNOWN
                 };
-                &QUIC
+                static QUIC_DATAGRAM: LinkSubject = LinkSubject {
+                    kind: Some(LinkKind::QuicDatagram),
+                    ..LinkSubject::UNKNOWN
+                };
+                if datagrams {
+                    &QUIC_DATAGRAM
+                } else {
+                    &QUIC
+                }
             }
             #[cfg(not(feature = "unixpipe"))]
             Self::Never(never, _) => match never {},
@@ -2359,10 +2386,12 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
 #[cfg(feature = "quic")]
 impl<P, C: CellFlag> StreamFlow<P, C> {
     /// The longest frame of `class` the connection carries apart, `None` for a class its
-    /// streams carry.
+    /// streams carry: the reliable class too on a connection with no stream
+    /// (`StreamSocket::apart_only`).
     fn apart_mtu(&self, class: Reliability) -> Option<usize> {
         match class {
             Reliability::BestEffort => self.socket.apart_mtu(),
+            Reliability::Reliable if self.socket.apart_only() => self.socket.apart_mtu(),
             Reliability::Reliable => None,
         }
     }
@@ -2652,17 +2681,33 @@ mod tests {
     fn a_quic_connection_reports_its_ends_under_quic() {
         let local = SocketAddr::from(([10, 0, 0, 2], 40_000));
         let peer = SocketAddr::from(([10, 0, 0, 1], 7447));
-        let ends = StreamEnds::Quic { local, peer };
-        assert_eq!(ends.ip(), Some((local, peer)));
-        assert!(ends.fit());
-        assert_eq!(ends.speaking(LinkProto::Tls), ends);
-        assert_eq!(
-            ends.subject().kind,
-            Some(wz_session_core::link::LinkKind::Quic)
-        );
-        let written = ends.link_ends().endpoints().expect("both ends written");
-        assert_eq!(written.src.as_str(), "quic/10.0.0.2:40000");
-        assert_eq!(written.dst.as_str(), "quic/10.0.0.1:7447");
+        for (datagrams, kind, rel) in [
+            (false, wz_session_core::link::LinkKind::Quic, ""),
+            (
+                true,
+                wz_session_core::link::LinkKind::QuicDatagram,
+                "?rel=0",
+            ),
+        ] {
+            let ends = StreamEnds::Quic {
+                local,
+                peer,
+                datagrams,
+            };
+            assert_eq!(ends.ip(), Some((local, peer)));
+            assert!(ends.fit());
+            assert_eq!(ends.speaking(LinkProto::Tls), ends);
+            assert_eq!(ends.subject().kind, Some(kind));
+            let written = ends.link_ends().endpoints().expect("both ends written");
+            assert_eq!(
+                written.src.as_str(),
+                std::format!("quic/10.0.0.2:40000{rel}")
+            );
+            assert_eq!(
+                written.dst.as_str(),
+                std::format!("quic/10.0.0.1:7447{rel}")
+            );
+        }
     }
 
     /// The ends of a link over named FIFOs are its two FIFOs, of no IP, kept as they are under a

@@ -34,6 +34,9 @@ pub enum Scheme {
     Tls,
     /// `quic/`.
     Quic,
+    /// `quic-datagram/`, wz's own name of the link of QUIC datagrams alone, which upstream names
+    /// `quic/...?rel=0`.
+    QuicDatagram,
     /// `ws/`.
     Ws,
     /// `serial/`.
@@ -51,11 +54,12 @@ pub enum Scheme {
 impl Scheme {
     /// Every scheme a link is named by, in no order a reader depends on: the table
     /// [`Self::named`] reads a name by, so a name and its tag are one fact.
-    pub const NAMED: [Scheme; 10] = [
+    pub const NAMED: [Scheme; 11] = [
         Scheme::Tcp,
         Scheme::Udp,
         Scheme::Tls,
         Scheme::Quic,
+        Scheme::QuicDatagram,
         Scheme::Ws,
         Scheme::Serial,
         Scheme::Unixpipe,
@@ -73,6 +77,7 @@ impl Scheme {
             Scheme::Udp => "udp",
             Scheme::Tls => "tls",
             Scheme::Quic => "quic",
+            Scheme::QuicDatagram => "quic-datagram",
             Scheme::Ws => "ws",
             Scheme::Serial => "serial",
             Scheme::Unixpipe => "unixpipe",
@@ -110,6 +115,7 @@ impl Scheme {
             | Scheme::Other
             | Scheme::Tls
             | Scheme::Quic
+            | Scheme::QuicDatagram
             | Scheme::Ws
             | Scheme::Serial
             | Scheme::Unixpipe
@@ -440,7 +446,7 @@ mod tests {
             assert_eq!(read_endpoint(&text).scheme, scheme, "{text}");
         }
         assert_eq!(Scheme::named(""), Scheme::Unnamed);
-        for other in ["quicx", "TCP", "tc", "udp ", "quic-datagram", "unixsock"] {
+        for other in ["quicx", "TCP", "tc", "udp ", "quic-datagrams", "unixsock"] {
             assert_eq!(Scheme::named(other), Scheme::Other, "{other}");
         }
         // Every tag but the two no name stands for is in the table.
@@ -449,6 +455,7 @@ mod tests {
             Scheme::Udp,
             Scheme::Tls,
             Scheme::Quic,
+            Scheme::QuicDatagram,
             Scheme::Ws,
             Scheme::Serial,
             Scheme::Unixpipe,

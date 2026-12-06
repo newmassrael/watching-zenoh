@@ -95,9 +95,13 @@ fn link_built(scheme: Scheme) -> bool {
             feature = "transport-link-unixpipe",
             any(target_os = "linux", target_os = "android")
         )),
-        Scheme::Unnamed | Scheme::Other | Scheme::UnixsockStream | Scheme::Vsock | Scheme::Reth => {
-            false
-        }
+        // wz's own name of the link of QUIC datagrams, which no switch of this library carries.
+        Scheme::Unnamed
+        | Scheme::Other
+        | Scheme::QuicDatagram
+        | Scheme::UnixsockStream
+        | Scheme::Vsock
+        | Scheme::Reth => false,
     }
 }
 

@@ -285,6 +285,13 @@ unixpipe = ["alloc", "session-unicast"]
 # keeps that carriage alive by its last word (`wz-session-core`'s `link-wire-reports`).
 quic = ["alloc", "session-unicast", "wz-session-core/link-wire-reports"]
 
+# The link of a QUIC connection's datagrams alone (`quic/...?rel=0`, and wz's own
+# `quic-datagram/`): the connection opens no stream and every frame of either class leaves whole on
+# a datagram of its own, as upstream's link of QUIC datagrams writes them. The link is `quic`'s,
+# over the same connections. Without it those texts are refused as a link the build does not
+# carry, as upstream refuses `rel=0` without `transport_quic_datagram`.
+quic-datagram = ["quic"]
+
 # Multicast groups over raw Ethernet (`reth/` endpoints, `raweth_group`): the joiner that opens
 # the device a host gives for the interface a `reth/` group names, and hands every other group to
 # the joiner it wraps. What a frame is and where it goes is the session core's raweth link
