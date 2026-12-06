@@ -15,7 +15,9 @@ use wz_capi_coop::{CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError,
 use wz_capi_coop::{EngineHandle, EngineHold};
 
 use wz_capi_port::{EntityRow, KeyHolds, SessionApi};
-use wz_open_plan::open_plan::{EngineBuild, OpenPlan, SessionReach, StatedEndpoints};
+use wz_open_plan::open_plan::{
+    EngineBuild, EngineCarries, OpenPlan, SessionReach, StatedEndpoints,
+};
 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
 use wz_open_plan::session_defaults::ShmPromotion;
 use wz_open_plan::session_defaults::{PromotedMessages, PublicationQos};
@@ -43,6 +45,18 @@ use crate::api::{
     sample::{Links, Locality},
     Id,
 };
+
+/// The cooperative engine as this ABI reads a plan for it: [`CoopBuild`]'s carriage, with links
+/// that read the certificate material where each is made, from what the plan kept unread
+/// (`links::made`), where the build has a `tls/` or a `quic/` link.
+enum ZenohCoop {}
+
+impl EngineBuild for ZenohCoop {
+    const CARRIES: EngineCarries = EngineCarries {
+        tls_at_link: cfg!(any(feature = "transport_tls", feature = "transport_quic")),
+        ..CoopBuild::CARRIES
+    };
+}
 
 /// What the host gives the engine: its sockets as the session's links, `tcp/` ones and, where the
 /// build carries them (`transport_udp`), `udp/` ones; the clock that times them; and the random
@@ -199,7 +213,7 @@ impl CoopSession {
         let document = open_document::document_of(&expanded, role, &zid)?;
         open_document::refuse_repeated_ids(&document)?;
         let plan =
-            OpenPlan::resolve_under::<CoopBuild>(role, stated, Some(&document.to_string()), |_| {
+            OpenPlan::resolve_under::<ZenohCoop>(role, stated, Some(&document.to_string()), |_| {
                 snapshot
             })
             .map_err(open_document::refusal_error)?;

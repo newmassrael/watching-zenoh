@@ -8,7 +8,14 @@
 //! one TLS block to both links. Material that cannot make a channel refuses the open, and never
 //! leaves a session without the protection the document asked for.
 
+#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+use std::borrow::Cow;
+
+#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+use wz_capi_coop::tls::{HostTlsError, MaterialCause, MaterialError, MaterialPart, PemError};
 use wz_open_plan::open_plan::OpenPlan;
+#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+use wz_open_plan::open_plan::{TlsFileUnread, TlsUnread};
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
 use wz_platform::tls_material::CapiTlsConfig;
 use zenoh_result::ZResult;
@@ -27,11 +34,14 @@ use wz_runtime_posix::net::PosixUdpSocket as Udp;
 #[cfg(all(feature = "transport_quic", windows))]
 use wz_runtime_posix::windows::net::WindowsUdpSocket as Udp;
 
+/// The secure channel of the host's `tls/` links: rustls's, whose refusals of the material say
+/// which PEM made nothing and why, as upstream's words of them need.
+#[cfg(feature = "transport_tls")]
+type SecureChannel = wz_capi_coop::tls::HostTls<TcpDial, host::Clock, wz_capi_coop::tls::RustlsTls>;
+
 /// The host's links, whose `tls/` links run over the secure channel where the build has it.
 #[cfg(feature = "transport_tls")]
-type Secured = <host::Links as wz_capi_coop::ComposedLinks>::WithTls<
-    wz_capi_coop::tls::HostTls<TcpDial, host::Clock>,
->;
+type Secured = <host::Links as wz_capi_coop::ComposedLinks>::WithTls<SecureChannel>;
 #[cfg(not(feature = "transport_tls"))]
 type Secured = host::Links;
 
@@ -56,21 +66,50 @@ pub(super) type Links = Secured;
 /// secure channel and beside the QUIC connections the build carries, made of the plan's
 /// certificate material. An inbound `tls/` handshake is given the time the plan gives an accepted
 /// link's (`transport/unicast/accept_timeout`), as the session's own handshake is.
+///
+/// Where the session's `tls-material-at-link` policy reads the material at the link, as the zenoh
+/// preset does, a dial whose half cannot be made, of a file left unread or of PEM that makes
+/// nothing, is refused as it is made, and a listener's half refuses the open in upstream's words
+/// ([`listener_refused`]); otherwise the material is read whole and any of it that cannot make a
+/// channel refuses the open.
 pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
     let links = host::links();
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     let material = material(plan)?;
+    #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+    let at_link = plan.session_policy.tls_material_at_link();
     #[cfg(feature = "transport_tls")]
-    let links = links.with_tls(
-        wz_capi_coop::tls::HostTls::from_config(TcpDial, &material, plan.accept.timeout_ms, clock)
-            .map_err(|refused| {
+    let links = {
+        let timeout_ms = plan.accept.timeout_ms;
+        let made = if at_link {
+            SecureChannel::from_config_at_link(
+                TcpDial,
+                &material.tls,
+                timeout_ms,
+                clock,
+                material.dials,
+            )
+        } else {
+            SecureChannel::from_config(TcpDial, &material.tls, timeout_ms, clock)
+        };
+        links.with_tls(made.map_err(|refused| {
+            in_upstreams_words(&material, at_link, refused).unwrap_or_else(|refused| {
                 zerror!("`transport/link/tls` cannot make the `tls/` link's channel: {refused}")
-            })?,
-    );
+                    .into()
+            })
+        })?)
+    };
     #[cfg(feature = "transport_quic")]
     let links = {
-        let tls = wz_capi_coop::quic::quic_tls(&material).map_err(|refused| {
-            zerror!("`transport/link/tls` cannot make the `quic/` link's TLS: {refused}")
+        let made = if at_link {
+            wz_capi_coop::quic::quic_tls_at_link(&material.tls, material.dials)
+        } else {
+            wz_capi_coop::quic::quic_tls(&material.tls)
+        };
+        let tls = made.map_err(|refused| {
+            in_upstreams_words(&material, at_link, refused).unwrap_or_else(|refused| {
+                zerror!("`transport/link/tls` cannot make the `quic/` link's TLS: {refused}").into()
+            })
         })?;
         wz_capi_coop::quic::with_quic::<Placed, Udp>(links.placed_in(), (), tls).waited_by_owner()
     };
@@ -107,33 +146,156 @@ fn secure_listener(endpoint: &str) -> Option<(Secure, &str)> {
     Some((secure, address))
 }
 
+/// What a session's secure links are made of ([`material`]).
+#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+struct Material<'a> {
+    /// The certificate material.
+    tls: Cow<'a, CapiTlsConfig>,
+    /// Whether a dial may be made of it: `false` where a file of the dial's half was left unread
+    /// (`tls-material-at-link`), so each secure dial is refused, never made of the public roots
+    /// in place of the roots that could not be read.
+    dials: bool,
+    /// The first secure listener the plan states, and the address upstream names it by, which a
+    /// listener's half that cannot be made refuses the open at.
+    listener: Option<(Secure, std::net::SocketAddr)>,
+}
+
 /// The material a session's secure links are made of: the plan's, where the plan states a
 /// `tls/` or `quic/` listener; and without the listener's half where it states none, which
 /// upstream reads only as it makes such a listener, so a session that states half a listener's
 /// material and listens on no secure port opens, as upstream's does. A stated listener whose half
-/// lacks what upstream's server reads refuses the open in upstream's words, at the first such
-/// listener (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+/// lacks what upstream's server reads, or whose file the open left unread, refuses the open in
+/// upstream's words at the first such listener ([`listener_refused`]). A file of the dial's half
+/// left unread leaves the dial unmade ([`Material::dials`]); a certificate or roots file that
+/// holds nothing is the PEM of no certificate, as upstream reads an empty file.
+#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+fn material(plan: &OpenPlan) -> ZResult<Material<'_>> {
+    let unread = &plan.tls_unread;
+    let mutual = plan.tls.require_client_auth;
+    let dials = unread.root_ca_certificate.is_none()
+        && !(mutual
+            && (unread.connect_certificate.is_some() || unread.connect_private_key.is_some()));
+    let Some((secure, address)) = plan.listen.iter().find_map(|at| secure_listener(at)) else {
+        return Ok(Material {
+            tls: Cow::Owned(CapiTlsConfig {
+                listen_cert_pem: None,
+                listen_key_pem: None,
+                ..plan.tls.clone()
+            }),
+            dials,
+            listener: None,
+        });
+    };
+    let addr = resolved(secure, address)?;
+    if let Some(why) = listen_half_refused(&plan.tls, unread) {
+        return Err(listener_refused(secure, addr, &why));
+    }
+    let empty = Some(TlsFileUnread::Empty);
+    let tls = if unread.listen_certificate == empty || unread.root_ca_certificate == empty {
+        let read_empty = |pem: &Option<Vec<u8>>, kept: &Option<TlsFileUnread>| {
+            if *kept == empty {
+                Some(Vec::new())
+            } else {
+                pem.clone()
+            }
+        };
+        Cow::Owned(CapiTlsConfig {
+            listen_cert_pem: read_empty(&plan.tls.listen_cert_pem, &unread.listen_certificate),
+            root_ca_pem: read_empty(&plan.tls.root_ca_pem, &unread.root_ca_certificate),
+            ..plan.tls.clone()
+        })
+    } else {
+        Cow::Borrowed(&plan.tls)
+    };
+    Ok(Material {
+        tls,
+        dials,
+        listener: Some((secure, addr)),
+    })
+}
+
+/// The refusal of the `secure` listener at `addr`, for `why`, in upstream's words
+/// (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
 /// `.map_err(|e| zerror!("Cannot create a new TLS listener on {addr}. {e}"))?;`,
 /// `io/zenoh-link-commons/src/quic/unicast.rs` @
 /// `.map_err(|e| zerror!("Cannot create a new QUIC listener on {addr}: {e}"))?;`).
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-fn material(plan: &OpenPlan) -> ZResult<std::borrow::Cow<'_, CapiTlsConfig>> {
-    let Some((secure, address)) = plan.listen.iter().find_map(|at| secure_listener(at)) else {
-        return Ok(std::borrow::Cow::Owned(CapiTlsConfig {
-            listen_cert_pem: None,
-            listen_key_pem: None,
-            ..plan.tls.clone()
-        }));
-    };
-    let Some(why) = listen_half_refused(&plan.tls) else {
-        return Ok(std::borrow::Cow::Borrowed(&plan.tls));
-    };
-    let addr = resolved(secure, address)?;
+fn listener_refused(secure: Secure, addr: std::net::SocketAddr, why: &str) -> zenoh_result::Error {
     match secure {
         #[cfg(feature = "transport_tls")]
-        Secure::Tls => Err(zerror!("Cannot create a new TLS listener on {addr}. {why}").into()),
+        Secure::Tls => zerror!("Cannot create a new TLS listener on {addr}. {why}").into(),
         #[cfg(feature = "transport_quic")]
-        Secure::Quic => Err(zerror!("Cannot create a new QUIC listener on {addr}: {why}").into()),
+        Secure::Quic => zerror!("Cannot create a new QUIC listener on {addr}: {why}").into(),
+    }
+}
+
+/// The refusal of the open for `refused`, in upstream's words where upstream's listener says
+/// its own: material read at the link (`at_link`), where the only half that refuses the value is
+/// the listener's, and a PEM of it that makes nothing, as upstream's server reads its chain, its
+/// key and the roots of mutual TLS (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @
+/// `.map_err(|err| zerror!("Error processing server certificate: {err}."))?;`,
+/// `.map_err(|err| zerror!("Error processing server key: {err}."))?;`,
+/// `bail!("No private key found for TLS server.");`,
+/// `.map(|result| result.map_err(|err| zerror!("Error processing PEM certificates: {err}.")))`,
+/// `.map_err(|err| zerror!("Error processing trust anchor: {err}."))`), and rustls's words for
+/// what it refuses of the pair or the roots, as upstream hands its error on. `Err` with
+/// `refused` where upstream has no words of its own for it.
+#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+fn in_upstreams_words<E>(
+    material: &Material<'_>,
+    at_link: bool,
+    refused: HostTlsError<E, MaterialError>,
+) -> Result<zenoh_result::Error, HostTlsError<E, MaterialError>> {
+    let Some((secure, addr)) = material.listener.filter(|_| at_link) else {
+        return Err(refused);
+    };
+    let error = match refused {
+        HostTlsError::Material(error) => error,
+        other => return Err(other),
+    };
+    let why = match (error.part, &error.cause) {
+        (MaterialPart::Key, MaterialCause::Pem(PemError::NoItemsFound)) => {
+            String::from("No private key found for TLS server.")
+        }
+        (MaterialPart::Chain, MaterialCause::Pem(pem)) => {
+            format!(
+                "Error processing server certificate: {}.",
+                pemfile_words(pem)
+            )
+        }
+        (MaterialPart::Key, MaterialCause::Pem(pem)) => {
+            format!("Error processing server key: {}.", pemfile_words(pem))
+        }
+        (MaterialPart::Roots, MaterialCause::Pem(pem)) => {
+            format!("Error processing PEM certificates: {}.", pemfile_words(pem))
+        }
+        (MaterialPart::Roots, MaterialCause::Unusable(rustls)) => {
+            format!("Error processing trust anchor: {rustls}.")
+        }
+        (_, MaterialCause::Unusable(rustls)) => rustls.to_string(),
+        (_, MaterialCause::Verifier(rustls)) => rustls.to_string(),
+    };
+    Ok(listener_refused(secure, addr, &why))
+}
+
+/// What upstream's PEM reader says of `error`: rustls-pemfile's words for the PEM reader's
+/// error, which upstream's server quotes (`rustls-pemfile` 2.2 `src/pemfile.rs` @
+/// `"section end {:?} missing",`, `"illegal section start: {:?}",`, and the debug form it
+/// funnels any other into, `other => Error::Base64Decode(format!("{other:?}")),`).
+#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+fn pemfile_words(error: &PemError) -> String {
+    match error {
+        PemError::MissingSectionEnd { end_marker } => {
+            format!(
+                "section end {:?} missing",
+                String::from_utf8_lossy(end_marker)
+            )
+        }
+        PemError::IllegalSectionStart { line } => {
+            format!("illegal section start: {:?}", String::from_utf8_lossy(line))
+        }
+        PemError::Base64Decode(words) => words.clone(),
+        other => format!("{other:?}"),
     }
 }
 
@@ -158,36 +320,45 @@ fn resolved(secure: Secure, address: &str) -> ZResult<std::net::SocketAddr> {
     })
 }
 
-/// Why upstream's server makes no listener of `tls`'s listener half, in its words and in the
-/// order it reads the half (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @
-/// `bail!("No private key found for TLS server.");`): its key, then its chain, then a private key
-/// among the key's PEM blocks, then the roots mutual TLS verifies a client by. `None` for a half
-/// that passes those reads; the library judges the rest.
+/// Why upstream's server makes no listener of `tls`'s listener half before it parses it, in its
+/// words and in the order it reads the half (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @
+/// `.map_err(|e| zerror!("Invalid TLS private key file: {}", e))?)`,
+/// `Err(zerror!("Empty TLS key.").into())`, `Err(zerror!("Missing TLS private key.").into())`,
+/// `.map_err(|e| zerror!("Invalid TLS certificate file: {}", e))?);`,
+/// `Err(zerror!("Missing tls certificates.").into())`,
+/// `|| Err(zerror!("Missing root certificates while mTLS is enabled.")),`): its key, then its
+/// chain, each a file the open left unread (`unread`, with what reading it answered) or none,
+/// then the roots mutual TLS verifies a client by, a file that could not be opened quoted in the
+/// host's words as upstream's `?` on it hands them on. `None` for a half that passes those
+/// reads; what its PEM makes is the library's to judge ([`in_upstreams_words`]).
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-fn listen_half_refused(tls: &CapiTlsConfig) -> Option<&'static str> {
-    // The labels of the PEM blocks upstream reads a server's key from: RSA, PKCS #8 and SEC1.
-    const KEY_LABELS: [&[u8]; 3] = [
-        b"-----BEGIN RSA PRIVATE KEY-----",
-        b"-----BEGIN PRIVATE KEY-----",
-        b"-----BEGIN EC PRIVATE KEY-----",
-    ];
-    let Some(key) = tls.listen_key_pem.as_deref() else {
-        return Some("Missing TLS private key.");
-    };
-    if key.is_empty() {
-        return Some("Empty TLS key.");
+fn listen_half_refused(tls: &CapiTlsConfig, unread: &TlsUnread) -> Option<String> {
+    match (&unread.listen_private_key, tls.listen_key_pem.as_deref()) {
+        (Some(TlsFileUnread::Failed(host)), _) => {
+            return Some(format!("Invalid TLS private key file: {host}"))
+        }
+        (Some(TlsFileUnread::Empty), _) => return Some(String::from("Empty TLS key.")),
+        (None, None) => return Some(String::from("Missing TLS private key.")),
+        (None, Some(key)) if key.is_empty() => return Some(String::from("Empty TLS key.")),
+        (None, Some(_)) => {}
     }
-    if tls.listen_cert_pem.is_none() {
-        return Some("Missing tls certificates.");
+    match (&unread.listen_certificate, &tls.listen_cert_pem) {
+        (Some(TlsFileUnread::Failed(host)), _) => {
+            return Some(format!("Invalid TLS certificate file: {host}"))
+        }
+        (None, None) => return Some(String::from("Missing tls certificates.")),
+        (Some(TlsFileUnread::Empty), _) | (None, Some(_)) => {}
     }
-    let holds_key = KEY_LABELS
-        .iter()
-        .any(|label| key.windows(label.len()).any(|block| block == *label));
-    if !holds_key {
-        return Some("No private key found for TLS server.");
-    }
-    if tls.require_client_auth && tls.root_ca_pem.is_none() {
-        return Some("Missing root certificates while mTLS is enabled.");
+    if tls.require_client_auth {
+        match (&unread.root_ca_certificate, &tls.root_ca_pem) {
+            (Some(TlsFileUnread::Failed(host)), _) => return Some(host.clone()),
+            (None, None) => {
+                return Some(String::from(
+                    "Missing root certificates while mTLS is enabled.",
+                ))
+            }
+            (Some(TlsFileUnread::Empty), _) | (None, Some(_)) => {}
+        }
     }
     None
 }
@@ -568,59 +739,248 @@ mod tests {
         a_dial_trusting_another_root_is_refused("quic");
     }
 
-    /// A listener's half is read in upstream's order and sentences: its key, then its chain, then
-    /// a private key among the key's blocks, then the roots mutual TLS verifies a client by; a
-    /// half that passes them is left to the library. Turned red by a reason in another order or
-    /// words (`listen_half_refused`), or a key of one of upstream's three kinds refused.
+    /// A listener's half is read in upstream's order and sentences before its PEM is parsed: its
+    /// key, then its chain, each a file the open left unread with what reading it answered, a file
+    /// that holds nothing, or none, then the roots mutual TLS verifies a client by, a file of them
+    /// that could not be opened quoted in the host's words; a half that passes them is left to the
+    /// library. Turned red by a reason in another order or words (`listen_half_refused`), or a
+    /// dial's roots read as a listener's.
     #[test]
     fn a_listeners_half_is_read_in_upstreams_order() {
+        use wz_open_plan::open_plan::{TlsFileUnread, TlsUnread};
         use wz_platform::tls_material::CapiTlsConfig;
 
-        let key = |label: &str| {
-            Some(format!("-----BEGIN {label}-----\nAAAA\n-----END {label}-----\n").into_bytes())
-        };
-        let half = |cert: Option<&[u8]>, key: Option<Vec<u8>>| CapiTlsConfig {
-            listen_cert_pem: cert.map(<[u8]>::to_vec),
+        const HOST: &str = "No such file or directory (os error 2)";
+        let pem = || Some(b"PEM".to_vec());
+        let half = |cert: Option<Vec<u8>>, key: Option<Vec<u8>>| CapiTlsConfig {
+            listen_cert_pem: cert,
             listen_key_pem: key,
             ..CapiTlsConfig::default()
         };
-        for label in ["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY"] {
-            assert_eq!(
-                super::listen_half_refused(&half(Some(b"chain"), key(label))),
-                None,
-                "{label}"
-            );
-        }
+        let failed = || Some(TlsFileUnread::Failed(String::from(HOST)));
+        let read = TlsUnread::default();
+        let refused =
+            |tls: &CapiTlsConfig, unread: &TlsUnread| super::listen_half_refused(tls, unread);
+        assert_eq!(refused(&half(pem(), pem()), &read), None, "CONTROL");
         assert_eq!(
-            super::listen_half_refused(&half(None, None)),
+            refused(&half(None, None), &read).as_deref(),
             Some("Missing TLS private key."),
             "the key is read before the chain"
         );
         assert_eq!(
-            super::listen_half_refused(&half(None, Some(Vec::new()))),
+            refused(&half(None, Some(Vec::new())), &read).as_deref(),
+            Some("Empty TLS key.")
+        );
+        let key_unread = TlsUnread {
+            listen_private_key: failed(),
+            ..TlsUnread::default()
+        };
+        assert_eq!(
+            refused(&half(None, None), &key_unread),
+            Some(format!("Invalid TLS private key file: {HOST}"))
+        );
+        let key_empty = TlsUnread {
+            listen_private_key: Some(TlsFileUnread::Empty),
+            ..TlsUnread::default()
+        };
+        assert_eq!(
+            refused(&half(None, None), &key_empty).as_deref(),
             Some("Empty TLS key.")
         );
         assert_eq!(
-            super::listen_half_refused(&half(None, key("PRIVATE KEY"))),
+            refused(&half(None, pem()), &read).as_deref(),
             Some("Missing tls certificates.")
         );
+        let chain_unread = TlsUnread {
+            listen_certificate: failed(),
+            ..TlsUnread::default()
+        };
         assert_eq!(
-            super::listen_half_refused(&half(Some(b"chain"), key("CERTIFICATE"))),
-            Some("No private key found for TLS server.")
+            refused(&half(None, pem()), &chain_unread),
+            Some(format!("Invalid TLS certificate file: {HOST}"))
+        );
+        let chain_empty = TlsUnread {
+            listen_certificate: Some(TlsFileUnread::Empty),
+            ..TlsUnread::default()
+        };
+        assert_eq!(
+            refused(&half(None, pem()), &chain_empty),
+            None,
+            "a chain of no certificate is the library's to judge"
+        );
+        let roots_unread = TlsUnread {
+            root_ca_certificate: failed(),
+            ..TlsUnread::default()
+        };
+        assert_eq!(
+            refused(&half(pem(), pem()), &roots_unread),
+            None,
+            "a dial's roots are no listener's"
         );
         let mutual = CapiTlsConfig {
             require_client_auth: true,
-            ..half(Some(b"chain"), key("PRIVATE KEY"))
+            ..half(pem(), pem())
         };
         assert_eq!(
-            super::listen_half_refused(&mutual),
+            refused(&mutual, &read).as_deref(),
             Some("Missing root certificates while mTLS is enabled.")
         );
+        assert_eq!(refused(&mutual, &roots_unread).as_deref(), Some(HOST));
         let rooted = CapiTlsConfig {
-            root_ca_pem: Some(b"root".to_vec()),
+            root_ca_pem: pem(),
             ..mutual
         };
-        assert_eq!(super::listen_half_refused(&rooted), None);
+        assert_eq!(refused(&rooted, &read), None);
+    }
+
+    /// Upstream's PEM reader's words of each PEM error, as its server quotes them. Turned red by
+    /// `pemfile_words` quoting the PEM reader's own words in their place.
+    #[test]
+    fn a_pem_error_is_said_in_upstreams_readers_words() {
+        use wz_capi_coop::tls::PemError;
+
+        let missing = PemError::MissingSectionEnd {
+            end_marker: b"CERTIFICATE".to_vec(),
+        };
+        assert_eq!(
+            super::pemfile_words(&missing),
+            r#"section end "CERTIFICATE" missing"#
+        );
+        let start = PemError::IllegalSectionStart {
+            line: b"-----BEGIN X".to_vec(),
+        };
+        assert_eq!(
+            super::pemfile_words(&start),
+            r#"illegal section start: "-----BEGIN X""#
+        );
+        let base64 = PemError::Base64Decode(String::from("InvalidByte(0, 33)"));
+        assert_eq!(super::pemfile_words(&base64), "InvalidByte(0, 33)");
+        assert_eq!(
+            super::pemfile_words(&PemError::NoItemsFound),
+            "NoItemsFound"
+        );
+    }
+
+    /// The text the host gives for a read of `path` that fails.
+    fn host_words(path: &str) -> String {
+        std::fs::read(path)
+            .expect_err("the file is not there")
+            .to_string()
+    }
+
+    /// Read at the link, as the zenoh preset reads it, a `scheme` listener whose key file is not
+    /// there refuses the open in upstream's words with what reading it answered, and one whose
+    /// chain does not parse in upstream's words of it, at the address it is named by; the same
+    /// listener of the whole material opens first. Turned red by a key file read at the open in
+    /// wz's words, or a chain's PEM error said in the PEM reader's own (`in_upstreams_words`).
+    fn refuses_a_listener_of_material_it_reads_at_the_link(
+        scheme: &str,
+        upstream: &str,
+        joiner: &str,
+    ) {
+        let material = Material::issued(&format!("{scheme}-at-link"));
+        let port = free_port();
+        let endpoint = format!(r#""{scheme}/127.0.0.1:{port}""#);
+        crate::open(peer(&endpoint, "", &whole(&material)))
+            .wait()
+            .expect("CONTROL: the listener of the whole material opens")
+            .close()
+            .wait()
+            .expect("closes");
+        let said = |why: &str| {
+            format!("Cannot create a new {upstream} listener on 127.0.0.1:{port}{joiner}{why}")
+        };
+        let no_key = material.path("no-such-key.pem");
+        let key_missing = format!(
+            r#"listen_certificate: "{}", listen_private_key: "{no_key}""#,
+            material.path("chain.pem"),
+        );
+        let refused = refusal(peer(&endpoint, "", &key_missing));
+        assert!(
+            refused.contains(&said(&format!(
+                "Invalid TLS private key file: {}",
+                host_words(&no_key)
+            ))),
+            "{refused}"
+        );
+        let chain = std::fs::read_to_string(material.path("chain.pem")).expect("the chain");
+        let cut = &chain[..chain.rfind("-----END").expect("an end marker")];
+        std::fs::write(material.path("cut.pem"), cut).expect("the cut chain is written");
+        let cut_chain = format!(
+            r#"listen_certificate: "{}", listen_private_key: "{}""#,
+            material.path("cut.pem"),
+            material.path("key.pem"),
+        );
+        let refused = refusal(peer(&endpoint, "", &cut_chain));
+        assert!(
+            refused.contains(&said(
+                r#"Error processing server certificate: section end "CERTIFICATE" missing."#
+            )),
+            "{refused}"
+        );
+    }
+
+    #[cfg(feature = "transport_tls")]
+    #[test]
+    fn a_tls_listener_of_material_read_at_the_link_refuses_in_upstreams_words() {
+        refuses_a_listener_of_material_it_reads_at_the_link("tls", "TLS", ". ");
+    }
+
+    #[cfg(feature = "transport_quic")]
+    #[test]
+    fn a_quic_listener_of_material_read_at_the_link_refuses_in_upstreams_words() {
+        refuses_a_listener_of_material_it_reads_at_the_link("quic", "QUIC", ": ");
+    }
+
+    /// Read at the link, a peer whose root file is not there opens, as upstream's peer does, and
+    /// its `scheme` dial is refused, never made of the public roots in its place: it meets no peer,
+    /// and a client of the same root is refused as upstream's client is when no endpoint answers;
+    /// a peer of the listener's root meets it first (the control). Turned red by a root file read
+    /// at the open (`tls_of` under `tls-material-at-link`), or a dial made without its roots
+    /// (`Material::dials`).
+    fn a_dial_whose_root_file_is_not_there_is_refused_and_the_peer_opens(scheme: &str) {
+        let material = Material::issued(&format!("{scheme}-no-root"));
+        let endpoint = format!(r#""{scheme}/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, "", &whole(&material)))
+            .wait()
+            .expect("the listening peer opens");
+        let rooted = format!(r#"root_ca_certificate: "{}""#, material.path("root.pem"));
+        let control = crate::open(peer("", &endpoint, &rooted))
+            .wait()
+            .expect("CONTROL: a peer of the listener's root opens");
+        assert_eq!(
+            peers_of(&control),
+            vec![listener.zid().to_string()],
+            "CONTROL"
+        );
+        control.close().wait().expect("closes");
+        let no_root = format!(
+            r#"root_ca_certificate: "{}""#,
+            material.path("no-such-root.pem")
+        );
+        let unrooted = crate::open(peer("", &endpoint, &no_root))
+            .wait()
+            .expect("a peer whose root file is not there opens");
+        assert!(peers_of(&unrooted).is_empty());
+        unrooted.close().wait().expect("closes");
+        let refused = refusal(node("client", "", &endpoint, &no_root));
+        assert!(
+            refused.starts_with("Unable to connect to any of"),
+            "{refused}"
+        );
+        listener.close().wait().expect("closes");
+    }
+
+    #[cfg(feature = "transport_tls")]
+    #[test]
+    fn a_tls_dial_whose_root_file_is_not_there_is_refused_and_the_peer_opens() {
+        a_dial_whose_root_file_is_not_there_is_refused_and_the_peer_opens("tls");
+    }
+
+    #[cfg(feature = "transport_quic")]
+    #[test]
+    fn a_quic_dial_whose_root_file_is_not_there_is_refused_and_the_peer_opens() {
+        a_dial_whose_root_file_is_not_there_is_refused_and_the_peer_opens("quic");
     }
 
     /// A listener is a secure one by its scheme alone, and its address is the locator's before
