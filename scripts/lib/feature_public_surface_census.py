@@ -1216,6 +1216,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `pub mod session_drive`), selected by the C ABI's `transport_unixsock-stream` through
         # `wz-runtime-posix`, and the link over a host's sockets (`pub mod unixsock_link`), the
         # shape `quic`'s sites have.
+        # `vsock` joins the same way: the locator of a link over a vsock socket (`Locator::Vsock`,
+        # `VsockLocator`, `VSOCK_SCHEME`, `LONGEST_VSOCK_LOCATOR_LEN` in `pub mod session_drive`),
+        # selected by the C ABI's `transport_vsock` through `wz-runtime-posix`, and the link over
+        # a host's sockets (`pub mod vsock_link`), the shape `unixsock-stream`'s sites have.
         # `quic` joins the same way: the locator of a QUIC link (`Locator::Quic`, `QuicLocator`,
         # `Locator::quic`, `Locator::as_quic`, `quic_ends_fit` and the two lengths in
         # `pub mod session_drive`), selected by the pico ABI's `transport-link-quic`, and the link
@@ -1284,6 +1288,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "udp-listen",
                 "unixpipe",
                 "unixsock-stream",
+                "vsock",
                 "ws",
             }
         ),
@@ -1585,7 +1590,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "(`unixpipe`), which the cooperative engine's unixpipe links open and this crate's own "
         "tests run; `unixsock-stream` gates the host's Unix-domain stream sockets (`unixsock`), "
         "which the cooperative engine's unixsock-stream links open and this crate's own tests "
-        "run; `raweth` gates the host's raw packet sockets (`raweth`), which the "
+        "run; `vsock` gates the host's vsock sockets (`vsock`), which the cooperative engine's "
+        "vsock links open on Linux and this crate's own tests run; `raweth` gates the host's raw packet sockets (`raweth`), which the "
         "cooperative engine's `reth/` groups open and this crate's own tests run; `ws` gates "
         "the opener of the cooperative engine's WebSocket links over the host's TCP (`ws`), "
         "which this crate's own tests run; `scout-group-socket` gates the socket a scouting "
@@ -1601,6 +1607,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "session-slot",
                 "unixpipe",
                 "unixsock-stream",
+                "vsock",
                 "ws",
             }
         ),
@@ -1985,8 +1992,8 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `PORT_PEER_BACKLOG`) sit inside `pub mod udp_link` behind `all(udp-listen,
     # not(session-slot))`, compound and nested, which the second clause reads off the sites.
     # `serial` joins with its OFF_AXIS row: its sites sit inside `pub mod session_drive`, nested,
-    # which the second clause reads off the sites. `ws`, `unixpipe`, `unixsock-stream` and `quic`
-    # join the same way;
+    # which the second clause reads off the sites. `ws`, `unixpipe`, `unixsock-stream`, `vsock` and
+    # `quic` join the same way;
     # `quic`'s `pub mod quic_link` sits at the crate root behind `all(quic, not(session-slot))`,
     # the compound `raweth`'s site has.
     # `raweth` joins with its OFF_AXIS row: its one site, `pub mod raweth_group`, is at the crate
@@ -2034,6 +2041,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "udp-listen",
             "unixpipe",
             "unixsock-stream",
+            "vsock",
             "ws",
         }
     ),
@@ -2132,7 +2140,8 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `all(raweth, not(session-slot))`, the compound `wz-runtime-coop`'s `app-link` site has.
     # `scout-group-socket` joins with its OFF_AXIS row: its column-zero site,
     # `multicast::bind_scout_group`, sits in the crate-root `pub mod multicast`, which the
-    # submodule derivation names with `host-multicast` as its extra.
+    # submodule derivation names with `host-multicast` as its extra. `vsock` gates one crate-root
+    # `pub mod vsock`, the simple shape `unixsock-stream`'s site has.
     "wz-runtime-posix": frozenset(
         {
             "host-multicast",
@@ -2142,6 +2151,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "session-slot",
             "unixpipe",
             "unixsock-stream",
+            "vsock",
             "ws",
         }
     ),
