@@ -359,22 +359,25 @@ mod tests {
 
     /// A link's hash is std's `DefaultHasher` over upstream's `Link` as its derived `Hash`
     /// feeds it: the zid as a 16-byte array (its length, then its bytes), each locator and
-    /// text as a `str`, an `Option` by its discriminant as an `isize` and then what it holds, the
-    /// reliability as its `u8`. Turned red by a field out of upstream's order, of another type,
-    /// or hashed in another form.
+    /// text as a `str` (its bytes, then the byte `0xff` std's hasher ends one with), an `Option`
+    /// by its discriminant as an `isize` and then what it holds, the reliability as its `u8`.
+    /// Turned red by a field out of upstream's order, of another type, or hashed in another form.
     #[test]
     fn a_links_key_is_the_hash_upstreams_link_derives() {
         let fields = LinkFields::of(&face(true, vec![tcp_link()]), &tcp_link());
         let mut fed = DefaultHasher::new();
         fed.write_usize(16);
         fed.write(&zid(0xab));
-        fed.write_str("tcp/127.0.0.1:7447");
-        fed.write_str("tcp/127.0.0.1:50000");
+        fed.write(b"tcp/127.0.0.1:7447");
+        fed.write_u8(0xff);
+        fed.write(b"tcp/127.0.0.1:50000");
+        fed.write_u8(0xff);
         fed.write_isize(0);
         fed.write_u16(65_535);
         fed.write_u8(1);
         fed.write_usize(1);
-        fed.write_str("lo");
+        fed.write(b"lo");
+        fed.write_u8(0xff);
         fed.write_isize(0);
         fed.write_isize(1);
         fed.write_u8(0);
