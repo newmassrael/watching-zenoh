@@ -44,9 +44,9 @@
 
 use super::*;
 use crate::interest_broker::{CurrentInterest, PendingCurrentInterests};
+use crate::router_engine::RouterEngine;
+use crate::router_locks::{LockCell, RouterLocks};
 use wz_codecs::interest_body::InterestBodyOwned;
-use wz_router_core::router_engine::RouterEngine;
-use wz_router_core::router_locks::{LockCell, RouterLocks};
 use wz_session_core::interest_build::{
     build_interest_final_propagated, build_interest_propagated, build_interest_propagated_as,
     InterestKinds,

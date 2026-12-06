@@ -9,7 +9,7 @@
 //! of that kind:
 //!
 //! - The router that holds this node as a CLIENT, the one face of its client hat
-//!   ([`RouterForwarder::for_node`] at Client), keeps a client's declarations by the id the
+//!   ([`FaceRouter::for_node`] at Client), keeps a client's declarations by the id the
 //!   client numbered them with
 //!   (`zenoh/src/net/routing/hat/broker/pubsub.rs` @ `.remote_subs.remove(&id)`). A node that
 //!   sends them all as id 0 has each replace the one before: of every key it declares, the
@@ -27,7 +27,7 @@
 //! tables stay as they are.
 
 use super::*;
-use wz_router_core::face_io::FaceIo;
+use crate::face_io::FaceIo;
 
 /// What a declaration is about, as a face tells the ids apart: its subscribers, its queryables
 /// and its tokens each have their own.

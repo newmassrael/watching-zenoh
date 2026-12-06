@@ -3,7 +3,7 @@
 
 //! The router's tables: what its routing decisions read, as one value a version of which a reader
 //! holds ([`Tables`]). The forwarder reads and writes them through the holder its engine names
-//! ([`wz_router_core::tables_hold::TablesHold`]).
+//! ([`crate::tables_hold::TablesHold`]).
 
 use super::*;
 
@@ -38,10 +38,10 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// Built from the regions the pin's router builds, not from a list. The
     /// MESH regions are `North` (the routers, zenoh's `routers_net`) and
     /// `South { 0, Peer }` (the peers, the graph this router still runs full
-    /// link-state over), reached through [`mesh_hat`](RouterForwarder::mesh_hat). R2873
+    /// link-state over), reached through [`mesh_hat`](FaceRouter::mesh_hat). R2873
     /// (step 3d) adds the LEAF regions' broker hats to the same map —
     /// `South { 0, Client }` and `Local` — reached through
-    /// [`broker_hat`](RouterForwarder::broker_hat).
+    /// [`broker_hat`](FaceRouter::broker_hat).
     pub(super) hats: RegionMap<Hat<F, L>>,
     /// The mode this node runs as, which decides what each region's hat is
     /// ([`hat_kind`]) and so which regions are leaves, which are peers' and
@@ -56,7 +56,7 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     pub(super) keys: RemoteKeyHasher,
     /// How this router's south is partitioned into subregions, and so which
     /// regions [`hats`](Self#structfield.hats) holds and which one each face lands in
-    /// ([`RouterForwarder::with_south_partition`]). `Auto` is the pin's preset
+    /// ([`FaceRouter::with_south_partition`]). `Auto` is the pin's preset
     /// and every router's default.
     pub(super) partition: SouthPartition,
     /// Whether the writer keeps what it routes through its own draft: a write that moves what a
@@ -87,7 +87,7 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// table above holds only the primary. Two readers: a frame that arrives on a
     /// joined link is routed as its session's primary face's
     /// ([`FrameRun`]), and a lifecycle close orders EVERY link to a
-    /// peer closed ([`RouterForwarder::lifecycle_directory`]), the joined ones as well as
+    /// peer closed ([`FaceRouter::lifecycle_directory`]), the joined ones as well as
     /// the registered one.
     pub(super) joined_links: Arc<HashMap<FaceId, JoinedLink<F>>>,
     /// Queryables HOSTED BY THIS ROUTER (§5.23 `adminspace-router-linkstate`) —
@@ -95,7 +95,7 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// router-idiom `derive-not-store` analogue of the retired peer forwarder's
     /// `local_queryables`: the store FEEDS the cross-tier
     /// derive (`derived_cross_tier_qabl_info`
-    /// / [`derived_cross_tier_qabls_into`](RouterForwarder::derived_cross_tier_qabls_into)), so
+    /// / [`derived_cross_tier_qabls_into`](FaceRouter::derived_cross_tier_qabls_into)), so
     /// a self-hosted queryable advertises into BOTH meshes + re-advertises to
     /// late-joining tree children UNIFORMLY with `client_qabls` and the multicast
     /// group-sub aggregate (the proven self-sourced-into-derive precedents). A GET
@@ -109,7 +109,7 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// the Push-plane twin of [`local_queryables`](Self#structfield.local_queryables).
     ///
     /// Until this round the router could be ASKED things (an admin GET reaches
-    /// [`register_local_queryable`](RouterForwarder::register_local_queryable)) and could not be
+    /// [`register_local_queryable`](FaceRouter::register_local_queryable)) and could not be
     /// TOLD anything: there was no way for a host to receive a Put, which is why the
     /// runtime connect-list reconcile had exactly one producer, a one-shot CLI timer.
     /// The retired single-net forwarder carried this from R311y46 (§5.23 Phase 3a); the
@@ -149,12 +149,12 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// declared a FUTURE (`f()`) subscriber `Interest`, and which
     /// `DeclareSubscriber`s wz has pushed back to them (zenoh's per-`FaceState`
     /// `remote_interests` + `face_hat.local_subs`). The CURRENT half of the
-    /// handshake is [`respond_to_interest`](RouterForwarder::respond_to_interest)'s dump; this
+    /// handshake is [`respond_to_interest`](FaceRouter::respond_to_interest)'s dump; this
     /// is the FUTURE half: a subscriber learned LATER
-    /// ([`declare_subscriber`](RouterForwarder::declare_subscriber)) is
-    /// proactively pushed via [`push_future_subscription`](RouterForwarder::push_future_subscription)
+    /// ([`declare_subscriber`](FaceRouter::declare_subscriber)) is
+    /// proactively pushed via [`push_future_subscription`](FaceRouter::push_future_subscription)
     /// so a pub-BEFORE-sub publisher's write-filter deactivates. FaceId-keyed leaf
-    /// state, so [`deregister`](FaceForwarder::deregister) MUST purge it BEFORE its
+    /// state, so [`deregister`](crate::router_inbound::RouterInbound::deregister) MUST purge it BEFORE its
     /// linkless early-return (OBLIGATION 1), like `client_subs`. SUBS plane only
     /// (the QABL future-push is the value-aware [`future_qabls`](Self#structfield.future_qabls)).
     pub(super) future_subs: Arc<FutureSubStore>,
@@ -167,8 +167,8 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     pub(super) own_interests: Arc<Vec<OwnInterest>>,
     /// The QUERYABLE-plane FUTURE store (R311y150) — the value-aware twin of
     /// [`future_subs`](Self#structfield.future_subs): a queryable learned LATER
-    /// ([`declare_queryable`](RouterForwarder::declare_queryable)) is proactively
-    /// pushed via [`push_future_queryable`](RouterForwarder::push_future_queryable) so a
+    /// ([`declare_queryable`](FaceRouter::declare_queryable)) is proactively
+    /// pushed via [`push_future_queryable`](FaceRouter::push_future_queryable) so a
     /// querier-BEFORE-queryable querier's write-filter deactivates, and a
     /// completeness flip re-pushes the same id. Same OBLIGATION-1 purge as
     /// `future_subs`.
@@ -177,12 +177,12 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// the token twin of [`future_subs`](Self#structfield.future_subs) (both
     /// `FutureInterestStore<()>` — tokens carry no value). A CLIENT face's FUTURE
     /// (`f()`) TOKEN interest is stored here so a token learned LATER
-    /// ([`declare_token`](RouterForwarder::declare_token))
-    /// is proactively pushed via [`push_future_token`](RouterForwarder::push_future_token). The
-    /// CURRENT dump ([`dump_interest_tokens`](RouterForwarder::dump_interest_tokens)) is the
+    /// ([`declare_token`](FaceRouter::declare_token))
+    /// is proactively pushed via [`push_future_token`](FaceRouter::push_future_token). The
+    /// CURRENT dump ([`dump_interest_tokens`](FaceRouter::dump_interest_tokens)) is the
     /// FIRST reader of the token tables — it makes the slice-1/2/3 bubble observable.
     /// Same OBLIGATION-1 purge as `future_subs`. The withdraw->notify twin of
-    /// `undeclare_push_subs` — [`undeclare_push_token`](RouterForwarder::undeclare_push_token) —
+    /// `undeclare_push_subs` — [`undeclare_push_token`](FaceRouter::undeclare_push_token) —
     /// is WIRED (slice-5) at all 5 token-removal sites (graceful mesh/client withdraw,
     /// ungraceful detach, id-reuse displacement, client face-down), so a future-push
     /// reader IS told a token withdrew: the liveliness stale-live residual is CLOSED.

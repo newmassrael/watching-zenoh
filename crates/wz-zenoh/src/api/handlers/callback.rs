@@ -229,6 +229,64 @@ where
 #[cfg(wz_engine)]
 pub(crate) use ordered::Ordered;
 
+pub(crate) use blocking::refuse_a_wait_in_a_callback;
+
+/// Where a wait that blocks may run.
+///
+/// The cooperative engine reads every face of a session on one thread and calls the callbacks of
+/// its entities there, so a callback that waits for a reply or a sample waits for the thread it
+/// runs on, and never returns. D4 of `docs/zenoh-api-on-the-engine.md` has such a wait refused by
+/// name rather than left to hang: with one reader, every wait inside a callback is refused. A
+/// build of another engine refuses none here.
+mod blocking {
+    use zenoh_result::ZResult;
+
+    #[cfg(wz_engine_coop)]
+    std::thread_local! {
+        /// How many callbacks of the engine the calling thread is inside.
+        static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Held while a callback of the engine runs on the calling thread, and let go of when it
+    /// returns or unwinds.
+    #[cfg(wz_engine_coop)]
+    pub(super) struct InCallback(());
+
+    #[cfg(wz_engine_coop)]
+    impl InCallback {
+        pub(super) fn enter() -> Self {
+            DEPTH.with(|depth| depth.set(depth.get() + 1));
+            Self(())
+        }
+    }
+
+    #[cfg(wz_engine_coop)]
+    impl Drop for InCallback {
+        fn drop(&mut self) {
+            DEPTH.with(|depth| depth.set(depth.get() - 1));
+        }
+    }
+
+    /// Refuse `what`, a wait that blocks, inside a callback of the cooperative engine.
+    #[cfg(wz_engine_coop)]
+    pub(crate) fn refuse_a_wait_in_a_callback(what: &str) -> ZResult<()> {
+        if DEPTH.with(std::cell::Cell::get) > 0 {
+            bail!(
+                "{what} inside a callback of the cooperative engine would wait for the thread \
+                 that runs the callback, which reads the session: take what has arrived with \
+                 `try_recv` or `try_iter`, or wait on another thread"
+            );
+        }
+        Ok(())
+    }
+
+    /// Every wait may block in a build of another engine.
+    #[cfg(not(wz_engine_coop))]
+    pub(crate) fn refuse_a_wait_in_a_callback(_what: &str) -> ZResult<()> {
+        Ok(())
+    }
+}
+
 #[cfg(wz_engine)]
 mod ordered {
     //! Where the callback of an entity runs.
@@ -294,6 +352,8 @@ mod ordered {
         /// single-threaded runtime, it is queued, and a task drains the queue unless one does.
         pub(crate) fn deliver(self: &Arc<Self>, item: T) {
             if !on_a_single_threaded_runtime() {
+                #[cfg(wz_engine_coop)]
+                let _inside = super::blocking::InCallback::enter();
                 self.callback.call(item);
                 return;
             }

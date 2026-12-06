@@ -46,13 +46,14 @@ use wz_runtime_tokio::link_pipeline::bind_tcp;
 use wz_runtime_tokio::link_socket::LinkSocket;
 use wz_runtime_tokio::peer_board::{BoardRow, PeerBoard};
 use wz_runtime_tokio::retry_period::RetryPolicy;
-use wz_runtime_tokio::router_forward::{RouterForwarder, RouterSessionDirectory};
+use wz_runtime_tokio::router_forward::{RouterForwarder, RouterSessionDirectory, TokioFace};
 use wz_runtime_tokio::routing_policy::Zid;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_lifecycle_open::LinkstateOpener;
 use wz_runtime_tokio::session_open::{
     BoundListener, DialConfig, SessionOffer, TlsAcceptPolicy, TlsDialConfig, DEFAULT_OPEN_TICK_MS,
 };
+use wz_runtime_tokio::sync::PlainLocks;
 use wz_runtime_tokio::tls_config::{
     client_config_from_pem, server_config_from_pem, ClientAuthPem, ServerNameVerification,
 };
@@ -92,7 +93,7 @@ fn operator_grants() -> wz_session_core::lifecycle_query::HeapGrants {
 /// The lifecycle queries of the waiting node, over the ports a node hosts them with.
 type Queries = LifecycleQueries<
     wz_session_core::lifecycle_query::HeapGrants,
-    RouterSessionDirectory,
+    RouterSessionDirectory<TokioFace, PlainLocks>,
     LoopIntent,
     PeerBoard,
     LinkstateOpener,

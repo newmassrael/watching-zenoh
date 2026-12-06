@@ -164,8 +164,11 @@ where
     }
 
     #[cfg(feature = "transport-stats")]
-    fn transport_stats(&self) -> &wz_session_core::stats::TransportStats {
-        &self.0.tx.stats
+    fn with_transport_stats(
+        &self,
+        charge: impl FnOnce(&wz_session_core::stats::TransportStats) + Send,
+    ) {
+        charge(&self.0.tx.stats);
     }
 
     #[cfg(feature = "resource-snapshot")]
@@ -201,7 +204,7 @@ where
         self.0.acknowledge_shm_slice(band);
     }
 
-    #[cfg(feature = "session-close-ingress")]
+    #[cfg(wz_close_ingress)]
     fn session_target(&self) -> &dyn wz_session_core::lifecycle_query::SessionTarget {
         &*self.0
     }
