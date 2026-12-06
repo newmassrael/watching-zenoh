@@ -239,9 +239,9 @@ reassembly-router = []
 growing-chains = ["std", "wz-runtime-coop/growing-chains"]
 # `read-team`: the library's read task is `READ_TEAM` threads (`src/engine.rs`), each a read that
 # leads and follows the others on the reader's seat (`concurrent-reads`), and a pass that claimed a
-# face leaves the next face it owes a turn to a read waiting for the seat, so the faces of two peers
-# are stepped, their callbacks run, at once: upstream's receive tasks, one a link, on a runtime of
-# two threads (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`), which the
+# face leaves the next face it owes a turn to the read that leads the next pass, so the faces of
+# two peers are stepped, their callbacks run, at once, however late a thread of the team comes to
+# the seat: upstream's receive tasks, one a link, on a runtime of two threads (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`), which the
 # zenoh-c preset on a host keeps. Off, which is zenoh-pico's one read task, a pass claims every face
 # it owes a turn and one thread steps them in turn.
 read-team = ["concurrent-reads"]

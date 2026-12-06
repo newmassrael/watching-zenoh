@@ -108,15 +108,6 @@ pub(crate) struct ReaderSeat<T> {
     /// The word of the thread that sits in the seat, none while nobody does
     /// ([`Self::sits_here`]).
     sitter: AtomicUsize,
-    /// How many readers wait for the seat, as the mark counts them, written under the session's
-    /// lock beside the mark and read with no lock by the reader in the seat
-    /// ([`Self::followed`]).
-    #[cfg(all(
-        wz_leaders,
-        feature = "read-team",
-        any(feature = "listen", feature = "group")
-    ))]
-    followers: AtomicUsize,
 }
 
 // SAFETY: `own` is reached only through a `Seated`, and one is made only by a sit that found the
@@ -136,12 +127,6 @@ impl<T> ReaderSeat<T> {
         unsafe {
             addr_of_mut!((*at.as_ptr()).own).write(UnsafeCell::new(own));
             addr_of_mut!((*at.as_ptr()).sitter).write(AtomicUsize::new(NOBODY));
-            #[cfg(all(
-                wz_leaders,
-                feature = "read-team",
-                any(feature = "listen", feature = "group")
-            ))]
-            addr_of_mut!((*at.as_ptr()).followers).write(AtomicUsize::new(0));
         }
     }
 
@@ -151,18 +136,6 @@ impl<T> ReaderSeat<T> {
     /// the sitter writes its own word here, so a thread that does not sit never finds its word.
     pub(crate) fn sits_here(&self) -> bool {
         self.sitter.load(Ordering::Relaxed) == this_thread()
-    }
-
-    /// Whether a reader waits for the seat now (`read-team`): what the reader in it reads, with
-    /// no lock, to leave a face to the reader that leads the next pass. A count read stale costs
-    /// a face claimed by this pass or left to the next one, never a face stepped by two readers.
-    #[cfg(all(
-        wz_leaders,
-        feature = "read-team",
-        any(feature = "listen", feature = "group")
-    ))]
-    pub(crate) fn followed(&self) -> bool {
-        self.followers.load(Ordering::Relaxed) > 0
     }
 
     /// The seat is taken by the calling thread, its mark set: its word noted.
@@ -206,20 +179,8 @@ impl<T> ReaderSeat<T> {
         let mut mark = monitor.hold();
         while mark.seated && keep() {
             mark.waiting = mark.waiting.saturating_add(1);
-            #[cfg(all(
-                wz_leaders,
-                feature = "read-team",
-                any(feature = "listen", feature = "group")
-            ))]
-            self.followers.fetch_add(1, Ordering::Relaxed);
             mark = monitor.wait(mark);
             mark.waiting = mark.waiting.saturating_sub(1);
-            #[cfg(all(
-                wz_leaders,
-                feature = "read-team",
-                any(feature = "listen", feature = "group")
-            ))]
-            self.followers.fetch_sub(1, Ordering::Relaxed);
         }
         if mark.seated {
             return None;
@@ -466,31 +427,6 @@ mod tests {
             "the stand-up told it"
         );
         assert!(!monitor.seated(), "the waiting reader stood up in turn");
-    }
-
-    /// The reader in the seat reads, with no lock, that a reader waits for the seat while one does
-    /// and not once it sat (`read-team`). CONTROL: none waits before the second reader comes.
-    /// Turned red by a wait that leaves the count it is read by unmoved, or a sit that leaves it
-    /// counting the reader that sat.
-    #[cfg(all(
-        feature = "threads",
-        wz_leaders,
-        feature = "read-team",
-        any(feature = "listen", feature = "group")
-    ))]
-    #[test]
-    fn the_sitter_reads_that_a_reader_waits_for_the_seat() {
-        let (seat, monitor) = (seat(4), Monitor::new());
-        let held = seat.sit(&monitor).expect("CONTROL: a free seat is sat in");
-        assert!(!seat.followed(), "CONTROL: nobody waits yet");
-        std::thread::scope(|scope| {
-            let waiting = scope.spawn(|| seat.sit_while(&monitor, || true).is_some());
-            until_waiting(&monitor, 1);
-            assert!(seat.followed(), "a reader waits for the seat");
-            drop(held);
-            assert!(waiting.join().expect("the waiting reader"), "it sat");
-        });
-        assert!(!seat.followed(), "the reader that sat waits no more");
     }
 
     /// A stand-up and a wait for the seat that overlap in either order lose no wake: the sitter

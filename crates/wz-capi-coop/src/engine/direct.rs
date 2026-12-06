@@ -5332,14 +5332,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Whether a pass that claimed a face already leaves the next face it owes a turn to a read
-    /// that waits for the seat (`read-team`): that read leads the next pass as this one stands up
-    /// and steps the face while this one steps its own, as upstream's receive tasks of two links
-    /// run on two threads at once. A face is stepped by the read holding its slot alone, so what
-    /// one face brings is handed out in the order it came whichever read steps it. The face left
-    /// unclaimed has its slot let go of; the session's wake is woken once, so the next pass's wait
-    /// ends at once for input the face's link holds already as for input its stack holds
-    /// (`Self::step_owed`). With no read waiting the pass claims every face it owes a turn.
+    /// Whether a pass that claimed a face already leaves the next face it owes a turn to the read
+    /// that leads the next pass (`read-team`): a read of the team that waits for the seat leads it
+    /// as this one stands up, or one that comes to the seat later, and steps the face while this
+    /// one steps its own, as upstream's receive tasks of two links run on two threads at once. A
+    /// pass claims one face so whether a thread of the team waits for the seat at the moment of
+    /// the pass does not decide it: a face claimed here would wait behind the callbacks of the face
+    /// stepped before it, and a thread that came to the seat after the claim could not step it. A
+    /// face is stepped by the read holding its slot alone, so what one face brings is handed out
+    /// in the order it came whichever read steps it. The face left unclaimed has its slot let go
+    /// of; the session's wake is woken once, so the next pass's wait ends at once for input the
+    /// face's link holds already as for input its stack holds (`Self::step_owed`), and with no
+    /// other thread to lead it this read leads it once it has stepped its own.
     #[cfg(all(
         wz_leaders,
         feature = "read-team",
@@ -5347,7 +5351,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     #[inline(always)]
     fn leaves_to_follower(&self, claims: &Claims<'_, L, C, Abi>) -> bool {
-        if claims.is_empty() || !self.seat.followed() {
+        if claims.is_empty() {
             return false;
         }
         if let Some(waker) = &self.reader_wake {
