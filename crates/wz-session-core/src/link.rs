@@ -615,8 +615,8 @@ impl core::fmt::Debug for RoomPermit {
 /// Whether this build's session keeps a batch its link refuses to begin
 /// ([`BoxedLinkDriver::tx_offer`] answering `None`) in its send place and offers it again
 /// later. Where it does, a link that still owes a frame may answer a message that must not be
-/// dropped with room: the message waits in its place, whole. Where it does not, nothing would
-/// keep that message, so the link answers that it has no room until the owed frame is written.
+/// dropped with room: the message waits in its place, whole. Where it does not, the link answers
+/// room only while it can keep the message's frame itself, behind the owed one.
 pub const SESSION_KEEPS_REFUSED: bool = cfg!(wz_link_keeps);
 
 /// R2923 — how a sender asks [`BoxedLinkDriver::wait_for_room`] for room: the
