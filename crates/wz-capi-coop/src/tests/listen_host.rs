@@ -495,8 +495,41 @@ fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
 /// answering `Gather`), or that ends its run on the kept set at its own face's input.
 #[test]
 fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
-    const PUTS: usize = 40;
+    let (kept, takes) = kept_waits_over_puts("tcp/127.0.0.1:0");
+    assert!(
+        takes >= KEPT_PUTS,
+        "CONTROL: one take a put at least, {takes}"
+    );
+    assert!(
+        kept * 2 >= KEPT_PUTS,
+        "{kept} waits on the kept set for {KEPT_PUTS} batches"
+    );
+}
+
+/// A `udp/` listener's read task waits for its quiet face's batches on the set it kept: its port,
+/// with no source waiting in its book, is asked once a wait finds its socket ready, so it owes the
+/// session no look at each step. CONTROL: one take a put at least. Turned red by a datagram port
+/// asked at every step (`DatagramPort::asked_when_ready` false), which keeps every read off its
+/// kept set.
+#[cfg(feature = "udp-listen")]
+#[test]
+fn a_udp_listeners_quiet_face_is_waited_for_on_the_kept_set() {
+    let (kept, takes) = kept_waits_over_puts("udp/127.0.0.1:0");
+    assert!(
+        takes >= KEPT_PUTS,
+        "CONTROL: one take a put at least, {takes}"
+    );
+    assert!(kept > 0, "no wait on the kept set for {KEPT_PUTS} batches");
+}
+
+/// The puts of [`kept_waits_over_puts`].
+const KEPT_PUTS: usize = 40;
+
+/// The waits a listener on `listen` made on its kept set, and the takes of its pump, over
+/// [`KEPT_PUTS`] puts of one client, each its own batch and each heard before the next.
+fn kept_waits_over_puts(listen: &str) -> (usize, usize) {
     let (listener, endpoint) = listening(|config| {
+        config.listen = vec![listen.to_owned()];
         config.idle_wait_ms = 1_000;
         config.lease_ms = 60_000;
     });
@@ -529,17 +562,13 @@ fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
         listener.takes.kept_waits.load(Ordering::SeqCst),
         listener.takes.pump_reads.load(Ordering::SeqCst),
     );
-    for n in 1..=PUTS {
+    for n in 1..=KEPT_PUTS {
         put(&peer);
         until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
     }
     let kept = listener.takes.kept_waits.load(Ordering::SeqCst) - kept;
     let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
-    assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
-    assert!(
-        kept * 2 >= PUTS,
-        "{kept} waits on the kept set for {PUTS} batches"
-    );
+    (kept, takes)
 }
 
 /// A pass of the read task that its kept set serves steps the face it owns by that face's row,

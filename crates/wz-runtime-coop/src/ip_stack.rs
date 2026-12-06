@@ -1254,6 +1254,17 @@ where
     fn input_wait(&self) -> Option<WaitOn> {
         self.port.input_wait()
     }
+
+    // A source a wait on the socket finds is taken once the wait found it; one a peer's read took
+    // off the socket first waits in the book, where the read wakes the owner and the port is
+    // asked until it is taken.
+    fn asked_when_ready(&self) -> bool {
+        self.port.holds_fresh() == Some(false)
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        self.port.wake_on_progress(waker);
+    }
 }
 
 /// The listener a stream port takes its connections from, as its locator named it: the stack's
@@ -4850,8 +4861,9 @@ mod tests {
 
     /// The port a stack listens on is the variant its locator names, and answers as that
     /// variant: a `tcp/` port is bound where its stream listener is and asked for a connection
-    /// only once a wait found it ready, a `udp/` one is bound where its datagram socket chose and
-    /// asked at every step. Turned red by an arm of `on_port` that answers for another variant.
+    /// only once a wait found it ready, a `udp/` one is bound where its datagram socket chose and,
+    /// with no source waiting in its book, asked once a wait found its socket ready too. Turned
+    /// red by an arm of `on_port` that answers for another variant.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_port_is_the_variant_its_locator_names() {
@@ -4902,8 +4914,8 @@ mod tests {
         assert!(matches!(udp, LinkPort::Datagram(_)));
         assert_eq!(udp.local(), Locator::udp(SocketAddr::new(NODE, 40_001)));
         assert!(
-            !udp.asked_when_ready(),
-            "a datagram port is asked at every step"
+            udp.asked_when_ready(),
+            "a datagram port with no source waiting is asked when ready"
         );
     }
     /// A stream port's listener whose connections are secure channels, as far as the stack sees
