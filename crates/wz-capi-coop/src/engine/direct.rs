@@ -406,7 +406,7 @@ pub(crate) struct FaceRecords<A, Abi: EngineCallbacks> {
     pub(super) after_pushes: bool,
     /// What the read keeps of the face for the link's Pushes it hands with nothing of the session
     /// held (`pinned`'s `hand_push_apart`).
-    #[cfg(wz_leaders)]
+    #[cfg(wz_pushes_apart)]
     pub(super) apart: super::pinned::PushApart,
 }
 
@@ -448,7 +448,7 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             generation,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes,
-            #[cfg(wz_leaders)]
+            #[cfg(wz_pushes_apart)]
             apart,
         } = self;
         // A build that answers no record lends no answer, and reads the face's actions for none.
@@ -464,7 +464,7 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             generation: *generation,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes,
-            #[cfg(wz_leaders)]
+            #[cfg(wz_pushes_apart)]
             apart,
             lent: core::marker::PhantomData,
         }
@@ -489,7 +489,7 @@ pub(super) struct RecordsLent<'a, X, Abi: EngineCallbacks> {
     after_pushes: &'a mut bool,
     /// What the read keeps of the face for the link's Pushes it hands with nothing of the session
     /// held.
-    #[cfg(wz_leaders)]
+    #[cfg(wz_pushes_apart)]
     apart: &'a mut super::pinned::PushApart,
     /// The step's lend of the face's records and the read's answer type, which a build that
     /// answers no record and lends no query plane holds nothing else of.
@@ -811,7 +811,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return;
         }
         // An event of the link may change what its Pushes are read by.
-        #[cfg(wz_leaders)]
+        #[cfg(wz_pushes_apart)]
         self.records.apart.forget();
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         self.end_push_run(true);
@@ -835,7 +835,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn hand_record(&mut self, record: InPlaceRecord<'_, '_>) {
         let kind = record.kind();
         // Only the link's own records write its peer's naming, and a Push writes none of it.
-        #[cfg(wz_leaders)]
+        #[cfg(wz_pushes_apart)]
         if kind != RecordKind::Push {
             self.records.apart.forget();
         }
@@ -867,7 +867,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// Whether this step's Pushes may be handed with nothing of the session held: a link's, and
     /// not a group's, whose members' naming its records write under the step's hold.
-    #[cfg(wz_leaders)]
+    #[cfg(wz_pushes_apart)]
     fn reads_apart(&self) -> bool {
         #[cfg(feature = "group")]
         {
@@ -916,7 +916,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
         // A link's Push is handed with nothing of the session held where what its earlier Pushes
         // kept reads it, so the reads of several links do not meet on the session's lock for it.
-        #[cfg(wz_leaders)]
+        #[cfg(wz_pushes_apart)]
         if kind == RecordKind::Push
             && self.reads_apart()
             && self.engine.hand_push_apart(self.records.apart, record)
@@ -932,13 +932,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         match kind {
             // Handed to its subscribers one row at a time (`pinned`), none of it into the round.
             RecordKind::Push => {
-                #[cfg(wz_leaders)]
+                #[cfg(wz_pushes_apart)]
                 let apart = self.reads_apart().then_some(&mut *self.records.apart);
                 self.engine.hand_lent_push_held(
                     held,
                     face,
                     record,
-                    #[cfg(wz_leaders)]
+                    #[cfg(wz_pushes_apart)]
                     apart,
                 );
                 AfterRecord::NOTHING
@@ -1051,7 +1051,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             super::LiveCore::of(held),
             self.records.face,
             record,
-            #[cfg(wz_leaders)]
+            #[cfg(wz_pushes_apart)]
             None,
         );
         #[cfg(all(test, feature = "std", feature = "queryable"))]

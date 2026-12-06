@@ -138,6 +138,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_dial_alone)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_watches)");
+    println!("cargo:rustc-check-cfg=cfg(wz_pushes_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     println!("cargo:rustc-check-cfg=cfg(wz_owed_let_go)");
@@ -248,6 +249,14 @@ fn main() {
         // faces of its own to watch.
         if set("CARGO_FEATURE_READ_TEAM") && takes_faces && threads {
             println!("cargo:rustc-cfg=wz_watches");
+        }
+        // A read team's threads hand a link's Pushes with nothing of the session held, over the
+        // subscribers' rows the tables publish (`src/engine/published.rs`): the team steps faces
+        // side by side on every message, where a lock taken for each Push makes a convoy. A
+        // program's read beside one read task meets the session's lock seldom, and its build
+        // keeps the one hand of a Push under the lock and no second copy of the lend.
+        if set("CARGO_FEATURE_READ_TEAM") {
+            println!("cargo:rustc-cfg=wz_pushes_apart");
         }
     }
     println!(

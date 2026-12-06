@@ -299,7 +299,7 @@ mod room_wait;
 #[cfg(wz_leaders)]
 mod leader_seat;
 // The subscribers' rows such reads hand a Push to with nothing of the session held.
-#[cfg(wz_leaders)]
+#[cfg(wz_pushes_apart)]
 mod published;
 // The faces a read team's threads watch themselves while another read sits in the seat.
 #[cfg(wz_watches)]
@@ -2681,7 +2681,7 @@ pub struct CoopEngine<
     /// The subscribers' rows of the session's tables as a Push's read finds them with nothing of
     /// the session held (`published`): declared after the state, whose tables tell them, so they
     /// outlive the tables.
-    #[cfg(wz_leaders)]
+    #[cfg(wz_pushes_apart)]
     published: published::PublishedRows<CoopSubscriber<Abi>>,
     /// The bytes the open reserved for the session's arena ([`Self::arena_bytes`]).
     #[cfg(not(wz_on_use))]
@@ -2841,7 +2841,7 @@ pub(crate) struct Takes {
     pub(crate) pinned_lent: core::sync::atomic::AtomicUsize,
     /// The lent Pushes handed with nothing of the session held (`pinned`'s `hand_push_apart`),
     /// each to the subscribers' plane alone with no lookup of its face.
-    #[cfg(wz_leaders)]
+    #[cfg(wz_pushes_apart)]
     pub(crate) pushes_apart: core::sync::atomic::AtomicUsize,
     /// The callbacks the subscribers' one hand-out (`pinned`) handed a sample, one for each
     /// callback, whatever the sample's source.
@@ -5357,9 +5357,9 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     type GetLegs = registry::GetColumn;
     // Where several threads read the session's links, a Push of a link is handed with nothing of
     // the session held, over the rows the tables tell (`published`).
-    #[cfg(wz_leaders)]
+    #[cfg(wz_pushes_apart)]
     type Published<Row> = published::PublishedTo<Row>;
-    #[cfg(not(wz_leaders))]
+    #[cfg(not(wz_pushes_apart))]
     type Published<Row> = wz_session_core::session_tables::Unpublished;
 }
 
@@ -5518,7 +5518,7 @@ fn filter_plane_of(plane: Plane) -> FilterPlane {
 pub(crate) type CoopTables<Abi> = SessionTables<CoopRows<Abi>, RowPolicy>;
 
 /// A subscriber's row of the session's tables, as they tell it to the engine's lists (`published`).
-#[cfg(wz_leaders)]
+#[cfg(wz_pushes_apart)]
 type CoopSubscriber<Abi> = wz_session_core::session_tables::Subscriber<CoopRows<Abi>, RowPolicy>;
 
 /// A get's row of the session's tables, as its retirement hands it back.
@@ -8581,7 +8581,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> LinkMaking<'_, Rec, Abi> {
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes: false,
             // A new link: nothing of its peer's naming is kept yet.
-            #[cfg(wz_leaders)]
+            #[cfg(wz_pushes_apart)]
             apart: pinned::PushApart::new(),
         };
         (dispatch, LinkSession { actions })
@@ -12432,7 +12432,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "threads")]
             os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).reader_ended)));
             Deliveries::init_at(NonNull::new_unchecked(addr_of_mut!((*at).deliveries)));
-            #[cfg(wz_leaders)]
+            #[cfg(wz_pushes_apart)]
             published::PublishedRows::init_at(NonNull::new_unchecked(addr_of_mut!(
                 (*at).published
             )));
@@ -12544,7 +12544,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "threads")]
                     reader_ended: _,
                 deliveries: _,
-                #[cfg(wz_leaders)]
+                #[cfg(wz_pushes_apart)]
                     published: _,
                 #[cfg(not(wz_on_use))]
                     arena_bytes: _,
@@ -12563,14 +12563,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: every field of the engine is written: its state by the open, the rest above.
         let engine = unsafe { claim.written() };
         let hold = EngineHold::of(engine);
-        #[cfg(wz_leaders)]
+        #[cfg(wz_pushes_apart)]
         hold.publish_rows();
         hold
     }
 
     /// Have the session's tables tell their subscribers' rows to the engine's lists, from which a
     /// Push's read hands it with nothing of the session held (`pinned`'s `hand_push_apart`).
-    #[cfg(wz_leaders)]
+    #[cfg(wz_pushes_apart)]
     fn publish_rows(&self) {
         let mut held = self.core.lock();
         tables_mut(&mut held.0.session.app).publish_rows_to(self.published.told());
@@ -13467,7 +13467,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn push_dispatches(&self) -> (usize, usize, usize) {
         let (alone, lookups, fanned) = self.core.lock().0.session.delivery.counts.push_dispatches();
-        #[cfg(wz_leaders)]
+        #[cfg(wz_pushes_apart)]
         let alone = alone + self.takes.pushes_apart.load(Ordering::Relaxed);
         (alone, lookups, fanned)
     }

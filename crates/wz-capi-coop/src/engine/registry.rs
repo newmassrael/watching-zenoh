@@ -1924,7 +1924,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         record: &InPlaceRecord<'a, '_>,
         room: &'r mut PeerRoom,
         key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
-        #[cfg(wz_leaders)] kept: Option<&mut wz_session_core::pubsub::KeptNaming>,
+        #[cfg(wz_pushes_apart)] kept: Option<&mut wz_session_core::pubsub::KeptNaming>,
     ) -> LentPush<'r> {
         match face_set(
             #[cfg(all(test, feature = "std"))]
@@ -1937,7 +1937,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
             Some(set) => {
                 let side = set.peer.subscribers_mut();
                 let tables = &self.state.app.tables;
-                #[cfg(wz_leaders)]
+                #[cfg(wz_pushes_apart)]
                 if let Some(kept) = kept {
                     return side.lend_in_place_kept(tables, record, room, key, kept);
                 }

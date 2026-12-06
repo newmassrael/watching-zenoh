@@ -35,7 +35,7 @@ use wz_session_core::row_callback::ListenerCall;
 use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::{PinReach, PinnedFanOut, PinnedSubscribers};
 use wz_session_core::wireexpr_resolve::KeyexprRow;
-#[cfg(wz_leaders)]
+#[cfg(wz_pushes_apart)]
 use wz_session_core::{
     pubsub::{KeptNaming, NotKept},
     row_callback::RowCallback,
@@ -63,7 +63,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
         record: &InPlaceRecord<'_, '_>,
-        #[cfg(wz_leaders)] mut apart: Option<&mut PushApart>,
+        #[cfg(wz_pushes_apart)] mut apart: Option<&mut PushApart>,
     ) {
         let mut room = PeerRoom::default();
         let mut key = KeyexprRow::new_static();
@@ -75,7 +75,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             record,
             &mut room,
             &mut key,
-            #[cfg(wz_leaders)]
+            #[cfg(wz_pushes_apart)]
             apart.as_deref_mut().map(|apart| &mut apart.naming),
         );
         #[cfg(test)]
@@ -131,7 +131,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let class = super::registry::peer_class(&held.0.session.faces, face);
         let link = super::registry::peer_link(&held.0.session.faces, face);
-        #[cfg(wz_leaders)]
+        #[cfg(wz_pushes_apart)]
         if let Some(apart) = apart {
             apart.face = Some(FaceKept {
                 class,
@@ -164,7 +164,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// message, leave the pin to the session's hold, which takes it up where the walk stands.
     /// `false`, with nothing handed, for a Push `apart` keeps nothing to read by: the caller
     /// hands it with the session held.
-    #[cfg(wz_leaders)]
+    #[cfg(wz_pushes_apart)]
     pub(super) fn hand_push_apart(
         &self,
         apart: &PushApart,
@@ -641,7 +641,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// is no Push ([`Self::forget`]). Only the link's own records write its peer's naming, and the read
 /// that keeps this reads them in their order: no face joins a second link in a build whose reads
 /// lead each other (`build.rs`), so no other link writes it.
-#[cfg(wz_leaders)]
+#[cfg(wz_pushes_apart)]
 pub(crate) struct PushApart {
     naming: KeptNaming,
     face: Option<FaceKept>,
@@ -650,7 +650,7 @@ pub(crate) struct PushApart {
 /// What a Push's walk reads of the face its link serves: the class its key gate asks with, the link
 /// the rows' sets of links admit, the node at the link's far end, and the pool of the links'
 /// receive buffers its payload lies in.
-#[cfg(wz_leaders)]
+#[cfg(wz_pushes_apart)]
 #[derive(Clone, Copy)]
 struct FaceKept {
     class: Option<wz_session_core::key_gate::ClassId>,
@@ -661,7 +661,7 @@ struct FaceKept {
     rx_shares: Option<wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>>,
 }
 
-#[cfg(wz_leaders)]
+#[cfg(wz_pushes_apart)]
 impl PushApart {
     /// Nothing kept.
     pub(crate) const fn new() -> Self {

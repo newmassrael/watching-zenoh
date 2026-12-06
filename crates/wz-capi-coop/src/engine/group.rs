@@ -1471,7 +1471,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
                 after_pushes: false,
                 abi: core::marker::PhantomData,
                 // A group's Pushes are handed under its step's hold, which keeps nothing apart.
-                #[cfg(wz_leaders)]
+                #[cfg(wz_pushes_apart)]
                 apart: super::pinned::PushApart::new(),
             },
         };

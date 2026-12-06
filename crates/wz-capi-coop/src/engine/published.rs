@@ -2,10 +2,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The subscribers' rows of the session's tables as a read finds them with nothing of the session
-//! held (`pinned`'s `hand_push_apart`), where several threads read the session's links at once
-//! (`wz_leaders`): the tables tell each subscriber's row as it is written and before it goes, and
-//! whether their key gate asks anything of a peer's message (`RowsPublished`), and this keeps
-//! what they told in two lists, one read while the other is written (left-right).
+//! held (`pinned`'s `hand_push_apart`), where a read team's threads read the session's links at
+//! once (`wz_pushes_apart`): the tables tell each subscriber's row as it is written and before it
+//! goes, and whether their key gate asks anything of a peer's message (`RowsPublished`), and this
+//! keeps what they told in two lists, one read while the other is written (left-right).
 //!
 //! A reader counts itself on the list the readers are turned to and begins a call on each row its
 //! fan reaches there, so the row's latch keeps the row once the reader left the list. A writer

@@ -1720,7 +1720,7 @@ fn two_faces_are_processed_in_parallel() {
 /// What a run of puts from two peers came to on a listener read by `readers` program threads while
 /// a subscriber of its was declared and undeclared over and over
 /// ([`puts_heard_while_a_subscriber_churns`]).
-#[cfg(wz_leaders)]
+#[cfg(wz_pushes_apart)]
 struct Churned {
     /// The steady subscriber's samples: the peer and the number of each put.
     heard: Vec<(u8, u16)>,
@@ -1738,7 +1738,7 @@ struct Churned {
 /// Every put of two peers is heard once, in each peer's order, by a listener's steady subscriber,
 /// read by `readers` program threads at once, while another subscriber on the same key is declared
 /// and undeclared over and over from a thread of the test's: what the run came to.
-#[cfg(wz_leaders)]
+#[cfg(wz_pushes_apart)]
 fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
     use std::sync::atomic::AtomicBool;
     use std::sync::Mutex;
@@ -1873,7 +1873,7 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
 /// were declared and handed samples. Turned red by a list that names a row after its withdrawal
 /// returned, by a withdrawal that does not wait for a reading (`PublishedRows::change`), by a key
 /// copy kept past a record that is no Push, or by a Push handed under the session's lock each time.
-#[cfg(wz_leaders)]
+#[cfg(wz_pushes_apart)]
 #[test]
 fn puts_from_two_links_are_each_heard_once_apart_from_the_lock_while_subscribers_churn() {
     for readers in [1, 2] {
