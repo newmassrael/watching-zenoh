@@ -1964,7 +1964,7 @@ impl Promotion {
             }
             #[cfg(wz_tokio_node)]
             crate::session::SessionHandle::Node(node) => {
-                let forwarder = Arc::downgrade(&node.shared_forwarder());
+                let forwarder = node.forwarder().downgrade();
                 Arc::new(move || {
                     forwarder
                         .upgrade()
