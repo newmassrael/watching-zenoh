@@ -3440,6 +3440,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             actions.close_reason_word(),
         )
         .after_step(took);
+        // A new source the read took off the socket its port shares waits for the port, which a
+        // pass on the kept set would not ask (`Self::pass_on_kept`).
+        #[cfg(feature = "udp-listen")]
+        if wz_runtime_coop::session_drive::SessionDatagramLink::holds_port_source(link) {
+            facts.tell_port_source();
+        }
         // Input kept for a chain buffer is not read at once, and the face is stepped each pass
         // until a buffer comes back (`LinkRx::waits_for_chain_buffer`).
         if read.rx().waits_for_chain_buffer() {
@@ -6850,6 +6856,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let read = facts.read();
             if read.waits_for_buffer || !read.established {
                 return ControlFlow::Continue(most_ms);
+            }
+            // A source the face's read took off the socket it shares with its port waits for the
+            // port, which no wait on the socket finds: a pass gathered whole asks the port for it.
+            #[cfg(feature = "udp-listen")]
+            if facts.take_port_source() {
+                return ControlFlow::Continue(0);
             }
             holds_input |= read.holds_input;
             // What a call over another user of the link's socket took off it waits in the stack,

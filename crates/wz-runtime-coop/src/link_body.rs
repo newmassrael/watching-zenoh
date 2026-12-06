@@ -461,6 +461,15 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> Session
         on_flow!(self, flow => flow.holds_input())
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn holds_port_source(&self) -> bool {
+        match self {
+            LinkBody::Datagram(flow) => flow.holds_port_source(),
+            LinkBody::Stream(_) => false,
+            LinkBody::Added(link) => link.holds_port_source(),
+        }
+    }
+
     // A datagram held is a unit whole.
     fn holds_whole_unit(&self) -> bool {
         match self {

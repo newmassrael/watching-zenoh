@@ -528,6 +528,11 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.holds_input()
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn holds_port_source(&self) -> bool {
+        self.0.holds_port_source()
+    }
+
     fn holds_whole_unit(&self) -> bool {
         self.0.holds_whole_unit()
     }

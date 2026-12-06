@@ -255,6 +255,15 @@ pub trait DatagramSocket: Sized {
         false
     }
 
+    /// Whether a read of this socket's link took a new source off a socket the link shares with
+    /// its port (a listener's, `PortPeer`), which waits in the port's book for the port to take
+    /// it: no wait on the socket ends for it, so the link's owner asks the port. The provided
+    /// answer is no, for a socket that is its link's alone.
+    #[cfg(feature = "udp-listen")]
+    fn holds_port_source(&self) -> bool {
+        false
+    }
+
     /// Whether the platform opens datagram sockets at all. A stack asks before it claims any
     /// buffer, so a `udp/` locator on a stack with none is `LinkOpenError::Unsupported`
     /// (permanent) and never `LinkOpenError::Exhausted` (retried): the stream twin is
@@ -1291,6 +1300,13 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
         self.service();
     }
 
+    /// Whether a read of the link took a new source its port waits to take
+    /// (`DatagramSocket::holds_port_source`).
+    #[cfg(feature = "udp-listen")]
+    pub(crate) fn holds_port_source(&self) -> bool {
+        self.socket.holds_port_source()
+    }
+
     pub(crate) fn holds_input(&self) -> bool {
         self.ahead.get().is_some()
             || self.socket.holds_datagram()
@@ -2166,6 +2182,12 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
     fn holds_datagram(&self) -> bool {
         self.port.holds_for(self.peer)
     }
+
+    // A source the port's book holds for its listener, whichever read took it off the socket.
+    #[cfg(feature = "udp-listen")]
+    fn holds_port_source(&self) -> bool {
+        self.port.holds_fresh() == Some(true)
+    }
 }
 
 /// The socket of a datagram link of a stack that listens on `udp/`: a socket of the link's own (a
@@ -2303,6 +2325,14 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
         match self {
             Self::Own(socket) => socket.holds_datagram(),
             Self::Port(share) => share.holds_datagram(),
+        }
+    }
+
+    #[cfg(feature = "udp-listen")]
+    fn holds_port_source(&self) -> bool {
+        match self {
+            Self::Own(socket) => socket.holds_port_source(),
+            Self::Port(share) => share.holds_port_source(),
         }
     }
 }
@@ -2791,9 +2821,10 @@ mod tests {
 
     /// A source a peer's read took off the port's socket waits in the book, where no wait on the
     /// socket finds it: the port answers it holds one until the listener took it, so the session
-    /// asks it at every step meanwhile (`DatagramPort::asked_when_ready`). Turned red by a port
-    /// that answers it holds no fresh source while one waits (`PortRows::holds_fresh`), or one
-    /// that answers it still holds the source the listener took.
+    /// asks it at every step meanwhile (`DatagramPort::asked_when_ready`), and the peer's link
+    /// tells its owner of it (`PortPeer::holds_port_source`). Turned red by a port that answers
+    /// it holds no fresh source while one waits (`PortRows::holds_fresh`), or one that answers it
+    /// still holds the source the listener took.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_source_a_peers_read_took_is_held_fresh_until_the_listener_takes_it() {
@@ -2818,10 +2849,15 @@ mod tests {
             Some(true),
             "the source the peer's read took waits for the listener"
         );
+        assert!(
+            peer.holds_port_source(),
+            "and the peer's link tells its owner of it"
+        );
         assert!(UdpPort::take_fresh(&port)
             .expect("the socket reads")
             .is_some());
         assert_eq!(port.holds_fresh(), Some(false), "the listener took it");
+        assert!(!peer.holds_port_source(), "and the link tells of none");
     }
 
     /// A link over a socket of its own and one over a port's peer's share are one driver type

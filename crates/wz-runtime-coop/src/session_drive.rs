@@ -219,6 +219,15 @@ pub trait SessionDatagramLink: LinkReadiness {
         false
     }
 
+    /// Whether a read of the link took a new source off a socket it shares with its port, which
+    /// waits in the port's book for the port to take it (a `udp/` port's links): no wait on the
+    /// socket ends for it, so the link's owner asks the port once it reads this. The provided
+    /// answer is no, for a link whose socket is its own.
+    #[cfg(feature = "udp-listen")]
+    fn holds_port_source(&self) -> bool {
+        false
+    }
+
     /// Whether what the link holds ([`Self::holds_input`]) includes a whole unit the next
     /// receive hands over with no read of its stack. A stream link whose last read filled its
     /// buffer holds input whose rest the stack still holds, which only a read brings: a read that
@@ -578,6 +587,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).holds_input()
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn holds_port_source(&self) -> bool {
+        (**self).holds_port_source()
+    }
+
     fn holds_whole_unit(&self) -> bool {
         (**self).holds_whole_unit()
     }
@@ -662,6 +676,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).holds_input()
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn holds_port_source(&self) -> bool {
+        (**self).holds_port_source()
+    }
+
     fn holds_whole_unit(&self) -> bool {
         (**self).holds_whole_unit()
     }
@@ -744,6 +763,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn holds_input(&self) -> bool {
         (**self).holds_input()
+    }
+
+    #[cfg(feature = "udp-listen")]
+    fn holds_port_source(&self) -> bool {
+        (**self).holds_port_source()
     }
 
     fn holds_whole_unit(&self) -> bool {
@@ -2113,9 +2137,10 @@ pub trait LinkListener<
     /// such a call took off the socket into the link's stack, where only the link's read finds
     /// it. The session's wake is what the node gives it, so a wait over the session's links ends
     /// for that work as it ends for their input. The provided form keeps nothing: a port whose
-    /// work every wait on its input finds, as a `udp/` port's is: its links read the socket the
-    /// session waits on, in the step that wait ends, and the port answers it is asked at every
-    /// step while a source one took waits for it ([`Self::asked_when_ready`]).
+    /// work every wait on its input finds, or whose links tell of it, as a `udp/` port's do: a
+    /// link that read a new source off the socket they share tells its owner
+    /// ([`SessionDatagramLink::holds_port_source`]), and the port answers it is asked at every
+    /// step while the source waits for it ([`Self::asked_when_ready`]).
     fn wake_on_progress(&self, waker: &core::task::Waker) {
         let _ = waker;
     }
@@ -3289,7 +3314,6 @@ impl<
     fn holds_input(&self) -> bool {
         self.session.link.holds_input() && !self.transport.rx().waits_for_chain_buffer()
     }
-
     fn holds_whole_unit(&self) -> bool {
         self.session.link.holds_whole_unit() && !self.transport.rx().waits_for_chain_buffer()
     }
