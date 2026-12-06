@@ -715,17 +715,21 @@ the open plan read, and a cooperative session asks and presents the config's RSA
 ### 3.5 T4q, QUIC on the cooperative engine for `wz-capi-c`
 
 `wz-capi-c` names three of zenoh-c's switches here: `transport_quic`, `transport_quic_datagram` and
-`transport_multilink`. Each still selects the tokio engine. They leave in three steps, in this order:
+`transport_multilink`. None selects the tokio engine any more: each is in the ratchet's `forward`,
+carried by whichever engine the build selects. They left in three steps, in this order:
 
 1. the link of QUIC datagrams alone on the cooperative engine (q1 below);
-2. D3-8, which lets a second link to a held peer join its transport (3.3, e2);
-3. `transport_multilink` moves to `forward`.
+2. D3-8, which lets a second link to a held peer join its transport (3.3, e2), after which
+   `transport_multilink` moved to `forward`;
+3. the wiring of `transport_quic` and `transport_quic_datagram` in `wz-capi-c` (q2 below), on
+   the cooperative `tls/` link's plan, which reads the certificate material
+   (`CoopBuild::CARRIES.tls`, the plan's `tls`).
 
-The wiring of `transport_quic` and `transport_quic_datagram` in `wz-capi-c` (q2 below) waits on the
-cooperative `tls/` link of another lane, whose plan reads the certificate material
-(`CoopBuild::CARRIES.tls`, the plan's `tls`). It is written after that lane lands, and not on top
-of it. `transport_multilink` does not move before e2. With only e1, a second link to a held peer
-would be a face of its own, where the tokio engine joins it to the transport.
+A cooperative session's `quic/` links share one UDP socket between a listener and the
+connections it took. A call over one of them drives the whole endpoint, so it can take another
+connection's input off the socket into that connection's stack. A read therefore steps a link
+whose stack is due now with no wait on its socket (`LinkSupervisor::idle_wait`), as quinn wakes
+a reader whichever task drove the connection.
 
 **What upstream does (1.10.2).**
 
@@ -830,7 +834,7 @@ best-effort.
   exchange puts both ways, and the listener's endpoint is answered with `rel=0`. A put longer than
   the MTU arrives in fragments. CONTROL: the same pair over the streamed `quic/` link.
 
-**q2, `wz-capi-c`, after the `tls/` lane lands.**
+**q2, `wz-capi-c`, on the `tls/` lane.**
 
 - `transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic"]`.
 - `transport_quic_datagram` = the same, with `"wz-capi-coop?/quic-datagram"`.
