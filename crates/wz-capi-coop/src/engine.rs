@@ -6765,14 +6765,12 @@ impl<M: MatchingCallback> ListenerRow<M> {
 }
 
 impl<M: MatchingCallback> RowCall<M, (), ()> {
-    /// Tell the listener's callback `matching`, then end the call: what its ender does of the row
-    /// ([`CallEnd`]).
-    fn tell(self, matching: bool) -> CallEnd {
+    /// Tell the listener's callback `matching`; its caller ends the call, by the one end every
+    /// kind's call shares in the hand-out.
+    fn tell(&self, matching: bool) {
         // SAFETY: the row lies where the call began until its last call ended, and this one has
         // not; nothing writes a row's sink after it is declared.
         MatchingCallback::tell(&unsafe { self.0.as_ref() }.sink, matching);
-        // SAFETY: as above; the call ends with no lock held.
-        unsafe { self.finish() }
     }
 }
 

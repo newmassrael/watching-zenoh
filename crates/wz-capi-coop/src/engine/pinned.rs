@@ -287,6 +287,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Pin under `held` every subscriber `walk`'s fan reaches, a call begun on each, let the lock
     /// go and make the calls in the table's order with what `walk` hands
     /// ([`Self::call_pinned`]): how many subscribers were handed a sample.
+    // Out of line: every producer that pins under its own hold (a Push, a put of the session's
+    // own, a peer token, a verdict) goes through this one body.
+    #[inline(never)]
     pub(super) fn pin_and_call(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
@@ -439,12 +442,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(not(feature = "queryable"))]
                         ListenerCall::Queries(call) => match call {},
                         // Only a verdict's walk pins a matching listener's row.
-                        ListenerCall::Matching(call) => match walk {
-                            Walk::Verdict(matching) => call.tell(matching),
+                        ListenerCall::Matching(call) => {
+                            if let Walk::Verdict(matching) = walk {
+                                call.tell(matching);
+                            }
                             // SAFETY: the call was begun on its row by the pin and is ended once,
                             // with no lock held.
-                            _ => unsafe { call.finish() },
-                        },
+                            unsafe { call.finish() }
+                        }
                     };
                     // A row undeclared while this call ran is let go of as its last call ends.
                     self.entity_call_ended(end);
