@@ -1414,7 +1414,7 @@ fn a_declaration_an_interest_and_a_final_are_probed_and_come_back_whole_when_the
     use wz_session_core::session_actions::Unsent;
 
     let messages = || {
-        let mut messages = vec![
+        let messages = vec![
             NetworkMessage::Declare(Box::new(
                 build_declare_subscriber(9, 0, Some("demo/x")).expect("declare"),
             )),
@@ -1423,9 +1423,13 @@ fn a_declaration_an_interest_and_a_final_are_probed_and_come_back_whole_when_the
             ),
         ];
         #[cfg(feature = "codec-response-final")]
-        messages.push(NetworkMessage::ResponseFinal(
-            wz_session_core::response_final_build::build_response_final(7, QosLevel::DEFAULT),
-        ));
+        let messages = {
+            let mut messages = messages;
+            messages.push(NetworkMessage::ResponseFinal(
+                wz_session_core::response_final_build::build_response_final(7, QosLevel::DEFAULT),
+            ));
+            messages
+        };
         messages
     };
     for message in messages() {

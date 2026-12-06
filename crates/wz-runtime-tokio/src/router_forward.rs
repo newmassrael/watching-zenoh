@@ -5120,6 +5120,24 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         });
     }
 
+    /// The authentication this node opens its sessions with and asks of the sessions it accepts,
+    /// as [`set_session_auth`](Self::set_session_auth) set it; none until then.
+    #[cfg(feature = "session-extauth")]
+    pub fn session_auth(&self) -> Option<wz_router_core::session_auth::SessionAuth> {
+        L::read(&self.session_auth, |session_auth| session_auth.clone())
+    }
+
+    /// What the tables' lock is doing now, as a reader an engine keeps beside its loop for the
+    /// report of a loop that stopped: who holds the lock and how long its oldest writer has
+    /// waited. It takes no lock, so it is never a decision.
+    pub fn tables_contention(&self) -> impl Fn() -> String + Send + Sync + 'static
+    where
+        C: Send + Sync + 'static,
+    {
+        let tables = Arc::clone(&self.tables);
+        move || tables.contention_text()
+    }
+
     /// Set how the node's own session reads a descriptor it is handed, so that the subscribers
     /// of the program that holds the node are delivered a message whose payload lives in shared
     /// memory as the program's own buffer, and not as the bytes of it. Every descriptor is read
