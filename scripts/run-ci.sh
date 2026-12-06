@@ -3760,6 +3760,9 @@ layer_c0_test_discipline() {
     # table: three topology variants were unreachable through the closed door,
     # and R2300 widened the surface (an external-listener door) rather than
     # writing down why they did not count.
+    # The one path of the configuration reader every gate above reads it through, held to the
+    # checkout and to its Rust twin.
+    _runci_leg config_reader_source.selftest -- python3 scripts/lib/config_reader_source.py --selftest
     _runci_leg capi_c_config_verdict_population.selftest -- python3 scripts/lib/capi_c_config_verdict_population.py --selftest >/dev/null
     _runci_leg capi_c_config_verdict_population --after capi_c_config_verdict_population.selftest -- python3 scripts/lib/capi_c_config_verdict_population.py
     # HEADER: every wz-own door of that library is declared in its header, both
