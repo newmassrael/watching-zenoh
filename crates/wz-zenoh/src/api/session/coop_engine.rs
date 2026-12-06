@@ -353,7 +353,7 @@ impl CoopSession {
         let Some(space) = self.admin_space.clone() else {
             return;
         };
-        type Held = wz_capi_coop::EngineHold<CoopEngine<host::Links, host::Clock>>;
+        type Held = wz_capi_coop::EngineHold<CoopEngine<links::Links, host::Clock>>;
         let key = space.queryable_key();
         let session = <Held as EngineHolder>::downgrade(self.drive.engine_hold());
         let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
@@ -871,7 +871,7 @@ impl CoopSession {
 /// reads nothing once the engine is gone.
 #[cfg(any(feature = "internal", feature = "unstable"))]
 #[derive(Clone)]
-pub(super) struct CoopClock(EngineHandle<CoopEngine<host::Links, host::Clock>>);
+pub(super) struct CoopClock(EngineHandle<CoopEngine<links::Links, host::Clock>>);
 
 #[cfg(any(feature = "internal", feature = "unstable"))]
 impl CoopClock {
