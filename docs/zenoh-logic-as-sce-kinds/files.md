@@ -300,7 +300,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/snapshot.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests/step.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/step_host.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-capi-coop/src/tests/ticker.rs` | S7 | |
+| `crates/wz-capi-coop/src/tests/ticker.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/timestamps.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/transmit_hold.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/transport_mode.rs` | excluded: test | Test-only file by its name. |
