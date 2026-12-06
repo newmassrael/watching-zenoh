@@ -4088,6 +4088,13 @@ wz-session-core/query-reply-err|"
         internal,\
         unstable|"
     "zenoh|hook|shared-memory,unstable|"
+    # Shared memory on the cooperative engine's session (`engine-coop`), which a build that also
+    # names `engine-tokio` does not compile, so the leg builds without the default features: a
+    # value and a reply in shared memory each way, a large one copied from the threshold, a link
+    # whose document turns it off, and what the session copies stated by its key. The filter is the
+    # module, so a test added there is run. MEASURED: 4 passed.
+    "zenoh|hook|-default,engine-coop,transport_tcp,shared-memory,unstable|\
+api::session::coop_engine::tests::shared_memory::"
     # The configuration's `zext/key-ids`, which an open hands its session (`shared-key-ids`, no item
     # of the surface): the one test of the reader behind it.
     "zenoh|hook|shared-key-ids|api::config::tests::the_members_key_ids_are_read_as_a_documents"
