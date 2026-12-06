@@ -1501,6 +1501,30 @@ pub trait BoxedLinkDriver {
         Some(self.send_prioritized(bytes, reliability, priority))
     }
 
+    /// Write `close`, a bare Close of this link, as the link's last write: behind every frame the
+    /// link holds and every batch a send place keeps for it ([`Self::tx_kept_none`]), and never
+    /// lost for want of room, as a link has one Close to write. Upstream's Close leaves behind
+    /// every batch staged before it, the more urgent conduits' too: its transmit pipeline pulls the
+    /// most urgent conduit that holds a batch first, and the Close waits in the least urgent
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @ `while let Some(prio) = self.status.get_pending() {`).
+    /// `at_once` marks a link taken down at once.
+    ///
+    /// The default queues it at the lowest priority, or, `at_once`, ahead of what the link has
+    /// queued ([`Self::send_urgent`]): a link that writes each frame whole has nothing of its
+    /// own to finish first.
+    fn tx_last(&self, close: &[u8], reliability: Reliability, at_once: bool) -> LinkSendOutcome {
+        if at_once {
+            self.send_urgent(close, reliability)
+        } else {
+            self.send_prioritized(close, reliability, crate::qos::Priority::Background)
+        }
+    }
+
+    /// No send place keeps a batch for this link now: what the link held back to write last
+    /// ([`Self::tx_last`]) may go. Told by the walk that offers the kept batches again once it
+    /// leaves none kept. The default holds nothing back.
+    fn tx_kept_none(&self) {}
+
     /// Give a granted slot back unsent: the frame did not fit, or the session
     /// is unwinding. The slot returns to the pool as it is.
     fn tx_slot_abort(&self, slot: TxSlot) {

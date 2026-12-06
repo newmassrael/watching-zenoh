@@ -75,7 +75,7 @@ Production paths only; tests are left out. Line numbers are left out because the
 | 1. lowlatency network messages | no | `dispatch_network_message_in`, `transport-lowlatency` branch |
 | 2. handshake: InitSyn, InitAck, OpenSyn, OpenAck | no | `send_init_syn`, `send_init_ack_with_cookie`, `send_open_syn`, `send_open_ack`; lend-only `send_init_lent`, `send_open_lent` |
 | 3. replay of a held establishment answer | no | `resend_held_answer` |
-| 4. Close | no | `write_close_on_this_link`, `send_link_close`, `close_and_take_down`; lend-only `send_close_lent` |
+| 4. Close | no, the link's last write | `write_close_on_this_link`, `send_link_close`, `close_and_take_down` |
 | 5. KeepAlive | no | `send_keep_alive_apart` |
 | 6. tokio group JOIN and Close | no | `multicast_pipeline::Link::enqueue_control` |
 
@@ -153,15 +153,30 @@ Out of scope:
   pump step calls it after the link's service (`session_drive`), and so does every
   `FaceWire::write_owed_now` (the C engine's wait for room). A link's `owes_write` now means
   that the link owes the rest of its one frame.
-- A Close goes into the batch of the Background conduit's place, behind the frames there, as a
-  transport message (`SendPlace::push_transport`, `TxRoute::push_close`). Upstream pushes its
-  Close into the Background queue behind the data queued before it
+- A Close is always the link's last write. The session first sends the batches open in the
+  conduits no sender holds, then hands the link the Close's two bytes
+  (`BoxedLinkDriver::tx_last`). Every profile takes that path, the lend-only one included: the
+  bytes are encoded on the stack, and no slot is asked for them. A stream link keeps them in a
+  cell of their own (`last`) and writes them behind the frame it owes, the frame waiting in
+  `waiting`, and every batch a send place keeps for it. A refused `tx_offer` raises
+  `hold_last`; `TxRoute::offer_kept` lowers it (`BoxedLinkDriver::tx_kept_none`) once its
+  walk leaves no batch kept, and only then is the Close begun, in the slot the frames before it
+  gave back. A link has one Close to write, so a second one is answered sent. The default
+  `tx_last` queues the bytes at `Priority::Background`, or overtakes the queue for a link taken
+  down at once: a link that writes each frame whole has nothing of its own to finish first.
+- Upstream's order is the same. Its Close is pushed into the Background queue
   (`io/zenoh-transport/src/unicast/universal/transport.rs:420`,
-  `p.push_transport_message(msg, Priority::Background);`), into the batch being filled
-  (`io/zenoh-transport/src/common/pipeline.rs`, `fn push_transport_message`). A kept batch with
-  room takes the Close and is kept with it. A Close no place takes (its conduit routes to another
-  link, a sender holds the conduit, the session's sends are closed, no batch has room) goes to the
-  link as before.
+  `p.push_transport_message(msg, Priority::Background);`), and its transmit task pulls the most
+  urgent priority that has a batch pending first
+  (`io/zenoh-transport/src/common/pipeline.rs:1036`,
+  `while let Some(prio) = self.status.get_pending() {`, the lowest set bit of the pending mask,
+  `fn get_pending` at `:843`). So the Close leaves behind every batch staged before it,
+  including the batches of more urgent priorities.
+- One difference is kept on purpose. Upstream writes no Close on a link it takes down as
+  unresponsive (`io/zenoh-transport/src/unicast/universal/tx.rs:106`,
+  `// Do not enqueue a Close frame on an unresponsive pipeline:`), because the push could wait for
+  a batch without end. wz never waits for room to keep its Close (the bytes sit in their own
+  cell), so it writes the Close there too, and the peer is told why.
 - A KeepAlive and a handshake message wait sealed in one cell of the link behind the owed frame
   (`waiting`). Upstream's tx task writes a KeepAlive between batches, outside the pipeline, at
   the control priority (`io/zenoh-transport/src/unicast/universal/link.rs:348-354`). One cell is
@@ -172,11 +187,11 @@ Out of scope:
   free, unless its session keeps it in its place (`link::SESSION_KEEPS_REFUSED`).
 - Left open:
   - A build without `transport-tx-lend` hands every batch over as bytes, so its batches wait in the
-    cell too. A batch behind a full cell is lost there, the Close included. No shipped form is that
-    build.
-  - In a lending build, a batch staged in the place's own buffer (its link lent no slot) is handed
-    over as bytes and is lost behind a full cell.
-  - A lease-expiry Close (`CloseAtOnce`) and a Close no place took are lost behind a full cell.
+    cell too. A batch behind a full cell is lost there. No shipped form is that build.
+  - Batches a place still keeps when its link closes are not written: `close_blocking` lowers
+    `hold_last` and writes what the link itself holds, the Close last.
+  - A lend-only build sends no Close for a link taken down at once (`close_and_take_down`), as
+    before 3b.
 
 ### The depth of a place
 

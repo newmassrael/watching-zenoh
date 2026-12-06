@@ -756,13 +756,8 @@ const fn holds_answer(role: ExtChainRole) -> bool {
 /// is a `Fn`, which reads its message without taking it.
 #[cfg(all(
     feature = "tx-lend-only",
-    any(
-        all(
-            any(feature = "codec-init-body", feature = "codec-open-body"),
-            any(feature = "session-unicast-open", feature = "session-unicast-accept")
-        ),
-        feature = "codec-close",
-    )
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    any(feature = "session-unicast-open", feature = "session-unicast-accept")
 ))]
 #[derive(Clone, Copy)]
 enum ControlBody<
@@ -808,9 +803,6 @@ enum ControlBody<
         bound: Option<crate::extbound::Bound>,
         role: ExtChainRole,
     },
-    /// A Close of `reason`.
-    #[cfg(all(feature = "tx-lend-only", feature = "codec-close"))]
-    Close { reason: u8 },
     /// The establishment answer held for a replay, the very bytes that went out.
     // Sent by `resend_held_answer` alone, so under its condition and the lend-only send.
     #[cfg(all(
@@ -5842,13 +5834,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// asked for `want` bytes.
     #[cfg(all(
         feature = "tx-lend-only",
-        any(
-            all(
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
-            ),
-            feature = "codec-close",
-        )
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        any(feature = "session-unicast-open", feature = "session-unicast-accept")
     ))]
     // Out of line: every lend-only control send reaches it, and each send that inlined it carried
     // the writer and the refusal again.
@@ -5880,13 +5867,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The acceptor's InitAck and the initiator's OpenSyn are held, as written, for a replay.
     #[cfg(all(
         feature = "tx-lend-only",
-        any(
-            all(
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
-            ),
-            feature = "codec-close",
-        )
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        any(feature = "session-unicast-open", feature = "session-unicast-accept")
     ))]
     fn write_control(
         &self,
@@ -5983,12 +5965,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(wz_held_answer)]
                 self.hold_if_answer(role, buf, start);
             }
-            #[cfg(all(feature = "tx-lend-only", feature = "codec-close"))]
-            ControlBody::Close { reason } => crate::handshake_encode::encode_close_into(
-                buf,
-                reason,
-                self.close_scope_is_session(),
-            )?,
             #[cfg(all(
                 feature = "tx-lend-only",
                 wz_held_answer,
@@ -6139,16 +6115,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     }
 
-    /// Fixed-memory step S4 — the lend-only Close: the header (the S flag derived
-    /// from the link set, [`Self::close_scope_is_session`]) and the reason byte
-    /// written into a lent slot. It queues at `Priority::Background`, behind the
-    /// data already handed to the link, as the heap form does.
-    #[cfg(all(feature = "tx-lend-only", feature = "codec-close"))]
-    fn send_close_lent(&self, reason: u8) -> Result<(), crate::link::LinkDropCause> {
-        const WANT: usize = 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES;
-        self.send_control_lent(Priority::Background, WANT, ControlBody::Close { reason })
-    }
-
     /// The one write of a Close of `reason` on this link, counted as the close it is: the
     /// application's ([`Self::send_close_with_reason`]) and the session machine's
     /// (`send_close_frame_with_reason`) alike, as zenoh-pico has one (`_z_unicast_send_close`).
@@ -6157,63 +6123,43 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// announces a whole-session close only when no other link survives it
     /// ([`Self::close_scope_is_session`]). R311y205 (transport-multilink) — it rides the link
     /// being torn down, not the reliability-routed one. R2919 — and it queues BEHIND the data
-    /// already handed to the writer. A lend-only session writes its two bytes into a lent slot,
-    /// or refuses and counts it (the link is going down either way).
+    /// already handed to the writer, as the link's last write
+    /// ([`BoxedLinkDriver::tx_last`](crate::link::BoxedLinkDriver::tx_last)).
     #[cfg(feature = "codec-close")]
     fn write_close_on_this_link(&self, reason: u8) {
         self.note_action(|t| {
             t.send_close_frame_with_reason = t.send_close_frame_with_reason.saturating_add(1)
         });
-        // In the batch of the Background conduit, behind the data every conduit staged before it,
-        // as upstream pushes its Close (`io/zenoh-transport/src/unicast/universal/transport.rs`
-        // @ `p.push_transport_message(msg, Priority::Background);`): a batch the link has no
-        // room to begin keeps the Close with it, behind the frame the link is writing.
-        #[cfg(any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        ))]
-        {
-            // The batch is bounded as a message of the class is (`Self::negotiated_tx_limits_for`),
-            // which a conduit that has carried nothing yet was never told.
-            let limits = if self.sends_open() {
-                self.negotiated_tx_limits_for(crate::reliability::Reliability::Reliable)
-            } else {
-                None
-            };
-            #[cfg(feature = "transport-fragmentation")]
-            let max_reassembly_bytes = self.max_reassembly_bytes();
-            #[cfg(not(feature = "transport-fragmentation"))]
-            let max_reassembly_bytes = usize::MAX;
-            let session = self.close_scope_is_session();
-            let close = |sink: &mut crate::tx_buf::TxSink<'_>| {
-                crate::handshake_encode::write_close(sink, reason, session)
-            };
-            if let Some((mtu, sn_mask)) = limits {
-                if self.route().push_close(
-                    &close,
-                    self.conduit_priority(Priority::Background),
-                    (mtu, sn_mask, max_reassembly_bytes),
-                ) {
-                    return;
-                }
-            }
-        }
+        // Handed to the link as its last write: behind what the link holds and what the send places
+        // keep for it, as upstream's Close waits behind every batch staged before it. The batches
+        // still open leave first, those of conduits no sender holds: the session machine's close
+        // is not drained before by its caller, and a sender holding a conduit may wait for room.
+        #[cfg(feature = "transport-batching")]
+        self.route().drain_conduits(&|_| true, false);
         #[cfg(not(feature = "tx-lend-only"))]
         {
             let bytes = encode_close(reason, self.close_scope_is_session());
             self.route()
                 .send_unframed(&bytes, crate::transport_tx::Unframed::Close);
         }
+        // Two bytes the link keeps apart, so no slot of its is spent on them.
         #[cfg(feature = "tx-lend-only")]
-        let _ = self.send_close_lent(reason);
+        {
+            let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
+            let mut buf = crate::tx_buf::SliceTxBuf::new(&mut wire);
+            if crate::handshake_encode::encode_close_into(
+                &mut buf,
+                reason,
+                self.close_scope_is_session(),
+            )
+            .is_ok()
+            {
+                self.route().send_unframed(
+                    crate::tx_buf::TxBuf::as_slice(&buf),
+                    crate::transport_tx::Unframed::Close,
+                );
+            }
+        }
     }
 
     /// R121d — derive the SessionInitParams the Accepting side

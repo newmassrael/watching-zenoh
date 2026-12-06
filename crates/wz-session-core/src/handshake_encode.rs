@@ -937,16 +937,9 @@ pub fn encode_close_into(
     reason: u8,
     session: bool,
 ) -> Result<(), CodecError> {
-    write_close(&mut TxSink::new(buf), reason, session)
-}
-
-/// The Close of `reason` written into `sink`, the writer a send place hands a transport
-/// message it puts in its batch behind the frames there.
-#[cfg(feature = "codec-close")]
-pub fn write_close(sink: &mut TxSink<'_>, reason: u8, session: bool) -> Result<(), CodecError> {
     TransportCloseWire::encode_form(
         &TransportCloseParts::of(&CloseMessage::new(reason, session)),
-        sink,
+        &mut TxSink::new(buf),
     )
 }
 

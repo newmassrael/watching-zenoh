@@ -861,7 +861,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
                     Some(&mut lease),
                     reliability,
                     priority,
-                    super::Handover::Queued,
+                    super::Handover::Offered,
                 );
                 return match sent {
                     Some(sent) => Ok((sent, Led::ByLender)),

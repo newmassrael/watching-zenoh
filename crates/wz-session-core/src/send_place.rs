@@ -1458,31 +1458,6 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             PushDeadline::new(message.droppable, &at_once),
         )
     }
-    /// Write `body`, a transport message no frame carries (a link's Close), into the batch
-    /// behind the frames it holds, the frame open at its end closed by it, and send the batch.
-    /// Upstream pushes its Close into the transmit queue of its priority, behind what was queued
-    /// there before it (`io/zenoh-transport/src/unicast/universal/transport.rs` @
-    /// `p.push_transport_message(msg, Priority::Background);`), into the batch being filled
-    /// (`io/zenoh-transport/src/common/pipeline.rs` @
-    /// `fn push_transport_message(&mut self, msg: TransportMessage) -> bool {`). A batch its link
-    /// has no room to begin yet takes the message where it has room for it and is kept with it.
-    ///
-    /// Whether the place holds the message now, sent or kept; `false` where no batch takes it (a
-    /// kept batch with no room left, a place that has framed nothing yet, a lender with no bytes),
-    /// for the sender to send it apart.
-    #[cfg(feature = "codec-close")]
-    pub fn push_transport<W: PlaceWire + ?Sized>(
-        &mut self,
-        wire: &W,
-        priority: Priority,
-        body: &dyn WireWrite,
-    ) -> bool
-    where
-        L: BatchLend<W>,
-    {
-        let (state, mut io) = self.io(wire);
-        state.push_transport(as_body(&mut io), priority, body)
-    }
 }
 
 #[cfg(any(
@@ -1643,53 +1618,6 @@ impl PlaceState {
         if self.claimed && self.len == 0 && !self.held() {
             io.release();
             self.claimed = false;
-        }
-    }
-
-    /// [`SendPlace::push_transport`].
-    #[cfg(feature = "codec-close")]
-    #[cfg_attr(wz_place_one_body, inline(never))]
-    fn push_transport<I: Io + ?Sized>(
-        &mut self,
-        io: &mut I,
-        priority: Priority,
-        body: &dyn WireWrite,
-    ) -> bool {
-        if self.len > 0 && self.claim_holds(io) {
-            let at = self.len;
-            if let Ok(((), written)) =
-                self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf)))
-            {
-                self.len = at.saturating_add(written);
-                // The next network message opens a frame of its own behind the message.
-                self.open = false;
-                self.flush(io);
-                return true;
-            }
-            self.flush(io);
-            if self.held() {
-                return false;
-            }
-        }
-        let lane = Lane {
-            priority: self.limits.conduit_of(priority),
-            reliable: true,
-        };
-        if !self.claim(io, lane, BatchKind::Batch) {
-            return false;
-        }
-        match self.write_at(io, 0, |buf| body.write_body(&mut TxSink::new(buf))) {
-            Ok(((), written)) => {
-                self.len = written;
-                self.head = None;
-                self.open = false;
-                self.flush(io);
-                true
-            }
-            Err(_) => {
-                self.release(io);
-                false
-            }
         }
     }
 

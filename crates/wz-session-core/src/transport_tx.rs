@@ -635,9 +635,11 @@ impl<R: SessionRuntime> TransportTx<R> {
         }
         let wire_len = frame.len();
         let outcome = match lent {
-            // The slot the frame was encoded into goes to the link as it is, where the link can
-            // begin it now.
-            Some(slot) => slot.offer(reliability, priority)?,
+            // The slot the frame was encoded into goes to the link as it is: a send place's
+            // batch where the link can begin it now, any other frame to wait in the link.
+            #[cfg(wz_link_keeps)]
+            Some(slot) if hand == Handover::Offered => slot.offer(reliability, priority)?,
+            Some(slot) => slot.hand_over(reliability, priority),
             // Resolved per send: a link retired under the half answers as one whose writer is
             // gone, which the disposal below takes as it takes a driver's own.
             None => match link.hold() {
@@ -1398,26 +1400,17 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// batches first drains them through their places (`TxRoute::drain_conduits`).
     #[cfg(all(
         feature = "session-unicast",
-        any(
-            feature = "transport-keepalive",
-            all(
-                feature = "codec-close",
-                any(not(feature = "tx-lend-only"), feature = "transport-multilink")
-            )
-        )
+        any(feature = "transport-keepalive", feature = "codec-close")
     ))]
     pub(crate) fn send_unframed(&self, bytes: &[u8], message: Unframed) {
         let (reliability, priority, hand) = match message {
             #[cfg(feature = "transport-keepalive")]
             Unframed::KeepAlive(class) => (class, crate::qos::Priority::Control, Handover::Urgent),
-            #[cfg(all(
-                feature = "codec-close",
-                any(not(feature = "tx-lend-only"), feature = "transport-multilink")
-            ))]
+            #[cfg(feature = "codec-close")]
             Unframed::Close => (
                 crate::reliability::Reliability::Reliable,
                 crate::qos::Priority::Background,
-                Handover::Queued,
+                Handover::Last,
             ),
             #[cfg(all(
                 feature = "codec-close",
@@ -1427,59 +1420,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             Unframed::CloseAtOnce => (
                 crate::reliability::Reliability::Reliable,
                 crate::qos::Priority::Control,
-                Handover::Urgent,
+                Handover::LastAtOnce,
             ),
         };
         self.tx
             .emit_on_link(self.own, bytes, None, reliability, priority, hand);
-    }
-
-    /// Put `close`, the Close of this binding's own link, in the batch of the conduit `priority`
-    /// maps to, behind the frames that conduit holds ([`crate::send_place::SendPlace::push_transport`]):
-    /// whether the place took it. A Close speaks for its link, so only a conduit that routes to
-    /// that link takes it, and only while no sender holds the conduit: a sender may hold it while
-    /// it waits for room. The batch is bounded by `limits` (the frame budget, the ring and the
-    /// reassembly bound a message of the class is sent with). `false` leaves the Close to
-    /// [`Self::send_unframed`].
-    #[cfg(all(
-        feature = "codec-close",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
-    pub(crate) fn push_close(
-        &self,
-        close: &dyn crate::tx_buf::WireWrite,
-        priority: crate::qos::Priority,
-        limits: (usize, crate::sn::Sn, usize),
-    ) -> bool {
-        let own = self.with_conduit_link(
-            crate::reliability::Reliability::Reliable,
-            priority,
-            |link| core::ptr::eq(link, self.own),
-        );
-        own && self
-            .tx
-            .conduits
-            .try_with_conduit(priority, |batch| {
-                let (frame_budget, sn_mask, max_reassembly_bytes) = limits;
-                batch
-                    .place
-                    .frame_by(frame_budget, sn_mask, max_reassembly_bytes);
-                batch
-                    .place
-                    .push_transport(&LinkWire::new(self), priority, close)
-            })
-            .unwrap_or(false)
     }
 
     /// R2923 — run `f` on the link a `(reliability, priority)` conduit's frames
@@ -1706,6 +1651,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         }
         if kept {
             self.tx.conduits.keeps_batch();
+        } else if let Some(driver) = self.own.hold() {
+            // What the link holds back to write last may go now.
+            crate::link::BoxedLinkDriver::tx_kept_none(&*driver);
         }
     }
 
@@ -1768,13 +1716,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             all(
                 feature = "tx-lend-only",
                 feature = "session-unicast",
-                any(
-                    all(
-                        any(feature = "codec-init-body", feature = "codec-open-body"),
-                        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-                    ),
-                    feature = "codec-close",
-                )
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
             ),
         )
     ))]
@@ -1856,13 +1799,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         all(
             feature = "tx-lend-only",
             feature = "session-unicast",
-            any(
-                all(
-                    any(feature = "codec-init-body", feature = "codec-open-body"),
-                    any(feature = "session-unicast-open", feature = "session-unicast-accept")
-                ),
-                feature = "codec-close",
-            )
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept")
         ),
     ))]
     #[inline(never)]
@@ -1891,8 +1829,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         }
         let written = crate::tx_buf::TxBuf::len(&frame);
         slot.advance(written);
-        // A link still writing the rest of an earlier frame cannot begin this one: the lease gives
-        // the slot back as it goes, and the message is lost, as one the link had no room for is.
+        // Handed to the link to wait behind what it is writing, as a frame of bytes waits.
         self.tx.emit_on_link(
             link,
             &[],
@@ -3717,13 +3654,8 @@ impl FrameLendCounts {
     all(
         feature = "tx-lend-only",
         feature = "session-unicast",
-        any(
-            all(
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
-            ),
-            feature = "codec-close",
-        )
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        any(feature = "session-unicast-open", feature = "session-unicast-accept")
     ),
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3760,13 +3692,8 @@ pub(crate) enum Lend<E> {
     all(
         feature = "tx-lend-only",
         feature = "session-unicast",
-        any(
-            all(
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
-            ),
-            feature = "codec-close",
-        )
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        any(feature = "session-unicast-open", feature = "session-unicast-accept")
     ),
 ))]
 pub(crate) trait LentWrite {
@@ -3797,13 +3724,8 @@ pub(crate) trait LentWrite {
     all(
         feature = "tx-lend-only",
         feature = "session-unicast",
-        any(
-            all(
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
-            ),
-            feature = "codec-close",
-        )
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        any(feature = "session-unicast-open", feature = "session-unicast-accept")
     ),
 ))]
 impl<F> LentWrite for F
@@ -3840,13 +3762,8 @@ where
     all(
         feature = "tx-lend-only",
         feature = "session-unicast",
-        any(
-            all(
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
-            ),
-            feature = "codec-close",
-        )
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        any(feature = "session-unicast-open", feature = "session-unicast-accept")
     ),
 ))]
 pub(crate) fn lent_write<F>(write: F) -> F
@@ -4955,13 +4872,7 @@ impl crate::sn::TxNumbers for ConduitTxSn {
 /// @ `p.push_transport_message(msg, Priority::Background);`).
 #[cfg(all(
     feature = "session-unicast",
-    any(
-        feature = "transport-keepalive",
-        all(
-            feature = "codec-close",
-            any(not(feature = "tx-lend-only"), feature = "transport-multilink")
-        )
-    )
+    any(feature = "transport-keepalive", feature = "codec-close")
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unframed {
@@ -4969,13 +4880,9 @@ pub(crate) enum Unframed {
     /// link holds ([`BoxedLinkDriver::send_urgent`](crate::link::BoxedLinkDriver::send_urgent)).
     #[cfg(feature = "transport-keepalive")]
     KeepAlive(crate::reliability::Reliability),
-    /// A Close queued behind what the link holds. A lend-only build writes its Close into a
-    /// lent slot (`send_control_lent`); a link refused entry to a multilink set sends this one
-    /// whichever the profile.
-    #[cfg(all(
-        feature = "codec-close",
-        any(not(feature = "tx-lend-only"), feature = "transport-multilink")
-    ))]
+    /// A Close, the link's last write
+    /// ([`BoxedLinkDriver::tx_last`](crate::link::BoxedLinkDriver::tx_last)).
+    #[cfg(feature = "codec-close")]
     Close,
     /// A Close of a link taken down at once, which overtakes what the link holds.
     #[cfg(all(
@@ -5012,16 +4919,39 @@ pub(crate) enum Unframed {
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Handover {
-    /// Behind what the link holds.
+    /// Behind what the link holds (`wz_hands_queued`).
+    #[cfg(any(
+        wz_hands_queued,
+        all(test, feature = "transport-keepalive"),
+        all(
+            test,
+            feature = "codec-push",
+            not(feature = "tx-lend-only"),
+            not(feature = "transport-batching")
+        ),
+    ))]
     Queued,
     /// Ahead of what the link has queued: the frame carries no sequence number
     /// ([`BoxedLinkDriver::send_urgent`](crate::link::BoxedLinkDriver::send_urgent)).
     #[cfg(feature = "transport-keepalive")]
     Urgent,
     /// Only where the link can begin it now, its sender keeping it otherwise
-    /// ([`BoxedLinkDriver::tx_offer_copied`](crate::link::BoxedLinkDriver::tx_offer_copied)).
-    #[cfg(all(wz_link_keeps, not(feature = "tx-lend-only")))]
+    /// ([`BoxedLinkDriver::tx_offer`](crate::link::BoxedLinkDriver::tx_offer) of a lent slot,
+    /// [`BoxedLinkDriver::tx_offer_copied`](crate::link::BoxedLinkDriver::tx_offer_copied) of
+    /// bytes).
+    #[cfg(wz_link_keeps)]
     Offered,
+    /// As the link's last write, a Close
+    /// ([`BoxedLinkDriver::tx_last`](crate::link::BoxedLinkDriver::tx_last)).
+    #[cfg(feature = "codec-close")]
+    Last,
+    /// As [`Self::Last`], for a link taken down at once.
+    #[cfg(all(
+        feature = "codec-close",
+        feature = "transport-keepalive",
+        not(feature = "tx-lend-only")
+    ))]
+    LastAtOnce,
 }
 
 #[cfg(any(
@@ -5059,6 +4989,16 @@ impl Handover {
     ) -> Option<crate::link::LinkSendOutcome> {
         use crate::link::BoxedLinkDriver;
         match self {
+            #[cfg(any(
+                wz_hands_queued,
+                all(test, feature = "transport-keepalive"),
+                all(
+                    test,
+                    feature = "codec-push",
+                    not(feature = "tx-lend-only"),
+                    not(feature = "transport-batching")
+                ),
+            ))]
             Self::Queued => Some(BoxedLinkDriver::send_prioritized(
                 driver,
                 bytes,
@@ -5067,8 +5007,16 @@ impl Handover {
             )),
             #[cfg(feature = "transport-keepalive")]
             Self::Urgent => Some(BoxedLinkDriver::send_urgent(driver, bytes, reliability)),
-            #[cfg(all(wz_link_keeps, not(feature = "tx-lend-only")))]
+            #[cfg(wz_link_keeps)]
             Self::Offered => BoxedLinkDriver::tx_offer_copied(driver, bytes, reliability, priority),
+            #[cfg(feature = "codec-close")]
+            Self::Last => Some(BoxedLinkDriver::tx_last(driver, bytes, reliability, false)),
+            #[cfg(all(
+                feature = "codec-close",
+                feature = "transport-keepalive",
+                not(feature = "tx-lend-only")
+            ))]
+            Self::LastAtOnce => Some(BoxedLinkDriver::tx_last(driver, bytes, reliability, true)),
         }
     }
 }

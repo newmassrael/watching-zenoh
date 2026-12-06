@@ -2623,7 +2623,7 @@ mod lent_handshake {
     use crate::session_init_params::SessionInitParams;
 
     /// A link that lends one slot of a fixed width, whatever it is asked for, and records each
-    /// ask and each send.
+    /// ask and each send, of a slot or of bytes.
     struct LendingLink {
         slot: Mutex<Vec<u8>>,
         asked: Mutex<Vec<usize>>,
@@ -2641,7 +2641,8 @@ mod lent_handshake {
     }
 
     impl BoxedLinkDriver for LendingLink {
-        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+        fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            self.sent.lock().expect("the sends").push(bytes.to_vec());
             LinkSendOutcome::Sent
         }
 
@@ -2879,31 +2880,27 @@ mod lent_handshake {
         assert_eq!(again[2], sent[1], "as the very bytes that went out");
     }
 
-    /// The lend-only Close goes through the same writer as the handshake: its header and
-    /// reason in a lent slot, and a slot too short for it refused and counted, with nothing
-    /// sent. Turned red by a Close written without its reason, or sent from a short slot.
+    /// The lend-only Close is handed to its link as its two bytes, header and reason, which the
+    /// link keeps as its last write: it asks no slot, so a link whose slot is too short for it
+    /// still takes it, and nothing is refused. Turned red by a Close written into a lent slot
+    /// (`send_control_lent`), which the short slot refuses.
     #[cfg(feature = "codec-close")]
     #[test]
-    fn a_lent_close_carries_its_reason_and_a_short_slot_refuses_it() {
-        let link = LendingLink::of_width(512);
-        let (actions, _binding) = opener(&link);
-        assert!(actions.send_close_lent(0x02).is_ok());
-        {
+    fn a_lent_close_carries_its_reason_and_asks_no_slot() {
+        for width in [512, 1] {
+            let link = LendingLink::of_width(width);
+            let (actions, _binding) = opener(&link);
+            actions.write_close_on_this_link(0x02);
             let sent = link.sent.lock().expect("the sends");
-            assert_eq!(sent.len(), 1);
+            assert_eq!(sent.len(), 1, "slot of {width}");
             assert_eq!(sent[0][0] & 0x1F, wz_codecs::wire_const::T_MID_CLOSE);
             assert_eq!(&sent[0][1..], &[0x02], "the reason, and nothing after it");
+            assert!(
+                link.asked.lock().expect("the asks").is_empty(),
+                "no slot asked"
+            );
+            assert_eq!(actions.tx_refusals().no_slot, 0);
         }
-        assert_eq!(actions.tx_refusals().no_slot, 0);
-
-        let short = LendingLink::of_width(1);
-        let (actions, _binding) = opener(&short);
-        assert_eq!(
-            actions.send_close_lent(0x02),
-            Err(crate::link::LinkDropCause::NoTxSlot)
-        );
-        assert!(short.sent.lock().expect("the sends").is_empty());
-        assert_eq!(actions.tx_refusals().no_slot, 1, "the refusal is counted");
     }
 }
 
@@ -3903,12 +3900,10 @@ mod expiry_without_a_run {
     }
 }
 
-/// A control message the link has no slot for, because the batch a data conduit holds open has
-/// its one slot, sends that batch first and then takes the slot it gave back: the control message
-/// does not overtake data the session staged before it. The session machine's Close is that case,
-/// since it does not drain the window first (the application's close does). Turned red by a
-/// control send that asks the link once and no more (`send_control_lent` over
-/// `TxLease::acquire` again), which is refused and sends nothing.
+/// The session machine's Close, which no caller drains the window before (the application's close
+/// does), sends the batch a data conduit holds open in the link's one slot first: the Close does
+/// not overtake data the session staged before it. Turned red by a Close handed to the link
+/// before the open batches are sent.
 #[cfg(all(
     feature = "tx-lend-only",
     feature = "transport-batching",
@@ -3937,7 +3932,8 @@ mod lent_control_order {
     }
 
     impl BoxedLinkDriver for OneSlotLink {
-        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+        fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            self.sent.lock().expect("the sends").push(bytes.to_vec());
             LinkSendOutcome::Sent
         }
 
@@ -4013,7 +4009,7 @@ mod lent_control_order {
             "CONTROL: which is the link's one slot, out"
         );
 
-        assert_eq!(actions.send_close_lent(0x02), Ok(()));
+        actions.write_close_on_this_link(0x02);
         let sent = link.sent.lock().expect("the sends");
         assert_eq!(sent.len(), 2, "the batch, then the Close");
         assert_eq!(
