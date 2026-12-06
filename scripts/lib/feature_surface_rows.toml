@@ -136,6 +136,7 @@
 # the same way: its site is the crate-root `pub mod peer_links`, gated by the feature alone.
 "axis_reachable wz-runtime-coop auth-usrpwd" = ""
 "axis_reachable wz-runtime-coop group" = ""
+"axis_reachable wz-runtime-coop growing-chains" = ""
 "axis_reachable wz-runtime-coop held-sessions" = ""
 "axis_reachable wz-runtime-coop link-loss-count" = ""
 
@@ -349,6 +350,7 @@
 "off_axis wz-capi-coop runtime-plan" = "`runtime-plan` gates `ArenaPlan::rows`, the plan of a session's arena read row by row, `PlanFrom::Config` and `CoopEngine::open` with the opens beside it, the plan laid out from the config at the open, which the crate's own tests run whatever it says (`tests::arena` and every engine test) and the pico ABI's `config-limits` and `config-document` builds open through"
 "off_axis wz-capi-coop scout" = ""
 "off_axis wz-capi-coop scout-answer" = "`scout-answer` gates `scout_answer` (`ScoutAnswerAsk`, `ScoutAnswerCounts`) and `CoopEngine::scout_answers`, a session's answering of the Scouts of its scouting group (`ScoutAnswerAsk` is an empty enum of the same name without it, so `CoopConfig::scout_answer` is named in either build), a capability the zenoh-pico preset leaves off, which the zenoh-c ABI's peer turns on and the crate's own `tests::scout_answer` runs against the engine's own scout over loopback"
+"off_axis wz-capi-coop scout-autoconnect" = "`scout-autoconnect` gates `scout::autoconnect`, the faces a peer opens to the nodes its scouting finds, which the C ABI crate's `peer` runs and the crate's own `tests::scout_autoconnect` runs against a peer that answers over loopback"
 "off_axis wz-capi-coop scout-datagram" = ""
 "off_axis wz-capi-coop scout-survey" = "`scout-survey` gates `scout::survey`, zenoh's scout that asks again each window and lends each Hello as it arrives, and `scout::AskSockets`, the interfaces, hop limit and loopback its sockets are opened with, which the C ABI crate's `scout` runs `z_scout` and a client's lookup on and `scout::tests` runs against a responder on loopback"
 "off_axis wz-capi-coop serial-host" = "`serial-host` gates `host_serial`'s `SerialStream`, `SerialPlace`, `WithSerial` and `with_serial`, the `serial/` links every ABI composes over the host's ttys, which the crate's own `tests::host_serial` runs between two sessions over two pty pairs"
@@ -830,6 +832,12 @@
 # extension of a session's links (`pub mod peer_links`, `TransportState::peer_links`).
 "off_axis wz-runtime-coop auth-usrpwd" = ""
 "off_axis wz-runtime-coop group" = ""
+
+# `growing-chains` joins: chains whose buffers grow to the session's bound
+# (`reassembly_rx::SESSION_CHAIN_CAP`, `HeapChains::try_growing`), selected by
+# `wz-capi-coop`'s `grow-with-peers`, the growth of everything a remote peer adds; sites
+# inside a `pub mod` or an `impl`, the shape `udp-listen`'s have.
+"off_axis wz-runtime-coop growing-chains" = ""
 "off_axis wz-runtime-coop held-sessions" = ""
 "off_axis wz-runtime-coop link-loss-count" = ""
 "off_axis wz-runtime-coop link-settings" = ""

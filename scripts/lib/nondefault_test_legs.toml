@@ -330,6 +330,10 @@
 "wz-capi-c:session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key:abcec67a" = "wz-capi-c|hook|session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key|"
 "wz-capi-c:session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key:abcec67a -default" = ""
 "wz-capi-c:session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key:abcec67a os-host" = ""
+"wz-capi-c:session::coop_engine::tests::a_hub_told_not_to_gossip_introduces_no_one:b759c326" = "wz-capi-c|hook|session::coop_engine::tests::a_hub_told_not_to_gossip_introduces_no_one|"
+"wz-capi-c:session::coop_engine::tests::a_hub_told_not_to_gossip_introduces_no_one:b759c326 -default" = ""
+"wz-capi-c:session::coop_engine::tests::a_hub_told_not_to_gossip_introduces_no_one:b759c326 gossip" = ""
+"wz-capi-c:session::coop_engine::tests::a_hub_told_not_to_gossip_introduces_no_one:b759c326 os-host" = ""
 
 # Shared memory on the cooperative engine: a large put copied into the client's provider
 # reaches a peer opened over a client storage as shared memory.
@@ -337,6 +341,10 @@
 "wz-capi-c:session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory:692e49b9 -default" = ""
 "wz-capi-c:session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory:692e49b9 os-host" = ""
 "wz-capi-c:session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory:692e49b9 zenoh-c-shared-memory" = ""
+"wz-capi-c:session::coop_engine::tests::a_leaf_is_introduced_to_another_by_the_hub_both_dialled:b759c326" = "wz-capi-c|hook|session::coop_engine::tests::a_leaf_is_introduced_to_another_by_the_hub_both_dialled|"
+"wz-capi-c:session::coop_engine::tests::a_leaf_is_introduced_to_another_by_the_hub_both_dialled:b759c326 -default" = ""
+"wz-capi-c:session::coop_engine::tests::a_leaf_is_introduced_to_another_by_the_hub_both_dialled:b759c326 gossip" = ""
+"wz-capi-c:session::coop_engine::tests::a_leaf_is_introduced_to_another_by_the_hub_both_dialled:b759c326 os-host" = ""
 
 # A link that joins a transport is told to the link listener alone, put as it joins and
 # deleted as it goes, and the transport listener is told the one transport.
@@ -404,6 +412,14 @@
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:b1370bcf config-verdict" = ""
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:b1370bcf os-host" = ""
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:b1370bcf transport_unixpipe" = ""
+
+# A peer's gossip on the cooperative engine (`gossip`): two peers that each dial a third come
+# to hold a face to each other; a leaf that listens nowhere is introduced to one that listens
+# and dials it; with the hub's gossip off no leaf is introduced (the control).
+"wz-capi-c:session::coop_engine::tests::two_peers_a_third_tells_of_each_other_connect:b759c326" = "wz-capi-c|hook|session::coop_engine::tests::two_peers_a_third_tells_of_each_other_connect|"
+"wz-capi-c:session::coop_engine::tests::two_peers_a_third_tells_of_each_other_connect:b759c326 -default" = ""
+"wz-capi-c:session::coop_engine::tests::two_peers_a_third_tells_of_each_other_connect:b759c326 gossip" = ""
+"wz-capi-c:session::coop_engine::tests::two_peers_a_third_tells_of_each_other_connect:b759c326 os-host" = ""
 
 # A time base the program supplies, through this ABI's doors (`time-base`): the doors' unit
 # tests (`time_base::tests`) and the integration file (`time_base_open`), an open whose connect
@@ -691,6 +707,9 @@
 "wz-capi-coop:engine::group:::65bc6508" = "wz-capi-coop|hook|engine::group::|"
 "wz-capi-coop:engine::group:::65bc6508 app-transport" = ""
 "wz-capi-coop:engine::group:::65bc6508 group" = ""
+"wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95" = "wz-capi-coop|hook|engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table|"
+"wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95 group" = ""
+"wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95 grow-with-peers" = ""
 "wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0" = "wz-capi-coop|hook|engine::link_sets::publish_refusals::|"
 "wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0 admission-retry" = ""
 "wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0 listen" = ""
@@ -721,6 +740,11 @@
 "wz-capi-coop:engine::replay::tests:::92baa355" = "wz-capi-coop|hook|engine::replay::tests::|"
 "wz-capi-coop:engine::replay::tests:::92baa355 link-sets" = ""
 "wz-capi-coop:engine::replay::tests:::92baa355 liveliness" = ""
+"wz-capi-coop:engine::seat::tests:::0eda59a7" = "wz-capi-coop|hook|engine::seat::tests::|"
+"wz-capi-coop:engine::seat::tests:::0eda59a7 listen" = ""
+"wz-capi-coop:engine::seat::tests:::0eda59a7 query" = ""
+"wz-capi-coop:engine::seat::tests:::0eda59a7 queryable" = ""
+"wz-capi-coop:engine::seat::tests:::0eda59a7 read-team" = ""
 "wz-capi-coop:engine::seat::tests:::34595c67" = "wz-capi-coop|hook|engine::seat::tests::|"
 "wz-capi-coop:engine::seat::tests:::34595c67 -default" = ""
 "wz-capi-coop:engine::seat::tests:::34595c67 std" = ""
@@ -738,6 +762,11 @@
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508" = "wz-capi-coop|hook|engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone|"
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508 app-transport" = ""
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508 group" = ""
+"wz-capi-coop:engine::watch:::0eda59a7" = "wz-capi-coop|hook|engine::watch::|"
+"wz-capi-coop:engine::watch:::0eda59a7 listen" = ""
+"wz-capi-coop:engine::watch:::0eda59a7 query" = ""
+"wz-capi-coop:engine::watch:::0eda59a7 queryable" = ""
+"wz-capi-coop:engine::watch:::0eda59a7 read-team" = ""
 "wz-capi-coop:form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack:400d993a" = "wz-capi-coop|hook|form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack|"
 "wz-capi-coop:form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack:400d993a app-transport" = ""
 "wz-capi-coop:form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack:400d993a listen" = ""
@@ -765,11 +794,27 @@
 "wz-capi-coop:host_group:::3861fcfd" = "wz-capi-coop|hook|host_group::|"
 "wz-capi-coop:host_group:::3861fcfd raweth" = ""
 
+# The same module where two groups of a session may share a port (`group-shared-port`): the
+# joiner tells their datagrams apart where the host tells where each was sent. The two groups
+# a real host joins on one port are `#[ignore]`d and Layer M's.
+"wz-capi-coop:host_group:::5b3688d1" = "wz-capi-coop|hook|host_group::|"
+"wz-capi-coop:host_group:::5b3688d1 group-host" = ""
+"wz-capi-coop:host_group:::5b3688d1 group-shared-port" = ""
+
 # The groups joined on the host's own sockets (`host_group::`, compiled with `group-host`):
 # only a `udp/` endpoint that names a multicast group is joined, and the session's two link
 # policies reach its sockets. The group a real host joins is `#[ignore]`d and Layer M's.
 "wz-capi-coop:host_group:::ca30cd31" = "wz-capi-coop|hook|host_group::|"
 "wz-capi-coop:host_group:::ca30cd31 group-host" = ""
+
+# The same team in the one-lock form, which keeps the read correct and steps no face in
+# parallel: two peers' callbacks in turn, both heard.
+"wz-capi-coop:in_the_one_lock_form_a_read_team:db461ef4" = "wz-capi-coop|hook|in_the_one_lock_form_a_read_team|"
+"wz-capi-coop:in_the_one_lock_form_a_read_team:db461ef4 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:in_the_one_lock_form_a_read_team:db461ef4 listen" = ""
+"wz-capi-coop:in_the_one_lock_form_a_read_team:db461ef4 query" = ""
+"wz-capi-coop:in_the_one_lock_form_a_read_team:db461ef4 queryable" = ""
+"wz-capi-coop:in_the_one_lock_form_a_read_team:db461ef4 read-team" = ""
 
 # A write filter answered link by link (`filter-links`) and the set of an entity and of a write
 # filter read back off its row (`set-reads`), each over the `link-sets` it turns on: each build
@@ -870,6 +915,17 @@
 "wz-capi-coop:scout_answer:8b2bc525 open-plan" = ""
 "wz-capi-coop:scout_answer:8b2bc525 scout-answer" = ""
 
+# The read task as a team of threads that lead and follow each other (`read-team`, the zenoh-c
+# preset's), on a listening session that answers queries, as `tests::listen_host` is built:
+# two peers' callbacks at once, each peer's order, the stop and the start of the team, a
+# callback's refusal on any thread of it (every name holds `team`), and the seat's count of
+# the readers waiting for it.
+"wz-capi-coop:team:0eda59a7" = "wz-capi-coop|hook|team|"
+"wz-capi-coop:team:0eda59a7 listen" = ""
+"wz-capi-coop:team:0eda59a7 query" = ""
+"wz-capi-coop:team:0eda59a7 queryable" = ""
+"wz-capi-coop:team:0eda59a7 read-team" = ""
+
 # The access control of a session's faces (`interceptors`): a put the ingress rules deny is
 # handed nowhere, a rule naming a peer governs that peer's face alone, a put the egress rules
 # deny leaves nothing on the link, and a key declared before the link is up is read by its gate.
@@ -903,6 +959,13 @@
 "wz-capi-coop:tests::app_listen:::400d993a app-transport" = ""
 "wz-capi-coop:tests::app_listen:::400d993a listen" = ""
 
+# A listen locator tried once behind the open, and a connection past `accept_pending` closed at
+# once, each under its policy and waited for under the policy off (`listen-in-background`,
+# `accept-pending-close`).
+"wz-capi-coop:tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy:0bc96214" = "wz-capi-coop|hook|tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy|"
+"wz-capi-coop:tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy:0bc96214 app-transport" = ""
+"wz-capi-coop:tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy:0bc96214 listen-in-background" = ""
+
 # The same tables on use in the form that keeps the round (`WZ_COOP_VALUE_LOCKS=off`, rows
 # below): the one build of a session that listens and keeps the publishes a held session
 # dropped for its other faces, whose table is then its own, counted at the open and taken as
@@ -927,6 +990,13 @@
 "wz-capi-coop:tests::arena:::b791bf90 multicast-declarations" = ""
 "wz-capi-coop:tests::arena:::b791bf90 tables-on-use" = ""
 "wz-capi-coop:tests::arena:::b791bf90 udp-listen" = ""
+
+# What the peers add grows past the build's rows (`grow-with-peers`): chains to the session's
+# message bound, so the arena lays out no reassembly table (`tests::arena::`), and a group's
+# members let go of for a gap kept as many as its member table holds
+# (`engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table`).
+"wz-capi-coop:tests::arena:::dd31a97f" = "wz-capi-coop|hook|tests::arena::|"
+"wz-capi-coop:tests::arena:::dd31a97f grow-with-peers" = ""
 "wz-capi-coop:tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool:b68839c6" = "wz-capi-coop|hook|tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool|"
 "wz-capi-coop:tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool:b68839c6 app-transport" = ""
 "wz-capi-coop:tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool:b68839c6 group" = ""
@@ -1281,6 +1351,20 @@
 "wz-capi-coop:tests::link_peer:::0a35d6ac local-queryable" = ""
 "wz-capi-coop:tests::link_peer:::0a35d6ac query" = ""
 "wz-capi-coop:tests::link_peer:::0a35d6ac queryable" = ""
+"wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e" = "wz-capi-coop|hook|tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy|"
+"wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e accept-pending-close" = ""
+"wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e query" = ""
+"wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e queryable" = ""
+
+# The whole of `tests::listen_host` in the team's form, as it ships in the zenoh-c preset: the
+# passes on the kept set and a round trip's cost hold there too, and a thread of the team that
+# watches the face it stepped gives it back at its due, the stop and the close. The watches'
+# own record of who watches and who recalls is `engine::watch`.
+"wz-capi-coop:tests::listen_host:::0eda59a7" = "wz-capi-coop|hook|tests::listen_host::|"
+"wz-capi-coop:tests::listen_host:::0eda59a7 listen" = ""
+"wz-capi-coop:tests::listen_host:::0eda59a7 query" = ""
+"wz-capi-coop:tests::listen_host:::0eda59a7 queryable" = ""
+"wz-capi-coop:tests::listen_host:::0eda59a7 read-team" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96" = "wz-capi-coop|hook|tests::listen_host::|"
 "wz-capi-coop:tests::listen_host:::c7670c96 -default" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 accept-cookie" = ""
@@ -1437,6 +1521,13 @@
 "wz-capi-coop:tests::rsa_identity:::adb02dca auth-usrpwd" = ""
 "wz-capi-coop:tests::rsa_identity:::adb02dca connectivity" = ""
 "wz-capi-coop:tests::rsa_identity:::adb02dca listen" = ""
+
+# A peer's autoconnect (`scout-autoconnect`): it scouts the group, finds the peer that answers
+# and opens a face to it (`tests::scout_autoconnect`).
+"wz-capi-coop:tests::scout_autoconnect:::336ea781" = "wz-capi-coop|hook|tests::scout_autoconnect::|"
+"wz-capi-coop:tests::scout_autoconnect:::336ea781 scout-answer" = ""
+"wz-capi-coop:tests::scout_autoconnect:::336ea781 scout-autoconnect" = ""
+"wz-capi-coop:tests::scout_autoconnect:::336ea781 threads" = ""
 
 # The keys a session names by a dictionary it shares with its peers (`tests::shared_key_ids::`,
 # 19), compiled with `shared-key-ids` beside `listen`, `query` and `queryable`, the four the
@@ -3243,6 +3334,14 @@
 "wz-runtime-coop:faces:::abb3e672 link-loss-count" = ""
 "wz-runtime-coop:faces:::abb3e672 session-unicast" = ""
 
+# A port the open could not listen on, kept apart and listened on again at its pace
+# (`listen-in-background`): its time, its place and its end with the links (`faces::tests`).
+"wz-runtime-coop:faces::tests:::233372a0" = "wz-runtime-coop|hook|faces::tests::|"
+"wz-runtime-coop:faces::tests:::233372a0 alloc" = ""
+"wz-runtime-coop:faces::tests:::233372a0 connectivity" = ""
+"wz-runtime-coop:faces::tests:::233372a0 listen-in-background" = ""
+"wz-runtime-coop:faces::tests:::233372a0 session-unicast" = ""
+
 # A dial made in the call that begins it (`dial-in-flight`, a default of the crate, left out,
 # as the zenoh-pico preset builds the cooperative engine): the IP stack's
 # stream dial connects and waits where it begins and places its link there, a dial past the
@@ -3399,6 +3498,11 @@
 "wz-runtime-coop:raweth_group:::b89b5f57 keyexpr-wildcard-double" = ""
 "wz-runtime-coop:raweth_group:::b89b5f57 raweth" = ""
 "wz-runtime-coop:raweth_group:::b89b5f57 reassembly" = ""
+
+# A session's Router whose chains grow to its message bound (`growing-chains`, the zenoh-c
+# preset's), at `reassembly_rx::tests::`.
+"wz-runtime-coop:reassembly_rx::tests:::d0d5d718" = "wz-runtime-coop|hook|reassembly_rx::tests::|"
+"wz-runtime-coop:reassembly_rx::tests:::d0d5d718 growing-chains" = ""
 "wz-runtime-coop:session_drive::locator_kind_tests:::1ed0b3c0" = "wz-runtime-coop|hook|session_drive::locator_kind_tests::|"
 "wz-runtime-coop:session_drive::locator_kind_tests:::1ed0b3c0 quic" = ""
 "wz-runtime-coop:session_drive::locator_kind_tests:::43f3d306" = "wz-runtime-coop|hook|session_drive::locator_kind_tests::|"
@@ -3477,6 +3581,18 @@
 # scouting window's sockets asking, reading and waiting.
 "wz-runtime-posix:*:d866f4e4" = "wz-runtime-posix|hook||"
 "wz-runtime-posix:*:d866f4e4 host-multicast" = ""
+
+# Each group link's datagrams read with where they were sent (`group-destinations`), which a
+# build that lets groups share a port turns on: a link keeps its own group's datagram and
+# counts the one it drops, over unicast datagrams on the loopback address. The others of the
+# feature (two links on one port, a socket that joined another group) need a multicast route
+# and are ignored here (Layer M runs them). One build for the two rows.
+"wz-runtime-posix:multicast::tests::a_link_:cb51fec3" = "wz-runtime-posix|hook|multicast::tests::a_link_|"
+"wz-runtime-posix:multicast::tests::a_link_:cb51fec3 group-destinations" = ""
+"wz-runtime-posix:multicast::tests::a_link_:cb51fec3 host-multicast" = ""
+"wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3" = "wz-runtime-posix|hook|multicast::tests::two_group_links_|"
+"wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3 group-destinations" = ""
+"wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3 host-multicast" = ""
 
 # The host's Unix-domain stream sockets (`unixsock-stream`): one listener holding a path by its
 # lock file and a dial reaching it, a stale socket file replaced, a path no address holds
@@ -4145,6 +4261,10 @@
 "wz-session-core:app_transport:::eed4bd40" = "wz-session-core|hook|app_transport::|"
 "wz-session-core:app_transport:::eed4bd40 app-link" = ""
 
+# A table of the allocator's buffers that grow as they are written (`growing-chains`).
+"wz-session-core:byte_cells::tests:::d0d5d718" = "wz-session-core|hook|byte_cells::tests::|"
+"wz-session-core:byte_cells::tests:::d0d5d718 growing-chains" = ""
+
 # The endpoint list a node dials (`connect_endpoints::`, a module built with `connect-endpoints`
 # alone): a group's count of its entries and the bounds that refuse on every backing.
 "wz-session-core:connect_endpoints:::14392e7c" = "wz-session-core|hook|connect_endpoints::|"
@@ -4517,31 +4637,33 @@
 
 # Every capability's policy admits `on` exactly where the build carries its code: the build
 # that carries them all, beside the default build, whose capability policies admit `off` alone.
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3" = "wz-session-core|hook|policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it|"
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-miss-self-retract" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-node-clock" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-source-retention" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-time-grammar" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-address-reader" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-in-flight" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-ext-body-rules" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-handshake-regions" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-interest-answer" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-interest-future" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-link-admission" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-local-queryable" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-local-subscriber" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-multicast-declarations" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-multicast-send-hold" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-outbound-key-canon" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-query-replies-with-final" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-scout-group-socket" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-scout-rx-verdicts" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-scout-wildcard-ask" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-scouting-ext-read-past" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-tx-fragment-credit" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-tx-held-wait" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 policy-selection" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763" = "wz-session-core|hook|policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it|"
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-accept-pending-close" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-advanced-miss-self-retract" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-advanced-node-clock" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-advanced-source-retention" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-advanced-time-grammar" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-dial-address-reader" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-dial-in-flight" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-ext-body-rules" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-handshake-regions" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-interest-answer" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-interest-future" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-link-admission" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-listen-in-background" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-local-queryable" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-local-subscriber" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-multicast-declarations" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-multicast-send-hold" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-outbound-key-canon" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-query-replies-with-final" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-scout-group-socket" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-scout-rx-verdicts" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-scout-wildcard-ask" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-scouting-ext-read-past" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-tx-fragment-credit" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 carries-tx-held-wait" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:c37e2763 policy-selection" = ""
 
 # A session of an ABI that stands in for an original opens at that original's own value of a
 # policy where the build's domain holds it, as a build that selects policies does.
