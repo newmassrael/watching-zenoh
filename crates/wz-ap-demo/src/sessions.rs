@@ -256,12 +256,6 @@ fn coop_schemes(features: &str) -> Vec<&'static str> {
 /// of the sessions table of docs/design/tokio-engine-exit.md, T9, until the engine carries it.
 fn coop_refusals(path: &str, session: &SessionSpec, out: &mut Vec<Refusal>) {
     const ON_COOP: &str = "on the cooperative engine (--coop-engine)";
-    if session.scouting.is_some() {
-        out.push(Refusal::new(
-            format!("{path}.scouting.multicast.listen"),
-            format!("answering Scouts is not carried {ON_COOP}"),
-        ));
-    }
     if session.access.is_some() {
         out.push(Refusal::new(
             format!("{path}.access"),
@@ -1433,10 +1427,11 @@ mod reader_tests {
     }
 
     /// On the cooperative engine a document is refused, by key path, for each thing that engine
-    /// does not carry and for nothing else: a role it is not given, answering Scouts,
-    /// a group and its policy, each once and in the engine's words. Turned red by a refusal
-    /// missing, one said twice (the tokio build's feature sentence beside the engine's), or a
-    /// carried role, a named port or port 0 refused: the engine lists the port the host chose.
+    /// does not carry and for nothing else: a role it is not given, a group and its policy, each
+    /// once and in the engine's words. Turned red by a refusal missing, one said twice (the tokio
+    /// build's feature sentence beside the engine's), or a carried role, a named port, port 0 or
+    /// answering Scouts refused: the engine lists the port the host chose and answers on the
+    /// group its session names.
     #[test]
     fn the_cooperative_engine_refuses_what_it_does_not_carry_by_key_path() {
         let plan = read_sessions_document(ON_COOP).expect("passes the rules");
@@ -1453,7 +1448,6 @@ mod reader_tests {
             paths,
             vec![
                 "sessions[0].driver[1].role",
-                "sessions[1].scouting.multicast.listen",
                 "sessions[3].access",
                 "sessions[3].transport",
             ],

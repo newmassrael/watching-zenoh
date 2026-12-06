@@ -26,6 +26,7 @@ use wz::runtime_tokio::zid_hex::zid_to_zenoh_hex;
 use wz::zenoh_family::zenoh;
 use zenoh::{Config, Session, Wait};
 
+use crate::args::ScoutSocketArgs;
 use crate::coop_demo::{json_list, json_text};
 use crate::sessions::{Mode, SessionLink, SessionSpec};
 use crate::sessions_driver::DriverEntry;
@@ -66,9 +67,15 @@ impl<'a> Link<'a> {
 }
 
 /// The configuration a session opens with: named `zid`, in its mode, on its link, scouting for
-/// nobody. A dialling session tries once and fails when no endpoint answers, as the tokio run's
-/// does, whatever its mode's default would retry.
-fn config_of(link: Link<'_>, mode: Mode, zid: &str) -> Result<Config, String> {
+/// nobody, and answering the Scouts of the group `scouting` names when it is to be found. A
+/// dialling session tries once and fails when no endpoint answers, as the tokio run's does,
+/// whatever its mode's default would retry.
+fn config_of(
+    link: Link<'_>,
+    mode: Mode,
+    zid: &str,
+    scouting: Option<&ScoutSocketArgs>,
+) -> Result<Config, String> {
     let mut members: Vec<(&str, String)> =
         vec![("id", json_text(zid)), ("mode", json_text(mode.as_str()))];
     match link {
@@ -88,7 +95,28 @@ fn config_of(link: Link<'_>, mode: Mode, zid: &str) -> Result<Config, String> {
             members.push(("transport/unicast/max_sessions", max_sessions.to_string()));
         }
     }
-    members.push(("scouting/multicast/enabled", "false".to_owned()));
+    match scouting {
+        // The group is joined to answer on it alone: an empty autoconnect dials no node the
+        // session would otherwise find there, as the tokio run's responder dials none.
+        Some(socket) => {
+            members.push(("scouting/multicast/enabled", "true".to_owned()));
+            members.push(("scouting/multicast/listen", "true".to_owned()));
+            members.push(("scouting/multicast/autoconnect", "[]".to_owned()));
+            if let Some(address) = socket.address {
+                members.push((
+                    "scouting/multicast/address",
+                    json_text(&address.to_string()),
+                ));
+            }
+            if let Some(interface) = &socket.interface {
+                members.push(("scouting/multicast/interface", json_text(interface)));
+            }
+            if let Some(ttl) = socket.ttl {
+                members.push(("scouting/multicast/ttl", ttl.to_string()));
+            }
+        }
+        None => members.push(("scouting/multicast/enabled", "false".to_owned())),
+    }
     let mut config = Config::default();
     for (key, value) in members {
         config
@@ -136,7 +164,12 @@ async fn serve_session(
         Ok(link) => link,
         Err(why) => return failed(why),
     };
-    let config = match config_of(link, spec.mode, &zid_to_zenoh_hex(&zid)) {
+    let config = match config_of(
+        link,
+        spec.mode,
+        &zid_to_zenoh_hex(&zid),
+        spec.scouting.as_ref(),
+    ) {
         Ok(config) => config,
         Err(why) => return failed(&why),
     };
@@ -151,15 +184,19 @@ async fn serve_session(
         () = stopped(&mut stop) => return SessionEnd::Closed,
     };
     let mode = spec.mode.as_str();
-    match link {
-        Link::Dials(endpoints) => eprintln!(
-            "wz-ap-demo session {name}: READY {mode} unicast connected to {} peer {}",
-            endpoints.join(" "),
-            nodes(&session)
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| "unknown".to_owned())
-        ),
+    // What the session's Hello names: the ports it listens on, none for one that dials.
+    let advertised = match link {
+        Link::Dials(endpoints) => {
+            eprintln!(
+                "wz-ap-demo session {name}: READY {mode} unicast connected to {} peer {}",
+                endpoints.join(" "),
+                nodes(&session)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| "unknown".to_owned())
+            );
+            Vec::new()
+        }
         Link::Listens { .. } => {
             // Where the session is reached, as the engine lists its ports once bound: a port
             // named 0 by the one the host chose.
@@ -176,8 +213,16 @@ async fn serve_session(
             eprintln!(
                 "wz-ap-demo session {name}: READY {mode} unicast listening on {}",
                 locators.join(" ")
-            )
+            );
+            locators
         }
+    };
+    // The open bound and joined the group, and fails when the host refuses its socket, so a Scout
+    // sent from here on is answered.
+    if spec.scouting.is_some() {
+        eprintln!(
+            "wz-ap-demo session {name}: SCOUT RESPONDER answering as {mode} advertising {advertised:?}"
+        );
     }
     let end = watch_nodes(
         name,
@@ -266,7 +311,8 @@ mod tests {
             "tcp/10.0.0.1:7447".to_owned(),
             "tcp/10.0.0.2:7447".to_owned(),
         ];
-        let dial = config_of(Link::Dials(&endpoints), Mode::Peer, "a1b2").expect("configures");
+        let dial =
+            config_of(Link::Dials(&endpoints), Mode::Peer, "a1b2", None).expect("configures");
         assert_eq!(read(&dial, "mode"), r#""peer""#);
         assert_eq!(read(&dial, "id"), r#""a1b2""#);
         assert_eq!(
@@ -285,6 +331,7 @@ mod tests {
             },
             Mode::Client,
             "c3",
+            None,
         )
         .expect("configures");
         assert_eq!(read(&listen, "mode"), r#""client""#);
@@ -295,6 +342,56 @@ mod tests {
         assert_eq!(read(&listen, "connect/endpoints"), "[]");
         assert_eq!(read(&listen, "transport/unicast/max_sessions"), "3");
         assert_eq!(read(&listen, "scouting/multicast/enabled"), "false");
+    }
+
+    /// A session to be found answers on the group its document names, with the interface and
+    /// the hop limit it names, and dials no node it finds there: its autoconnect is the empty
+    /// list, which differs from the default's. A group left unnamed is zenoh's default one. Turned
+    /// red by a key of the block left out, or by a session that would dial what it scouts.
+    #[test]
+    fn a_session_to_be_found_answers_on_its_group_and_dials_nobody() {
+        let endpoint = Link::Listens {
+            endpoint: "tcp/127.0.0.1:0",
+            max_sessions: 1,
+        };
+        let socket = ScoutSocketArgs {
+            address: Some("224.0.0.99:7000".parse().expect("a socket")),
+            interface: Some("lo".to_owned()),
+            ttl: Some(2),
+        };
+        let found = config_of(endpoint, Mode::Peer, "a1", Some(&socket)).expect("configures");
+        assert_eq!(read(&found, "scouting/multicast/enabled"), "true");
+        assert_eq!(read(&found, "scouting/multicast/listen"), "true");
+        assert_eq!(
+            read(&found, "scouting/multicast/address"),
+            r#""224.0.0.99:7000""#
+        );
+        assert_eq!(read(&found, "scouting/multicast/interface"), r#""lo""#);
+        assert_eq!(read(&found, "scouting/multicast/ttl"), "2");
+        let mut nobody = Config::default();
+        nobody
+            .insert_json5("scouting/multicast/autoconnect", "[]")
+            .expect("a key zenoh reads");
+        let dials_nobody = read(&nobody, "scouting/multicast/autoconnect");
+        assert_eq!(read(&found, "scouting/multicast/autoconnect"), dials_nobody);
+        assert_ne!(
+            read(&Config::default(), "scouting/multicast/autoconnect"),
+            dials_nobody,
+            "CONTROL: the default dials what it finds"
+        );
+
+        let unnamed = config_of(
+            endpoint,
+            Mode::Peer,
+            "a1",
+            Some(&ScoutSocketArgs::default()),
+        )
+        .expect("configures");
+        assert_eq!(
+            read(&unnamed, "scouting/multicast/address"),
+            read(&Config::default(), "scouting/multicast/address")
+        );
+        assert_eq!(read(&unnamed, "scouting/multicast/listen"), "true");
     }
 
     /// A group is no link this run holds. Turned red by a group session reaching the open.

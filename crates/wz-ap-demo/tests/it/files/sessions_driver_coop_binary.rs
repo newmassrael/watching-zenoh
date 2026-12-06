@@ -349,3 +349,65 @@ fn a_pull_on_the_cooperative_engine_drains_what_was_published() {
     }
     assert_eq!(listener.count(sample), 3, "{}", listener.seen.join("\n"));
 }
+
+/// A listening peer on the cooperative engine answers the Scouts of the group its session names,
+/// once it says so: the `scout` role of a tokio run asks that group and prints the peer, with its
+/// zid, its role and the locator its `READY` line names. The group is this test's own, apart from
+/// the other scouting tests', since the kernel hands a datagram to every socket bound to its port
+/// whichever group it carried. Both ends ask and answer on the loopback interface, which holds the
+/// group on a host with no other interface that carries multicast.
+#[cfg(feature = "scouting-active")]
+#[test]
+#[ignore = "binary-dep e2e: needs a multicast route; runs via --ignored"]
+fn a_cooperative_session_answers_the_scouts_of_its_group() {
+    const GROUP: &str = "224.0.0.241:17483";
+    let dir = Dir::new("found");
+    let listener_doc = dir.write(
+        "listener.json5",
+        &format!(
+            r#"{{ sessions: [
+                {{ name: "found", mode: "peer", transport: "unicast", zid: "7e11",
+                  listen: {{ endpoints: ["tcp/127.0.0.1:0"] }},
+                  scouting: {{ multicast: {{ listen: true, address: "{GROUP}",
+                                           interface: "127.0.0.1" }} }} }} ] }}"#
+        ),
+    );
+    let mut listener = Node::spawn(&["--sessions", &listener_doc, "--coop-engine"]);
+    let ready = listener.expect_line("READY peer unicast listening on");
+    let addr = listening_on(&ready);
+    listener.expect_line("SCOUT RESPONDER answering as peer");
+
+    let asker_doc = dir.write(
+        "asker.json5",
+        &format!(
+            r#"{{ sessions: [
+                {{ name: "asker", mode: "client", transport: "unicast", zid: "7e12",
+                  connect: {{ endpoints: ["{addr}"] }},
+                  driver: [ {{ role: "scout", address: "{GROUP}", interface: "127.0.0.1",
+                              timeout_ms: 3000 }} ] }} ] }}"#
+        ),
+    );
+    let mut asker = Node::spawn(&["--sessions", &asker_doc]);
+    asker.expect_line(&format!(
+        "DRIVER scout started what=router,peer group={GROUP}"
+    ));
+    asker.expect_line("DRIVER scout done hellos=");
+    let Some(hello) = asker
+        .seen
+        .iter()
+        .find(|line| line.contains("DRIVER scout hello zid=7e11 whatami=peer"))
+        .cloned()
+    else {
+        let _ = listener.child.kill();
+        let (_, answered) = listener.finish();
+        panic!(
+            "no Hello of the peer\n--- asker ---\n{}\n--- peer ---\n{answered}",
+            asker.seen.join("\n")
+        );
+    };
+    let locators = hello.rsplit("locators=").next().unwrap_or_default();
+    assert!(
+        locators.split(';').any(|locator| locator == addr),
+        "the Hello names the locator the peer listens on, {addr}: {hello}"
+    );
+}
