@@ -9,23 +9,22 @@
 
 use wz::runtime_tokio::sample::SampleKind;
 
-use crate::sessions_driver::{Ctx, KeyDef, KeyKind, Play, RoleDef};
+use crate::sessions_driver::port::both_engines;
+use crate::sessions_driver::{Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 
-pub(crate) static ROLE: RoleDef = RoleDef::played(
+pub(crate) static ROLE: RoleDef = RoleDef::played_by(
     "put",
     &[
         KeyDef::required("key", KeyKind::Keyexpr),
         KeyDef::required("payload", KeyKind::Text),
     ],
-    play,
+    both_engines!(run),
 );
 
-fn play(ctx: Ctx) -> Play {
-    Box::pin(async move {
-        ctx.emit(
-            &ctx.text("key"),
-            SampleKind::Put,
-            ctx.text("payload").as_bytes(),
-        );
-    })
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
+    ctx.emit(
+        &ctx.text("key"),
+        SampleKind::Put,
+        ctx.text("payload").as_bytes(),
+    );
 }

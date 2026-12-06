@@ -2,28 +2,22 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! End-to-end WIRE proof of the REST bridge: an HTTP client drives `PUT` / `GET`
-//! / `DELETE` against a `wz_rest::serve_on` bridge running on one session, and a
-//! SEPARATE session connected over a real loopback TCP link answers — a
-//! subscriber receives the `PUT`/`DELETE` and a queryable answers the `GET`.
+//! / `DELETE` against a `wz_rest::serve_on` bridge running on one session of
+//! wz's Rust API, and a SEPARATE session connected over a real loopback TCP link
+//! answers — a subscriber receives the `PUT`/`DELETE` and a queryable answers
+//! the `GET`.
 //!
 //! ## Why the WIRE path (not loopback)
 //!
-//! A single-session loopback test would pass even if the bridge's feature set
-//! omitted `codec-push` (a co-located `PUT` delivers via the allow-loop leg) or
-//! `codec-response-final` (a co-located `GET` synthesises its own final). This
-//! test routes every op across two DISTINCT sessions over TCP, so:
-//!   - a `PUT` reaching the remote subscriber PROVES the `codec-push` emit path;
-//!   - a `GET` returning the remote queryable's reply as JSON PROVES `query` +
-//!     the wire `codec-response-final` completion (the bridge's `on_final`).
-//!
-//! Strip either feature and this test fails — it is the diagnose-first guard for
-//! the design panel's wire-broken-feature-set blocker.
+//! A single-session test would pass on the session's own local delivery even
+//! if nothing left it. Routing every op across two DISTINCT sessions over TCP
+//! means a `PUT` reaching the remote subscriber, and a `GET` returning the
+//! remote queryable's reply, are what crossed the wire.
 //!
 //! ## Non-flakiness ([[feedback-no-flaky-ever]])
 //!
-//! A publish/query routes to the peer only once that peer's
-//! `Declare(DeclSubscriber)` / `Declare(DeclQueryable)` has propagated to the
-//! bridge session. Rather than a fixed settle sleep, each op is RE-ISSUED on a
+//! A put/get routes to the peer only once that peer's subscriber / queryable
+//! declaration has propagated to the bridge session. Rather than a fixed settle sleep, each op is RE-ISSUED on a
 //! poll cadence until its effect is observed; over loopback that is the first or
 //! second attempt, and the retry only absorbs propagation latency (the assertion
 //! still requires the real remote effect within the budget).
@@ -34,38 +28,27 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::sample::SampleKind;
-use wz_runtime_tokio::session::{QueryableOptions, SubscribeOptions, TokioSession};
-use wz_runtime_tokio::session_glue::drive_session_until_terminal;
-use wz_runtime_tokio::session_open::{
-    accept_and_open_session, connect_and_open_session, DialConfig, DialedLink, DEFAULT_OPEN_TICK_MS,
-};
-use wz_runtime_tokio_test_support::fixture_session_init_params;
-use wz_session_core::encoding::encoding_to_mime;
-use wz_session_core::locator::parse_any_locator;
-use wz_session_core::query_sink::{QueryRef, ReplyOut};
-use wz_session_core::sample::{EncodingHint, TimestampHint};
-use wz_session_core::session_timeouts::SessionTimeouts;
+use zenoh::bytes::Encoding;
+use zenoh::sample::SampleKind;
+use zenoh::time::{Timestamp, TimestampId, NTP64};
+use zenoh::{Config, Session};
 
-const ITER_CAP: usize = 64;
 const DATA_KEY: &str = "demo/rest/data";
 const QUERY_KEY: &str = "demo/rest/query";
 const PUT_BODY: &[u8] = b"hello-from-rest";
 const REPLY_PAYLOAD: &[u8] = b"rest-bridge-reply";
-/// R311y501 — the NTP64 word + zid the queryable stamps its reply with. Read
+/// R311y501 — the NTP64 word + id the queryable stamps its reply with. Read
 /// back out of the rendered JSON as zenoh's `<ntp64>/<zid-hex>` Display, so the
 /// literal below is the wire-round-tripped expectation, not a re-derivation.
 const REPLY_TS_TIME: u64 = 7669276098242084704;
 const REPLY_TS_ZID: &[u8] = &[0x1a, 0x2b, 0x3c];
-/// `zid_to_zenoh_hex(REPLY_TS_ZID)` — LITTLE-ENDIAN, so the bytes read back
-/// reversed. Spelled out rather than computed so a change in the zid rendering
-/// fails here instead of silently agreeing with itself.
+/// The id's Display — LITTLE-ENDIAN, so the bytes read back reversed. Spelled
+/// out rather than computed so a change in the rendering fails here instead of
+/// silently agreeing with itself.
 const REPLY_TS_JSON: &str = "\"7669276098242084704/3c2b1a\"";
 
-/// R311y501 — what an inbound query CARRIED, copied out of the queryable
-/// callback: the forwarded request body and its encoding.
+/// R311y501 — what an inbound query CARRIED, copied out of the queryable: the
+/// forwarded request body and its encoding.
 struct SeenQuery {
     payload: Option<Vec<u8>>,
     encoding: Option<String>,
@@ -76,6 +59,34 @@ struct SeenQuery {
 struct Received {
     kind: SampleKind,
     payload: Vec<u8>,
+}
+
+/// A port of the loopback no socket holds now.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("the host lends a port")
+        .port()
+}
+
+/// A peer of this process that scouts nothing, listening on `listen` or
+/// dialling `connect`.
+async fn open_peer(listen: Option<u16>, connect: Option<u16>) -> Session {
+    let mut config = Config::default();
+    let mut keys = vec![
+        ("mode", "\"peer\"".to_string()),
+        ("scouting/multicast/enabled", "false".to_string()),
+    ];
+    if let Some(port) = listen {
+        keys.push(("listen/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")));
+    }
+    if let Some(port) = connect {
+        keys.push(("connect/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")));
+    }
+    for (key, value) in keys {
+        config.insert_json5(key, &value).expect("a peer's key");
+    }
+    zenoh::open(config).await.expect("the peer opens")
 }
 
 /// Send one raw HTTP request to `addr` and read the whole response (the server
@@ -108,149 +119,71 @@ async fn http(addr: std::net::SocketAddr, request: &[u8]) -> (u16, Vec<u8>) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rest_bridge_put_get_delete_traverse_the_wire() {
-    // ── The wz link between the two sessions.
-    let link = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind wz link");
-    let link_addr = link.local_addr().expect("wz link addr");
-
     // ── The HTTP listener the bridge serves on (bound here so the test knows
     //    the port; handed to serve_on).
     let http_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind http");
     let http_addr = http_listener.local_addr().expect("http addr");
 
-    // ── Open both sessions to Established (engines are !Send -> join, not spawn).
-    let acc_open = async {
-        let (stream, _peer) = link.accept().await.expect("accept");
-        let mut params = fixture_session_init_params();
-        params.zid = [0x02; 4].into();
-        accept_and_open_session(
-            DialedLink::Tcp(stream),
-            params,
-            TokioTime::new(),
-            Some(ITER_CAP),
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-        .expect("acceptor Established")
-    };
-    let bridge_open = async {
-        let locator = parse_any_locator(&format!("tcp/{link_addr}")).expect("parse locator");
-        let mut params = fixture_session_init_params();
-        params.zid = [0x01; 4].into();
-        let cfg = DialConfig::default();
-        connect_and_open_session(
-            locator,
-            params,
-            &cfg,
-            TokioTime::new(),
-            Some(ITER_CAP),
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-        .expect("bridge Established")
-    };
-    let (mut opened_acc, mut opened_bridge) = tokio::join!(acc_open, bridge_open);
+    // ── The two sessions: the answerer listens, the bridge's dials it.
+    let port = free_port();
+    let session_acc = open_peer(Some(port), None).await;
+    let session_bridge = open_peer(None, Some(port)).await;
 
-    let timeouts = SessionTimeouts::spec_defaults();
-
-    // ── ANSWERER session: a subscriber on DATA_KEY (records Put/Del) + a
+    // ── ANSWERER session: a subscriber on DATA_KEY (records Put/Delete) + a
     //    queryable on QUERY_KEY (replies REPLY_PAYLOAD). Handles held for the
     //    whole test (dropping would undeclare).
     let received: Arc<StdMutex<Vec<Received>>> = Arc::new(StdMutex::new(Vec::new()));
-    let observer_acc = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-        ApplicationLayerObserver::new(),
-    ));
-    let session_acc = TokioSession::new(
-        opened_acc.actions.clone(),
-        observer_acc,
-        Arc::new(opened_acc.clock),
-    );
     let received_cb = Arc::clone(&received);
     let _subscriber = session_acc
-        .declare_subscriber(DATA_KEY, SubscribeOptions::default(), move |sample| {
+        .declare_subscriber(DATA_KEY)
+        .callback(move |sample| {
             received_cb.lock().unwrap().push(Received {
-                kind: sample.kind,
-                payload: sample.payload.to_vec(),
+                kind: sample.kind(),
+                payload: sample.payload().to_bytes().into_owned(),
             });
         })
-        .expect("acceptor declares the subscriber");
+        .await
+        .expect("the answerer declares the subscriber");
     let seen_queries: Arc<StdMutex<Vec<SeenQuery>>> = Arc::new(StdMutex::new(Vec::new()));
     let seen_query_cb = Arc::clone(&seen_queries);
-    let _queryable = session_acc
-        .declare_queryable(
-            QUERY_KEY,
-            QueryableOptions::default(),
-            move |_view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                // R311y501 — record what the query CARRIED, so the body ->
-                // query-value forwarding can be asserted on the far side of a
-                // real wire hop rather than at the builder.
-                seen_query_cb.lock().unwrap().push(SeenQuery {
-                    payload: _view.payload.map(<[u8]>::to_vec),
-                    encoding: _view
-                        .encoding
-                        .map(|parts| encoding_to_mime(&EncodingHint::of(parts))),
-                });
-                // R311y501 — reply with the FULL stored-value metadata rather
-                // than a bare payload, so the GET exercises the whole rendering
-                // path the zenoh REST plugin has: the encoding selects the
-                // `value` branch (`text/plain` -> a bare JSON string, where the
-                // default `zenoh/bytes` would render base64), and the timestamp
-                // must come back as zenoh's `<ntp64>/<zid-hex>`. Both travel the
-                // real wire (inner MsgPut E- and T-flags), so this is an
-                // end-to-end proof of the decode, not just of the renderer.
-                out.send(wz_session_core::query_sink::AnswerParts::keyed_stamped(
-                    QUERY_KEY,
-                    REPLY_PAYLOAD,
-                    Some((&EncodingHint::TEXT_PLAIN).into()),
-                    (&TimestampHint::new(REPLY_TS_TIME, REPLY_TS_ZID).unwrap()).into(),
-                ))
-                .unwrap();
-            },
-        )
-        .expect("acceptor declares the queryable");
-    let session_acc_drive = session_acc.clone();
-    let drive_acc = drive_session_until_terminal(
-        &mut opened_acc.inbound,
-        &opened_acc.actions,
-        &mut opened_acc.engine,
-        None,
-        &opened_acc.clock,
-        &timeouts,
-        move |event| session_acc_drive.dispatch_iteration_event(event),
-    );
+    let queryable = session_acc
+        .declare_queryable(QUERY_KEY)
+        .await
+        .expect("the answerer declares the queryable");
+    let answer = tokio::spawn(async move {
+        let stamp = Timestamp::new(
+            NTP64(REPLY_TS_TIME),
+            TimestampId::try_from(REPLY_TS_ZID).expect("an id of three bytes"),
+        );
+        while let Ok(query) = queryable.recv_async().await {
+            // R311y501 — record what the query CARRIED, so the body ->
+            // query-value forwarding is asserted on the far side of a real
+            // wire hop rather than at the builder.
+            seen_query_cb.lock().unwrap().push(SeenQuery {
+                payload: query.payload().map(|p| p.to_bytes().into_owned()),
+                encoding: query.encoding().map(ToString::to_string),
+            });
+            // R311y501 — reply with the FULL stored-value metadata, so the GET
+            // exercises the whole rendering path: the encoding selects the
+            // `value` branch (`text/plain` -> a bare JSON string, where the
+            // default `zenoh/bytes` would render base64), and the timestamp
+            // must come back as zenoh's `<ntp64>/<zid-hex>`.
+            query
+                .reply(QUERY_KEY, REPLY_PAYLOAD)
+                .encoding(Encoding::TEXT_PLAIN)
+                .timestamp(stamp)
+                .await
+                .expect("the answerer replies");
+        }
+    });
 
-    // ── BRIDGE session: drives HTTP-originated query/publish. serve_on runs the
-    //    HTTP accept loop on a spawned task (its per-connection handlers use
-    //    Send session clones); the drive loop runs on this task.
-    let observer_bridge = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-        ApplicationLayerObserver::new(),
-    ));
-    let session_bridge = TokioSession::new(
-        opened_bridge.actions.clone(),
-        observer_bridge,
-        Arc::new(opened_bridge.clock),
-    );
-    let serve = tokio::spawn(wz_rest::serve_on(
-        http_listener,
-        session_bridge.clone(),
-        vec![0x01; 4],
-    ));
-    let session_bridge_drive = session_bridge.clone();
-    let drive_bridge = drive_session_until_terminal(
-        &mut opened_bridge.inbound,
-        &opened_bridge.actions,
-        &mut opened_bridge.engine,
-        None,
-        &opened_bridge.clock,
-        &timeouts,
-        move |event| session_bridge_drive.dispatch_iteration_event(event),
-    );
+    // ── BRIDGE session: serves HTTP-originated get/put/delete.
+    let serve = tokio::spawn(wz_rest::serve_on(http_listener, session_bridge.clone()));
 
     let received_scn = Arc::clone(&received);
     let scenario = async move {
-        // 1. PUT until the remote subscriber records the Put (proves codec-push
-        //    over the wire). Re-PUT absorbs DeclSubscriber propagation latency.
+        // 1. PUT until the remote subscriber records the Put. Re-PUT absorbs
+        //    the subscriber declaration's propagation.
         let put_req = format!(
             "PUT /{DATA_KEY} HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n",
             PUT_BODY.len()
@@ -266,7 +199,7 @@ async fn rest_bridge_put_get_delete_traverse_the_wire() {
                     .lock()
                     .unwrap()
                     .iter()
-                    .any(|r| matches!(r.kind, SampleKind::Put) && r.payload == PUT_BODY)
+                    .any(|r| r.kind == SampleKind::Put && r.payload == PUT_BODY)
                 {
                     put_ok = true;
                     break 'put;
@@ -279,8 +212,8 @@ async fn rest_bridge_put_get_delete_traverse_the_wire() {
             "the PUT payload reached the remote subscriber over the wire"
         );
 
-        // 2. GET until the JSON body carries the remote queryable's reply (proves
-        //    query + wire ResponseFinal completion).
+        // 2. GET until the JSON body carries the remote queryable's reply: the
+        //    query crossed the wire and its end came back.
         let get_req = format!("GET /{QUERY_KEY} HTTP/1.1\r\nHost: x\r\n\r\n");
         let reply_str = std::str::from_utf8(REPLY_PAYLOAD).unwrap();
         let mut got = None;
@@ -329,7 +262,7 @@ async fn rest_bridge_put_get_delete_traverse_the_wire() {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|r| matches!(r.kind, SampleKind::Del))
+                .any(|r| r.kind == SampleKind::Delete)
             {
                 del_ok = true;
                 break;
@@ -354,8 +287,8 @@ async fn rest_bridge_put_get_delete_traverse_the_wire() {
 
         // 5. R311y501 — a GET BODY is forwarded to the queryable as the query
         //    VALUE, with its Content-Type as the encoding. Asserted on what the
-        //    REMOTE queryable saw, so a builder-only capture (the `query-value`
-        //    wire gate being off would elide it) cannot satisfy this.
+        //    REMOTE queryable saw, so a value the builder kept and the wire lost
+        //    cannot satisfy this.
         const QUERY_BODY: &str = "selector-body-payload";
         let body_req = format!(
             "GET /{QUERY_KEY} HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\n\
@@ -398,11 +331,10 @@ async fn rest_bridge_put_get_delete_traverse_the_wire() {
         );
     };
 
-    tokio::select! {
-        _ = drive_acc => panic!("acceptor drive loop ended unexpectedly"),
-        _ = drive_bridge => panic!("bridge drive loop ended unexpectedly"),
-        _ = scenario => {}
-    }
+    tokio::time::timeout(Duration::from_secs(120), scenario)
+        .await
+        .expect("the scenario ended within its bound");
 
     serve.abort();
+    answer.abort();
 }
