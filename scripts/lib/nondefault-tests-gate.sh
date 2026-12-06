@@ -1229,6 +1229,8 @@ session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_hist
     # A node's traffic policy installed on its router (`interceptors`): what a face reads judged by
     # the ingress rules before it is routed, what the router sends on a face by the egress rules.
     "wz-capi-coop|hook|router,interceptors|tests::router_role::node_traffic_policy::"
+    # A node refused the key ids every node shares and a key-wire form other than `declared`.
+    "wz-capi-coop|hook|router,shared-key-ids|tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused"
     # A router's plan opens the session as a node (`CoopConfig::node`), a client's as none, and a
     # node's plan that asks its router for what it does not carry yet is refused by name; with
     # `routing-namespace` a namespace is one of those asks.

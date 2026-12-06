@@ -49,6 +49,19 @@ fn hub_config() -> CoopConfig {
     }
 }
 
+/// [`hub_config`] stating a router node (`CoopConfig::node`): the session routes from its open.
+fn node_config() -> CoopConfig {
+    CoopConfig {
+        whatami: WhatAmI::Router,
+        node: Some(crate::NodeAsk {
+            south: wz_session_core::region_partition::SouthPartition::Auto,
+            timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+            runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+        }),
+        ..hub_config()
+    }
+}
+
 /// `engine`, opened on [`hub_config`], handed to the world, with the endpoint it is bound to.
 fn handed_hub(sim: &Sim, engine: crate::EngineHold<IpEngine>) -> (HandedSession, String) {
     let endpoint = engine.listening().pop().expect("one port is bound");
@@ -283,16 +296,7 @@ fn a_put_one_face_reads_is_routed_to_the_face_that_declared_its_key() {
 fn a_session_that_states_a_node_routes_from_its_open() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let node = CoopConfig {
-            whatami: WhatAmI::Router,
-            node: Some(crate::NodeAsk {
-                south: wz_session_core::region_partition::SouthPartition::Auto,
-                timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
-                runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
-            }),
-            ..hub_config()
-        };
-        let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node));
+        let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
         let b = client(&sim, 3, 0xb2, &hub_at);
         let c = client(&sim, 4, 0xc3, &hub_at);
         sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
@@ -2427,14 +2431,8 @@ mod node_traffic_policy {
     fn heard_through_node(seed: u64, policy: Option<InterceptorConfig>) -> [Vec<Vec<u8>>; 2] {
         let sim = Sim::new(seed);
         let node = CoopConfig {
-            whatami: WhatAmI::Router,
-            node: Some(crate::NodeAsk {
-                south: wz_session_core::region_partition::SouthPartition::Auto,
-                timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
-                runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
-            }),
             traffic_policy: policy,
-            ..hub_config()
+            ..node_config()
         };
         let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node));
         let b = client(&sim, 3, 0xb2, &hub_at);
@@ -2503,4 +2501,53 @@ mod node_traffic_policy {
             );
         });
     }
+}
+
+/// A node is refused the key ids every node shares, and a key-wire form other than `declared`,
+/// before anything is bound (`OpenError::NodeKeyIds`): its router reads and writes its faces'
+/// keys as upstream names them and holds no copy of the dictionary. The CONTROLS are the same node
+/// opened with neither, and the same dictionary handed to the hub that states no node, each of
+/// which opens. Turned red by an open that admits either on a node (`CoopEngine::assemble`).
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn a_node_handed_shared_key_ids_or_another_key_form_is_refused() {
+    use crate::{OpenError, OpenKeyIds};
+    use wz_session_core::policy::{KeyWireForm, SessionPolicy};
+    use wz_session_core::shared_key_ids::KeyIds;
+
+    let sim = Sim::new(super::sim::SEEDS[0]);
+    let open = |config: CoopConfig, form: KeyWireForm, ids: bool| {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_key_wire_form(form)
+            .expect("a host build allows every value of the key-wire form");
+        let key_ids = if ids {
+            OpenKeyIds::shared(Arc::new(
+                KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary"),
+            ))
+        } else {
+            OpenKeyIds::none()
+        };
+        sim.open_ip_keyed(hub_host(), config, policy, key_ids).err()
+    };
+    assert_eq!(
+        open(node_config(), KeyWireForm::Declared, false),
+        None,
+        "CONTROL: the node with neither opens"
+    );
+    assert_eq!(
+        open(hub_config(), KeyWireForm::Declared, true),
+        None,
+        "CONTROL: the dictionary on a session that states no node"
+    );
+    assert_eq!(
+        open(node_config(), KeyWireForm::Declared, true),
+        Some(OpenError::NodeKeyIds),
+        "a dictionary"
+    );
+    assert_eq!(
+        open(node_config(), KeyWireForm::Literal, false),
+        Some(OpenError::NodeKeyIds),
+        "the literal form"
+    );
 }

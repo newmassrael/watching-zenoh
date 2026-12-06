@@ -200,7 +200,11 @@ any session. A node's traffic policy (`access_control`, `downsampling`, `low_pas
 reads reaches the router and not the session's receive, so the router's ingress rules judge it
 before it is routed, and the router's egress rules judge what it sends on each face, which the
 node's links then give no gate of their own (`CoopConfig::link_traffic_policy`), so a message
-leaving a node is judged once; `tests::router_role::node_traffic_policy::` runs it. The size
+leaving a node is judged once; `tests::router_role::node_traffic_policy::` runs it. A node is
+refused the key ids every node shares, and a key-wire form other than `declared`, by the engine's
+open whoever opens it (`OpenError::NodeKeyIds`, `Z_EINVAL` through `z_open`), as the tokio
+engine's node refuses them: its router resolves a key in the spaces its faces declared and holds
+no copy of the dictionary, so a peer's id of it would be routed nowhere. The size
 case `capic-router-node-coop` stands beside `capic-router-node` in the
 router's swap (`deploy/engine_swap_perf.json`, a build marked `beside`, which the swap's cells do
 not judge), under the tokio node's budget as its ceiling until it is read.
