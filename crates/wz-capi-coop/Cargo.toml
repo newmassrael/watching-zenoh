@@ -439,8 +439,8 @@ gossip = [
 # stamps (`timestamping`): zenoh's default document enables timestamping for a router
 # (`wz-node-time`'s `TimestampingEnabled::default`), so a router without one would refuse the
 # document it is opened with by default. Its link-state names this node where its ports are
-# reached from another host (`wz-host-net`'s reading of an unspecified port), the list a Hello
-# names, as upstream's network asks its runtime for that one list.
+# reached from another host (`host-locators`), the list a Hello names, as upstream's network asks
+# its runtime for that one list.
 router = [
     "std",
     "threads",
@@ -449,7 +449,7 @@ router = [
     "dep:wz-router-core",
     "dep:wz-routing-graph",
     "dep:wz-node-time",
-    "dep:wz-host-net",
+    "host-locators",
     "wz-router-core/router",
     "wz-router-core/pubsub-put",
     "wz-router-core/pubsub-delete",
