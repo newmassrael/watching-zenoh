@@ -61,6 +61,7 @@ configs/zenoh-pico_defconfig merge=wz-derived
 configs/zenoh_defconfig merge=wz-derived
 crates/wz-conformance-build/src/items_generated.rs merge=wz-derived
 crates/wz-conformance-build/statement_vectors.json merge=wz-derived
+crates/wz-host-sync/src/limits_generated.rs merge=wz-derived
 crates/wz-session-core/src/caps_binding_generated.rs merge=wz-derived
 crates/wz-session-core/src/caps_generated.rs merge=wz-derived
 crates/wz-session-core/src/feature_bits_generated.rs merge=wz-derived
