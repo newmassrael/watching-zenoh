@@ -20,6 +20,7 @@
 //! stripped build connects when nothing has shown it.
 #![cfg(all(feature = "engine-tokio", not(feature = "peer")))]
 
+use crate::opened::Opened;
 use std::collections::BTreeSet;
 use std::ffi::{c_void, CStr, CString};
 use std::io::{BufRead, BufReader};
@@ -30,8 +31,8 @@ use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
     z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_sample_t, z_moved_config_t,
-    z_moved_session_t, z_moved_subscriber_t, z_owned_bytes_t, z_owned_closure_sample_t,
-    z_owned_config_t, z_owned_session_t, z_owned_subscriber_t, z_view_keyexpr_t, z_view_string_t,
+    z_moved_subscriber_t, z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t,
+    z_owned_session_t, z_owned_subscriber_t, z_view_keyexpr_t, z_view_string_t,
 };
 use wz_capi_c::bytes::z_bytes_copy_from_str;
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
@@ -39,7 +40,7 @@ use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 use wz_capi_c::put::{z_put, z_put_options_default, z_put_options_t};
 use wz_capi_c::result::Z_OK;
 use wz_capi_c::sample::{z_keyexpr_as_view_string, z_sample_keyexpr};
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::string::{z_string_data, z_string_len, z_view_string_loan};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber, z_undeclare_subscriber};
 use wz_runtime_tokio_test_support::free_port;
@@ -64,7 +65,7 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, ctx: *mut c_voi
 
 /// A config with the given `(key, json5)` entries, opened; the code `z_open` returned and the
 /// session it made.
-unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
+unsafe fn open_with(entries: &[(&str, String)]) -> (i8, Opened) {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in entries {
@@ -83,7 +84,7 @@ unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
         (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
         std::ptr::null(),
     );
-    (code, session)
+    (code, Opened::new(session))
 }
 
 fn listener_binary() -> std::path::PathBuf {
@@ -205,7 +206,7 @@ fn a_client_only_build_publishes_to_a_listener_and_hears_from_it() {
         let mut sub: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&session),
+                z_session_loan(&*session),
                 &mut sub,
                 z_view_keyexpr_loan(&view),
                 (&mut closure as *mut z_owned_closure_sample_t).cast::<z_moved_closure_sample_t>(),
@@ -229,8 +230,8 @@ fn a_client_only_build_publishes_to_a_listener_and_hears_from_it() {
         z_undeclare_subscriber(
             (&mut sub as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>(),
         );
-        z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-        z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+        drop(session);
         assert!(
             heard_from_listener,
             "the client never heard the listener's publication"

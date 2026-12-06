@@ -10,7 +10,7 @@
 
 use super::limit;
 
-/// The default of a limit a zenoh preset opens upstream's own document at (`zenoh_build`):
+/// The default of a limit in a zenoh preset's build (`zenoh_build`, `zenoh_preset`):
 /// `zenoh` in a session core built with `limits-zenoh`, else the declared `own`.
 const fn zenoh_or(zenoh: usize, own: usize) -> usize {
     if cfg!(feature = "limits-zenoh") {
@@ -60,6 +60,10 @@ pub(super) const MAX_DECLARED_KEYEXPRS: usize =
 pub(super) const HELD_SESSIONS: usize = limit(option_env!("WZ_LIMIT_HELD_SESSIONS"), 4);
 pub(super) const CALLBACK_THREADS: usize = limit(option_env!("WZ_LIMIT_CALLBACK_THREADS"), 8);
 pub(super) const ENGINE_ROWS: usize = limit(option_env!("WZ_LIMIT_ENGINE_ROWS"), 256);
+// A zenoh preset's build (`limits-zenoh`, the zenoh-c ABI's `os-host`) takes its
+// `zenoh_preset` value: upstream has no such bound.
+pub(super) const HOST_THREADS: usize =
+    limit(option_env!("WZ_LIMIT_HOST_THREADS"), zenoh_or(1024, 64));
 pub(super) const HELD_SAMPLES: usize = limit(option_env!("WZ_LIMIT_HELD_SAMPLES"), 18);
 pub(super) const HELD_REPLIES: usize = limit(option_env!("WZ_LIMIT_HELD_REPLIES"), 18);
 pub(super) const HELD_QUERIES: usize = limit(option_env!("WZ_LIMIT_HELD_QUERIES"), 18);

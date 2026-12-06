@@ -9,21 +9,23 @@
 //! unicast link and fails its open when none comes up, which a group never does. Both refusals
 //! happen before a socket is opened, so these legs need no multicast route and run everywhere.
 //! A group in `listen/endpoints` is the joined one, and is witnessed against zenohd by
-//! `zenoh_c_peer_multicast_on_wz_capi.rs` in Layer M.
+//! `zenoh_c_peer_multicast_on_wz_capi.rs` in Layer M. The refusals are the open plan's, which
+//! both engines read, so they hold on the cooperative one wherever it opens a peer.
 
-#![cfg(feature = "engine-tokio")]
+#![cfg(any(feature = "engine-tokio", feature = "peer"))]
 
+use crate::opened::Opened;
 use std::ffi::CString;
 
-use wz_capi_c::abi::{z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t};
+use wz_capi_c::abi::{z_moved_config_t, z_owned_config_t, z_owned_session_t};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::result::{Z_ENETWORK, Z_OK};
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan_mut};
 
 /// A group no test joins.
 const GROUP: &str = "udp/224.0.0.227:7455";
 
-unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
+unsafe fn open_with(entries: &[(&str, String)]) -> (i8, Opened) {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in entries {
@@ -40,15 +42,16 @@ unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
         (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
         std::ptr::null(),
     );
-    (rc, session)
+    (rc, Opened::new(session))
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 /// A peer that would dial `connect`, listening on nothing and scouting for nothing.
+#[cfg(any(feature = "engine-tokio", feature = "listen-in-background"))]
 fn peer_dialling(connect: &str) -> Vec<(&'static str, String)> {
     vec![
         ("mode", "\"peer\"".to_owned()),
@@ -75,6 +78,11 @@ fn unanswered() -> String {
 /// The first leg is a peer told to dial an endpoint nothing answers, which opens: a peer dials
 /// in the background. Without the refusal the group is dropped and the same peer opens, which
 /// reds the second leg.
+///
+/// The cooperative engine opens such a peer under its `listen-in-background` policy alone: a
+/// build without it dials an endpoint that does not answer until the endpoint does, as
+/// zenoh-pico's peer does, so the control leg would wait for good.
+#[cfg(any(feature = "engine-tokio", feature = "listen-in-background"))]
 #[test]
 fn a_peer_told_to_dial_a_group_fails_its_open() {
     let other = unanswered();

@@ -20,15 +20,16 @@
 #![cfg(target_os = "linux")]
 #![cfg(feature = "scout")]
 
+use crate::opened::Opened;
 use std::ffi::CString;
 use std::net::Ipv4Addr;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use wz_capi_c::abi::{z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t};
+use wz_capi_c::abi::{z_moved_config_t, z_owned_config_t, z_owned_session_t};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::result::{Z_ENETWORK, Z_OK};
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan_mut};
 
 /// A group of this file's own, apart from the ones `scouting_open.rs` and `session_roles.rs`
 /// use: the receiver must meet only the Scouts of the session the test opens.
@@ -41,7 +42,7 @@ fn group(n: u16) -> (Ipv4Addr, u16, String) {
 }
 
 /// Open with `entries` inserted as json5 values, returning the result code and the session.
-unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
+unsafe fn open_with(entries: &[(&str, String)]) -> (i8, Opened) {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in entries {
@@ -58,12 +59,12 @@ unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
         (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
         std::ptr::null(),
     );
-    (rc, session)
+    (rc, Opened::new(session))
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 /// An owned socket descriptor, closed on every return.

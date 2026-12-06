@@ -26,6 +26,7 @@
 
 #![cfg(all(feature = "peer", feature = "query", feature = "queryable"))]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -38,9 +39,7 @@ use wz_capi_c::abi::{
     z_owned_queryable_t, z_owned_session_t, z_owned_subscriber_t, z_view_keyexpr_t,
     Z_SAMPLE_KIND_DELETE,
 };
-use wz_capi_c::abi::{
-    z_moved_bytes_t, z_moved_closure_sample_t, z_moved_config_t, z_moved_session_t,
-};
+use wz_capi_c::abi::{z_moved_bytes_t, z_moved_closure_sample_t, z_moved_config_t};
 use wz_capi_c::bytes::z_bytes_copy_from_str;
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::get::{z_closure_reply, z_get, z_get_options_default, z_get_options_t};
@@ -55,7 +54,7 @@ use wz_capi_c::query::{
 };
 use wz_capi_c::result::Z_OK;
 use wz_capi_c::sample::z_sample_kind;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{
     z_closure_sample, z_declare_subscriber, z_subscriber_options_t, z_undeclare_subscriber,
 };
@@ -75,7 +74,7 @@ unsafe extern "C" fn on_sample_count(_sample: *const z_loaned_sample_t, ctx: *mu
 
 use wz_runtime_tokio_test_support::free_port;
 
-unsafe fn open_role(port: u16, key: &str) -> z_owned_session_t {
+unsafe fn open_role(port: u16, key: &str) -> Opened {
     let key = CString::new(key).unwrap();
     let value = CString::new(format!("[\"tcp/127.0.0.1:{port}\"]")).unwrap();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -105,14 +104,14 @@ unsafe fn open_role(port: u16, key: &str) -> z_owned_session_t {
         ),
         Z_OK
     );
-    session
+    Opened::new(session)
 }
 
-unsafe fn open_listen(port: u16) -> z_owned_session_t {
+unsafe fn open_listen(port: u16) -> Opened {
     open_role(port, "listen/endpoints")
 }
 
-unsafe fn open_connect(port: u16) -> z_owned_session_t {
+unsafe fn open_connect(port: u16) -> Opened {
     open_role(port, "connect/endpoints")
 }
 
@@ -253,9 +252,9 @@ fn settle(hits: &Arc<AtomicUsize>, want: usize, settle_for: Duration) -> usize {
     hits.load(Ordering::SeqCst)
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 /// THE leg. A listener holding TWO peer faces publishes with upstream's default
@@ -457,7 +456,7 @@ fn an_in_process_get_reaches_this_sessions_own_queryable_exactly_once_across_two
         // can answer its own session's get.
         assert_eq!(
             z_declare_queryable(
-                z_session_loan(&listener),
+                z_session_loan(&*listener),
                 &mut qbl,
                 z_view_keyexpr_loan(&view),
                 (&mut qclosure as *mut z_owned_closure_query_t).cast::<z_moved_closure_query_t>(),
@@ -480,7 +479,7 @@ fn an_in_process_get_reaches_this_sessions_own_queryable_exactly_once_across_two
         );
         assert_eq!(
             z_get(
-                z_session_loan(&listener),
+                z_session_loan(&*listener),
                 z_view_keyexpr_loan(&view),
                 std::ptr::null(),
                 (&mut rclosure as *mut z_owned_closure_reply_t).cast::<z_moved_closure_reply_t>(),
@@ -669,7 +668,7 @@ fn a_delete_reaches_this_sessions_own_subscriber_as_a_del() {
         assert_eq!(opts.allowed_destination, ZC_LOCALITY_ANY);
         assert_eq!(
             z_delete(
-                z_session_loan(&listener),
+                z_session_loan(&*listener),
                 z_view_keyexpr_loan(&view),
                 &mut opts as *mut z_delete_options_t,
             ),
@@ -746,7 +745,7 @@ fn a_session_local_get_is_answered_here_and_not_sent_to_the_peer() {
         gopts.allowed_destination = ZC_LOCALITY_SESSION_LOCAL;
         assert_eq!(
             z_get(
-                z_session_loan(&listener),
+                z_session_loan(&*listener),
                 z_view_keyexpr_loan(&view),
                 std::ptr::null(),
                 (&mut rclosure as *mut z_owned_closure_reply_t).cast::<z_moved_closure_reply_t>(),

@@ -299,13 +299,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// way as `accept_pending` admits, and let them go once fewer are
     /// (`LinkSupervisor::hold_ports`): a connection past the handshakes waits on its port until
     /// one ends, rather than be taken and closed unread, as zenoh-pico's accept task takes no
-    /// connection while it runs a handshake. Asked before connections are taken and before each
-    /// wait, so a handshake that ended between them lets the ports go for the next. Whether the
-    /// ports are held.
+    /// connection while it runs a handshake. Under the session's `accept-pending-close` policy
+    /// the ports are never held: a connection past the handshakes is taken and closed unread
+    /// (`Self::take_face`), as zenoh closes a link past `accept_pending`
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `tracing::trace!("Closing link for preventing potential DoS: {}", link);`). Asked before
+    /// connections are taken and before each wait, so a handshake that ended between them lets
+    /// the ports go for the next. A client's ports are held for its whole life: its listener is
+    /// bound and serves nobody, as zenoh's client routes over the one face it dialled
+    /// (`zenoh/src/net/routing/hat/client/mod.rs` @
+    /// `debug_assert_eq!(self.owned_faces(ctx.tables).count(), 1);`). Whether the ports are held.
+    ///
+    /// Out of line: every wait asks it, and a turn and a read's wait each took a copy of its walk
+    /// of the faces.
+    #[inline(never)]
     pub(super) fn hold_ports_while_handshaking(&mut self) -> bool {
-        let full = self.handshakes_full();
-        self.engine.transport.links.hold_ports(full);
-        full
+        let held = self.engine.config.whatami == WhatAmI::Client
+            || (self.handshakes_full() && !self.engine.policy.accept_pending_close());
+        self.engine.transport.links.hold_ports(held);
+        held
     }
 
     /// Whether the table holds as many faces as `max_faces` admits beside the dial role's, a place

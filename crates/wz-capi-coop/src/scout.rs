@@ -213,6 +213,27 @@ pub fn survey_until<S: MulticastSocket + ReadableAmong, C: ClockSource>(
     );
 }
 
+/// [`survey`] that ends as well once `stop` answers true, looked at every [`STOP_LOOK_MS`] at
+/// least, between windows as within one: a survey for a session's life (its autoconnect), whose
+/// budget is none and which ends with the session.
+#[cfg(feature = "scout-survey")]
+pub fn survey_until<S: MulticastSocket + ReadableAmong, C: ClockSource>(
+    clock: &C,
+    ask: ScoutAsk,
+    sockets: AskSockets<'_>,
+    buffer: &mut [u8],
+    on_hello: impl FnMut(&ScoutedHello) -> bool,
+    stop: &dyn Fn() -> bool,
+) {
+    let members = survey_members::<S>(&ask, &sockets);
+    survey_over_until::<true, _>(&mut HostIo { members, clock }, ask, buffer, on_hello, stop);
+}
+
+/// The longest a survey that can be stopped ([`survey_until`]) goes without looking whether it is
+/// to stop: what the end of a session waits for its autoconnect at most.
+#[cfg(feature = "scout-survey")]
+pub const STOP_LOOK_MS: u32 = 100;
+
 /// What a survey's ask sockets are opened with beyond its ask, as zenoh's scout reads them from
 /// its config (`zenoh/src/api/scouting.rs` @ `Runtime::bind_ucast_port(iface, multicast_ttl).ok()`).
 #[cfg(feature = "scout-survey")]
@@ -341,6 +362,20 @@ fn survey_over(
     mut on_hello: impl FnMut(&ScoutedHello) -> bool,
     stopped: Option<&dyn Fn() -> bool>,
 ) {
+    survey_over_until::<false, _>(io, ask, buffer, on_hello, || false);
+}
+
+/// [`survey_over`] that ends as well once `stop` answers true, where it `STOPS`: a survey that
+/// cannot be stopped is built with no look at it at all.
+#[cfg(feature = "scout-survey")]
+fn survey_over_until<const STOPS: bool, F: Fn() -> bool>(
+    io: &mut dyn ScoutIo,
+    ask: ScoutAsk,
+    buffer: &mut [u8],
+    mut on_hello: impl FnMut(&ScoutedHello) -> bool,
+    stop: F,
+) {
+    let stopped = || STOPS && stop();
     // Read rounded up, as a window reads its start, so the budget is the least time it runs.
     let deadline_ms = io.now_us().div_ceil(1000).saturating_add(ask.budget_ms);
     let declined = Cell::new(false);
@@ -361,13 +396,13 @@ fn survey_over(
             });
             window.read_verdicts(ask.rx_verdicts);
             let mut record = Handing::new(&ask, &mut on_hello, &declined);
-            let mut until = UntilDeclined {
+            let mut until = UntilDeclined::<STOPS, _> {
                 io: &mut *io,
                 declined: &declined,
                 stopped,
             };
             window.run(&mut until, &mut record, buffer);
-            if declined.get() {
+            if declined.get() || stopped() {
                 return;
             }
         }
@@ -407,14 +442,14 @@ fn is_stopped(stopped: Option<&dyn Fn() -> bool>) -> bool {
 /// its `stopped` answers `true`, so the window ends after the round of reads it declined in;
 /// where `stopped` is given, no wait lasts longer than [`STOP_READ_MS`].
 #[cfg(feature = "scout-survey")]
-struct UntilDeclined<'i> {
+struct UntilDeclined<'i, const STOPS: bool, F> {
     io: &'i mut dyn ScoutIo,
     declined: &'i Cell<bool>,
     stopped: Option<&'i dyn Fn() -> bool>,
 }
 
 #[cfg(feature = "scout-survey")]
-impl ScoutIo for UntilDeclined<'_> {
+impl<const STOPS: bool, F: Fn() -> bool> ScoutIo for UntilDeclined<'_, STOPS, F> {
     fn send(&mut self, scout: &[u8]) -> bool {
         self.io.send(scout)
     }
@@ -486,6 +521,9 @@ impl<F: FnMut(&ScoutedHello) -> bool> HelloRecord for Handing<'_, F> {
         }
     }
 }
+
+#[cfg(feature = "scout-autoconnect")]
+pub mod autoconnect;
 
 // The tests run responders on threads of `std`.
 #[cfg(all(test, feature = "std", unix))]
