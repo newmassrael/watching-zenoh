@@ -318,7 +318,7 @@ router-connect-reconcile,transport-link-tcp,transport-link-tls,transport-unicast
     # every push. A lifecycle test added to the module is then reported
     # `unclaimed` by the census, which is the reminder to add its path here.
     "wz-runtime-tokio|hook|session-close-ingress,routing-peer,routing-router-hat,transport-link-tls|--test=session_close_query"
-    "wz-router-core|hook|router,session-close-ingress|router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other"
+    "wz-router-core|hook|router|router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other"
     # The heap node's grants, read from its declaration when it starts (`node_declaration::`), and
     # the verifier of the sealed commands it is sent (`lifecycle_seal::`): both modules are
     # `session-close-ingress`'s, and `transport-link-tls` rides along for the rule stated above the

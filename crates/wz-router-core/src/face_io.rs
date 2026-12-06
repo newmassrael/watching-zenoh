@@ -158,7 +158,7 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
     fn acknowledge_shm_slice(&self, band: usize);
 
     /// The session as the lifecycle close query orders it closed.
-    #[cfg(feature = "session-close-ingress")]
+    #[cfg(wz_close_ingress)]
     fn session_target(&self) -> &dyn wz_session_core::lifecycle_query::SessionTarget;
 
     /// The session as one admin `sessions[]` row, with the identity and the link weight the

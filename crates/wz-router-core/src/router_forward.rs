@@ -2487,9 +2487,9 @@ where
 #[derive(Clone)]
 struct JoinedLink<F: FaceIo> {
     primary: FaceId,
-    #[cfg(any(feature = "transport-shm", feature = "session-close-ingress"))]
+    #[cfg(any(feature = "transport-shm", wz_close_ingress))]
     actions: F,
-    #[cfg(not(any(feature = "transport-shm", feature = "session-close-ingress")))]
+    #[cfg(not(any(feature = "transport-shm", wz_close_ingress)))]
     actions: core::marker::PhantomData<F>,
 }
 
@@ -2524,13 +2524,13 @@ impl Drop for ReceivingLink {
 /// The sessions a router holds, as the lifecycle close query reads them: every
 /// registered face and every joined aggregated link. A close ends the session with a peer,
 /// which is every link to it.
-#[cfg(feature = "session-close-ingress")]
+#[cfg(wz_close_ingress)]
 // The engine's own face by default, so a host names the directory its router hands it bare.
 pub struct RouterSessionDirectory<F: FaceIo, L: RouterEngine> {
     tables: Arc<TablesCell<F, L>>,
 }
 
-#[cfg(feature = "session-close-ingress")]
+#[cfg(wz_close_ingress)]
 impl<F: FaceIo, L: RouterEngine> RouterSessionDirectory<F, L>
 where
     Tables<F, L>: Send + Sync,
@@ -2556,7 +2556,7 @@ where
     }
 }
 
-#[cfg(feature = "session-close-ingress")]
+#[cfg(wz_close_ingress)]
 /// Asked from any thread the lifecycle query runs on: a directory over a lock family that is not
 /// `Send` and `Sync` answers none.
 impl<F: FaceIo, L: RouterEngine> wz_session_core::lifecycle_query::SessionDirectory
@@ -4189,7 +4189,7 @@ impl<F: FaceIo, L: RouterEngine> Tables<F, L> {
 #[cfg(any(
     feature = "adminspace-router-linkstate",
     all(
-        feature = "session-close-ingress",
+        wz_close_ingress,
         feature = "routing-accept",
         feature = "router-connect-reconcile"
     )
@@ -4202,7 +4202,7 @@ pub(crate) struct TablesNet<F: FaceIo, L: RouterEngine> {
 #[cfg(any(
     feature = "adminspace-router-linkstate",
     all(
-        feature = "session-close-ingress",
+        wz_close_ingress,
         feature = "routing-accept",
         feature = "router-connect-reconcile"
     )
@@ -4837,7 +4837,7 @@ router_entry_points! { on_tables:
 
 // The views, and what is read through them, each holding the tokio engine's tables cell.
 router_entry_points! { cell on_tables:
-    #[cfg(feature = "session-close-ingress")]
+    #[cfg(wz_close_ingress)]
     fn lifecycle_directory(&self) -> RouterSessionDirectory<F, L>;
     #[cfg(feature = "adminspace-core")]
     fn sessions_view(&self) -> RouterSessionsView<F, L>;
@@ -4857,7 +4857,7 @@ router_entry_points! { cell on_tables:
 
 router_entry_points! { shared on_tables:
     #[cfg(all(
-        feature = "session-close-ingress",
+        wz_close_ingress,
         feature = "routing-accept",
         feature = "router-connect-reconcile"
     ))]
@@ -14848,7 +14848,7 @@ where
     /// A handle over the sessions this router holds, for the lifecycle queries to
     /// close them by (`wz_session_core::lifecycle_query`); see
     /// [`RouterSessionDirectory`].
-    #[cfg(feature = "session-close-ingress")]
+    #[cfg(wz_close_ingress)]
     pub fn lifecycle_directory(&self) -> RouterSessionDirectory<F, L> {
         RouterSessionDirectory {
             tables: Arc::clone(&self.fwd.tables),
@@ -14943,7 +14943,7 @@ where
     /// lifecycle open: the routers region's and each peers region's. A node
     /// advertised in any of them is a node an open can dial.
     #[cfg(all(
-        feature = "session-close-ingress",
+        wz_close_ingress,
         feature = "routing-accept",
         feature = "router-connect-reconcile"
     ))]
@@ -15598,9 +15598,9 @@ impl<
             joined_id,
             JoinedLink {
                 primary: primary_id,
-                #[cfg(any(feature = "transport-shm", feature = "session-close-ingress"))]
+                #[cfg(any(feature = "transport-shm", wz_close_ingress))]
                 actions: actions.clone(),
-                #[cfg(not(any(feature = "transport-shm", feature = "session-close-ingress")))]
+                #[cfg(not(any(feature = "transport-shm", wz_close_ingress)))]
                 actions: core::marker::PhantomData,
             },
         );
@@ -18611,7 +18611,7 @@ mod tests {
     /// across both tiers) and leaves another peer's session alone. The router
     /// remembers joined links only for this, so the second link is the case under
     /// test, and the control is the peer a close must not touch.
-    #[cfg(feature = "session-close-ingress")]
+    #[cfg(wz_close_ingress)]
     #[test]
     fn a_lifecycle_close_orders_every_link_to_the_peer_and_no_other() {
         use wz_session_core::lifecycle_query::{CloseOrder, SessionDirectory};

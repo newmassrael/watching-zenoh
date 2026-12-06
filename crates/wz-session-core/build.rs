@@ -74,6 +74,13 @@ fn main() {
         "cargo:interest_future={}",
         u8::from(on("CARGO_FEATURE_INTEREST_FUTURE"))
     );
+    // Whether this build answers the lifecycle verbs as a query (`lifecycle_query`, the condition
+    // of its module), which a router routes where the core answers them.
+    let lifecycle_query = on("CARGO_FEATURE_STORAGE_PROFILE")
+        && on("CARGO_FEATURE_SESSION_UNICAST")
+        && on("CARGO_FEATURE_SESSION_CLOSE_INGRESS")
+        && on("CARGO_FEATURE_ALLOC");
+    println!("cargo:session_close_ingress={}", u8::from(lifecycle_query));
     // Which default the limits that a zenoh preset takes upstream's value of were compiled with
     // (`limits-zenoh`, `caps_generated.rs`), for a C ABI crate's conformance statement.
     println!(

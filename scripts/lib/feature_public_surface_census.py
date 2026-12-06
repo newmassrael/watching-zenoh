@@ -1366,7 +1366,6 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "routing-interceptor-hotreload",
                 "routing-namespace",
                 "routing-token-tables",
-                "session-close-ingress",
                 "transport-fragmentation",
             }
         ),
@@ -2155,7 +2154,6 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "routing-interceptor-hotreload",
             "routing-namespace",
             "routing-token-tables",
-            "session-close-ingress",
             "transport-fragmentation",
         }
     ),

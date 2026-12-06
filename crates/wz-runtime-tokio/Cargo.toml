@@ -1821,7 +1821,6 @@ session-unicast-accept = ["wz-session-core/session-unicast-accept"]
 # `ring` (`lifecycle_seal`), so the verbs bring the verifier with them too.
 session-close-ingress = [
     "wz-session-core/session-close-ingress",
-    "wz-router-core/session-close-ingress",
     "wz-session-core/sealed-commands",
     "dep:toml",
     "dep:wz-command-seal",
