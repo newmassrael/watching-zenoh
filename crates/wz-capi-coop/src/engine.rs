@@ -754,8 +754,8 @@ pub struct CoopConfig<E = Vec<String>> {
     /// (zenoh's `transport/unicast/compression/enabled`, off by default): a link whose peer
     /// offered it too writes each batch behind a header of one byte, its payload lz4-compressed
     /// where that is shorter, and inflates each batch it reads. A build that sends only from the
-    /// slots its links lend (`tx-lend-only`) refuses it at the open
-    /// (`OpenError::CompressionLendOnly`). Always `None` in a build without
+    /// slots its links lend (`tx-lend-only`) refuses it at the open, as it does a group whose
+    /// profile compresses (`OpenError::CompressionLendOnly`). Always `None` in a build without
     /// `transport-compression`, whose [`SessionCompression`] has no value.
     pub compression: Option<SessionCompression>,
     /// The user-password authentication of the session's links (zenoh's
@@ -1547,10 +1547,10 @@ pub enum OpenError {
     /// engine does not carry, named with the feature that would carry it.
     #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
     TransportMode(UnsupportedCapability),
-    /// The config asks for compression ([`CoopConfig::compression`]) of a build that sends only
-    /// from the slots its links lend (`tx-lend-only`): a compressed batch is a copy built on the
-    /// heap, which that build does not take, so every frame of a link that compresses would be
-    /// refused.
+    /// The config asks for compression ([`CoopConfig::compression`], or a group whose profile
+    /// compresses) of a build that sends only from the slots its links lend (`tx-lend-only`): a
+    /// compressed batch is a copy built on the heap, which that build does not take, so every frame
+    /// of a link or a group that compresses would be refused.
     #[cfg(all(feature = "transport-compression", feature = "tx-lend-only"))]
     CompressionLendOnly,
     /// The config asks for more than one link to a peer ([`CoopConfig::max_links`]) and the host
@@ -11633,7 +11633,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
         admit_transport_mode(config.transport_mode)?;
         #[cfg(all(feature = "transport-compression", feature = "tx-lend-only"))]
-        if config.compression.is_some() {
+        if config.compression.is_some()
+            || config.groups.iter().any(|group| group.profile.compression)
+        {
             return Err(OpenError::CompressionLendOnly);
         }
         #[cfg(any(

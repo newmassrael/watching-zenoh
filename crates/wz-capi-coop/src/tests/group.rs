@@ -6337,7 +6337,7 @@ mod member_interest {
 /// group's send place in a batch of its own, the `BatchHeader` in front, as the group's data does.
 /// Turned red by a JOIN or a Close the send place sends bare (`SendPlace::send_unframed`), which
 /// the other member drops.
-#[cfg(feature = "transport-compression")]
+#[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
 #[test]
 fn a_member_of_a_compressing_group_hears_another_leave_before_its_lease() {
     use wz_session_core::wire_const::T_MID_CLOSE;
@@ -6378,6 +6378,93 @@ fn a_member_of_a_compressing_group_hears_another_leave_before_its_lease() {
         assert_eq!(departure, written, "compression {compression}");
         SessionDrive::close(&*first);
     }
+}
+
+/// Two members of a compressing group exchange a put, each of its batches behind the
+/// `BatchHeader`, and a put whose payload lz4 shortens crosses lz4-compressed (CONTROL: a put of
+/// a plain group crosses as it is written). Turned red by a group's data batch the send place
+/// offers bare (`SendPlace::offer_batch`), which the other member drops, or a read of the group
+/// that does not inflate what it reads.
+#[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
+#[test]
+fn a_put_crosses_a_compressing_group_compressed() {
+    use wz_session_core::compression::decompress_batch;
+    let payload = b"a group batch compresses this, ".repeat(24);
+    for compression in [false, true] {
+        let network = Arc::new(Network::default());
+        let config = |member| {
+            let mut config = member_config(member, GROUP);
+            for group in &mut config.groups {
+                group.profile.compression = compression;
+            }
+            config
+        };
+        let first = open_member(&network, 1, config(1)).expect("the first joins");
+        let second = open_member(&network, 2, config(2)).expect("the second joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+        let heard = subscribe(&second, "demo/group/**");
+
+        let since = network.datagrams.lock().unwrap().len();
+        put(&first, "demo/group/a", &payload);
+        eventually("the second member to hear the put", || {
+            heard.lock().unwrap().iter().any(|got| *got == payload)
+        });
+        let sent: Vec<Vec<u8>> = network.datagrams.lock().unwrap()[since..]
+            .iter()
+            .filter(|(member, _)| *member == 1)
+            .map(|(_, datagram)| datagram.clone())
+            .collect();
+        let carries = |datagram: &[u8]| {
+            datagram
+                .windows(payload.len())
+                .any(|window| window == payload.as_slice())
+        };
+        if compression {
+            assert!(
+                !sent.iter().any(|datagram| carries(datagram)),
+                "no batch of a compressing group carries the payload as it is written"
+            );
+            assert!(
+                sent.iter().any(|datagram| datagram.first() == Some(&0x01)
+                    && decompress_batch(datagram, 65_536).is_some_and(|batch| carries(&batch))),
+                "one batch carries the payload lz4-compressed behind its header"
+            );
+        } else {
+            assert!(
+                sent.iter().any(|datagram| carries(datagram)),
+                "CONTROL: a plain group's batch carries the payload as it is written"
+            );
+        }
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+}
+
+/// A build that sends only from the slots its links lend refuses a member whose group compresses,
+/// whose compressed copy of each batch it could not build, before its stack is asked to join, and
+/// opens one whose group does not (CONTROL). Turned red by an open that lets a compressing group
+/// through beside `tx-lend-only`.
+#[cfg(all(feature = "transport-compression", feature = "tx-lend-only"))]
+#[test]
+fn a_lend_only_build_refuses_a_member_of_a_compressing_group() {
+    let network = Arc::new(Network::default());
+    let mut config = member_config(1, GROUP);
+    for group in &mut config.groups {
+        group.profile.compression = true;
+    }
+    assert_eq!(
+        open_member(&network, 1, config).err(),
+        Some(OpenError::CompressionLendOnly)
+    );
+    assert!(
+        network.joined.lock().unwrap().is_empty(),
+        "the stack was asked to join nothing"
+    );
+    let plain =
+        open_member(&network, 2, member_config(2, GROUP)).expect("CONTROL: a plain group opens");
+    SessionDrive::close(&*plain);
 }
 
 /// A group of shared memory: one whose join says the session's transports on it are
