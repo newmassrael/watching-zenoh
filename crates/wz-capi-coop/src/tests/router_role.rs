@@ -33,21 +33,31 @@ fn host(last: u8) -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
 }
 
-/// A peer of the world on `10.0.0.2`, listening on a port the world's stack picks there and
-/// dialling nothing: handed to the world, with the endpoint it is bound to.
-fn hub(sim: &Sim) -> (HandedSession, String) {
-    let at = host(2);
-    let engine = sim.open_ip_on(
-        at,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            listen: vec![format!("tcp/{at}:0")],
-            ..client_config()
-        },
-    );
+/// The host the hub is on.
+fn hub_host() -> IpAddr {
+    host(2)
+}
+
+/// The configuration of a peer of the world on [`hub_host`], listening on a port the world's stack
+/// picks there and dialling nothing.
+fn hub_config() -> CoopConfig {
+    CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(0xa1),
+        listen: vec![format!("tcp/{}:0", hub_host())],
+        ..client_config()
+    }
+}
+
+/// `engine`, opened on [`hub_config`], handed to the world, with the endpoint it is bound to.
+fn handed_hub(sim: &Sim, engine: crate::EngineHold<IpEngine>) -> (HandedSession, String) {
     let endpoint = engine.listening().pop().expect("one port is bound");
     (sim.hand(engine), endpoint)
+}
+
+/// A peer of the world on [`hub_config`] under the policy its configuration resolves to.
+fn hub(sim: &Sim) -> (HandedSession, String) {
+    handed_hub(sim, sim.open_ip_on(hub_host(), hub_config()))
 }
 
 /// A client of the world on `10.0.0.{last}`, the node `id`, dialling `hub`.
@@ -1211,18 +1221,26 @@ mod routed_queries {
             .with_consolidation(ConsolidationMode::None)
     }
 
-    /// The routing session's get finds its own queryable and another node's: one reply of each,
-    /// the session's own answering once; once the session's queryable is undeclared the get finds
-    /// C's alone. C's reply is the control that the router asked the face. Turned red by a get
-    /// whose leg of the session's own queryables is dropped once it holds one on the router
-    /// (`CoopEngine::ask_legs`: "own" is missing), or a router that routes the session's get
-    /// back to the queryable it hosts for the session (`FaceRouter::local_get` asking the local
-    /// face: "own" answers twice).
+    /// The routing session's get finds its own queryable and another node's, under the session's
+    /// `local-queryable` policy, which has a get reach the session's own queryables with or
+    /// without the router: one reply of each, the session's own answering once; once the session's
+    /// queryable is undeclared the get finds C's alone. C's reply is the control that the router
+    /// asked the face. Turned red by a get whose leg of the session's own queryables is dropped
+    /// once it holds one on the router (`CoopEngine::ask_legs`: "own" is missing), or a router
+    /// that routes the session's get back to the queryable it hosts for the session
+    /// (`FaceRouter::local_get` asking the local face: "own" answers twice).
+    #[cfg(feature = "local-queryable")]
     #[test]
     fn the_routing_sessions_get_finds_its_own_queryable_and_another_nodes() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
-            let (hub, hub_at) = hub(&sim);
+            let config = hub_config();
+            let policy = crate::tests::delivering_locally(&config);
+            let (hub, hub_at) = handed_hub(
+                &sim,
+                sim.open_ip_keyed(hub_host(), config, policy, crate::OpenKeyIds::none())
+                    .expect("the session opens"),
+            );
             let c = client(&sim, 4, 0xc3, &hub_at);
             sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
             assert_eq!(hub.route_faces(), 1, "the router holds the face");

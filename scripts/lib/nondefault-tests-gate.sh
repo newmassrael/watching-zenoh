@@ -1215,8 +1215,9 @@ session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_hist
     # The router role (`router`, which brings `listen` and `threads`): the engine's router over the
     # faces clients dial a hub on in the simulated world, with the program's session as its local
     # face (`tests::router_role::`): its puts and subscribers, and, with the planes each module is
-    # built under, its queryables and gets, its tokens and liveliness, its matching and its faces.
-    "wz-capi-coop|hook|router,query,queryable,liveliness,liveliness-get,connectivity,get-to-peer|tests::router_role::"
+    # built under, its queryables and gets (`local-queryable` brings both, and a get of the
+    # session's own queryables), its tokens and liveliness, its matching and its faces.
+    "wz-capi-coop|hook|router,local-queryable,liveliness,liveliness-get,connectivity,get-to-peer|tests::router_role::"
     # The same suite in the form the C library ships for pico's single-threaded arm: no `threads`,
     # so the rows count their calls on the latch of one thread, a delivery is one flag and no read
     # task starts (`row_callback::OneThread`). The tests a read task or a second thread on one
