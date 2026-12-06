@@ -66,6 +66,7 @@
         "interest-future",
         "lease-expiry-close",
         "lifecycle-doors",
+        "link-admission",
         "link-udp",
         "listen-in-background",
         "liveliness",
