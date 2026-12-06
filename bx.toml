@@ -183,11 +183,11 @@ needed_by = ["Qz", "kit-size-delta"]
 # prints each machine's `lacks_tools=`). `needed_by` is a substring: a lane id that begins another
 # (`E` of `E6i`) asks the same tool of both.
 [tools.shellcheck]
-version_file = ".github/workflows/ci.yml"
+version_file = ".github/workflows/nightly.yml"
 version_pattern = 'SHELLCHECK_VERSION: *"?([0-9.]+)"?'
 path = "~/.local/bin/shellcheck"
 install = "PREFIX={prefix} bash scripts/install-shellcheck.sh --force"
-install_inputs = ["scripts/install-shellcheck.sh", ".github/workflows/ci.yml"]
+install_inputs = ["scripts/install-shellcheck.sh", ".github/workflows/nightly.yml"]
 prefix_file = "shellcheck"
 needed_by = ["--layer 0"]
 
