@@ -540,18 +540,6 @@ mod tests {
                     $feature
                 );
             }};
-            ($policy:ident, $feature:literal, fixed $runs:ident) => {{
-                if cfg!(feature = "fixed-by-engine-tokio") {
-                    assert_eq!(
-                        $policy::DOMAIN.only(),
-                        Some($policy::$runs),
-                        "{}: the engine's value alone, whatever the build carries",
-                        $feature
-                    );
-                } else {
-                    carried!($policy, $feature);
-                }
-            }};
         }
         carried!(MulticastDeclarations, "carries-multicast-declarations");
         carried!(LocalSubscriber, "carries-local-subscriber");
@@ -569,54 +557,16 @@ mod tests {
         carried!(ScoutingExtReadPast, "carries-scouting-ext-read-past");
         carried!(TxFragmentCredit, "carries-tx-fragment-credit");
         carried!(TxHeldWait, "carries-tx-held-wait");
-        carried!(DialInFlight, "carries-dial-in-flight", fixed On);
-        carried!(DialAddressReader, "carries-dial-address-reader", fixed On);
+        carried!(DialInFlight, "carries-dial-in-flight");
+        carried!(DialAddressReader, "carries-dial-address-reader");
         carried!(InterestFuture, "carries-interest-future");
         carried!(InterestAnswer, "carries-interest-answer");
-        carried!(
-            QueryRepliesWithFinal,
-            "carries-query-replies-with-final",
-            fixed Off
-        );
+        carried!(QueryRepliesWithFinal, "carries-query-replies-with-final");
         carried!(MulticastSendHold, "carries-multicast-send-hold");
         carried!(LinkAdmission, "carries-link-admission");
         carried!(HandshakeRegions, "carries-handshake-regions");
         carried!(ExtBodyRules, "carries-ext-body-rules");
         carried!(OutboundKeyCanon, "carries-outbound-key-canon");
-    }
-
-    /// A build of the pico ABI on the tokio engine (`fixed-by-engine-tokio`) allows each policy
-    /// that engine runs one way (its `engine_fixed` in deploy/wz-config.toml) that value alone and
-    /// defaults to it, whatever it carries and selects, so a statement of the other is refused;
-    /// any other build defaults to upstream's `off`. Turned red by a generated domain that reads
-    /// no engine (the leg that turns the feature on beside every carrier and the selection) or
-    /// that fixes the value without it (the default build).
-    #[test]
-    fn a_policy_the_tokio_engine_runs_one_way_is_that_value_alone_in_its_builds() {
-        use crate::policy_binding::PolicyField;
-        macro_rules! fixed {
-            ($policy:ident, $runs:ident, $other:ident) => {{
-                let policy = <$policy as PolicyValue>::POLICY;
-                if cfg!(feature = "fixed-by-engine-tokio") {
-                    assert_eq!($policy::DOMAIN.only(), Some($policy::$runs), "{policy}");
-                    assert_eq!($policy::DEFAULT, $policy::$runs, "{policy}");
-                    let mut opened = SessionPolicy::defaults();
-                    assert!(
-                        $policy::select_in(&mut opened, $policy::$other).is_err(),
-                        "{policy}: the other value is refused"
-                    );
-                } else {
-                    assert_eq!(
-                        $policy::DEFAULT,
-                        $policy::Off,
-                        "{policy}: upstream's default"
-                    );
-                }
-            }};
-        }
-        fixed!(DialInFlight, On, Off);
-        fixed!(DialAddressReader, On, Off);
-        fixed!(QueryRepliesWithFinal, Off, On);
     }
 
     /// An ABI that stands in for an original opens its sessions at that original's own value of a

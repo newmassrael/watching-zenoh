@@ -218,16 +218,6 @@ KINDS = ("foreign",)
 #: the reason that is correct. `paths` must EQUAL the files whose prose names
 #: it; `owner` is required for `foreign` and must itself be live in non-prose.
 ABSENT: dict[str, tuple[str, str | None, tuple[str, ...]]] = {
-    # The dlopen flag that keeps two `z_*` symbol sets apart. The loader is
-    # reached through the crate, which is what the lockfile carries.
-    "RTLD_LOCAL": (
-        "foreign",
-        "libloading",
-        (
-            "scripts/lib/crossimpl_corpus.py",
-            "scripts/lib/prose_named_identifier_gate.py",
-        ),
-    ),
     # sce-codegen's own environment variable, read by a program this tree runs
     # and never by this tree.
     "SCE_WORKSPACE_ROOT": (
