@@ -515,7 +515,9 @@ fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
 /// session no look at each step. CONTROL: one take a put at least. Turned red by a datagram port
 /// asked at every step (`DatagramPort::asked_when_ready` false), which keeps every read off its
 /// kept set.
-#[cfg(feature = "udp-listen")]
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(all(feature = "udp-listen", not(wz_owners)))]
 #[test]
 fn a_udp_listeners_quiet_face_is_waited_for_on_the_kept_set() {
     let (kept, takes) = kept_waits_over_puts("udp/127.0.0.1:0");
@@ -527,10 +529,12 @@ fn a_udp_listeners_quiet_face_is_waited_for_on_the_kept_set() {
 }
 
 /// The puts of [`kept_waits_over_puts`].
+#[cfg(not(wz_owners))]
 const KEPT_PUTS: usize = 40;
 
 /// The waits a listener on `listen` made on its kept set, and the takes of its pump, over
 /// [`KEPT_PUTS`] puts of one client, each its own batch and each heard before the next.
+#[cfg(not(wz_owners))]
 fn kept_waits_over_puts(listen: &str) -> (usize, usize) {
     let (listener, endpoint) = listening(|config| {
         config.listen = vec![listen.to_owned()];
@@ -742,7 +746,9 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
 /// (`DatagramFlow::waits_for_buffer`), a port that names its socket meanwhile
 /// (`DatagramPort::input_wait`), or a pass on the kept set that does not give way for it
 /// (`CoopEngine::pass_on_kept`): the port is then asked only once the bound is spent.
-#[cfg(feature = "udp-listen")]
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(all(feature = "udp-listen", not(wz_owners)))]
 #[test]
 fn a_udp_source_arriving_during_a_quiet_read_is_taken_at_once() {
     let arrival = connection_arriving_during_a_quiet_read("udp/127.0.0.1:0");
@@ -761,6 +767,7 @@ fn a_udp_source_arriving_during_a_quiet_read_is_taken_at_once() {
 /// What a listener's quiet reads did while a second client dialled it
 /// ([`connection_arriving_during_a_quiet_read`]): the waits that ended with nothing found and
 /// with something, those that spent the read's bound, and the time the second face took to stand.
+#[cfg(not(wz_owners))]
 struct Arrival {
     at_deadline: usize,
     ready: usize,
@@ -771,6 +778,7 @@ struct Arrival {
 /// A second client dialling a listener on `listen` whose one face is quiet, while the quiet read
 /// under way waits ([`a_connection_arriving_during_a_quiet_read_is_taken_at_once`]): what the
 /// listener's quiet reads did until the second face stood.
+#[cfg(not(wz_owners))]
 fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
     let (listener, endpoint) = listening(|config| {
         config.listen = vec![listen.to_owned()];
