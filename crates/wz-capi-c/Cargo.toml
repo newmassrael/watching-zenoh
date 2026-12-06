@@ -174,7 +174,9 @@ os-host = [
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
-peer = ["engine-tokio", "scout", "wz-capi-core/peer"]
+# Each engine holds them, the cooperative one as its listening role (`wz-capi-coop`'s `listen`),
+# so it selects neither.
+peer = ["scout", "wz-capi-core?/peer", "wz-capi-coop?/listen"]
 # A `udp/` endpoint to dial; `scout` implies it, the scouting group being a UDP one. Each engine
 # dials one, the cooperative engine over the host's datagram links, which a build without it does
 # not link, so it selects neither.
@@ -228,18 +230,19 @@ local-queryable = [
 # and its `DeclareFinal`, and the row a peer's subscriber Interest keeps, through which a later
 # subscription is announced to it, as zenoh-c's session answers and keeps them: the session's
 # `interest-answer` and `interest-future` policies turn each on, and the zenoh-c original's own
-# values are on (`deploy/wz-config.toml`).
+# values are on (`deploy/wz-config.toml`). Each engine answers and keeps them, the cooperative one
+# through `wz-capi-coop`'s features of the same names, so they select neither.
 interest-answer = [
-    "engine-tokio",
     "peer",
     "interest-future",
-    "wz-capi-core/interest-answer",
+    "wz-capi-core?/interest-answer",
+    "wz-capi-coop?/interest-answer",
     "wz-session-core/carries-interest-answer",
 ]
 interest-future = [
-    "engine-tokio",
     "peer",
-    "wz-capi-core/interest-future",
+    "wz-capi-core?/interest-future",
+    "wz-capi-coop?/interest-future",
     "wz-session-core/carries-interest-future",
 ]
 # `z_get` and the querier, the requesting end of a query.
@@ -746,7 +749,10 @@ wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", fea
 # runtime of its own, so the finding half is pinned alone. (R3071 made a session answer for
 # itself, and two rows there use one; the stand-in stays for the rows that need a node whose zid
 # and locator are the test's to choose.) Dev-only; both are already in the graph.
-wz-runtime-tokio = { path = "../wz-runtime-tokio", features = ["scouting-responder"] }
+# `listener_auth` dials a listener with credentials from the runtime's own dial
+# (`session-extauth`), the far end of a test of either engine's listener: a build on the
+# cooperative engine reaches the runtime's tokio half through no feature of this crate.
+wz-runtime-tokio = { path = "../wz-runtime-tokio", features = ["scouting-responder", "session-extauth"] }
 # The config doors' tests read the document they emit back through the reader, which a build of
 # the cooperative engine does not otherwise turn on. Dev-only; already in the graph.
 wz-open-plan = { path = "../wz-open-plan", features = ["zenoh-config"] }
