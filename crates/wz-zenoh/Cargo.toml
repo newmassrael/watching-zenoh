@@ -87,6 +87,10 @@ engine-coop = [
     # session's `link-admission` policy, which the zenoh original turns on
     # (`deploy/wz-config.toml`).
     "wz-capi-coop/link-admission",
+    # A peer's gossip (`scouting/gossip`), on by default as upstream's peer runs it: each node the
+    # session holds a link to is told the nodes it knows, and a node it is told of is dialled where
+    # its policy's autoconnect names the node's role.
+    "wz-capi-coop/gossip",
     # `zenoh::scout` (`scout-survey`, which this implies), and a peer's answer to the Scouts of
     # its group, as upstream's node answers under `scouting/multicast/listen`.
     "wz-capi-coop/scout-answer",
