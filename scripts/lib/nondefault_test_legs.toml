@@ -5951,9 +5951,20 @@
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718" = "zenoh|hook|api::config::tests::the_members_key_ids_are_read_as_a_documents|"
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 shared-key-ids" = ""
 
+# The same tests on the cooperative engine (`engine-coop` without the default tokio one): the
+# runtime's admin space putting a write of a plugin's configuration to the plugin is the engine's.
+"zenoh:api::plugins:::5b69e0e8" = "zenoh|hook|api::plugins::|"
+"zenoh:api::plugins:::5b69e0e8 -default" = ""
+"zenoh:api::plugins:::5b69e0e8 engine-coop" = ""
+"zenoh:api::plugins:::5b69e0e8 internal" = ""
+"zenoh:api::plugins:::5b69e0e8 plugins" = ""
+"zenoh:api::plugins:::5b69e0e8 transport_tcp" = ""
+"zenoh:api::plugins:::5b69e0e8 unstable" = ""
+
 # The check a plugin started on a node makes of a change of its configuration, before the change
 # lands (`plugins`, which upstream turns on with `unstable` and `internal`): the table of the
-# started plugins and its answers, with no engine.
+# started plugins and its answers, and a runtime's admin space putting a write to it on the
+# default engine.
 "zenoh:api::plugins:::93a970d0" = "zenoh|hook|api::plugins::|"
 "zenoh:api::plugins:::93a970d0 internal" = ""
 "zenoh:api::plugins:::93a970d0 plugins" = ""
