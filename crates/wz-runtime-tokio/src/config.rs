@@ -5409,3 +5409,16 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "routing-router-hat",
+    any(
+        feature = "access-acl",
+        all(
+            feature = "zenoh-config",
+            any(feature = "access-downsampling", feature = "access-quota")
+        )
+    )
+))]
+mod forwarder_tests;

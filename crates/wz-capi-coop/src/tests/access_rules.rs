@@ -254,3 +254,158 @@ fn a_key_declared_before_the_link_is_read_by_the_gate_the_link_is_made_with() {
             .all(|(key, _)| key == "lab/open/b"));
     });
 }
+
+/// A get the egress rules deny is answered at once, as upstream answers a request its egress
+/// interceptor refuses with its Final and rejects a current Interest it refuses
+/// (`zenoh/src/net/primitives/mux.rs` @ `face.reject_interest(interest_id);`): its leg ends with
+/// no reply and the deadline is not waited for.
+#[cfg(feature = "query")]
+mod refused_asks {
+    use std::sync::{Arc, Mutex};
+
+    use wz_capi_port::{GetOf, Refusal, ReplyCallback, WireKey};
+    use wz_router_core::interceptor::{
+        AclConfig, AclFlow, AclMessage, AclPolicy, AclRule, Permission, SubjectSelector,
+    };
+    use wz_session_core::reply_sink::ReplyRef;
+
+    use super::super::get::{remote_get, settle};
+    use super::super::sim::{each_seed, Sim, SimEngine, StandIn};
+    use super::super::{CatchAll, Command};
+    use super::policy_of;
+    use crate::{CoopConfig, EngineHold};
+
+    /// What a get's callback saw: the count of replies, and whether it was dropped, which is the
+    /// get's end.
+    #[derive(Default)]
+    struct Heard {
+        replies: usize,
+        ended: bool,
+    }
+
+    /// Owned by the get's callback, so the get is marked ended when the callback is dropped.
+    struct Ends(Arc<Mutex<Heard>>);
+
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().ended = true;
+        }
+    }
+
+    /// A policy that allows what no rule names and denies, on egress, a query and a liveliness
+    /// get on a key under `lab/secret/`.
+    fn denying_secret_asks() -> AclPolicy {
+        AclPolicy::new(AclConfig {
+            default_permission: Permission::Allow,
+            rules: vec![AclRule {
+                subject: SubjectSelector::Any,
+                key_exprs: vec!["lab/secret/**".to_owned()],
+                messages: vec![AclMessage::Query, AclMessage::LivelinessQuery],
+                flow: AclFlow::Egress,
+                permission: Permission::Deny,
+                link_protocols: Vec::new(),
+                interfaces: Vec::new(),
+                usernames: Vec::new(),
+                cert_common_names: Vec::new(),
+            }],
+        })
+    }
+
+    /// A session under [`denying_secret_asks`] dialling a stand-in that answers no query.
+    fn opened(sim: &Sim) -> (StandIn, EngineHold<SimEngine>) {
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            traffic_policy: Some(policy_of(denying_secret_asks())),
+            ..sim.config()
+        });
+        settle(sim, &router, &engine, Command::Silence);
+        (router, engine)
+    }
+
+    /// Ask `engine` the get `of` on `keyexpr`, what its callback sees kept in what is returned.
+    fn ask(
+        engine: &SimEngine,
+        keyexpr: &str,
+        of: GetOf<'_, '_>,
+    ) -> (Result<usize, Refusal>, Arc<Mutex<Heard>>) {
+        let heard = Arc::new(Mutex::new(Heard::default()));
+        let ends = Ends(heard.clone());
+        let callback = ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+            ends.0.lock().unwrap().replies += 1;
+        });
+        let issued = engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr,
+                wire: &WireKey::literal(),
+                of,
+            },
+            None,
+            callback,
+        );
+        (issued, heard)
+    }
+
+    /// A query the egress rules deny leaves nothing on the link and ends with no reply as the
+    /// session comes to rest, the clock standing still, long before its deadline. The CONTROL is
+    /// a query on a key they allow, which reaches the peer and stands, no answer coming. Turned
+    /// red by a refused query consumed as one sent (`SessionLinkActions::send_get_parts`), whose
+    /// leg waits for its deadline, or by a leg the refusal ends as a link's refusal, which ends
+    /// the get with an error.
+    #[test]
+    fn a_query_the_egress_rules_deny_ends_at_once_with_no_reply() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (router, engine) = opened(&sim);
+            let mut opts = remote_get();
+            opts.timeout_ms = 300_000;
+
+            let (issued, allowed) = ask(&engine, "lab/open/a", GetOf::Query(&opts));
+            assert_eq!(issued, Ok(1), "CONTROL: asked of the peer");
+            sim.rest(&engine);
+            assert_eq!(router.seen(|s| s.queries), 1, "CONTROL: the query went out");
+            assert!(!allowed.lock().unwrap().ended, "CONTROL: it stands");
+
+            let (issued, denied) = ask(&engine, "lab/secret/a", GetOf::Query(&opts));
+            assert_eq!(issued, Ok(1), "the denied query is issued");
+            sim.rest(&engine);
+            assert_eq!(router.seen(|s| s.queries), 1, "nothing went out");
+            let denied = denied.lock().unwrap();
+            assert!(denied.ended, "ended before its deadline");
+            assert_eq!(denied.replies, 0, "with no reply, not even a timeout's");
+        });
+    }
+
+    /// A liveliness get the egress rules deny sends no Interest and ends with no reply as the
+    /// session comes to rest, the clock standing still, long before its deadline. The CONTROL is
+    /// one on a key they allow, whose Interest reaches the peer. Turned red by a refused Interest
+    /// consumed as one sent (`SessionLinkActions::send_interest_liveliness_get`), whose leg
+    /// waits for its deadline.
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn a_liveliness_get_the_egress_rules_deny_ends_at_once_with_no_reply() {
+        use wz_session_core::reply_sink::DeadlineTold;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (router, engine) = opened(&sim);
+            let tokens = || GetOf::Tokens {
+                timeout_ms: 300_000,
+                told: DeadlineTold::Reply,
+            };
+            let before = router.seen(|s| s.interests);
+
+            let (issued, _allowed) = ask(&engine, "lab/open/a", tokens());
+            assert_eq!(issued, Ok(1), "CONTROL: asked of the peer");
+            sim.rest(&engine);
+            let sent = router.seen(|s| s.interests);
+            assert_eq!(sent, before + 1, "CONTROL: its Interest went out");
+
+            let (issued, denied) = ask(&engine, "lab/secret/a", tokens());
+            assert_eq!(issued, Ok(1), "the denied get is issued");
+            sim.rest(&engine);
+            assert_eq!(router.seen(|s| s.interests), sent, "nothing went out");
+            let denied = denied.lock().unwrap();
+            assert!(denied.ended, "ended before its deadline");
+            assert_eq!(denied.replies, 0, "with no reply, not even a timeout's");
+        });
+    }
+}
