@@ -209,7 +209,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/room_wait.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/seat.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/state_places.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/ticker.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/told.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/transport.rs` | S7 | |
 | `crates/wz-capi-coop/src/form.rs` | S7 | |
@@ -1168,6 +1167,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/peer_tables.rs` | S1 | |
 | `crates/wz-session-core/src/peer_target.rs` | S1 | |
 | `crates/wz-session-core/src/pending_get.rs` | S2 | |
+| `crates/wz-session-core/src/periodic_jobs.rs` | S7 | |
 | `crates/wz-session-core/src/placed.rs` | S3 | |
 | `crates/wz-session-core/src/plane_lock.rs` | S2 | |
 | `crates/wz-session-core/src/policy.rs` | S3 | |
