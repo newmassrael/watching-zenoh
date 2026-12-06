@@ -1635,6 +1635,7 @@ mod egress_gate {
     use crate::network_message::NetworkMessage;
     use crate::qos::Priority;
     use crate::query_parts::{GetParts, QueryParts};
+    use crate::send_wire_error::SendWireError;
     use crate::session_actions::{
         DeclaredKind, EgressAsk, EgressGate, EgressVerdict, ReplyEgressGate, SendAs,
         SessionLinkActions,
@@ -1735,14 +1736,16 @@ mod egress_gate {
         get_on(actions, WireKey::literal(key).expect("a key"));
     }
 
+    /// A get sent, or refused by the gate, which tells its sender so.
     fn get_on(actions: &Actions, key: WireKey<'_>) {
-        assert_eq!(
-            actions.send_get_parts(GetParts {
-                rid: 3,
-                key,
-                query: QueryParts::PLAIN,
-            }),
-            Ok(())
+        let sent = actions.send_get_parts(GetParts {
+            rid: 3,
+            key,
+            query: QueryParts::PLAIN,
+        });
+        assert!(
+            matches!(sent, Ok(()) | Err(SendWireError::EgressRefused)),
+            "{sent:?}"
         );
     }
 
@@ -1996,6 +1999,63 @@ mod egress_gate {
         );
         assert_eq!(replies.load(Ordering::SeqCst), 1);
     }
+    /// A request and a liveliness get's Interest the gate refuses tell their sender so
+    /// (`SendWireError::EgressRefused`), which waits for an answer that will not come, and leave
+    /// nothing on the link; the same sends the gate admits are written and answer `Ok`, and a
+    /// publication and a subscriber's Interest it refuses answer as sent. Turned red by a refusal
+    /// of an awaited message consumed as sent (`send_get_parts`, `send_interest_liveliness_get`,
+    /// `refused`), or one of any other message told.
+    #[test]
+    fn a_refused_message_whose_sender_waits_for_an_answer_is_told() {
+        let (actions, link) = established_bundle();
+        let asked = Asked::default();
+        actions.set_egress_gate(Some(gate(&asked)));
+        let query = |key: &str| {
+            actions.send_get_parts(GetParts {
+                rid: 3,
+                key: WireKey::literal(key).expect("a key"),
+                query: QueryParts::PLAIN,
+            })
+        };
+        let owned_query = |key: &str| {
+            let request =
+                crate::request_build::build_request_query(4, WireKey::literal(key).expect("a key"))
+                    .expect("a request");
+            actions.send_network_message_qos(
+                NetworkMessage::Request(Box::new(request)),
+                true,
+                false,
+                Priority::DEFAULT,
+            )
+        };
+        let snapshot = |key: &str| actions.send_interest_liveliness_get(12, 0, Some(key));
+        let sends: [(&str, &dyn Fn(&str) -> Result<(), SendWireError>); 3] = [
+            ("query", &query),
+            ("owned query", &owned_query),
+            ("liveliness get", &snapshot),
+        ];
+        for (name, send) in sends {
+            let before = written(&link);
+            assert_eq!(send("lab/open/a"), Ok(()), "CONTROL {name}: admitted");
+            assert!(written(&link) > before, "CONTROL {name}: written");
+            let before = written(&link);
+            assert_eq!(
+                send("lab/secret/a"),
+                Err(SendWireError::EgressRefused),
+                "{name}: told"
+            );
+            assert_eq!(written(&link), before, "{name}: nothing written");
+        }
+        let before = written(&link);
+        put(&actions, "lab/secret/a");
+        token_interest(&actions, "lab/secret/a");
+        assert_eq!(
+            written(&link),
+            before,
+            "the others refused, answered as sent"
+        );
+    }
+
     /// A gate that admits the first message it is asked whole and refuses every later one, as a
     /// rate limit of one message does, and admits every message it is asked the QoS of.
     fn one_message(asked_whole: &Arc<AtomicUsize>) -> EgressGate<PlainRuntime, StillClock> {

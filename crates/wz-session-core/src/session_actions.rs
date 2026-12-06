@@ -3078,6 +3078,21 @@ fn with_qos(
     Ok(msg)
 }
 
+/// What a send of `msg` the link's egress gate refused answers: a request's sender waits for its
+/// Final, which never comes, so it is told ([`SendWireError::EgressRefused`]); any other message
+/// is consumed as one the link sent.
+#[cfg(wz_egress_gate)]
+#[cfg(feature = "alloc")]
+fn refused(msg: &crate::network_message::NetworkMessage) -> Result<(), SendWireError> {
+    #[cfg(feature = "codec-request")]
+    if matches!(msg, crate::network_message::NetworkMessage::Request(_)) {
+        return Err(SendWireError::EgressRefused);
+    }
+    #[cfg(not(feature = "codec-request"))]
+    let _ = msg;
+    Ok(())
+}
+
 fn as_encoder<P>(encode_body: &P) -> &dyn crate::tx_buf::WireWrite
 where
     P: Fn(&mut crate::tx_buf::TxSink<'_>) -> Result<(), sce_forge_runtime::codec::CodecError>,
@@ -12068,7 +12083,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.judges_egress() {
             let facts = crate::judged::JudgedFacts::of_message(msg, reliable);
             match self.egress_verdict(&facts, ask) {
-                EgressVerdict::Refuse => return Ok(()),
+                EgressVerdict::Refuse => return refused(msg).map_err(Unsent::Failed),
                 EgressVerdict::Admit => {}
                 #[cfg(wz_egress_qos)]
                 EgressVerdict::AdmitWith(qos) => {
@@ -15952,9 +15967,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         keyexpr_mapping_id: crate::wire_id::ExprId,
         keyexpr_suffix: Option<&str>,
     ) -> Result<(), SendWireError> {
+        // Its asker waits for the peer's answer, which a refused Interest never gets.
         #[cfg(all(wz_egress_gate, feature = "declare-interest"))]
         if self.interest_refused(true, false, true, keyexpr_mapping_id, keyexpr_suffix) {
-            return Ok(());
+            return Err(SendWireError::EgressRefused);
         }
         // A lend-only session writes it from its parts: CURRENT alone, no `ext_qos`.
         #[cfg(all(
@@ -16468,8 +16484,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         parts: crate::query_parts::GetParts<'_>,
     ) -> Result<(), SendWireError> {
-        // A query the link's egress gate refuses is consumed: no reply comes, as for one no
-        // queryable answers. One it gives a QoS of its own is written with it, and routed by it.
+        // A query the link's egress gate refuses is not sent, and its asker is told so, since no
+        // reply nor Final of it will come. One the gate gives a QoS of its own is written with
+        // it, and routed by it.
         #[cfg(wz_egress_qos)]
         let mut parts = parts;
         #[cfg(wz_egress_gate)]
@@ -16485,7 +16502,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 parts.query.attachment,
             );
             match self.egress_verdict(&facts, EgressAsk::Admission) {
-                EgressVerdict::Refuse => return Ok(()),
+                EgressVerdict::Refuse => return Err(SendWireError::EgressRefused),
                 EgressVerdict::Admit => {}
                 #[cfg(wz_egress_qos)]
                 EgressVerdict::AdmitWith(qos) => parts.query.qos = qos,
@@ -16877,7 +16894,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// `msg` as the link's egress gate leaves it, asked as `ask` says, with the express flag and the band
     /// it then leaves with: as it came where the gate admits it, with the QoS the gate gives it in
-    /// place of its own and that QoS's flag and band, and none where the gate refuses it.
+    /// place of its own and that QoS's flag and band, and none where the gate refuses it, or the
+    /// refusal its sender is told ([`refused`]).
     #[cfg(wz_egress_gate)]
     #[cfg(feature = "alloc")]
     fn egress_judged_message(
@@ -16894,7 +16912,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         let facts = crate::judged::JudgedFacts::of_message(&msg, reliable);
         match self.egress_verdict(&facts, ask) {
-            EgressVerdict::Refuse => Ok(None),
+            EgressVerdict::Refuse => refused(&msg).map(|()| None),
             EgressVerdict::Admit => Ok(Some((msg, express, priority))),
             #[cfg(wz_egress_qos)]
             EgressVerdict::AdmitWith(qos) => Ok(Some((
@@ -16971,7 +16989,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// message leaves through
     /// (`zenoh/src/net/primitives/mux.rs` @
     /// `pub(crate) fn new(handler: TransportUnicast, interceptor: InterceptorsChain) -> Mux {`). A message
-    /// the gate refuses is consumed: nothing is sent and the send answers as one that was.
+    /// the gate refuses is consumed: nothing is sent and the send answers as one that was, but a
+    /// request or a liveliness get's Interest, whose sender waits for an answer that will not come
+    /// ([`SendWireError::EgressRefused`]).
     ///
     /// Installed before the link carries anything: the key expressions the link declares from
     /// then on are kept for the gate (`SessionFacts::egress_keys`), so a key one names that was
