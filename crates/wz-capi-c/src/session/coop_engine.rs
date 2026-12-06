@@ -10,9 +10,13 @@
 //! the host's sockets and clock, and its read task starts with the open, as zenoh-c's runtime
 //! drives a session from its open.
 
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
 use wz_capi_coop::arena::ArenaRefused;
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
-use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, OpenError};
+use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, LeaseBesideRead, OpenError};
 use wz_open_plan::open_plan::OpenRefusal;
 use wz_open_plan::session_defaults::SessionDefaults;
 use wz_session_core::publish_options::PublishOptions;
@@ -153,9 +157,75 @@ pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
 /// zenoh-pico's socket timeout run with.
 const READ_WAIT_MS: u32 = 100;
 
+/// The thread that sends a session's keep-alives beside its read (`CoopEngine::lease_turn`), as
+/// upstream zenoh's transmit task sends a link's KeepAlive apart from the receive task that calls
+/// the callbacks (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message:
+/// TransportMessage = KeepAlive.into();`): a callback that blocks past the lease leaves the peers
+/// hearing the session. It ends when it is stopped, or when the session it turns is closed.
+struct LeaseTask {
+    /// Whether the task is to end, and the condition its wait between turns is woken on.
+    stop: Arc<(Mutex<bool>, Condvar)>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl LeaseTask {
+    /// Start the turns of the keep-alives of `engine`'s session, or `None` where the host gives
+    /// no thread.
+    fn start(engine: EngineHold) -> Option<Self> {
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let told = Arc::clone(&stop);
+        let thread = std::thread::Builder::new()
+            .name("wz-lease".to_owned())
+            .spawn(move || {
+                let (stopped, woken) = &*told;
+                // A refused turn is a closed session, which owes no keep-alive any more.
+                while let Ok(turn) = engine.lease_turn() {
+                    let wait = Duration::from_millis(turn.next_in_ms.max(1));
+                    let held = stopped.lock().unwrap_or_else(PoisonError::into_inner);
+                    let (held, _) = woken
+                        .wait_timeout_while(held, wait, |stopped| !*stopped)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if *held {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            stop,
+            thread: Mutex::new(Some(thread)),
+        })
+    }
+
+    /// End the turns and wait for the thread to have ended, so no keep-alive is sent once this
+    /// returns. Stopping a stopped task is nothing.
+    fn stop(&self) {
+        let (stopped, woken) = &*self.stop;
+        *stopped.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        woken.notify_all();
+        let thread = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for LeaseTask {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// What the slot of a session holds: the engine's drive of the session, which closes it when it
 /// is dropped.
 pub(crate) struct SessionHandle {
+    /// The session's keep-alives, sent beside its read; stopped before the drive, which is
+    /// dropped after it, closes the session. `None` for a session whose read sends them.
+    lease: Option<LeaseTask>,
     drive: CoopDrive<Links, SessionClock>,
     /// What the session applies itself above its links, as its open compiled it from the
     /// configuration: the QoS `qos/publication` gives each key.
@@ -179,8 +249,12 @@ pub(crate) struct SessionHandle {
 }
 
 impl SessionHandle {
-    /// Stop the session's read task and close its links. Closing a closed session is no error.
+    /// Stop the session's keep-alives and its read task and close its links. Closing a closed
+    /// session is no error.
     pub(crate) fn close(&self) {
+        if let Some(lease) = &self.lease {
+            lease.stop();
+        }
         self.drive.close();
     }
 
@@ -398,6 +472,8 @@ enum NotOpened {
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     ShmClients,
+    /// The thread that sends the session's keep-alives beside its read did not start.
+    LeaseTask,
 }
 
 impl NotOpened {
@@ -426,7 +502,8 @@ impl NotOpened {
                 | OpenError::NoEngineRow
                 | OpenError::HeapRefused,
             )
-            | Self::ReadTask => Z_ENETWORK,
+            | Self::ReadTask
+            | Self::LeaseTask => Z_ENETWORK,
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
@@ -442,6 +519,16 @@ impl NotOpened {
 /// Open the session `cfg` states: everything the document decides, and every refusal, before
 /// anything is bound or dialled.
 fn open_config(cfg: Box<ConfigState>, shm_clients: ShmClients) -> Result<SessionHandle, NotOpened> {
+    open_keeping(cfg, shm_clients, Some(LeaseBesideRead))
+}
+
+/// [`open_config`] with the keep-alives sent where `lease` says: beside the read, as zenoh-c's
+/// are, or by the read, as zenoh-pico's are, which a test opens to read the difference.
+fn open_keeping(
+    cfg: Box<ConfigState>,
+    shm_clients: ShmClients,
+    lease: Option<LeaseBesideRead>,
+) -> Result<SessionHandle, NotOpened> {
     let plan = plan_of::<CoopBuild>(&cfg).map_err(NotOpened::Read)?;
     // The time base the config names, which the session's clock reads and its reads wait on the
     // word of; the session holds it through that word, so the config's hold goes with the config.
@@ -473,6 +560,7 @@ fn open_config(cfg: Box<ConfigState>, shm_clients: ShmClients) -> Result<Session
         initial_interest: true,
         reply_keys: ReplyKeyDialect::Zenoh,
         clock_moves,
+        lease_beside_read: lease,
     };
     let PlannedOpen {
         config,
@@ -532,7 +620,12 @@ fn open_config(cfg: Box<ConfigState>, shm_clients: ShmClients) -> Result<Session
     // zenoh-c's runtime drives a session from its open: a session whose read task cannot start
     // is one that could not be established, and is closed as the drive drops.
     drive.start_read_task().map_err(|_| NotOpened::ReadTask)?;
+    // The keep-alives start with the read, beside it, where the session sends them there.
+    let lease = lease
+        .map(|_| LeaseTask::start(drive.engine_hold().clone()).ok_or(NotOpened::LeaseTask))
+        .transpose()?;
     Ok(SessionHandle {
+        lease,
         drive,
         defaults,
         #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
@@ -554,6 +647,9 @@ fn open_config(cfg: Box<ConfigState>, shm_clients: ShmClients) -> Result<Session
 #[cfg(test)]
 mod tests {
     use std::ffi::CString;
+
+    // A callback that blocks past the lease, against the keep-alives beside the read.
+    mod blocked_callback;
 
     use wz_open_plan::open_plan::EngineBuild;
 

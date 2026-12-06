@@ -509,7 +509,6 @@ mod tests {
     /// The doors over sessions of the cooperative engine, which numbers its links
     /// (`crate::link_sets`'s tests open them).
     #[cfg(all(
-        not(feature = "engine-tokio"),
         feature = "peer",
         feature = "config-policy",
         feature = "config-limits",

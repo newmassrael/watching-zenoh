@@ -10,8 +10,8 @@
 //! reaches none of its queryables, where a get of a key no dictionary covers, over the same link
 //! after it, is answered. The ids and keys are synthetic.
 //!
-//! The file names no engine: the build's engine runs it, the cooperative one in the default
-//! build and the tokio one in a build that names `engine-tokio`, so one contract is held to both.
+//! The file names no threading arm: the default build runs it, and the multi-threaded peer that
+//! the non-default table names runs it again.
 #![cfg(all(
     feature = "shared-key-ids",
     feature = "peer",

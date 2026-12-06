@@ -4,7 +4,7 @@
 //! The CONNECTIVITY plane through its C exports, against a real peer.
 //!
 //! A C listener session is opened, transport and link listeners are declared on
-//! it with the exported functions, and a wz-native peer dials in and leaves. What
+//! it with the exported functions, and a second session dials in and leaves. What
 //! the listeners are told, in what order, and what `z_info_transports` and
 //! `z_info_links` say while the peer is there, is what a pico program sees.
 //!
@@ -26,19 +26,14 @@
 //!   caller (pico refuses before it takes it); an undeclare releases the
 //!   closure's context before it returns.
 //!
-//! ## Why the far end is wz-native
-//!
-//! The peer is a session this crate's own drive loop accepts, so the death it
-//! causes is a real socket close observed by the accept loop. The real pico
-//! library is the oracle in `pico_connectivity_diff`, which runs the same program
-//! against both.
+//! The real pico library is the oracle in `pico_connectivity_diff`, which runs
+//! the same program against both.
 
-#![cfg(all(feature = "engine-tokio", feature = "peer", feature = "connectivity"))]
+#![cfg(all(feature = "peer", feature = "connectivity", feature = "multi-thread"))]
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::abi::z_owned_string_t;
@@ -65,20 +60,9 @@ use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
     z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
     z_string_data, z_string_drop, z_string_len, z_string_loan, z_string_move, zp_config_insert,
-    Z_CONFIG_LISTEN_KEY, Z_OK, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
+    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
 
-use wz_capi_core::runtime::observer::ApplicationLayerObserver;
-use wz_capi_core::runtime::runtime_impl::TokioTime;
-use wz_capi_core::runtime::session::TokioSession;
-use wz_capi_core::runtime::session_glue::{
-    drive_session_until_terminal, IterationEvent, SessionInitParams, SessionTimeouts, SigningKey,
-    WhatAmI,
-};
-use wz_capi_core::runtime::session_open::{
-    dial_endpoint, initiate_and_open_session, DialConfig, OpenedSessionParts, DEFAULT_OPEN_TICK_MS,
-};
-use wz_capi_core::runtime::sync::PlainMutex as WzMutex;
 use wz_runtime_tokio_test_support::free_port;
 
 /// pico's `Z_WHATAMI_CLIENT`.
@@ -201,105 +185,41 @@ unsafe extern "C" fn released(context: *mut c_void) {
         .fetch_add(1, Ordering::SeqCst);
 }
 
-fn init_params(zid: [u8; 16]) -> SessionInitParams {
-    SessionInitParams {
-        whatami: WhatAmI::Client,
-        zid: zid.into(),
-        seq_num_res: wz_session_core::policy::SnResolution::Bits32,
-        req_id_res: 2,
-        batch_size: 2048,
-        lease_ms: 10_000,
-        keep_alive: wz_capi_core::runtime::session_glue::KeepAliveConf::default(),
-        initial_sn: 0,
-        cookie: Vec::new(),
-        tx_queue: wz_capi_core::runtime::session_glue::TxQueueConf::of_snapshot(
-            &wz_session_core::policy::SessionPolicy::defaults(),
-            &wz_session_core::limits::SessionLimits::BUILD,
-        ),
-        link_rx: wz_capi_core::runtime::session_glue::LinkRxConf::default(),
-        policy: wz_session_core::policy::SessionPolicy::defaults(),
-        limits: wz_session_core::limits::SessionLimits::BUILD,
-        cookie_signing_key: SigningKey::new(vec![0xAB; 32]).expect("32-byte key").into(),
-        region: None,
-        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
-    }
-}
-
-/// A wz-native CLIENT peer that dials the C listener and drives until told to
-/// stop, then returns, dropping its link.
-fn native_peer(
-    endpoint: String,
-    zid: [u8; 16],
-    ready: mpsc::Sender<()>,
-    die: Arc<tokio::sync::Notify>,
-) {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("runtime");
-    rt.block_on(async move {
-        let clock = TokioTime::new();
-        let dialed = dial_endpoint(&endpoint, &DialConfig::default())
-            .await
-            .expect("dial the C listener");
-        let opened =
-            initiate_and_open_session(dialed, init_params(zid), clock, None, DEFAULT_OPEN_TICK_MS)
-                .await
-                .expect("handshake with the C listener");
-        let OpenedSessionParts {
-            mut engine,
-            actions,
-            inbound,
-            writer_handle,
-            ..
-        } = opened.into_parts();
-        let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::new()));
-        let session = TokioSession::new(actions.clone(), observer, Arc::new(clock));
-        let mut driver = inbound;
-        let timeouts = SessionTimeouts::spec_defaults();
-        let dispatch_session = session.clone();
-        let mut dispatch =
-            |event: IterationEvent<'_, '_>| dispatch_session.dispatch_iteration_event(event);
-        let _ = ready.send(());
-        let pump = drive_session_until_terminal(
-            &mut driver,
-            &actions,
-            &mut engine,
-            None,
-            &clock,
-            &timeouts,
-            &mut dispatch,
-        );
-        tokio::select! {
-            _ = pump => {}
-            _ = die.notified() => {}
-            _ = tokio::time::sleep(Duration::from_secs(60)) => {}
-        }
-        drop(writer_handle);
-    });
-}
-
 /// # Safety
 /// The returned session must be closed and dropped by the caller.
 unsafe fn open_c_listener(port: u16) -> z_owned_session_t {
-    let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    open_on(Z_CONFIG_LISTEN_KEY, port).expect("the listener's z_open failed")
+}
+
+/// A session opened on `port` under `key`, or `None` when the open fails.
+///
+/// # Safety
+/// The returned session must be closed and dropped by the caller.
+unsafe fn open_on(key: u8, port: u16) -> Option<z_owned_session_t> {
+    let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     assert_eq!(
-        zp_config_insert(
-            z_config_loan_mut(&mut cfg),
-            Z_CONFIG_LISTEN_KEY,
-            listen.as_ptr()
-        ),
+        zp_config_insert(z_config_loan_mut(&mut cfg), key, locator.as_ptr()),
         Z_OK
     );
     let mut zs: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut zs, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    zs
+    (z_open(&mut zs, z_config_move(&mut cfg), std::ptr::null()) == Z_OK).then_some(zs)
+}
+
+/// The peer: a CLIENT session that dials the listener on `port`, as a pico program's default
+/// config opens one.
+///
+/// # Safety
+/// The returned session must be closed and dropped by the caller.
+unsafe fn open_peer(port: u16) -> z_owned_session_t {
+    for _ in 0..250 {
+        if let Some(session) = open_on(Z_CONFIG_CONNECT_KEY, port) {
+            return session;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("the peer never opened");
 }
 
 fn wait_for(condition: impl Fn() -> bool, budget: Duration) -> bool {
@@ -411,10 +331,6 @@ fn a_peer_arriving_and_leaving_is_reported_the_way_pico_reports_it() {
     let _program = crate::programs::admit();
     let port = free_port();
     let listener_locator = format!("tcp/127.0.0.1:{port}");
-    let mut peer_zid = [0u8; 16];
-    getrandom::getrandom(&mut peer_zid).expect("OS entropy");
-    peer_zid[0] |= 1; // a zid pico reads as set
-    let peer_hex = hex(&peer_zid);
 
     let mut session = unsafe { open_c_listener(port) };
 
@@ -444,14 +360,10 @@ fn a_peer_arriving_and_leaving_is_reported_the_way_pico_reports_it() {
     );
 
     // THE ARRIVAL.
-    let (ready_tx, ready_rx) = mpsc::channel::<()>();
-    let die = Arc::new(tokio::sync::Notify::new());
-    let die_peer = die.clone();
-    let endpoint = listener_locator.clone();
-    let peer = std::thread::spawn(move || native_peer(endpoint, peer_zid, ready_tx, die_peer));
-    ready_rx
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the native peer never reached Established");
+    // SAFETY: the peer is closed and dropped once, at its departure below.
+    let mut peer = unsafe { open_peer(port) };
+    let peer_zid = unsafe { wz_capi_pico::zid::z_info_zid(z_session_loan(&peer)).id };
+    let peer_hex = hex(&peer_zid);
     assert!(
         wait_for(|| seen(live).len() >= 2, Duration::from_secs(10)),
         "the arrival produced no transport and link events: {:?}",
@@ -468,7 +380,7 @@ fn a_peer_arriving_and_leaving_is_reported_the_way_pico_reports_it() {
         arrival[1].starts_with(&link_prefix)
             && arrival[1].ends_with("mtu=65535 streamed=true reliable=true"),
         "the link comes second and reports pico's TCP link (65535 B, streamed, reliable), \
-         not the batch size the two ends negotiated (2048): {}",
+         not the batch size the two ends negotiated: {}",
         arrival[1]
     );
 
@@ -571,8 +483,11 @@ fn a_peer_arriving_and_leaving_is_reported_the_way_pico_reports_it() {
 
     // THE DEPARTURE: the link goes first and the transport after it, on every
     // listener.
-    die.notify_one();
-    peer.join().expect("native peer thread panicked");
+    // SAFETY: the peer was opened above and is let go of once.
+    unsafe {
+        z_close(z_session_loan_mut(&mut peer), std::ptr::null());
+        z_session_drop(z_session_move(&mut peer));
+    }
     assert!(
         wait_for(|| seen(live).len() >= 4, Duration::from_secs(15)),
         "the departure was never reported: {:?}",
