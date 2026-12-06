@@ -501,9 +501,12 @@ fn a_face_the_router_stops_reading_is_read_again_once_its_puts_are_sent() {
 /// closes that face, as zenoh's blocked send closes it after `wait_before_close` and its read
 /// goes on: while the hub's face to C has no room, the router stops reading B and D hears nothing
 /// of B's later puts for four seconds of the clock (`Gated::put_held`), the control; past five, the
-/// router closes the face to C at its tick, lets B go, and D hears every put B sent, in order.
-/// Turned red by a router that closes the face without letting go of the faces it held back
-/// (`FaceRouter::sweep_egress` without its `release_gates`: D never hears B's later puts).
+/// router closes the face to C at its tick and lets B go at that tick, before the engine's look
+/// at the closed link takes C out of the router, and D hears every put B sent, in order. Turned
+/// red by a router that closes the face without letting go of the faces it held back
+/// (`FaceRouter::sweep_egress` without its `release_gates`: B is let go only once C is taken
+/// out), by a session whose due misses the router's next tick (`Core::due_inputs`), or a router
+/// whose deadlines run on the wall's clock (`router_clock`): C is never closed in time.
 #[test]
 fn a_face_the_router_stops_reading_is_read_again_once_the_face_with_no_room_is_closed() {
     /// The clock moved on after each turn once B's later puts were sent, until D hears them.
@@ -512,6 +515,14 @@ fn a_face_the_router_stops_reading_is_read_again_once_the_face_with_no_room_is_c
         let sim = Sim::new(seed);
         let mut gated = Gated::new(&sim);
         gated.put_held(&sim);
+        sim.turns_with_time(STEP_MS, "the router to close C", || {
+            gated.hub.router_destinations_closed() == Some(1)
+        });
+        assert_eq!(
+            gated.hub.router_gated_faces(),
+            Some(0),
+            "the tick that closed C let B go"
+        );
         sim.turns_with_time(STEP_MS, "D to hear every put once C is closed", || {
             gated.at_d.lock().unwrap().len() == gated.sent
         });

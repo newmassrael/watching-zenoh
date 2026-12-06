@@ -633,6 +633,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// How many destinations the router closed for taking none of what it held for them in time;
+    /// `None` while no router is made.
+    #[cfg(test)]
+    pub(crate) fn router_destinations_closed(&self) -> Option<usize> {
+        self.router()
+            .map(|router| router.egress_destinations_closed())
+    }
+
     /// How many faces the router does not read now; `None` while no router is made.
     #[cfg(test)]
     pub(crate) fn router_gated_faces(&self) -> Option<usize> {
