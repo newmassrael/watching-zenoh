@@ -774,6 +774,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let asked = self.engine.asks_faces().then_some(tables);
         // The change's entry in a plan, made once for every face and group it is told to.
         let mut entry = None;
+        // The router tells the faces' peers what the session declares; the groups are the
+        // session's still.
+        #[cfg(feature = "router")]
+        if !self.engine.speaks_on_faces() {
+            #[cfg(feature = "group")]
+            if let Some(delta) = delta.as_ref() {
+                self.tell_groups(delta, Some(declared), links, legs, &mut entry);
+            }
+            return false;
+        }
         let refused = fan_out(
             self.engine
                 .transport
@@ -814,6 +824,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .is_none()
         {
             return Err(wz_capi_port::RedeclareRefusal::Undeclared);
+        }
+        #[cfg(feature = "router")]
+        if !self.engine.speaks_on_faces() {
+            return Ok(0);
         }
         let place = self.place_of(declared);
         let tables = super::tables(&self.session.app);
@@ -928,6 +942,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(gone) = &gone {
             self.tell_groups(gone, None, links, legs, &mut entry);
         }
+        #[cfg(feature = "router")]
+        if !self.engine.speaks_on_faces() {
+            return;
+        }
         #[cfg(feature = "interest-answer")]
         let asked = self
             .engine
@@ -987,6 +1005,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.config.whatami != WhatAmI::Client && self.policy.interest_answer()
     }
 
+    /// Whether the session tells its faces' peers itself what it declares, puts and asks: not once
+    /// the engine's router is made (`CoopEngine::route_faces`), which speaks for the session on
+    /// every face as its local face, so a face's peer is told one node's declarations under one
+    /// numbering. A build without the router always speaks for itself.
+    #[cfg(feature = "router")]
+    #[inline(always)]
+    pub(super) fn speaks_on_faces(&self) -> bool {
+        self.router_tick_us == u64::MAX
+    }
+
     /// How many declarations `session` holds, which is how many a replay owes.
     fn sequence_len(&self, session: &SessionState<FaceRec<C, L, Abi>, Abi>) -> usize {
         held_before(super::tables(&session.app), None)
@@ -1019,6 +1047,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         now_ms: u64,
     ) {
+        #[cfg(feature = "router")]
+        if !self.speaks_on_faces() {
+            return;
+        }
         if !ReplayPacing::REACHABLE {
             if let Some(face) = self.transport.links.face_mut(&mut session.faces, at) {
                 face.up.replay.lap_owed = true;
@@ -1052,6 +1084,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         now_ms: u64,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> TurnEnd {
+        #[cfg(feature = "router")]
+        if !self.speaks_on_faces() {
+            return TurnEnd::Kept;
+        }
         let pacing = session.replay_pacing;
         let tables = super::tables(&session.app);
         #[cfg(feature = "interest-answer")]

@@ -1035,6 +1035,11 @@ session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states
 session::coop_engine::tests::a_peer_that_dials_twice_holds_one_transport_over_two_links"
     "wz-capi-c|hook|-default,os-host|\
 session::coop_engine::tests::a_build_without_multilink_refuses_a_config_that_asks_for_more_links"
+    # The runtime admin space on the cooperative engine, which a build with the queryable answers:
+    # a peer's root document lists the client it stands on, a space not read or not enabled answers
+    # nothing beside a queryable that does, and a build without the queryable refuses one.
+    "wz-capi-c|hook|-default,os-host,peer,query,queryable|admin_space"
+    "wz-capi-c|hook|-default,os-host|admin_space"
     # A link that joins a transport is told to the link listener alone, put as it joins and
     # deleted as it goes, and the transport listener is told the one transport.
     "wz-capi-c|hook|-default,os-host,transport_multilink|\
@@ -1323,6 +1328,9 @@ session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_hist
     # The open plan with the interceptors carried (`interceptors`): a document's access control is
     # the session's, and a kind of traffic policy the engine does not run is refused by its key.
     "wz-capi-coop|hook|interceptors,open-plan|open_plan::tests::"
+    # The open plan with the runtime admin space carried (`admin-space`): the statement reaches the
+    # open, and the space's key, graphs and session rows (`admin_space::tests`).
+    "wz-capi-coop|hook|admin-space,listen,open-plan|admin_space"
     # The open plan with the rate and size limits and the QoS overwrite carried: a document's
     # limits and overwrite are the session's.
     "wz-capi-coop|hook|access-downsampling,access-qos-overwrite,access-quota,open-plan|\
@@ -4103,6 +4111,9 @@ wz-session-core/query-reply-err|"
     "wz-session-core|hook|codec-push,link-loss-count,link-settings,session-unicast|link_settings::"
     "wz-session-core|hook|codec-push,link-loss-count,link-settings,session-unicast|session_actions::bundle_tests::facts_lock::"
     "wz-session-core|hook|codec-push,link-loss-count,link-settings,session-unicast|session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it"
+    # The application machine on a session's subscribers (`session`): the session's own puts and a
+    # peer's drive it through the switchboard, on loopback sessions of the cooperative engine.
+    "wz-ap-demo-app|hook|session|--test=switchboard_on_session"
 )
 
 # package|test-path|reason
