@@ -31,6 +31,7 @@
     )
 ))]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -39,10 +40,10 @@ use std::time::{Duration, Instant};
 use wz_capi_c::abi::{
     z_loaned_query_t, z_loaned_reply_t, z_loaned_sample_t, z_moved_bytes_t,
     z_moved_closure_query_t, z_moved_closure_reply_t, z_moved_closure_sample_t, z_moved_config_t,
-    z_moved_liveliness_token_t, z_moved_publisher_t, z_moved_queryable_t, z_moved_session_t,
-    z_moved_subscriber_t, z_owned_bytes_t, z_owned_closure_query_t, z_owned_closure_reply_t,
-    z_owned_closure_sample_t, z_owned_config_t, z_owned_liveliness_token_t, z_owned_publisher_t,
-    z_owned_queryable_t, z_owned_session_t, z_owned_subscriber_t, z_view_keyexpr_t,
+    z_moved_liveliness_token_t, z_moved_publisher_t, z_moved_queryable_t, z_moved_subscriber_t,
+    z_owned_bytes_t, z_owned_closure_query_t, z_owned_closure_reply_t, z_owned_closure_sample_t,
+    z_owned_config_t, z_owned_liveliness_token_t, z_owned_publisher_t, z_owned_queryable_t,
+    z_owned_session_t, z_owned_subscriber_t, z_view_keyexpr_t,
 };
 use wz_capi_c::bytes::z_bytes_copy_from_str;
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
@@ -57,7 +58,7 @@ use wz_capi_c::query::{
     z_closure_query, z_internal_queryable_check, z_query_reply, z_undeclare_queryable,
 };
 use wz_capi_c::result::{WZ_CAPI_C_E_POLICY_OFF, Z_EINVAL, Z_OK};
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_internal_subscriber_check, z_undeclare_subscriber};
 use wz_capi_c::switch_doors::*;
 use wz_runtime_tokio_test_support::free_port;
@@ -152,7 +153,7 @@ unsafe fn payload_of(text: &str) -> z_owned_bytes_t {
 
 /// A peer that listens on a port of its own and dials nothing: a session with no face, which
 /// delivers to its own entities through the local plane.
-unsafe fn open_alone() -> z_owned_session_t {
+unsafe fn open_alone() -> Opened {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in [
@@ -178,12 +179,12 @@ unsafe fn open_alone() -> z_owned_session_t {
         ),
         Z_OK
     );
-    session
+    Opened::new(session)
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 unsafe fn view_of(text: &CString) -> z_view_keyexpr_t {
@@ -387,7 +388,7 @@ fn a_publisher_stating_nothing_puts_and_one_stating_a_retry_follows_the_policy()
         let mut publisher: z_owned_publisher_t = std::mem::zeroed();
         assert_eq!(
             wz_capi_c_declare_publisher_ext(
-                z_session_loan(&session),
+                z_session_loan(&*session),
                 &mut publisher,
                 z_view_keyexpr_loan(&view),
                 std::ptr::null_mut(),
@@ -414,7 +415,7 @@ fn a_publisher_stating_nothing_puts_and_one_stating_a_retry_follows_the_policy()
         retry.delay_ms = 10;
         let mut stated: z_owned_publisher_t = std::mem::zeroed();
         let rc = wz_capi_c_declare_publisher_ext(
-            z_session_loan(&session),
+            z_session_loan(&*session),
             &mut stated,
             z_view_keyexpr_loan(&view),
             std::ptr::null_mut(),
@@ -456,7 +457,7 @@ fn a_refused_declaration_or_get_consumes_its_closure_and_leaves_the_gravestone()
         z_closure_sample(&mut closure, Some(on_sample), Some(on_drop), ctx.cast());
         let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
         let rc = wz_capi_c_declare_subscriber_ext(
-            z_session_loan(&session),
+            z_session_loan(&*session),
             &mut subscriber,
             z_view_keyexpr_loan(&view),
             (&mut closure as *mut z_owned_closure_sample_t).cast::<z_moved_closure_sample_t>(),
@@ -480,7 +481,7 @@ fn a_refused_declaration_or_get_consumes_its_closure_and_leaves_the_gravestone()
         z_closure_query(&mut handler, Some(on_query), Some(on_drop), qctx.cast());
         let mut queryable: z_owned_queryable_t = std::mem::zeroed();
         let rc = wz_capi_c_declare_queryable_ext(
-            z_session_loan(&session),
+            z_session_loan(&*session),
             &mut queryable,
             z_view_keyexpr_loan(&view),
             (&mut handler as *mut z_owned_closure_query_t).cast::<z_moved_closure_query_t>(),
@@ -509,7 +510,7 @@ fn a_refused_declaration_or_get_consumes_its_closure_and_leaves_the_gravestone()
         target.target.id[0] = 0xc7;
         target.target.id[1] = 0xd1;
         let rc = wz_capi_c_get_ext(
-            z_session_loan(&session),
+            z_session_loan(&*session),
             z_view_keyexpr_loan(&view),
             std::ptr::null(),
             (&mut replies as *mut z_owned_closure_reply_t).cast::<z_moved_closure_reply_t>(),
@@ -551,7 +552,7 @@ fn a_queryable_and_a_get_stating_nothing_answer_as_the_z_functions_do() {
         let mut queryable: z_owned_queryable_t = std::mem::zeroed();
         assert_eq!(
             wz_capi_c_declare_queryable_ext(
-                z_session_loan(&session),
+                z_session_loan(&*session),
                 &mut queryable,
                 z_view_keyexpr_loan(&view),
                 (&mut handler as *mut z_owned_closure_query_t).cast::<z_moved_closure_query_t>(),
@@ -568,7 +569,7 @@ fn a_queryable_and_a_get_stating_nothing_answer_as_the_z_functions_do() {
             z_closure_reply(&mut replies, Some(on_reply), None, rctx.cast());
             assert_eq!(
                 wz_capi_c_get_ext(
-                    z_session_loan(&session),
+                    z_session_loan(&*session),
                     z_view_keyexpr_loan(&view),
                     std::ptr::null(),
                     (&mut replies as *mut z_owned_closure_reply_t)
@@ -617,7 +618,7 @@ fn a_liveliness_token_and_subscriber_stating_nothing_are_the_z_functions_declara
             let mut watcher: z_owned_subscriber_t = std::mem::zeroed();
             assert_eq!(
                 wz_capi_c_liveliness_declare_subscriber_ext(
-                    z_session_loan(&session),
+                    z_session_loan(&*session),
                     &mut watcher,
                     z_view_keyexpr_loan(&view),
                     (&mut closure as *mut z_owned_closure_sample_t)
@@ -631,7 +632,7 @@ fn a_liveliness_token_and_subscriber_stating_nothing_are_the_z_functions_declara
             let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
             assert_eq!(
                 wz_capi_c_liveliness_declare_token_ext(
-                    z_session_loan(&session),
+                    z_session_loan(&*session),
                     &mut token,
                     z_view_keyexpr_loan(&view),
                     std::ptr::null(),
@@ -680,7 +681,7 @@ fn a_limited_liveliness_declaration_is_refused_while_its_policy_is_off() {
         z_closure_sample(&mut closure, Some(on_sample), Some(on_drop), ctx.cast());
         let mut watcher: z_owned_subscriber_t = std::mem::zeroed();
         let rc = wz_capi_c_liveliness_declare_subscriber_ext(
-            z_session_loan(&session),
+            z_session_loan(&*session),
             &mut watcher,
             z_view_keyexpr_loan(&view),
             (&mut closure as *mut z_owned_closure_sample_t).cast::<z_moved_closure_sample_t>(),
@@ -703,7 +704,7 @@ fn a_limited_liveliness_declaration_is_refused_while_its_policy_is_off() {
 
         let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
         let rc = wz_capi_c_liveliness_declare_token_ext(
-            z_session_loan(&session),
+            z_session_loan(&*session),
             &mut token,
             z_view_keyexpr_loan(&view),
             std::ptr::null(),

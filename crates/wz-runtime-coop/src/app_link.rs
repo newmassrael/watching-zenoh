@@ -76,7 +76,7 @@ use wz_session_core::app_link_table::{
 };
 use wz_session_core::app_transport::{AppTransport, SessionTransport};
 use wz_session_core::byte_cells::{ByteBuf, CellFlag};
-use wz_session_core::group_locator::{GroupLocator, UdpGroup};
+use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::link::LostCause;
 use wz_session_core::text_out::FixedText;
 
@@ -84,7 +84,7 @@ use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{ErasedSocket, HoldsSocket, OneOf};
 use crate::group_transport::{
     GroupBuffer, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport,
-    SplitGroup,
+    JoinedPorts, SplitGroup,
 };
 use crate::ip_link::{owned_open_opened, BodyOf, OwnedLink};
 use crate::ip_stack::heap_link;
@@ -1716,6 +1716,9 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
     /// ([`SessionLinks::lend_groups`]): a table it lent, or the length of each group's own; a
     /// group of links given none has the transport's own buffer.
     group_rx: N::Groups,
+    /// The port of each group the links joined, which a group on another's port is refused by:
+    /// the program tells no datagram's destination.
+    joined: JoinedPorts,
     /// The place the links hold their sockets in.
     place: PhantomData<fn() -> P>,
 }
@@ -1816,6 +1819,7 @@ impl AppLinks {
             making: LinkMaking::DEFAULT,
             cells: None,
             group_rx: None,
+            joined: JoinedPorts::default(),
             place: PhantomData,
         }
     }
@@ -1841,6 +1845,7 @@ impl<N: CountKind, P> AppLinks<N, P> {
             making: self.making,
             cells: Default::default(),
             group_rx: Default::default(),
+            joined: self.joined,
             place: PhantomData,
         }
     }
@@ -1866,6 +1871,7 @@ impl<N: CountKind, P> AppLinks<N, P> {
             making: self.making,
             cells: self.cells,
             group_rx: self.group_rx,
+            joined: self.joined,
             place: PhantomData,
         }
     }
@@ -2059,20 +2065,29 @@ where
         endpoint: &str,
         group: &GroupLocator,
     ) -> Result<AppGroupTransport, LinkOpenError> {
-        if group.udp().and_then(UdpGroup::iface).is_none() {
+        let Some(udp) = group.udp().filter(|udp| udp.iface().is_some()) else {
             return Err(LinkOpenError::Unsupported);
-        }
+        };
+        let first = self
+            .joined
+            .port_of(udp, self.tells_groups_apart())?
+            .is_none();
         // A session that lent a table of group buffers gives the group one of them, and a group
         // that finds every one held is not joined; one that sized them has the group make its own
         // of that length; given none, the group makes its own of the widest datagram.
         let rx = self.group_rx.buffer()?;
-        AppGroupTransport::join_bounded(
+        let joined = AppGroupTransport::join_bounded(
             &self.transport,
             &self.waits,
             endpoint,
             self.open_bound.as_ref(),
             rx,
-        )
+        )?;
+        // The port as named: one the program gives a group named on port 0 is not told here.
+        if first {
+            self.joined.keep(udp, udp.group().port());
+        }
+        Ok(joined)
     }
 }
 

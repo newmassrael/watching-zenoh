@@ -39,13 +39,13 @@ A Put from a client face to client subscribers, with the line each step is at:
 
 Once per Put, before the change of row 4 (section 5):
 
-- The face's thread takes the tables for the message (`crates/wz-runtime-tokio/src/router_forward.rs:14991`,
+- The face's thread takes the tables for the message (`crates/wz-runtime-tokio/src/router_forward.rs:15056`,
   inside the loop over the frame's messages).
 - The key is resolved to an owned `String` (`resolve_inbound_keyexpr`,
-  `crates/wz-runtime-tokio/src/router_forward.rs:9274`) and the forward stamp is taken
-  (`crates/wz-runtime-tokio/src/router_forward.rs:8878`).
+  `crates/wz-runtime-tokio/src/router_forward.rs:9279`) and the forward stamp is taken
+  (`crates/wz-runtime-tokio/src/router_forward.rs:8883`).
 - The client leg's route is read from the memo by that key (`client_leg`,
-  `crates/wz-runtime-tokio/src/router_forward.rs:6481`): a hash of the key text, and an `Arc` of
+  `crates/wz-runtime-tokio/src/router_forward.rs:6486`): a hash of the key text, and an `Arc` of
   the held faces. A hit cost 59 to 834 ns in the readings of `docs/router-table-snapshots.md`
   section 6.9.
 - The carrier was made: the Put re-keyed to a literal and its routing source reset (`client_carrier`,
@@ -54,14 +54,14 @@ Once per Put, before the change of row 4 (section 5):
   without a copy (section 5, row 4).
 
 Once per subscriber, before this round's change (`deliver_to_client_subscribers`,
-`crates/wz-runtime-tokio/src/router_forward.rs:9556`):
+`crates/wz-runtime-tokio/src/router_forward.rs:9561`):
 
 - The carrier was copied for the face (`carrier.clone()`: the key text and the extension list are
   heap containers, the payload a shared range) and boxed into a `NetworkMessage`
   (`crates/wz-runtime-tokio/src/router_forward/held_route.rs:90`; the box is 312 bytes on a 64-bit
   host, `crates/wz-session-core/src/rx_profile.rs:294`).
 - The egress chain's lock was read (`admit_outbound`,
-  `crates/wz-runtime-tokio/src/router_forward.rs:6158`), the held queue's mutex taken and the chain
+  `crates/wz-runtime-tokio/src/router_forward.rs:6163`), the held queue's mutex taken and the chain
   mark read with `SeqCst` (`crates/wz-runtime-tokio/src/router_forward/egress.rs:340`).
 - The session measured the message by walking it (`push_capacity_hint`,
   `crates/wz-session-core/src/frame_encode.rs:374`), read its QoS, took its conduit's lock
@@ -165,7 +165,7 @@ when the face must hold it, send it as a chain with a wait, or map shared memory
 
 A face is sent the shared bytes only when it would be sent exactly those bytes and the Put goes
 through the credit stage (`egress_held_shared` and `sends_shared`,
-`crates/wz-runtime-tokio/src/router_forward.rs:6732`): the Put is reliable and may not be dropped,
+`crates/wz-runtime-tokio/src/router_forward.rs:6737`): the Put is reliable and may not be dropped,
 it is sent on behalf of a face that can be gated, it carries no shared memory, no egress interceptor
 is installed (one reads the message, and a QoS rule rewrites it for one destination), and the build
 does not record its routing on each message (`pubsub-ts-stack`). Every other face is sent a copy

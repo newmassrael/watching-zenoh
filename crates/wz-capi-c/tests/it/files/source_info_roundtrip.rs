@@ -48,6 +48,7 @@
 #![cfg(not(feature = "zenoh-c-no-unstable-api"))]
 #![cfg(feature = "peer")]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -55,8 +56,8 @@ use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
     z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_sample_t, z_moved_config_t,
-    z_moved_session_t, z_moved_subscriber_t, z_owned_bytes_t, z_owned_closure_sample_t,
-    z_owned_config_t, z_owned_session_t, z_owned_subscriber_t, z_view_keyexpr_t,
+    z_moved_subscriber_t, z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t,
+    z_owned_session_t, z_owned_subscriber_t, z_view_keyexpr_t,
 };
 use wz_capi_c::bytes::z_bytes_copy_from_str;
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
@@ -65,7 +66,7 @@ use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 use wz_capi_c::put::{z_put, z_put_options_default, z_put_options_t};
 use wz_capi_c::result::Z_OK;
 use wz_capi_c::sample::z_sample_source_info;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::source_info::{
     z_source_info_id, z_source_info_new, z_source_info_sn, z_source_info_t,
 };
@@ -100,7 +101,7 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, ctx: *mut c_voi
 
 use wz_runtime_tokio_test_support::free_port;
 
-unsafe fn open_listen(port: u16) -> z_owned_session_t {
+unsafe fn open_listen(port: u16) -> Opened {
     let key = CString::new("listen/endpoints").unwrap();
     let value = CString::new(format!("[\"tcp/127.0.0.1:{port}\"]")).unwrap();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -130,7 +131,7 @@ unsafe fn open_listen(port: u16) -> z_owned_session_t {
         ),
         Z_OK
     );
-    session
+    Opened::new(session)
 }
 
 /// Build the probe identity through the exported constructors rather than by
@@ -199,7 +200,7 @@ fn put_options_source_info_crosses_the_wire_and_is_consumed() {
         let mut sub: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&session),
+                z_session_loan(&*session),
                 &mut sub,
                 z_view_keyexpr_loan(&view),
                 (&mut closure as *mut z_owned_closure_sample_t).cast::<z_moved_closure_sample_t>(),
@@ -261,7 +262,7 @@ fn put_options_source_info_crosses_the_wire_and_is_consumed() {
         z_undeclare_subscriber(
             (&mut sub as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>(),
         );
-        z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-        z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+        drop(session);
     }
 }

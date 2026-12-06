@@ -43,6 +43,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-codegen-build` | excluded: build | The build-script door that spawns `sce-codegen`; it produces the generated code and holds none of the protocol. |
 | `wz-conformance-build` | excluded: build | Builds the conformance proformas into the test suite. |
 | `wz-conformance-suite` | excluded: test | The conformance requirements and proformas, read and held to their formats. |
+| `wz-dgram-dest` | S9 | |
 | `wz-e2e-admin-probe` | excluded: test | An end-to-end test binary. |
 | `wz-e2e-declare-observer` | excluded: test | An end-to-end test binary. |
 | `wz-e2e-harness` | excluded: test | Scaffolding shared by the end-to-end test binaries. |

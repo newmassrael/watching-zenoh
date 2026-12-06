@@ -316,6 +316,11 @@ pub const CALLBACK_THREADS: usize = generated::CALLBACK_THREADS;
 /// row of the heap when none is vacant, and the table keeps it for the next open.
 pub const ENGINE_ROWS: usize = generated::ENGINE_ROWS;
 
+/// The threads a host process runs at once through the library: the records of the host's pool of
+/// threads (`wz-host-sync`'s `THREADS`, which reads this limit from the same declaration), a
+/// session's read task among them. A thread past them is refused, and the open that asked for it.
+pub const HOST_THREADS: usize = generated::HOST_THREADS;
+
 /// The owned samples a program holds through the C ABI at once: the slots of the process's pool of
 /// samples, reserved as [`HELD_SESSIONS`]'s is.
 pub const HELD_SAMPLES: usize = generated::HELD_SAMPLES;

@@ -24,6 +24,7 @@
 
 #![cfg(all(feature = "peer", feature = "timestamping"))]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,8 +32,8 @@ use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
     z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_sample_t, z_moved_config_t,
-    z_moved_session_t, z_moved_subscriber_t, z_owned_bytes_t, z_owned_closure_sample_t,
-    z_owned_config_t, z_owned_session_t, z_owned_subscriber_t, z_view_keyexpr_t,
+    z_moved_subscriber_t, z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t,
+    z_owned_session_t, z_owned_subscriber_t, z_view_keyexpr_t,
 };
 use wz_capi_c::bytes::z_bytes_copy_from_str;
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
@@ -40,7 +41,7 @@ use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 use wz_capi_c::put::{z_put, z_put_options_default, z_put_options_t};
 use wz_capi_c::result::Z_OK;
 use wz_capi_c::sample::z_sample_timestamp;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber, z_undeclare_subscriber};
 use wz_capi_c::timestamp::{
     z_timestamp_id, z_timestamp_new, z_timestamp_ntp64_time, z_timestamp_t,
@@ -77,7 +78,7 @@ unsafe extern "C" fn on_sample_record(sample: *const z_loaned_sample_t, ctx: *mu
 
 use wz_runtime_tokio_test_support::free_port;
 
-unsafe fn open_listen(port: u16) -> z_owned_session_t {
+unsafe fn open_listen(port: u16) -> Opened {
     let key = CString::new("listen/endpoints").unwrap();
     let value = CString::new(format!("[\"tcp/127.0.0.1:{port}\"]")).unwrap();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -107,7 +108,7 @@ unsafe fn open_listen(port: u16) -> z_owned_session_t {
         ),
         Z_OK
     );
-    session
+    Opened::new(session)
 }
 
 unsafe fn declare_recording_sub(
@@ -169,9 +170,9 @@ fn settle(arrived: &Arc<SeenCtx>, want: usize, settle_for: Duration) -> usize {
     arrived.arrived.load(Ordering::SeqCst)
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 /// THE leg: a timestamp minted with `z_timestamp_new` and set on
@@ -198,7 +199,7 @@ fn a_timestamp_set_on_a_put_comes_back_on_the_sample() {
 
         let mut stamp: z_timestamp_t = std::mem::zeroed();
         assert_eq!(
-            z_timestamp_new(&mut stamp, z_session_loan(&session)),
+            z_timestamp_new(&mut stamp, z_session_loan(&*session)),
             Z_OK,
             "minting from a live session succeeds"
         );
@@ -207,7 +208,7 @@ fn a_timestamp_set_on_a_put_comes_back_on_the_sample() {
         // The zid half is attributable: upstream's timestamp identifies WHICH
         // node stamped, and a mint that returned a zero id would still satisfy
         // a round-trip assertion on its own.
-        let own: z_id_t = z_info_zid(z_session_loan(&session));
+        let own: z_id_t = z_info_zid(z_session_loan(&*session));
         assert_eq!(
             minted_id, own.id,
             "z_timestamp_new stamps THIS session's zid, which is what makes the \
