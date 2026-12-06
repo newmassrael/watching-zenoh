@@ -2035,8 +2035,9 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # reads each batch behind a length of four bytes, and a length past its buffer ends it.
     "wz-runtime-coop|hook|alloc,session-unicast,transport-lowlatency|stream_link::tests::"
     # The user-password authentication a session's links run (`auth-usrpwd`): each side runs the
-    # method of what the session states for it, and an empty dictionary asks nothing.
-    "wz-runtime-coop|hook|alloc,auth-usrpwd|auth::tests::"
+    # method of what the session states for it, and an empty dictionary asks nothing. Built with
+    # the transport state that installs the methods (`reassembly`).
+    "wz-runtime-coop|hook|alloc,auth-usrpwd,reassembly|auth::usrpwd_tests::"
     # The links over a transport the program supplies (`app_link::`): a dial, a listener and its
     # accepted streams and sources, a datagram that goes whole or not at all, a group joined, read
     # by member and left, and a group's room answered from the table, inside the loop and out.
@@ -2064,7 +2065,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # sockets), each link opened over the stack its endpoint states (`either_links::`).
     "wz-runtime-coop|hook|alloc,link-settings,session-unicast|either_links::"
     # A link's authentication methods, each alone (`auth-usrpwd`, `auth-pubkey`), at `auth::`.
-    "wz-runtime-coop|hook|auth-pubkey,auth-usrpwd|auth::"
+    "wz-runtime-coop|hook|auth-pubkey,auth-usrpwd,reassembly|auth::"
     # The multilink extension of a link's handshake (`transport-multilink`), at `peer_links::`,
     # with the transport state that builds and installs it (`reassembly`).
     "wz-runtime-coop|hook|reassembly,transport-multilink|peer_links::"
