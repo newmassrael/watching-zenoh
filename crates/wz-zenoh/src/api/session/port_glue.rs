@@ -8,6 +8,7 @@
 //! reading serves both.
 
 use wz_capi_port::{FanoutError, SubscriberSink, WireKey};
+use wz_open_plan::session_defaults::PublicationQos;
 #[cfg(feature = "unstable")]
 use wz_session_core::reliability::Reliability as EngineReliability;
 #[cfg(feature = "unstable")]
@@ -21,6 +22,7 @@ use wz_session_core::{
     sample::{EncodingHint, QosLevel, SampleKind as EngineSampleKind, TimestampHint},
     sink::SampleRef,
 };
+use zenoh_config::qos::PublisherQoSConfig;
 use zenoh_protocol::core::{CongestionControl, ExprId};
 #[cfg(feature = "unstable")]
 use zenoh_protocol::network::timestamp_stack::interception_point;
@@ -39,6 +41,76 @@ use crate::api::{
 use crate::api::{sample::SourceInfo, timestamp_stack::TimestampSource};
 #[cfg(feature = "unstable")]
 use std::sync::Arc;
+
+/// The quality of service `qos/publication` sets for a publication on `key_expr`, from `rules`,
+/// the engine's one reading of the key as the open compiled it: the settings of the first rule
+/// written whose key expression includes the key, or none set, in the form this crate's builders
+/// write over what the application states (`PublisherBuilder::apply_qos_overwrites`). When
+/// several include it, the others are said, as upstream's session says them
+/// (`zenoh/src/api/session.rs` @
+/// `pub(crate) fn get_publisher_qos_overwrite(&self, key_expr: &keyexpr) -> PublisherQoSConfig {`).
+pub(super) fn publisher_qos_overwrite(
+    rules: &PublicationQos,
+    key_expr: &str,
+) -> PublisherQoSConfig {
+    use zenoh_config::qos::{CongestionControlConf, PriorityConf};
+    // A function rather than a closure: with `unstable` every policy has a configuration word and
+    // without it one has none, so the mapping is total in one build and partial in the other, and
+    // one body serves both.
+    fn congestion_conf(congestion: EngineCongestion) -> Option<CongestionControlConf> {
+        match congestion {
+            EngineCongestion::Drop => Some(CongestionControlConf::Drop),
+            EngineCongestion::Block => Some(CongestionControlConf::Block),
+            #[cfg(feature = "unstable")]
+            EngineCongestion::BlockFirst => Some(CongestionControlConf::BlockFirst),
+            // Without `unstable` the configuration of this crate cannot state it.
+            #[cfg(not(feature = "unstable"))]
+            EngineCongestion::BlockFirst => None,
+        }
+    }
+    let Some(found) = rules.find(key_expr) else {
+        return PublisherQoSConfig::default();
+    };
+    if !found.also_including.is_empty() {
+        tracing::warn!(
+            "Publisher declared on `{}` which is included by multiple key_exprs in qos config ({}). Using qos config for `{}`",
+            key_expr,
+            found.also_including.join(", "),
+            found.key_expr,
+        );
+    }
+    let defaults = found.defaults;
+    PublisherQoSConfig {
+        congestion_control: defaults.congestion_control.and_then(congestion_conf),
+        priority: defaults.priority.and_then(|priority| match priority {
+            // The configuration names no control band.
+            EnginePriority::Control => None,
+            EnginePriority::RealTime => Some(PriorityConf::RealTime),
+            EnginePriority::InteractiveHigh => Some(PriorityConf::InteractiveHigh),
+            EnginePriority::InteractiveLow => Some(PriorityConf::InteractiveLow),
+            EnginePriority::DataHigh => Some(PriorityConf::DataHigh),
+            EnginePriority::Data => Some(PriorityConf::Data),
+            EnginePriority::DataLow => Some(PriorityConf::DataLow),
+            EnginePriority::Background => Some(PriorityConf::Background),
+        }),
+        express: defaults.express,
+        #[cfg(feature = "unstable")]
+        reliability: defaults.reliability.map(|reliability| match reliability {
+            EngineReliability::BestEffort => zenoh_config::qos::ReliabilityConf::BestEffort,
+            EngineReliability::Reliable => zenoh_config::qos::ReliabilityConf::Reliable,
+        }),
+        #[cfg(feature = "unstable")]
+        allowed_destination: defaults
+            .allowed_destination
+            .map(|destination| match destination {
+                EngineLocality::Any => zenoh_config::qos::PublisherLocalityConf::Any,
+                EngineLocality::SessionLocal => {
+                    zenoh_config::qos::PublisherLocalityConf::SessionLocal
+                }
+                EngineLocality::Remote => zenoh_config::qos::PublisherLocalityConf::Remote,
+            }),
+    }
+}
 
 /// The bytes of the attachment `publication` carries, read where they lie when it is one
 /// slice, which [`publish_options`] borrows.

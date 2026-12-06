@@ -842,22 +842,10 @@ impl Engine {
         }
     }
 
-    /// The quality of service `qos/publication` sets for a publication on `key_expr`: the
-    /// settings of the first rule whose key expression includes it, or none set. When several
-    /// include it, the others are said, as upstream's session says them.
+    /// The quality of service `qos/publication` sets for a publication on `key_expr`
+    /// ([`port_glue::publisher_qos_overwrite`]).
     fn publisher_qos_overwrite(&self, key_expr: &str) -> PublisherQoSConfig {
-        let Some(found) = self.session_defaults().publication_qos.find(key_expr) else {
-            return PublisherQoSConfig::default();
-        };
-        if !found.also_including.is_empty() {
-            tracing::warn!(
-                "Publisher declared on `{}` which is included by multiple key_exprs in qos config ({}). Using qos config for `{}`",
-                key_expr,
-                found.also_including.join(", "),
-                found.key_expr,
-            );
-        }
-        tokio_engine::publisher_qos_of(&found.defaults)
+        port_glue::publisher_qos_overwrite(&self.session_defaults().publication_qos, key_expr)
     }
 
     /// Which large payloads the session copies into its provider, as the open compiled it.
@@ -2085,8 +2073,8 @@ impl Engine {
         self.coop().policy()
     }
 
-    fn publisher_qos_overwrite(&self, _key_expr: &str) -> PublisherQoSConfig {
-        PublisherQoSConfig::default()
+    fn publisher_qos_overwrite(&self, key_expr: &str) -> PublisherQoSConfig {
+        self.coop().publisher_qos_overwrite(key_expr)
     }
 
     fn close(&self) {
@@ -2595,8 +2583,6 @@ mod tokio_engine {
     pub(super) use wz_capi_core::runtime::declare::LivelinessSample;
     use wz_capi_core::runtime::declare::LivelinessSampleKind;
     pub(super) use wz_capi_core::runtime::session::LocalDeliveryDrain;
-    #[cfg(feature = "unstable")]
-    use wz_capi_core::runtime::Reliability as EngineReliability;
     use wz_capi_core::{
         drive::OpenError, open_plan::SessionReach, runtime::session_glue::WhatAmI as EngineWhatAmI,
         session_defaults::PromotedMessages,
@@ -2607,11 +2593,7 @@ mod tokio_engine {
     pub(super) use wz_capi_core::runtime::sink::SampleRef;
     use wz_capi_core::{
         faces::WireKey,
-        runtime::{
-            qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
-            reply_sink::ReplyRef,
-            session::InterestForm,
-        },
+        runtime::{reply_sink::ReplyRef, session::InterestForm},
     };
     use wz_capi_port::{MatchingSink, ReplyCallback, SharedLivelinessFn};
     use zenoh_protocol::{
@@ -2623,7 +2605,6 @@ mod tokio_engine {
     use {
         crate::api::info::{Face, FaceSink, Link, Transport},
         wz_capi_core::faces::{FaceEventKind, FaceEventSink, FaceSnapshot, LinkSnapshot},
-        wz_capi_core::runtime::locality::Locality as EngineLocality,
         zenoh_config::wrappers::ZenohId,
         zenoh_protocol::core::{Locator, Priority as WirePriority, Reliability as WireReliability},
     };
@@ -2727,59 +2708,6 @@ mod tokio_engine {
             PromotedMessages::NONE
         },
     };
-
-    /// What the configuration gives a publication (the engine's one reading of `qos/publication`,
-    /// `wz_capi_core::session_defaults::PublicationDefaults`), in the form this crate's builders
-    /// write over what the application states (`PublisherBuilder::apply_qos_overwrites`).
-    pub(super) fn publisher_qos_of(
-        defaults: &wz_capi_core::session_defaults::PublicationDefaults,
-    ) -> zenoh_config::qos::PublisherQoSConfig {
-        use zenoh_config::qos::{CongestionControlConf, PriorityConf};
-        // A function rather than a closure: with `unstable` every policy has a configuration
-        // word and without it one has none, so the mapping is total in one build and partial in
-        // the other, and one body serves both.
-        fn congestion_conf(congestion: EngineCongestion) -> Option<CongestionControlConf> {
-            match congestion {
-                EngineCongestion::Drop => Some(CongestionControlConf::Drop),
-                EngineCongestion::Block => Some(CongestionControlConf::Block),
-                #[cfg(feature = "unstable")]
-                EngineCongestion::BlockFirst => Some(CongestionControlConf::BlockFirst),
-                // Without `unstable` the configuration of this crate cannot state it.
-                #[cfg(not(feature = "unstable"))]
-                EngineCongestion::BlockFirst => None,
-            }
-        }
-        zenoh_config::qos::PublisherQoSConfig {
-            congestion_control: defaults.congestion_control.and_then(congestion_conf),
-            priority: defaults.priority.and_then(|priority| match priority {
-                // The configuration names no control band.
-                EnginePriority::Control => None,
-                EnginePriority::RealTime => Some(PriorityConf::RealTime),
-                EnginePriority::InteractiveHigh => Some(PriorityConf::InteractiveHigh),
-                EnginePriority::InteractiveLow => Some(PriorityConf::InteractiveLow),
-                EnginePriority::DataHigh => Some(PriorityConf::DataHigh),
-                EnginePriority::Data => Some(PriorityConf::Data),
-                EnginePriority::DataLow => Some(PriorityConf::DataLow),
-                EnginePriority::Background => Some(PriorityConf::Background),
-            }),
-            express: defaults.express,
-            #[cfg(feature = "unstable")]
-            reliability: defaults.reliability.map(|reliability| match reliability {
-                EngineReliability::BestEffort => zenoh_config::qos::ReliabilityConf::BestEffort,
-                EngineReliability::Reliable => zenoh_config::qos::ReliabilityConf::Reliable,
-            }),
-            #[cfg(feature = "unstable")]
-            allowed_destination: defaults.allowed_destination.map(
-                |destination| match destination {
-                    EngineLocality::Any => zenoh_config::qos::PublisherLocalityConf::Any,
-                    EngineLocality::SessionLocal => {
-                        zenoh_config::qos::PublisherLocalityConf::SessionLocal
-                    }
-                    EngineLocality::Remote => zenoh_config::qos::PublisherLocalityConf::Remote,
-                },
-            ),
-        }
-    }
 
     /// How the peers are asked for the subscribers matching a publisher's key, or `None` when the
     /// publisher writes to the session itself and nobody is asked. Upstream asks for the key as

@@ -14,11 +14,12 @@ use wz_capi_coop::{CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError,
 
 use wz_capi_port::{EntityRow, KeyHolds, SessionApi};
 use wz_open_plan::open_plan::{EngineBuild, OpenPlan, SessionReach, StatedEndpoints};
-use wz_open_plan::session_defaults::PromotedMessages;
+use wz_open_plan::session_defaults::{PromotedMessages, PublicationQos};
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::policy_document::Resolved;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::session_init_params::TxQueueConf;
+use zenoh_config::qos::PublisherQoSConfig;
 use zenoh_config::wrappers::ZenohId;
 use zenoh_protocol::core::WhatAmI;
 use zenoh_result::ZResult;
@@ -111,11 +112,12 @@ mod host {
 const READ_WAIT_MS: u32 = 100;
 
 /// What a session of this crate applies itself of the keys only a session applies, on this
-/// engine: none yet. A document that states one of them otherwise than its default is refused by
-/// the key (`open_document::refuse_unmapped`); a shared-memory key is acted on by nothing in a
-/// build without shared memory, as upstream's built so ignores it.
+/// engine: the QoS `qos/publication` gives its publications
+/// ([`CoopSession::publisher_qos_overwrite`]). A document that states one of the others otherwise
+/// than its default is refused by the key (`open_document::refuse_unmapped`); a shared-memory key
+/// is acted on by nothing in a build without shared memory, as upstream's built so ignores it.
 const SESSION_REACH: SessionReach = SessionReach {
-    publication_qos: false,
+    publication_qos: true,
     shared_memory: cfg!(feature = "shared-memory"),
     promotion: PromotedMessages::NONE,
 };
@@ -129,6 +131,8 @@ pub(super) struct CoopSession {
     drive: CoopDrive<host::Links, host::Clock>,
     /// The policies the session runs under, as its open resolved them and the engine holds them.
     policy: SessionPolicy,
+    /// The rules of `qos/publication`, as the open compiled them (`PlannedOpen::session`).
+    publication_qos: PublicationQos,
     /// The row of each entity the session declared, by the id the API names it by: the engine
     /// names an entity by its row and the wire by its id ([`SessionApi::entity_id_of`]), and an
     /// undeclaration is handed the id.
@@ -189,11 +193,15 @@ impl CoopSession {
             // that calls the callbacks, so a callback that blocks does not starve the lease.
             lease_beside_read: Some(LeaseBesideRead),
         };
-        let PlannedOpen { config, policy, .. } =
-            PlannedOpen::of(plan, choices).map_err(|refused| match refused {
-                PlanNotOpened::Refused(refusal) => open_document::refusal_error(refusal),
-                other => zerror!("this configuration cannot be opened: {other:?}").into(),
-            })?;
+        let PlannedOpen {
+            config,
+            policy,
+            session,
+            ..
+        } = PlannedOpen::of(plan, choices).map_err(|refused| match refused {
+            PlanNotOpened::Refused(refusal) => open_document::refusal_error(refusal),
+            other => zerror!("this configuration cannot be opened: {other:?}").into(),
+        })?;
         let engine = CoopEngine::open_with_key_ids(
             host::links(),
             host::clock(),
@@ -219,6 +227,7 @@ impl CoopSession {
                 lease,
                 drive,
                 policy,
+                publication_qos: session.publication_qos,
                 rows: Mutex::new(HashMap::new()),
             },
             zid,
@@ -238,6 +247,15 @@ impl CoopSession {
 
     pub(super) fn policy(&self) -> &SessionPolicy {
         &self.policy
+    }
+
+    /// The quality of service `qos/publication` sets for a publication on `key_expr`, from the
+    /// rules the open compiled ([`port_glue::publisher_qos_overwrite`]): what a put, a delete and
+    /// a publisher's declaration write over what the application states, as upstream's builders
+    /// do (`zenoh/src/api/builders/publisher.rs` @
+    /// `pub(crate) fn apply_qos_overwrites(self) -> Self {`).
+    pub(super) fn publisher_qos_overwrite(&self, key_expr: &str) -> PublisherQoSConfig {
+        port_glue::publisher_qos_overwrite(&self.publication_qos, key_expr)
     }
 
     /// The next entity id, or `None` once the engine has handed out every `u32` one.
@@ -860,6 +878,147 @@ mod tests {
             remote_received.try_recv().ok(),
             None,
             "a subscriber of remote samples was handed the session's own"
+        );
+    }
+
+    /// `qos/publication` on this engine: every case the surfaces of the key are held to (the C ABI
+    /// and the tokio engine run the same ones), through what a put writes over its own QoS before
+    /// it is handed to the engine. A setting the case leaves unset is the builder's own. Turned
+    /// red by a session that gives a put nothing (`CoopSession::publisher_qos_overwrite`
+    /// answering the default), or by an open that refuses the key.
+    #[test]
+    fn a_put_is_given_what_its_key_is_configured_with() {
+        use crate::qos::{CongestionControl, Priority};
+        use wz_open_plan::session_defaults::PUBLICATION_QOS_CASES;
+        use wz_session_core::qos::CongestionControl as Wire;
+
+        let congestion = |wire: Wire| match wire {
+            Wire::Drop => CongestionControl::Drop,
+            Wire::Block => CongestionControl::Block,
+            #[cfg(feature = "unstable")]
+            Wire::BlockFirst => CongestionControl::BlockFirst,
+            #[cfg(not(feature = "unstable"))]
+            Wire::BlockFirst => unreachable!("no case states it"),
+        };
+        for case in PUBLICATION_QOS_CASES {
+            if case.unstable && !cfg!(feature = "unstable") {
+                continue;
+            }
+            let label = format!("{} on {}", case.rules, case.key);
+            let mut config = peer(r#""tcp/127.0.0.1:0""#, "");
+            config
+                .insert_json5("qos/publication", case.rules)
+                .expect("a key zenoh reads");
+            let session = crate::open(config)
+                .wait()
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            let given = session.put(case.key, "x").publisher.apply_qos_overwrites();
+            let expected = &case.expected;
+            assert_eq!(
+                given.priority as u8,
+                expected
+                    .priority
+                    .map_or(Priority::DEFAULT as u8, |band| band as u8),
+                "{label}"
+            );
+            assert_eq!(
+                given.congestion_control,
+                expected
+                    .congestion_control
+                    .map_or(CongestionControl::DEFAULT, congestion),
+                "{label}"
+            );
+            assert_eq!(
+                given.is_express,
+                expected.express.unwrap_or(false),
+                "{label}"
+            );
+            #[cfg(feature = "unstable")]
+            {
+                use crate::qos::Reliability;
+                use crate::sample::Locality;
+                use wz_session_core::locality::Locality as Reach;
+                use wz_session_core::reliability::Reliability as Kind;
+                assert_eq!(
+                    given.reliability,
+                    match expected.reliability {
+                        Some(Kind::BestEffort) => Reliability::BestEffort,
+                        Some(Kind::Reliable) | None => Reliability::Reliable,
+                    },
+                    "{label}"
+                );
+                assert_eq!(
+                    given.destination,
+                    match expected.allowed_destination {
+                        Some(Reach::SessionLocal) => Locality::SessionLocal,
+                        Some(Reach::Remote) => Locality::Remote,
+                        Some(Reach::Any) | None => Locality::Any,
+                    },
+                    "{label}"
+                );
+            }
+            session.close().wait().expect("closes");
+        }
+    }
+
+    /// A put on a key a `qos/publication` rule names reaches the session's own subscriber with
+    /// what the rule gives it, and one on a key no rule names with its own: the engine is handed
+    /// the QoS the builder wrote. Turned red by a put the session gives nothing, or a delivery that
+    /// drops the QoS the engine was handed.
+    #[test]
+    fn a_put_reaches_a_subscriber_with_the_qos_its_key_is_configured_with() {
+        use crate::qos::{CongestionControl, Priority};
+
+        let mut config = peer(r#""tcp/127.0.0.1:0""#, "");
+        config
+            .insert_json5(
+                "qos/publication",
+                r#"[{ key_exprs: ["lab/qos/**"], config: { congestion_control: "block", priority: "real_time", express: true } }]"#,
+            )
+            .expect("a key zenoh reads");
+        let session = crate::open(config)
+            .wait()
+            .expect("a peer opens with the rule");
+        let (sender, received) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let _subscriber = session
+            .declare_subscriber("lab/**")
+            .callback(move |sample: crate::sample::Sample| {
+                let _ = sender.lock().unwrap().send((
+                    sample.key_expr().to_string(),
+                    sample.priority(),
+                    sample.congestion_control(),
+                    sample.express(),
+                ));
+            })
+            .wait()
+            .expect("declares");
+        session.put("lab/qos/a", "ruled").wait().expect("puts");
+        session.put("lab/free", "own").wait().expect("puts");
+        // The session's own puts are delivered in the order they were put.
+        let heard: Vec<_> = (0..2)
+            .map(|_| {
+                received
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("a sample")
+            })
+            .collect();
+        assert_eq!(
+            heard,
+            [
+                (
+                    "lab/qos/a".to_owned(),
+                    Priority::RealTime,
+                    CongestionControl::Block,
+                    true
+                ),
+                (
+                    "lab/free".to_owned(),
+                    Priority::DEFAULT,
+                    CongestionControl::DEFAULT,
+                    false
+                ),
+            ]
         );
     }
 }
