@@ -31,9 +31,15 @@ unsafe impl Send for Cells {}
 
 impl Cells {
     fn new(len: usize) -> Self {
-        let cells: Box<[UnsafeCell<u8>]> = (0..len).map(|_| UnsafeCell::new(0)).collect();
-        let len = cells.len();
-        let base = NonNull::new(Box::into_raw(cells).cast::<UnsafeCell<u8>>())
+        // Taken zeroed of the allocator, which hands pages that read as zero without writing
+        // them, rather than written a cell at a time: a transport takes a remainder for each link
+        // place of a session at its open (`AppLinkTable::provision`), so a byte-wise fill costs
+        // the open the whole bound of every place, in time and in resident memory.
+        let bytes: Box<[u8]> = alloc::vec![0u8; len].into_boxed_slice();
+        let len = bytes.len();
+        // `UnsafeCell<u8>` has the layout of `u8`, so this is the allocation of a
+        // `Box<[UnsafeCell<u8>]>` of `len` cells, which the drop gives back as one.
+        let base = NonNull::new(Box::into_raw(bytes).cast::<UnsafeCell<u8>>())
             .unwrap_or(NonNull::dangling());
         Self { base, len }
     }
@@ -236,6 +242,22 @@ impl Remainder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Storage of a stated length holds that many cells, each reading zero, and storage of no
+    /// length holds none. Turned red by storage of another length, or by cells left as the
+    /// allocator found them.
+    #[test]
+    fn storage_holds_its_length_in_cells_that_read_zero() {
+        let cells = Cells::new(262_144);
+        assert_eq!(cells.len, 262_144);
+        assert!((0..cells.len).all(|at| cells.read(at) == 0));
+        assert!(cells.run(262_144, 1).is_none(), "nothing past its length");
+        cells.write(262_143, 7);
+        assert_eq!(cells.read(262_143), 7);
+        let none = Cells::new(0);
+        assert_eq!(none.len, 0);
+        assert!(none.run(0, 1).is_none());
+    }
 
     fn lent_bytes(remainder: &mut Remainder) -> alloc::vec::Vec<u8> {
         let (base, len) = remainder.lend().expect("a run");

@@ -44,8 +44,8 @@ holds it to the dispatch table, `lane_digest.py` puts each entry into its lane's
                                           commands do not say. "<name>" (a local package of any
                                           workspace), "<ws>:<name>", or "<ws>:*" (every member
                                           of the workspace whose root directory is <ws>)
-    legs     = "scripts/lib/x.sh"         optional: a tracked script whose `LEGS=( ... )` rows
-                                          (`package|scope|features|...`) are what the lane runs
+    legs     = "scripts/lib/x.toml"       optional: a tracked row table of legs
+                                          (`row_table.legs`) whose legs are what the lane runs
 
 Every value is on one line (the floor interpreter's reader, `wz_config.read_decl_toml`).
 `wz-lanes/2` added `tier` to `wz-lanes/1`, `wz-lanes/3` added `sample` and `sample_reason`.
@@ -61,7 +61,7 @@ Every value is on one line (the floor interpreter's reader, `wz_config.read_decl
     ids(text) -> list[str]                       every entry's id, read or not
     canonical(entry) -> dict                     the entry as a lane's key holds it (no tier,
                                                  no sample)
-    leg_packages(text) -> list[str]              the package of every row of a LEGS table
+    leg_packages(text) -> list[str]              the package of every leg of a table of legs
 
   python3 scripts/lib/lane_decl.py --selftest
 """
@@ -77,6 +77,7 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_tree import glob_regex  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
+import row_table  # noqa: E402
 
 DECL_PATH = "scripts/lib/lanes.toml"
 SCHEMA = "wz-lanes/3"
@@ -280,22 +281,9 @@ def split_package(spec: str) -> tuple[str | None, str]:
 
 
 def leg_packages(text: str) -> list[str]:
-    """The package of every row of a `LEGS=( ... )` table, in order; ValueError when there is no
-    table or a row has fewer than three fields. The rows are joined across backslash-newlines as
-    bash joins them, and read as `nondefault_feature_legs_gate.legs` reads them."""
-    m = re.search(r"(?m)^LEGS=\($(.*?)^\)$", text, re.S)
-    if m is None:
-        raise ValueError("no `LEGS=( ... )` table")
-    out: list[str] = []
-    for line in re.sub(r"\\\n", "", m.group(1)).splitlines():
-        row = line.strip()
-        if not row.startswith('"'):
-            continue
-        fields = row[1 : row.rindex('"')].split("|")
-        if len(fields) < 3 or not fields[0]:
-            raise ValueError(f"a LEGS row of fewer than three fields: {row}")
-        out.append(fields[0])
-    return out
+    """The package of every leg of a table of legs, in key order, as `row_table.legs` reads it;
+    ValueError when the text is no table of legs."""
+    return [leg.package for leg in row_table.legs(row_table.parse(text))]
 
 
 def selftest() -> int:
@@ -366,15 +354,15 @@ def selftest() -> int:
     # Red if `canonical` puts the sample in the key: S receipts are never reused, so it keeps nothing.
     expect("the sample is not part of the key", canonical(entries[2]) == canonical(widened[2]))
     expect("an entry with a finding is left out", [e.id for e in parse(good.replace('class = "D"', 'class = "X"'))[0]] == ["E", "M"])
-    legs = 'x\nLEGS=(\n    # a comment\n    "wz-a|hook|f1,\\\n        f2|filt"\n    "wz-b|lane||"\n)\n'
-    expect("a LEGS table's rows are read across continuations", leg_packages(legs) == ["wz-a", "wz-b"], leg_packages(legs))
-    for bad in ('LEGS=(\n    "wz-a|hook"\n)\n', "no table\n"):
+    legs = row_table.legs_text(["wz-b|lane|f|", "wz-a|hook|f1,f2|filt"])
+    expect("a table's legs are read in key order", leg_packages(legs) == ["wz-a", "wz-b"], leg_packages(legs))
+    for bad in ('# h\n\n"wz-a:*:0" = "wz-a|hook"\n', "no table\n"):
         try:
             leg_packages(bad)
         except ValueError:
             cases += 1
         else:
-            raise AssertionError(f"lane_decl selftest: LEGS text {bad!r} was read")
+            raise AssertionError(f"lane_decl selftest: legs text {bad!r} was read")
     expect("ids lists an entry a finding left out", ids(good.replace('class = "D"', 'class = "X"')) == ["C1", "E", "M"])
     expect("a package spec splits at its workspace", split_package("deploy/x:wz-y") == ("deploy/x", "wz-y") and split_package("wz-y") == (None, "wz-y"))
     print(f"lane_decl selftest: {cases} cases pass")

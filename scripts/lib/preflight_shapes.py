@@ -136,6 +136,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import runci_plan  # noqa: E402  (a sibling: the dispatch table, read one way)
 import plan_store  # noqa: E402
+import row_table  # noqa: E402
 
 RUNCI = "scripts/run-ci.sh"
 #: The file whose ERE names the lines of a build log that carry an error: one statement of it.
@@ -3036,8 +3037,10 @@ class ReadingStore:
     back where every fact still has its value. A reading is a function of what it reads, so one
     whose facts all hold is the reading a new one would make."""
 
-    def __init__(self, directory: Path | None) -> None:
+    def __init__(self, directory: Path | None, clock: Callable[[], float] = time.monotonic) -> None:
         self.directory = directory
+        #: what times each fact's check
+        self._clock = clock
         self.kept = 0
         self.made = 0
         self._reader: str | None = None
@@ -3089,11 +3092,11 @@ class ReadingStore:
         if self._against is None or any(a is not b for a, b in zip(self._against, against)):
             self._against, self._now = against, {}
         if (kind, name) not in self._now:
-            started = time.monotonic()
+            started = self._clock()
             self._now[(kind, name)] = fact_now(kind, name, tree, query, marks)
             spent = self.checks.setdefault(kind, [0, 0.0])
             spent[0] += 1
-            spent[1] += time.monotonic() - started
+            spent[1] += self._clock() - started
         return self._now[(kind, name)]
 
     def save(self, lane: str, key: str, facts: Facts, reading: Reading) -> None:
@@ -3117,7 +3120,8 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
                pins: dict[str, list] | None = None, providers: dict[str, Provider] | None = None,
                names: frozenset[str] = frozenset(), hosted_env: dict[str, dict[str, str]] | None = None,
                query: Callable[[str, list[str], list[str], str], str | int] | None = None,
-               store: ReadingStore | None = None, marks: dict[str, str] | None = None
+               store: ReadingStore | None = None, marks: dict[str, str] | None = None,
+               clock: Callable[[], float] = time.monotonic
                ) -> tuple[dict[str, Reading], list[Unread]]:
     """The lanes of the dispatch table `text` (`only`: those named), read (see the module
     docstring). `pins` gives a lane the values of variables its text computes, one evaluation each
@@ -3125,8 +3129,8 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
     environment each lane runs under; `query` runs the python programs whose output a lane
     captures. `store` keeps each lane's reading by what it read and reads it back where that
     still stands; `marks` names what each provider reads beside the tree, and a lane that reaches
-    a provider with no mark is not kept. Raises ValueError for a name in `only` the table does not
-    hold."""
+    a provider with no mark is not kept. `clock` times each lane's reading. Raises ValueError for a
+    name in `only` the table does not hold."""
     import lane_digest
 
     table = runci_plan.lanes(text)
@@ -3159,7 +3163,7 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
     for lane in table:
         if only is not None and lane not in only:
             continue
-        started = time.monotonic()
+        started = clock()
         fn = dispatch[lane]
         worlds = (pins or {}).get(lane) or [None]
         key = None
@@ -3168,7 +3172,7 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
             key = store.key(lane, text, given)
             held = store.lookup(lane, key, tree, query, marks)
             if held is not None:
-                held.seconds = time.monotonic() - started
+                held.seconds = clock() - started
                 out[lane] = held
                 continue
         reading = Reading(lane)
@@ -3226,7 +3230,7 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
             reading.say(u)
         if store is not None and key is not None and keep:
             store.save(lane, key, facts, reading)
-        reading.seconds = time.monotonic() - started
+        reading.seconds = clock() - started
     return out, top
 
 
@@ -3234,33 +3238,20 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
 
 LEGS_GATE = "scripts/lib/nondefault-tests-gate.sh"
 FEATURES_GATE = "scripts/lib/nondefault-features-gate.sh"
-_LEGS = re.compile(r"(?m)^LEGS=\($(.*?)^\)$", re.S)
 
 
 def leg_rows(text: str) -> list[tuple[str, str, list[str], str]]:
-    """The rows of a `LEGS=( ... )` table: (package, scope, feature tokens, filter), read as
-    `nondefault_feature_legs_gate.legs` reads them."""
-    m = _LEGS.search(text)
-    if m is None:
-        raise ValueError(f"no LEGS=( ... ) table in {LEGS_GATE}")
-    rows = []
-    for line in re.sub(r"\\\n", "", m.group(1)).splitlines():
-        row = line.strip()
-        if not row.startswith('"'):
-            continue
-        fields = row[1:row.rindex('"')].split("|")
-        if len(fields) < 3:
-            raise ValueError(f"a LEGS row of fewer than three fields: {row}")
-        tokens = [t for t in re.sub(r"\s", "", fields[2]).split(",") if t]
-        rows.append((fields[0].strip(), fields[1].strip(), tokens, re.sub(r"\s", "", fields[3]) if len(fields) > 3 else ""))
-    return rows
+    """The legs of the gate's table of legs (`row_table.LEGS_TABLE`): (package, scope, feature tokens,
+    filter), in key order, as `row_table.legs` reads them."""
+    return [(leg.package, leg.scope, list(leg.tokens), leg.filter)
+            for leg in row_table.legs(row_table.parse(text))]
 
 
 def legs_provider(tree: Tree, args: list, here: str) -> tuple[list, list]:
     """`nondefault-tests-gate.sh`: one `cargo test` in crates/ per leg it runs (every row with
     `--all-legs` or `--plan`, the `hook` rows with no argument), as its `leg_feature_args` and
     `leg_filter_args` spell it."""
-    text = tree.text(LEGS_GATE) or ""
+    text = tree.text(row_table.LEGS_TABLE) or ""
     calls: list[Call] = []
     unread: list[Unread] = []
     mode = args[0] if args else ""
@@ -3983,6 +3974,10 @@ def selftest() -> int:
             raise AssertionError(f"preflight_shapes selftest: {name}: {detail}")
         cases += 1
 
+    # A lane's reading is timed; the selftest hands it a clock that stands still.
+    def still() -> float:
+        return 0.0
+
     # The lexer: a heredoc body, a comment, a conditional, a case arm and a nested function are
     # read as bash reads them.
     items = read_shell(
@@ -4063,13 +4058,13 @@ def selftest() -> int:
         asked.append((path, argv))
         return answers.get(tuple(argv[2:]), 1) if cwd == "" and argv[:2] == ["python3", "-I"] else 1
 
-    readings, top = read_lanes(_FIXTURE_RUNCI, tree, names=names, providers={}, query=query)
+    readings, top = read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=names, providers={}, query=query)
     # Red when a lane is read back where something it read moved, or read again where nothing did.
     with tempfile.TemporaryDirectory(prefix="wz-readings-") as kept_dir:
-        first_store = ReadingStore(Path(kept_dir))
-        first, _ = read_lanes(_FIXTURE_RUNCI, tree, names=names, providers={}, query=query, store=first_store)
-        again = ReadingStore(Path(kept_dir))
-        second, _ = read_lanes(_FIXTURE_RUNCI, tree, names=names, providers={}, query=query, store=again)
+        first_store = ReadingStore(Path(kept_dir), still)
+        first, _ = read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=names, providers={}, query=query, store=first_store)
+        again = ReadingStore(Path(kept_dir), still)
+        second, _ = read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=names, providers={}, query=query, store=again)
         expect("every lane read again with nothing moved is read back, the same reading",
                first_store.made == len(first) and again.kept == len(first) and again.made == 0
                and second == first, (first_store.made, again.kept, again.made))
@@ -4082,14 +4077,14 @@ def selftest() -> int:
         only_e = sorted(read_of("E") - read_of("D"))
         moved_tree = DictTree({**_FIXTURE_FILES, RUNCI: _FIXTURE_RUNCI,
                                only_e[0]: (tree.text(only_e[0]) or "") + "\n# moved\n"})
-        third = ReadingStore(Path(kept_dir))
-        third_got, _ = read_lanes(_FIXTURE_RUNCI, moved_tree, names=names, providers={}, query=query,
+        third = ReadingStore(Path(kept_dir), still)
+        third_got, _ = read_lanes(_FIXTURE_RUNCI, moved_tree, clock=still, names=names, providers={}, query=query,
                                   store=third)
         expect("a file one lane read moves that lane alone", bool(only_e) and third.made == 1
                and third.kept == len(first) - 1 and third_got["D"] == first["D"],
                (only_e, third.made, third.kept))
-        fourth = ReadingStore(Path(kept_dir))
-        read_lanes(_FIXTURE_RUNCI, tree, names=frozenset({"WZ_PORT"}), providers={}, query=query, store=fourth)
+        fourth = ReadingStore(Path(kept_dir), still)
+        read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=frozenset({"WZ_PORT"}), providers={}, query=query, store=fourth)
         expect("what every lane is given moves every lane", fourth.kept == 0 and fourth.made == len(first),
                (fourth.kept, fourth.made))
 
@@ -4097,11 +4092,11 @@ def selftest() -> int:
             got = query(cwd, env, argv, path)
             return got + "WZ_LIMIT_X=9\n" if isinstance(got, str) and "WZ_LIMIT_X=4" in got else got
 
-        fifth = ReadingStore(Path(kept_dir))
-        fifth_got, _ = read_lanes(_FIXTURE_RUNCI, tree, names=names, providers={}, query=other_query, store=fifth)
+        fifth = ReadingStore(Path(kept_dir), still)
+        fifth_got, _ = read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=names, providers={}, query=other_query, store=fifth)
         expect("a program's new answer moves the lanes that asked it", 0 < fifth.made < len(first)
                and fifth_got["E"] != first["E"], (fifth.made, fifth.kept))
-        expect("no store keeps nothing", ReadingStore(None).lookup("E", "k", tree, query, {}) is None)
+        expect("no store keeps nothing", ReadingStore(None, still).lookup("E", "k", tree, query, {}) is None)
         counted: list[str] = []
 
         def counting(cwd: str, env: list[str], argv: list[str], path: str) -> str | int:
@@ -4109,7 +4104,7 @@ def selftest() -> int:
             return 0
 
         asking = json.dumps(["", [], ["python3", "q.py"], "q.py"])
-        once, marks0 = ReadingStore(None), {}
+        once, marks0 = ReadingStore(None, still), {}
         got = [once._fact("query", asking, tree, counting, marks0) for _ in range(2)]
         got.append(once._fact("query", asking, moved_tree, counting, marks0))
         # Red if a fact is checked again for each lane that holds it, or kept past the tree it
@@ -4217,7 +4212,7 @@ def selftest() -> int:
                      "TIME crates: 2 shape(s), one at a time; 1 with a past run, expected 20 s; 1 never run",
                      "TIME deploy/d: 1 shape(s), one at a time; 1 with a past run, expected 5 s"], timed)
     try:
-        read_lanes(_FIXTURE_RUNCI, tree, only=["Z"], providers={})
+        read_lanes(_FIXTURE_RUNCI, tree, clock=still, only=["Z"], providers={})
     except ValueError:
         cases += 1
     else:
@@ -4229,7 +4224,7 @@ def selftest() -> int:
            ev.expand(word, split=False))
 
     # A value given to a computed call, one evaluation a value, as a lane's own planner gives it.
-    pinned, _ = read_lanes(_FIXTURE_RUNCI, tree, only=["B"], names=names, providers={},
+    pinned, _ = read_lanes(_FIXTURE_RUNCI, tree, clock=still, only=["B"], names=names, providers={},
                            pins={"B": [{"crate": ["wz-c"]}, {"crate": ["wz-d"]}]})
     got = sorted(s.shown() for s, _ in pinned["B"].shapes if s.kind == "clippy")
     expect("pinned values", got == [
@@ -4237,7 +4232,7 @@ def selftest() -> int:
         for c in ("wz-c", "wz-d")], got)
     expect("pinned values leave nothing unread", not any("crate" in u.why for u in pinned["B"].unread),
            [u.why for u in pinned["B"].unread])
-    refused, _ = read_lanes(_FIXTURE_RUNCI, tree, only=["C"], providers={},
+    refused, _ = read_lanes(_FIXTURE_RUNCI, tree, clock=still, only=["C"], providers={},
                             pins={"C": [RuntimeError("no plan")]})
     expect("a planner that fails is said", any("no plan" in u.why for u in refused["C"].unread),
            [u.why for u in refused["C"].unread])
@@ -4325,13 +4320,14 @@ def selftest() -> int:
     expect("a name is a function of the command", clip.name() == call(
         ["clippy", "--all-targets", "-p", "x", "--", "-D", "warnings"]).name())
 
-    legs_text = ('LEGS=(\n    # a comment\n    "wz-a|hook|f1, f2|--test=own"\n'
-                 '    "wz-a|lane|-default,@env:WZ_K=v,g|--test-target=it"\n    "wz-b|lane|h|mod::"\n)\n')
-    legs_tree = DictTree({**_FIXTURE_FILES, LEGS_GATE: legs_text})
+    legs_text = row_table.legs_text(["wz-a|hook|f2,f1|--test=own",
+                                     "wz-a|lane|-default,@env:WZ_K=v,g|--test-target=it",
+                                     "wz-b|lane|h|mod::"])
+    legs_tree = DictTree({**_FIXTURE_FILES, row_table.LEGS_TABLE: legs_text})
     calls, unread = legs_provider(legs_tree, ["--all-legs"], "here")
-    expect("LEGS rows as the gate spells them", [(c.env, c.argv) for c in calls] == [
-        ([], ["test", "-p", "wz-a", "--features", "f1,f2", "--test", "own"]),
+    expect("the legs as the gate spells them", [(c.env, c.argv) for c in calls] == [
         (["WZ_K=v"], ["test", "-p", "wz-a", "--no-default-features", "--features", "g", "--test", "it"]),
+        ([], ["test", "-p", "wz-a", "--features", "f1,f2", "--test", "own"]),
         ([], ["test", "-p", "wz-b", "--features", "h"]),
     ] and unread == [], (calls, unread))
     calls, _ = legs_provider(legs_tree, [], "here")
