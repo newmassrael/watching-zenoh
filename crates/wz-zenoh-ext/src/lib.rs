@@ -14,8 +14,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh-ext 1.10.2, file
 // src/lib.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial derivative and
-// a modified one. What is here is the crate's documentation and the advanced publisher's items;
-// upstream's serialization, advanced subscriber, group and the entities upstream deprecates are not
+// a modified one. What is here is the crate's documentation and the advanced publisher's and
+// subscriber's items; upstream's serialization, group and the entities upstream deprecates are not
 // carried yet (docs/design/zenoh-ext-on-the-session-engine.md, section 5).
 
 //! [Zenoh](https://zenoh.io) /zeno/ is a stack that unifies data in motion, data at
@@ -27,14 +27,18 @@
 //!
 //! # Advanced Pub/Sub
 //!
-//! The `AdvancedPublisher` provides advanced pub/sub functionalities, including support for
-//! message history, recovery, and more.
+//! The `AdvancedPublisher` and `AdvancedSubscriber` provide advanced pub/sub
+//! functionalities, including support for message history, recovery, and more.
 #[cfg(feature = "unstable")]
 mod advanced_cache;
 #[cfg(feature = "unstable")]
 mod advanced_publisher;
 #[cfg(feature = "unstable")]
+mod advanced_subscriber;
+#[cfg(feature = "unstable")]
 mod publisher_ext;
+#[cfg(feature = "unstable")]
+mod subscriber_ext;
 
 #[cfg(feature = "unstable")]
 pub use crate::{
@@ -43,5 +47,11 @@ pub use crate::{
         AdvancedPublicationBuilder, AdvancedPublisher, AdvancedPublisherBuilder,
         AdvancedPublisherDeleteBuilder, AdvancedPublisherPutBuilder, MissDetectionConfig,
     },
+    advanced_subscriber::{
+        AdvancedSubscriber, AdvancedSubscriberBuilder, AdvancedSubscriberUndeclaration,
+        HistoryConfig, Miss, RecoveryConfig, SampleMissHandlerUndeclaration, SampleMissListener,
+        SampleMissListenerBuilder,
+    },
     publisher_ext::AdvancedPublisherBuilderExt,
+    subscriber_ext::AdvancedSubscriberBuilderExt,
 };

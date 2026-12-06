@@ -32,8 +32,9 @@ doctest = false
 
 # Upstream's features by their names (`zenoh-ext/Cargo.toml`). The advanced entities are
 # `unstable`, as upstream's are; they are hosted on the session's engine (`zenoh/advanced-host`)
-# by `wz-ext-pubsub` with the features the zenoh-c ABI's `advanced` names for its publisher:
-# zenoh's contract and its order of a sample's number and time.
+# by `wz-ext-pubsub` with the features the zenoh-c ABI's `advanced` names: zenoh's contract, its
+# order of a sample's number and time, and the subscriber's periodic gets one job for each source;
+# and the sweep of the sources a subscriber stopped hearing from, upstream's retention period.
 [features]
 default = ["zenoh/default"]
 internal = []
@@ -43,18 +44,24 @@ unstable = [
     "zenoh/advanced-host",
     "dep:wz-ext-pubsub",
     "dep:wz-session-core",
+    "dep:tracing",
     "wz-ext-pubsub/publisher-host",
+    "wz-ext-pubsub/engine-host",
     "wz-ext-pubsub/contract-zenoh",
     "wz-ext-pubsub/number-after-time",
+    "wz-ext-pubsub/periodic-jobs-per-source",
+    "wz-ext-pubsub/advanced-retention",
 ]
 
 [dependencies]
 zenoh = { path = "../wz-zenoh", default-features = false }
 zenoh-macros = { path = "../wz-zenoh-macros" }
-# The advanced publisher's rules and its host on an engine, which the C ABIs run.
+# The advanced entities' rules and their hosts on an engine, which the C ABIs run.
 wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
 # The error a hosted put is refused with, which the put's send answers in.
 wz-session-core = { path = "../wz-session-core", optional = true, default-features = false, features = ["alloc"] }
+# What a sample a hosted subscriber could not read is reported by, as the plain subscriber's.
+tracing = { version = "0.1.41", optional = true }
 
 # A port the tests' sessions listen on, which no other socket was handed.
 [dev-dependencies]

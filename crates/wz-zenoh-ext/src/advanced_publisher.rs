@@ -68,9 +68,9 @@ pub(crate) enum Sequencing {
 /// Configuration for sample miss detection
 ///
 /// Enabling [`sample_miss_detection`](crate::AdvancedPublisherBuilder::sample_miss_detection) in [`AdvancedPublisher`](crate::AdvancedPublisher)
-/// allows advanced subscribers to detect missed samples
-/// through their sample miss listeners
-/// and to recover missed samples through their recovery.
+/// allows [`AdvancedSubscribers`](crate::AdvancedSubscriber) to detect missed samples
+/// through [`sample_miss_listener`](crate::AdvancedSubscriber::sample_miss_listener)
+/// and to recover missed samples through [`recovery`](crate::AdvancedSubscriberBuilder::recovery).
 #[zenoh_macros::unstable]
 #[derive(Debug, Default, Clone)]
 pub struct MissDetectionConfig {
@@ -86,7 +86,8 @@ impl MissDetectionConfig {
     /// [`heartbeat`](MissDetectionConfig::heartbeat) and [`sporadic_heartbeat`](MissDetectionConfig::sporadic_heartbeat)
     /// are mutually exclusive. Enabling one will disable the other.
     ///
-    /// Advanced subscribers can recover last sample with their heartbeat recovery option.
+    /// [`AdvancedSubscribers`](crate::AdvancedSubscriber) can recover last sample with the
+    /// [`heartbeat`](crate::RecoveryConfig::heartbeat) option.
     #[zenoh_macros::unstable]
     pub fn heartbeat(mut self, period: Duration) -> Self {
         self.state_publisher = Some((period, false));
@@ -101,7 +102,8 @@ impl MissDetectionConfig {
     /// [`heartbeat`](MissDetectionConfig::heartbeat) and [`sporadic_heartbeat`](MissDetectionConfig::sporadic_heartbeat)
     /// are mutually exclusive. Enabling one will disable the other.
     ///
-    /// Advanced subscribers can recover last sample with their heartbeat recovery option.
+    /// [`AdvancedSubscribers`](crate::AdvancedSubscriber) can recover last sample with the
+    /// [`heartbeat`](crate::RecoveryConfig::heartbeat) option.
     #[zenoh_macros::unstable]
     pub fn sporadic_heartbeat(mut self, period: Duration) -> Self {
         self.state_publisher = Some((period, true));
@@ -246,7 +248,7 @@ impl<'a, 'b, 'c> AdvancedPublisherBuilder<'a, 'b, 'c> {
         }
     }
 
-    /// Allow matching advanced subscribers to detect lost samples and optionally ask for retransmission.
+    /// Allow matching [`AdvancedSubscribers`](crate::AdvancedSubscriber) to detect lost samples and optionally ask for retransmission.
     ///
     /// Retransmission can only be achieved if [`cache`](crate::AdvancedPublisherBuilder::cache) is enabled.
     #[zenoh_macros::unstable]
@@ -264,9 +266,9 @@ impl<'a, 'b, 'c> AdvancedPublisherBuilder<'a, 'b, 'c> {
         self
     }
 
-    /// Allow this [`AdvancedPublisher`] to be detected by advanced subscribers.
+    /// Allow this [`AdvancedPublisher`] to be detected by [`AdvancedSubscribers`](crate::AdvancedSubscriber).
     ///
-    /// This allows advanced subscribers to retrieve the local history.
+    /// This allows [`AdvancedSubscribers`](crate::AdvancedSubscriber) to retrieve the local history.
     #[zenoh_macros::unstable]
     pub fn publisher_detection(mut self) -> Self {
         self.asked.liveliness = true;
@@ -368,13 +370,13 @@ struct Stamps {
 /// [`advanced`](crate::AdvancedPublisherBuilderExt::advanced) method or by using
 /// any other method of [`AdvancedPublisherBuilder`](crate::AdvancedPublisherBuilder).
 ///
-/// The `AdvancedPublisher` works with advanced subscribers to provide additional functionalities such as:
+/// The `AdvancedPublisher` works with [`AdvancedSubscriber`](crate::AdvancedSubscriber) to provide additional functionalities such as:
 /// - [`cache`](crate::AdvancedPublisherBuilderExt::cache) last published samples to be retrieved by
-///   an advanced subscriber's history mechanism
+///   [`AdvancedSubscriber`](crate::AdvancedSubscriber)'s [`history`](crate::AdvancedSubscriberBuilderExt::history) mechanism
 /// - [`sample_miss_detection`](crate::AdvancedPublisherBuilderExt::sample_miss_detection) to allow detecting missed samples
-///   using an advanced subscriber's sample miss listener
+///   using [`AdvancedSubscriber`](crate::AdvancedSubscriber)'s [`sample_miss_listener`](crate::AdvancedSubscriber::sample_miss_listener)
 /// - [`publisher_detection`](crate::AdvancedPublisherBuilderExt::publisher_detection) to create a Liveliness token to assert its presence and
-///   allow it to be requested for missed samples if an advanced subscriber detects late publishers
+///   allow it to be requested for missed samples if [`detect_late_publishers`](crate::HistoryConfig::detect_late_publishers) is enabled
 ///
 /// Each sample is stamped by the publisher's own time and, with sample miss detection, its next
 /// sequence number, when it is put; a timestamp set on [`put`](AdvancedPublisher::put)'s builder
