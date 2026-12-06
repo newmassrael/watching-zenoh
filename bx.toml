@@ -426,6 +426,21 @@ alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
+# The router's engine swap (docs/design/tokio-engine-exit.md, A5): the cells of the router swap of
+# deploy/engine_swap_perf.json, read off the router pair of the AP matrix with a router node of each
+# engine in place of zenohd and the wz router (`ap_matrix.py run --router-engines`), both on the
+# document the matrix gives its routers and checked to have read it. The figures land in the run's
+# engine_swap.json, the shape the table takes them in. It pins its programs to CPUs 4-19, so it needs
+# a machine of 20 CPUs at the least, and holds it as the measurements above do.
+[commands.ap-router-engines]
+run = "python3 -I scripts/host-bench/ap_matrix.py run --router-engines --cells 'router/fanout/r1/1,router/fanout/r1/16,router/thr/r1/8,router/multihop/r2/8,router/scaling/r1/*,router/heap/r1/1024' --run target/ap-matrix/router-engines/$(date -u +%Y%m%dT%H%M%SZ)"
+alone = true
+alone_uncovered = { wait_s = 900 }
+alone_quiet_within = "15m"
+alone_on_starve = "retry"
+alone_starve_backoff = "15m"
+alone_starve_cycles = 4
+
 [commands.pico-parity-rust]
 run = "bash scripts/pico-compare.sh parity rust 24"
 alone = true
