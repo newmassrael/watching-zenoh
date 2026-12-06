@@ -99,6 +99,14 @@ pub trait QuicOpen {
         at: SocketAddr,
         carriage: QuicCarriage,
     ) -> Result<Self::Listener, LinkOpenError>;
+
+    /// Have each connection [`Self::dial`] makes from now on wake `waker` whenever a call other
+    /// than its read (a write from another thread) takes input of its off its socket into its
+    /// stack, where no wait on the socket finds it (`SessionLinks::wake_on_progress`). The
+    /// provided form keeps nothing, for a stack whose connections' input every wait finds.
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        let _ = waker;
+    }
 }
 
 /// The link over a QUIC connection, as a stack of the heap profile holds it: placed by the stack
@@ -411,6 +419,12 @@ where
 
     fn lend_groups(&mut self, groups: N::Groups) {
         self.links.lend_groups(groups);
+    }
+
+    // The QUIC connections this stack dials, and the links of the stack it wraps.
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        self.opener.wake_on_progress(waker);
+        self.links.wake_on_progress(waker);
     }
 
     fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {

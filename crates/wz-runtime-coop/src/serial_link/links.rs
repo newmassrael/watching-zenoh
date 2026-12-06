@@ -888,6 +888,11 @@ where
         self.links.lend_groups(groups);
     }
 
+    #[cfg(feature = "quic")]
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        self.links.wake_on_progress(waker);
+    }
+
     fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
         self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE)
     }

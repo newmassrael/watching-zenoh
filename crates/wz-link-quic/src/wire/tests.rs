@@ -664,6 +664,41 @@ fn a_listener_wakes_its_owner_for_input_another_call_took_off_a_taken_connection
     assert_eq!(read(&accepted, &dial, sent.len()), sent);
 }
 
+/// A dialled connection whose host was given a waker wakes it for input a call other than its
+/// read (a write) took off its socket, as no wait on the socket finds it there; input its own
+/// read takes wakes no one. CONTROL: the connection's own read. Turned red by a host that hands
+/// its dials no waker (`QuicHost::wake_on_progress` keeping none, or `QuicConnection::dial`
+/// leaving `Wire::waker` unset).
+#[test]
+fn a_dial_wakes_its_hosts_owner_for_input_a_write_took() {
+    let pki = Pki::new();
+    let mut dialler = pki.host();
+    let wakes = Arc::new(Wakes::default());
+    dialler.wake_on_progress(&Waker::from(Arc::clone(&wakes)));
+    let listener = pki.host();
+    let (dial, accepted, _listening) = meet(&dialler, &listener, QuicStreams::DEFAULT);
+    let sent = frame(b"read by the connection's own read");
+    write_all(&accepted, &sent, Priority::Control);
+    assert_eq!(read(&dial, &accepted, sent.len()), sent);
+    assert_eq!(
+        wakes.0.load(Ordering::SeqCst),
+        0,
+        "CONTROL: the connection's own read"
+    );
+    let sent = frame(b"driven in by a write");
+    write_all(&accepted, &sent, Priority::Control);
+    until(|| {
+        // An empty write drives the endpoint and reads nothing.
+        let _ = dial.write_lane(&[], Priority::Control);
+        (dial.step_due_ms() == Some(0)).then_some(())
+    });
+    assert!(
+        wakes.0.load(Ordering::SeqCst) > 0,
+        "the dialling host's owner was woken"
+    );
+    assert_eq!(read(&dial, &accepted, sent.len()), sent);
+}
+
 /// A server whose chain the dial's roots do not reach is refused, and the listener yields no
 /// connection. Turned red by a dial that takes a server it cannot verify.
 #[test]

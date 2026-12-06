@@ -251,7 +251,7 @@ fn a_quic_listener_s_read_waits_on_its_kept_set_between_puts() {
 /// comes and as its handshake ends, so the read gathers its wait and takes the connection.
 /// CONTROL: the listener's read waited on its kept set. Turned red by a port that wakes no one
 /// (`StreamListen::wake_on_progress` of `QuicListener` keeping no waker, or the session's wake
-/// handed to no port by `LinkSupervisor::wake_ports_with`): the connection waits on the port until
+/// handed to no port by `LinkSupervisor::wake_links_with`): the connection waits on the port until
 /// the read gathers a pass for another reason, past the wait's bound.
 #[cfg(feature = "threads")]
 #[test]

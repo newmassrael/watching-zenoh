@@ -846,6 +846,19 @@ where
         }
     }
 
+    #[cfg(feature = "quic")]
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        match self {
+            Self::Left(links) => links.wake_on_progress(waker),
+            Self::Right(links) => links.wake_on_progress(waker),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.wake_on_progress(waker);
+                both.program.wake_on_progress(waker);
+            }
+        }
+    }
+
     fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
         self.begin_initiator_for(to, DialPeer::NONE)
     }

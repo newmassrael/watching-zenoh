@@ -159,6 +159,8 @@ struct Host {
     /// When the host's listeners' endpoints next come due, which they report.
     listener_due: Rc<Cell<Option<u64>>>,
     refuse: Cell<bool>,
+    /// How many wakers the host was given for its dials (`QuicOpen::wake_on_progress`).
+    wakes: Cell<usize>,
 }
 
 #[derive(Clone, Default)]
@@ -276,12 +278,19 @@ impl QuicOpen for TestOpen {
             due: Rc::clone(&self.0.listener_due),
         })
     }
+
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        self.0.wakes.set(self.0.wakes.get() + 1);
+        waker.wake_by_ref();
+    }
 }
 
-/// A stack with no link of its own, which counts the dials it was asked for.
+/// A stack with no link of its own, which counts the dials it was asked for and the wakers it was
+/// given.
 #[derive(Default)]
 struct NoLinks {
     dials: Cell<usize>,
+    wakes: Cell<usize>,
 }
 
 impl SessionLinks for NoLinks {
@@ -302,6 +311,11 @@ impl SessionLinks for NoLinks {
     fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
         self.dials.set(self.dials.get() + 1);
         Err(LinkOpenError::Unsupported)
+    }
+
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        self.wakes.set(self.wakes.get() + 1);
+        waker.wake_by_ref();
     }
 }
 
@@ -743,4 +757,37 @@ fn a_locator_of_another_kind_is_the_stacks() {
     assert_eq!(links.links.dials.get(), 1);
     assert!(links.open_listener(udp).is_err());
     assert!(open.0.dialled.borrow().is_empty());
+}
+
+/// The session's wake given to the QUIC links reaches both the host, for the connections it dials,
+/// and the stack the links wrap, for its own; neither is woken by the giving alone but by what
+/// takes it. Turned red by links that keep the wake from either
+/// (`QuicLinks`'s `SessionLinks::wake_on_progress` handing it to one).
+#[test]
+fn the_session_s_wake_reaches_the_host_s_dials_and_the_stack_s_links() {
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Tally(AtomicUsize);
+    impl alloc::task::Wake for Tally {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let open = TestOpen::default();
+    let mut links = links(&open);
+    assert_eq!(open.0.wakes.get(), 0, "CONTROL: no wake given yet");
+    let tally = Arc::new(Tally(AtomicUsize::new(0)));
+    links.wake_on_progress(&core::task::Waker::from(Arc::clone(&tally)));
+    assert_eq!(open.0.wakes.get(), 1, "the host keeps it for its dials");
+    assert_eq!(links.links.wakes.get(), 1, "the wrapped stack keeps it");
+    assert_eq!(
+        tally.0.load(Ordering::Relaxed),
+        2,
+        "each took the session's own wake"
+    );
 }

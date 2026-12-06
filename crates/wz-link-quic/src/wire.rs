@@ -423,7 +423,8 @@ struct Wire {
     datagrams: bool,
     rx: Vec<u8>,
     tx: Vec<u8>,
-    /// What the listener's owner gave it to wake (`StreamListen::wake_on_progress`).
+    /// What the owner gave it to wake: a listener's (`StreamListen::wake_on_progress`), or a
+    /// dial's host's (`QuicOpen::wake_on_progress`).
     waker: Option<Waker>,
     /// Whether a drive since the last wake moved what no wait on the socket finds: a connection
     /// that came or ended its handshake, or input of a connection taken in a call other than that
@@ -476,7 +477,7 @@ impl Wire {
             .retain(|_, conn| conn.held || !conn.conn.is_drained());
     }
 
-    /// Wake the listener's owner where a drive moved what no wait on the socket finds, as quinn
+    /// Wake the owner where a drive moved what no wait on the socket finds, as quinn
     /// wakes a connection's blocked reader whichever task drove it (`src/connection.rs` @
     /// `wake_stream(id, &mut self.blocked_readers)`, quinn 0.11.12, the version upstream's lock
     /// pins).
@@ -648,13 +649,15 @@ pub struct QuicConnection<U: DatagramSocket> {
 
 impl<U: DatagramSocket> QuicConnection<U> {
     /// Begin a connection to `at` over `socket`, its server checked by `name`, of datagrams
-    /// alone when `datagrams` says so: the first datagram of the handshake sent.
+    /// alone when `datagrams` says so: the first datagram of the handshake sent. Its input a
+    /// call other than its read takes off the socket wakes `waker`, when it is given one.
     pub(crate) fn dial(
         socket: U,
         config: ClientConfig,
         at: SocketAddr,
         name: &str,
         datagrams: bool,
+        waker: Option<Waker>,
     ) -> Result<Self, LinkOpenError> {
         let now = Instant::now();
         let mut endpoint = Endpoint::new(Arc::new(EndpointConfig::default()), None, false, None);
@@ -668,6 +671,7 @@ impl<U: DatagramSocket> QuicConnection<U> {
                     _ => LinkOpenError::Exhausted,
                 })?;
         let mut wire = Wire::new(endpoint, false, datagrams);
+        wire.waker = waker;
         wire.conns.insert(handle, Conn::new(conn, true, datagrams));
         wire.drive(&socket, now, Some(handle));
         let local = socket.local_toward(at);
@@ -685,7 +689,7 @@ impl<U: DatagramSocket> QuicConnection<U> {
 
     /// `f` over the connection, its endpoint driven before and what it owes sent after, in a
     /// call that does not read the connection: what it takes of the connection's input wakes the
-    /// owner of the listener it came on.
+    /// owner of the listener it came on, or of the host that dialled it.
     fn with<R>(&self, f: impl FnOnce(&mut Conn) -> R) -> Option<R> {
         self.with_as(None, f)
     }

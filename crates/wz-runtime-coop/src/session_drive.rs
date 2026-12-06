@@ -1979,6 +1979,18 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = groups;
     }
 
+    /// Have the links the stack dials from now on wake `waker` whenever a call other than a
+    /// link's read moves its work where no wait on its input finds it: a QUIC connection's input
+    /// a write over it took off its socket into its stack, where only the link's read finds it.
+    /// The session's wake is what the node gives, before it dials, so a wait over its links ends
+    /// for that work as it ends for their input. The ports take it apart
+    /// ([`LinkListener::wake_on_progress`]). The default keeps nothing: a stack whose links'
+    /// work every wait on their input finds.
+    #[cfg(feature = "quic")]
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        let _ = waker;
+    }
+
     /// [`Self::open_initiator`], begun without waiting for the link's connection to be made: the
     /// dial is asked again ([`PendingDial::poll`]) until its link is made or refused, so a dial that
     /// is slow to be answered or refused (a stream's connect) does not hold whoever holds the
