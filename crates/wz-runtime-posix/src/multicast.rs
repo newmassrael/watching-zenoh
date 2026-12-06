@@ -2920,6 +2920,24 @@ mod tests {
         assert_eq!(laid.write.local().ip(), bound.write.local().ip());
     }
 
+    /// A link on the loopback's all-hosts group on port 0, pinned to the loopback by its name, as
+    /// the session tests of the host name one, is bound, joined and sends to its group. Turned red
+    /// by a link the loopback refuses at its bind, its join, its egress or its first send.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_link_pinned_to_the_loopback_by_name_binds_joins_and_sends() {
+        let cfg = SocketConfig {
+            iface: Some("lo"),
+            ..SocketConfig::default()
+        };
+        let link = bind_link::<PosixUdpSocket>(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 1)), 0, &cfg)
+            .expect("a link bound on the loopback");
+        assert_ne!(link.group.port(), 0, "the port the host gave");
+        link.write
+            .send_to(link.group, b"join")
+            .expect("a datagram sent to the group");
+    }
+
     /// A link whose group is not one is not joined: the kernel refuses the membership, and the
     /// refusal is the socket's.
     #[test]
