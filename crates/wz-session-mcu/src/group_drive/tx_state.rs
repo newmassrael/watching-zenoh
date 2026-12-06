@@ -436,8 +436,14 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
             return ReplyOffer::Refused;
         }
         let conduit = conduit_of(self.params.is_qos, message.conduit.priority);
-        let sent = self
-            .with_place(|place, wire| place.push_at_once(wire, PlaceMessage::of(&message), body));
+        let sent = self.with_place(|place, wire| {
+            place.push_at_once(
+                wire,
+                PlaceMessage::of(&message),
+                body,
+                &self.params.tx_queue,
+            )
+        });
         match sent {
             Some(Ok(PushOutcome::Pushed)) => {
                 self.count_sent(conduit, &count);

@@ -280,6 +280,17 @@ impl FaceSnapshot {
             links: Vec::new(),
         }
     }
+
+    /// The face a row of one link that joined it or left it is told by
+    /// ([`FaceEventKind::LinkUp`], [`FaceEventKind::LinkDown`]): its facts with that link alone,
+    /// the other links of the face no part of the change.
+    #[cfg(feature = "transport-multilink")]
+    pub fn of_link_row(told: &NumberedRow) -> Self {
+        let mut face = Self::of_face_row(&told.row);
+        face.links
+            .extend(LinkSnapshot::of_row(&told.row, &told.texts));
+        face
+    }
 }
 
 #[cfg(feature = "session-unicast")]
@@ -1123,25 +1134,59 @@ fn raweth_member_text(at: core::net::SocketAddr) -> String {
     crate::raweth_link::member_locator(&at).unwrap_or_else(|| alloc::format!("reth/{at}"))
 }
 
-/// Which way a face moved: the input to the kind an event of a transport or a link carries.
+/// Which way a face moved, or one link of a face that stands: the input to the kind an event of a
+/// transport or a link carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaceEventKind {
     /// The face reached Established.
     Up,
     /// The face left the live set.
     Down,
+    /// A link joined a face that stands: the face is no change of a transport, and its link the
+    /// one row told with it.
+    #[cfg(feature = "transport-multilink")]
+    LinkUp,
+    /// A link of a face that goes on over its other links left it.
+    #[cfg(feature = "transport-multilink")]
+    LinkDown,
+}
+
+impl FaceEventKind {
+    /// Whether the change is an arrival, of a face or of one link of it: what a watcher reports
+    /// as a put, the rest as a delete.
+    pub const fn is_arrival(self) -> bool {
+        match self {
+            Self::Up => true,
+            Self::Down => false,
+            #[cfg(feature = "transport-multilink")]
+            Self::LinkUp => true,
+            #[cfg(feature = "transport-multilink")]
+            Self::LinkDown => false,
+        }
+    }
+
+    /// Whether the change is of the face, its transport with its links, rather than of one link
+    /// of a face that stands: what a watcher of transports reads, and passes over the rest.
+    pub const fn of_face(self) -> bool {
+        match self {
+            Self::Up | Self::Down => true,
+            #[cfg(feature = "transport-multilink")]
+            Self::LinkUp | Self::LinkDown => false,
+        }
+    }
 }
 
 /// A face-lifecycle observer told the whole face, a snapshot of it and of its links
-/// ([`FaceSnapshot`]), each time one comes up or goes: a count of the watcher, as a
-/// [`FaceRowSink`] is, and copied out of a registry's lock before it is told, so a sink may reach
-/// code that re-enters the registry.
+/// ([`FaceSnapshot`]), each time one comes up or goes, and the face with the one link alone each
+/// time a link joins a face that stands or leaves it (`FaceEventKind::LinkUp`): a count of the
+/// watcher, as a [`FaceRowSink`] is, and copied out of a registry's lock before it is told, so a
+/// sink may reach code that re-enters the registry.
 pub type FaceEventSink = FaceWatcher<FaceSnapshot>;
 
 /// A face-lifecycle observer told a row at a time ([`FaceLinkRow`]): each link of a face that
 /// came up or went, its links in order, or the one row of a face with none, the face's facts in
-/// each, numbered by the change it tells ([`NumberedRow`]). The rows of one face are told one
-/// after another. A row is a plain value and its texts are copied in place, so an engine that
+/// each, numbered by the change it tells ([`NumberedRow`]), and the row of one link alone that
+/// joined a face that stands or left it. The rows of one face are told one after another. A row is a plain value and its texts are copied in place, so an engine that
 /// reserves its memory tells them with nothing allocated.
 pub type FaceRowSink = FaceWatcher<NumberedRow>;
 
@@ -1469,6 +1514,33 @@ mod tests {
                 made.links.iter().map(|link| link.src.clone()).collect();
             assert_eq!(srcs, made_srcs);
         }
+    }
+
+    /// The kinds of one link of a face that stands are of no face, a join an arrival and a loss
+    /// none, and the face a link's row is told by holds that link alone. Turned red by a link's
+    /// kind read as the face's, which a watcher of transports would report, or by a link's row
+    /// told with the face's other links.
+    #[cfg(feature = "transport-multilink")]
+    #[test]
+    fn a_link_kind_is_of_no_face_and_tells_its_link_alone() {
+        use FaceEventKind::{Down, LinkDown, LinkUp, Up};
+        let kinds = [Up, Down, LinkUp, LinkDown];
+        assert_eq!(
+            kinds.map(FaceEventKind::of_face),
+            [true, true, false, false]
+        );
+        assert_eq!(
+            kinds.map(FaceEventKind::is_arrival),
+            [true, false, true, false]
+        );
+        let mut rows = alloc::vec::Vec::new();
+        FaceLinkRow::each_of_snapshot(&tcp_face(5, 2), |row, texts| {
+            rows.push(NumberedRow { at: 0, row, texts });
+        });
+        let face = FaceSnapshot::of_link_row(&rows[1]);
+        assert_eq!(face.zid[0], 5);
+        let srcs: alloc::vec::Vec<_> = face.links.iter().map(|link| link.src.clone()).collect();
+        assert_eq!(srcs, ["tcp/a1"], "the second link alone");
     }
 
     /// A group member's row makes a link of the group it was joined by; a row whose face's first

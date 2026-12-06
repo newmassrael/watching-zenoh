@@ -51,7 +51,12 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         // codec, which a group with no reassembly bound does not meet, is lost with the message.
         let outcome = self
             .with_place(|place, wire| {
-                place.push(wire, PlaceMessage::of(&message.outbound), message.body)
+                place.push(
+                    wire,
+                    PlaceMessage::of(&message.outbound),
+                    message.body,
+                    &self.params.tx_queue,
+                )
             })
             .unwrap_or(Ok(PushOutcome::Held))
             .unwrap_or(PushOutcome::Pushed);
