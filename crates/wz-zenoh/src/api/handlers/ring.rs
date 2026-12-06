@@ -25,7 +25,10 @@ use zenoh_collections::RingBuffer;
 use zenoh_result::ZResult;
 
 use crate::api::{
-    handlers::{callback::Callback, IntoHandler},
+    handlers::{
+        callback::{refuse_a_wait_in_a_callback, Callback},
+        IntoHandler,
+    },
     session::API_DATA_RECEPTION_CHANNEL_SIZE,
 };
 
@@ -67,6 +70,7 @@ impl<T> RingChannelHandler<T> {
     ///
     /// If the ring channel is empty, this call will block until an element is available in the channel.
     pub fn recv(&self) -> ZResult<T> {
+        refuse_a_wait_in_a_callback("a blocking receive")?;
         let Some(channel) = self.ring.upgrade() else {
             bail!("The ringbuffer has been deleted.");
         };
@@ -83,6 +87,7 @@ impl<T> RingChannelHandler<T> {
     /// If the ring channel is empty, this call will block until an element is available in the channel,
     /// or return `None` if the deadline has passed.
     pub fn recv_deadline(&self, deadline: Instant) -> ZResult<Option<T>> {
+        refuse_a_wait_in_a_callback("a blocking receive")?;
         let Some(channel) = self.ring.upgrade() else {
             bail!("The ringbuffer has been deleted.");
         };
@@ -104,6 +109,7 @@ impl<T> RingChannelHandler<T> {
     /// If the ring channel is empty, this call will block until an element is available in the channel,
     /// or return `None` if the deadline has expired.
     pub fn recv_timeout(&self, timeout: Duration) -> ZResult<Option<T>> {
+        refuse_a_wait_in_a_callback("a blocking receive")?;
         let Some(channel) = self.ring.upgrade() else {
             bail!("The ringbuffer has been deleted.");
         };
