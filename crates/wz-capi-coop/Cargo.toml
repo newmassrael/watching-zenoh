@@ -637,8 +637,10 @@ serial-host = ["dep:wz-runtime-posix", "wz-runtime-posix/serial"]
 # that names a group beside an endpoint to dial or listen on, or two groups, is refused by name
 # before anything is built, and a face attached to a session that joined a group is refused the
 # same. It changes nothing in a build that joins no group. The zenoh-pico ABI's door never asks for
-# either, so its library leaves it off.
-multicast-beside-unicast = []
+# either, so its library leaves it off. With `group-host`, the host's group links read where each
+# datagram was sent (`wz-runtime-posix`'s `group-destinations`), so two groups may share a port;
+# a build that holds one group reads every datagram its socket is handed and links no such reading.
+multicast-beside-unicast = ["wz-runtime-posix?/group-destinations"]
 # The `reth/` groups of `group` joined on the host's raw packet sockets: the runtime's joiner of
 # them (`raweth_group`), re-exported for the ABI that wraps the host's groups in it beside
 # `wz_runtime_posix::raweth`'s sockets. Linux only, where zenoh-pico has its raweth transport.

@@ -58,15 +58,15 @@ impl MulticastSocket for WindowsUdpSocket {
         WindowsUdpSocket::make_nonblocking(self)
     }
 
-    #[cfg(feature = "host-multicast")]
+    #[cfg(feature = "group-destinations")]
     const GIVES_DESTINATION: bool = true;
 
-    #[cfg(feature = "host-multicast")]
+    #[cfg(feature = "group-destinations")]
     fn receive_destination(&self) -> Result<(), WindowsNetError> {
         WindowsUdpSocket::receive_destination(self)
     }
 
-    #[cfg(feature = "host-multicast")]
+    #[cfg(feature = "group-destinations")]
     fn try_recv_to(
         &self,
         buf: &mut [u8],
@@ -74,7 +74,7 @@ impl MulticastSocket for WindowsUdpSocket {
         self.receive_to(buf, false)
     }
 
-    #[cfg(feature = "host-multicast")]
+    #[cfg(feature = "group-destinations")]
     fn recv_waiting_to(
         &self,
         buf: &mut [u8],
@@ -328,7 +328,7 @@ mod tests {
     /// own group's datagram and never the other's: each keeps a datagram by the address it was
     /// sent to, which `WSARecvMsg` reads. Turned red by a reader that keeps a datagram whatever its
     /// destination, or that Winsock tells none.
-    #[cfg(feature = "host-multicast")]
+    #[cfg(feature = "group-destinations")]
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
     fn two_group_links_on_one_port_read_their_own_groups_alone() {
@@ -357,7 +357,7 @@ mod tests {
     /// The CONTROL: the same links on this Windows host as they were before destinations were
     /// read. Reports whether Winsock hands a link the other group's datagram, and asserts only
     /// that each link reads its own, so it passes on either answer.
-    #[cfg(feature = "host-multicast")]
+    #[cfg(feature = "group-destinations")]
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
     fn two_group_links_on_one_port_read_unjudged_report_the_hosts_crossing() {
@@ -383,7 +383,7 @@ mod tests {
     /// its port keeps its own group's datagram and drops the other's, counting it: Winsock hands a
     /// socket the datagrams of every group it joined, so the destination check meets a foreign one
     /// here. Turned red by a reader that keeps a datagram whatever its destination.
-    #[cfg(feature = "host-multicast")]
+    #[cfg(feature = "group-destinations")]
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
     fn a_link_drops_the_datagrams_of_a_group_its_socket_also_joined() {
@@ -410,7 +410,7 @@ mod tests {
     /// The CONTROL: the same socket on this Windows host read with no destination check reads both
     /// groups. Turned red by a host that does not deliver a membership's datagrams, which would
     /// leave the judged test proving nothing.
-    #[cfg(feature = "host-multicast")]
+    #[cfg(feature = "group-destinations")]
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
     fn a_link_unjudged_reads_a_group_its_socket_also_joined() {

@@ -1204,7 +1204,9 @@ fn admit_carrier(config: &CoopConfig<Counted>) -> Result<(), OpenError> {
 /// Whether the groups `config` names may be joined side by side over links that do, or do not
 /// (`tells_apart`), keep each datagram by the address it was sent to: where they do not, the
 /// first group that states the port of an earlier one is refused, by its row, before anything is
-/// reserved or joined (`wz_capi_port::group::first_not_told_apart`).
+/// reserved or joined (`wz_capi_port::group::first_not_told_apart`). A build without
+/// `multicast-beside-unicast` holds one group (`admit_carrier`), so no port is shared.
+#[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
 fn admit_group_ports<E>(config: &CoopConfig<E>, tells_apart: bool) -> Result<(), OpenError> {
     match wz_capi_port::group::first_not_told_apart(&config.groups, tells_apart) {
         Some(shared) => Err(OpenError::Group(EndpointRefusal::new(
@@ -10723,6 +10725,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         admit_carrier(&config)?;
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         admit_group_ports(&config, links.tells_groups_apart())?;
         #[cfg(feature = "shared-key-ids")]
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;

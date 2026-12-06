@@ -15,7 +15,7 @@ use super::{call_at, name_of, set_option, PosixNetError, PosixUdpSocket};
 #[cfg(feature = "host-multicast")]
 use super::{poll_writable, set_nonblocking};
 #[cfg(all(
-    feature = "host-multicast",
+    feature = "group-destinations",
     any(target_os = "linux", target_os = "android", target_os = "macos")
 ))]
 use crate::group::Arrival;
@@ -340,7 +340,7 @@ impl PosixUdpSocket {
 }
 
 #[cfg(all(
-    feature = "host-multicast",
+    feature = "group-destinations",
     any(target_os = "linux", target_os = "android", target_os = "macos")
 ))]
 impl PosixUdpSocket {

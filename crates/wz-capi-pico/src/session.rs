@@ -4727,6 +4727,8 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         OpenError::LinkSettings(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         // Two groups the config states on one port over links that read no datagram's
         // destination: a statement the session cannot carry out, as the tokio engine answers it.
+        // Only a build that holds more than one group states them.
+        #[cfg(feature = "multicast-beside-unicast")]
         OpenError::Group(refused)
             if matches!(
                 refused.why,
@@ -4971,6 +4973,7 @@ mod coop_open_refusal_tests {
     /// Two groups on one port are a statement of the config the session cannot carry out, as on
     /// the tokio engine; any other refusal of a group is a transport that did not open. Red when
     /// the shared port is answered as a failed transport.
+    #[cfg(feature = "multicast-beside-unicast")]
     #[test]
     fn two_groups_on_one_port_are_an_invalid_config_value() {
         use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};

@@ -224,12 +224,12 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
 }
 
 /// What one session's subscriber on `demo/same-port/**` heard.
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", feature = "multicast-beside-unicast"))]
 type Heard = Arc<Mutex<Vec<Vec<u8>>>>;
 
 /// Two groups on one port no other group of this host is on, on the interface the host's tests
 /// name (`WZ_TEST_GROUP_IFACE`), the host's choice otherwise.
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", feature = "multicast-beside-unicast"))]
 fn groups_on_one_port() -> (String, String) {
     let port = UdpSocket::bind("0.0.0.0:0")
         .and_then(|probe| probe.local_addr())
@@ -245,7 +245,7 @@ fn groups_on_one_port() -> (String, String) {
 }
 
 /// The members `engine` lists, in order.
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", feature = "multicast-beside-unicast"))]
 fn sorted_members(engine: &Engine) -> Vec<Vec<u8>> {
     let mut zids = engine.group_member_zids();
     zids.sort();
@@ -253,7 +253,7 @@ fn sorted_members(engine: &Engine) -> Vec<Vec<u8>> {
 }
 
 /// A subscriber of `engine` on `demo/same-port/**`, and what it hears.
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", feature = "multicast-beside-unicast"))]
 fn subscribe_same_port(engine: &Engine) -> Heard {
     let heard = Arc::new(Mutex::new(Vec::new()));
     let into = Arc::clone(&heard);
@@ -275,7 +275,7 @@ fn subscribe_same_port(engine: &Engine) -> Heard {
 
 /// A put of `engine` on `key`, made once a member's subscriber opened its filter, the event that
 /// makes it valid: a put the filter lets out goes to every group the session is in.
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", feature = "multicast-beside-unicast"))]
 fn put_same_port(engine: &Engine, key: &str, payload: &[u8]) {
     let filter = subscriber_filter(engine, key);
     eventually("a member's subscriber to open the put's filter", || {
@@ -293,7 +293,7 @@ fn put_same_port(engine: &Engine, key: &str, payload: &[u8]) {
 }
 
 /// Whether `heard` holds `payload`.
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", feature = "multicast-beside-unicast"))]
 fn holds(heard: &Heard, payload: &[u8]) -> bool {
     heard.lock().unwrap().iter().any(|p| p == payload)
 }
@@ -304,7 +304,7 @@ fn holds(heard: &Heard, payload: &[u8]) -> bool {
 /// the two groups because these links tell them apart (`HostGroups::tells_groups_apart`). Red
 /// when a link reads the other group's datagrams, which the host hands it (Linux), or when the open
 /// refuses links that tell groups apart. Its CONTROL is the next test.
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", feature = "multicast-beside-unicast"))]
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
 fn a_session_in_two_groups_on_one_port_reads_each_groups_datagrams_alone() {
@@ -368,7 +368,7 @@ fn a_session_in_two_groups_on_one_port_reads_each_groups_datagrams_alone() {
 /// this host carries a group on that port and the harness reaches a verdict; it asserts nothing of
 /// the second group. Turned red by a host or harness that carries no group, which would leave a
 /// red of the test above saying nothing of the split by destination.
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", feature = "multicast-beside-unicast"))]
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
 fn control_a_session_in_one_group_on_the_shared_port_exchanges_with_its_member() {

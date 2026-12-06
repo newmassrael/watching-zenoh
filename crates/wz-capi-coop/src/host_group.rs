@@ -106,7 +106,8 @@ impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
     }
 
     // Each group's reader keeps the datagrams sent to its group, where the host's sockets tell
-    // where each was sent.
+    // where each was sent. Only a build that holds more than one group reads it.
+    #[cfg(feature = "multicast-beside-unicast")]
     fn tells_groups_apart(&self) -> bool {
         S::GIVES_DESTINATION
     }

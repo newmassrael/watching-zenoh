@@ -1642,6 +1642,13 @@ tests::arena::"
     # a scouting window's group plan and the group socket's ask (`multicast::tests`,
     # `scouting::tests`), which only that feature compiles. The whole crate, as the row above.
     "wz-runtime-posix|hook|host-multicast,scout-group-socket|"
+    # Each group link's datagrams read with where they were sent (`group-destinations`), which a
+    # build that holds more than one group turns on: a link keeps its own group's datagram and
+    # counts the one it drops, over unicast datagrams on the loopback address. The others of the
+    # feature (two links on one port, a socket that joined another group) need a multicast route
+    # and are ignored here (Layer M runs them). One build for the two rows.
+    "wz-runtime-posix|hook|host-multicast,group-destinations|multicast::tests::a_link_"
+    "wz-runtime-posix|hook|host-multicast,group-destinations|multicast::tests::two_group_links_"
     # The host's ttys as serial lines (`serial`): a pseudo-terminal set as zenoh-pico sets a tty,
     # bytes both ways without a blocking read, the queues discarded, and each refusal's kind.
     "wz-runtime-posix|hook|serial|"
