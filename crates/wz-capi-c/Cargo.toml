@@ -142,6 +142,9 @@ default = [
     # `accept-pending-close`).
     "listen-in-background",
     "accept-pending-close",
+    # One transport to a node, a second link to a node the session holds refused in its
+    # handshake, as zenoh-c's session holds one (`deploy/wz-config.toml`, `link-admission`).
+    "link-admission",
 ]
 # The engine a session runs on (docs/design/tokio-engine-exit.md, T3), one a build, as the pico
 # C ABI's are (docs/capi-pico-on-coop-engine.md, D4). `engine-tokio`: the session on its own
@@ -265,6 +268,19 @@ accept-pending-close = [
     "peer",
     "wz-capi-coop?/accept-pending-close",
     "wz-session-core/carries-accept-pending-close",
+]
+# One transport to a remote node when both dial, or one dials twice, as zenoh-c's session holds
+# one for each zid: a second link to a node the session holds is refused with MAX_LINKS in its
+# handshake (`wz-capi-coop`'s `link-admission`), of two that went the same way the first up being
+# kept, and of two nodes that dialled each other the one the node with the lower zid dialled, at
+# both ends. The session's `link-admission` policy turns it on, and the zenoh-c original's own
+# value is on (`deploy/wz-config.toml`). Off, each link that ends its handshake is a face of its
+# own. The tokio engine admits its links through its own registry whatever is named, so it
+# forwards nothing to it.
+link-admission = [
+    "peer",
+    "wz-capi-coop?/link-admission",
+    "wz-session-core/carries-link-admission",
 ]
 # The answering end of a peer's Interest on a unicast face, the session's declarations it reaches
 # and its `DeclareFinal`, and the row a peer's subscriber Interest keeps, through which a later

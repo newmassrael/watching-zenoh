@@ -1326,7 +1326,7 @@ mod tests {
     // A callback that blocks past the lease, against the keep-alives beside the read.
     mod blocked_callback;
     // A second link to a node the session holds, against the one transport zenoh-c holds to it.
-    #[cfg(all(feature = "peer", not(feature = "zenoh-c-no-unstable-api")))]
+    #[cfg(all(feature = "link-admission", not(feature = "zenoh-c-no-unstable-api")))]
     mod one_transport;
 
     use wz_open_plan::open_plan::EngineBuild;

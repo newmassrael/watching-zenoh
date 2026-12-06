@@ -1151,6 +1151,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("listen-in-background", Original::Zenoh, "on"),
     ("accept-pending-close", Original::ZenohC, "on"),
     ("accept-pending-close", Original::Zenoh, "on"),
+    ("link-admission", Original::ZenohC, "on"),
     ("link-admission", Original::Zenoh, "on"),
 ];
 
@@ -7774,6 +7775,7 @@ impl LinkAdmission {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
+            Original::ZenohC => Self::On,
             Original::Zenoh => Self::On,
             _ => Self::DEFAULT,
         };

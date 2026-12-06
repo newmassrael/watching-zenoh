@@ -958,8 +958,8 @@ config WZ_CAP_LINK_ADMISSION
 	default y
 	select WZ_CAP_PEER
 	help
-	  One link to a remote node when both dial, or one dials twice: each link is asked about in its handshake, and a second link to a node the session holds is refused with MAX_LINKS, the one the node with the lower zid dialled being kept at both ends (wz-own). Off, every link that ends its handshake is a face of its own, as each link zenoh-pico's peer accepts or dials is a peer of its own, so two nodes that dial each other hold two faces.
-	  Exported by: pico.
+	  One link to a remote node when both dial, or one dials twice, as zenoh's and zenoh-c's sessions hold one transport to a node: each link is asked about in its handshake, and a second link to a node the session holds is refused with MAX_LINKS, of two that went the same way the first up being kept, and of two nodes that dialled each other the one the node with the lower zid dialled, at both ends. Off, every link that ends its handshake is a face of its own, as each link zenoh-pico's peer accepts or dials is a peer of its own, so two nodes that dial each other hold two faces.
+	  Exported by: pico, c.
 
 config WZ_CAP_ACCEPT_COOKIE
 	bool "accept-cookie"

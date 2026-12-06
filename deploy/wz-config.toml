@@ -2639,14 +2639,18 @@ kconfig = "WZ_CAP_LINK_ADMISSION"
 # accepts or dials is a peer of its own (`vendor/zenoh-pico/src/transport/peer.c` @
 # `z_result_t _z_transport_peer_unicast_add(`), so two of its peers that dial each other hold two
 # links. It changes which links a peer of the session keeps and is off in that preset all the same,
-# the preset's contract being zenoh-pico's. A behaviour of the cooperative engine (wz-capi-coop's
-# feature of the same name, over wz-runtime-coop's), decided in each link's handshake and never on
-# a message: the tokio engine's runtime admits its links whatever is named.
+# the preset's contract being zenoh-pico's. zenoh holds one transport to a node and refuses an
+# inbound link past it (`io/zenoh-transport/src/unicast/manager.rs` @
+# `self.init_existing_transport_unicast(`), and zenoh-c's session is zenoh's. A behaviour of the
+# cooperative engine (wz-capi-coop's feature of the same name, over wz-runtime-coop's), decided in
+# each link's handshake and never on a message: the tokio engine's runtime admits its links
+# whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
 implies = ["peer"]
-help = "One link to a remote node when both dial, or one dials twice: each link is asked about in its handshake, and a second link to a node the session holds is refused with MAX_LINKS, the one the node with the lower zid dialled being kept at both ends (wz-own). Off, every link that ends its handshake is a face of its own, as each link zenoh-pico's peer accepts or dials is a peer of its own, so two nodes that dial each other hold two faces."
+help = "One link to a remote node when both dial, or one dials twice, as zenoh's and zenoh-c's sessions hold one transport to a node: each link is asked about in its handshake, and a second link to a node the session holds is refused with MAX_LINKS, of two that went the same way the first up being kept, and of two nodes that dialled each other the one the node with the lower zid dialled, at both ends. Off, every link that ends its handshake is a face of its own, as each link zenoh-pico's peer accepts or dials is a peer of its own, so two nodes that dial each other hold two faces."
 
 [[capability]]
 id = "accept-cookie"
@@ -8021,20 +8025,22 @@ since = 2
 help = '''
 How many links a session keeps to one remote node. Off, as zenoh-pico's peer,
 every link that ends its handshake is a face of its own, so two nodes that dial
-each other hold two faces. On, as zenoh's session holds one transport to a
-node, each link is asked about in its handshake, and a second link to a node
-the session holds is refused with MAX_LINKS: of two links that went the same way
-the first up is kept, and of two nodes that dialled each other the link the
-link-tie-order policy names is kept at both ends. A build without the
-link-admission capability has only off.
+each other hold two faces. On, as zenoh's and zenoh-c's sessions hold one
+transport to a node, each link is asked about in its handshake, and a second
+link to a node the session holds is refused with MAX_LINKS: of two links that
+went the same way the first up is kept, and of two nodes that dialled each other
+the link the link-tie-order policy names is kept at both ends. A build without
+the link-admission capability has only off.
 '''
 
 [policy.original_default]
 # zenoh hands a link to a node it holds a transport to to that transport
 # (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`), which
 # refuses an inbound link past its one with MAX_LINKS where no multilink runs
-# (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `close::reason::MAX_LINKS`).
+# (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `close::reason::MAX_LINKS`), and
+# zenoh-c's session is zenoh's.
 zenoh = "on"
+zenoh-c = "on"
 
 [[policy]]
 id = "handshake-regions"
