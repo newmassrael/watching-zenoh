@@ -1487,20 +1487,31 @@ impl<P: SeqsGrow, H> PortRows<P, H> {
             .map(|row| usize::from(row.queued))
     }
 
-    /// Queue `held` for `peer` of `port`, a peer the port took; `false`, the datagram let go of,
-    /// when the queue is full or the heap refuses its rows.
-    fn enqueue(&mut self, port: u32, peer: SocketAddr, held: H) -> bool {
-        if self
-            .queue
-            .push(QueuedDatagram { port, peer, held })
-            .is_err()
-        {
-            return false;
-        }
-        if let Some(row) = self.row_mut(port, peer) {
-            row.queued = row.queued.saturating_add(1);
-        }
-        true
+    /// Queue for `peer` of `port` the datagram `keep` holds, while fewer than
+    /// [`PORT_PEER_BACKLOG`] wait for the peer: `Some(false)`, the datagram let go of, past the
+    /// backlog (`keep` not called), when `keep` holds nothing, or when the queue is full or the
+    /// heap refuses its rows; `None`, `keep` not called, for a peer the port did not take. One
+    /// look at the peer's row serves its backlog and its count.
+    fn queue_for(
+        &mut self,
+        port: u32,
+        peer: SocketAddr,
+        keep: impl FnOnce() -> Option<H>,
+    ) -> Option<bool> {
+        let Self { peers, queue } = self;
+        let row = peers
+            .iter_mut()
+            .find(|row| row.port == port && row.peer == peer)?;
+        Some(
+            usize::from(row.queued) < PORT_PEER_BACKLOG
+                && keep().is_some_and(|held| {
+                    let queued = queue.push(QueuedDatagram { port, peer, held }).is_ok();
+                    if queued {
+                        row.queued = row.queued.saturating_add(1);
+                    }
+                    queued
+                }),
+        )
     }
 
     /// Take `peer` of `port`, whose `InitSyn` opened a link, with `held` its first datagram;
@@ -1511,13 +1522,14 @@ impl<P: SeqsGrow, H> PortRows<P, H> {
         if !(self.peers.make_room() && self.queue.make_room()) {
             return false;
         }
+        // The row counts its first datagram as it is written: the room made, neither push fails.
         let row = PortPeerRow {
             port,
             peer,
             fresh: true,
-            queued: 0,
+            queued: 1,
         };
-        self.peers.push(row).is_ok() && self.enqueue(port, peer, held)
+        self.peers.push(row).is_ok() && self.queue.push(QueuedDatagram { port, peer, held }).is_ok()
     }
 
     fn take_fresh(&mut self, port: u32) -> Option<SocketAddr> {
@@ -1998,11 +2010,8 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
         } = reads;
         let kept = self.with_book(|book| {
             let rows = &mut book.rows;
-            if let Some(queued) = rows.queued_for(id, from) {
-                queued < PORT_PEER_BACKLOG
-                    && rx
-                        .keep(len)
-                        .is_some_and(|held| rows.enqueue(id, from, held))
+            if let Some(kept) = rows.queue_for(id, from, || rx.keep(len)) {
+                kept
             } else if is_init_syn(rx.read(len)) {
                 let taken = rx.keep(len).is_some_and(|held| rows.take(id, from, held));
                 // No wait on the socket finds the source now: the port names none and is asked at
@@ -2639,7 +2648,10 @@ mod tests {
         assert!(!rows.holds_for(0, PEER));
         assert!(rows.take(0, PEER, b"syn".to_vec()));
         assert!(rows.take(0, other, b"theirs".to_vec()));
-        assert!(rows.enqueue(0, PEER, b"two".to_vec()));
+        assert_eq!(
+            rows.queue_for(0, PEER, || Some(b"two".to_vec())),
+            Some(true)
+        );
         assert_eq!(rows.queued_for(0, PEER), Some(2));
         assert_eq!(
             rows.queued_for(1, PEER),
@@ -2660,6 +2672,43 @@ mod tests {
         assert_eq!(rows.take_for(0, other), None);
     }
 
+    /// A datagram for a peer the port took is queued while the peer's backlog has room, and kept
+    /// only then: a peer the port did not take, and one whose backlog is full, have nothing kept
+    /// (`keep` not called), and a keep that holds nothing queues nothing. Turned red by a
+    /// `PortRows::queue_for` that keeps past the backlog or for a peer the port did not take,
+    /// or that counts a datagram it did not queue.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    #[test]
+    fn a_datagram_is_kept_only_for_a_taken_peer_with_room_in_its_backlog() {
+        let mut rows = PortRows::<OnUse, Vec<u8>>::counted(1, PORT_PEER_BACKLOG + 1);
+        let kept = core::cell::Cell::new(0);
+        let keep = || {
+            kept.set(kept.get() + 1);
+            Some(b"d".to_vec())
+        };
+        assert_eq!(rows.queue_for(0, PEER, keep), None, "a peer not taken");
+        assert_eq!(kept.get(), 0, "and nothing kept for it");
+        assert!(rows.take(0, PEER, b"syn".to_vec()));
+        assert_eq!(rows.queue_for(0, PEER, || None), Some(false));
+        assert_eq!(
+            rows.queued_for(0, PEER),
+            Some(1),
+            "a keep that holds nothing queues nothing"
+        );
+        for _ in 1..PORT_PEER_BACKLOG {
+            assert_eq!(rows.queue_for(0, PEER, keep), Some(true));
+        }
+        assert_eq!(rows.queued_for(0, PEER), Some(PORT_PEER_BACKLOG));
+        let before = kept.get();
+        assert_eq!(
+            rows.queue_for(0, PEER, keep),
+            Some(false),
+            "the backlog is full"
+        );
+        assert_eq!(kept.get(), before, "and nothing kept past it");
+        assert_eq!(rows.queued_for(0, PEER), Some(PORT_PEER_BACKLOG));
+    }
+
     /// Rows counted for the heap take no memory until the first peer, then all of each count at
     /// once, and refuse a peer or a datagram past it as lent rows past theirs do. Turned red by
     /// rows that take their memory with the book, or that grow past what the session stated.
@@ -2678,9 +2727,13 @@ mod tests {
             !rows.take(0, other, b"theirs".to_vec()),
             "a peer past the count"
         );
-        assert!(rows.enqueue(0, PEER, b"two".to_vec()));
-        assert!(
-            !rows.enqueue(0, PEER, b"three".to_vec()),
+        assert_eq!(
+            rows.queue_for(0, PEER, || Some(b"two".to_vec())),
+            Some(true)
+        );
+        assert_eq!(
+            rows.queue_for(0, PEER, || Some(b"three".to_vec())),
+            Some(false),
             "a datagram past the count"
         );
         assert_eq!(rows.queued_for(0, PEER), Some(2));
