@@ -1391,7 +1391,7 @@ mod tests {
             assert_eq!(code, Z_OK, "the peer that dials twice opens");
             let dialler_zid = crate::zid::z_info_zid(z_session_loan(&dialler)).id;
 
-            let links_listed = || {
+            let links_of = |session: &z_owned_session_t| {
                 let listed: &'static Listed = Box::leak(Box::default());
                 let mut closure: z_owned_closure_link_t = std::mem::zeroed();
                 z_closure_link(
@@ -1402,7 +1402,7 @@ mod tests {
                 );
                 assert_eq!(
                     z_info_links(
-                        z_session_loan(&listener),
+                        z_session_loan(session),
                         (&mut closure as *mut z_owned_closure_link_t)
                             .cast::<z_moved_closure_link_t>(),
                         std::ptr::null_mut(),
@@ -1411,35 +1411,41 @@ mod tests {
                 );
                 listed.lock().unwrap().clone()
             };
+            let transports_of = |session: &z_owned_session_t| {
+                let listed: &'static Listed = Box::leak(Box::default());
+                let mut closure: z_owned_closure_transport_t = std::mem::zeroed();
+                z_closure_transport(
+                    &mut closure,
+                    Some(list_transport),
+                    None,
+                    (listed as *const Listed).cast_mut().cast(),
+                );
+                assert_eq!(
+                    z_info_transports(
+                        z_session_loan(session),
+                        (&mut closure as *mut z_owned_closure_transport_t)
+                            .cast::<z_moved_closure_transport_t>(),
+                    ),
+                    Z_OK
+                );
+                listed.lock().unwrap().clone()
+            };
             assert!(
-                within_stall(|| links_listed().len() == 2),
-                "the listener holds two links: {:?}",
-                links_listed()
+                within_stall(|| links_of(&listener).len() == 2),
+                "the listener holds two links: its links {:?} and transports {:?}, the dialler's \
+                 links {:?} and transports {:?}",
+                links_of(&listener),
+                transports_of(&listener),
+                links_of(&dialler),
+                transports_of(&dialler),
             );
             assert_eq!(
-                links_listed(),
+                links_of(&listener),
                 vec![dialler_zid; 2],
                 "both are the dialler's"
             );
-
-            let transports: &'static Listed = Box::leak(Box::default());
-            let mut closure: z_owned_closure_transport_t = std::mem::zeroed();
-            z_closure_transport(
-                &mut closure,
-                Some(list_transport),
-                None,
-                (transports as *const Listed).cast_mut().cast(),
-            );
             assert_eq!(
-                z_info_transports(
-                    z_session_loan(&listener),
-                    (&mut closure as *mut z_owned_closure_transport_t)
-                        .cast::<z_moved_closure_transport_t>(),
-                ),
-                Z_OK
-            );
-            assert_eq!(
-                *transports.lock().unwrap(),
+                transports_of(&listener),
                 vec![dialler_zid],
                 "one transport holds the two links"
             );
