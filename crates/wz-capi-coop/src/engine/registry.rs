@@ -611,6 +611,14 @@ unsafe fn let_go_set(row: &mut RowHold) {
     };
 }
 
+/// One link of a face as its watchers are told it changed: its row and the texts the row names,
+/// copied as the change was made.
+#[cfg(all(feature = "connectivity", wz_face_joins))]
+pub(super) type JoinedLink = (
+    wz_session_core::face::FaceLinkRow,
+    wz_session_core::face::LinkTexts,
+);
+
 /// What a face's watchers are still to be told of it, a column of its place: its arrival and
 /// departure not told yet, which the hand-out tells in the session's order of its faces' changes,
 /// and whether the face went and its place is kept for what it still owes (`place_is_owed`).
@@ -620,13 +628,14 @@ pub(super) struct Told {
     pub(super) untold: wz_session_core::face_plane::Untold<wz_session_core::face::FaceLinkRow>,
     /// The arrival and the departure of one link of a face that stands its watchers are not told
     /// yet: a link that joined the face of another place, held in its own place, or the face's own
-    /// link, lost while joined links carry the face.
+    /// link, lost while joined links carry the face. A departure holds the texts its row names as
+    /// they read when the link went: the place's names may name another link by its telling.
     #[cfg(all(feature = "connectivity", wz_face_joins))]
-    pub(super) links: wz_session_core::face_plane::Untold<wz_session_core::face::FaceLinkRow>,
-    /// The row of the link of this place that joined the face of another, as it joined, the names
-    /// of its ends kept in the place: what its arrival is told by and its departure goes as.
+    pub(super) links: wz_session_core::face_plane::Untold<JoinedLink>,
+    /// The link of this place that joined the face of another, as it joined, with the texts its
+    /// row names copied then: what its arrival is told by and its departure goes as.
     #[cfg(all(feature = "connectivity", wz_face_joins))]
-    pub(super) joined: Option<wz_session_core::face::FaceLinkRow>,
+    pub(super) joined: Option<JoinedLink>,
     /// The face went: its place, with its set, is kept for what it still owes, and holds no face
     /// any walk or lookup of the faces reads but the retraction of its lost link's tokens. Only
     /// a face taken besides the dial (`listen`) goes and keeps its place for its tokens.

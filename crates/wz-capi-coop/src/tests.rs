@@ -1532,6 +1532,7 @@ fn client_config() -> CoopConfig {
         max_links: None,
         traffic_policy: None,
         shared_memory: None,
+        scout_answer: None,
     }
 }
 
@@ -5537,6 +5538,9 @@ mod get;
 // A peer's gossip: two peers that each dial a third come to hold a face to each other.
 #[cfg(feature = "gossip")]
 mod gossip;
+// A peer found by the engine's own scout over the host's loopback multicast.
+#[cfg(feature = "scout-answer")]
+mod scout_answer;
 // A get addressed to one node, in the simulated world of the listener's tests.
 #[cfg(all(
     feature = "get-to-peer",
