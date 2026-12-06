@@ -112,15 +112,13 @@ Carried (all `unstable`, as upstream's):
 | `Miss`, `SampleMissListener`, `SampleMissListenerBuilder`, `SampleMissHandlerUndeclaration` | `zenoh-ext/src/advanced_subscriber.rs:1663`, `:1693`, `:1818`, `:1772` | over the host's miss listeners |
 | `AdvancedSubscriberBuilderExt` on `SubscriberBuilder` | `zenoh-ext/src/subscriber_ext.rs:136` | the same four methods |
 
-Not carried by this lane, each its own row when a consumer asks:
+Not carried by this lane:
 
-- Serialization (`z_serialize`, `z_deserialize`, `ZSerializer` and the rest,
-  `zenoh-ext/src/lib.rs:63`, and `VarInt` under `internal`, `zenoh-ext/src/lib.rs:62`): stable surface,
-  the codec is `wz_session_core::serde_codec`'s.
-- The group (`zenoh-ext/src/group.rs:174`): row 22 of section 3.8.
-- What upstream deprecates for the advanced entities: the publication cache
-  (`zenoh-ext/src/publication_cache.rs:35`), the querying and fetching subscribers
-  (`zenoh-ext/src/subscriber_ext.rs:52`) and `SessionExt` (`zenoh-ext/src/session_ext.rs:44`).
+| upstream item | where upstream has it | state |
+|---|---|---|
+| zenoh-ext serialization: `z_serialize`, `z_deserialize`, `ZSerializer` and the rest, `VarInt` under `internal` | `zenoh-ext/src/lib.rs:63`, `zenoh-ext/src/lib.rs:62` | unassigned; a PARTIAL of this preset, so a debt, not a choice; the codec it would sit on is `wz_session_core::serde_codec`'s |
+| the group | `zenoh-ext/src/group.rs:174` | row 22 of section 3.8 |
+| what upstream deprecates for the advanced entities: the publication cache, the querying and fetching subscribers, `SessionExt` | `zenoh-ext/src/publication_cache.rs:35`, `zenoh-ext/src/subscriber_ext.rs:52`, `zenoh-ext/src/session_ext.rs:44` | not carried: upstream points its users at the advanced entities |
 
 ### 5.1 The publisher
 
