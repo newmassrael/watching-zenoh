@@ -432,12 +432,14 @@ outside them. The read's step writes controls (a keep-alive, a handshake's answe
 | `block_first_handoff` | `schedule_block_first` (`install_block_first_handoff` has no caller in the build) | a send | the face's send place |
 | `fragment_credit` | `take_fragment_credit` in a chain (the host's budget calls have no caller in the build) | a send | the face's send place |
 | `deferred_sends` (`deferral`, `queue`, `order`) | taken only once a deferral is installed (`engaged`, an atomic), which no build of `wz-capi-coop` does | none | none taken |
-| `shm_auth`, `shm_rx`, `shm_tx` | the shm extension | none: no build of `wz-capi-coop` has `shm` | none taken |
+| `shm_auth` (`session_actions.rs` @ `pub shm_auth:`), `shm_tx` (`transport_tx.rs` @ `pub(crate) shm_tx:`) | the handshake's `shm_*` steps; `shm_admits` and `shm_tx_over` of a send of a buffer of shared memory (a put's or a get's leg, a reply) | the read's step, a leg alone, an operation (`transport-shm`) | a lock of its own |
+| `shm_rx` | the handshake's `shm_*` steps, `acknowledge_shm_slice` | the read's step | the read slot |
 | `LinkBook` (`link_admission.rs` @ `book:`) | the node's admission | every face's handshake | not a session's value: `LinkRegistry<CoopRuntime<C>>`, the `Shared` kind's lock |
 | `deferred_fire`'s `jobs`, `batches`, `state` | the tokio runtime's fire queue | none in `wz-capi-coop` | none taken |
 
 A value whose takers hold no lock in common keeps a lock of its own, listed in `OwnLocked`: the
-conduit, `SessionFacts`, the queue shape and `TransportMetrics`. Each other value's takers share
+conduit, `SessionFacts`, the queue shape, `TransportMetrics`, and the shared-memory handoff and
+authenticator of a build with `transport-shm`. Each other value's takers share
 the lock in its last column. Where a build gains a taker (a host that installs a block-first
 hand-off, a deferral or a fragment budget, a `wz-capi-coop` with `shm` or
 `transport-multilink`), its row is read again before the build lands. a7 makes the last column
