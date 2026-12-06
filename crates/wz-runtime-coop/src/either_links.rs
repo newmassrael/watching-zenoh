@@ -635,6 +635,11 @@ where
         on_side!(EitherListener, self, listener => listener.asked_when_ready())
     }
 
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        on_side!(EitherListener, self, listener => listener.waits_for_room())
+    }
+
     fn wake_on_progress(&self, waker: &core::task::Waker) {
         on_side!(EitherListener, self, listener => listener.wake_on_progress(waker));
     }

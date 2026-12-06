@@ -817,6 +817,8 @@ struct Pending<S: StreamSocket + 'static, C: SealedChannel> {
     stream: TlsStream<S, C>,
     /// The listener's clock when the connection was taken.
     since_ms: u64,
+    /// What the handshake's last turn waited for: the peer's records, or room for its flight.
+    want: Want,
 }
 
 /// The listening end of a secure channel over the listener `L`: a connection `L` takes is not
@@ -905,6 +907,17 @@ where
             .is_ok_and(|pending| pending.is_none())
     }
 
+    // A flight the stream below had no room for moves on only once it has: the wait on the
+    // connection's socket ends for that room too.
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        self.pending.try_borrow().is_ok_and(|pending| {
+            pending
+                .as_ref()
+                .is_some_and(|pending| pending.want == Want::Write)
+        })
+    }
+
     fn accept(&self) -> Result<Option<Self::Stream>, LinkOpenError> {
         let mut slot = self
             .pending
@@ -924,6 +937,7 @@ where
                             Opening::Handshaking,
                         ),
                         since_ms: self.accept.now_ms(),
+                        want: Want::Read,
                     });
                 }
                 Err(refused) => {
@@ -956,11 +970,12 @@ where
                 }
             },
             // Waiting for the peer's records, or for the room it makes by reading.
-            Ok(Step::Wait(_)) => {
+            Ok(Step::Wait(want)) => {
                 let waited = self.accept.now_ms().saturating_sub(pending.since_ms);
                 if waited > self.accept.timeout_ms() {
                     self.drop_pending(pending, None);
                 } else {
+                    pending.want = want;
                     *slot = Some(pending);
                 }
                 Ok(None)

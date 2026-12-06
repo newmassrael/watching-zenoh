@@ -4336,9 +4336,14 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             if (listening.on.is_none() && was.is_some()) || (was_asleep && !listening.asleep()) {
                 self.moves = self.moves.wrapping_add(1);
             }
+            // A port whose own work waits for room on what it names is waited on for that too.
+            #[cfg(feature = "secure-stream")]
+            let room = listening.listener.waits_for_room();
+            #[cfg(not(feature = "secure-stream"))]
+            let room = false;
             match on {
                 Some(on) => {
-                    if !put_wait(&mut waits, LinkWait::input(on)) {
+                    if !put_wait(&mut waits, LinkWait { on, room }) {
                         // No wait can find a port ready that the read has no room to wait on:
                         // it is asked at every look until a read has room for it.
                         if listening.on.take().is_some() {
@@ -6125,6 +6130,61 @@ mod tests {
 
         fn asked_when_ready(&self) -> bool {
             !self.0.get()
+        }
+
+        // The work under way waits for room on the port's socket.
+        #[cfg(feature = "secure-stream")]
+        fn waits_for_room(&self) -> bool {
+            self.0.get()
+        }
+    }
+
+    /// A port whose own work waits for room on what it names is waited on for room there as well
+    /// as for input, gathered anew once that work is under way. CONTROL: a port with no work
+    /// under way is waited on for input alone. Turned red by a gather that waits on a port for
+    /// input alone (`LinkSupervisor::idle_wait` reading no `LinkListener::waits_for_room`).
+    #[cfg(all(feature = "listen", feature = "secure-stream"))]
+    #[test]
+    fn a_port_whose_work_waits_for_room_is_waited_on_for_room() {
+        for starts in [true, false] {
+            let busy = Rc::new(Cell::new(false));
+            let mut faces: Supervised<WorkingPorts> = Supervised::new(
+                WorkingPorts(busy.clone(), starts),
+                TestFace {
+                    life: idle_life(),
+                    id: 100,
+                    link: Link::Idle,
+                },
+                1,
+                2,
+            )
+            .expect("the heap holds two waits");
+            faces
+                .listen(
+                    Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
+                    None,
+                )
+                .expect("the port is bound");
+            let mut wait = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+            assert!(
+                matches!(&wait, IdleWait::Input { on, .. }
+                    if *on == [LinkWait::input(WaitOn::Socket(9))]),
+                "CONTROL: nothing under way, input alone"
+            );
+            wait.wait(&crate::session_drive::NoWaits, |_| panic!("no sleep"));
+            faces.waited(wait);
+            assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+            let wait = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+            let expected = if starts {
+                LinkWait::input_or_room(WaitOn::Socket(9))
+            } else {
+                LinkWait::input(WaitOn::Socket(9))
+            };
+            assert!(
+                matches!(&wait, IdleWait::Input { on, .. } if *on == [expected]),
+                "work under way waits for room too: {starts}"
+            );
+            faces.waited(wait);
         }
     }
 

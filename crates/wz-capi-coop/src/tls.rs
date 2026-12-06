@@ -503,6 +503,10 @@ impl<S: StreamSocket + 'static, C: ClockSource + Clone, H: HostChannel> StreamLi
     fn asked_when_ready(&self) -> bool {
         self.inner.asked_when_ready()
     }
+
+    fn waits_for_room(&self) -> bool {
+        self.inner.waits_for_room()
+    }
 }
 
 impl<S: StreamSocket + 'static, C, H: HostChannel> Timed<S, C, H> {

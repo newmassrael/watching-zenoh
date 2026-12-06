@@ -1342,6 +1342,14 @@ where
     }
 
     #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        match &self.listener {
+            PortListener::Tcp(_) => false,
+            PortListener::Tls(listener) => listener.waits_for_room(),
+        }
+    }
+
+    #[cfg(feature = "secure-stream")]
     fn wake_on_progress(&self, waker: &core::task::Waker) {
         if let PortListener::Tls(listener) = &self.listener {
             listener.wake_on_progress(waker);
@@ -1395,6 +1403,11 @@ where
 
     fn asked_when_ready(&self) -> bool {
         on_port!(self, port => port.asked_when_ready())
+    }
+
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        on_port!(self, port => port.waits_for_room())
     }
 
     fn wake_on_progress(&self, waker: &core::task::Waker) {

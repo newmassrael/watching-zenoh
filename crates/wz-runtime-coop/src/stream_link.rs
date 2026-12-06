@@ -492,6 +492,14 @@ pub trait StreamListen {
     fn wake_on_progress(&self, waker: &core::task::Waker) {
         let _ = waker;
     }
+
+    /// Whether the listener's wait ([`Self::input_wait`]) ends for room as well as for input
+    /// (`LinkListener::waits_for_room`): a handshake under way whose flight the stream below had
+    /// no room for. The provided form waits for input alone.
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        false
+    }
 }
 
 /// A boxed listener is a listener, so a provider that wraps the one a [`StreamDial::listen`] hands
@@ -526,6 +534,11 @@ impl<L: StreamListen + ?Sized> StreamListen for alloc::boxed::Box<L> {
     #[cfg(feature = "secure-stream")]
     fn wake_on_progress(&self, waker: &core::task::Waker) {
         (**self).wake_on_progress(waker);
+    }
+
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        (**self).waits_for_room()
     }
 }
 

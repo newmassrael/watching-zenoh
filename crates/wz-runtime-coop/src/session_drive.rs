@@ -2143,6 +2143,15 @@ pub trait LinkListener<
         false
     }
 
+    /// Whether the port's wait ([`Self::input_wait`]) ends for room on what it names as well as
+    /// for its input: a secure channel's handshake under way whose flight the stream below had no
+    /// room for, which only room moves on. The provided form waits for input alone, as does every
+    /// port of a build that links no secure channel (`secure-stream`).
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        false
+    }
+
     /// Have the port wake `waker` from now on whenever work of its own moves where no wait on
     /// its input ([`Self::input_wait`]) finds it: a connection that came, or a handshake that
     /// ended, in a call over another user of a socket they share, or input of a link it took that
@@ -2257,6 +2266,14 @@ where
         }
     }
 
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        match self {
+            Self::Stack(port) => port.waits_for_room(),
+            Self::Own(port) => port.waits_for_room(),
+        }
+    }
+
     fn wake_on_progress(&self, waker: &core::task::Waker) {
         match self {
             Self::Stack(port) => port.wake_on_progress(waker),
@@ -2301,6 +2318,11 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind, T: LinkListener<P, N> + 
 
     fn asked_when_ready(&self) -> bool {
         (**self).asked_when_ready()
+    }
+
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        (**self).waits_for_room()
     }
 
     fn wake_on_progress(&self, waker: &core::task::Waker) {

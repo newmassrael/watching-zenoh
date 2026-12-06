@@ -445,6 +445,12 @@ where
     fn asked_when_ready(&self) -> bool {
         self.idle() && self.has_room() && stream_asked_when_ready(&*self.listener)
     }
+
+    // The listener's wait is the port's while no request is under way (`Self::input_wait`).
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        self.idle() && self.has_room() && self.listener.waits_for_room()
+    }
 }
 
 /// Whether the stream listener under a `ws/` port is asked for a connection once its wait found
