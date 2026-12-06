@@ -384,19 +384,16 @@ pub use wz_runtime_coop::raweth_group;
 mod tests;
 
 /// Whether this build carries out a publish's admission retry (policy
-/// `publisher-admission-retry`): with `admission-retry`, on the arm whose faces' legs are sent
-/// apart, of a build that takes faces on its ports. Any other build refuses a stated retry by
-/// name, whatever the session's policy.
-pub const CARRIES_ADMISSION_RETRY: bool = cfg!(all(
-    feature = "admission-retry",
-    wz_face_places,
-    feature = "listen"
-));
+/// `publisher-admission-retry`): with `admission-retry`, on a build that takes faces on its
+/// ports, whether its faces' legs are sent apart or under the session's lock. Any other build
+/// refuses a stated retry by name, whatever the session's policy.
+pub const CARRIES_ADMISSION_RETRY: bool =
+    cfg!(all(feature = "admission-retry", feature = "listen"));
 
 /// Whether this build carries out a publish that states the all-or-none form (policy
-/// `multi-route-atomic-tx`): with `atomic-tx`, on the arm whose faces' legs are sent apart, of a
-/// build that takes faces on its ports. Any other build refuses the form by name, whatever the
-/// session's policy.
+/// `multi-route-atomic-tx`): with `atomic-tx`, on a build that takes faces on its ports, whether
+/// its faces' legs are sent apart or under the session's lock. Any other build refuses the form by
+/// name, whatever the session's policy.
 pub const CARRIES_ATOMIC_TX: bool = cfg!(wz_atomic_tx);
 
 #[cfg(feature = "time-base")]

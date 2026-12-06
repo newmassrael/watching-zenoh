@@ -492,8 +492,8 @@ shared-key-ids = [
 # liveliness capabilities, whose doors it extends.
 # The cooperative engine carries out a stated set of links (`link-sets`), a retry
 # (`admission-retry`), a target node of a publish (`publish-target`) and of a get
-# (`get-to-peer`), and the all-or-none form (`atomic-tx`) where its build sends each face's legs
-# apart on a session that listens; any other build of it refuses that form by name.
+# (`get-to-peer`), and the all-or-none form (`atomic-tx`) on a session that listens; a build of
+# it that does not listen refuses a retry and that form by name.
 switch-doors = [
     "query",
     "queryable",

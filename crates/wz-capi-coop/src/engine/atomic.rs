@@ -60,6 +60,14 @@ impl HeldShm {
     }
 }
 
+/// The promise of the face at place `at` taken out of `held`, the promises of a pass that
+/// committed: `None` for a face that made none, or whose promise was taken already.
+pub(super) fn promised_at(held: &mut [Option<Promised>], at: usize) -> Option<Promised> {
+    held.iter_mut()
+        .find(|promised| promised.as_ref().is_some_and(|promised| promised.at == at))
+        .and_then(Option::take)
+}
+
 /// What each face's egress gate answered of a publish's Push when a pass first asked it, by the
 /// face's place. A rule that keeps what it admitted (a rate limit) counts a Push each time it is
 /// asked whether it leaves, so a further pass asks a face its gate admitted for the QoS alone and
