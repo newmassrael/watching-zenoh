@@ -4976,6 +4976,7 @@ dependencies = [
  "futures",
  "json5",
  "phf",
+ "rcgen",
  "serde",
  "serde_json",
  "tokio",
