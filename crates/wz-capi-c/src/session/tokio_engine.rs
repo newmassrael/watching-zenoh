@@ -23,7 +23,7 @@ use super::{plan_of, refusal_code, session_handle, take_config};
 use crate::abi::{z_loaned_session_t, z_moved_config_t, z_owned_session_t, Handle};
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 
-/// The engine a session's doors reach it through: the port's `SessionEngine`, the registry's or
+/// The engine a session's doors reach it through: the port's `SessionApi`, the registry's or
 /// the node's behind one table of functions.
 pub(crate) type Engine = wz_capi_port::PortEngine;
 
@@ -309,6 +309,30 @@ pub unsafe fn info_locators(session: *const z_loaned_session_t) -> Option<Vec<St
 pub(super) unsafe fn open(this_: *mut z_owned_session_t, config: *mut z_moved_config_t) -> ZResult {
     // SAFETY: the caller's contract, delegated.
     unsafe { open_session(this_, config, no_shm_clients()) }
+}
+
+/// [`open`], the session reading shared memory through `storage` and advertising its protocols:
+/// `z_open_with_custom_shm_clients`.
+///
+/// # Safety
+/// As `z_open`.
+#[cfg(all(
+    feature = "zenoh-c-shared-memory",
+    not(feature = "zenoh-c-no-unstable-api")
+))]
+pub(crate) unsafe fn open_with_shm_clients(
+    this_: *mut z_owned_session_t,
+    config: *mut z_moved_config_t,
+    storage: std::sync::Arc<wz_shm_host::shm_reader::ShmClientStorage>,
+) -> ZResult {
+    // SAFETY: the caller's contract, delegated.
+    unsafe {
+        open_session(
+            this_,
+            config,
+            Some(wz_capi_core::faces::ShmReader::Clients(storage)),
+        )
+    }
 }
 
 /// What this ABI decides about an open, beyond what the config says.

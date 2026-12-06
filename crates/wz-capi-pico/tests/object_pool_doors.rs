@@ -142,12 +142,6 @@ unsafe fn declared_keyexpr(
     (declared, code)
 }
 
-/// How many of an entity a session that states no limit holds: the build's own value of the limit,
-/// the bound it opens at.
-fn limited(value: wz_session_core::limit_binding::Quota) -> usize {
-    value.most().expect("the build bounds the entity")
-}
-
 #[test]
 fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_when_empty() {
     // SAFETY: every owned value below is made and dropped through the library's own doors, once.
@@ -175,18 +169,11 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             assert_eq!(zext_object_pool_get_kind(number, &mut untouched), Z_EINVAL);
         }
         let session_kind = zext_object_pool_get_kind(ZEXT_OBJECT_POOL_KIND_SESSION, &mut untouched);
-        if cfg!(feature = "engine-tokio") {
-            assert_eq!(
-                session_kind, Z_OK,
-                "a session of the tokio engine takes a slot"
-            );
-        } else {
-            assert_eq!(
-                session_kind, ZEXT_ERR_UNSUPPORTED,
-                "a session of the cooperative engine lies in its own arena"
-            );
-            assert_eq!(untouched.in_use, 9, "a refusal writes nothing");
-        }
+        assert_eq!(
+            session_kind, ZEXT_ERR_UNSUPPORTED,
+            "a session lies in its own arena"
+        );
+        assert_eq!(untouched.in_use, 9, "a refusal writes nothing");
         let (mut early, code) = payload(c"made before any reservation");
         assert_eq!(code, Z_OK);
         assert!(slots() > 0, "the first object reserved the build's pools");
@@ -218,27 +205,22 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             sessions: 1,
             ..Default::default()
         };
+        // Sessions alone make no slot: a session and its entities lie in its own arena, and a
+        // declared key in the program's own struct, so the counts hold no pool at all, or leave
+        // a count at zero whose limit holds no bound.
         let mut needed = 0usize;
-        // The pools read a count left at zero against the limits every session of the ABI opens
-        // under, the build's own values.
-        let limits = wz_session_core::limits::SessionLimits::BUILD;
-        if limits.max_declared_keyexprs().most().is_none() {
-            // A limit with no bound leaves a key expression count left at zero with none.
-            assert_eq!(
-                zext_object_pool_storage_size(&unstated, &mut needed),
-                Z_ERR_CONFIG_INVALID_VALUE
-            );
-            assert_eq!(needed, 0);
-        } else {
-            assert_eq!(zext_object_pool_storage_size(&unstated, &mut needed), Z_OK);
-            assert!(needed > 0);
-        }
+        assert_eq!(
+            zext_object_pool_storage_size(&unstated, &mut needed),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+        assert_eq!(needed, 0);
         assert_eq!(slots(), 0, "a refused plan reserves nothing");
 
         // ARM 3: one of each entity for one session, a count of two payloads, which no pool reads,
         // as no pool reads those of subscribers, queryables, queriers, liveliness tokens and
-        // liveliness subscribers (their handles are their rows), four small payload blocks, and the config each open of the arms
-        // below is made from, one at a time.
+        // liveliness subscribers (their handles are their rows) and of declared key expressions
+        // (each is the program's own struct), four small payload blocks, and the config each open
+        // of the arms below is made from, one at a time.
         let counts = zext_object_pool_counts_t {
             sessions: 1,
             publishers: 1,
@@ -297,38 +279,11 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         let configs_reported = usize::from(config_slot <= largest);
         assert_eq!(zext_object_pool_reserve(&counts), Z_OK);
         assert_eq!(zext_object_pool_reserve(&counts), Z_EINVAL, "reserved once");
-        // An entity lies in a pool only on the tokio engine: on the cooperative engine it lies in
-        // its session's own arena, as many as the session's limit admits, and no pool holds it.
-        let pooled = usize::from(cfg!(feature = "engine-tokio"));
-        // The entities whose counts the program left at 0 take the bound of their limit, each in a
-        // pool of its own where the engine pools them; on the cooperative engine none lies here.
-        let preset = wz_session_core::limits::SessionLimits::BUILD;
-        let bound = |has: bool, value| if has { limited(value) } else { 0 };
-        let held_at_bounds = pooled
-            * (bound(cfg!(feature = "query"), preset.max_pending_queries())
-                + bound(
-                    cfg!(feature = "liveliness-get"),
-                    preset.max_pending_liveliness_gets(),
-                )
-                + bound(
-                    cfg!(feature = "connectivity"),
-                    preset.max_transport_events_listeners(),
-                )
-                + bound(
-                    cfg!(feature = "connectivity"),
-                    preset.max_link_events_listeners(),
-                )
-                + bound(cfg!(feature = "advanced"), preset.max_advanced_publishers())
-                + bound(
-                    cfg!(feature = "advanced"),
-                    preset.max_advanced_subscribers(),
-                ));
-        // The session's handle's slot on the tokio engine (on the cooperative engine the session
-        // lies in its arena and takes a row of its engine's table, no slot), the declared key
-        // expression, the config and the four payload blocks: no slot for a payload, a publisher, a
-        // querier, a subscriber, a queryable, a liveliness token, a liveliness subscriber, a
-        // matching listener or a declaration watch.
-        let reported = pooled + held_at_bounds + 1 + configs_reported + 4;
+        // The config and the four payload blocks: a session lies in its own arena, and an entity
+        // in its session's, as many as the session's limit admits, so no slot holds a session, a
+        // publisher, a querier, a subscriber, a queryable, a liveliness token, a liveliness
+        // subscriber, a matching listener, a declaration watch or a declared key expression.
+        let reported = configs_reported + 4;
         assert_eq!(slots(), reported);
         let laid: usize = classes().iter().map(|class| class.bytes).sum();
         assert_eq!(
@@ -357,7 +312,6 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             (4, 4, 4, 1)
         );
         assert_eq!(small.bytes, 4 * small.slot_bytes);
-        assert_eq!(kind(ZEXT_OBJECT_POOL_KIND_KEYEXPR).in_use, 0);
 
         // ARM 4b: a payload no pool of payload blocks has a block for (the small blocks are too
         // small, and the counts state no larger ones) is refused before it takes a place, the
@@ -415,13 +369,11 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         }
 
         // ARM 7: the one session the counts state is open; a second open is refused before it
-        // dials, and consumes its config: on the tokio engine for want of its handle's slot, on
-        // the cooperative engine for want of a row of its engine's table, which the reservation
-        // held to one. Each config states the held values the reservation holds, so the second is
-        // refused for the session and not for a held value. Open, the pools hold the four
-        // payloads' blocks and, on the tokio engine, the session's slot: the config's slot went
-        // back as the open read it.
-        let open_in_use = 4 + pooled;
+        // dials, and consumes its config, for want of a row of its engine's table, which the
+        // reservation held to one. Each config states the held values the reservation holds, so the
+        // second is refused for the session and not for a held value. Open, the pools hold the four
+        // payloads' blocks: the config's slot went back as the open read it.
+        let open_in_use = 4;
         let mut cfg = config(Z_CONFIG_LISTEN_KEY, &counts);
         let mut session: z_owned_session_t = std::mem::zeroed();
         assert_eq!(
@@ -450,34 +402,34 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         let mut declared: Vec<z_owned_publisher_t> = vec![first_publisher];
         assert_eq!(in_use(), open_in_use, "no slot for a publisher");
 
-        // ARM 8b: the one declared key expression's place is taken; a second declaration is
-        // refused, left null, and the place of an undeclared one goes back.
+        // ARM 8b: a declared key expression takes no place of the pools either, the count the
+        // program stated for them notwithstanding: it is the program's own struct, its text in
+        // the session's key arena and its declaration a row of the session's table. No pool
+        // reports the kind.
         let (mut key, code) = declared_keyexpr(&session, c"wz/pool/key/a");
         assert_eq!(code, Z_OK);
-        assert_eq!(in_use(), open_in_use + 1);
-        let (refused_key, code) = declared_keyexpr(&session, c"wz/pool/key/b");
-        assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
-        assert!(!wz_capi_pico::z_internal_keyexpr_check(&refused_key));
-        let keys = kind(ZEXT_OBJECT_POOL_KIND_KEYEXPR);
-        assert_eq!((keys.slots, keys.in_use, keys.refused), (1, 1, 1));
+        let (mut second_key, code) = declared_keyexpr(&session, c"wz/pool/key/b");
+        assert_eq!(code, Z_OK, "the count of one is of no effect");
+        assert_eq!(in_use(), open_in_use, "no slot for a declared key");
+        let mut keys = zext_object_pool_kind_t::default();
         assert_eq!(
-            wz_capi_pico::z_undeclare_keyexpr(
-                z_session_loan(&session),
-                wz_capi_pico::z_keyexpr_move(&mut key)
-            ),
-            Z_OK
+            zext_object_pool_get_kind(ZEXT_OBJECT_POOL_KIND_KEYEXPR, &mut keys),
+            ZEXT_ERR_UNSUPPORTED
         );
-        assert_eq!(
-            in_use(),
-            open_in_use,
-            "an undeclared key gives its place back"
-        );
-        let keys = kind(ZEXT_OBJECT_POOL_KIND_KEYEXPR);
-        assert_eq!((keys.in_use, keys.high_water, keys.refused), (0, 1, 1));
+        for key in [&mut key, &mut second_key] {
+            assert_eq!(
+                wz_capi_pico::z_undeclare_keyexpr(
+                    z_session_loan(&session),
+                    wz_capi_pico::z_keyexpr_move(key)
+                ),
+                Z_OK
+            );
+            assert!(!wz_capi_pico::z_internal_keyexpr_check(key));
+        }
+        assert_eq!(in_use(), open_in_use);
 
-        // ARM 9: with every object let go but the session, the pools are kept while it is open:
-        // on the tokio engine it holds its handle's slot, on the cooperative engine a row of its
-        // engine's table and no slot. Everything let go, the pools are given up, and the next
+        // ARM 9: with every object let go but the session, the pools are kept while it is open: it
+        // holds a row of its engine's table and no slot. Everything let go, the pools are given up, and the next
         // object reserves the build's pools again: five payloads fit where the program's held four.
         for publisher in &mut declared {
             z_publisher_drop(z_publisher_move(publisher));
@@ -486,11 +438,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         z_bytes_drop(z_bytes_move(&mut third));
         z_bytes_drop(z_bytes_move(&mut fourth));
         z_bytes_drop(z_bytes_move(&mut again));
-        assert_eq!(
-            in_use(),
-            pooled,
-            "the session's slot alone, where it has one"
-        );
+        assert_eq!(in_use(), 0, "a session takes no slot");
         assert_eq!(
             zext_object_pool_release(),
             Z_EINVAL,

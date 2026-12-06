@@ -206,7 +206,6 @@ fn a_sample_crosses_a_serial_link_between_two_pico_sessions() {
 /// fails as pico's does for a link it could not open (`vendor/zenoh-pico/src/link/link.c` @
 /// `ret = _Z_ERR_TRANSPORT_OPEN_FAILED;`). Turned red by a host opener that read the pins as a
 /// path, or by a dial that took the refusal for a line still to be answered.
-#[cfg(not(feature = "engine-tokio"))]
 #[test]
 fn a_pin_pair_names_no_tty_of_the_host() {
     let _program = crate::programs::admit();

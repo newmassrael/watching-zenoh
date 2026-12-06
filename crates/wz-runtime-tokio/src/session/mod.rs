@@ -1952,7 +1952,7 @@ impl<R: SessionRuntime, T: TimeSource> crate::interceptor::InterceptorContext
     }
 
     fn username(&self) -> Option<String> {
-        crate::peer_identity::peer_acl_username(self.actions)
+        self.actions.peer_acl_username()
     }
 
     // Already resolved, under a lock this context no longer holds. The facts are

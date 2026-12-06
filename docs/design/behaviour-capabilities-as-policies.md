@@ -231,26 +231,15 @@ the capability: off gives zenoh-pico's behaviour, on gives the extension. A thir
 build without the capability refuses a statement of `on` by name, where the crate has such a
 build in its test matrix.
 
-### 4.7 What the tokio engine runs one way
+### 4.7 What the tokio engine ran one way
 
-The pico ABI's tokio engine (`engine-tokio`) runs five of section 3's behaviours one way whatever
-a session states. Each of those policies states that value (its `[policy.engine_fixed]` table). A
-pico build on that engine allows that value alone and defaults to it: the session core's
-`fixed-by-engine-tokio`, which `engine-tokio` forwards, held by `wz_config.py --check`. A config
-that states the other value is refused at its open with `Z_ERR_CONFIG_INVALID_VALUE`, and so is
-a profile that states it (`standard`, `fixed-keys`, `extended`). The cooperative engine follows
-each policy. The zenoh-c ABI carries none of these capabilities, and its sessions read none of
-these policies.
-
-- tx-probe: on. Each face is written by a task of its own, so a send never waits for another
-  face's slot.
-- tx-stream-owed: on. A stream link writes through a queue of its own.
-- dial-in-flight: on. A dial connects on a task of its own.
-- dial-address-reader: on. The engine reads the address an endpoint writes with its own reader of
-  locators (`dial_locator_on` in `crates/wz-runtime-tokio/src/session_open.rs`). Only a name
-  reaches the resolver (`dial_tcp_host`).
-- query-replies-with-final: off. Nothing on the engine raises the reply hold:
-  `SessionLinkActions::hold_replies` has no caller in `wz-runtime-tokio` or `wz-capi-core`.
+The pico ABI had a tokio engine (`engine-tokio`) that ran five of section 3's behaviours
+(tx-probe, tx-stream-owed, dial-in-flight, dial-address-reader on; query-replies-with-final off)
+one way whatever a session stated, and a pico build on it allowed that value alone. That engine
+left the pico ABI with T2e of `docs/design/tokio-engine-exit.md`, and with it the policies'
+`[policy.engine_fixed]` tables and the session core's `fixed-by-engine-tokio`: every pico build
+runs on the cooperative engine, which follows each policy. The zenoh-c ABI carries none of these
+capabilities, and its sessions read none of these policies.
 
 ### 4.8 What the tokio engine reads by policy
 

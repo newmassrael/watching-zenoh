@@ -21,8 +21,6 @@ use wz_session_core::wire::{PushOwned, RequestOwned};
 
 use wz_router_core::router_inbound::RouterInbound;
 
-#[cfg(feature = "router-multicast-faces")]
-use super::local_publish;
 use super::{RouterForwarder, TokioFace};
 use crate::accept_loop::{FaceForwarder, FaceId};
 use crate::session_glue::SessionLinkActions;
@@ -140,17 +138,7 @@ impl FaceForwarder for RouterForwarder {
         push: &PushOwned,
         from: Option<&MulticastPeerId>,
     ) {
-        // The subscribers of the node's own session are handed what the group brought once the
-        // tables are let go, as a face's frame does: a callback may declare. Declared before
-        // the tables are taken, so that it ends after they are let go.
-        // The Push the group brought is routed as upstream's decoder made it, with exactly the
-        // extensions it declares, as a face's frame is ([`FrameRun`](super::FrameRun)).
-        let decoded = wz_session_core::network_message::push_as_routed(push);
-        let push = decoded.as_ref().unwrap_or(push);
-        let deliveries = local_publish::DeliveryScope::enter(self);
-        self.on_tables()
-            .route_mcast_ingress(priority, reliable, push, from);
-        deliveries.finish();
+        RouterForwarder::route_mcast_ingress(self, priority, reliable, push, from);
     }
 
     #[cfg(feature = "router-multicast-faces")]
@@ -160,25 +148,17 @@ impl FaceForwarder for RouterForwarder {
         request: &RequestOwned,
         from: Option<&MulticastPeerId>,
     ) {
-        // The queryables of the node's own session are called once the tables are let go, as
-        // for a face's frame. Declared before the tables are taken, so that it ends after.
-        // As the Push above: the Request as upstream's decoder made it.
-        let decoded = wz_session_core::network_message::request_as_routed(request);
-        let request = decoded.as_ref().unwrap_or(request);
-        let deliveries = local_publish::DeliveryScope::enter(self);
-        self.on_tables()
-            .route_mcast_ingress_request(reliable, request, from, &deliveries);
-        deliveries.finish();
+        RouterForwarder::route_mcast_ingress_request(self, reliable, request, from);
     }
 
     #[cfg(feature = "router-multicast-faces")]
     fn set_mcast_group_members(&self, members: &[Vec<u8>]) {
-        self.on_tables().set_mcast_group_members(members)
+        RouterForwarder::set_mcast_group_members(self, members);
     }
 
     #[cfg(feature = "router-multicast-faces")]
     fn set_mcast_group_subs(&self, subs: &[String]) {
-        self.on_tables_mut().set_mcast_group_subs(subs)
+        RouterForwarder::set_mcast_group_subs(self, subs);
     }
 
     // A frame's records reach the router through the face's read (`Self::read_unit`); no event

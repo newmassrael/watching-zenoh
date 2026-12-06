@@ -324,6 +324,8 @@ The size columns are estimates unless a cell is 0 by construction; section 3.1 g
 | **T8** | the router thread-per-core (P7): one cooperative engine per core, faces partitioned, rings between cores | the intermediate's single engine as the router default | the router's performance cells; the routing layers again | T5; U1 S1 to S3 | 0 to +2% | +1% to +5% | 0 |
 | **T9** | the rest of `wz-runtime-tokio`'s consumers onto the cooperative engine: storage, plugins, the REST bridge and configuration hot reload over the router preset (`wz-ap-demo`, `wz-rest`, `wz`), the switchboard (`wz-ap-demo-app`), `wz-mesh-client`; then the crate itself | **`wz-runtime-tokio`**, all but the driver of 2.5; `wz-runtime-tokio-multicast-tests`; the test support's tokio harness | `wz-integration-tests`' storage and REST targets; the demo's E-layer legs | T5, T1d | 0 | 0 | 0 |
 
+T2e is in: `wz-capi-pico` names no `engine-tokio` and has no `wz-capi-core` dependency, `fixed-by-engine-tokio` is gone from `wz-session-core`, `wz_config.py` states the cooperative engine for every pico build, and the pico lanes of `scripts/run-ci.sh` build the cooperative library without `std` alone.
+
 **`wz-capi-core` is deleted by T7**, which comes after the router's swap. `wz-runtime-tokio` is deleted by T9, down to the driver crate.
 
 ### 3.1 The basis of the size ranges
@@ -525,6 +527,105 @@ them before the place's owner is settled writes them twice. Nothing above waits 
 | g1 | `wz-capi-coop` feature `interceptors` (over `wz-router-core/access-acl`); the chains in the core from the plan; `CoopBuild::CARRIES.interceptors` from the feature; the ingress ACL on `DirectSink::admit` | a denied key from a peer is not delivered and an allowed one is; a rule naming another peer leaves this face ungoverned; a build without the feature still refuses the document by `Security` | D3-8g |
 | g2 | the egress ACL on each face's leg, a group's and a reply's included | a put to a denied face is not written to it and reaches the others; a reply to a denied get is not sent | g1 |
 | g3 | downsampling, low-pass and the QoS overwrite, their per-face state in the face place's column; the cache slots versioned | two faces under one downsampling rule are each limited on their own; a replaced policy is answered by the new chain on the next message | g2 |
+
+**g3, as g1 and g2 left the code.** g1 and g2 did not sit where the table above puts them,
+and g3 starts from where they did sit.
+
+- g1 holds one ingress chain for the session, built at the open from the policy and asked by
+  `DirectSink::admit` with the face read per record (`ingress::chain_of`). g2 gives each link
+  its own egress chain when the link is made, before its replay, as the link's gate in the session
+  core (`SessionLinkActions::set_egress_gate`, installed by `LinkMaking::tell_made`). The gate is
+  asked by every send of the link, the replay and the sends written from their parts included,
+  with a key named by an id read as the literal the link declared. Both chains hold the ACL alone,
+  and the open plan refuses the other kinds by `Security` (`open_plan::access_control_of`).
+- What upstream keeps per kind (1.10.2):
+  - Downsampling is the one kind with state. Each rule keeps the instant it last admitted
+    (`zenoh/src/net/routing/interceptor/downsampling.rs` @
+    `pub latest_message_timestamp: Mutex<std::time::Instant>,`), in an interceptor the factory
+    makes per transport and per flow (`zenoh/src/net/routing/interceptor/downsampling.rs` @
+    `Box::new(DownsamplingInterceptor::new(`), so there is one instant per (face, flow, rule).
+    The rule's `interfaces` and `link_protocols` are read when the transport is made, and a face
+    they do not name gets no downsampler.
+  - The low-pass filter and the QoS overwrite judge or rewrite a message from its key, kind and
+    size alone. Their only per-face state is upstream's keyexpr cache, which wz's chain does not
+    need for its verdict (`Interceptor::intercept_cached` must answer as `intercept` does).
+  - None of the three is installed on a multicast transport
+    (`zenoh/src/net/routing/interceptor/downsampling.rs` @
+    `fn new_peer_multicast(&self, _transport: &TransportMulticast) -> Option<IngressInterceptor> {`).
+  - The QoS overwrite sets a message's priority, congestion control and express flag
+    (`zenoh/src/net/routing/interceptor/qos_overwrite.rs` @
+    `if let Some(e) = self.overwrite.express {`) before the message is scheduled on the transport
+    (`zenoh/src/net/primitives/mux.rs` @ `if self.interceptor.load().intercept(&mut msg, &mut ctx) {`),
+    so an egress overwrite decides the conduit the message rides.
+- wz's interceptors keep the same: a downsampler's instant is a field of the interceptor
+  (`wz-router-core/src/interceptor/downsampling.rs` @ `last_admitted: AtomicU64,`), so it is per
+  chain, and `InterceptorConfig::build_chain` gives each flow a chain of its own.
+
+**The seats.**
+
+| kind | ingress | egress |
+|---|---|---|
+| downsampling | a chain of the face's own, in a column of its place, asked first | the link's gate chain |
+| low-pass | the session's chain | the link's gate chain |
+| QoS overwrite | the session's chain, its QoS carried by `Admission::DeliverWith` | the link's gate chain, its QoS carried into the send |
+
+1. **Egress.** The link's gate chain is built from the whole `InterceptorConfig`
+   (`build_chain(InterceptorFlow::Egress)`) in place of the ACL alone. The chain is the link's, so
+   a downsampler's instant is the link's, which is upstream's per transport while a face holds one
+   link. Once a face holds several links (e2), the chain moves to a column of the face's place and
+   each link's gate holds a share of it, so the face's links share one instant as upstream's
+   transport does. Before e2 that column would hold exactly what the link's gate holds, so it is
+   not written before e2.
+2. **Ingress.** Upstream asks the factories in a fixed order, downsampling first
+   (`zenoh/src/net/routing/interceptor/mod.rs` @
+   `res.extend(downsampling_interceptor_factories(config.downsampling())?);`), so the ingress chain
+   splits without reordering: the face's own downsampling chain, built when the face is made and
+   kept in a column of its place, then the session's chain of the ACL, the overwrite and the
+   low-pass filter. Whether a rule governs the face (its link's protocol and interface) is read
+   per message, as wz's downsampler reads it (`DownsamplingRule::governs_link`); that is
+   upstream's verdict while a face's links do not change. One chain per face for every kind, as
+   upstream holds, was the alternative. It is not taken here: the ACL's policy would be copied
+   into every face (`AclPolicy` owns its `AclConfig`), and the split costs no face anything
+   where no downsampling is stated.
+3. **The egress QoS overwrite.** The gate answers more than admit or refuse: under
+   `access-qos-overwrite` it answers refuse, admit, or admit with a QoS, and each send that asks it
+   writes the message with that QoS. A send written from its parts takes the overwritten priority
+   and express flag before it picks its conduit; an owned message is rewritten
+   (`wz_router_core::interceptor::qos_overwrite::apply_qos`) before it is dispatched. A build
+   without the feature keeps the gate's `bool`.
+
+**Asked once per message.** With a downsampler on the chain, asking is no longer idempotent: a
+second ask of the same message inside the rule's interval refuses what the first admitted. Upstream
+asks once, before the message is scheduled, and a blocking send then waits in the transport's queue
+with its verdict. Two sends of g2 ask more than once. A put that states an admission retry offers
+each link on each pass (`SessionLinkActions::offer_push_qos`), and each offer asks; a `try_send`
+a caller retries asks on each try. g3 makes the verdict the caller's: the first ask's answer goes
+back with `Probed::NoRoom` and a later offer of the same message passes it in instead of asking.
+`probe_push_qos` with `spent_push_qos` already asks once.
+
+**Tests of g3.**
+
+- Two faces under one 1 Hz downsampling rule: two puts inside the interval reach each face once,
+  each face limited on its own (egress); two puts inside the interval from each of two faces are
+  each delivered once (ingress).
+- A downsampling rule that names a link protocol the face's link is not of leaves the face
+  unlimited.
+- A low-pass rule refuses a put above its size limit, on the way in and on the way out, and passes
+  one at the limit.
+- An egress QoS overwrite to `RealTime` puts the message on that conduit of a QoS link; an ingress
+  overwrite delivers the sample with the overwritten priority.
+- One message offered on three passes under a rule of one message a second is sent once.
+- A build without each kind's feature still refuses its key by `Security`.
+
+**Read at g3.**
+
+- Upstream ends a pending current Interest at once when its egress refuses it
+  (`zenoh/src/net/primitives/mux.rs` @ `face.reject_interest(interest_id);`), so the asker does
+  not wait out its timeout. g2's gate consumes the Interest and ends nothing, which g3 changes
+  with the same step.
+- The cooperative engine has no door that replaces a policy while the session is open, so its
+  chains keep the open's version and the keyexpr cache's versioning is not reached. A door that
+  replaces a policy is a step of its own.
 
 After g3 the ratchet's `interceptors` moves from `activate` to `forward` for `wz-capi-c`. To read
 at g3: whether the tokio session's shared chain slot (`session/mod.rs`, the clone of

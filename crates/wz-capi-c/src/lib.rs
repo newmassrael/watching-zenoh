@@ -93,13 +93,11 @@ tokio_only!(
     "interest-future",
     "advanced",
     "advanced-periodic-at-declare",
-    "group",
     "gossip",
     "multicast-transport",
     "router-node",
     "transport_tls",
     "identity-make",
-    "rx-callback-offload",
     "transport_quic",
     "transport_quic_datagram",
     "transport_ws",
@@ -109,8 +107,6 @@ tokio_only!(
     "transport_serial",
     "transport_unixpipe",
     "transport_vsock",
-    "zenoh-c-shared-memory",
-    "transport_compression",
     "interceptors"
 );
 

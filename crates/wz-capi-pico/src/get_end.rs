@@ -339,18 +339,6 @@ impl DoorTold {
         (self.ended, self.drop)
     }
 
-    /// The end told through this door, handed to the get's place, whose callback tells it and runs
-    /// the drop from there.
-    #[cfg(feature = "engine-tokio")]
-    pub(crate) fn placed_end(&self) -> ToldEnd {
-        let (ended, drop) = self.hand_end();
-        ToldEnd {
-            ended,
-            context: self.context,
-            drop,
-        }
-    }
-
     /// The call answered `code`: a get whose end was not handed on is told so here, and its drop
     /// run; a handed one is its callback's to tell, and nothing of it is read.
     ///
@@ -368,47 +356,6 @@ impl DoorTold {
             if let Some(drop) = self.drop {
                 drop(self.context);
             }
-        }
-    }
-}
-
-/// How a told get's end reaches its program, kept in the get's place on the tokio engine, whose
-/// callback holds no end of its own: the program's `ended`, and the closure's context and drop,
-/// run after it.
-#[cfg(all(feature = "get-options", feature = "engine-tokio"))]
-pub(crate) struct ToldEnd {
-    ended: zext_get_end_fn,
-    context: *mut c_void,
-    drop: z_closure_drop_callback_t,
-}
-
-// SAFETY: the context is the program's closure's, which the closure's own argument hands to any
-// thread (`crate::get::reply_callback`); the rest is atomic or never written after it is made.
-#[cfg(all(feature = "get-options", feature = "engine-tokio"))]
-unsafe impl Send for ToldEnd {}
-// SAFETY: as `Send`.
-#[cfg(all(feature = "get-options", feature = "engine-tokio"))]
-unsafe impl Sync for ToldEnd {}
-
-#[cfg(all(feature = "get-options", feature = "engine-tokio"))]
-impl ToldEnd {
-    /// Tell the program the end the engine made of the get, as the engine lets its callback go.
-    ///
-    /// # Safety
-    /// Called once, before [`Self::drop_closure`].
-    pub(crate) unsafe fn tell(&self, end: wz_capi_port::GetOutcome) {
-        // SAFETY: the program's contract: `ended` with its context, once, before the drop.
-        unsafe { (self.ended)(end_code(end), self.context) };
-    }
-
-    /// Run the closure's drop, after its end was told.
-    ///
-    /// # Safety
-    /// Called once, after [`Self::tell`].
-    pub(crate) unsafe fn drop_closure(&self) {
-        if let Some(drop) = self.drop {
-            // SAFETY: the program's contract: `drop` with its context, once, after the end.
-            unsafe { drop(self.context) };
         }
     }
 }
@@ -873,7 +820,6 @@ mod tests {
     /// go of with no end noted is told closed. Turned red by a door that tells a get it handed on
     /// (`DoorTold::settle`), by an end told after the drop or twice (`ToldReply`'s drop), or by
     /// a refusal a later end replaces.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_told_gets_callback_tells_its_end_once_before_the_closures_drop() {
         use wz_capi_port::{GetOutcome, PortReply as _};
@@ -933,35 +879,6 @@ mod tests {
             (1, ZEXT_GET_REFUSED, 1),
             "a get no engine took is refused"
         );
-    }
-
-    /// On the tokio engine a told get's place keeps its end: the door that placed it tells
-    /// nothing, and the place tells the end, once, before the drop. Turned red by a door that
-    /// tells or drops a placed get (`DoorTold::settle`), or a place that tells after the drop
-    /// (`ToldEnd`).
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn a_placed_gets_end_is_its_places_to_tell() {
-        let seen = Seen::leaked();
-        let placed = door(seen);
-        let end = placed.placed_end();
-        // SAFETY: as above.
-        unsafe { placed.settle(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY) };
-        assert_eq!(
-            (seen.told(), seen.dropped()),
-            (0, 0),
-            "the placed get is its callback's to tell"
-        );
-        // SAFETY: told once, then dropped once.
-        unsafe {
-            end.tell(wz_capi_port::GetOutcome::TimedOut);
-            end.drop_closure();
-        }
-        assert_eq!(
-            (seen.told(), seen.end(), seen.dropped()),
-            (1, ZEXT_GET_TIMED_OUT, 1)
-        );
-        assert_eq!(seen.told_after_drop.load(Ordering::SeqCst), 0);
     }
 
     /// A door refused before the get was placed tells the refusal itself, before the drop, and
@@ -1149,7 +1066,7 @@ mod tests {
     /// taking it, refused. Nothing is told after the drop. Turned red by a door that tells or reads
     /// a get it handed on after the call (`DoorTold::settle`), or by a callback that tells its
     /// end twice or never (`ToldReply`'s drop).
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_told_get_is_told_what_its_engine_made_of_it_as_its_callback_goes() {
         use crate::object_slot::Kind;
@@ -1158,7 +1075,7 @@ mod tests {
             z_session_move,
         };
         use wz_capi_port::cancellation::{CancellationToken, TokenRef};
-        use wz_capi_port::{GetOutcome, PortReply as _, Refusal, SessionEngine as _};
+        use wz_capi_port::{GetOutcome, PortReply as _, Refusal, SessionApi as _};
 
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
@@ -1279,11 +1196,7 @@ mod tests {
     /// of the session's: the session lays out no place of either kind, the engine is handed the
     /// get's callback, which holds the end, and its drop tells the end once, before the closure's
     /// drop. Turned red by a body that takes a place for a told get, or a session that lays one out.
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "liveliness-get"
-    ))]
+    #[cfg(all(feature = "peer", feature = "liveliness-get"))]
     #[test]
     fn a_told_query_and_a_told_snapshot_take_no_place() {
         use crate::object_slot::{Kind, Slot};

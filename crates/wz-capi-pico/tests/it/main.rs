@@ -17,6 +17,14 @@
 mod files;
 mod programs;
 
+// The relay the files whose peer must vanish dial it through.
+#[cfg(all(
+    feature = "peer",
+    feature = "multi-thread",
+    any(feature = "liveliness", all(feature = "query", feature = "queryable"))
+))]
+mod relay;
+
 // The helper the link files of `files/` run a sample through. A file that named it by `#[path]`
 // would load it again in a build that holds two of them, which rustc refuses ("file is loaded as
 // a module multiple times"), so it is loaded here once and the files `use` it.

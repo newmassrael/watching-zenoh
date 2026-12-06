@@ -69,8 +69,6 @@
 //! file is an executable of its own. A build with the tokio engine runs its sessions there and is
 //! not the cooperative engine's, so it compiles none of this file.
 
-#![cfg(not(feature = "engine-tokio"))]
-
 use std::alloc::{GlobalAlloc, Layout};
 use std::backtrace::Backtrace;
 use std::cell::Cell;

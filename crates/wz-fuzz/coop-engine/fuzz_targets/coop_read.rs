@@ -31,7 +31,7 @@ use libfuzzer_sys::fuzz_target;
 use wz_capi_coop::arena::{admitted_faces, admitted_handshakes};
 use wz_capi_coop::{CoopConfig, CoopEngine};
 use wz_capi_port::{
-    EntityOrder, PeerLists, QueryRow, QueryableSink, SessionDrive, SessionEngine, SubscriberSink,
+    EntityOrder, PeerLists, QueryRow, QueryableSink, SessionApi, SessionDrive, SubscriberSink,
     WireKey,
 };
 use wz_fuzz_ingress_common::{
@@ -199,8 +199,10 @@ fn config() -> CoopConfig {
         transport_mode: None,
         compression: None,
         usrpwd: None,
+        lease_beside_read: None,
         pubkey: None,
         max_links: None,
+        traffic_policy: None,
         shared_memory: None,
     }
 }

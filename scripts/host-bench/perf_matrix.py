@@ -15,7 +15,7 @@ committed rows.
         (`pico_windows_package.RELEASE_STDLIBS`), so a run reads what ships unless told another
     perf_matrix.py reference --out DIR --engine ENGINE --stdlib STDLIB
         zenoh-pico built as the same build as wz-capi-pico for zenoh-pico's preset
-        (configs/zenoh-pico_defconfig, `wz_config.preset_features`) on ENGINE (tokio or coop, what
+        (configs/zenoh-pico_defconfig, `wz_config.preset_features`) on ENGINE (coop, what
         `wz_config.py --bench-engine` resolved) with STDLIB (`bench-stdlib`): the build the capability
         cost gate measures
         (`capability_cost_gate.pico_reference_tree` under the gate's `build_env`, its switches from
@@ -2211,16 +2211,10 @@ def cmd_run(args: argparse.Namespace) -> int:
 #: (`capability_cost_gate.reference_build`): without `std`, C with no unwind tables, linked with the script
 #: that discards what the C runtime still brings, as the size ratio of that form is read.
 SHAPE_CASES = {("coop", "nostd"): "pico-client-coop-nostd"}
-#: The tokio engine's library links `std` and unwinds, which no size case of the pico ABI builds any more (its
-#: C library has no `std` form): it is built by the shipping profile with no configuration file, as the size
-#: gate builds the zenoh-c ABI on the same engine.
-TOKIO_SHAPE = "the tokio engine's own build"
 
 
 def shape_name(engine: str, stdlib: str) -> str:
-    """What arm W's form is built as, for a record and a line: its size case, or the tokio engine's own build."""
-    if (engine, stdlib) == ("tokio", "std"):
-        return TOKIO_SHAPE
+    """What arm W's form is built as, for a record and a line: its size case."""
     shape = SHAPE_CASES.get((engine, stdlib))
     if shape is None:
         raise Refused(f"no size case builds wz-capi-pico on the {engine} engine with {stdlib}")
@@ -2246,13 +2240,11 @@ def bench_stdlib(stated: str, released: tuple[str, ...]) -> str:
 def bench_case(arm: str, engine: str, stdlib: str, named: list[str]):
     """Arm `arm`'s build as a case of the size gate: the case of its form (SHAPE_CASES) with the bench's feature
     list `named` (`wz_config.preset_named_features`, zenoh-pico's preset on the run's engine) in the place of
-    the case's, or on the tokio engine that list alone. A form no case builds is refused (Refused)."""
+    the case's. A form no case builds is refused (Refused)."""
     import capability_cost_gate as cost
 
     shape = shape_name(engine, stdlib)
     features = ",".join(named)
-    if shape == TOKIO_SHAPE:
-        return cost.Case(f"perf-{arm}", "wz-capi-pico", "libwz_capi_pico.so", features, 0)
     base = {case.id: case for case in cost.CASES}[shape]
     return cost.Case(f"perf-{arm}", base.package, base.lib, features, 0, profile=base.profile,
                      cargo_configs=base.cargo_configs)
@@ -2406,14 +2398,10 @@ def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str) -> int:
     if wz_config.BASE_ABI.get(original) != "pico":
         print(f"perf-matrix: NOT-MEASURED, `{original}` is no original built through the pico ABI", flush=True)
         return 2
-    table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
     decl = wz_config.load_decl()
     try:
         named = wz_config.resolved_features(decl, "pico", wz_config.configuration_of("pico", []))
-        engine = wz_config.statement_engine("pico", wz_config.enabled_features(table, named))
-        if engine != "coop":
-            raise Refused(f"configs/{original}_defconfig builds the {engine} engine, and arm W is built in a "
-                          "form of the cooperative one")
+        engine = wz_config.statement_engine("pico")
         wz_config.engine_stdlib(engine, stdlib)
         case = bench_case("W", engine, stdlib, named)
         env, _ = cost.build_env()
@@ -2507,7 +2495,7 @@ FOREIGN_LIMITS = {"linux": FOREIGN_LIMIT, "windows-x64": WINDOWS_FOREIGN_LIMIT, 
 TABLE_SCHEMA = "wz-pico-perf-ceiling/1"
 #: The engines arm W is built on, as `wz_config.PICO_ENGINES` names them: a run records the one it measured
 #: and a table the one its rows were filled from, and the gate refuses a run against another engine's rows.
-ENGINES = ("tokio", "coop")
+ENGINES = ("coop",)
 #: The standard libraries arm W is built with, as `wz_config.PICO_STDLIBS` names them: a run records the one it
 #: measured and a table the one its rows were filled from, and the gate refuses a run against another's rows, as
 #: it refuses another engine's.
@@ -3113,7 +3101,7 @@ def windows_plan(manifest: dict, statement: dict, table: dict, decl: dict,
     platform CMake builds arm P for (`pico_windows_package.CMAKE_PLATFORMS`, the compiler's environment
     `vcvars`), with the features its manifest lists on the engine its statement states and with
     the standard library its manifest states (`pico_windows_package.stdlib_of`: every package is the library
-    without `std`, so none is on the tokio engine), and arm P zenoh-pico built as the same build, every switch
+    without `std`), and arm P zenoh-pico built as the same build, every switch
     the declaration answers set from those features (`wz_config.pico_reference`), as `reference` derives the
     Linux arm from the bench's build. The plan states the build the package is (`wz_preset`) as its manifest
     states it (`pico_windows_package.manifest_preset`, the package `--build OUT --preset zenoh-pico` makes): a
@@ -3143,7 +3131,7 @@ def windows_plan(manifest: dict, statement: dict, table: dict, decl: dict,
     engine = statement.get("engine")
     if engine not in ENGINES:
         raise Refused(f"the package's build statement names no engine of the pico ABI ({engine!r})")
-    runs_on = wz_config.statement_engine("pico", enabled)
+    runs_on = wz_config.statement_engine("pico")
     if runs_on != engine:
         raise Refused(f"the package's statement says the {engine} engine, and its features run the {runs_on} one")
     try:
@@ -4080,16 +4068,13 @@ def cmd_selftest() -> int:
            and cost.DISCARD_UNWIND_CONFIG in cases[SHAPE_CASES[("coop", "nostd")]].cargo_configs
            and set(SHAPE_CASES) == {("coop", "nostd")})
     bare = bench_case("W", "coop", "nostd", ["os-host", "link-udp"])
-    on_tokio = bench_case("Wapp", "tokio", "std", ["engine-tokio", "app-transport"])
-    expect("arm W's case is its form's case with the bench's features, and the tokio engine's is its own build",
+    expect("arm W's case is its form's case with the bench's features",
            bare.features == "os-host,link-udp" and bare.profile == "capi-nostd"
            and bare.cargo_configs == cases["pico-client-coop-nostd"].cargo_configs and bare.id == "perf-W"
-           and on_tokio.features == "engine-tokio,app-transport" and on_tokio.package == "wz-capi-pico"
-           and on_tokio.profile == cost.SHIP_PROFILE and on_tokio.cargo_configs == ()
-           and shape_name("tokio", "std") == TOKIO_SHAPE
            and shape_name("coop", "nostd") == "pico-client-coop-nostd")
-    expect("a form no size case builds is refused",
-           refused_call(lambda: bench_case("W", "tokio", "nostd", []))
+    expect("a form no size case builds is refused, the engine the pico ABI no longer has among them",
+           refused_call(lambda: bench_case("W", "tokio", "std", []))
+           and refused_call(lambda: bench_case("W", "tokio", "nostd", []))
            and refused_call(lambda: bench_case("W", "coop", "std", [])))
     with contextlib.redirect_stdout(io.StringIO()) as said:
         not_pico = cmd_preset_arm(pathlib.Path("."), "zenoh-c", "nostd")
@@ -4100,12 +4085,10 @@ def cmd_selftest() -> int:
     bare_plan = cost.case_build(bare, {}, "x86_64-unknown-linux-gnu",
                                 {"unix", 'target_os="linux"', 'target_env="gnu"', 'target_family="unix"'},
                                 limits={}, ship=ship)
-    tokio_plan = cost.case_build(on_tokio, {}, "x86_64-unknown-linux-gnu", limits={}, ship=ship)
-    expect("each form of arm W is built as the pico C library crate, the bench's features through the ABI",
-           bare_plan.cmd[4:6] == ("-p", "wz-capi-pico-lib") and tokio_plan.cmd[4:6] == ("-p", "wz-capi-pico-lib")
+    expect("arm W is built as the pico C library crate, the bench's features through the ABI",
+           bare_plan.cmd[4:6] == ("-p", "wz-capi-pico-lib")
            and bare_plan.cmd[-1] == "abi/os-host,abi/link-udp"
-           and tokio_plan.cmd[-1] == "abi/engine-tokio,abi/app-transport"
-           and bare_plan.lib.name == tokio_plan.lib.name == "libwz_capi_pico.so"
+           and bare_plan.lib.name == "libwz_capi_pico.so"
            and built_as(bare) == "-p wz-capi-pico-lib --features abi/os-host,abi/link-udp")
     nostd_reference = cost.reference_build(bare_plan.link_args)
     expect("the reference of arm W without std is compiled without unwind tables and linked as arm W is",
@@ -4256,7 +4239,7 @@ def cmd_selftest() -> int:
            and exit_status(["PASS", "PASS"]) == 0 and outcome_of([]) == "NOT-MEASURED")
     expect("a value rounds up to three decimals for its ratchet", ceil3(0.9301) == 0.931 and ceil3(0.93) == 0.93)
 
-    def table(rows, pair="W/P", tolerance=0.05, schema=TABLE_SCHEMA, engine="tokio", platform=None, stdlib="std",
+    def table(rows, pair="W/P", tolerance=0.05, schema=TABLE_SCHEMA, engine="coop", platform=None, stdlib="std",
               preset=PRESETS[0]):
         doc = {"schema": schema, "pair": pair, "tolerance": tolerance, "rows": rows}
         if preset is not None:
@@ -4313,7 +4296,7 @@ def cmd_selftest() -> int:
     locked = {key: {"locked": True} for key in keys}
 
     def gate(cells, record, table_rows, external_table="", without=False, x_rows=None, schema=SCHEMA,
-             table_engine_="tokio", table_platform_=None, table_stdlib_="std", x_stdlib="std",
+             table_engine_="coop", table_platform_=None, table_stdlib_="std", x_stdlib="std",
              table_preset_=PRESETS[0], x_preset=PRESETS[0]):
         with tempfile.TemporaryDirectory() as scratch:
             base = pathlib.Path(scratch)
@@ -4332,14 +4315,14 @@ def cmd_selftest() -> int:
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 return cmd_gate(args)
 
-    no_x = {"engine": "tokio", "preset": PRESETS[0], "external": {"status": "not-measured", "why": "unset"}}
+    no_x = {"engine": "coop", "preset": PRESETS[0], "external": {"status": "not-measured", "why": "unset"}}
     expect("a run without arm X is NOT-MEASURED for W/X even when W/P holds",
            gate(run_cells, no_x, locked) == 3)
     expect("asked W/P alone, a run whose every row holds passes", gate(run_cells, no_x, locked, without=True) == 0)
     expect("a row missing from the table fails the gate",
            gate(run_cells, no_x, {k: v for k, v in locked.items() if k != keys[0]}, without=True) == 1)
     x_cells = run_cells + [dict(c, arm="X") for c in run_cells if c["arm"] == "P"]
-    built_x = {"engine": "tokio", "preset": PRESETS[0], "external": {"status": "built", "name": "lab"}}
+    built_x = {"engine": "coop", "preset": PRESETS[0], "external": {"status": "built", "name": "lab"}}
     expect("a run that measured arm X and was given no table of it fails, asked W/P alone or not",
            gate(x_cells, built_x, locked, external_table="absent") == 1
            and gate(x_cells, built_x, locked, external_table="absent", without=True) == 1)
@@ -4354,9 +4337,10 @@ def cmd_selftest() -> int:
     # The engine: a run states the one arm W was built on and a table the one its rows were filled from, and
     # a run is judged only against rows of its own engine.
     expect("a run of the engine its table was filled from is judged",
-           gate(run_cells, dict(no_x, engine="coop"), locked, without=True, table_engine_="coop") == 0)
-    expect("a run of another engine than its table's is refused",
-           gate(run_cells, dict(no_x, engine="coop"), locked, without=True) == 2)
+           gate(run_cells, no_x, locked, without=True) == 0)
+    expect("a run, or a table, of an engine the pico ABI does not have is refused",
+           gate(run_cells, dict(no_x, engine="tokio"), locked, without=True) == 2
+           and gate(run_cells, no_x, locked, without=True, table_engine_="tokio") == 2)
     expect("a run whose record names no engine is refused",
            gate(run_cells, {"external": no_x["external"]}, locked, without=True) == 2)
     expect("a table of W/P that does not say its engine is refused",
@@ -4370,12 +4354,13 @@ def cmd_selftest() -> int:
         return False
 
     expect("a table that names what is no engine is refused, and one that names an engine is read",
-           engine_refused(table(good, engine="fast")) and not engine_refused(table(good))
+           engine_refused(table(good, engine="fast")) and engine_refused(table(good, engine="tokio"))
+           and not engine_refused(table(good))
            and table_engine(table(good, engine="coop")) == "coop"
            and table_engine(table(good, engine=None)) is None)
     expect("a run's engine is the one its build's record states, and nothing else",
            run_engine({"wz_engine": "coop"}) == "coop" and run_engine({}) is None
-           and run_engine({"wz_engine": "fast"}) is None)
+           and run_engine({"wz_engine": "fast"}) is None and run_engine({"wz_engine": "tokio"}) is None)
     # The platform: a run states the one it was made on and a table the one its rows were filled on, and a run
     # is judged only against rows of its own platform; one that names none is Linux's.
     on_windows = dict(no_x, engine="coop", platform=WINDOWS_PLATFORMS["x64"], timer_resolution_us=1000.0,
@@ -4467,7 +4452,7 @@ def cmd_selftest() -> int:
            == PRESETS[0])
 
     # -- the plan of a run on Windows ------------------------------------------------------------------------
-    feature_table = {"default": ["os-host"], "engine-tokio": [], "os-host": [], "advanced": [],
+    feature_table = {"default": ["os-host"], "os-host": [], "advanced": [],
                      "app-transport": ["advanced"], "udp-listen": [], "peer-ext": ["udp-listen"]}
     switch_rows = {"switches": [
         {"original": "zenoh-pico", "switch": "Z_FEATURE_ADVANCED_PUBLICATION", "class": "maps",
@@ -4535,8 +4520,6 @@ def cmd_selftest() -> int:
            and udp_refused(udp_manifest, dict(package_statement, digest="sha256:" + "2" * 64))
            and udp_refused(udp_manifest, {"engine": "tokio", "digest": digest})
            and udp_refused(dict(udp_manifest, features=["os-host", "app-transport", "gone"])))
-    tokio_manifest = {"target": x64, "features": ["engine-tokio", "app-transport"], "stdlib": "std"}
-
     def plan_refused(manifest, statement, preset_of=package_preset):
         try:
             windows_plan(manifest, statement, feature_table, switch_rows, preset_of, digest)
@@ -4575,9 +4558,6 @@ def cmd_selftest() -> int:
                     table_platform_=WINDOWS_PLATFORMS["x86"]) == 2)
     expect("a package that names a feature the crate does not have is refused",
            plan_refused(dict(package_manifest, features=["os-host", "gone"]), {"engine": "coop"}))
-    expect("a package on the tokio engine is refused, as every package is the C library without std",
-           plan_refused(tokio_manifest, {"engine": "tokio"})
-           and plan_refused(dict(tokio_manifest, stdlib="nostd"), {"engine": "tokio"}))
     expect("a statement whose engine is not the one the package's features run is refused",
            plan_refused(package_manifest, {"engine": "tokio"})
            and plan_refused(dict(package_manifest, features=["engine-tokio"]), {"engine": "coop"})
@@ -4633,7 +4613,8 @@ def cmd_selftest() -> int:
            and isinstance(pwp.MANIFEST, str) and isinstance(pwp.STATEMENT, str)
            and callable(getattr(pwp, "extract_zip", None)) and callable(getattr(pwp, "verify_findings", None)))
     import wz_config
-    expect("the engines a table names are the ones a bench builds on", ENGINES == wz_config.PICO_ENGINES)
+    expect("every engine a bench builds on is one a table names",
+           set(wz_config.PICO_ENGINES) <= set(ENGINES))
     print(f"  perf-matrix selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 

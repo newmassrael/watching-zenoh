@@ -16,7 +16,7 @@ use wz_session_core::query_sink::AnswerParts;
 
 use crate::EngineHold;
 use wz_capi_port::{
-    FilterPlane, FilteredPut, PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey,
+    FilterPlane, FilteredPut, PeerLists, SessionApi, SessionDrive, SubscriberSink, WireKey,
 };
 #[cfg(feature = "threads")]
 use wz_runtime_coop::ip_stack::IpLinks;
@@ -1526,8 +1526,10 @@ fn client_config() -> CoopConfig {
         transport_mode: None,
         compression: None,
         usrpwd: None,
+        lease_beside_read: None,
         pubkey: None,
         max_links: None,
+        traffic_policy: None,
         shared_memory: None,
     }
 }
@@ -1986,7 +1988,7 @@ fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
         }),
         ..config(&router)
     });
-    let zid = SessionEngine::zid(&*asked);
+    let zid = wz_capi_port::SessionApi::zid(&*asked);
     let clock = asked.node_clock().view();
     assert!(asked.node_clock().clock_refused().is_none());
     assert!(clock.is_stamping(), "every role stamps under the ask");
@@ -4233,6 +4235,7 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
 #[cfg(feature = "advanced-cache")]
 #[test]
 fn an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches() {
+    use wz_capi_port::SessionApi;
     use wz_session_core::caps::ADVANCED_CACHE_BYTES;
 
     let (router, other_router) = (Router::start(CatchAll::None), Router::start(CatchAll::None));
@@ -4275,6 +4278,7 @@ fn an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches() {
 #[test]
 fn an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own() {
     use core::ffi::c_void;
+    use wz_capi_port::SessionApi;
     use wz_session_core::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
 
     unsafe extern "C" fn ignore(_event: *const c_void, _context: *mut c_void) {}
@@ -4310,6 +4314,7 @@ fn an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own() {
 #[cfg(feature = "advanced")]
 #[test]
 fn a_sessions_listener_rows_are_reentrant_only_under_its_policy() {
+    use wz_capi_port::SessionApi;
     use wz_session_core::ext_listeners::ExtListenerRows;
     use wz_session_core::policy::AdvancedMissSelfRetract;
 
@@ -4657,7 +4662,7 @@ fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
     })
     .expect("the session opens");
     assert_eq!(
-        &SessionEngine::zid(&*engine)[..8],
+        &wz_capi_port::SessionApi::zid(&*engine)[..8],
         &[127, 0, 0, 1, 0, 0, 0, 0],
         "the stated address, then no listener's ports"
     );
@@ -5447,6 +5452,9 @@ mod decl_watch;
 mod dial_in_flight;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
+// The keep-alives of a session sent beside its read.
+#[cfg(feature = "lease-beside-read")]
+mod lease_turn;
 // How a session holds the endpoints it dials: each a peer of its own is a build that listens.
 #[cfg(feature = "listen")]
 mod dial_set;
@@ -5491,6 +5499,18 @@ mod rsa_identity;
 // The multilink extension a session's links run when it holds more than one link to a peer.
 #[cfg(feature = "transport-multilink")]
 mod multilink_offer;
+// The access control of the session's faces, judging what each face's peer sends and what each
+// link sends.
+#[cfg(feature = "interceptors")]
+mod access_rules;
+// The rate and size limits and the QoS overwrite of the session's traffic policy, on each face
+// and each link.
+#[cfg(any(
+    feature = "access-downsampling",
+    feature = "access-quota",
+    feature = "access-qos-overwrite"
+))]
+mod traffic_rules;
 // The shared memory a session's links negotiate, and the stamp it leaves on each face's tables.
 #[cfg(feature = "transport-shm")]
 mod shared_memory;
@@ -5540,6 +5560,9 @@ mod group_stack;
 mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
+// Two sessions over a serial wire of two pty pairs, the line's links composed as every ABI's are.
+#[cfg(all(feature = "serial-host", feature = "listen", target_os = "linux"))]
+mod host_serial;
 mod in_place;
 // The joins of a teardown made on a host thread while a step lets a place go on another.
 #[cfg(all(

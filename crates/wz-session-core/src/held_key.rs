@@ -32,24 +32,24 @@ pub enum KeyNotHeld {
     Closed,
 }
 
-/// The place of a key that is a copy of its own. No block of an arena lies there: blocks lie
-/// below `MAX_KEY_ARENA_BYTES`, and an arena's empty key has the place `u32::MAX`.
-const OWN: u32 = u32::MAX - 1;
-
-/// A key an object outside its session's lock keeps: where its text lies and the block that holds
-/// it, one of the block's holders; or a copy of its own ([`Self::own`]).
+/// A key an object outside its session's lock keeps: where its text lies and how long it is, one
+/// of the holders of the block that holds it; or a copy of its own ([`Self::own`]). The block is
+/// the one whose header lies before the text ([`KeysLocked::adopt_text`]), so the key is the two
+/// words a C ABI's loan of a key begins with, laid out as they are: the text's address, then its
+/// length.
 ///
 /// A key of an arena is not shared or given back by itself: [`SessionKeys::key`] does that, under
 /// the session's lock, whose hold it is handed ([`KeysLocked`]). One dropped without being let go
 /// of leaves its block taken until the session's arena is given back, which is a block of the arena
-/// and never memory read after it is freed; a copy of its own is freed by [`Self::free_own`].
+/// and never memory read after it is freed; a copy of its own is freed by [`Self::free_own`]. Which
+/// of the two a key is, its holder knows: a key the engine of a session keeping an arena handed out
+/// is of that arena, and a key made with no session is a copy of its own.
+#[repr(C)]
 pub struct HeldKey {
     /// The first byte of the key's text, read with no lock.
     text: NonNull<u8>,
-    /// As wide as a block's place, as the arena counts a key: one word less in every holder.
-    len: u32,
-    /// The block in the arena, or [`OWN`].
-    at: u32,
+    /// The length of the key's text, in bytes.
+    len: usize,
 }
 
 // SAFETY: a key's count and its arena's state are touched only through `share` and `release`,
@@ -65,17 +65,18 @@ impl HeldKey {
     /// no lock is needed.
     pub fn of(key: KeyRef) -> Self {
         let text = NonNull::from(key.as_str().as_bytes()).cast::<u8>();
-        let (at, len) = key.into_raw();
-        Self { text, len, at }
+        let len = key.as_str().len();
+        // Its block is found again from the text ([`KeysLocked::adopt_text`]).
+        let _ = key.into_raw();
+        Self { text, len }
     }
 
     /// A copy of `text` of its own, on the heap: for a key no session's arena keeps, made with no
     /// session, for an engine that keeps no key arena or for a closed session. `None` when the
     /// heap refuses the copy, which the caller answers as a full heap and not by ending the
-    /// program, and `None` for a text longer than a key's length says, which no session holds
-    /// either. Laid out as a `Box<str>` of the text is, which [`Self::free_own`] frees.
+    /// program. Laid out as a `Box<str>` of the text is, which [`Self::free_own`] frees.
     pub fn own(text: &str) -> Option<Self> {
-        let len = u32::try_from(text.len()).ok()?;
+        let len = text.len();
         let at = if len == 0 {
             NonNull::<u8>::dangling()
         } else {
@@ -86,16 +87,7 @@ impl HeldKey {
             unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), at.as_ptr(), text.len()) };
             at
         };
-        Some(Self {
-            text: at,
-            len,
-            at: OWN,
-        })
-    }
-
-    /// Whether this is a copy of its own ([`Self::own`]).
-    pub fn is_own(&self) -> bool {
-        self.at == OWN
+        Some(Self { text: at, len })
     }
 
     /// The key's text.
@@ -105,7 +97,7 @@ impl HeldKey {
         unsafe {
             core::str::from_utf8_unchecked(core::slice::from_raw_parts(
                 self.text.as_ptr(),
-                self.len as usize,
+                self.len,
             ))
         }
     }
@@ -113,14 +105,13 @@ impl HeldKey {
     /// Free a copy of its own.
     ///
     /// # Safety
-    /// `self` is a copy of its own ([`Self::is_own`]), freed once.
+    /// `self` is a copy of its own ([`Self::own`]), freed once.
     pub unsafe fn free_own(self) {
         // SAFETY: the caller's contract: `text` and `len` are the copy `own` made, laid out as a
         // `Box<str>` of `len` bytes is (none taken for no bytes).
         drop(unsafe {
             Box::from_raw(
-                core::ptr::slice_from_raw_parts_mut(self.text.as_ptr(), self.len as usize)
-                    as *mut str,
+                core::ptr::slice_from_raw_parts_mut(self.text.as_ptr(), self.len) as *mut str,
             )
         });
     }
@@ -132,7 +123,7 @@ impl HeldKey {
     /// `self` is a key of the arena whose lock `keys` proves held.
     pub unsafe fn share(&self, keys: &KeysLocked<'_>) -> Self {
         // SAFETY: the caller's contract; the key adopted is this holder, kept apart again below.
-        let key = unsafe { keys.adopt(self.at, self.len) };
+        let key = unsafe { keys.adopt_text(self.text, self.len) };
         let shared = Self::of(key.clone());
         let _ = key.into_raw();
         shared
@@ -145,7 +136,7 @@ impl HeldKey {
     /// As [`Self::share`].
     pub unsafe fn release(self, keys: &KeysLocked<'_>) {
         // SAFETY: the caller's contract; the key adopted is this holder, which ends here.
-        drop(unsafe { keys.adopt(self.at, self.len) });
+        drop(unsafe { keys.adopt_text(self.text, self.len) });
     }
 
     /// Another holder of this key's block that is not one of its count, for a session that will
@@ -158,7 +149,6 @@ impl HeldKey {
         Self {
             text: self.text,
             len: self.len,
-            at: self.at,
         }
     }
 }
@@ -181,7 +171,7 @@ pub enum KeyAsk<'a> {
 }
 
 /// What an engine whose session keeps a key arena offers the objects of a C ABI for their keys
-/// (the engine port's `SessionEngine::key_arena`): one call, which the engine answers under the
+/// (the engine port's `wz_capi_port::SessionApi::key_arena`): one call, which the engine answers under the
 /// session's lock in one body for every key an object holds.
 pub trait SessionKeys {
     /// Do what `ask` asks: the key held or shared, `None` for a release, or why no key was held.
@@ -231,7 +221,6 @@ mod tests {
         let keys = keys_of(128);
         let held = HeldKey::of(keys.key("demo/held/key").expect("room"));
         assert_eq!(held.as_str(), "demo/held/key");
-        assert!(!held.is_own());
         let block = block_bytes("demo/held/key".len()).expect("short");
         assert_eq!(keys.counts().used, block);
         // SAFETY: no lock guards the arena, which the test, its one thread, holds alone.
@@ -265,11 +254,10 @@ mod tests {
         assert_eq!(keys.counts().used, 0, "the copy held nothing");
     }
 
-    /// A copy of its own reads back its text and is freed by its owner; it is no key of an arena.
+    /// A copy of its own reads back its text and is freed by its owner.
     #[test]
     fn a_copy_of_its_own_reads_back_and_is_freed() {
         let own = HeldKey::own("demo/own/key").expect("the test's heap");
-        assert!(own.is_own());
         assert_eq!(own.as_str(), "demo/own/key");
         let empty = HeldKey::own("").expect("no bytes to take");
         assert_eq!(empty.as_str(), "");
@@ -292,14 +280,41 @@ mod tests {
         assert_eq!(keys.counts().used, used, "the block stays taken");
     }
 
-    /// Every object that keeps a key keeps one of these, so its length is as wide as the arena's
-    /// place of a block and no wider: the text's pointer and two halves of a word. Turned red by a
-    /// length held as a word, which adds one to every holder.
+    /// A held key is the two words a C ABI's loan of a key begins with, the text's address and then
+    /// its length, so an object that lends its key lends these words where they lie. Turned red by a
+    /// field added beside them (the block's place, which the arena finds from the text) or by the
+    /// two in another order.
     #[test]
-    fn a_held_key_is_its_text_and_two_halves_of_a_word() {
+    fn a_held_key_is_the_two_words_a_loan_begins_with() {
+        let word = core::mem::size_of::<usize>();
+        assert_eq!(core::mem::size_of::<HeldKey>(), 2 * word);
+        assert_eq!(core::mem::offset_of!(HeldKey, text), 0);
+        assert_eq!(core::mem::offset_of!(HeldKey, len), word);
+    }
+
+    /// A held key shared and let go of through the arena finds its block from its text, behind a
+    /// block another key holds: the share counts that block, and the release of both gives it back
+    /// while the other key's stays. Turned red by a share or release that finds another block.
+    #[test]
+    fn a_held_key_behind_another_finds_its_own_block() {
+        let keys = keys_of(256);
+        let before = keys.key("demo/before").expect("room");
+        let held = HeldKey::of(keys.key("demo/behind/it").expect("room"));
+        let both = keys.counts().used;
+        // SAFETY: no lock guards the arena, which the test, its one thread, holds alone.
+        let locked = unsafe { KeysLocked::vouched(&keys) };
+        // SAFETY: the key is of the arena `locked` proves held, which is leaked.
+        let shared = unsafe { held.share(&locked) };
+        assert_eq!(shared.as_str(), "demo/behind/it");
+        // SAFETY: as above.
+        unsafe { held.release(&locked) };
+        assert_eq!(keys.counts().used, both, "the share still holds the block");
+        // SAFETY: as above.
+        unsafe { shared.release(&locked) };
         assert!(
-            core::mem::size_of::<HeldKey>()
-                <= core::mem::size_of::<NonNull<u8>>() + 2 * core::mem::size_of::<u32>()
+            keys.counts().used < both,
+            "the last holder gave its block back"
         );
+        assert_eq!(before.as_str(), "demo/before", "the block before it stands");
     }
 }

@@ -206,7 +206,6 @@ pub(crate) fn admit_at_open(cfg: &ConfigState, policy: &SessionPolicy) -> Result
 
 /// The key ids the cooperative engine's open is handed: those [`admit_at_open`] admitted, or
 /// none in a build without the capability.
-#[cfg(not(feature = "engine-tokio"))]
 #[inline(always)]
 pub(crate) fn coop_key_ids(
     #[cfg(feature = "shared-key-ids")] at_open: KeyIdsAtOpen,
@@ -559,31 +558,6 @@ mod tests {
             document_key_ids().ids,
             "a dictionary taken back at the door leaves the document's"
         );
-    }
-
-    /// One document, through this ABI's document door and through the reader of the zenoh
-    /// document the zenoh-c ABI's open reads it with, gives equal key ids; the zenoh-c ABI's own
-    /// test of the same text holds its open to the same value.
-    #[cfg(all(
-        feature = "config-document",
-        feature = "engine-tokio",
-        feature = "scout"
-    ))]
-    #[test]
-    fn one_document_gives_the_key_ids_the_zenoh_reader_gives() {
-        let mut state = ConfigState::default();
-        assert_eq!(hand_document(&mut state, DOCUMENT), Z_OK);
-        let through_door = admit_at_open(
-            &state,
-            &policy_of(KeyWireForm::Declared),
-            &SessionLimits::defaults(),
-        )
-        .expect("admitted");
-        let text = DOCUMENT.to_str().expect("UTF-8");
-        let zenoh = wz_capi_core::runtime::zenoh_config::ZenohNodeConfig::from_json5(text)
-            .expect("the zenoh reader takes the document");
-        assert_eq!(zenoh.config.key_ids, through_door);
-        assert_eq!(through_door, document_key_ids());
     }
 
     #[cfg(feature = "config-document")]

@@ -9,7 +9,7 @@ produces is the evidence a deployment chooses its values from. Until the table
 lands, the register carries `debt-congestion-reliability-policies-unmeasured`.
 
 The subject is the release form of the pico C library: the cooperative engine
-(`WZ_PICO_ENGINE=coop`, built by `wz_config.py --build-cargo-args coop`) at the
+(built by `wz_config.py --build-cargo-args coop`) at the
 reference header arm. There are two controls. The first is every policy at its
 default, which is the `upstream` profile and zenoh-pico's behaviour. The second
 is the real zenoh-pico 1.10.2 under the same harness. A policy's effect is the

@@ -8,11 +8,7 @@
 //!
 //! In a process of its own, because the pools are the process's: the first config reserves the
 //! configs' pool from the build's count, and a config another test held at the same time would
-//! take a slot of it. The pools are in every library without the tokio engine and in one with it
-//! that has the doors (`build.rs`, `wz_process_pools`); a library of the tokio engine without
-//! the doors keeps its configs on the heap, which holds them to no count.
-
-#![cfg(any(feature = "object-pool", not(feature = "engine-tokio")))]
+//! take a slot of it. The pools are in every library.
 
 use wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
 use wz_capi_pico::{

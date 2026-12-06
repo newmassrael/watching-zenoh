@@ -8,7 +8,7 @@
 use std::sync::atomic::Ordering;
 
 use wz_capi_port::{
-    FilterId, FilterPlane, FilteredPut, KeyHold, PeerLists, SessionDrive, SessionEngine, WireKey,
+    FilterId, FilterPlane, FilteredPut, KeyHold, PeerLists, SessionApi, SessionDrive, WireKey,
 };
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};

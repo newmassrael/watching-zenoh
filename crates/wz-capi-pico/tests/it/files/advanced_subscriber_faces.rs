@@ -17,7 +17,7 @@
 //!
 //! ## What is measured
 //!
-//! The far end is a wz-native peer that asks for the liveliness tokens under
+//! The far end is a second session that asks for the liveliness tokens under
 //! one prefix, current ones included, and reports each token it is told about:
 //!
 //! - the subscriber declared BEFORE the peer dialled arrives, through the
@@ -37,19 +37,23 @@
 //! handles: a token that named the face's own plain subscription id would agree
 //! with neither.
 
-// `peer` selects no engine, so a test that reaches the tokio engine's own types (a runtime of its
-// own, a session of `wz-capi-core` as the far end) names `engine-tokio` too, and the rest are the
-// ABI's alone and run on whichever engine the build has: on the cooperative one they are the
-// proof that its listener serves a C program as the tokio one does (Layer C1co).
-#![cfg(all(feature = "engine-tokio", feature = "peer", feature = "advanced"))]
+#![cfg(all(
+    feature = "peer",
+    feature = "advanced",
+    feature = "liveliness",
+    feature = "multi-thread"
+))]
 
 use std::ffi::{c_void, CString};
-use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
-use wz_capi_pico::liveliness::{z_liveliness_declare_token, z_owned_liveliness_token_t};
+use wz_capi_pico::liveliness::{
+    z_liveliness_declare_subscriber, z_liveliness_declare_token,
+    z_liveliness_subscriber_options_default, z_liveliness_subscriber_options_t,
+    z_owned_liveliness_token_t,
+};
 
 use wz_capi_pico::advanced::{
     ze_advanced_subscriber_loan, ze_advanced_subscriber_move,
@@ -59,24 +63,15 @@ use wz_capi_pico::advanced::{
 };
 use wz_capi_pico::{
     z_close, z_closure_sample, z_closure_sample_move, z_config_default, z_config_loan_mut,
-    z_config_move, z_loaned_sample_t, z_open, z_owned_closure_sample_t, z_owned_config_t,
-    z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
-    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, ze_advanced_subscriber_id,
-    zp_config_insert, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_config_move, z_keyexpr_as_view_string, z_loaned_sample_t, z_open, z_owned_closure_sample_t,
+    z_owned_config_t, z_owned_session_t, z_owned_subscriber_t, z_sample_keyexpr, z_sample_kind,
+    z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_string_data,
+    z_string_len, z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str,
+    z_view_keyexpr_loan, z_view_keyexpr_t, z_view_string_loan, z_view_string_t,
+    ze_advanced_subscriber_id, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+    Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
 
-use wz_capi_core::runtime::declare::LivelinessSampleKind;
-use wz_capi_core::runtime::observer::ApplicationLayerObserver;
-use wz_capi_core::runtime::runtime_impl::TokioTime;
-use wz_capi_core::runtime::session::{LivelinessSubscriberOptions, TokioSession};
-use wz_capi_core::runtime::session_glue::{
-    drive_session_until_terminal, IterationEvent, SessionInitParams, SessionTimeouts, SigningKey,
-    WhatAmI,
-};
-use wz_capi_core::runtime::session_open::{
-    dial_endpoint, initiate_and_open_session, DialConfig, OpenedSessionParts, DEFAULT_OPEN_TICK_MS,
-};
-use wz_capi_core::runtime::sync::PlainMutex as WzMutex;
 use wz_runtime_tokio_test_support::free_port;
 
 const PREFIX: &str = "demo/forms";
@@ -85,118 +80,107 @@ const REPLAYED: &str = "demo/forms/replayed";
 const LIVE: &str = "demo/forms/live";
 const FILLER: &str = "demo/forms/filler";
 
-/// What the native peer was told about a liveliness token.
-type Heard = (LivelinessSampleKind, String);
+/// What the peer was told about a liveliness token: its kind (`Z_SAMPLE_KIND_PUT` or
+/// `Z_SAMPLE_KIND_DELETE`) and its key.
+type Heard = (i32, String);
 
 unsafe extern "C" fn on_sample(_sample: *const z_loaned_sample_t, _ctx: *mut c_void) {}
 
-fn init_params(whatami: WhatAmI) -> SessionInitParams {
-    let mut zid = [0u8; 16];
-    getrandom::getrandom(&mut zid).expect("OS entropy");
-    SessionInitParams {
-        whatami,
-        zid: zid.into(),
-        seq_num_res: wz_session_core::policy::SnResolution::Bits32,
-        req_id_res: 2,
-        batch_size: 65535,
-        lease_ms: 10_000,
-        keep_alive: wz_capi_core::runtime::session_glue::KeepAliveConf::default(),
-        initial_sn: 0,
-        cookie: Vec::new(),
-        tx_queue: wz_capi_core::runtime::session_glue::TxQueueConf::of_snapshot(
-            &wz_session_core::policy::SessionPolicy::defaults(),
-            &wz_session_core::limits::SessionLimits::BUILD,
-        ),
-        link_rx: wz_capi_core::runtime::session_glue::LinkRxConf::default(),
-        policy: wz_session_core::policy::SessionPolicy::defaults(),
-        limits: wz_session_core::limits::SessionLimits::BUILD,
-        cookie_signing_key: SigningKey::new(vec![0xAB; 32]).expect("32-byte key").into(),
-        region: None,
-        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
+/// The peer's liveliness callback: send what it is told to the test.
+///
+/// # Safety
+/// `ctx` is the peer's `Mutex<Sender<Heard>>`, alive for as long as its subscribers are.
+unsafe extern "C" fn on_heard(sample: *const z_loaned_sample_t, ctx: *mut c_void) {
+    let heard = &*(ctx as *const Mutex<mpsc::Sender<Heard>>);
+    let mut text = String::new();
+    let mut view: z_view_string_t = std::mem::zeroed();
+    if z_keyexpr_as_view_string(z_sample_keyexpr(sample), &mut view) == Z_OK {
+        let loaned = z_view_string_loan(&view);
+        let data = z_string_data(loaned);
+        if !data.is_null() {
+            text = String::from_utf8_lossy(std::slice::from_raw_parts(
+                data as *const u8,
+                z_string_len(loaned),
+            ))
+            .into_owned();
+        }
     }
+    let _ = heard.lock().unwrap().send((z_sample_kind(sample), text));
 }
 
-/// A wz-native peer that dials the C listener, asks for the tokens under
-/// [`PREFIX`] — the plain ones and the detection ones (current ones too, so a
-/// token declared before it arrived is told to it) — reports what it hears, and
-/// drives until told to stop.
-fn native_peer(
-    endpoint: String,
-    heard: mpsc::Sender<Heard>,
-    ready: mpsc::Sender<()>,
-    stop: Arc<tokio::sync::Notify>,
-) {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("runtime");
-    rt.block_on(async move {
-        let clock = TokioTime::new();
-        let dialed = dial_endpoint(&endpoint, &DialConfig::default())
-            .await
-            .expect("dial the C listener");
-        let opened = initiate_and_open_session(
-            dialed,
-            init_params(WhatAmI::Client),
-            clock,
-            None,
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-        .expect("handshake with the C listener");
-        let OpenedSessionParts {
-            mut engine,
-            actions,
-            inbound,
-            writer_handle,
-            ..
-        } = opened.into_parts();
-
-        let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::new()));
-        let session = TokioSession::new(actions.clone(), observer, Arc::new(clock));
-        // Two subscriptions, because a `**` never matches a verbatim chunk (one
-        // that opens with `@`): the detection tokens are under `@adv/sub`, and a
-        // pattern that does not spell it out cannot see them.
-        let _tokens: Vec<_> = [format!("{PREFIX}/*"), format!("{PREFIX}/*/@adv/sub/**")]
-            .into_iter()
-            .map(|pattern| {
-                let heard = heard.clone();
-                session
-                    .declare_liveliness_subscriber(
-                        pattern,
-                        LivelinessSubscriberOptions::new().with_history(true),
-                        move |sample| {
-                            let _ = heard.send((sample.kind, sample.keyexpr.to_owned()));
-                        },
-                    )
-                    .expect("declare the native liveliness subscriber")
-            })
-            .collect();
-
-        let mut driver = inbound;
-        let timeouts = SessionTimeouts::spec_defaults();
-        let dispatch_session = session.clone();
-        let mut dispatch =
-            |event: IterationEvent<'_, '_>| dispatch_session.dispatch_iteration_event(event);
-        let _ = ready.send(());
-
-        let pump = drive_session_until_terminal(
-            &mut driver,
-            &actions,
-            &mut engine,
-            None,
-            &clock,
-            &timeouts,
-            &mut dispatch,
+/// The peer: a session that dials the listener on `port`, asks for the tokens under [`PREFIX`] —
+/// the plain ones and the detection ones (current ones too, so a token declared before it arrived
+/// is told to it) — and reports what it hears to `heard`. Returned open, with its two liveliness
+/// subscribers, for the caller to let go of.
+///
+/// # Safety
+/// `heard` must outlive the returned subscribers.
+unsafe fn open_peer(
+    port: u16,
+    heard: &Mutex<mpsc::Sender<Heard>>,
+) -> (z_owned_session_t, [z_owned_subscriber_t; 2]) {
+    let connect = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let mut session: Option<z_owned_session_t> = None;
+    for _ in 0..250 {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_CONNECT_KEY,
+                connect.as_ptr()
+            ),
+            Z_OK
         );
-        tokio::select! {
-            _ = pump => {}
-            _ = stop.notified() => {}
-            _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+        // Two liveliness subscribers, past the one a session opens with.
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                ZEXT_CONFIG_LIMITS_KEY,
+                c"MAX_LIVELINESS_SUBSCRIPTIONS=2".as_ptr()
+            ),
+            Z_OK
+        );
+        let mut opened: z_owned_session_t = std::mem::zeroed();
+        if z_open(&mut opened, z_config_move(&mut cfg), std::ptr::null()) == Z_OK {
+            session = Some(opened);
+            break;
         }
-        drop(writer_handle);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let session = session.expect("the peer never opened");
+    // Two subscriptions, because a `**` never matches a verbatim chunk (one that opens with
+    // `@`): the detection tokens are under `@adv/sub`, and a pattern that does not spell it out
+    // cannot see them.
+    let subscribers = [format!("{PREFIX}/*"), format!("{PREFIX}/*/@adv/sub/**")].map(|pattern| {
+        let pattern = CString::new(pattern).unwrap();
+        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut ke, pattern.as_ptr()), Z_OK);
+        let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+        z_closure_sample(
+            &mut closure,
+            Some(on_heard),
+            None,
+            heard as *const Mutex<mpsc::Sender<Heard>> as *mut c_void,
+        );
+        let mut options: z_liveliness_subscriber_options_t = std::mem::zeroed();
+        z_liveliness_subscriber_options_default(&mut options);
+        options.history = true;
+        let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+        assert_eq!(
+            z_liveliness_declare_subscriber(
+                z_session_loan(&session),
+                &mut subscriber,
+                z_view_keyexpr_loan(&ke),
+                z_closure_sample_move(&mut closure),
+                &mut options,
+            ),
+            Z_OK,
+            "the peer's liveliness subscriber on {pattern:?} was not declared"
+        );
+        subscriber
     });
+    (session, subscribers)
 }
 
 /// # Safety
@@ -338,7 +322,7 @@ fn detection_eid(base: &str, key: &str) -> Option<u32> {
     (parts.next()? == "_" && parts.next().is_none()).then_some(eid)
 }
 
-/// One subscriber on a listening session and a native peer that dials it, the
+/// One subscriber on a listening session and a peer that dials it, the
 /// subscriber declared before the peer dials (`declare_before_dial`, arriving
 /// through the replay) or after it is connected (arriving through the live
 /// declaration).
@@ -384,16 +368,9 @@ fn scenario(declare_before_dial: bool) {
     let before = declare_before_dial.then(|| unsafe { declare_full(&session, key) });
 
     let (heard_tx, heard_rx) = mpsc::channel::<Heard>();
-    let (ready_tx, ready_rx) = mpsc::channel::<()>();
-    let stop = Arc::new(tokio::sync::Notify::new());
-    let peer = {
-        let stop = stop.clone();
-        let endpoint = format!("tcp/127.0.0.1:{port}");
-        std::thread::spawn(move || native_peer(endpoint, heard_tx, ready_tx, stop))
-    };
-    ready_rx
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the native peer never reached Established");
+    let heard_tx = Box::new(Mutex::new(heard_tx));
+    // SAFETY: `heard_tx` outlives the peer's subscribers, undeclared below before it drops.
+    let (mut peer, mut peer_subscribers) = unsafe { open_peer(port, &heard_tx) };
 
     let mut log: Vec<Heard> = Vec::new();
     let show = |log: &Vec<Heard>| format!("{log:?}");
@@ -403,7 +380,7 @@ fn scenario(declare_before_dial: bool) {
             &heard_rx,
             &mut log,
             Duration::from_secs(10),
-            |(kind, key)| { *kind == LivelinessSampleKind::Put && key == PLAIN }
+            |(kind, key)| { *kind == Z_SAMPLE_KIND_PUT && key == PLAIN }
         )
         .is_some(),
         "the peer was never told of an ordinary token declared before it arrived, so \
@@ -419,7 +396,7 @@ fn scenario(declare_before_dial: bool) {
         &heard_rx,
         &mut log,
         Duration::from_secs(10),
-        |(kind, heard)| *kind == LivelinessSampleKind::Put && detection_eid(key, heard).is_some(),
+        |(kind, heard)| *kind == Z_SAMPLE_KIND_PUT && detection_eid(key, heard).is_some(),
     )
     .unwrap_or_else(|| {
         panic!(
@@ -448,17 +425,23 @@ fn scenario(declare_before_dial: bool) {
             &heard_rx,
             &mut log,
             Duration::from_secs(10),
-            |(kind, heard)| { *kind == LivelinessSampleKind::Delete && *heard == token.1 }
+            |(kind, heard)| { *kind == Z_SAMPLE_KIND_DELETE && *heard == token.1 }
         )
         .is_some(),
         "undeclaring the subscriber did not retract its token ({arrival}). heard: {}",
         show(&log)
     );
 
-    stop.notify_one();
-    peer.join().expect("native peer thread panicked");
     let mut filler = filler;
+    // SAFETY: each handle was made above and is let go of once; the peer's subscribers before
+    // the sender their callback writes to.
     unsafe {
+        for subscriber in &mut peer_subscribers {
+            z_undeclare_subscriber(z_subscriber_move(subscriber));
+        }
+        z_close(z_session_loan_mut(&mut peer), std::ptr::null());
+        z_session_drop(z_session_move(&mut peer));
+        drop(heard_tx);
         assert_eq!(
             ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut filler)),
             Z_OK

@@ -36,11 +36,6 @@ use crate::session::session_handle;
 use crate::statement::QueryStatement;
 
 use wz_capi_port::SessionApi;
-// The cooperative engine is its own type and answers the port's calls by the trait; the tokio
-// engine is reached as the trait's object, whose calls need no import. Only the unstable id door
-// asks the session's zid.
-#[cfg(all(feature = "os-host", not(feature = "zenoh-c-no-unstable-api")))]
-use wz_capi_port::SessionEngine;
 
 /// zenoh-c `z_querier_options_t` (`zenoh_commons.h:702-728`) — 32 bytes on the
 /// no-unstable oracle, 40 with `Z_FEATURE_UNSTABLE_API`.
@@ -850,7 +845,7 @@ fn promoted_value(
 ) -> (QueryOptions, crate::bytes::ValueChunk) {
     crate::get::with_promoted_value(opts, value, |bytes| {
         promotion?.promote_bytes(
-            wz_capi_core::session_defaults::PromotedMessage::Query,
+            wz_open_plan::session_defaults::PromotedMessage::Query,
             bytes,
         )
     })

@@ -348,7 +348,7 @@ pub unsafe extern "C" fn zext_transport_new(
         );
         // A session the application drives binds the transport to its drive thread, which the
         // transport names by the calling thread's word: the cooperative engine's sessions alone.
-        #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+        #[cfg(feature = "multi-thread")]
         let transport = transport.with_thread_reader(wz_platform::os::current_word);
         let transport = Arc::new(transport);
         *this_ = zext_owned_transport_t {
@@ -951,7 +951,7 @@ mod tests {
 
     /// The cooperative engine dials `udp/` and listens on it over the program's transport in a
     /// build with the UDP link, so neither is refused before the open.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "link-udp"))]
+    #[cfg(feature = "link-udp")]
     #[test]
     fn the_cooperative_engine_carries_a_udp_dial_and_a_udp_listen() {
         assert_eq!(refused_open(Some("udp/192.0.2.8:7447"), None), None);

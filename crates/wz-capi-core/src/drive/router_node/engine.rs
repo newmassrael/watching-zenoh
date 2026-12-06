@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A router node as the port's [`SessionEngine`].
+//! A router node as the port's [`SessionApi`].
 //!
 //! What a C ABI declares through an engine (a subscriber, a queryable, a liveliness token, a get,
 //! a periodic job) is what the node's data plane already does for the program that holds it
@@ -23,8 +23,8 @@ use wz_capi_port::cancellation::{TokenLink, TokenRef};
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
     FilteredWrite, LivelinessSink, MatchId, MatchingSink, PeerIdentity, QblId, QueryRow,
-    QueryableSink, Refusal, ReplyCallback, SessionApi, SessionEngine, StatementNotHonoured, SubId,
-    SubscriberSink, Tick, TickerId, TokenId, WireKey,
+    QueryableSink, Refusal, ReplyCallback, StatementNotHonoured, SubId, SubscriberSink, Tick,
+    TickerId, TokenId, WireKey,
 };
 use wz_runtime_tokio::router_forward::MatchPlane;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
@@ -319,7 +319,7 @@ impl EngineState {
 impl RouterState {
     /// This node as the engine an ABI keeps. Made here and handed out, as the registry's is
     /// ([`SharedSession::as_engine`](crate::faces::SharedSession::as_engine)): turning an
-    /// `Arc<RouterState>` into an `Arc<dyn SessionEngine>` in an ABI crate would instantiate the
+    /// `Arc<RouterState>` into an `Arc<dyn SessionApi>` in an ABI crate would instantiate the
     /// vtable's drop glue there a second time.
     #[inline(never)]
     pub fn as_engine(self: &Arc<Self>) -> Arc<wz_capi_port::PortEngine> {
@@ -943,28 +943,16 @@ impl wz_capi_port::SessionApi for RouterState {
     #[cfg(feature = "advanced")]
     fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
         crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
-            SessionEngine::now_ms(self)
+            wz_capi_port::SessionApi::now_ms(self)
         });
     }
-}
 
-impl SessionEngine for RouterState {
     fn session_zid(&self) -> wz_session_core::session_zid::SessionZid {
         *RouterState::zid(self)
     }
 
     fn now_ms(&self) -> u64 {
         u64::try_from(self.engine.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
-    }
-
-    // The node's router holds no key gate: a closed key set is a session's tables', and a node
-    // admits every key its hosted entities are declared on.
-    fn admit_declared(
-        &self,
-        _keyexpr: &str,
-        _kind: wz_session_core::key_gate::EntityKind,
-    ) -> Result<(), Refusal> {
-        Ok(())
     }
 
     /// A peer's key is its place among the node's faces.
@@ -1036,6 +1024,16 @@ impl SessionEngine for RouterState {
             .face_snapshots()
             .iter()
             .any(|face| face.whatami == 0)
+    }
+
+    // The node's router holds no key gate: a closed key set is a session's tables', and a node
+    // admits every key its hosted entities are declared on.
+    fn admit_declared(
+        &self,
+        _keyexpr: &str,
+        _kind: wz_session_core::key_gate::EntityKind,
+    ) -> Result<(), Refusal> {
+        Ok(())
     }
 
     // The entry is the one the id its box keeps names, found by it as every other look does: an
@@ -1234,7 +1232,7 @@ impl RouterState {
         /// `engine` is a node that stands.
         unsafe fn now_of(engine: *const ()) -> u64 {
             // SAFETY: the caller's.
-            SessionEngine::now_ms(unsafe { &*engine.cast::<RouterState>() })
+            wz_capi_port::SessionApi::now_ms(unsafe { &*engine.cast::<RouterState>() })
         }
         // SAFETY: the node's clock is read from any thread, and a row's callback is called only
         // while the node that holds the row stands.
