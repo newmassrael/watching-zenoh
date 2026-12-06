@@ -6136,13 +6136,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // is not drained before by its caller, and a sender holding a conduit may wait for room.
         #[cfg(feature = "transport-batching")]
         self.route().drain_conduits(&|_| true, false);
+        self.hand_close(reason, crate::transport_tx::Unframed::Close);
+    }
+
+    /// Hand this link the Close of `reason` as `message` says, its S flag derived
+    /// ([`Self::close_scope_is_session`]). A lend-only build encodes its two bytes on the stack:
+    /// the link keeps them apart as its last write, and no slot is asked for them.
+    #[cfg(feature = "codec-close")]
+    fn hand_close(&self, reason: u8, message: crate::transport_tx::Unframed) {
         #[cfg(not(feature = "tx-lend-only"))]
         {
             let bytes = encode_close(reason, self.close_scope_is_session());
-            self.route()
-                .send_unframed(&bytes, crate::transport_tx::Unframed::Close);
+            self.route().send_unframed(&bytes, message);
         }
-        // Two bytes the link keeps apart, so no slot of its is spent on them.
         #[cfg(feature = "tx-lend-only")]
         {
             let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
@@ -6154,10 +6160,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             )
             .is_ok()
             {
-                self.route().send_unframed(
-                    crate::tx_buf::TxBuf::as_slice(&buf),
-                    crate::transport_tx::Unframed::Close,
-                );
+                self.route()
+                    .send_unframed(crate::tx_buf::TxBuf::as_slice(&buf), message);
             }
         }
     }
@@ -10489,26 +10493,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// urgent write, and the machine is asked to take the session down when its drive loop runs.
     fn close_and_take_down(&self, reason: CloseReason) {
         self.stop_keepalives();
-        #[cfg(all(
-            feature = "codec-close",
-            feature = "transport-keepalive",
-            not(feature = "tx-lend-only")
-        ))]
+        // Every profile tells the peer, the lend-only one included: the Close is the link's last
+        // write, which asks for no slot. Upstream's close pushes a Close on every link of the
+        // transport (`io/zenoh-transport/src/unicast/universal/transport.rs:401-420`, `async fn
+        // close(&self, reason: u8)`); a transport it takes down as unresponsive gets none
+        // (`io/zenoh-transport/src/unicast/universal/tx.rs:106`), as its push could wait for a
+        // batch without end, which this one never does.
+        #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
         {
             #[cfg(feature = "transport-batching")]
             self.flush_open_batch();
             self.note_action(|t| {
                 t.send_close_frame_with_reason = t.send_close_frame_with_reason.saturating_add(1)
             });
-            let bytes = encode_close(reason as u8, self.close_scope_is_session());
-            self.route()
-                .send_unframed(&bytes, crate::transport_tx::Unframed::CloseAtOnce);
+            self.hand_close(reason as u8, crate::transport_tx::Unframed::CloseAtOnce);
         }
-        #[cfg(not(all(
-            feature = "codec-close",
-            feature = "transport-keepalive",
-            not(feature = "tx-lend-only")
-        )))]
+        #[cfg(not(all(feature = "codec-close", feature = "transport-keepalive")))]
         let _ = reason;
         self.request_congestion_close();
     }

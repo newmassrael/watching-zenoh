@@ -2902,6 +2902,29 @@ mod lent_handshake {
             assert_eq!(actions.tx_refusals().no_slot, 0);
         }
     }
+
+    /// A lend-only session taken down at once (`close_for_capacity`) tells the peer why, as every
+    /// profile does: the Close's two bytes go to the link as its last write, no slot asked.
+    /// Turned red by a lend-only build that sends no Close there.
+    #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
+    #[test]
+    fn a_lend_only_session_closed_at_once_tells_the_peer_why() {
+        let link = LendingLink::of_width(512);
+        let (actions, _binding) = opener(&link);
+        actions.close_for_capacity();
+        let sent = link.sent.lock().expect("the sends");
+        assert_eq!(sent.len(), 1, "one Close");
+        assert_eq!(sent[0][0] & 0x1F, wz_codecs::wire_const::T_MID_CLOSE);
+        assert_eq!(
+            &sent[0][1..],
+            &[crate::close_reason::CloseReason::Unresponsive as u8],
+            "the reason the node gives a session it cannot serve"
+        );
+        assert!(
+            link.asked.lock().expect("the asks").is_empty(),
+            "no slot asked"
+        );
+    }
 }
 
 /// Under `tx-lend-only` a frame the link lends no slot for is refused before a byte of it is

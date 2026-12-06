@@ -1412,11 +1412,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 crate::qos::Priority::Background,
                 Handover::Last,
             ),
-            #[cfg(all(
-                feature = "codec-close",
-                feature = "transport-keepalive",
-                not(feature = "tx-lend-only")
-            ))]
+            #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
             Unframed::CloseAtOnce => (
                 crate::reliability::Reliability::Reliable,
                 crate::qos::Priority::Control,
@@ -4885,11 +4881,7 @@ pub(crate) enum Unframed {
     #[cfg(feature = "codec-close")]
     Close,
     /// A Close of a link taken down at once, which overtakes what the link holds.
-    #[cfg(all(
-        feature = "codec-close",
-        feature = "transport-keepalive",
-        not(feature = "tx-lend-only")
-    ))]
+    #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
     CloseAtOnce,
 }
 
@@ -4946,11 +4938,7 @@ pub(crate) enum Handover {
     #[cfg(feature = "codec-close")]
     Last,
     /// As [`Self::Last`], for a link taken down at once.
-    #[cfg(all(
-        feature = "codec-close",
-        feature = "transport-keepalive",
-        not(feature = "tx-lend-only")
-    ))]
+    #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
     LastAtOnce,
 }
 
@@ -5011,11 +4999,7 @@ impl Handover {
             Self::Offered => BoxedLinkDriver::tx_offer_copied(driver, bytes, reliability, priority),
             #[cfg(feature = "codec-close")]
             Self::Last => Some(BoxedLinkDriver::tx_last(driver, bytes, reliability, false)),
-            #[cfg(all(
-                feature = "codec-close",
-                feature = "transport-keepalive",
-                not(feature = "tx-lend-only")
-            ))]
+            #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
             Self::LastAtOnce => Some(BoxedLinkDriver::tx_last(driver, bytes, reliability, true)),
         }
     }

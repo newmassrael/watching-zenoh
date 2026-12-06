@@ -188,10 +188,10 @@ Out of scope:
 - Left open:
   - A build without `transport-tx-lend` hands every batch over as bytes, so its batches wait in the
     cell too. A batch behind a full cell is lost there. No shipped form is that build.
-  - Batches a place still keeps when its link closes are not written: `close_blocking` lowers
-    `hold_last` and writes what the link itself holds, the Close last.
-  - A lend-only build sends no Close for a link taken down at once (`close_and_take_down`), as
-    before 3b.
+- A link taken down at once (`close_and_take_down`) gets its Close through the same last
+  write in every profile, the lend-only one included. Upstream's close pushes a Close on every
+  link (`io/zenoh-transport/src/unicast/universal/transport.rs:401-420`); the unresponsive case
+  is the difference above.
 
 ### The depth of a place
 
