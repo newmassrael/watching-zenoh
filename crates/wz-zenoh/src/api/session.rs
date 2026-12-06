@@ -1179,7 +1179,7 @@ impl Engine {
                 #[cfg(feature = "shared-memory")]
                 if publication.kind == SampleKind::Put {
                     let engine = state.shared.as_engine();
-                    let shared = tokio_engine::put_buffer(publication, || engine.has_shm_peer());
+                    let shared = port_glue::put_buffer(publication, || engine.has_shm_peer());
                     if let Some(handle) = shared {
                         return engine
                             .publish_shm_on_wire_all(publication.key, &wire, handle, &options)
@@ -2605,9 +2605,9 @@ mod span_witness;
 mod tokio_engine {
     #[cfg(feature = "unstable")]
     use super::port_glue::engine_stack_of;
-    use super::port_glue::{attachment_bytes, publish_options};
     #[cfg(feature = "shared-memory")]
-    use super::query_glue::shm_buffer_of;
+    use super::port_glue::put_buffer;
+    use super::port_glue::{attachment_bytes, publish_options};
     use super::query_glue::{asked_of, reply_callback, Asked};
     pub(super) use wz_capi_core::drive::{FaceDrive, NodeRole};
     pub(super) use wz_capi_core::runtime::declare::LivelinessSample;
@@ -2763,22 +2763,6 @@ mod tokio_engine {
             )
             .into()
         })
-    }
-
-    /// [`shm_buffer_of`] for a put of `publication`.
-    #[cfg(feature = "shared-memory")]
-    pub(super) fn put_buffer(
-        publication: &Publication<'_>,
-        peer_shares_memory: impl FnOnce() -> bool,
-    ) -> Option<wz_session_core::extshm::ShmSendHandle> {
-        shm_buffer_of(
-            &publication.payload,
-            #[cfg(feature = "unstable")]
-            publication
-                .shm_promoter
-                .map(|promoter| (promoter, zenoh_config::DataMessage::Put)),
-            peer_shares_memory,
-        )
     }
 
     /// Ask the query `request` says as the node's own face of a router node: the router routes

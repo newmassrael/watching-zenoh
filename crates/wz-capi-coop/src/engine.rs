@@ -4968,6 +4968,27 @@ impl LinkLeg<'_> {
         Ok(msg)
     }
 
+    /// The Push a put of the all-or-none form promises the link of `actions` room for and is sent
+    /// under that promise (`CoopEngine::atomic_on_faces`): the descriptor of the buffer its payload
+    /// lies in where the link's peer reads it (`Self::shm_push`), beside the reference the
+    /// descriptor carries, as the put's own send sends it; the owned Push of its bytes otherwise.
+    /// The reserved send maps the Push inside the link's shared-memory transaction as the owned
+    /// send does.
+    #[cfg(wz_atomic_tx)]
+    fn atomic_push<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+    ) -> Result<(NetworkMessage, atomic::HeldShm), FanoutError> {
+        #[cfg(feature = "transport-shm")]
+        if let Some(built) = self.shm.and_then(|buffer| self.shm_push(actions, buffer)) {
+            return built
+                .map(|ShmMessage { msg, reservation }| (msg, atomic::HeldShm::of(reservation)));
+        }
+        let (key, _) = self.push_on(actions);
+        self.owned_push(actions, key)
+            .map(|msg| (msg, atomic::HeldShm::default()))
+    }
+
     /// The owned Push of the put on the link of `actions` as the descriptor of `buffer`, the buffer
     /// its payload lies in, beside the reference the descriptor carries for the peer: `None` for a
     /// deletion and a link whose peer does not read the buffer's protocol, which are sent the
@@ -15309,9 +15330,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         return Ok(0);
                     };
                     let actions = &alone.actions;
-                    let (key, _) = leg.push_on(actions);
-                    let msg = match leg.owned_push(actions, key) {
-                        Ok(msg) => msg,
+                    let (msg, shm) = match leg.atomic_push(actions) {
+                        Ok(built) => built,
                         Err(error) => {
                             refused = Some(error);
                             return Ok(0);
@@ -15323,7 +15343,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     match promised {
                         Ok(Some(room)) => {
                             asked.rooms.push(LegRoom::Granted);
-                            asked.held.push(atomic::Promised { at, msg, room });
+                            asked.held.push(atomic::Promised { at, msg, room, shm });
                         }
                         Ok(None) => asked.rooms.push(LegRoom::NoRoom),
                         // A link that cannot send at all owes the put nothing.
@@ -15348,16 +15368,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let (Some(alone), Some(at)) = (tx.alone_wire(), tx.leg_place()) else {
                         return Ok(0);
                     };
-                    let Some(atomic::Promised { msg, room, .. }) = held
+                    let Some(atomic::Promised { msg, room, shm, .. }) = held
                         .iter_mut()
                         .find(|promised| promised.as_ref().is_some_and(|p| p.at == at))
                         .and_then(Option::take)
                     else {
                         return Ok(0);
                     };
-                    leg_outcome(alone.actions.send_network_message_reserved_chain(
+                    let sent = alone.actions.send_network_message_reserved_chain(
                         msg, reliable, express, priority, room,
-                    ))
+                    );
+                    if sent.is_ok() {
+                        shm.sent();
+                    }
+                    leg_outcome(sent)
                 };
                 // A face that went down since its promise is passed over, and its promise is
                 // given back as `held` drops.

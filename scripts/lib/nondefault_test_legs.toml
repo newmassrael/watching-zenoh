@@ -1633,13 +1633,19 @@
 "wz-capi-coop:tests::shared_memory:::65ef5be8 listen" = ""
 "wz-capi-coop:tests::shared_memory:::65ef5be8 transport-shm" = ""
 
-# The same buffer put by passes of an admission retry, a get whose value is one, to a peer, to
-# the session's own queryable and on a group of shared memory.
+# The same buffer put by passes of an admission retry, put to all of its faces or none
+# (`atomic-tx`), and a get whose value is one, to a peer, to the session's own queryable and on a
+# group of shared memory.
 "wz-capi-coop:tests::shared_memory::a_buffer_put_by_passes_of_a_retry_goes_as_its_descriptor_where_the_peer_reads_it:104f3bbc" = "wz-capi-coop|hook|tests::shared_memory::a_buffer_put_by_passes_of_a_retry_goes_as_its_descriptor_where_the_peer_reads_it|"
 "wz-capi-coop:tests::shared_memory::a_buffer_put_by_passes_of_a_retry_goes_as_its_descriptor_where_the_peer_reads_it:104f3bbc admission-retry" = ""
 "wz-capi-coop:tests::shared_memory::a_buffer_put_by_passes_of_a_retry_goes_as_its_descriptor_where_the_peer_reads_it:104f3bbc connectivity" = ""
 "wz-capi-coop:tests::shared_memory::a_buffer_put_by_passes_of_a_retry_goes_as_its_descriptor_where_the_peer_reads_it:104f3bbc listen" = ""
 "wz-capi-coop:tests::shared_memory::a_buffer_put_by_passes_of_a_retry_goes_as_its_descriptor_where_the_peer_reads_it:104f3bbc transport-shm" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_to_all_of_its_faces_or_none_goes_as_its_descriptor_where_the_peer_reads_it:fd6d73a3" = "wz-capi-coop|hook|tests::shared_memory::a_buffer_put_to_all_of_its_faces_or_none_goes_as_its_descriptor_where_the_peer_reads_it|"
+"wz-capi-coop:tests::shared_memory::a_buffer_put_to_all_of_its_faces_or_none_goes_as_its_descriptor_where_the_peer_reads_it:fd6d73a3 atomic-tx" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_to_all_of_its_faces_or_none_goes_as_its_descriptor_where_the_peer_reads_it:fd6d73a3 connectivity" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_to_all_of_its_faces_or_none_goes_as_its_descriptor_where_the_peer_reads_it:fd6d73a3 listen" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_to_all_of_its_faces_or_none_goes_as_its_descriptor_where_the_peer_reads_it:fd6d73a3 transport-shm" = ""
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28" = "wz-capi-coop|hook|tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it|"
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28 connectivity" = ""
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28 listen" = ""
@@ -6043,6 +6049,18 @@
 "zenoh:api::session::coop_engine::tests::a_port_:be04c196 engine-coop" = ""
 "zenoh:api::session::coop_engine::tests::a_port_:be04c196 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::a_port_:be04c196 unstable" = ""
+
+# Shared memory on the cooperative engine's session (`engine-coop`), which a build that also
+# names `engine-tokio` does not compile, so the leg builds without the default features: a
+# put, a declared publisher's put, a value and a reply in shared memory each way, a large one
+# copied from the threshold, a link whose document turns it off, and the messages the document
+# lists to copy. The filter is the module, so a test added there is run. MEASURED: 7 passed.
+"zenoh:api::session::coop_engine::tests::shared_memory:::570f7537" = "zenoh|hook|api::session::coop_engine::tests::shared_memory::|"
+"zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 -default" = ""
+"zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 shared-memory" = ""
+"zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 transport_tcp" = ""
+"zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 unstable" = ""
 
 # Shared memory on the cooperative engine's session (`engine-coop`), which a build that also
 # names `engine-tokio` does not compile, so the leg builds without the default features: a
