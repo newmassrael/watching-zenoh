@@ -5708,7 +5708,7 @@ mod listen;
 // A session's ports end at its close, not with its engine.
 #[cfg(all(feature = "listen", feature = "std"))]
 mod close_ports;
-// The locators a listening session's ports are reached at, over the host's loopback.
+// The locators a listening session's ports are reached at.
 #[cfg(feature = "host-locators")]
 mod listen_locators;
 // What a listener's read task does on a thread of its own, timed by the wall clock: the quiet read
