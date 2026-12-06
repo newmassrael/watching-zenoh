@@ -647,6 +647,13 @@
 "wz-capi-coop:advertised:::7142bed0" = "wz-capi-coop|hook|advertised::|"
 "wz-capi-coop:advertised:::7142bed0 host-locators" = ""
 
+# A session's declaration aggregation (`open-plan`, whose `declaration-aggregation` the
+# core keeps): the bookkeeping of its aggregates and what the wire is told of them, a face
+# attached later (`listen`) among it.
+"wz-capi-coop:aggregation:::a72a5f06" = "wz-capi-coop|hook|aggregation::|"
+"wz-capi-coop:aggregation:::a72a5f06 listen" = ""
+"wz-capi-coop:aggregation:::a72a5f06 open-plan" = ""
+
 # The arena's own claim of that ring's span, as the table it was lent from lent it, in the same
 # build (`arena::tests::`, compiled with `advanced-cache`).
 "wz-capi-coop:arena::tests::the_caches_span_is_claimed_as_its_table_lent_it:8ddc8707" = "wz-capi-coop|hook|arena::tests::the_caches_span_is_claimed_as_its_table_lent_it|"
@@ -5358,6 +5365,11 @@
 "wz-session-core:session_tables::tests:::08f80a50 transport-fragmentation" = ""
 "wz-session-core:session_tables::tests:::08f80a50 transport-keepalive" = ""
 "wz-session-core:session_tables::tests:::08f80a50 tx-lend-only" = ""
+
+# The row an aggregate's subscribers stand on and the filter its publishers share
+# (`declaration-aggregation`), which no default build keeps.
+"wz-session-core:session_tables::tests::an_aggregate:ab253ff5" = "wz-session-core|hook|session_tables::tests::an_aggregate|"
+"wz-session-core:session_tables::tests::an_aggregate:ab253ff5 declaration-aggregation" = ""
 
 # The key ids every node of a deployment shares and the reader of a document's `zext/key-ids`
 # (`shared_key_ids`, a module built with `shared-key-ids` alone). Pure functions over a

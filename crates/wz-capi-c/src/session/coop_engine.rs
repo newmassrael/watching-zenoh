@@ -855,6 +855,9 @@ enum NotOpened {
     ShmClients,
     /// The thread that sends the session's keep-alives beside its read did not start.
     LeaseTask,
+    /// The session did not take the aggregates of the document's `aggregation/*`: it closed
+    /// before the program could declare on it.
+    Aggregation,
     /// The session refused the admin space's queryable.
     #[cfg(feature = "queryable")]
     AdminSpace,
@@ -892,7 +895,8 @@ impl NotOpened {
                 | OpenError::HeapRefused,
             )
             | Self::ReadTask
-            | Self::LeaseTask => Z_ENETWORK,
+            | Self::LeaseTask
+            | Self::Aggregation => Z_ENETWORK,
             // A session with no room for the admin space's queryable is one the host did not
             // give what it runs on.
             #[cfg(feature = "queryable")]
@@ -1411,6 +1415,14 @@ fn open_planned(
         CoopEngine::open_with_key_ids(links, clock, host::entropy(), config, policy, key_ids)
             .map_err(NotOpened::Engine)?;
     let drive = CoopEngine::into_drive(engine);
+    // The session declares its subscribers and publishers under the document's aggregates, as
+    // the tokio engine's session is handed them, before the program can declare anything.
+    if !drive
+        .engine_ref()
+        .set_declaration_aggregation(defaults.aggregation.clone())
+    {
+        return Err(NotOpened::Aggregation);
+    }
     // zenoh-c's runtime drives a session from its open: a session whose read task cannot start
     // is one that could not be established, and is closed as the drive drops.
     drive.start_read_task().map_err(|_| NotOpened::ReadTask)?;

@@ -269,6 +269,15 @@ impl CoopSession {
         )
         .map_err(|error| open_error(error, dialled))?;
         let drive = CoopEngine::into_drive(engine);
+        // The session declares its subscribers and publishers under the configuration's
+        // aggregates, as upstream's session reads `aggregation/*` at its open, before the
+        // application can declare anything.
+        if !drive
+            .engine_ref()
+            .set_declaration_aggregation(session.aggregation.clone())
+        {
+            return Err(zerror!("the session closed before it took its aggregates").into());
+        }
         // A session whose read task cannot start is one that could not be established; the
         // drive closes it as it drops.
         drive

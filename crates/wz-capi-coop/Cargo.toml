@@ -1103,8 +1103,17 @@ transport-shm = [
 # config it opens a session from (`open_plan::PlannedOpen`), as the tokio engine's is
 # (`wz-capi-core`'s `open_plan`). For an ABI whose program hands it zenoh's document; the
 # reader needs the host's `std`. A document's links offer the QoS transport unless it turns it
-# off (zenoh's `transport/unicast/qos/enabled`, on by default), so the factory carries it.
-open-plan = ["std", "dep:wz-open-plan", "retry-schedule", "transport-qos"]
+# off (zenoh's `transport/unicast/qos/enabled`, on by default), so the factory carries it. A
+# document's `aggregation/*` declares the session's subscribers and publishers under their aggregates
+# (`CoopEngine::set_declaration_aggregation`), the subscribers' as a row of the tables of its own
+# (`wz-session-core`'s `declaration-aggregation`).
+open-plan = [
+    "std",
+    "dep:wz-open-plan",
+    "retry-schedule",
+    "transport-qos",
+    "wz-session-core/declaration-aggregation",
+]
 # The plan of a session's arena laid out at the open from the config it is handed
 # (`arena::PlanFrom::Config`, `CoopEngine::open` and the opens beside it), and kept row by row
 # (`ArenaPlan::rows`). Off, every open is by a region the build laid out when it was compiled
