@@ -2209,10 +2209,12 @@ config WZ_POLICY_LINK_ADMISSION
 	help
 	  How many links a session keeps to one remote node. Off, as zenoh-pico's peer,
 	  every link that ends its handshake is a face of its own, so two nodes that dial
-	  each other hold two faces. On, each link is asked about in its handshake, and a
-	  second link to a node the session holds is refused with MAX_LINKS, one link
-	  being kept at both ends as the link-tie-order policy decides. A build without
-	  the link-admission capability has only off.
+	  each other hold two faces. On, as zenoh's session holds one transport to a
+	  node, each link is asked about in its handshake, and a second link to a node
+	  the session holds is refused with MAX_LINKS: of two links that went the same way
+	  the first up is kept, and of two nodes that dialled each other the link the
+	  link-tie-order policy names is kept at both ends. A build without the
+	  link-admission capability has only off.
 	  Upstream: Each link zenoh-pico's peer accepts or dials is a peer of its own
 	  (`vendor/zenoh-pico/src/transport/peer.c` @
 	  `z_result_t _z_transport_peer_unicast_add(`), so two of its peers that dial

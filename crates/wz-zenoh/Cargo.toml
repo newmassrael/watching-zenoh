@@ -82,6 +82,11 @@ engine-coop = [
     # (`transport/unicast/compression/enabled`), as upstream's default build and the tokio engine
     # run it.
     "wz-capi-coop/transport-compression",
+    # One transport to a node, as upstream's transport manager holds one for each zid: a second
+    # link to a node the session holds is refused with MAX_LINKS in its handshake, under the
+    # session's `link-admission` policy, which the zenoh original turns on
+    # (`deploy/wz-config.toml`).
+    "wz-capi-coop/link-admission",
     # `zenoh::scout` (`scout-survey`, which this implies), and a peer's answer to the Scouts of
     # its group, as upstream's node answers under `scouting/multicast/listen`.
     "wz-capi-coop/scout-answer",
