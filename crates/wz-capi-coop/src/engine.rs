@@ -16696,11 +16696,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // own queryables' leg was held first, and keeps the get standing until its Final.
             let links_last = !asks_groups;
             #[cfg(feature = "router")]
-            if remote
-                && asked_for.opts.is_some()
-                && !reach.addresses_a_node()
-                && self.router().is_some()
-            {
+            if remote && asked_for.opts.is_some() && self.router().is_some() {
                 // The faces' legs are none in the router role: this leg is the get's last where
                 // no group is asked after it.
                 match self.hold_leg(

@@ -1085,4 +1085,50 @@ mod routed_queries {
             assert_eq!(asked(&sim, &hub, ASKED), [b"b".to_vec(), b"c".to_vec()]);
         });
     }
+
+    /// A get of the routing session addressed to one node is sent by the router to that node's
+    /// face alone: C answers it and B does not; one addressed to a node no face reaches ends with
+    /// nothing and is not widened. The CONTROL is the same get addressed to no node, which both
+    /// answer. Turned red by an addressed get the router routes as any other
+    /// (`FaceRouter::local_get_to` not taken in `CoopEngine::route_get`: B answers too), or one
+    /// that holds no leg on the router (`CoopEngine::ask_legs`: nobody answers).
+    #[cfg(feature = "get-to-peer")]
+    #[test]
+    fn the_routing_sessions_get_addressed_to_one_node_asks_that_nodes_face_alone() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            answering_as(&b, "b", Locality::Any);
+            answering_as(&c, "c", Locality::Any);
+            sim.turns_to_rest();
+            let addressed = |node: u8| {
+                let (replies, ended) = asking_with(
+                    &hub,
+                    ASKED,
+                    &QueryOptions::get()
+                        .with_timeout_ms(60_000)
+                        .with_consolidation(ConsolidationMode::None)
+                        .with_target_peer([node; 4]),
+                );
+                sim.turns_until("the addressed get to end", || *ended.lock().unwrap());
+                let mut replies = replies.lock().unwrap().clone();
+                replies.sort();
+                replies
+            };
+            assert_eq!(
+                asked(&sim, &hub, ASKED),
+                [b"b".to_vec(), b"c".to_vec()],
+                "CONTROL: a get addressed to no node is answered by both"
+            );
+            assert_eq!(addressed(0xc3), [b"c".to_vec()], "C's node alone answers");
+            assert!(
+                addressed(0xc9).is_empty(),
+                "a node no face reaches is asked nothing"
+            );
+        });
+    }
 }

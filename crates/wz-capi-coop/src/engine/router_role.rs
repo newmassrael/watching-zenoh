@@ -1059,7 +1059,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Ask the session's get `rid` names, on `keyexpr` with `opts`, of the router, whose leg of
     /// it the issue held (`registry::ROUTER_FACE`): the router asks the faces it holds, as it asks
-    /// for its own session, and tells the replies and the end it routes back to the session, which
+    /// for its own session, or the face of the one node a get addressed to one names
+    /// (`FaceRouter::local_get_to`), and tells the replies and the end it routes back to the session, which
     /// hands them to the get's row (`Self::hand_routed`). A query the wire cannot carry asks
     /// nothing, and its leg ends here, which `ended` notes for the caller to hand out. Whether
     /// the router was asked.
@@ -1080,6 +1081,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .ok()
         });
         if let (Some(router), Some(request)) = (self.router(), request) {
+            // A get addressed to one node is sent to that node's face alone.
+            #[cfg(feature = "get-to-peer")]
+            if let Some(node) = opts.target_peer {
+                router.local_get_to(&request, node.as_slice());
+                return true;
+            }
             router.local_get(&request);
             return true;
         }

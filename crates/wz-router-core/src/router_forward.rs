@@ -5017,6 +5017,11 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         deliveries.finish();
     }
 
+    /// The router's `local_get_to`: [`Self::local_get`] addressed to the one node `node` names.
+    pub fn local_get_to(&self, request: &RequestOwned, node: &[u8]) {
+        self.on_tables().local_get_to(request, node);
+    }
+
     /// The router's `local_get_shm`, with the deliveries it makes after its tables are let go,
     /// as [`Self::local_get`]'s.
     #[cfg(feature = "transport-shm")]
@@ -13369,6 +13374,66 @@ impl<
             return;
         }
         self.route_request(LOCAL_FACE, Region::Local, true, request, None, calls);
+    }
+
+    /// The query of the node's own session addressed to the one node `node` names (the session's
+    /// `targeted-query`), compared as [`wz_session_core::peer_target::names_node`] compares a
+    /// node: sent to the face whose peer is that node alone, whatever it declared, under a
+    /// pending-return entry of its own, so what it answers comes back to the session as a routed
+    /// query's answers do and its end, or the query's deadline, ends the query. No queryable the
+    /// node hosts is asked, and a node no face reaches is asked nothing and is not widened: the
+    /// query's Final is sent at once. Upstream has no query addressed to a node: every Query is
+    /// routed by its key over each region's queryables
+    /// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `pub fn route_query(&self, msg: &mut Request) {`,
+    /// `for dst in rtables.hats.regions() {`), which `route_request` is.
+    fn local_get_to(&self, request: &RequestOwned, node: &[u8]) {
+        // The key of the query is the session's, under its namespace if it has one.
+        #[cfg(feature = "routing-namespace")]
+        if let Some(local) = &self.fwd.local_namespace {
+            let mut request = request.clone();
+            if wz_session_core::namespace::apply_egress_request(&local.prefix, &mut request).is_ok()
+            {
+                self.route_request_to_node(&request, node);
+            }
+            return;
+        }
+        self.route_request_to_node(request, node);
+    }
+
+    /// [`Self::local_get_to`] once the session's key is the one the faces read.
+    fn route_request_to_node(&self, request: &RequestOwned, node: &[u8]) {
+        routing_spans::query_routed(self.own_zid, LOCAL_FACE, request.rid);
+        let qos = wz_session_core::declare_ext_qos::read_request_qos(request);
+        let fan = QueryFan::new(LOCAL_FACE, request.rid, qos);
+        let deadline = self.now()
+            + read_request_timeout_ms(request)
+                .map(Duration::from_millis)
+                .unwrap_or_else(|| self.query_timeout.get());
+        let face = self
+            .tables
+            .faces
+            .iter()
+            .find(|(id, state)| {
+                **id != LOCAL_FACE
+                    && state.peer_zid.is_some_and(|zid| {
+                        wz_session_core::peer_target::names_node(node, zid.as_slice())
+                    })
+            })
+            .map(|(id, _)| *id);
+        let keyexpr = resolve_wireexpr(&request.keyexpr.body, &hashbrown::HashMap::new());
+        if let (Some(face), Some(keyexpr)) = (face, keyexpr) {
+            self.forward_request_to_face(face, 0, true, request, &keyexpr, &fan, deadline);
+        }
+        // The node answers through the pending entry, whose end ends the query; a query sent to
+        // nobody ends here, as an empty route does.
+        if fan.release() {
+            let final_msg =
+                wz_session_core::response_final_build::build_response_final(request.rid, qos);
+            self.send_to_face(LOCAL_FACE, true, || {
+                NetworkMessage::ResponseFinal(final_msg.clone())
+            });
+            routing_spans::query_final(self.own_zid, LOCAL_FACE, request.rid);
+        }
     }
 
     /// [`Self::local_get`] for a Query whose value is a chunk of shared memory its owner holds,
