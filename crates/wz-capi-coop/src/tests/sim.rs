@@ -2267,12 +2267,8 @@ impl Sim {
 
     /// End the stream whose dialling end is bound at `at` both ways, as a network that drops the
     /// connection: each end reads what was written to it, then the end. What a test that loses
-    /// one link of several to a peer cuts.
-    #[cfg(all(
-        feature = "transport-multilink",
-        feature = "listen",
-        feature = "connectivity"
-    ))]
+    /// one link of several to a peer cuts, whose faces join the links (`wz_face_joins`).
+    #[cfg(all(wz_face_joins, feature = "connectivity"))]
     pub(super) fn end_stream_at(&self, at: SocketAddr) {
         let mut net = self.net.state();
         let dialling = net
