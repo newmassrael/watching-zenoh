@@ -243,10 +243,14 @@ With the pool the threads are at most one a session plus the pool's width, whate
   wait entry, whether it is fresh) moves into the session's row, so a face can change owners. A
   session's registration holds the session's engine only while one of its faces is owned, so the
   pool never keeps a closed session standing.
-- *Of one kind.* The pool's sets are of the kind the first set made is (a word each set answers):
-  the kernel's on a Unix host, the sockets' events on Windows. A session whose stack makes another
-  kind, or none (a program's own transport, both stacks side by side), keeps its faces with its
-  seat, as before 4.3.
+- *Of one kind.* The pool's sets are of the kind the first set made is: the kernel's on a Unix
+  host, the sockets' events on Windows. A set refuses to hold a handle of another stack's (its
+  hold answers `false`), and a face it refuses stays with its seat; a session whose stack makes no
+  set (a program's own transport, both stacks side by side) starts its team of leaders as before
+  4.3 and gives no face to the pool.
+- *Given as soon as it is up.* The seat gives a face at the first pass that holds its slot once
+  its link is up: a pass gathered whole, or a pass on the kept set whose wait found the face ready,
+  so a quiet session's face is not left with the seat until its wait's bound.
 
 **What does not break.**
 
@@ -264,19 +268,27 @@ With the pool the threads are at most one a session plus the pool's width, whate
    `// Spawn a task to avoid a deadlock waiting for this same task`). A restart is a stop and a
    start: the start clears the leaving mark under the reader's lock, and the seat gives the faces
    again as they come; a mark of the run before is told from the new run's by the run it carries
-   (4.3). The close stops the read task before anything else (`close`), and closes the links only
+   (4.3). A stop or a start made from a callback that an owner runs in a turn of the same session
+   is refused as one from the read task's own thread is (`CalledFromReadTask`); the close made
+   there goes on, letting go itself of the faces the calling owner holds and waiting for the
+   others. An owner counts a face off its session only once the face is back with the seat, so a
+   stop that returns finds every face its run gave the seat's again. The close stops the read task
+   before anything else (`close`), and closes the links only
    after: no face is let go of after its socket closed, so a descriptor number the close frees and
    another session's socket takes is never let go of from a set by mistake. A stop that waits on a
    callback in flight on another owner waits for it, as zenoh-pico's close waits for the callbacks
    in flight; one whose callback waits in turn for the stopping thread deadlocks as a join of
    today's team would.
 2. *A callback that blocks stops one owner, not the sessions behind it.* An owner marks when its
-   turn began and clears it when the turn ends. While any owner is in a turn, the owners waiting
-   bound their waits by the stall bound; one that finds an owner in a turn past the stall bound
-   takes the stuck owner's faces other than the one in its turn (that face's read slot held by
-   the turn): each out of the stuck set and into its own, its mark moved, under the pool's lock,
-   the face's read slot held over the move. Where no owner waits and the width allows, the pool
-   makes one to take them. The stuck owner, when its callback returns, reads its faces again from
+   turn began and clears it when the turn ends, and turns each face it holds under a claim of its
+   own, so the read slots of its other faces are free while one face's callback runs. While any
+   owner is in a turn, the owners that hold no face bound their waits by the stall bound (an owner
+   holding faces waits for them alone, so a stuck turn costs its waits nothing); one that finds an
+   owner in the same turn at two looks takes the stuck owner's faces whose read slots are free:
+   each out of the stuck set and into its own, its mark moved, under the pool's lock, the face's
+   read slot held over the move. At a turn's begin, where every other owner running is in a turn,
+   the width allows one more, and another owner runs or the turning one holds two faces or more,
+   the pool makes a spare owner, which holds nothing and watches. The stuck owner, when its callback returns, reads its faces again from
    the marks and finds the moved ones gone. So a session whose callback blocks holds the face it is
    on and nothing else: every other session's faces go on while fewer owners than the width are
    stuck. With as many stuck as the width (one, on a host of one CPU or a width named 1), every
@@ -287,6 +299,18 @@ With the pool the threads are at most one a session plus the pool's width, whate
    so its one refusal stays the seat's (`NoThread`), as today. Where the pool asks the host for
    an owner and gets none, the face goes to the owner holding fewest; where the pool has no owner
    at all, the face stays with its seat, read as before 4.3. Neither is an error to the program.
+
+*No counterpart.* The team's tests of a row lent to a pass and given back while another read
+sits in the seat have none here: an owner holds a face from its give until the face goes, so no
+row is lent and given back per message, and the seat's wait names no owned face.
+
+**Measured.** The listener of two peers that put 20,000 each (a debug build, the listening tests'
+measurement): the seat took the session's lock 28 times for the 40,000 puts, the session's turn
+14 times, the gathered waits 14, and the takes through `live` other than the sample's dispatch
+28; the dispatch takes it once a put, in the form 4.1 leaves it. Before the pool the read task of
+one thread took it at its seat once a put (40,004), and a team took it at its seat 52,549 times,
+for the session's turn 11,800 and for a gathered wait 12,364. A test holds the first four below
+one in 16 puts (`tests::listen_host`).
 
 **Expected.** For one session nothing of 4.5 changes: the pool's width is the team's. As many
 callbacks at once as the tokio arm where the faces are as many as the CPUs, with less overhead
