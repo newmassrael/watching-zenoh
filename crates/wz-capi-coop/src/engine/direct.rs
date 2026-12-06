@@ -3406,12 +3406,24 @@ fn end_cause_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 }
 
 /// Whether the link's session closed its transport whole, read off the read's own handle on its
-/// actions as [`end_cause_of`] reads why it ended; `false` while no pump is written.
+/// actions as [`end_cause_of`] reads why it ended; `false` while no pump is written. A build
+/// that does not tell the two ends apart reads nothing: every departure there is a lost link's.
+#[cfg(feature = "transport-closed-whole")]
 #[inline(always)]
 fn closed_whole_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     read: &RowRead<L, C, Abi>,
 ) -> bool {
     records_of(read).is_some_and(|records| records.actions.closed_whole())
+}
+
+/// [`closed_whole_of`] in a build that does not tell a transport closed whole from one lost with
+/// its link: not, with nothing read.
+#[cfg(not(feature = "transport-closed-whole"))]
+#[inline(always)]
+fn closed_whole_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    _read: &RowRead<L, C, Abi>,
+) -> bool {
+    false
 }
 
 /// Drop the pump of the row `read`, when one is written, and what its steps are handed, the link

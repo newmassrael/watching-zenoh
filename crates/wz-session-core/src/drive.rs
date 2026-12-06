@@ -819,7 +819,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // A Close at session scope on an established session closes its transport whole, which
     // the face's departure tells apart from a link that is lost, as upstream does
     // (`io/zenoh-transport/src/unicast/universal/rx.rs:69-81`).
-    #[cfg(feature = "codec-close")]
+    #[cfg(all(feature = "codec-close", feature = "transport-closed-whole"))]
     if matches!(
         facts,
         crate::inbound::ControlFacts::Close { session: true, .. }

@@ -8988,10 +8988,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "connectivity")]
             if let Some(row) = facts.row.as_mut() {
                 row.cause = cause;
-                row.closed_whole = closed_whole;
+                #[cfg(feature = "transport-closed-whole")]
+                {
+                    row.closed_whole = closed_whole;
+                }
             }
             #[cfg(not(feature = "connectivity"))]
-            let _ = (cause, closed_whole);
+            let _ = cause;
+            #[cfg(not(feature = "transport-closed-whole"))]
+            let _ = closed_whole;
         }
     }
 
@@ -10830,7 +10835,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         closed_whole: bool,
     ) {
         #[cfg(not(feature = "connectivity"))]
-        let _ = (told, closed_whole);
+        let _ = told;
+        #[cfg(not(feature = "transport-closed-whole"))]
+        let _ = closed_whole;
         // The face is read before its facts go: what it was is what a watcher is told, its row
         // moved out of the facts, which go below, into the face's place, held untold there and
         // handed out once the session is let go of. Read whether or not the link's session was
@@ -10869,13 +10876,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // Whether the transport was closed whole, as the cause: what the caller read off
                     // the link's session, what the read that saw its session end told the row, or
                     // what the link's session says as it goes.
-                    row.closed_whole = closed_whole
-                        || row.closed_whole
-                        || place
-                            .face
-                            .link()
-                            .wire()
-                            .is_some_and(|wire| wire.closed_whole());
+                    #[cfg(feature = "transport-closed-whole")]
+                    {
+                        row.closed_whole = closed_whole
+                            || row.closed_whole
+                            || place
+                                .face
+                                .link()
+                                .wire()
+                                .is_some_and(|wire| wire.closed_whole());
+                    }
                     watchers.went(&mut place.told.untold, row);
                 }
             }

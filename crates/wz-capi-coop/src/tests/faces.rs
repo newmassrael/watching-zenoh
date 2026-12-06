@@ -313,7 +313,9 @@ fn departures(engine: &EngineHold<super::sim::SimEngine>) -> Arc<Mutex<Vec<bool>
 /// A face the peer closes with a Close of the session departs closed whole, as upstream's
 /// session closes a transport on such a Close and deletes none of its links
 /// (`io/zenoh-transport/src/unicast/universal/rx.rs:69-81`). Turned red by a session that takes
-/// the peer's Close of the session as a link it lost.
+/// the peer's Close of the session as a link it lost. Only a build that tells the two ends apart
+/// (`transport-closed-whole`) keeps the fact.
+#[cfg(feature = "transport-closed-whole")]
 #[test]
 fn a_face_the_peer_closes_whole_departs_closed_whole() {
     each_seed(|seed| {
@@ -330,6 +332,29 @@ fn a_face_the_peer_closes_whole_departs_closed_whole() {
             !told.lock().unwrap().is_empty()
         });
         assert_eq!(*told.lock().unwrap(), [true]);
+    });
+}
+
+/// In a build that does not tell the two ends apart, a face the peer closes with a Close of the
+/// session departs as every face there does, lost with its link. Turned red by a build that keeps
+/// the fact where its ABI does not read it.
+#[cfg(not(feature = "transport-closed-whole"))]
+#[test]
+fn a_face_closed_whole_departs_lost_where_the_build_tells_no_close_whole() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            ..sim.config()
+        });
+        let told = departures(&engine);
+        router.send(Command::Close);
+        sim.reads_until(&engine, "the face to go", || {
+            !told.lock().unwrap().is_empty()
+        });
+        assert_eq!(*told.lock().unwrap(), [false]);
     });
 }
 

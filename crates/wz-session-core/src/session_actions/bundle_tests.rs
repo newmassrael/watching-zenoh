@@ -7235,6 +7235,7 @@ mod unicast_transport {
     /// A transport closed whole is told so from then on, apart from the cause of its link, and a
     /// reopen clears it: what a face's departure tells a watcher of which end it came to. Turned
     /// red by a fact a note leaves unset, or one a reopen leaves for the next link.
+    #[cfg(feature = "transport-closed-whole")]
     #[test]
     fn a_transport_closed_whole_is_told_until_a_reopen() {
         use crate::link::{LinkCause, LinkCauseKind};
@@ -7251,6 +7252,17 @@ mod unicast_transport {
         actions.reset_for_reopen();
         #[cfg(feature = "session-reconnect")]
         assert!(!actions.closed_whole(), "a reopen clears it");
+    }
+
+    /// A build that does not tell a transport closed whole from one lost with its link keeps no
+    /// such fact: a note leaves the transport told as lost with its link. Turned red by a build
+    /// that keeps the fact where no ABI of its reads it.
+    #[cfg(not(feature = "transport-closed-whole"))]
+    #[test]
+    fn a_build_that_tells_no_close_whole_keeps_none() {
+        let (actions, _link) = bundle();
+        actions.note_closed_whole();
+        assert!(!actions.closed_whole());
     }
 }
 
