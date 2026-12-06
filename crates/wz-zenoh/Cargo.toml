@@ -58,7 +58,9 @@ doctest = false
 default = ["engine-tokio", "transport_tcp", "transport_udp"]
 engine-tokio = ["dep:wz-capi-core", "dep:wz-capi-port", "dep:wz-open-plan", "dep:wz-runtime-tokio", "dep:wz-session-core"]
 # The cooperative engine (`wz-capi-coop`) over the host's sockets and clock (`wz-runtime-posix`),
-# driven by a read task and a keep-alive thread of its own. It opens from the configuration through
+# read by a task of the receive runtime and its keep-alives sent by one of the transmit runtime
+# (`wz-driver-tokio`, `driven-reader`) on a POSIX host, by a read task and a keep-alive thread
+# of the engine's on Windows, where the reactor cannot wait on the stack's handles. It opens from the configuration through
 # the engine's factory of the open plan, as a peer that listens or a client or a peer that dials; what
 # it does not carry yet (the router role, shared memory, the entities of later slices) is refused by
 # name when it is asked for. Its limits are zenoh's where the document states them
@@ -68,6 +70,8 @@ engine-coop = [
     "wz-capi-coop/open-plan",
     "wz-capi-coop/runtime-plan",
     "wz-capi-coop/lease-beside-read",
+    "wz-capi-coop/driven-reader",
+    "dep:wz-driver-tokio",
     "wz-capi-coop/listen",
     # zenoh's routing namespace: what the session sends goes out under it, what a node sends
     # outside it is dropped, and the program's keys stay bare, as upstream's face decorator does
@@ -285,6 +289,11 @@ zenoh-sync = { path = "../wz-zenoh-sync" }
 # carrier both engines cross with, so it is taken whichever engine the build selects.
 wz-platform = { path = "../wz-platform" }
 zenoh-util = { path = "../wz-zenoh-util" }
+
+# The cooperative engine's read made by tasks of the receive and transmit runtimes (`engine-coop`):
+# the reactor waits on the stack's descriptors, which only a POSIX host's reactor can (`AsyncFd`).
+[target.'cfg(unix)'.dependencies]
+wz-driver-tokio = { path = "../wz-driver-tokio", optional = true }
 
 # The tests of the cancellation token run on a runtime of several threads.
 [dev-dependencies]

@@ -3,14 +3,19 @@
 
 //! The cooperative engine's session (`engine-coop`, docs/design/tokio-engine-exit.md, T7): opened
 //! from the configuration through the engine's factory of the open plan, as the tokio engine's is
-//! through its own, over the host's sockets and clock, and driven by a read task and a keep-alive
-//! thread beside it (the driver thread of 2.3). What the engine does not carry for this crate is
-//! refused by name, never taken and left undone.
+//! through its own, over the host's sockets and clock. On a POSIX host it is read by a task of the
+//! receive runtime and its keep-alives are sent by a task of the transmit runtime (the async driver
+//! of 2.3 and 2.5, `wz-driver-tokio`), as upstream's receive and transmit tasks run there; on
+//! Windows, where the reactor cannot wait on the stack's handles, by a read task and a keep-alive
+//! thread of the engine's (the driver thread of 2.3). What the engine does not carry for this crate
+//! is refused by name, never taken and left undone.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
-use wz_capi_coop::{CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError, OpenKeyIds};
+#[cfg(not(unix))]
+use wz_capi_coop::LeaseTask;
+use wz_capi_coop::{CoopDrive, CoopEngine, LeaseBesideRead, OpenError, OpenKeyIds};
 #[cfg(any(feature = "internal", feature = "unstable"))]
 use wz_capi_coop::{EngineHandle, EngineHold};
 
@@ -122,10 +127,75 @@ mod host {
     }
 }
 
-/// The longest the read task waits for a link to have something to read before it steps the
-/// session, in milliseconds: it returns as soon as something is there, so the bound paces only the
-/// steps of a session with nothing to read, as the zenoh-c ABI's session over this engine does.
+/// The longest the read waits for a link to have something to read before it steps the session,
+/// in milliseconds: it returns as soon as something is there, so the bound paces only the steps of
+/// a session with nothing to read, as the zenoh-c ABI's session over this engine does.
 const READ_WAIT_MS: u32 = 100;
+
+/// The keep-alives' turns of a session on a POSIX host: a task of the transmit runtime, ended
+/// when the session closes or this is dropped, so the task lets go of the engine it holds then
+/// rather than at its next turn.
+#[cfg(unix)]
+struct LeaseTurns(tokio::task::JoinHandle<()>);
+
+#[cfg(unix)]
+impl LeaseTurns {
+    /// End the turns. A turn under way when the session closes finds it closed, or sends the
+    /// keep-alive it owed before the links go.
+    fn stop(&self) {
+        self.0.abort();
+    }
+}
+
+#[cfg(unix)]
+impl Drop for LeaseTurns {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// The keep-alives' turns on Windows: the engine's thread.
+#[cfg(not(unix))]
+type LeaseTurns = LeaseTask;
+
+/// Read the session `drive` holds by a task of the receive runtime and send its keep-alives by a
+/// task of the transmit runtime, as upstream's receive and transmit tasks run on those runtimes:
+/// the engine arms its read for the driver, which turns it on the reactor's readiness of the
+/// handles each turn names. The tasks run in the span of the caller, as upstream's spawns do,
+/// where `tracing-instrument` is on (`ZRuntime::spawn`).
+#[cfg(unix)]
+fn start_turns(drive: &CoopDrive<host::Links, host::Clock>) -> ZResult<LeaseTurns> {
+    let run = drive
+        .engine_ref()
+        .arm_driven_reader()
+        .map_err(|refused| zerror!("the session's read did not start: {refused:?}"))?;
+    // The run ends when the driver's task does, so the read's handle is not kept: a close waits
+    // for that end itself.
+    drop(
+        zenoh_runtime::ZRuntime::RX.spawn(wz_driver_tokio::read_turns(
+            drive.engine_hold().clone(),
+            run,
+            READ_WAIT_MS,
+        )),
+    );
+    Ok(LeaseTurns(zenoh_runtime::ZRuntime::TX.spawn(
+        wz_driver_tokio::lease_turns(drive.engine_hold().clone()),
+    )))
+}
+
+/// Read the session `drive` holds by a read task of the engine's and send its keep-alives by a
+/// thread beside it: Windows, where the reactor cannot wait on the stack's handles.
+#[cfg(not(unix))]
+fn start_turns(drive: &CoopDrive<host::Links, host::Clock>) -> ZResult<LeaseTurns> {
+    // A session whose read task cannot start is one that could not be established; the drive
+    // closes it as it drops.
+    drive
+        .start_read_task()
+        .map_err(|refused| zerror!("the session's read task did not start: {refused:?}"))?;
+    drive
+        .start_lease_task()
+        .ok_or_else(|| zerror!("the session's keep-alive thread did not start").into())
+}
 
 /// What a session of this crate applies itself of the keys only a session applies, on this
 /// engine: the QoS `qos/publication` gives its publications
@@ -139,11 +209,11 @@ const SESSION_REACH: SessionReach = SessionReach {
 };
 
 /// A session on the cooperative engine: the drive that closes it when it is dropped, and the
-/// thread that sends its keep-alives beside its read.
+/// turns that send its keep-alives beside its read.
 pub(super) struct CoopSession {
     /// Declared first, so it is dropped first: the keep-alives stop before the drive closes the
     /// session.
-    lease: LeaseTask,
+    lease: LeaseTurns,
     drive: CoopDrive<host::Links, host::Clock>,
     /// The policies the session runs under, as its open resolved them and the engine holds them.
     policy: SessionPolicy,
@@ -238,14 +308,7 @@ impl CoopSession {
         )
         .map_err(|error| open_error(error, dialled))?;
         let drive = CoopEngine::into_drive(engine);
-        // A session whose read task cannot start is one that could not be established; the
-        // drive closes it as it drops.
-        drive
-            .start_read_task()
-            .map_err(|refused| zerror!("the session's read task did not start: {refused:?}"))?;
-        let lease = drive
-            .start_lease_task()
-            .ok_or_else(|| zerror!("the session's keep-alive thread did not start"))?;
+        let lease = start_turns(&drive)?;
         let zid = ZenohId::try_from(drive.engine_ref().session_zid().as_slice())
             .map_err(|error| zerror!("the engine's zid is not one zenoh holds: {error}"))?;
         Ok((
@@ -264,8 +327,8 @@ impl CoopSession {
         self.drive.is_closed()
     }
 
-    /// Stop the keep-alives and the read task and close the links. Closing a closed session is no
-    /// error.
+    /// Stop the keep-alives and the read and close the links: the close returns once the read's
+    /// driver, a task or the read task, has ended its run. Closing a closed session is no error.
     pub(super) fn close(&self) {
         self.lease.stop();
         self.drive.close();
@@ -1013,6 +1076,47 @@ mod tests {
         assert_ne!(listener.zid(), dialler.zid());
         assert_eq!(peers_of(&dialler), vec![listener.zid().to_string()]);
         assert_eq!(peers_of(&listener), vec![dialler.zid().to_string()]);
+        dialler.close().wait().expect("closes");
+        listener.close().wait().expect("closes");
+        assert!(dialler.is_closed() && listener.is_closed());
+    }
+
+    /// On a POSIX host a session is read by a task of the receive runtime, as upstream's receive
+    /// tasks run there, and by no thread of the engine's: a subscriber's callback runs on a thread
+    /// of that runtime, and a close returns once that task has ended the read. Turned red by an
+    /// open that starts the engine's read task (`start_turns`), whose thread is not the runtime's,
+    /// or a close that waits for a read no task ends.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_is_read_by_a_task_of_the_receive_runtime() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let key = "lab/coop/driven";
+        let (sender, threads) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let _subscriber = listener
+            .declare_subscriber(key)
+            .callback(move |_sample: crate::sample::Sample| {
+                let name = std::thread::current().name().map(str::to_owned);
+                let _ = sender.lock().unwrap().send(name);
+            })
+            .wait()
+            .expect("declares");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut heard = None;
+        while heard.is_none() && Instant::now() < deadline {
+            dialler.put(key, "x").wait().expect("puts");
+            heard = threads.recv_timeout(Duration::from_millis(100)).ok();
+        }
+        let name = heard
+            .expect("the put was heard")
+            .expect("the receive runtime names its threads");
+        assert!(name.starts_with("rx-"), "the callback ran on {name}");
         dialler.close().wait().expect("closes");
         listener.close().wait().expect("closes");
         assert!(dialler.is_closed() && listener.is_closed());

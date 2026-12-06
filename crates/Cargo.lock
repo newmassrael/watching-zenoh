@@ -4994,6 +4994,7 @@ dependencies = [
  "wz-capi-coop",
  "wz-capi-core",
  "wz-capi-port",
+ "wz-driver-tokio",
  "wz-open-plan",
  "wz-platform",
  "wz-runtime-posix",
