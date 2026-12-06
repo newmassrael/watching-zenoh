@@ -400,6 +400,19 @@ impl CoopSession {
         query_glue::ask(self.drive.engine_ref(), request)
     }
 
+    /// The id of a querier, which the engine holds nothing for: each get of it is asked as the
+    /// session's own is ([`Self::query`]), with the querier's destination, links and target, and
+    /// its undeclaration ends its gets by their owner ([`Self::cancel_gets_of`]).
+    ///
+    /// Upstream's declaration also asks its peers for their queryables on the key
+    /// (`zenoh/src/api/session.rs` @ `options: InterestOptions::KEYEXPRS +
+    /// InterestOptions::QUERYABLES,`), which only the querier's matching reads: the engine does
+    /// not carry matching for this session yet, and routes each get as it routes the session's.
+    pub(super) fn declare_querier(&self) -> ZResult<Id> {
+        self.next_entity_id()
+            .ok_or_else(|| zerror!("the engine has no entity id left for a querier").into())
+    }
+
     /// End every get `owner` asked that is still under way, without waiting for their callbacks.
     pub(super) fn cancel_gets_of(&self, owner: GetsOwner) {
         SessionApi::cancel_gets_of(self.drive.engine_ref(), owner, false);
@@ -729,10 +742,6 @@ mod tests {
         let session = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
             .wait()
             .expect("a peer opens alone");
-        let Err(refused) = session.declare_querier("lab/a").wait() else {
-            panic!("a querier is refused");
-        };
-        assert!(refused.to_string().contains("a querier"), "{refused}");
         let Err(refused) = session.declare_publisher("lab/a").wait() else {
             panic!("a publisher is refused");
         };
@@ -913,6 +922,74 @@ mod tests {
                 "an undeclared queryable"
             );
         }
+    }
+
+    /// A querier of one session is answered by the other's queryable, as a get of the session is,
+    /// and its undeclaration ends a get of it that is still under way, long before the get's own
+    /// timeout. Turned red by a querier the engine refuses, or an undeclaration that does not end
+    /// the gets the querier owns.
+    #[test]
+    fn a_querier_asks_as_a_get_does_and_its_undeclaration_ends_its_gets() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let _queryable = answering(&listener, "lab/coop/querier", "answer");
+        // A queryable that keeps each query and answers none, so a get of it stays under way
+        // until its timeout or its end. Declared before the answer below is sent, so the
+        // dialler holds it once it has read that answer, which comes after it on the link.
+        let (keep, held) = std::sync::mpsc::channel();
+        let keep = std::sync::Mutex::new(keep);
+        let _holding = listener
+            .declare_queryable("lab/coop/held")
+            .callback(move |query| {
+                let _ = keep.lock().unwrap().send(query);
+            })
+            .wait()
+            .expect("declares");
+        let querier = dialler
+            .declare_querier("lab/coop/querier")
+            .timeout(Duration::from_secs(2))
+            .wait()
+            .expect("declares a querier");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut got = Vec::new();
+        while got.is_empty() && Instant::now() < deadline {
+            got = querier
+                .get()
+                .wait()
+                .expect("asks")
+                .iter()
+                .map(|reply| {
+                    let sample = reply.result().expect("a sample");
+                    String::from_utf8_lossy(&sample.payload().to_bytes()).into_owned()
+                })
+                .collect();
+        }
+        assert_eq!(got, ["answer"], "the get of the querier across the link");
+
+        let querier = dialler
+            .declare_querier("lab/coop/held")
+            .timeout(Duration::from_secs(30))
+            .wait()
+            .expect("declares a querier");
+        let replies = querier.get().wait().expect("asks");
+        let _query = held
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the get of the querier reached the holding queryable");
+        assert!(
+            matches!(replies.recv_timeout(Duration::from_millis(200)), Ok(None)),
+            "the get of the querier is under way before its undeclaration"
+        );
+        querier.undeclare().wait().expect("undeclares");
+        let ended = replies.recv_timeout(Duration::from_secs(5));
+        assert!(
+            ended.is_err(),
+            "the get of an undeclared querier is under way: {ended:?}"
+        );
     }
 
     /// The message of a panic the closure `step` ends with, or `None` when it returns.

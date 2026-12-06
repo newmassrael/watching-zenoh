@@ -2186,7 +2186,7 @@ impl Engine {
     }
 
     fn declare_querier(&self, _querier: QuerierDeclaration<'_>) -> ZResult<Id> {
-        Err(coop_engine::not_carried("a querier"))
+        self.coop().declare_querier()
     }
 
     fn undeclare_querier(&self, _id: Id) {}
