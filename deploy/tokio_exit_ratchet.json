@@ -51,16 +51,10 @@
         "default",
         "engine-tokio",
         "gossip",
-        "identity-make",
         "multicast-transport",
         "router-node",
         "transport_quic",
-        "transport_quic_datagram",
-        "transport_serial",
-        "transport_tls",
-        "transport_unixpipe",
-        "transport_vsock",
-        "transport_ws"
+        "transport_quic_datagram"
       ],
       "forward": [
         "advanced",
@@ -72,6 +66,7 @@
         "e2e-sender",
         "event-ring",
         "group",
+        "identity-make",
         "interceptors",
         "interest-answer",
         "interest-future",
@@ -98,7 +93,12 @@
         "timestamping",
         "transport_compression",
         "transport_multilink",
+        "transport_serial",
+        "transport_tls",
+        "transport_unixpipe",
         "transport_unixsock-stream",
+        "transport_vsock",
+        "transport_ws",
         "zenoh-c-shared-memory"
       ]
     },

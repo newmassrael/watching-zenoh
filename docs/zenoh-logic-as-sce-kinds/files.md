@@ -189,6 +189,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/hold.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/ingress.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/leader_seat.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/lease_task.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/lease_turn.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/ledger.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/link_sets.rs` | S7 | |
@@ -214,6 +215,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/form.rs` | S7 | |
 | `crates/wz-capi-coop/src/host_group.rs` | S7 | |
 | `crates/wz-capi-coop/src/host_serial.rs` | S7 | |
+| `crates/wz-capi-coop/src/host_unixpipe.rs` | S7 | |
 | `crates/wz-capi-coop/src/image.rs` | S7 | |
 | `crates/wz-capi-coop/src/lib.rs` | S7 | |
 | `crates/wz-capi-coop/src/open_plan.rs` | S7 | |
@@ -234,6 +236,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/arena.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/compression.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_serial.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/host_unixpipe.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/rsa_identity.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/user_password.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena_host.rs` | excluded: test | Test-only file by its name. |
@@ -724,6 +727,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/serial_link/links.rs` | S5 | |
 | `crates/wz-runtime-coop/src/session_drive.rs` | S5 | |
 | `crates/wz-runtime-coop/src/session_runtime.rs` | S5 | |
+| `crates/wz-runtime-coop/src/sock_stream_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/static_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/stream_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/sync.rs` | S5 | |
@@ -738,6 +742,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/udp_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/unixpipe_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/unixsock_link.rs` | S5 | |
+| `crates/wz-runtime-coop/src/vsock_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/ws_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/ws_link/handshake.rs` | S5 | |
 | `crates/wz-runtime-coop/src/ws_link/links.rs` | S5 | |
@@ -772,14 +777,17 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-posix/src/scouting.rs` | S9 | |
 | `crates/wz-runtime-posix/src/serial.rs` | S9 | |
 | `crates/wz-runtime-posix/src/slot.rs` | S9 | |
+| `crates/wz-runtime-posix/src/sock_stream.rs` | S9 | |
+| `crates/wz-runtime-posix/src/unixsock.rs` | S9 | |
+| `crates/wz-runtime-posix/src/vsock.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/completion.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/group.rs` | S9 | |
 | `crates/wz-runtime-posix/src/stream.rs` | S9 | |
 | `crates/wz-runtime-posix/src/unixpipe.rs` | S9 | |
-| `crates/wz-runtime-posix/src/unixsock.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/links.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/mod.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/net.rs` | S9 | |
+| `crates/wz-runtime-posix/src/windows/serial.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/stream.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/ws.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows_arith.rs` | S9 | |
@@ -934,7 +942,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/sync/lock_order.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/test_fixtures.rs` | excluded: test | Fixtures for the crate's own unit tests, compiled only under `#[cfg(test)]` (`lib.rs:437`). |
 | `crates/wz-runtime-tokio/src/tls_config.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/tls_identity.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/tls_keylog.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/tls_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/udp_pipeline.rs` | S5 | |
@@ -1693,6 +1700,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/scouting.rs` | S6 | |
 | `crates/wz-zenoh/src/api/selector.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session.rs` | S6 | |
+| `crates/wz-zenoh/src/api/session/coop_engine.rs` | S6 | |
 | `crates/wz-zenoh/src/api/shm.rs` | S6 | |
 | `crates/wz-zenoh/src/api/subscriber.rs` | S6 | |
 | `crates/wz-zenoh/src/api/timestamp_stack.rs` | S6 | |

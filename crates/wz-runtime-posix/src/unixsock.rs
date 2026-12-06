@@ -4,10 +4,9 @@
 //! The host profile's Unix-domain stream sockets: what the cooperative engine's
 //! `unixsock-stream/` links run over.
 //!
-//! [`PosixUnixSocket`] is the socket `wz_runtime_coop::unixsock_link` is written against
-//! ([`UnixSocket`]), [`PosixUnixListener`] the accepting end of a path ([`UnixsockListen`]) and
-//! [`PosixUnixsockOpen`] what a stack opens both with ([`UnixsockOpen`]). A socket never blocks
-//! once it is connected or accepted, as the host's TCP socket does not (`crate::stream`).
+//! The socket is the one of every family (`crate::sock_stream::PosixFamilySocket`);
+//! [`PosixUnixListener`] is the accepting end of a path ([`FamilyListen`]) and
+//! [`PosixUnixsockOpen`] what a stack opens both with ([`UnixsockOpen`]).
 //!
 //! A listener takes the path as upstream's does: it holds an exclusive `flock` on `<path>.lock`,
 //! so one listener holds a path, and only then removes a socket file left at the path and binds
@@ -24,26 +23,14 @@ use alloc::format;
 use core::ffi::c_int;
 
 use wz_runtime_coop::session_drive::WaitOn;
-use wz_runtime_coop::unixsock_link::{UnixSocket, UnixsockListen, UnixsockOpen};
+use wz_runtime_coop::sock_stream_link::FamilyListen;
+use wz_runtime_coop::unixsock_link::UnixsockOpen;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::entropy::EntropySource;
-use wz_session_core::link::LostCause;
 use wz_session_core::transport_refusal::LinkOpenError;
 
-#[cfg(target_os = "macos")]
-use crate::net::set_no_sigpipe;
-use crate::net::{
-    errno, open_socket, poll_writable, set_close_on_exec, set_nonblocking, PosixNetError,
-};
-use crate::stream::SEND_FLAGS;
-
-/// The connections that may queue on a path before the kernel refuses new ones, as on a host's
-/// TCP port (`crate::stream::PosixTcpListener`).
-const BACKLOG: c_int = 8;
-
-/// The longest a dial waits for a connect the kernel answers later, in microseconds: the connect
-/// timeout of a zenoh-pico session.
-const CONNECT_WAIT_US: u64 = 10_000_000;
+use crate::net::{errno, open_socket};
+use crate::sock_stream::{accept_on, bind_and_listen, connect_to, refused, PosixFamilySocket};
 
 /// The address of the socket at `path` as the kernel reads it, and its length; `None` for a path
 /// with a NUL or one longer than the kernel's address holds with its NUL.
@@ -61,128 +48,6 @@ fn socket_address(path: &str) -> Option<(libc::sockaddr_un, libc::socklen_t)> {
     Some((address, libc::socklen_t::try_from(length).ok()?))
 }
 
-/// A failed open as the stack's refusal of the link: no descriptor left is worth a later try.
-fn refused(errno: c_int) -> LinkOpenError {
-    match errno {
-        libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM => LinkOpenError::Exhausted,
-        _ => LinkOpenError::Refused,
-    }
-}
-
-/// One connected Unix-domain stream socket on the host.
-pub struct PosixUnixSocket {
-    fd: c_int,
-}
-
-impl PosixUnixSocket {
-    /// The error a connect under way ended with, read once it ended: `0` when it was made.
-    fn connect_error(&self) -> c_int {
-        let mut error: c_int = 0;
-        let mut length = core::mem::size_of::<c_int>() as libc::socklen_t;
-        // SAFETY: `error` and `length` are live and sized for an int option.
-        let read = unsafe {
-            libc::getsockopt(
-                self.fd,
-                libc::SOL_SOCKET,
-                libc::SO_ERROR,
-                (&mut error as *mut c_int).cast(),
-                &mut length,
-            )
-        };
-        if read == 0 {
-            error
-        } else {
-            errno()
-        }
-    }
-}
-
-impl UnixSocket for PosixUnixSocket {
-    type Error = PosixNetError;
-
-    const WRITES_NOW: bool = true;
-
-    fn lost_cause_of(error: &PosixNetError) -> LostCause {
-        LostCause::OsError(error.errno().unwrap_or(0))
-    }
-
-    // One `send` on the non-blocking descriptor, as the host's TCP socket sends: a buffer with no
-    // room is `EAGAIN`, nothing taken, and a peer that closed the stream an error, not a SIGPIPE.
-    fn write(&self, bytes: &[u8]) -> Result<usize, PosixNetError> {
-        loop {
-            // SAFETY: `bytes` is live and readable for its length.
-            let sent =
-                unsafe { libc::send(self.fd, bytes.as_ptr().cast(), bytes.len(), SEND_FLAGS) };
-            if sent >= 0 {
-                return Ok(sent.unsigned_abs());
-            }
-            match errno() {
-                libc::EINTR => continue,
-                libc::EAGAIN => return Ok(0),
-                other => return Err(PosixNetError::Write(other)),
-            }
-        }
-    }
-
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, PosixNetError> {
-        // SAFETY: `buf` is live and writable for its length.
-        let got = unsafe {
-            libc::recv(
-                self.fd,
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-                libc::MSG_DONTWAIT,
-            )
-        };
-        if got < 0 {
-            return match errno() {
-                libc::EAGAIN | libc::EINTR => Ok(None),
-                other => Err(PosixNetError::Recv(other)),
-            };
-        }
-        Ok(Some(got.unsigned_abs()))
-    }
-
-    fn wait_readable(&self, timeout_ms: c_int) {
-        let mut pfd = libc::pollfd {
-            fd: self.fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one live `pollfd`; the timeout bounds the wait. A failed or interrupted wait is
-        // a quiet socket here: the read that follows reads and reports the error.
-        unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
-    }
-
-    // Timed on the host's monotonic clock, as the session's timers are.
-    fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
-        let started = crate::PosixClock.now_us();
-        let room = poll_writable(self.fd, timeout_us);
-        (room, crate::PosixClock.now_us().saturating_sub(started))
-    }
-
-    fn shutdown(&self) {
-        // SAFETY: plain system call on this socket's own descriptor. A stream already shut is
-        // not an error worth reporting here: the link is ending either way.
-        unsafe { libc::shutdown(self.fd, libc::SHUT_RDWR) };
-    }
-
-    fn input_wait(&self) -> Option<WaitOn> {
-        crate::net::wait_on(self.fd)
-    }
-
-    fn room_wait(&self) -> Option<WaitOn> {
-        crate::net::wait_on(self.fd)
-    }
-}
-
-impl Drop for PosixUnixSocket {
-    fn drop(&mut self) {
-        // SAFETY: `fd` is this socket's own descriptor, closed exactly once.
-        unsafe { libc::close(self.fd) };
-    }
-}
-
 /// The accepting end of a path: the listening socket, the lock that holds the path, and the
 /// path, whose socket file goes with the listener.
 pub struct PosixUnixListener {
@@ -192,34 +57,11 @@ pub struct PosixUnixListener {
     path: CString,
 }
 
-impl UnixsockListen for PosixUnixListener {
-    type Socket = PosixUnixSocket;
+impl FamilyListen for PosixUnixListener {
+    type Socket = PosixFamilySocket;
 
-    fn accept(&self) -> Result<Option<PosixUnixSocket>, LinkOpenError> {
-        // SAFETY: a null address and length ask for no peer name; the descriptor is this
-        // listener's own.
-        let fd = unsafe { libc::accept(self.fd, core::ptr::null_mut(), core::ptr::null_mut()) };
-        if fd < 0 {
-            return match errno() {
-                libc::EAGAIN | libc::EINTR | libc::ECONNABORTED => Ok(None),
-                libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM => {
-                    Err(LinkOpenError::Exhausted)
-                }
-                _ => Err(LinkOpenError::Unsupported),
-            };
-        }
-        // Owned from here, so an early return closes it. The accepted socket is close-on-exec
-        // and non-blocking, as a dialled one is, whatever the kernel's accept passed on; one whose
-        // setting fails is a connection that gave up.
-        let socket = PosixUnixSocket { fd };
-        if set_close_on_exec(fd).is_err() || set_nonblocking(fd, true).is_err() {
-            return Ok(None);
-        }
-        #[cfg(target_os = "macos")]
-        if set_no_sigpipe(fd).is_err() {
-            return Ok(None);
-        }
-        Ok(Some(socket))
+    fn accept(&self) -> Result<Option<PosixFamilySocket>, LinkOpenError> {
+        accept_on(self.fd)
     }
 
     // A listening descriptor polls readable while a connection is queued on it.
@@ -251,32 +93,12 @@ impl Drop for PosixUnixListener {
 pub struct PosixUnixsockOpen;
 
 impl UnixsockOpen for PosixUnixsockOpen {
-    type Socket = PosixUnixSocket;
+    type Socket = PosixFamilySocket;
     type Listener = PosixUnixListener;
 
-    fn connect(&self, path: &str) -> Result<PosixUnixSocket, LinkOpenError> {
+    fn connect(&self, path: &str) -> Result<PosixFamilySocket, LinkOpenError> {
         let (address, length) = socket_address(path).ok_or(LinkOpenError::Unsupported)?;
-        let fd = open_socket(libc::AF_UNIX, libc::SOCK_STREAM).map_err(refused)?;
-        // Owned from here, so an early return closes it.
-        let socket = PosixUnixSocket { fd };
-        set_nonblocking(fd, true).map_err(refused)?;
-        // SAFETY: `address` is a live `sockaddr_un` of `length` bytes.
-        let connected =
-            unsafe { libc::connect(fd, (&address as *const libc::sockaddr_un).cast(), length) };
-        if connected == 0 {
-            return Ok(socket);
-        }
-        match errno() {
-            // A connect the kernel answers later is waited for, within the bound.
-            libc::EINPROGRESS | libc::EINTR => {
-                if poll_writable(fd, CONNECT_WAIT_US) && socket.connect_error() == 0 {
-                    Ok(socket)
-                } else {
-                    Err(LinkOpenError::Refused)
-                }
-            }
-            other => Err(refused(other)),
-        }
+        connect_to(libc::AF_UNIX, &address, length)
     }
 
     fn listen(&self, path: &str) -> Result<PosixUnixListener, LinkOpenError> {
@@ -310,20 +132,8 @@ impl UnixsockOpen for PosixUnixsockOpen {
         // The lock is this listener's, so a socket file at the path is one no listener holds.
         // SAFETY: a NUL-terminated path live for the call.
         unsafe { libc::unlink(listener.path.as_ptr()) };
-        let fd = open_socket(libc::AF_UNIX, libc::SOCK_STREAM).map_err(refused)?;
-        listener.fd = fd;
-        set_nonblocking(fd, true).map_err(refused)?;
-        // SAFETY: `address` is a live `sockaddr_un` of `length` bytes.
-        if unsafe { libc::bind(fd, (&address as *const libc::sockaddr_un).cast(), length) } != 0 {
-            return Err(match errno() {
-                libc::EADDRINUSE => LinkOpenError::AddressInUse,
-                other => refused(other),
-            });
-        }
-        // SAFETY: plain system call with value arguments.
-        if unsafe { libc::listen(fd, BACKLOG) } != 0 {
-            return Err(refused(errno()));
-        }
+        listener.fd = open_socket(libc::AF_UNIX, libc::SOCK_STREAM).map_err(refused)?;
+        bind_and_listen(listener.fd, &address, length)?;
         Ok(listener)
     }
 
@@ -347,17 +157,13 @@ impl UnixsockOpen for PosixUnixsockOpen {
 pub type PosixUnixsockLinks<S, N = wz_runtime_coop::link_cells::OneTask> =
     wz_runtime_coop::unixsock_link::UnixsockLinks<S, PosixUnixsockOpen, N>;
 
-/// The socket a `unixsock-stream/` link of [`PosixUnixsockLinks`] holds, which the stack `S` it
-/// wraps places as one of its own links: what the composer of `S` states `S`'s place with
-/// beside the sockets of its own.
-pub type PosixUnixsockStream = wz_runtime_coop::unixsock_link::UnixsockStream<PosixUnixSocket>;
-
 #[cfg(test)]
 mod tests {
     extern crate std;
 
     use super::*;
     use std::string::String;
+    use wz_runtime_coop::sock_stream_link::FamilySocket;
 
     /// A socket path no other test of this process uses.
     fn unique(tag: &str) -> String {

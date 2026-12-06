@@ -5579,6 +5579,9 @@ mod host_quic;
 // Two sessions over a serial wire of two pty pairs, the line's links composed as every ABI's are.
 #[cfg(all(feature = "serial-host", feature = "listen", target_os = "linux"))]
 mod host_serial;
+// Sessions over the host's named FIFOs, their links composed as every ABI's are.
+#[cfg(all(feature = "unixpipe-host", feature = "listen", target_os = "linux"))]
+mod host_unixpipe;
 mod in_place;
 // The joins of a teardown made on a host thread while a step lets a place go on another.
 #[cfg(all(
