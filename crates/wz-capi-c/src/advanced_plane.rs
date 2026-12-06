@@ -103,7 +103,7 @@ impl CPlane {
     /// declarations take. `None` once they are spent.
     #[cfg(feature = "os-host")]
     fn next_entity_id(&self) -> Option<u32> {
-        SessionEngine::next_entity_id(&*self.engine)
+        SessionApi::next_entity_id(&*self.engine)
     }
 
     /// The plain publisher on `keyexpr`, declared with `options`, and its entity id.
