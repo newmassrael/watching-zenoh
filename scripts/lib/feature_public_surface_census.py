@@ -450,6 +450,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "which the pico ABI's `app_transport_doors` opens a session over; `group-host` gates "
         "`host_group::HostGroups`, the groups a session joins on the host's own sockets, which "
         "`host_group`'s unit tests run and Layer M runs over a real group; "
+        "`serial-host` gates `host_serial`'s `SerialStream`, `SerialPlace`, `WithSerial` and "
+        "`with_serial`, the `serial/` links every ABI composes over the host's ttys, which the "
+        "crate's own `tests::host_serial` runs between two sessions over two pty pairs; "
         "`transport-stats` gates `CoopEngine::transport_stats`, the session's transport "
         "counters, a Rust surface neither C ABI reports, which the crate's own "
         "`tests::congestion` reads; `time-base` gates `ClockMoves`, the word of a clock the "
@@ -519,6 +522,15 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "the simulated world; `transport-multilink` gates `SessionMaxLinks`, the count of links "
         "to one peer `CoopConfig::max_links` runs the multilink extension under (an empty enum of "
         "the same name without it), which the crate's own `tests::multilink_offer` runs between "
+        "two sessions of the simulated world; `lease-beside-read` gates `LeaseTurn`, "
+        "`LeaseTurnRefused` and `CoopEngine::lease_turn`, the keep-alives a thread of the ABI's "
+        "sends beside the read, and `LeaseBesideRead`, what `CoopConfig::lease_beside_read` "
+        "holds (an empty enum of the same name without it), which the crate's own "
+        "`tests::lease_turn` runs over the simulated world and the zenoh-c ABI's cooperative "
+        "session turns on; "
+        "`transport-shm` gates `SessionShm`, the reader "
+        "of the shared memory `CoopConfig::shared_memory` offers on each link (an empty enum of "
+        "the same name without it), which the crate's own `tests::shared_memory` runs between "
         "two sessions of the simulated world",
         frozenset(
             {
@@ -530,6 +542,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "group",
                 "group-host",
                 "key-set-closed",
+                "lease-beside-read",
                 "link-peer",
                 "listen",
                 "node-clock",
@@ -543,6 +556,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "runtime-plan",
                 "scout",
                 "scout-datagram",
+                "serial-host",
                 "shared-key-ids",
                 "time-base",
                 "tls-mbedtls",
@@ -551,6 +565,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "transport-lowlatency",
                 "transport-multilink",
                 "transport-qos",
+                "transport-shm",
                 "transport-stats",
                 "udp-listen",
             }
@@ -1280,7 +1295,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "here. `routing-regions` gates the crate-root `pub mod routing_region`, the regions and "
         "hats every routing node builds, which the tokio engine re-exports behind its "
         "`routing-accept`, and `route-instruments` the route memo's instruments inside "
-        "`route_cache`, which the tokio engine's tests turn on. Held to `AXIS_REACHABLE` below "
+        "`route_cache`, which the tokio engine's tests turn on. `transport-shm` gates the "
+        "crate-root `pub mod shm_relay`, the router's relay of shared-memory chunks, which the "
+        "tokio engine re-exports behind its `transport-shm`, and `session-extauth` the "
+        "`SessionAuth` inside `session_auth`, which the tokio engine's accept loop re-exports "
+        "behind its `session-extauth`. Held to `AXIS_REACHABLE` below "
         "rather than to this sentence",
         frozenset(
             {
@@ -1295,6 +1314,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "access-downsampling",
                 "access-qos-overwrite",
                 "access-quota",
+                "session-extauth",
+                "transport-shm",
             }
         ),
     ),
@@ -2041,7 +2062,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # crate-root `pub mod`s under a simple cfg, the shape the derivation probes, and each `access-*`
     # gates modules and items inside those public modules, which the submodule walk reads, so the
     # row is excused only while the axis could take it for free; `route-instruments` gates methods
-    # inside the public `route_cache`, nested, as the `access-*` items are.
+    # inside the public `route_cache`, nested, as the `access-*` items are. `transport-shm`
+    # gates the crate-root `pub mod shm_relay` behind `all(routing-peer, transport-shm)`, a
+    # compound, and `session-extauth` an item inside the public `session_auth`, nested.
     "wz-router-core": frozenset(
         {
             "routing-peer",
@@ -2055,6 +2078,8 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "access-downsampling",
             "access-qos-overwrite",
             "access-quota",
+            "session-extauth",
+            "transport-shm",
         }
     ),
     "wz-runtime-zephyr": frozenset({"session-slot"}),

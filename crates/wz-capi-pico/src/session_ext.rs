@@ -25,15 +25,8 @@
 
 #[cfg(feature = "admin-space")]
 use crate::prelude::String;
-#[cfg(feature = "connectivity")]
-use wz_capi_port::SessionEngine;
 #[cfg(any(feature = "advanced", feature = "clock-source"))]
 use wz_node_time::node_clock::NodeHlcRef;
-#[cfg(all(
-    feature = "engine-tokio",
-    any(feature = "advanced", feature = "clock-source")
-))]
-use wz_node_time::node_clock::{NodeHlc, TimestampingEnabled};
 #[cfg(feature = "connectivity")]
 use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
 use wz_session_core::limits::SessionLimits;
@@ -179,7 +172,6 @@ impl PicoSessionExt {
         // reads none of it.
         #[cfg(not(any(
             feature = "advanced",
-            all(feature = "engine-tokio", feature = "clock-source"),
             feature = "outbound-key-canon",
             feature = "get-to-peer",
             feature = "publish-retry",
@@ -212,38 +204,14 @@ impl PicoSessionExt {
         )))]
         let _ = limits;
         #[cfg(feature = "connectivity")]
-        let watch_id = SessionEngine::watch_face_rows(
+        let watch_id = wz_capi_port::SessionApi::watch_face_rows(
             crate::session::EngineHold::as_ref(engine),
             hub_watch(Connectivity::keep_in(engine, &limits)?),
         );
         // Without the advanced plane or a registrable clock nothing stamps, so there is no clock to
         // build; the cooperative engine's open built the session's in its place.
-        #[cfg(not(all(
-            feature = "engine-tokio",
-            any(feature = "advanced", feature = "clock-source")
-        )))]
         let _ = zid;
-        // A pico session holds a session's limits alone: its clock runs under the build's runtime
-        // limits.
-        #[cfg(all(
-            feature = "engine-tokio",
-            any(feature = "advanced", feature = "clock-source")
-        ))]
-        let clock = NodeClockHold::over(if holds_node_clock(&policy) {
-            NodeHlc::for_node_by(
-                zid,
-                mode,
-                TimestampingEnabled::all(true),
-                &policy,
-                &wz_session_core::limits::RuntimeLimits::BUILD,
-            )
-        } else {
-            NodeHlc::disabled()
-        });
-        #[cfg(all(
-            not(feature = "engine-tokio"),
-            any(feature = "advanced", feature = "clock-source")
-        ))]
+        #[cfg(any(feature = "advanced", feature = "clock-source"))]
         let clock = NodeClockHold {};
         #[cfg(feature = "advanced")]
         let sweeps_sources = crate::advanced::sweeps_sources(&policy);
@@ -329,18 +297,6 @@ impl PicoSessionExt {
         self.watch.1.err()
     }
 
-    /// Why the session's clock was refused (`NodeHlc::clock_refused`): the bound
-    /// `UHLC_MAX_DELTA_MS` states is one the clock does not honour. `None` for a clock that was
-    /// built. The open refuses a session for which this is `Some`; the cooperative engine's open
-    /// asks the engine that built its clock (`CoopEngine::node_clock`).
-    #[cfg(all(
-        feature = "engine-tokio",
-        any(feature = "advanced", feature = "clock-source")
-    ))]
-    pub(crate) fn clock_refused(&self) -> Option<&wz_node_time::node_clock::MaxDeltaRefused> {
-        self.clock.hlc.clock_refused()
-    }
-
     /// The session was closed: let go of its connectivity listeners, which runs their closures'
     /// `drop(context)` now and not when the session handle is dropped. A closed session
     /// delivers nothing, and pico clears its listener maps in `z_close`.
@@ -366,27 +322,12 @@ impl PicoSessionExt {
 /// the tokio engine keeps no clock of the session's, so this holds the session's counted one.
 #[cfg(any(feature = "advanced", feature = "clock-source"))]
 #[derive(Clone)]
-pub(crate) struct NodeClockHold {
-    #[cfg(feature = "engine-tokio")]
-    hlc: NodeHlc,
-}
+pub(crate) struct NodeClockHold {}
 
 #[cfg(any(feature = "advanced", feature = "clock-source"))]
 impl NodeClockHold {
-    /// The hold of `hlc`, the session's counted clock on the tokio engine.
-    #[cfg(feature = "engine-tokio")]
-    pub(crate) fn over(hlc: NodeHlc) -> Self {
-        Self { hlc }
-    }
-
     /// The session's node clock, lent for one use: `engine` is the session's engine.
     pub(crate) fn view<'a>(&'a self, engine: &'a crate::session::Engine) -> NodeHlcRef<'a> {
-        #[cfg(feature = "engine-tokio")]
-        {
-            let _ = engine;
-            self.hlc.view()
-        }
-        #[cfg(not(feature = "engine-tokio"))]
         {
             engine.node_clock().view()
         }
@@ -396,7 +337,7 @@ impl NodeClockHold {
 /// The place the session's arena lays out for the one value of this ABI's its engine keeps for its
 /// life: its connectivity hub ([`Connectivity::keep_in`]), which the session's handle, each
 /// listener's handle and the engine's watch of its faces reach through the engine.
-#[cfg(all(feature = "connectivity", not(feature = "engine-tokio")))]
+#[cfg(feature = "connectivity")]
 pub(crate) const fn held_hub(
     held: wz_capi_coop::arena::HeldPlaces,
 ) -> wz_capi_coop::arena::HeldPlaces {
@@ -405,7 +346,7 @@ pub(crate) const fn held_hub(
 
 /// The watch of the session's faces its connectivity hub is told through: the hub, borrowed with
 /// nothing counted, since the engine that keeps it lets no copy of its sinks outlive it
-/// (`SessionEngine::keep_abi_value`).
+/// (`wz_capi_port::SessionApi::keep_abi_value`).
 #[cfg(feature = "connectivity")]
 fn hub_watch(hub: &Connectivity) -> FaceRowSink {
     // SAFETY: the hub is reached from any thread through its own locks, and stands while the
@@ -447,172 +388,12 @@ impl Drop for PicoSessionExt {
     fn drop(&mut self) {
         let (engine, id) = &self.watch;
         if let Ok(id) = id {
-            SessionEngine::unwatch_faces(crate::session::EngineHold::as_ref(engine), *id);
+            wz_capi_port::SessionApi::unwatch_faces(
+                crate::session::EngineHold::as_ref(engine),
+                *id,
+            );
         }
         self.close_listeners();
-    }
-}
-
-#[cfg(all(
-    test,
-    feature = "engine-tokio",
-    any(feature = "advanced", feature = "clock-source")
-))]
-mod tests {
-    use super::*;
-    #[cfg(feature = "connectivity")]
-    use std::sync::Arc;
-    #[cfg(feature = "connectivity")]
-    use wz_capi_core::faces::SharedSession;
-    #[cfg(feature = "connectivity")]
-    use wz_capi_core::runtime::runtime_impl::TokioTime;
-    use wz_node_time::node_clock::DataStamp;
-    use wz_session_core::policy::ClockQualityStamping;
-
-    const ZID: [u8; 16] = [0x2d; 16];
-
-    /// An engine that will not watch its faces, its session closed before the watch is asked,
-    /// leaves the state with that refusal, which the open answers by refusing the session. The
-    /// CONTROL is the state of an open session, which watches.
-    #[cfg(feature = "connectivity")]
-    #[test]
-    fn a_face_watch_the_engine_refuses_is_kept_for_the_open_to_answer() {
-        let policy = SessionPolicy::defaults();
-        assert_eq!(ext_under(policy).face_watch_refused(), None, "CONTROL");
-        let shared = Arc::new(
-            SharedSession::new(TokioTime::new(), ZID.into(), policy).expect("test host entropy"),
-        );
-        shared
-            .closed_latch()
-            .store(true, core::sync::atomic::Ordering::SeqCst);
-        let ext = PicoSessionExt::new(
-            WhatAmI::Peer,
-            &ZID,
-            policy,
-            SessionLimits::defaults(),
-            &shared.as_engine(),
-        )
-        .expect("the test's heap");
-        assert_eq!(
-            ext.face_watch_refused(),
-            Some(wz_capi_port::Refusal::Closed)
-        );
-    }
-
-    /// The session's pico state under `policy`, as its open makes it.
-    fn ext_under(policy: SessionPolicy) -> PicoSessionExt {
-        #[cfg(feature = "connectivity")]
-        {
-            let shared = Arc::new(
-                SharedSession::new(TokioTime::new(), ZID.into(), policy)
-                    .expect("test host entropy"),
-            );
-            PicoSessionExt::new(
-                WhatAmI::Peer,
-                &ZID,
-                policy,
-                SessionLimits::defaults(),
-                &shared.as_engine(),
-            )
-            .expect("the test's heap")
-        }
-        #[cfg(not(feature = "connectivity"))]
-        {
-            PicoSessionExt::new(WhatAmI::Peer, &ZID, policy, SessionLimits::defaults())
-                .expect("the test's heap")
-        }
-    }
-
-    /// The session holds the keys its doors judge to the gate of the `outbound-key-canon` value
-    /// of the snapshot its open resolved: the canon gate where it is on, none where it is off, and
-    /// none in a build without the gate, whose domain holds off alone. Turned red by a gate read
-    /// from the build alone.
-    #[test]
-    fn the_session_holds_its_keys_to_the_gate_its_snapshot_states() {
-        use wz_session_core::policy::OutboundKeyCanon;
-        for value in [OutboundKeyCanon::Off, OutboundKeyCanon::On] {
-            let mut policy = SessionPolicy::defaults();
-            if policy.select_outbound_key_canon(value).is_err() {
-                assert_eq!(
-                    (value, cfg!(feature = "outbound-key-canon")),
-                    (OutboundKeyCanon::On, false),
-                    "only a build without the capability refuses, and only on"
-                );
-                continue;
-            }
-            let gate = ext_under(policy).key_gate();
-            assert_eq!(
-                gate,
-                if value == OutboundKeyCanon::On {
-                    OutboundKeyGate::Canon
-                } else {
-                    OutboundKeyGate::AsHeld
-                }
-            );
-            assert_eq!(gate.judges(), value == OutboundKeyCanon::On);
-        }
-    }
-
-    /// The session keeps the sweep of its advanced subscribers' sources by the
-    /// `advanced-source-retention` value of the snapshot its open resolved. Turned red by a state
-    /// that sweeps whatever the snapshot says.
-    #[cfg(feature = "advanced")]
-    #[test]
-    fn the_session_sweeps_its_subscribers_sources_by_its_snapshot() {
-        use wz_session_core::policy::AdvancedSourceRetention;
-        for value in [AdvancedSourceRetention::Off, AdvancedSourceRetention::On] {
-            let mut policy = SessionPolicy::defaults();
-            if policy.select_advanced_source_retention(value).is_err() {
-                assert_eq!(
-                    (value, cfg!(feature = "advanced-source-retention")),
-                    (AdvancedSourceRetention::On, false),
-                    "only a build without the capability refuses, and only on"
-                );
-                continue;
-            }
-            assert_eq!(
-                ext_under(policy).sweeps_sources,
-                value == AdvancedSourceRetention::On
-            );
-        }
-    }
-
-    /// The session holds a node clock by the `advanced-node-clock` value of the snapshot its open
-    /// resolved (or by a registrable clock), and that clock stamps by the snapshot's
-    /// `clock-quality-stamping` value: no reference is reported for it, so it withholds the stamp
-    /// of data exactly when the value is `trusted-only`. A session that holds none withholds
-    /// nothing. Turned red by a clock held whatever `advanced-node-clock` says
-    /// (`holds_node_clock`).
-    #[test]
-    fn the_sessions_clock_stamps_by_the_snapshot_it_is_handed() {
-        use wz_session_core::policy::AdvancedNodeClock;
-        let mut built = 0;
-        for clock in [AdvancedNodeClock::Off, AdvancedNodeClock::On] {
-            for value in [
-                ClockQualityStamping::Always,
-                ClockQualityStamping::TrustedOnly,
-            ] {
-                let mut policy = SessionPolicy::defaults();
-                if policy.select_clock_quality_stamping(value).is_err()
-                    || policy.select_advanced_node_clock(clock).is_err()
-                {
-                    continue;
-                }
-                let held = clock == AdvancedNodeClock::On || cfg!(feature = "clock-source");
-                assert_eq!(holds_node_clock(&policy), held, "{}", clock.id());
-                let ext = ext_under(policy);
-                assert_eq!(ext.clock.hlc.is_stamping(), held, "{}", clock.id());
-                assert_eq!(
-                    ext.clock.hlc.data_stamp() == DataStamp::Withheld,
-                    held && value == ClockQualityStamping::TrustedOnly,
-                    "{} {}",
-                    clock.id(),
-                    value.id()
-                );
-                built += 1;
-            }
-        }
-        assert!(built >= 1, "the build's domain holds at least its default");
     }
 }
 

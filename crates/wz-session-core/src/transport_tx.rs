@@ -1174,7 +1174,7 @@ impl<W: crate::runtime_cell::WordCell> LentRecord<W> {
 
     /// Clear the record, with the slot it held.
     pub(crate) fn take(&self) -> Option<crate::link::TxSlot> {
-        // The word is a `u32` name plus one (`Self::word_of`), so the name fits.
+        // The word is a `u32` name plus one, so the name fits.
         let held = self
             .slot
             .load(core::sync::atomic::Ordering::Relaxed)

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::lodge::Strong;
-use wz_capi_port::{Refusal, ReplyCallback, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{Refusal, ReplyCallback, SessionApi, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;

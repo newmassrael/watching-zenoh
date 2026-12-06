@@ -23,7 +23,9 @@ use wz_session_core::transport_mode::UnsupportedCapability;
 use wz_session_core::WhatAmI;
 
 use crate::arena::{admitted_faces, admitted_handshakes, ArenaRefused};
-use crate::{ClockMovesWord, CoopConfig, DialSet, OpenPersistence, OpenRetry, PaceRule};
+use crate::{
+    ClockMovesWord, CoopConfig, DialSet, LeaseBesideRead, OpenPersistence, OpenRetry, PaceRule,
+};
 
 /// This engine, as a plan is read for it: what its build carries, stated from its own features.
 pub enum CoopBuild {}
@@ -47,12 +49,14 @@ impl EngineBuild for CoopBuild {
         // The RSA identity the plan reads becomes the session's public-key authentication
         // (`PlannedOpen::of`).
         auth_pubkey: cfg!(feature = "auth-pubkey"),
+        // The shared memory `transport/shared_memory/enabled` asks for becomes the session's
+        // (`PlannedOpen::of`), whose open makes its auth segment, as the tokio engine's does.
+        shared_memory: cfg!(feature = "transport-shm"),
         // What follows is the zenoh-c ABI's default the engine does not take from a document yet
         // (docs/design/tokio-engine-exit.md, T4): each is refused by the key that asks for it.
         multicast_compression: false,
         tls: false,
         interceptors: false,
-        shared_memory: false,
     };
 }
 
@@ -71,6 +75,9 @@ pub struct CoopChoices {
     pub reply_keys: ReplyKeyDialect,
     /// The program's word that a clock it moves has moved on ([`CoopConfig::clock_moves`]).
     pub clock_moves: Option<ClockMovesWord>,
+    /// Whether the session's keep-alives are sent beside the read
+    /// ([`CoopConfig::lease_beside_read`]): the ABI's contract, which no document states.
+    pub lease_beside_read: Option<LeaseBesideRead>,
 }
 
 /// A plan made into what this engine opens: the session's config, the policies its machines run
@@ -219,6 +226,7 @@ impl PlannedOpen {
             // A plan read for a build without it that stated one of its keys was refused by the key.
             #[cfg(not(feature = "auth-usrpwd"))]
             usrpwd: None,
+            lease_beside_read: choices.lease_beside_read,
             // The identity the document's `transport/auth/pubkey` names.
             #[cfg(feature = "auth-pubkey")]
             pubkey: plan.auth.as_ref().and_then(pubkey_of),
@@ -232,6 +240,14 @@ impl PlannedOpen {
             // A plan read for a build without it that asked for more than one was refused above.
             #[cfg(not(feature = "transport-multilink"))]
             max_links: None,
+            // The shared memory `transport/shared_memory/enabled` asks for, on by default upstream,
+            // read through the process's reader.
+            #[cfg(feature = "transport-shm")]
+            shared_memory: plan.shm.enabled.then(crate::SessionShm::of_process),
+            // A build without it reads the keys and does nothing with them, as upstream's built
+            // without shared memory does.
+            #[cfg(not(feature = "transport-shm"))]
+            shared_memory: None,
         };
         Ok(Self {
             config,
@@ -353,6 +369,7 @@ mod tests {
             initial_interest: true,
             reply_keys: ReplyKeyDialect::Zenoh,
             clock_moves: None,
+            lease_beside_read: None,
         }
     }
 
@@ -403,6 +420,29 @@ mod tests {
         assert!(config.listen.is_empty());
         assert_eq!(config.idle_wait_ms, 7, "the ABI's choice");
         assert!(config.initial_interest, "the ABI's choice");
+    }
+
+    /// The ABI's choice of where the keep-alives go reaches the config as it was made, and no
+    /// document moves it: a choice of none leaves them to the read. Turned red by a factory that
+    /// drops the choice or states one of its own.
+    #[test]
+    fn the_abis_choice_of_the_keep_alives_reaches_the_config() {
+        let left = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
+        assert_eq!(left.config.lease_beside_read, None);
+        #[cfg(feature = "lease-beside-read")]
+        {
+            let plan = plan(r#"{ mode: "client" }"#, Some("client"), ROUTER)
+                .expect("a document this engine reads");
+            let beside = PlannedOpen::of(
+                plan,
+                CoopChoices {
+                    lease_beside_read: Some(LeaseBesideRead),
+                    ..choices()
+                },
+            )
+            .expect("a plan this engine opens");
+            assert_eq!(beside.config.lease_beside_read, Some(LeaseBesideRead));
+        }
     }
 
     #[test]
@@ -657,6 +697,42 @@ mod tests {
                 feature: "transport-multilink",
             }))
         );
+    }
+
+    /// A document that states nothing of shared memory, or turns it on, has each link of the
+    /// session offer it, as upstream's default is on, and one that turns it off offers none.
+    /// Turned red by a factory that leaves the key out.
+    #[cfg(feature = "transport-shm")]
+    #[test]
+    fn the_documents_shared_memory_is_the_sessions() {
+        let offers = |document| {
+            opened(document, Some("client"), ROUTER)
+                .config
+                .shared_memory
+                .is_some()
+        };
+        assert!(offers(r#"{ mode: "client" }"#), "upstream's default is on");
+        assert!(offers(
+            r#"{ mode: "client", transport: { shared_memory: { enabled: true } } }"#
+        ));
+        assert!(!offers(
+            r#"{ mode: "client", transport: { shared_memory: { enabled: false } } }"#
+        ));
+    }
+
+    /// A build without `transport-shm` opens a document that turns shared memory on, with none, as
+    /// upstream's built without it reads the key and does nothing with it. Turned red by a factory
+    /// that refuses the key, or a build that states it carries shared memory without carrying it.
+    #[cfg(not(feature = "transport-shm"))]
+    #[test]
+    fn a_build_without_shared_memory_opens_a_document_that_asks_for_it_without_it() {
+        let open = opened(
+            r#"{ mode: "client", transport: { shared_memory: { enabled: true } } }"#,
+            Some("client"),
+            ROUTER,
+        );
+        assert!(open.config.shared_memory.is_none());
+        assert!(!CoopBuild::CARRIES.shared_memory);
     }
 
     #[test]

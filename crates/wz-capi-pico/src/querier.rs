@@ -46,9 +46,7 @@ use core::ffi::{c_char, c_void};
 use core::ptr::NonNull;
 
 use wz_capi_port::{FilterPlane, GetsOwner};
-// The cooperative engine is its own type, so its operations are the trait's methods in scope; the
-// tokio engine is a trait object, whose methods need no import.
-#[cfg(not(feature = "engine-tokio"))]
+// The cooperative engine is its own type, so its operations are the trait's methods in scope.
 use wz_capi_port::SessionApi as _;
 use wz_session_core::session_tables::KEY_LOAN_WORDS;
 
@@ -63,9 +61,6 @@ use crate::matching::{
 };
 use crate::option_defaults::{write_defaults, Defaults};
 use crate::option_fields::field_at;
-// A build of one engine calls the engine through its own type, so the port's trait is in scope.
-#[cfg(not(feature = "engine-tokio"))]
-use crate::prelude::*;
 use crate::reply_keyexpr::z_reply_keyexpr_t;
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{z_loaned_session_t, EngineHold};
@@ -850,7 +845,7 @@ mod tests {
 }
 
 /// A querier's handle, written whole into its block, on a session of the cooperative engine.
-#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+#[cfg(all(test, feature = "peer"))]
 mod handle_tests {
     use super::*;
     use crate::session::{

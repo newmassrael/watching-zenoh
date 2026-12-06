@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_capi_port::{
-    EntityRow, FilterId, FilterPlane, MatchingSink, Refusal, SessionDrive, SessionEngine,
+    EntityRow, FilterId, FilterPlane, MatchingSink, Refusal, SessionApi, SessionDrive,
     SubscriberSink, WireKey,
 };
 use wz_session_core::declare_form::InterestAsk;

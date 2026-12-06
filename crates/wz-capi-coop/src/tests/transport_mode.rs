@@ -19,7 +19,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 
 #[cfg(all(feature = "listen", feature = "connectivity"))]
-use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{SessionApi, SubscriberSink, WireKey};
 #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
 use wz_session_core::transport_mode::{TransportMode, UnsupportedCapability};
 #[cfg(all(feature = "listen", feature = "connectivity"))]

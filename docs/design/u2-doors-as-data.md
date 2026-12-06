@@ -114,18 +114,18 @@ by every thread with no lock).
 | **D2** | declare: filtered entities | `z_declare_publisher`, `z_declare_querier`, the matching listener doors | `FilteredFacts` (the filter's plane, the interest rule, the place) | D1; U1 K1 for the place to be the row's handle | -1,500 to -2,500 |
 | **W1** | write and reply | `z_put`, `z_delete`, `z_publisher_put`, `z_publisher_delete`, `z_query_reply`, `_del`, `_err` | `SendFacts`: the options struct's field table (encoding, attachment, timestamp, source info, QoS, each `offset_of!` or absent) and its moved fields | U1 P1 (the core's inherent put and reply); the option-field reader gate taught the table form (section 6) | -2,500 to -3,500 |
 | **G1** | get | `z_get`, `z_get_with_parameters_substr`, `zext_get`, `z_querier_get`, `_with_parameters_substr`, `z_liveliness_get` | `GetFacts` (the options' field table and moved fields, from-session or from-querier) | U1 P1, U6 (the get a row with its legs) | -6,000 to -8,000 |
-| **A1** | accessors | `z_sample_*`, `z_query_*`, `z_reply_*` fields, `z_*_keyexpr`, `z_*_id` | `FieldFacts` (the marshal's or the row's offset, the field's view kind) | none for the marshal fields; U1 K3 for a row's | -1,000 to -1,500 |
-| **K1** | key expressions | the composition and kept-key doors (`z_keyexpr_concat`, `_join`, `z_declare_keyexpr`, `z_keyexpr_clone`) | the key arena's operations (core) | U1 (the key arena the bytes column of the rows) | -2,000 to -2,500 |
+| **A1** | accessors | `z_sample_*`, `z_query_*`, `z_reply_*` fields, `z_*_keyexpr`, `z_*_id` | closed by measurement (4.3): each is already a load or a jump | none | 0 |
+| **K1** | key expressions | the owned key and every door that makes or reads one (`z_declare_keyexpr`, the clone, the constructors, `z_keyexpr_concat`, `_join`, the drop) | the six words of the owned key (4.4) and the engine's declaration found by its block | nothing: the key arena is laid out at the open already | -1,500 to -2,500 |
 | **O1** | options defaults | the `*_options_default` doors | the same field table W1 and G1 read, so a default and a read cannot disagree | W1 | about 0 (already under zenoh-pico) |
 | **S1, S2** | the open, the scout | `z_open`, `z_scout` | not families: one door each, as in zenoh-pico; their session work goes to U1 R1 (the open a region plan) and B12 (the window in the core) | U1 R1, B12 | -8,000 to -10,000 |
 | **X1** | the callback table | every door that enters it | the row's callback (P11) | U1 S1 | -1,500 to -2,000 |
 | | the port's bodies in doors | | deleted with the port trait | U1 P1 | -3,000 to -3,800 |
 
-Sum of the ranges: -28,300 to -38,400 of the doors area, about the plan's -35,000; the advanced doors are not
+Sum of the ranges: -26,800 to -36,900 of the doors area, about the plan's -35,000; the advanced doors are not
 in it (advanced-as-kind D and U4 price them). The order is R1 now (the generator and its proof); D1 once
 int-1130a is merged, because E5's request is the core call and only its receiver changes when U1 P1 lands
 (`u1-one-session-core.md` 3.5: "named as the port's are now so the doors' diff is the receiver alone"); A1
-for the marshal fields beside D1; then W1, G1, D2, K1 behind U1's P1 and K steps; S1, S2 and X1 are U1's own
+was read and needs no step (4.3); K1 waits on nothing (4.4); then W1, G1, D2 behind U1's P1 and K steps; S1, S2 and X1 are U1's own
 deletions read in this area.
 
 ### 4.1 R1, the retire family, read to the line
@@ -211,6 +211,86 @@ What D1 leaves to other steps:
 - The doors' bytes this step moved are measured by `nm` when the lane lands, against the estimate in
   section 4.
 
+### 4.3 A1, closed by measurement
+
+The accessors were read by their symbols' bytes in the client image (`pico-client-coop-nostd`, built from
+93bd1fdaff, `nm --size-sort`) before any family was written for them. Twenty accessor exports
+(`z_sample_*`, `z_source_info_id`, `z_timestamp_id`, `z_publisher_keyexpr`, `z_subscriber_keyexpr`)
+come to 470 B: nineteen are 4 to 35 B each, a load of the marshal's field and a return, or a jump to the
+type's shared body (`z_sample_loan` and its kin, 12 B). A family export is the facts' address and a jump,
+12 to 17 B on the ownership family (section 3), so a row per accessor would be no smaller than the
+accessor it replaced, and the facts table would be added to the image. No step is written for them.
+
+The one accessor over 40 B is `z_subscriber_keyexpr` (140 B), which reads the key the subscriber's row
+holds through the session. Its body is the session's lookup of the row's key, which shrinks with the
+engine's key bodies (K1b, 4.4) rather than with a field table. The `z_view_keyexpr_*` constructors (4 to 20 B)
+are not accessors and are as small.
+
+### 4.4 K1, read to the line
+
+Read in the client image (`pico-client-coop-nostd`, `nm --size-sort`, built at the coordinator's tree of
+2026-12-06): the doors' key bodies come to about 6,800 B (`lent_of` 1,192, `store_canonized` 920,
+`key_from` 914, `z_declare_keyexpr` 709, `DeclaredKeyexpr::kept_with` 608, `judge_canon` 496,
+`key_compose` 330, `store_owned_keyexpr` 181, `WireDeclaration::held` 178, `KeyText::owned` and
+`::kept` 281, the drops 223, the rest under 150 each); the engine's declaration about 2,700 B
+(`SessionTables::declare_keyexpr_on` monomorphized for the engine's id rule 1,210, `acquire_keyexpr_on`
+364, `SessionKeys::key` 350, the hold's release 466 and retain 206, the row lookups 424); the arena's
+own bodies about 1,100 B.
+
+What the doors still carry that no fact of the key asks for:
+
+1. A key the program owns lies in a box of the heap, or for a declared one in a slot of the process's
+   pool of kind 13, behind word 3 of its six words, and words 4 and 5 are padding. zenoh-pico's owned
+   key is its own 48 bytes (`vendor/zenoh-pico/include/zenoh-pico/session/keyexpr.h` @
+   `} _z_declared_keyexpr_t;`), and nothing in wz's key needs a place apart: it holds no pointer to
+   itself, so a program that copies the struct moves it whole.
+2. The declaration a key holds keeps its id, how many bytes it covers and its links beside the address
+   of its row's count, though the row's head holds each of them where the count is: every holder keeps
+   a copy of facts that never change while it holds the row.
+3. The text keeps its block's place (`HeldKey::at`) beside its address, though a block lies a header's
+   bytes before its text in its arena, which can say the one from the other.
+4. `KeyText::engine`, `WireDeclaration::{taken, engine_at, with_engine, is_on}` and `key_arena`'s
+   `Option` keep the shape of a second engine reached as a trait object, which the library no longer
+   builds (`crate::session::Engine` is the cooperative engine alone).
+
+**K1a: the owned key is its six words.** `DeclaredKeyexpr` is laid out over `z_owned_keyexpr_t`:
+
+| word | what it holds |
+|---|---|
+| 0, 1 | the text, start and length (`HeldKey`, these two words): a block of the session's key arena, or a copy of its own |
+| 2 | the address of the declaration's facts at the head of its row (`KeyexprFacts`: its count, its id, its links), the proof marks in the two low bits as now |
+| 3 | the engine the text and the declaration lie in (one `EngineHold`), null for a key made with no session or after its session closed |
+| 4 | how many bytes of the key the declaration covers, `0` for none |
+| 5 | the declaration's row (its handle, whose generation the count is checked against), `0` for a hold that holds nothing |
+
+So a loan of a kept key is the key: slot 3 of a loan is null for a view, the row's words tagged for an
+entity's, and an engine's address, untagged, for a kept key, whose words 4 and 5 are read where the
+loan points. No box, no pool of kind 13 (the `keyexprs` count of `zext_object_pool_counts_t` stays in
+the struct, of no effect, as the counts of the kinds before it that left the pools); `z_declare_keyexpr`,
+the clone, the constructors and the compositions write the words where the program's struct lies. The
+arena gives back a held text's block by the text's address (`KeysLocked::adopt_text`), so `HeldKey` is
+the two words of the loan. `KeyexprHead` begins with `KeyexprFacts` (`#[repr(C)]`), so a holder reads
+the id and the links at the row's address with no lock, where it already takes and gives back its holds.
+
+One reading changes: a key whose hold holds nothing (copied after its declaration was retracted, or made
+of a key whose session closed) names no declaration on the wire and goes whole, where it named the id the
+declaration had; that id may name another declaration by then. The rest reads as before, and the tests
+of `keyexpr.rs`, `held_keys.rs` and `process_pool.rs` that name the box or the pool are rewritten to
+the words.
+
+**K1b: the declaration found by its block.** The text of a key lies once in a session whatever holds it:
+the arena keeps one block per text, which a declaration's row, an entity's row and an object's `HeldKey`
+share. Their counts are apart because they count different things: the block's holders hold the text, the
+row's hold the declaration, and an entity that holds the text keeps no declaration standing. So the
+three holders are one table of texts and one of declarations, and K1b makes the second found through the
+first: `declare_keyexpr_on` holds the text first and finds a standing declaration by its block's address,
+with no second compare of the text, and takes the id rule (the shared dictionary or none) as a value,
+not a closure each engine monomorphizes. It is read to the line on K1a's tree and measured there; its
+estimate is the engine's 2,700 B less what the walk and the closure carry.
+
+Estimate: K1a -1,000 to -1,600 (the box and the pool's paths, the store, the copied facts, the second
+engine's shape); K1b -500 to -900.
+
 ## 5. What stays hand-written, and why
 
 - **The header** (`include/wz_capi_pico.h`) and the layout pins (`csrc/pico_layout_pins.c`, the
@@ -249,11 +329,58 @@ Each step deletes the bodies it replaces in its own commit and adds the tests na
 | U2-0 | this note | |
 | R1 | `refactor(capi-pico)`: the entity retire doors as rows of one body | `abi::tests::a_retire_row_lets_its_handle_go_once_and_answers_ok` (a generated row that calls anything but `obj_drop` with its own type's facts, frees twice, leaves the padding, or answers another code reds it); `abi::tests::every_retired_entity_names_its_release` (an entity type whose facts go back to `None` reds it: its undeclaration would answer `Z_OK` and retract nothing); the existing `obj_drop_frees_once_and_leaves_the_block_null`, `connectivity::tests::an_undeclared_null_listener_is_a_success` and the doors' round trips (`tests/it/files/pubsub_roundtrip.rs`'s self-undeclare leg, `matching_listener_release.rs`, `connectivity_events.rs`) |
 | D1 | `refactor(capi-pico)`: the entity kinds of the declare family as facts | `door::tests`: one body over two facts rows declares each with its own `OwnPrefix` and announce rule (a body that reads either from the wrong row reds it); the declare round trips |
-| A1 | `refactor(capi-pico)`: a marshal's fields read by one body per view kind | `pubsub::tests` over a marshal filled with `0xAA`: each row reads its own offset |
-| W1, G1, D2, K1 | after U1 P1 and K | written with U1's steps |
+| A1 | none: closed by measurement (4.3) | |
+| K1a | `refactor(capi-pico)`: the owned key is its six words | `keyexpr::tests`: a declared key, its clone and a join each read back their text, name the declaration on the wire and give the declaration back with the last of them (a word read from the wrong place, a hold not taken or given back twice reds it); a key copied after its declaration went goes whole; `process_pool::tests` with no pool of kind 13; the doors' round trips |
+| K1b | `refactor(session-core)`: a declaration found by its text's block | `session_tables::tests`: a key declared twice holds one row, one declared on another set holds its own, and one whose row was retracted is declared apart (a find by text that no longer compares the block reds it) |
+| W1, G1, D2 | after U1 P1 and K | written with U1's steps |
 
 What to measure for R1: the twin's doors area and the client's (the client has the subscriber, publisher
 and their undeclares), the exports named in 4.1 and `obj_drop`, the image's `.rodata`.
+
+### 7.1 K1, read by measurement
+
+K1 was split in two. K1a makes the owned key six words long. It is `c56f12db05`; the branch that
+carries it ends at `219d5e9f6c`. K1b would find a declaration by the block that holds its text, not by
+the text itself. The main session measured the key symbols of K1a against its merge base `65b5d2c788`.
+The symbols counted are the declare path, `mint_expr`, the lent keys' `shared`, the session keys'
+`key` and every symbol whose name has `keyexpr` in it:
+
+| image | merge base | K1a | delta |
+|---|---|---|---|
+| `pico-client-coop-nostd` | 19,817 | 19,540 | -277 |
+| `pico-api-coop-nostd` | 20,601 | 20,329 | -272 |
+
+K1a's own bodies account for the delta. The holder types (`held`, `owned`, `kept`) are gone, and so is
+`store_owned_keyexpr`. In their place come `hold_shared`, `kept_text` and `owned_text`, and
+`z_undeclare_keyexpr` grows to take its row's release.
+
+K1b is closed, not taken, for two reasons:
+
+- The bytes K1b was written for are not in the images. The plan was to merge the monomorphised copies
+  of `declare_keyexpr_on` once the id rule became a value. Each image has one copy (1,209 and 1,233
+  bytes), and `mint_expr` has no symbol of its own because it is inlined. With no copies to merge,
+  K1b saves no bytes.
+- The large key bodies left are the size of one body, not the number of copies: `declare_keyexpr_on`,
+  `lent_of`, `acquire_keyexpr_on`, `kept_with` and `z_declare_keyexpr`. A step on the declare
+  path's own structure reaches them; K1b does not.
+
+Should the same text be held in two blocks? `KeySpace::key` makes a new block without looking for one
+that already holds the text. Only `KeySpace::kept`, which `shared` calls first, shares a block. So two
+blocks with the same text happen: a pending get's key is made by `key`, and a declaration of the same
+text shares that block or makes its own. The current code has no path that goes wrong with two such
+blocks, for three reasons:
+
+- Each block counts its own holders. `ArenaBytes`'s clone and drop act on that block's count, and
+  `release` gives that block back alone.
+- Every comparison of keys is by text. `KeyRef`'s equality compares `as_str`, and
+  `declare_keyexpr_on` finds a declaration by its text and its links.
+- `kept` walks every held block and shares the first whose bytes equal the text. That block's
+  holders read the same bytes either way.
+
+The cost is only the bytes of the second block, which `used` counts and the arena's bound refuses like
+any other block. The one thing that would go wrong with two blocks is a find by block identity, which is
+K1b's own find: a declaration whose text lies in the other block would be missed and declared apart
+under a new id. This is a further reason not to take K1b. It is not a fault of the current code.
 
 ## 8. Interlocks
 
@@ -274,5 +401,5 @@ and their undeclares), the exports named in 4.1 and `obj_drop`, the image's `.ro
   steps' are estimates from the bodies named, each to be read on the main session's explain at its SHA.
 - That R1 moves the doors area much: its value is the generator and the order of the drop, a few hundred
   bytes; the family's bytes are D1 onward, and most of them wait on U1.
-- That the sum reaches the plan's -35,000 without U1: W1, G1, D2, K1, S1, S2 and X1 are written on U1's
+- That the sum reaches the plan's -35,000 without U1: W1, G1, D2, S1, S2 and X1 are written on U1's
   structure.

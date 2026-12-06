@@ -51,26 +51,10 @@ mod posix_host {
     }
 
     /// The links `S` with links over the host's ttys beside them, which `serial/` locators are
-    /// dialled and listened on with.
+    /// dialled and listened on with, the line each holds, and the composer, set as zenoh-pico's
+    /// POSIX tty sets a line: the engine's, as every ABI composes them.
     #[cfg(feature = "transport-link-serial")]
-    pub(crate) type WithSerial<S> =
-        wz_runtime_posix::serial::PosixSerialLinks<S, wz_capi_coop::LinkCount>;
-
-    /// The line a `serial/` link of [`WithSerial`] holds, in the place of the links it wraps.
-    #[cfg(feature = "transport-link-serial")]
-    pub(crate) type SerialStream =
-        wz_runtime_posix::serial::PosixSerialStream<wz_capi_coop::LinkCount>;
-
-    /// `links`, and links over the host's ttys beside them, set as zenoh-pico's POSIX tty sets a
-    /// line.
-    #[cfg(feature = "transport-link-serial")]
-    pub(crate) fn with_serial<S>(links: S) -> WithSerial<S> {
-        wz_runtime_posix::serial::PosixSerialLinks::<()>::new(
-            (),
-            wz_runtime_posix::serial::PosixSerialOpen,
-        )
-        .counted_by::<wz_capi_coop::LinkCount, S>(links)
-    }
+    pub(crate) use wz_capi_coop::host_serial::{with_serial, SerialStream, WithSerial};
 
     /// The links `S` with WebSocket links over the host's TCP beside them, which `ws/` locators
     /// are dialled and listened on with.
@@ -173,7 +157,7 @@ mod posix_host {
     pub(crate) type Datagram = wz_runtime_posix::net::PosixUdpSocket;
 
     /// The socket a scouting window asks each interface by and a group is joined on.
-    #[cfg(all(feature = "scout", not(feature = "engine-tokio")))]
+    #[cfg(feature = "scout")]
     pub(crate) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
 }
 
@@ -273,7 +257,7 @@ mod windows_host {
     pub(crate) type Datagram = wz_runtime_posix::windows::net::WindowsUdpSocket;
 
     /// The socket a scouting window asks each interface by and a group is joined on.
-    #[cfg(all(feature = "scout", not(feature = "engine-tokio")))]
+    #[cfg(feature = "scout")]
     pub(crate) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
 }
 
@@ -295,11 +279,7 @@ compile_error!(
      sockets there and a module of its own in src/coop_host.rs"
 );
 
-#[cfg(all(
-    feature = "os-zephyr",
-    not(feature = "os-host"),
-    not(feature = "engine-tokio")
-))]
+#[cfg(all(feature = "os-zephyr", not(feature = "os-host")))]
 mod zephyr_host {
     /// The kernel's tick rate as the image's build states it (`CONFIG_SYS_CLOCK_TICKS_PER_SEC`,
     /// handed to cargo by `deploy/zephyr-common/wz_zephyr_board.cmake`), so the clock is the
@@ -358,11 +338,7 @@ mod zephyr_host {
 pub(crate) use posix_host::*;
 #[cfg(all(feature = "os-host", windows))]
 pub(crate) use windows_host::*;
-#[cfg(all(
-    feature = "os-zephyr",
-    not(feature = "os-host"),
-    not(feature = "engine-tokio")
-))]
+#[cfg(all(feature = "os-zephyr", not(feature = "os-host")))]
 pub(crate) use zephyr_host::*;
 
 /// Scouting over one datagram socket of the host (`scout-mcu`), as zenoh-pico scouts where its

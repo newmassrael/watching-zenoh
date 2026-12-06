@@ -3958,6 +3958,7 @@ name = "wz-capi-coop"
 version = "0.1.0"
 dependencies = [
  "critical-section",
+ "libc",
  "portable-atomic",
  "rcgen",
  "rustls",
@@ -3977,6 +3978,7 @@ dependencies = [
  "wz-runtime-posix",
  "wz-session-core",
  "wz-session-mcu",
+ "wz-shm-host",
  "wz-tls-mbedtls",
  "wz-tls-rustls",
 ]
@@ -4024,14 +4026,13 @@ dependencies = [
  "base64",
  "getrandom 0.2.17",
  "libc",
- "tokio",
  "windows-sys 0.61.2",
  "wz-abi-stamp",
  "wz-app-frame",
  "wz-capi-coop",
- "wz-capi-core",
  "wz-capi-port",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-conformance-build",
  "wz-ext-pubsub",
  "wz-host-sync",
@@ -4321,7 +4322,6 @@ dependencies = [
  "wz-abi-stamp",
  "wz-auth",
  "wz-capi-dissect",
- "wz-capi-pico",
  "wz-capture",
  "wz-codecs",
  "wz-codegen-build",
@@ -4533,6 +4533,7 @@ dependencies = [
  "wz-admin",
  "wz-codecs",
  "wz-routing-graph",
+ "wz-runtime-core",
  "wz-session-core",
 ]
 
@@ -4560,6 +4561,7 @@ dependencies = [
  "wz-host-sync",
  "wz-runtime-core",
  "wz-session-core",
+ "wz-shm-host",
 ]
 
 [[package]]

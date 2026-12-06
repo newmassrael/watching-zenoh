@@ -814,10 +814,6 @@ pub type KeyexprHolds = u16;
 pub struct KeyexprRow<Key, Len = caps::KeyLen> {
     key: Key,
     head: KeyexprHead<Len>,
-    /// The links the declaration is told to (`link-sets`): every link for one declared on none.
-    /// A declaration on a set is a declaration of its own, apart from one of the same key on
-    /// another set or on none ([`SessionTables::declare_keyexpr_on`]).
-    links: RowLinks,
 }
 
 impl<Key, Len: crate::bounded::KeyLength> KeyexprRow<Key, Len> {
@@ -838,7 +834,7 @@ impl<Key, Len: crate::bounded::KeyLength> KeyexprRow<Key, Len> {
 
     /// The links the declaration is told to: every link for one declared on none.
     pub fn links(&self) -> RowLinks {
-        self.links
+        self.head.facts.links
     }
 }
 
@@ -870,12 +866,11 @@ impl<Key: KeyBacking, Len> KeyexprRow<Key, Len> {
 /// stale holder outliving that many declarations of one row, which only a program that retracts a
 /// key it still holds can make.
 #[derive(Debug)]
+#[repr(C)]
 pub struct KeyexprHead<Len = caps::KeyLen> {
-    /// The count of the declaration's holders, the one part of the head a holder that is not the
-    /// table touches: the same type whatever `Len` is, so a holder names it alone.
-    count: KeyexprCount,
-    /// The id the wire names the declaration by.
-    id: ExprId,
+    /// What a holder reads at the row's address, first in the head so that the address of the
+    /// count is the address of the facts whatever `Len` is ([`KeyexprCount::facts`]).
+    facts: KeyexprFacts,
     /// The length of the declared key, in bytes, in the integer of the table's policy
     /// ([`Storage::KeyLen`]).
     key_len: Len,
@@ -883,18 +878,27 @@ pub struct KeyexprHead<Len = caps::KeyLen> {
     table: usize,
 }
 
-impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
-    /// The head of a declaration of `id` on a key of `key_len` bytes in the tables at `table`. It
-    /// is held by none until the table takes its first hold at the generation of the row it was
-    /// put in ([`KeyexprCount::first_hold`]): a hold kept of the row's last declaration takes and
-    /// gives back nothing in between.
-    fn new(id: ExprId, key_len: Len, table: usize) -> Self {
-        Self {
-            count: KeyexprCount(AtomicU32::new(0)),
-            id,
-            key_len,
-            table,
-        }
+/// The facts of a declaration a holder reads at its row's address with no lock of the session: its
+/// count of holders, first, which the holder takes and gives back its hold at, then the id the wire
+/// names it by and the links it was told to. None of them changes while the row holds the
+/// declaration, so a holder keeps the address alone and reads the rest here.
+#[derive(Debug)]
+#[repr(C)]
+pub struct KeyexprFacts {
+    /// The count of the declaration's holders, the one part a holder that is not the table touches.
+    count: KeyexprCount,
+    /// The id the wire names the declaration by.
+    id: ExprId,
+    /// The links the declaration is told to (`link-sets`): every link for one declared on none.
+    /// A declaration on a set is a declaration of its own, apart from one of the same key on
+    /// another set or on none ([`SessionTables::declare_keyexpr_on`]).
+    links: RowLinks,
+}
+
+impl KeyexprFacts {
+    /// The count of the declaration's holders.
+    pub fn count(&self) -> &KeyexprCount {
+        &self.count
     }
 
     /// The id the wire names the declaration by.
@@ -902,9 +906,37 @@ impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
         self.id
     }
 
+    /// The links the declaration was told to: every link for one declared on none.
+    pub fn links(&self) -> RowLinks {
+        self.links
+    }
+}
+
+impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
+    /// The head of a declaration of `id` on a key of `key_len` bytes told to `links` in the tables
+    /// at `table`. It is held by none until the table takes its first hold at the generation of the
+    /// row it was put in ([`KeyexprCount::first_hold`]): a hold kept of the row's last declaration
+    /// takes and gives back nothing in between.
+    fn new(id: ExprId, key_len: Len, links: RowLinks, table: usize) -> Self {
+        Self {
+            facts: KeyexprFacts {
+                count: KeyexprCount(AtomicU32::new(0)),
+                id,
+                links,
+            },
+            key_len,
+            table,
+        }
+    }
+
+    /// The id the wire names the declaration by.
+    pub fn id(&self) -> ExprId {
+        self.facts.id
+    }
+
     /// Its holders now.
     pub fn holds(&self) -> KeyexprHolds {
-        self.count.holds()
+        self.facts.count.holds()
     }
 
     /// How many bytes of a key the declaration covers: the length of its own key, which every key
@@ -915,7 +947,12 @@ impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
 
     /// The count of the declaration's holders, where a holder takes and gives back its hold.
     pub fn count(&self) -> &KeyexprCount {
-        &self.count
+        &self.facts.count
+    }
+
+    /// What a holder reads at the row's address ([`KeyexprFacts`]).
+    pub fn facts(&self) -> &KeyexprFacts {
+        &self.facts
     }
 }
 
@@ -936,6 +973,16 @@ pub enum RowHoldRefused {
 }
 
 impl KeyexprCount {
+    /// The facts this count heads ([`KeyexprFacts`]), read at its address.
+    ///
+    /// # Safety
+    /// `self` is a count of a row's head, which every count is: a count is made only as the first
+    /// field of a head's facts ([`KeyexprHead`]), and each lies first in its `#[repr(C)]` struct.
+    pub unsafe fn facts(&self) -> &KeyexprFacts {
+        // SAFETY: the caller's: the count is the first field of its facts, at their address.
+        unsafe { &*core::ptr::from_ref(self).cast::<KeyexprFacts>() }
+    }
+
     /// The table's first hold of the declaration it put in `row`, at `row`'s generation.
     fn first_hold(&self, row: KeyexprHandle) {
         self.0.store(
@@ -2710,6 +2757,8 @@ pub struct Unwatched<R> {
     /// The row, for the caller to drop where it holds no lock; `None` while a call of its
     /// callback runs, whose last unpin hands it back.
     pub row: Option<R>,
+    /// The matching listener that went; `None` where a write filter went, none being left on it.
+    pub listener: Option<MatchingListenerHandle>,
     /// The id of the Interest it held last, whose Final goes on the wire.
     pub interest_final: Option<EntityId>,
     /// The id the filter that went spent, which the session's groups were asked by
@@ -3067,7 +3116,7 @@ fn release_keyexpr<P: Storage>(
 ) -> Option<ExprId> {
     let entry = keyexprs.into_entry(handle)?;
     let row = entry.get()?;
-    if !row.head.count.release() {
+    if !row.head.count().release() {
         return None;
     }
     let id = row.id();
@@ -3395,7 +3444,7 @@ fn admit_key<'a, P: Storage>(
     }
     let found = |handle: KeyexprHandle, row: &'a KeyexprRow<P::Key, P::KeyLen>| FoundDeclaration {
         handle,
-        count: &row.head.count,
+        count: row.head.count(),
     };
     let prefix = form.prefix.and_then(|prefix| {
         keyexprs
@@ -3971,8 +4020,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         } else {
             self.keyexprs()
                 .iter()
-                .find(|(_, row)| text(&row.key) == key && row.links == links)
-                .map(|(handle, row)| (handle, row, row.head.count.retain(handle)))
+                .find(|(_, row)| text(&row.key) == key && row.links() == links)
+                .map(|(handle, row)| (handle, row, row.head.count().retain(handle)))
         };
         match found {
             Some((handle, row, Ok(()))) => {
@@ -3980,7 +4029,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     handle,
                     id: row.id(),
                     new: false,
-                    count: core::ptr::from_ref(&row.head.count) as usize,
+                    count: core::ptr::from_ref(row.head.count()) as usize,
                 })
             }
             Some((_, _, Err(RowHoldRefused::Full))) => return Err(RegisterError::TableFull),
@@ -4001,18 +4050,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .into_insert_with_row(
                 KeyexprRow {
                     key: kept,
-                    head: KeyexprHead::new(id, key_len, table),
-                    links,
+                    head: KeyexprHead::new(id, key_len, links, table),
                 },
                 core::convert::identity,
             )
             .map_err(|_| RegisterError::TableFull)?;
-        row.head.count.first_hold(handle);
+        row.head.count().first_hold(handle);
         Ok(KeyexprDeclared {
             handle,
             id,
             new: true,
-            count: core::ptr::from_ref(&row.head.count) as usize,
+            count: core::ptr::from_ref(row.head.count()) as usize,
         })
     }
 
@@ -4027,7 +4075,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// holds as many as its count holds.
     pub fn retain_keyexpr(&self, handle: KeyexprHandle) -> bool {
         self.keyexpr(handle)
-            .is_some_and(|row| row.head.count.retain(handle).is_ok())
+            .is_some_and(|row| row.head.count().retain(handle).is_ok())
     }
 
     /// Whether `head` is of a row of these tables: the address its row names as its tables'
@@ -4050,7 +4098,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let id = row.id();
         // Its count goes to none first: a holder at the row's address takes no more hold of it and
         // gives its own back to the table, which finds the row gone.
-        row.head.count.retract(handle);
+        row.head.count().retract(handle);
         let _ = entry.discard();
         Some(id)
     }
@@ -4062,7 +4110,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// rows are not removed: a holder past the close still reads its count where it was.
     pub fn close_keyexpr_counts(&self) {
         for (handle, row) in self.keyexprs().iter() {
-            row.head.count.retract(handle);
+            row.head.count().retract(handle);
         }
     }
 
@@ -4559,7 +4607,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         match row.table {
             DeclaredTable::Keyexprs => KeyexprHandle::from_bits(row.row)
                 .and_then(|handle| self.keyexpr(handle))
-                .map_or(RowLinks::ANY, |found| found.links),
+                .map_or(RowLinks::ANY, KeyexprRow::links),
             DeclaredTable::Interests => row
                 .handle::<kind::WriteFilter>()
                 .and_then(|handle| self.kept_write_filter(handle))
@@ -4924,14 +4972,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: WriteFilterHandle,
         mut each: impl FnMut(MatchingListenerHandle, Removal<Matching<F>>),
     ) -> Option<FilterUnwatched> {
-        let (interest_final, spent, own) = {
-            let row = self.kept_write_filter(handle)?;
-            let interest_final = match row.named {
-                FilterName::Asks(held) => Some(held.id),
-                FilterName::Spent(_) | FilterName::Quiet => None,
-            };
-            (interest_final, row.named.spent(), row.own)
-        };
+        self.kept_write_filter(handle)?;
         let mut cursor = 0usize;
         while let Some((listener, owned)) = self
             .kept_matching()
@@ -4944,6 +4985,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 }
             }
         }
+        self.discard_write_filter(handle)
+    }
+
+    /// Undeclare the write filter `handle` names, of whose listeners none is left: its row
+    /// dropped where it lies, and the row's hold of the declaration its key is named by handed to
+    /// the caller ([`FilterUnwatched::held`]).
+    fn discard_write_filter(&mut self, handle: WriteFilterHandle) -> Option<FilterUnwatched> {
+        let (interest_final, spent, own) = {
+            let row = self.kept_write_filter(handle)?;
+            let interest_final = match row.named {
+                FilterName::Asks(held) => Some(held.id),
+                FilterName::Spent(_) | FilterName::Quiet => None,
+            };
+            (interest_final, row.named.spent(), row.own)
+        };
         // Its key is the arena's and its drop no program's, so it goes where it lies, with no copy
         // of the row moved out to be dropped by the caller under the same lock.
         self.kept_write_filters_mut()?.discard(handle)?;
@@ -5041,7 +5097,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 interest: filter.interest,
             }),
             Err(refused) => {
-                let _ = self.undeclare_write_filter_quietly(filter.handle);
+                let _ = self.discard_write_filter(filter.handle);
                 Err(refused)
             }
         }
@@ -5070,7 +5126,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// filter, which ends none, and for a row that stands no more.
     pub fn ending_filter(&self, what: WatchedRow) -> Option<WriteFilterHandle> {
         match what {
-            WatchedRow::Filter(handle) => self.kept_write_filter(handle).map(|_| handle),
+            // A filter a listener is declared on stands while the unwatch takes the listener.
+            WatchedRow::Filter(handle) => (self.kept_write_filter(handle).is_some()
+                && self.listener_on(handle).is_none())
+            .then_some(handle),
             WatchedRow::Listener(handle) => {
                 let row = self.kept_matching_listener(handle)?;
                 row.owns_filter().then_some(row.filter)
@@ -5079,22 +5138,40 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Undeclare the write filter or the matching listener `what` names, as its own undeclaration
-    /// does ([`Self::undeclare_write_filter_quietly`], [`Self::undeclare_matching_listener`]):
-    /// one answer for both, so one body ends either. A filter hands back no row of its own, its
+    /// does ([`Self::undeclare_write_filter`], [`Self::undeclare_matching_listener`]): one answer
+    /// for both, so one body ends either. A filter's unwatch takes the listeners declared on it
+    /// first, one a call, each handed back as its own unwatch hands it, so its callback is let go
+    /// of by the caller, and the filter once none is left, which hands back no row of its own, its
     /// row dropped where it lies; a listener's filter holds no declaration of its key.
     pub fn unwatch(&mut self, what: WatchedRow) -> Option<Unwatched<Matching<F>>> {
-        match what {
-            WatchedRow::Filter(handle) => {
-                self.undeclare_write_filter_quietly(handle)
-                    .map(|gone| Unwatched {
+        let listener = match what {
+            WatchedRow::Listener(handle) => handle,
+            WatchedRow::Filter(handle) => match self.listener_on(handle) {
+                Some(listener) => listener,
+                None => {
+                    return self.discard_write_filter(handle).map(|gone| Unwatched {
                         row: None,
+                        listener: None,
                         interest_final: gone.interest_final,
                         spent: gone.spent,
                         held: gone.held,
-                    })
-            }
-            WatchedRow::Listener(handle) => self.undeclare_matching_listener(handle),
+                    });
+                }
+            },
+        };
+        self.undeclare_matching_listener(listener)
+    }
+
+    /// A matching listener declared on the write filter `filter`, the first its table holds;
+    /// none for a filter whose row counts none, or that the tables do not hold.
+    fn listener_on(&self, filter: WriteFilterHandle) -> Option<MatchingListenerHandle> {
+        if self.kept_write_filter(filter)?.listeners == 0 {
+            return None;
         }
+        self.kept_matching()?
+            .iter()
+            .find(|(_, row)| row.filter == filter)
+            .map(|(handle, _)| handle)
     }
 
     /// Undeclare the matching listener `handle` names: its row when no call of it runs, else none,
@@ -5110,14 +5187,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             (row.filter, row.owns_filter())
         };
         let removal = self.retire_matching_listener(handle)?;
+        // The filter it owns counts no other listener.
         let gone = if owns_filter {
-            self.undeclare_write_filter_quietly(filter)
+            self.discard_write_filter(filter)
         } else {
             None
         };
         // A filter declared on a key holds no declaration of it.
         Some(Unwatched {
             row: removal.taken(),
+            listener: Some(handle),
             interest_final: gone.and_then(|gone| gone.interest_final),
             spent: gone.and_then(|gone| gone.spent),
             held: None,
@@ -5197,7 +5276,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// [`Self::write_filter_open`] of a filter whose row the caller holds already: a write that
-    /// reads the row for its plain way too looks it up once.
+    /// reads the row for its plain way too looks it up once, and the read of its listeners' verdict
+    /// is this answer too ([`Self::next_matching_change`]), as zenoh-pico's listeners read
+    /// their filter's state
+    /// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_update_state`).
+    // Not held out of line: in line at each reader the peers' reads keep the face table's type,
+    // where out of line they go through its trait object and the build keeps the table's vtable.
     pub fn write_filter_row_open(
         &self,
         row: &WriteFilterRow<P::Key>,
@@ -5220,17 +5304,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 row.verdict.set(Some((written, verdict)));
                 verdict
             }
-        }
-    }
-
-    /// Whether what write filter `row` counts is declared, read fresh for its listeners: by a
-    /// peer, or with its `count_local` by the session itself; by the face of the one node it is
-    /// addressed to alone where it is ([`Self::address_write_filter`]).
-    fn row_matches(&self, row: &WriteFilterRow<P::Key>, peers: &impl PeerDeclarations) -> bool {
-        let key = text(&row.key);
-        match row.node() {
-            Some(node) => peers.declares_at(row.plane, key, node.as_slice()),
-            None => self.matches(row.plane, key, row.count_local, peers),
         }
     }
 
@@ -5335,7 +5408,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             if row.listeners == 0 {
                 continue;
             }
-            let now = self.row_matches(row, peers);
+            let now = self.write_filter_row_open(row, peers);
             if now != row.matching.get() {
                 row.matching.set(now);
                 return Some((handle, now));
@@ -5713,13 +5786,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// One leg of the standing get `handle` names has its Final, or will have none (its face is
     /// gone): what is left of the get. The last leg ends it answered; an ended get has no leg.
-    // Out of line: each end of a get's leg, by its answer, its timeout or its face, inlined it.
-    #[inline(never)]
     pub fn end_leg(&mut self, handle: PendingGetHandle) -> Option<LegEnded> {
         self.end_legs(handle, 1)
     }
 
     /// [`Self::end_leg`] of `legs` legs at once: a group's members' Finals that its loss ends.
+    // Out of line: each end of a get's leg, by its answer, its timeout, its face or its group's
+    // loss, inlined it.
+    #[inline(never)]
     fn end_legs(&mut self, handle: PendingGetHandle, legs: u16) -> Option<LegEnded> {
         let row = self.kept_pending_get_mut(handle)?;
         if row.end != GetEnd::Standing {
@@ -5835,6 +5909,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// range that names no snapshot pending now (its get retired, or its slot held by a later get
     /// or a query), [`NotPending::NotOurs`] for an id below that range, which no snapshot of the
     /// session is asked under.
+    // Out of line: each reader of a snapshot's answer, its declaration, its Final and its lent
+    // answer, inlined the lookup.
+    #[inline(never)]
     pub fn snapshot_get(&self, id: InterestId) -> Result<PendingGetHandle, NotPending> {
         if id & SNAPSHOT_INTERESTS == 0 {
             return Err(NotPending::NotOurs);
@@ -6221,6 +6298,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// undeclaration waits for the calls of it that run ([`RowCallback::join`]): the latch it
     /// waits on, after which the row is its to let go of ([`Self::release_entity`]). `None` for a
     /// row that stands no more, a table that holds no entity, and a callback no join waits on.
+    // Out of line: an undeclaration on a live session, one on a session a step ended and the
+    // close each inlined the row's lookup.
+    #[inline(never)]
     pub fn join_entity(&self, row: DeclaredRow) -> Option<&CallLatch> {
         self.entity_row(row)?.callback.join()
     }

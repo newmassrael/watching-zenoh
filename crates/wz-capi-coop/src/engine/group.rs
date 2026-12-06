@@ -1433,6 +1433,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
             declarations,
             link: Some(link),
             cells: shared,
+            #[cfg(feature = "transport-shm")]
+            shm: self.engine.group_shm(row).is_some(),
         };
         if *column.written {
             // SAFETY: the column's handles are written while its flag holds (`GroupColumn::over`).
@@ -1643,7 +1645,9 @@ impl<
     /// query is written by, and sent reliably on the group, as zenoh-pico sends one on its
     /// multicast transport, its timestamp stack included. One asked from inside another push's wait is kept by the
     /// stage and framed after it. `false` when nothing was queued: the key names none, or the
-    /// query cannot be written.
+    /// query cannot be written. A query whose value lies in the buffer of shared memory `shm` is
+    /// sent, on a group of shared memory, with the buffer's descriptor for its value
+    /// (`Self::ask_shm`).
     #[cfg(feature = "query")]
     pub(super) fn ask<P: GroupPush + ?Sized>(
         &self,
@@ -1652,14 +1656,52 @@ impl<
         keyexpr: &str,
         wire: &WireKey,
         query: QueryParts<'_>,
+        #[cfg(feature = "transport-shm")] shm: super::InShm<'_>,
     ) -> bool {
         let key = self.declarations.names(keyexpr, wire.names_in(keyexpr));
         let Some(key) = wz_session_core::wire_key::WireKey::from_parts(key.mapping_id, key.suffix)
         else {
             return false;
         };
-        let writer = RequestWriter::new(GetParts { rid, key, query });
+        let parts = GetParts { rid, key, query };
+        #[cfg(feature = "transport-shm")]
+        if let Some(buffer) = shm.filter(|_| push.is_shm()) {
+            return Self::ask_shm(push, parts, buffer);
+        }
+        let writer = RequestWriter::new(parts);
         multicast_tx_request(&writer, query.qos, |message| push.push(message)).is_some()
+    }
+
+    /// [`Self::ask`] of a query whose value lies in `buffer`, on a group of shared memory: its
+    /// value is the buffer's descriptor, which reaches every member, as upstream's multicast
+    /// transport maps a Query's value as it maps a Push's payload
+    /// (`io/zenoh-transport/src/common/shm/interop.rs` @ `impl MapShm for Query {`;
+    /// `GroupTx::publish_shm`). The reference the descriptor carries is the members' once the
+    /// group took the request, and given back otherwise.
+    #[cfg(all(feature = "query", feature = "transport-shm"))]
+    fn ask_shm<P: GroupPush + ?Sized>(
+        push: &P,
+        parts: GetParts<'_>,
+        buffer: &wz_session_core::extshm::ShmSendHandle,
+    ) -> bool {
+        let Ok((request, reservation)) = super::shm_request(parts, buffer) else {
+            return false;
+        };
+        let send = OwnedSend::new(
+            wz_session_core::network_message::NetworkMessage::Request(alloc::boxed::Box::new(
+                request,
+            )),
+            true,
+            parts.query.qos.priority(),
+        );
+        match with_send(&send, |message| push.push(&message)) {
+            Some(PushOutcome::Pushed) => {
+                reservation.commit();
+                true
+            }
+            Some(PushOutcome::Congested | PushOutcome::Held) => true,
+            Some(PushOutcome::Refused(_)) | None => false,
+        }
     }
 
     /// The face the group's tables are in.
@@ -2071,6 +2113,10 @@ pub(super) struct GroupTx<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     /// The cells of the join, where a JOIN the socket had no room for is asked of the session's
     /// next step (`Self::join_or_owe`).
     cells: JoinShared,
+    /// Whether the group is one of shared memory (`EngineHalf::group_shm`), which a put of a
+    /// buffer of shared memory is sent the descriptor of.
+    #[cfg(feature = "transport-shm")]
+    shm: bool,
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupTx<K, C, G> {
@@ -2102,6 +2148,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             0 => Some(put.keyexpr),
             _ => key.suffix,
         };
+        #[cfg(feature = "transport-shm")]
+        if let Some(buffer) = put.shm.filter(|_| self.shm && put.kind == SampleKind::Put) {
+            return self.publish_shm(put, key.mapping_id, suffix, buffer);
+        }
         multicast_tx_publication(
             wz_session_core::declare_form::GroupKey {
                 mapping_id: key.mapping_id,
@@ -2120,6 +2170,52 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupTx<K, C, G> {
+    /// [`Self::publish`] of a put whose payload lies in `buffer`, on a group of shared memory: ONE
+    /// descriptor reaches every member, as one send of the bytes does, with nothing asked of a
+    /// member first, as upstream's multicast transport maps every Push it schedules once it holds
+    /// a shared-memory context, a partner that reads every protocol
+    /// (`io/zenoh-transport/src/multicast/tx.rs` @ `if let Some(shm_context) = &self.shm_context {`;
+    /// `io/zenoh-transport/src/common/shm/interop.rs` @
+    /// `impl PartnerShmConfig for MulticastTransportShmConfig {`). A member that cannot read the
+    /// segment drops the message, as upstream's does. The reference the descriptor carries is the
+    /// members' once the group took the Push, and given back otherwise; no handoff keeps the
+    /// buffer, as upstream's multicast send keeps none (`TxHandoffStorage::new_disabled()`).
+    #[cfg(feature = "transport-shm")]
+    fn publish_shm(
+        &self,
+        put: GroupPut<'_>,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        suffix: Option<&str>,
+        buffer: &wz_session_core::extshm::ShmSendHandle,
+    ) -> Result<usize, FanoutError> {
+        let reservation = buffer.reserve_for_receiver();
+        let descriptor = reservation.descriptor();
+        let push = match (mapping_id, suffix) {
+            (0, Some(keyexpr)) => {
+                wz_session_core::push_build::build_push_shm_literal(keyexpr, &descriptor, put.meta)
+            }
+            (0, None) => return Err(FanoutError::ExceedsCapacity),
+            (mapping_id, suffix) => wz_session_core::push_build::build_push_shm_aliased(
+                mapping_id,
+                suffix,
+                &descriptor,
+                put.meta,
+            ),
+        }
+        .map_err(|_| FanoutError::ExceedsCapacity)?;
+        let send = OwnedSend::publication(push, put.reliable, put.priority);
+        // A Push the group dropped for want of room is answered as one of bytes is, the reference
+        // given back with the reservation.
+        match with_send(&send, |message| self.push(&message)) {
+            Some(PushOutcome::Pushed) => {
+                reservation.commit();
+                Ok(0)
+            }
+            Some(PushOutcome::Congested | PushOutcome::Held) => Ok(0),
+            Some(PushOutcome::Refused(_)) | None => Err(FanoutError::ExceedsCapacity),
+        }
+    }
+
     /// Whether the group's link is open: a join seated and its session not ended.
     pub(super) fn is_live(&self) -> bool {
         self.link.is_some_and(|link| link.is_open())
@@ -2223,6 +2319,11 @@ pub(super) trait GroupPush {
     /// the message hands it over at its flush.
     fn push(&self, message: &OutboundMessage<'_>) -> PushOutcome;
 
+    /// Whether the group is one of shared memory, which a message whose payload or value lies in
+    /// a buffer of shared memory is sent the descriptor of (`GroupTx::publish_shm`).
+    #[cfg(feature = "transport-shm")]
+    fn is_shm(&self) -> bool;
+
     /// Hand `f` the sink a member's query is answered through, which sends each answer at once.
     #[cfg(feature = "queryable")]
     fn answer(&self, f: &mut dyn FnMut(&dyn ResponseSink));
@@ -2242,6 +2343,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 {
     fn push(&self, message: &OutboundMessage<'_>) -> PushOutcome {
         self.stage.push_encoded(message)
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn is_shm(&self) -> bool {
+        self.shm
     }
 
     #[cfg(feature = "queryable")]
@@ -3865,6 +3971,9 @@ pub(super) struct GroupPut<'a> {
     pub(super) meta: &'a PushMetadata<'a>,
     pub(super) reliable: bool,
     pub(super) priority: Priority,
+    /// The buffer the payload lies in, which a group of shared memory is sent the descriptor of
+    /// (`GroupTx::publish`).
+    pub(super) shm: super::InShm<'a>,
 }
 
 /// What a read that waits in a group's receive does with the group between two turns of its own

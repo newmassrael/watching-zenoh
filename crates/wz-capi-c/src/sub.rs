@@ -48,10 +48,6 @@ use crate::session::session_handle;
 use wz_capi_port::WireKey;
 use wz_capi_port::{EntityOrder, EntityRow, Refusal, SubscriberSink};
 use wz_session_core::link_restriction::LinkRestriction;
-// The cooperative engine is its own type and answers the port's calls by the trait; the tokio
-// engine is reached as the trait's object, whose calls need no import.
-#[cfg(feature = "os-host")]
-use wz_capi_port::SessionEngine;
 
 /// The Rust-side wrapper a subscription's per-face callbacks share.
 pub(crate) type CClosure = FfiClosure<z_closure_sample_callback_t>;
@@ -117,7 +113,7 @@ struct SubscriberState {
     /// holder, so it is dropped after `Drop` has retracted the subscription: no face feeds a lane
     /// that is stopping.
     #[cfg(feature = "rx-callback-offload")]
-    offload: Option<wz_runtime_tokio::session::DetachedOffload>,
+    offload: Option<crate::offload::SubscriberLane>,
 }
 
 /// Where a subscription's callback runs.
@@ -125,8 +121,8 @@ struct SubscriberState {
 pub(crate) enum Delivery {
     /// On the thread that delivers the sample, as zenoh-c runs it.
     Inline,
-    /// Behind a delivery lane of its own, on a task of the application runtime, with the answer
-    /// a full lane gives.
+    /// Behind a delivery lane of its own, on a thread of its own, with the answer a full lane
+    /// gives.
     #[cfg(feature = "rx-callback-offload")]
     Offloaded(wz_session_core::policy::SubscriberOverload),
 }
@@ -138,7 +134,7 @@ pub(crate) enum Delivery {
 #[cfg(feature = "rx-callback-offload")]
 pub(crate) unsafe fn offload_of<'a>(
     subscriber: *const z_loaned_subscriber_t,
-) -> Option<&'a wz_runtime_tokio::session::DetachedOffload> {
+) -> Option<&'a crate::offload::SubscriberLane> {
     if subscriber.is_null() {
         return None;
     }
@@ -364,8 +360,8 @@ pub(crate) unsafe fn declare_subscriber_on(
 
 /// The body of [`declare_subscriber_on`], for a subscriber whose callback runs where `delivery`
 /// says. An offloaded one whose lane cannot be started (its answer to a full lane is `block`,
-/// which no loop of this ABI's sessions drains) answers `Z_EUNAVAILABLE`, with the closure consumed
-/// and nothing declared.
+/// which no loop of this ABI's sessions drains, or the host starts no thread for it) answers
+/// `Z_EUNAVAILABLE`, with the closure consumed and nothing declared.
 ///
 /// # Safety
 /// As [`z_declare_subscriber`].
@@ -420,16 +416,15 @@ pub(crate) unsafe fn declare_subscriber_delivered(
         // SAFETY: the caller's contract for the options struct.
         let allowed_origin = unsafe { subscriber_allowed_origin(options) };
         let closure = Arc::new(cclosure);
-        // An offloaded callback runs on the application runtime behind a lane of its own, which
-        // the row's callback feeds; the lane is kept with the subscription and stopped after it.
+        // An offloaded callback runs on a thread of its own behind a lane of its own, which the
+        // row's callback feeds; the lane is kept with the subscription and stopped after it.
         #[cfg(feature = "rx-callback-offload")]
         let mut offload = None;
         let sink = match delivery {
             Delivery::Inline => SubscriberSink::shared(make_subscriber_callback(closure)),
             #[cfg(feature = "rx-callback-offload")]
             Delivery::Offloaded(overload) => {
-                let Ok(lane) = wz_runtime_tokio::session::DetachedOffload::spawn(
-                    wz_runtime_tokio::runtime_pool::WzRuntime::Application.handle(),
+                let Some(lane) = crate::offload::SubscriberLane::spawn(
                     held.session_limits(),
                     overload,
                     make_subscriber_callback(closure),
@@ -438,7 +433,7 @@ pub(crate) unsafe fn declare_subscriber_delivered(
                 };
                 let feed = lane.feed();
                 offload = Some(lane);
-                SubscriberSink::shared(move |view: &SampleRef<'_>| feed.admit(view))
+                SubscriberSink::shared(feed)
             }
         };
         // One declaration through the port, whichever engine holds the session: the registry
