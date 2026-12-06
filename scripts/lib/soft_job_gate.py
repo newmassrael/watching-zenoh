@@ -68,8 +68,10 @@ nobody revisits turns Layer C0 red on its own date.
 
 ## Hosted (--hosted <run-id>... | --hosted-last [N])
 
-Reads each named run, or the last N completed push runs on main of every
-workflow with a declared site (N defaults to the largest window a declaration
+Reads each named run, or the last N completed push runs and the last N completed
+scheduled runs on main of every workflow with a declared site (a lane judged once a
+night runs only in the scheduled ones, and a job a run did not start is left out of
+its reading) (N defaults to the largest window a declaration
 needs), through `gh api repos/<owner>/<repo>/actions/...` with the owner and repo
 read from `git remote get-url origin`. A job-level site is read from its job's
 conclusion; a step-level one from its section of the job log, from
@@ -939,6 +941,20 @@ def origin_repo() -> tuple:
     return m.group(1), m.group(2)
 
 
+#: The events of a main run: a push judges the lanes a push runs, a schedule the lanes judged
+#: once a night. The API filters one event a request, so each is read and the two are merged.
+MAIN_EVENTS = ("push", "schedule")
+
+
+def newest_first(by_event) -> list:
+    """The runs of every event in one list, newest first, each run once."""
+    seen: dict = {}
+    for runs in by_event:
+        for run in runs:
+            seen.setdefault(run.get("id"), run)
+    return sorted(seen.values(), key=lambda r: str(r.get("created_at") or ""), reverse=True)
+
+
 class Api:
     def __init__(self, owner: str, repo: str):
         self.base = f"repos/{owner}/{repo}/actions"
@@ -951,12 +967,16 @@ class Api:
 
     def main_runs(self, workflow: str, n: int) -> list:
         name = workflow.rsplit("/", 1)[-1]
-        doc = _gh_json(
-            f"{self.base}/workflows/{name}/runs?branch=main&event=push&status=completed&per_page={n}"
-        )
-        if not isinstance(doc, dict) or not isinstance(doc.get("workflow_runs"), list):
-            raise Unreadable(f"{workflow}: the answer carries no `workflow_runs` list")
-        return doc["workflow_runs"]
+        by_event = []
+        for event in MAIN_EVENTS:
+            doc = _gh_json(
+                f"{self.base}/workflows/{name}/runs?branch=main&event={event}"
+                f"&status=completed&per_page={n}"
+            )
+            if not isinstance(doc, dict) or not isinstance(doc.get("workflow_runs"), list):
+                raise Unreadable(f"{workflow}: the {event} answer carries no `workflow_runs` list")
+            by_event.append(doc["workflow_runs"])
+        return newest_first(by_event)
 
     def jobs(self, run_id) -> list:
         out: list = []
@@ -1001,7 +1021,7 @@ def run_hosted(argv: list) -> int:
             for rid in argv[1:]:
                 run = api.run(rid)
                 wf = str(run.get("path") or "").split("@", 1)[0]
-                if run.get("head_branch") != "main" or run.get("event") != "push":
+                if run.get("head_branch") != "main" or run.get("event") not in MAIN_EVENTS:
                     print(
                         f"soft-job hosted: run {rid} is a {run.get('event')} run on "
                         f"{run.get('head_branch')}; read as given"
@@ -1013,7 +1033,7 @@ def run_hosted(argv: list) -> int:
             n = int(argv[1]) if len(argv) == 2 else window
             for wf in sorted({s.workflow for s, _ in entries}):
                 runs_by_wf[wf] = api.main_runs(wf, n)
-                print(f"soft-job hosted: {wf}: {len(runs_by_wf[wf])} completed main push run(s)")
+                print(f"soft-job hosted: {wf}: {len(runs_by_wf[wf])} completed main push or scheduled run(s)")
     except Unreadable as exc:
         print(f"soft-job hosted NOT-MEASURED: {exc}", file=sys.stderr)
         return EXIT_NOT_MEASURED
@@ -1240,6 +1260,14 @@ def _selftest_hosted(say) -> None:
 
     def no_log(_):
         raise Unreadable("no log in this arm")
+
+    pushes = [{"id": 3, "created_at": "2026-12-07T09:00:00Z"}, {"id": 1, "created_at": "2026-12-06T09:00:00Z"}]
+    nights = [{"id": 2, "created_at": "2026-12-07T02:43:00Z"}, {"id": 3, "created_at": "2026-12-07T09:00:00Z"}]
+    say(
+        "main runs: the push and the scheduled runs are one list, newest first, each run once",
+        [r["id"] for r in newest_first([pushes, nights])] == [3, 2, 1],
+    )
+    say("main runs: a workflow with no scheduled run reads its push runs", newest_first([pushes, []]) == pushes)
 
     def reading(site, job, log=no_log):
         return read_site(site, job, log)[0]

@@ -414,7 +414,7 @@ macro_rules! route_event {
             $(, $arg)*
         );
         #[cfg(not(feature = "tracing-spans"))]
-        log::debug!(target: "wz::routing", $fmt $(, $arg)*);
+        wz_session_core::diag_debug!(target: "wz::routing", $fmt $(, $arg)*);
     }};
 }
 
@@ -4398,7 +4398,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         if waited >= SLOW_TABLES_WAIT {
             // Under `rwlock` the holder is a reader or a writer; under `snapshot` it is a writer,
             // as the readers hold no lock a writer waits for.
-            log::warn!(
+            wz_session_core::diag_warn!(
                 "router: node={} waited {waited:?} for the routing tables ({}), so a holder was \
                  kept from letting them go (a face coming up, a topology list and the tick wait \
                  with it)",
@@ -5546,7 +5546,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// not ended `waited` after it was asked. A node that stops takes milliseconds, so a line here
     /// is a node loop that is held by something (a lock, a send), named by the node's zid.
     pub fn note_stop_pending(&self, waited: Duration) {
-        log::warn!(
+        wz_session_core::diag_warn!(
             "router: node={} was asked to stop {waited:?} ago and its thread has not ended",
             self.own_zid
         );
@@ -6248,7 +6248,7 @@ impl<
         let sent = self.send_to_face_unmeasured(actions, msg, reliable, express, priority);
         let took = began.elapsed();
         if took >= SLOW_TABLES_WAIT {
-            log::warn!(
+            wz_session_core::diag_warn!(
                 "router: node={} a {kind} send waited {took:?} for room on its destination's \
                  link and was {}",
                 self.own_zid,
@@ -6452,7 +6452,7 @@ impl<
         let written = write(self);
         let now = self.queryables_seen();
         if now != held {
-            log::info!("router: holds {now} queryable(s) node={}", self.own_zid);
+            wz_session_core::diag_info!("router: holds {now} queryable(s) node={}", self.own_zid);
         }
         written
     }
@@ -6555,7 +6555,7 @@ impl<
             policy_installed,
             governed,
         ) {
-            log::warn!("{notice}");
+            wz_session_core::diag_warn!("{notice}");
         }
     }
 
@@ -7748,7 +7748,7 @@ impl<
         let link_id = match self.tables.faces.get(&face).and_then(|s| s.link) {
             Some(id) => id,
             None => {
-                log::debug!(
+                wz_session_core::diag_debug!(
                     "dropping linkstate from face {} with no graph link (no routing zid)",
                     face.0
                 );
@@ -8263,7 +8263,7 @@ impl<
         let snapshot = self.snapshot_owned::<SubPlane>(declared.keyexpr(), region);
         let registered = self.register_subscriber(inbound, region, reliable, &declared, decl_id);
         self.remember_declared(DeclKind::Subscriber, inbound, region, decl_id, &declared);
-        log::debug!(
+        wz_session_core::diag_debug!(
             "router forward: sub declare on face {inbound:?} region {region} -> {}",
             if registered {
                 "REGISTERED"
@@ -8611,7 +8611,7 @@ impl<
         let displaced = displaced.map(|old| self.snapshot::<TokenPlane>(&old));
         let registered = self.register_token(inbound, region, reliable, &declared, decl_id);
         self.remember_declared(DeclKind::Token, inbound, region, decl_id, &declared);
-        log::debug!(
+        wz_session_core::diag_debug!(
             "router forward: token declare on face {inbound:?} region {region} -> {}",
             if registered {
                 "REGISTERED"
@@ -9191,7 +9191,7 @@ impl<
         };
         match built {
             Ok(interest) => self.send_one_to_face(face, NetworkMessage::Interest(interest)),
-            Err(e) => log::warn!(
+            Err(e) => wz_session_core::diag_warn!(
                 "router forward: own interest {id} on {keyexpr:?} could not be built: {e:?}"
             ),
         }
@@ -10749,7 +10749,7 @@ impl<
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_pushes.bump();
                 }
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: future sub push build failed for {reply_ke:?}: {e:?}"
                 ),
             }
@@ -10811,7 +10811,7 @@ impl<
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_token_pushes.bump();
                 }
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: future token push build failed for {reply_ke:?}: {e:?}"
                 ),
             }
@@ -10851,7 +10851,7 @@ impl<
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_qabl_pushes.bump();
                 }
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: future qabl push build failed for {reply_ke:?}: {e:?}"
                 ),
             }
@@ -10932,7 +10932,7 @@ impl<
         for (face, reply_ke, id, info) in re_pushes {
             match build_declare_queryable_with_id_info(id, &reply_ke, info) {
                 Ok(decl) => self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl))),
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: qabl downgrade re-push build failed for {reply_ke:?}: {e:?}"
                 ),
             }
@@ -11274,7 +11274,7 @@ impl<
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_pushes.bump();
                 }
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: peer-hat sub push build failed for {reply_ke:?}: {e:?}"
                 ),
             }
@@ -11310,7 +11310,7 @@ impl<
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_qabl_pushes.bump();
                 }
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: peer-hat qabl push build failed for {reply_ke:?}: {e:?}"
                 ),
             }
@@ -11386,7 +11386,7 @@ impl<
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_token_pushes.bump();
                 }
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: peer-hat token push build failed for {reply_ke:?}: {e:?}"
                 ),
             }
@@ -14814,7 +14814,7 @@ impl<
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.face_up_replays.bump();
                 }
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: face-up sub replay build failed for {keyexpr:?}: {e:?}"
                 ),
             }
@@ -14837,7 +14837,7 @@ impl<
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.face_up_replays.bump();
                 }
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: face-up qabl replay build failed for {keyexpr:?}: {e:?}"
                 ),
             }
@@ -14900,7 +14900,7 @@ impl<
                         self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                         self.face_up_replays.bump();
                     }
-                    Err(e) => log::warn!(
+                    Err(e) => wz_session_core::diag_warn!(
                         "router forward: face-up token replay build failed for {keyexpr:?}: {e:?}"
                     ),
                 }
@@ -15297,7 +15297,9 @@ impl<
             DeclareOwnedVariant::CodecZenohDeclToken(_)
                 if declare.interest_id.is_some() && !InterestFlow::Answer.admits(tier, whatami) =>
             {
-                log::debug!("router forward: DROP a token answer from south-bound face {id:?}");
+                wz_session_core::diag_debug!(
+                    "router forward: DROP a token answer from south-bound face {id:?}"
+                );
             }
             #[cfg(feature = "routing-token-tables")]
             DeclareOwnedVariant::CodecZenohDeclToken(_) => {
@@ -15345,7 +15347,9 @@ impl<
         let (tier, remote_is_gateway) = match self.place_face(actions) {
             Ok((region, bound)) => (region, bound.is_south()),
             Err(why) => {
-                log::warn!("router forward: held a face the rules cannot place: {why}");
+                wz_session_core::diag_warn!(
+                    "router forward: held a face the rules cannot place: {why}"
+                );
                 (Region::Local, false)
             }
         };
@@ -15441,7 +15445,7 @@ impl<
         let took = registering.elapsed();
         let (own, peer) = (self.own_zid, peer_label(peer_zid_routing(actions)));
         if took >= SLOW_TABLES_WAIT {
-            log::warn!(
+            wz_session_core::diag_warn!(
                 "router: node={own} face={} up peer={peer} role={whatami:?} region={tier:?} took \
                  {took:?} to register (graph {:?}, flood {:?}, replay {:?}, event {:?})",
                 id.0,
@@ -15451,7 +15455,7 @@ impl<
                 replay_done.elapsed()
             );
         } else {
-            log::info!(
+            wz_session_core::diag_info!(
                 "router: node={own} face={} up peer={peer} role={whatami:?} region={tier:?}",
                 id.0
             );
@@ -15468,7 +15472,7 @@ impl<
         // Read before the face is dropped from the tables, while its links are still known.
         if let Some(state) = self.tables.faces.get(&id) {
             self.queue_face_event(FaceEventKind::Down, &state.runtime.actions);
-            log::info!(
+            wz_session_core::diag_info!(
                 "router: node={} face={} down peer={} region={:?}",
                 self.own_zid,
                 id.0,
@@ -16057,7 +16061,9 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
             .get(&id)
             .map(|s| (id, s.tier, peer_whatami_routing(&s.runtime.actions)));
         if face.is_none() {
-            log::debug!("router forward: DROP inbound message(s) from unregistered face {id:?}");
+            wz_session_core::diag_debug!(
+                "router forward: DROP inbound message(s) from unregistered face {id:?}"
+            );
         }
         drop(on);
         Self {
@@ -16124,7 +16130,7 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
         }
         // One message of a face, as upstream's `DeMux::handle_message` opens it.
         let _demux = routing_spans::demux(fwd.own_zid, id);
-        log::debug!(
+        wz_session_core::diag_debug!(
             "router forward: face {id:?} tier {tier:?} inbound {}",
             match message {
                 NetworkMessage::Oam(_) => "Oam".to_string(),
@@ -16204,7 +16210,7 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
                     if InterestFlow::Solicitation.admits(tier, whatami) {
                         on.respond_to_interest(id, interest);
                     } else {
-                        log::debug!(
+                        wz_session_core::diag_debug!(
                             "router forward: DROP an interest from {whatami:?} face {id:?} in {tier}"
                         );
                     }
@@ -16296,7 +16302,7 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
         }
         match record.to_message() {
             Some(message) => self.route(&message),
-            None => log::debug!(
+            None => wz_session_core::diag_debug!(
                 "router forward: DROP a {:?} record no owned form was made of",
                 record.kind()
             ),
@@ -16316,7 +16322,7 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
         self.writing = None;
         self.writes_held = 0;
         let _demux = routing_spans::demux(fwd.own_zid, id);
-        log::debug!("router forward: face {id:?} tier {tier:?} inbound Push");
+        wz_session_core::diag_debug!("router forward: face {id:?} tier {tier:?} inbound Push");
         if self
             .reading
             .as_ref()

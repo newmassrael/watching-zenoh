@@ -1174,6 +1174,12 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// departure tells a program of why its link went. Cleared by
     /// [`SessionLinkActions::reset_for_reopen`].
     end_cause: AtomicU64,
+    /// Whether the session's transport was closed whole rather than lost with its link
+    /// ([`SessionLinkActions::note_closed_whole`]): which of upstream's two ends a face's
+    /// departure is. Cleared by [`SessionLinkActions::reset_for_reopen`]. Only a build whose
+    /// ABI tells the two ends apart (`transport-closed-whole`) keeps it.
+    #[cfg(feature = "transport-closed-whole")]
+    closed_whole: core::sync::atomic::AtomicBool,
     /// When the peer's last declaration arrived on this session, for the no-progress watch of its
     /// initial declarations (`DECLARATION_SYNC_RX_NO_PROGRESS_MS`): `0` while it has sent none,
     /// and `u64::MAX` while no engine has noted the session's inbound events
@@ -4479,6 +4485,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 shm_auth: R::own_lock(crate::extshm::ShmAuthDispatch::empty()),
                 peer_declarations_final: core::sync::atomic::AtomicBool::new(false),
                 end_cause: AtomicU64::new(0),
+                #[cfg(feature = "transport-closed-whole")]
+                closed_whole: core::sync::atomic::AtomicBool::new(false),
                 #[cfg(feature = "declaration-sync-watch")]
                 peer_declaration_progress_ms: AtomicU64::new(u64::MAX),
                 #[cfg(feature = "alloc")]
@@ -10746,6 +10754,31 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn end_cause(&self) -> crate::link::LinkCause {
         crate::link::LinkCause::from_bits(self.end_cause.load(Ordering::Acquire))
             .unwrap_or(crate::link::LinkCause::UNSTATED)
+    }
+
+    /// The session's transport is closed whole: by this side, by the peer's Close of the
+    /// session, or by a sender that found no room. Upstream closes such a transport without
+    /// deleting its links (`io/zenoh-transport/src/unicast/universal/transport.rs:154-176`),
+    /// where a link that is lost is deleted before the transport its loss ends (`:185-219`).
+    /// A build that does not tell the two ends apart (`transport-closed-whole` off) keeps
+    /// nothing.
+    pub fn note_closed_whole(&self) {
+        #[cfg(feature = "transport-closed-whole")]
+        self.closed_whole.store(true, Ordering::Release);
+    }
+
+    /// Whether the session's transport was closed whole ([`Self::note_closed_whole`]) rather
+    /// than lost with its link; `false` while it stands, and always in a build that does not
+    /// tell the two ends apart, where every departure is a lost link's.
+    pub fn closed_whole(&self) -> bool {
+        #[cfg(feature = "transport-closed-whole")]
+        {
+            self.closed_whole.load(Ordering::Acquire)
+        }
+        #[cfg(not(feature = "transport-closed-whole"))]
+        {
+            false
+        }
     }
 
     /// Whether the peer's initial declarations have all arrived on this session
@@ -17739,6 +17772,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // Why the closed transport's link ended is the closed transport's: the replacement's
             // next end is told anew.
             self.end_cause.store(0, Ordering::Release);
+            #[cfg(feature = "transport-closed-whole")]
+            self.closed_whole.store(false, Ordering::Release);
             #[cfg(feature = "declaration-sync-watch")]
             self.peer_declaration_progress_ms
                 .store(u64::MAX, core::sync::atomic::Ordering::Release);

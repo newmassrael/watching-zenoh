@@ -60,8 +60,8 @@ engine-tokio = ["dep:wz-capi-core", "dep:wz-capi-port", "dep:wz-open-plan", "dep
 # The cooperative engine (`wz-capi-coop`) over the host's sockets and clock (`wz-runtime-posix`),
 # driven by a read task and a keep-alive thread of its own. It opens from the configuration through
 # the engine's factory of the open plan, as a peer that listens or a client or a peer that dials; what
-# it does not carry yet (the router role, the entities of later slices) is refused by name when it
-# is asked for. Its limits are zenoh's where the document states them
+# it does not carry yet (the router role, the entities of later slices) is refused by
+# name when it is asked for. Its limits are zenoh's where the document states them
 # (`wz-session-core/limits-zenoh`), so the default document's batch opens.
 engine-coop = [
     "dep:wz-capi-coop",
@@ -98,6 +98,10 @@ engine-coop = [
     # The node's clock the roles `timestamping/enabled` names stamp with, built by the open as
     # upstream's runtime builds its HLC and lent as the session's (`Session::hlc`).
     "wz-capi-coop/timestamping",
+    # The runtime admin space a document's `adminspace/enabled` turns on, as upstream's runtime
+    # starts it whatever the features: the engine's own space answers it, under what the
+    # configuration states at each query, and the session applies the writes under its `config`.
+    "wz-capi-coop/admin-space",
     "dep:wz-capi-port",
     "dep:wz-open-plan",
     "dep:wz-runtime-posix",
@@ -157,8 +161,10 @@ transport_tcp = ["zenoh-config/transport_tcp"]
 transport_udp = ["wz-capi-core?/link-udp", "wz-capi-coop?/udp-listen"]
 # The tls and quic links, which the engine carries when it is asked for them: `listen` and
 # `connect` endpoints of those protocols, and the certificates of `transport/link/tls` they take.
-transport_tls = ["wz-capi-core?/transport_tls"]
-transport_quic = ["wz-capi-core?/transport_quic"]
+# The cooperative engine's are the host's secure channel by rustls and its QUIC connections, both
+# made of that one block, as zenoh feeds it to both links.
+transport_tls = ["wz-capi-core?/transport_tls", "wz-capi-coop?/tls-rustls", "wz-open-plan?/transport-link-tls"]
+transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic", "wz-open-plan?/transport-link-quic"]
 internal =["zenoh-config/internal", "zenoh-keyexpr/internal", "zenoh-protocol/internal"]
 # Upstream's marker for the plugin interface: with it the configuration's notifier can be
 # subscribed to (`Notifier::subscribe`).
@@ -289,6 +295,8 @@ zenoh-util = { path = "../wz-zenoh-util" }
 
 # The tests of the cancellation token run on a runtime of several threads.
 [dev-dependencies]
+# The certificates the cooperative engine's `tls/` and `quic/` tests issue for the loopback.
+rcgen = "0.13"
 tokio ={ version = "1.47.1", default-features = false, features = ["macros", "rt-multi-thread", "sync", "time"] }
 # The numbers the scouting tests give to sockets of their own (a group's port, a TCP listener's):
 # a number the kernel never autoselects, taken without a socket bound for the moment of the pick.
