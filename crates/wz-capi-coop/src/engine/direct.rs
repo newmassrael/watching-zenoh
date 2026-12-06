@@ -8519,6 +8519,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// A face whose row is lent to another read's step (`rows`' `lent`) is passed over
     /// (`leader_seat`): its input, what its link holds and its time are that step's.
+    // Out of line: inlined into the read pass, its body makes the host and pico images larger.
+    #[inline(never)]
     fn link_wait(
         &self,
         room: &mut WaitRoom,
