@@ -4764,6 +4764,7 @@ mod tests {
                 .expect("a readable port")
                 .expect("A's link");
             assert!(listener.accept().expect("a readable port").is_none());
+            assert_eq!(read_all(&a), [SYN.to_vec()], "A's own InitSyn");
             let on = listener.input_wait();
             assert!(on.is_some(), "CONTROL: the port names its socket");
             assert!(
