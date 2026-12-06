@@ -533,15 +533,14 @@ impl AdminPluginState {
     }
 }
 
-/// The wz-native `"__static__"` plugin path marker — the honest superset over
-/// zenoh's dylib path (`PluginStatus::path`, `plugin.rs:83`). zenoh reports a
-/// loaded plugin's `.so` filesystem path (or `"__not_loaded__"` when unloaded,
-/// `plugins/zenoh-plugin-trait/src/manager/dynamic_plugin.rs` @ `"__not_loaded__"`);
-/// wz subsystems are STATICALLY linked
-/// (composed at build time, no dlopen — cf. `wz-rest`'s "compile-time-composed
-/// superset of zenoh's zenoh-plugin-rest"), so there is no dylib path. The marker
-/// mirrors the form of zenoh's `"__not_loaded__"` sentinel.
-pub const WZ_STATIC_PLUGIN_PATH: &str = "__static__";
+/// The path of a plugin linked into the program, as upstream's plugins manager reports a
+/// statically linked plugin's (`PluginStatus::path`,
+/// `plugins/zenoh-plugin-trait/src/manager/static_plugin.rs` @ `"__static_lib__"`). A plugin
+/// loaded from a library reports the library's filesystem path
+/// (`plugins/zenoh-plugin-trait/src/manager/dynamic_plugin.rs` @ `"__not_loaded__"` for one not
+/// loaded yet). wz's subsystems and the plugins an application starts are linked into the
+/// program, so they report this path, as the same plugins of upstream's node do.
+pub const WZ_STATIC_PLUGIN_PATH: &str = "__static_lib__";
 
 /// One leaf of a plugin's OWN admin sub-tree, below
 /// `@/<zid>/<whatami>/status/plugins/<id>` — the wz analogue of a single
@@ -8261,7 +8260,7 @@ mod tests {
                 storage_loaded().to_status_json(),
                 concat!(
                     r#"{"name":"storage_manager","id":"storage_manager","version":"0.1.0","#,
-                    r#""long_version":null,"path":"__static__","state":"Loaded","#,
+                    r#""long_version":null,"path":"__static_lib__","state":"Loaded","#,
                     r#""report":{"level":"Info"}}"#
                 )
             );
@@ -8275,7 +8274,7 @@ mod tests {
             assert_eq!(
                 p.to_status_json(),
                 concat!(
-                    r#"{"name":"rest","id":"rest","long_version":null,"path":"__static__","#,
+                    r#"{"name":"rest","id":"rest","long_version":null,"path":"__static_lib__","#,
                     r#""state":"Started","report":{"level":"Info"}}"#
                 )
             );
@@ -8294,7 +8293,7 @@ mod tests {
             // Only `rest` (Started); `storage_manager` (Loaded) is absent. Each value
             // is `{"name","path"}` (alphabetical), the object keyed+id-sorted.
             assert!(
-                body.contains(r#""plugins":{"rest":{"name":"rest","path":"__static__"}}"#),
+                body.contains(r#""plugins":{"rest":{"name":"rest","path":"__static_lib__"}}"#),
                 "local_data plugins field must list only the started rest: {body}"
             );
         }
@@ -8359,7 +8358,7 @@ mod tests {
             )
             .with_status_leaves(vec![
                 AdminPluginStatusLeaf::new("version", "\"0.1.0\""),
-                AdminPluginStatusLeaf::new("volumes/mem/__path__", "\"__static__\""),
+                AdminPluginStatusLeaf::new("volumes/mem/__path__", "\"__static_lib__\""),
                 AdminPluginStatusLeaf::new("volumes/mem", "{\"capability\":{}}"),
                 AdminPluginStatusLeaf::new("storages/s1", "{\"key_expr\":\"demo/**\"}"),
             ])

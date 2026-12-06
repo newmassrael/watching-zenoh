@@ -105,7 +105,7 @@ tracing-instrument = ["dep:tracing"]
 # a feature. `AdminPlugin` is the record type the §5.23 admin space already
 # serves for statically composed subsystems, and reporting a dlopen'd plugin
 # beside them — with its REAL `.so` path where a static one carries
-# `"__static__"` — is the only wire-visible difference this atom has.
+# `"__static_lib__"` — is the only wire-visible difference this atom has.
 plugin-dynamic-loading = ["wz-open-plan/plugin-dynamic-loading", "dep:libloading", "dep:wz-plugin-abi", "adminspace-core"]
 # R311a1 — codec-init-body / codec-open-body forwards to the matching
 # wz-codecs feature. Forward-only (no force-ON): the wz-codecs dep

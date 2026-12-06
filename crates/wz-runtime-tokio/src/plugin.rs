@@ -337,7 +337,7 @@ impl DynamicPlugin {
     /// `path` is the real filesystem path, NOT
     /// [`wz_admin::adminspace::WZ_STATIC_PLUGIN_PATH`]. That difference
     /// is the whole foreign-observable discriminator for this atom: a statically
-    /// composed subsystem reports `"__static__"` by construction, so a record
+    /// composed subsystem reports `"__static_lib__"` by construction, so a record
     /// carrying a `.so` path cannot be produced without a `dlopen` having
     /// happened.
     pub fn admin_record(&self) -> AdminPlugin {

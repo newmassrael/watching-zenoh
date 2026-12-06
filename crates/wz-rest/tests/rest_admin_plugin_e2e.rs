@@ -230,7 +230,7 @@ async fn the_bridge_reports_itself_on_the_adminspace() {
 
         // The plugin path leg: `text/plain`, the wz static-subsystem marker.
         assert!(
-            text.contains(&pair(&format!("{root}/__path__"), "\"__static__\"")),
+            text.contains(&pair(&format!("{root}/__path__"), "\"__static_lib__\"")),
             "the plugin path leg is served with the static marker ({text})"
         );
         // `version` -- the node build version a static wz subsystem reports,
@@ -261,7 +261,7 @@ async fn the_bridge_reports_itself_on_the_adminspace() {
                 &format!(
                     "{{\"name\":\"{PLUGIN_ID}\",\"id\":\"{PLUGIN_ID}\",\
                      \"version\":\"{VERSION}\",\"long_version\":null,\
-                     \"path\":\"__static__\",\"state\":\"Started\""
+                     \"path\":\"__static_lib__\",\"state\":\"Started\""
                 )
             )),
             "the registry record names the bridge and reports it Started ({text})"

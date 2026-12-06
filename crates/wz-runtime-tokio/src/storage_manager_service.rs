@@ -1094,7 +1094,7 @@ mod tests {
         );
         assert_eq!(
             by_suffix("volumes/mem/__path__"),
-            "\"__static__\"",
+            "\"__static_lib__\"",
             "a statically composed volume reports the static marker"
         );
         assert_eq!(

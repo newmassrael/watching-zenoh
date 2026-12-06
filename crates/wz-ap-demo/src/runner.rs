@@ -9319,7 +9319,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                 // R311y492 — the dlopen'd plugins join the SAME slice as the
                 // statically composed subsystems, which is the whole point: one
                 // admin surface, and the only difference visible on the wire is
-                // the `path` field (a real `.so` vs `"__static__"`).
+                // the `path` field (a real `.so` vs `"__static_lib__"`).
                 plugins.extend(
                     get_plugin_records
                         .lock()
