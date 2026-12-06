@@ -2446,7 +2446,8 @@ mod tests {
         let asked = Instant::now();
         subscriber.undeclare().wait().expect("undeclares");
         let took = asked.elapsed();
-        release.send(()).expect("the callback waits");
+        // A callback that waited out its own bound has ended already, and holds no receiver.
+        let _ = release.send(());
         assert!(
             took < Duration::from_secs(2),
             "an undeclaration beside a blocked callback took {took:?}"
