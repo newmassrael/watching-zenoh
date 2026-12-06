@@ -815,7 +815,9 @@ fn a_udp_source_arriving_during_a_quiet_read_is_taken_at_once() {
 struct Arrival {
     at_deadline: usize,
     ready: usize,
+    #[cfg(feature = "udp-listen")]
     bound_ends: usize,
+    #[cfg(feature = "udp-listen")]
     took: Duration,
 }
 
@@ -864,18 +866,20 @@ fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
         in_quiet_wait(&listener)
     });
     let ends = |count: &AtomicUsize| count.load(Ordering::SeqCst);
-    let (ready, at_deadline, bound_ends) = (
+    let (ready, at_deadline) = (
         ends(&listener.takes.quiet_ends_ready),
         ends(&listener.takes.quiet_ends_at_deadline),
-        ends(&listener.takes.bound_ends),
     );
-    let dialled = Instant::now();
+    #[cfg(feature = "udp-listen")]
+    let (bound_ends, dialled) = (ends(&listener.takes.bound_ends), Instant::now());
     let second = client(&endpoint, 0xc2);
     until("the second client's face", || listener.faces_up() == 2);
     let arrival = Arrival {
         at_deadline: ends(&listener.takes.quiet_ends_at_deadline) - at_deadline,
         ready: ends(&listener.takes.quiet_ends_ready) - ready,
+        #[cfg(feature = "udp-listen")]
         bound_ends: ends(&listener.takes.bound_ends) - bound_ends,
+        #[cfg(feature = "udp-listen")]
         took: dialled.elapsed(),
     };
     drop(second);
