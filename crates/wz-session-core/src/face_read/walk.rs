@@ -169,6 +169,110 @@ impl<R: FaceRx, B> FaceRead<R, B> {
         let mut hand = hand(beside)?;
         Some(walk_rx(rx, taken, input, now_ms, &mut hand))
     }
+
+    /// [`Self::walk_beside`] with the walk run by `through`, which is handed the hand made and the
+    /// walk, to run with a hand of its own wrapped around that one: what an engine calls for a face
+    /// whose records a router reads (the router's read of the face takes the session's hand and
+    /// hands the walk its own). `None`, with nothing walked, where no hand is made or `through`
+    /// runs no walk; where it runs several, what the last came to.
+    pub fn walk_beside_through<'s, H: EventSink>(
+        &'s mut self,
+        input: ReadInput<'_>,
+        now_ms: u64,
+        hand: impl FnOnce(&'s mut B) -> Option<H>,
+        through: impl FnOnce(&mut H, &mut dyn FnMut(&mut dyn EventSink)),
+    ) -> Option<Walked> {
+        let Self { rx, beside, taken } = self;
+        let mut hand = hand(beside)?;
+        let mut walked = None;
+        through(&mut hand, &mut |around| {
+            walked = Some(walk_rx(
+                &mut *rx,
+                &mut *taken,
+                input,
+                now_ms,
+                &mut Around(around),
+            ));
+        });
+        walked
+    }
+}
+
+/// The hand a walk run through another's is handed (`FaceRead::walk_beside_through`), as the walk
+/// reads it: every call is that hand's own, so what it answers is what the walk reads.
+struct Around<'a, S: EventSink + ?Sized>(&'a mut S);
+
+impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
+    fn event(&mut self, event: crate::driver_loop::IterationEvent<'_, '_>) {
+        self.0.event(event);
+    }
+
+    #[cfg(feature = "alloc")]
+    fn judges(&self) -> bool {
+        self.0.judges()
+    }
+
+    #[cfg(feature = "alloc")]
+    fn admit(&mut self, facts: &crate::judged::JudgedFacts<'_>) -> crate::driver_loop::Admission {
+        self.0.admit(facts)
+    }
+
+    fn record(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+        self.0.record(record);
+    }
+
+    fn fragment(&mut self, fragment: crate::driver_loop::InPlaceFragment<'_>) {
+        self.0.fragment(fragment);
+    }
+
+    fn takes_another(&mut self) -> bool {
+        self.0.takes_another()
+    }
+
+    fn end_records(&mut self) {
+        self.0.end_records();
+    }
+
+    fn holds_datagram(&self) -> bool {
+        self.0.holds_datagram()
+    }
+
+    fn lend_rejoined(&mut self, message: &crate::byte_cells::KeptBytes) {
+        self.0.lend_rejoined(message);
+    }
+
+    fn end_rejoined(&mut self, message: crate::byte_cells::KeptBytes) {
+        self.0.end_rejoined(message);
+    }
+
+    fn reads_on(&self) -> bool {
+        self.0.reads_on()
+    }
+
+    #[cfg(any(
+        all(
+            feature = "codec-frame",
+            feature = "session-multicast",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile",
+            any(
+                all(feature = "session-slot", not(feature = "alloc")),
+                feature = "alloc"
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "storage-profile"
+        )
+    ))]
+    fn walk_lent(
+        &mut self,
+        walk: crate::driver_loop::LentWalk<'_>,
+    ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+        self.0.walk_lent(walk)
+    }
 }
 
 /// The body of [`FaceRead::walk`]: `input` walked at `now_ms` by `rx`, each record handed to
@@ -751,6 +855,58 @@ mod tests {
             Some(Walked::Done)
         );
         assert_eq!(read.rx().served, 1, "a walk that took nothing served");
+    }
+
+    /// A walk run through another hand, as a router's read of a face wraps the session's, reads
+    /// the receive through the hand it is handed and nothing else: what that hand answers is what
+    /// the walk reads, what it passes on reaches the session's hand, and a `through` that runs no
+    /// walk walks nothing. Turned red by a walk that reads past the wrapping hand to the session's
+    /// (three units taken, not one), or one made where `through` ran none.
+    #[test]
+    fn a_walk_through_another_hand_reads_what_that_hand_answers() {
+        struct Wrap<'a> {
+            host: &'a mut dyn EventSink,
+            seen: usize,
+        }
+
+        impl EventSink for Wrap<'_> {
+            fn event(&mut self, event: IterationEvent<'_, '_>) {
+                self.seen += 1;
+                self.host.event(event);
+            }
+
+            fn reads_on(&self) -> bool {
+                false
+            }
+        }
+
+        let mut read = FaceRead::new(Rx::holding(3, true), Some(0_usize));
+        let mut seen = 0;
+        let walked = read.walk_beside_through(
+            ReadInput::Resume,
+            0,
+            |count| count.as_mut().map(Tally),
+            |host, step| {
+                let mut wrap = Wrap { host, seen: 0 };
+                step(&mut wrap);
+                seen = wrap.seen;
+            },
+        );
+        assert_eq!(walked, Some(Walked::Done));
+        assert_eq!(read.taken(), 1, "the wrapping hand reads no further unit");
+        assert_eq!(seen, 1, "the unit went through the wrapping hand");
+        assert_eq!(*read.beside(), Some(1), "and on to the session's hand");
+        assert_eq!(
+            read.walk_beside_through(
+                ReadInput::Resume,
+                0,
+                |count| count.as_mut().map(Tally),
+                |_, _| {}
+            ),
+            None,
+            "CONTROL: no walk run, none walked"
+        );
+        assert_eq!((read.taken(), read.rx().held), (1, 2));
     }
 
     /// A receive whose every datagram is one record lent, a declaration, handed through the walk's
