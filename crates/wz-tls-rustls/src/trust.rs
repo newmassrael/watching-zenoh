@@ -14,10 +14,12 @@ use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
 use rustls::server::danger::ClientCertVerifier;
-use rustls::server::WebPkiClientVerifier;
+use rustls::server::{ParsedCertificate, WebPkiClientVerifier};
 use rustls::sign::CertifiedKey;
 use rustls::time_provider::TimeProvider;
 use rustls::RootCertStore;
+use wz_runtime_coop::tls_stream::Zid;
+use wz_session_core::credential_identity::zid_from_spki_der;
 
 use crate::RustlsError;
 
@@ -84,6 +86,15 @@ impl Identity {
         Ok(Self { chain, key })
     }
 
+    /// The zid the end certificate's key names: the one a peer that verified this chain computes
+    /// from it, so a program that made its identity reads the zid it presents.
+    pub fn zid(&self) -> Result<Zid, RustlsError> {
+        self.chain
+            .first()
+            .and_then(zid_of)
+            .ok_or(RustlsError::NoTrust)
+    }
+
     /// The chain, for a config that presents it.
     pub(crate) fn chain(&self) -> Vec<CertificateDer<'static>> {
         self.chain.clone()
@@ -93,6 +104,13 @@ impl Identity {
     pub(crate) fn key(&self) -> PrivateKeyDer<'static> {
         self.key.clone_key()
     }
+}
+
+/// The zid the key of the certificate `end` names: the hash of its subject public key info
+/// ([`zid_from_spki_der`]); `None` when it does not parse as a certificate.
+pub(crate) fn zid_of(end: &CertificateDer<'_>) -> Option<Zid> {
+    let parsed = ParsedCertificate::try_from(end).ok()?;
+    Some(zid_from_spki_der(parsed.subject_public_key_info().as_ref()))
 }
 
 /// The authorities a peer's chain must reach. A server's chain reaches the public authorities or

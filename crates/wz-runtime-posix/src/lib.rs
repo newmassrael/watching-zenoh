@@ -193,22 +193,33 @@ pub mod net;
 pub mod raweth;
 // A host name as the host's resolver is handed it, for `net` and `windows`.
 mod resolve;
-// The host's ttys as the lines of the cooperative engine's serial links, on Linux and Android
-// (documented from inside, so its links resolve in the module).
+// The host's ttys as the lines of the cooperative engine's serial links, on Linux, Android and
+// macOS (documented from inside, so its links resolve in the module); Windows' COM ports are
+// `windows::serial`.
 #[cfg(feature = "serial")]
 pub mod serial;
 #[cfg(feature = "session-slot")]
 pub mod slot;
 #[cfg(unix)]
 pub mod stream;
-// The host's named FIFOs as the ends of the cooperative engine's unixpipe links, on Linux and
-// Android. The heap profile's, as the engine's unixpipe links are: a slot build has none.
+// The host's named FIFOs as the ends of the cooperative engine's unixpipe links, on Linux,
+// Android and macOS. The heap profile's, as the engine's unixpipe links are: a slot build has none.
 #[cfg(all(feature = "unixpipe", not(feature = "session-slot")))]
 pub mod unixpipe;
 // The host's Unix-domain stream sockets as the ends of the cooperative engine's unixsock-stream
 // links. The heap profile's, as the engine's unixsock-stream links are: a slot build has none.
 #[cfg(all(feature = "unixsock-stream", not(feature = "session-slot")))]
 pub mod unixsock;
+// The host's connected sockets of every family other than IP's, which the cooperative engine's
+// links of those families hold.
+#[cfg(all(
+    any(feature = "unixsock-stream", feature = "vsock"),
+    not(feature = "session-slot")
+))]
+pub mod sock_stream;
+// The host's vsock sockets as the ends of the cooperative engine's vsock links, on Linux.
+#[cfg(all(feature = "vsock", not(feature = "session-slot")))]
+pub mod vsock;
 #[cfg(windows)]
 pub mod windows;
 // The host's TCP connections, clock and entropy as what the cooperative engine's WebSocket links

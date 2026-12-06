@@ -74,36 +74,11 @@ mod posix_host {
     }
 
     /// The links `S` with links over the host's named FIFOs beside them, which `unixpipe/`
-    /// locators are dialled and listened on with: on the hosts `wz-runtime-posix` opens them on,
-    /// Linux and Android (another Unix host is refused by name in `lib.rs`).
-    #[cfg(all(
-        feature = "transport-link-unixpipe",
-        any(target_os = "linux", target_os = "android")
-    ))]
-    pub(crate) type WithUnixpipe<S> =
-        wz_runtime_posix::unixpipe::PosixUnixpipeLinks<S, wz_capi_coop::LinkCount>;
-
-    /// The two FIFOs a `unixpipe/` link of [`WithUnixpipe`] holds, in the place of the links it
-    /// wraps.
-    #[cfg(all(
-        feature = "transport-link-unixpipe",
-        any(target_os = "linux", target_os = "android")
-    ))]
-    pub(crate) type PipeStream = wz_runtime_posix::unixpipe::PosixFifoStream;
-
-    /// `links`, and links over the host's named FIFOs beside them, made and locked as zenoh's
-    /// unixpipe link makes and locks its own.
-    #[cfg(all(
-        feature = "transport-link-unixpipe",
-        any(target_os = "linux", target_os = "android")
-    ))]
-    pub(crate) fn with_unixpipe<S>(links: S) -> WithUnixpipe<S> {
-        wz_runtime_posix::unixpipe::PosixUnixpipeLinks::<()>::new(
-            (),
-            wz_runtime_posix::unixpipe::PosixFifoOpen,
-        )
-        .counted_by::<wz_capi_coop::LinkCount, S>(links)
-    }
+    /// locators are dialled and listened on with, the two FIFOs each holds, and the composer, made
+    /// and locked as zenoh's unixpipe link makes and locks its own: the engine's, as every ABI
+    /// composes them. On a host with no named FIFO (Windows) the feature is inert.
+    #[cfg(all(feature = "transport-link-unixpipe", unix))]
+    pub(crate) use wz_capi_coop::host_unixpipe::{with_unixpipe, PipeStream, WithUnixpipe};
 
     /// The links `S` with `quic/` links over the host's UDP sockets beside them: QUIC
     /// connections under the TLS the session's config states.
