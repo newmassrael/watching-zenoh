@@ -1139,7 +1139,7 @@ mod under_way {
     #[test]
     fn a_group_reported_failed_while_the_open_is_under_way_fails_it_as_one_that_did_not_open() {
         let first = crate::tests::group_stack::GROUP;
-        let second = "udp/239.7.7.8:7447#iface=lan7";
+        let second = "udp/239.7.7.8:7448#iface=lan7";
         let config = |persistence| {
             let mut config = CoopConfig {
                 redial_ms: Some(1_000),

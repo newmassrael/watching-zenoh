@@ -116,6 +116,7 @@ capabilities! {
     110 "panic-report-formatted"
     111 "listen-in-background"
     112 "accept-pending-close"
+    113 "group-shared-port"
 }
 
 retired_capabilities! {

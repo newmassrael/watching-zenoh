@@ -23,6 +23,39 @@ use crate::config::{config_state, ConfigState};
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_ENULL, Z_OK};
 
+// Read by the link doors (`crate::events`) and the session's admin space alone.
+#[cfg(any(
+    not(feature = "zenoh-c-no-unstable-api"),
+    all(
+        feature = "os-host",
+        feature = "queryable",
+        feature = "local-queryable"
+    )
+))]
+pub(crate) use udp_mtu::ZENOH_UDP_MTU;
+
+#[cfg(any(
+    not(feature = "zenoh-c-no-unstable-api"),
+    all(
+        feature = "os-host",
+        feature = "queryable",
+        feature = "local-queryable"
+    )
+))]
+mod udp_mtu {
+    /// The MTU zenoh's UDP multicast link reports, by target
+    /// (`io/zenoh-links/zenoh-link-udp/src/lib.rs` @
+    /// `const UDP_MAX_MTU: BatchSize = u16::MAX - 8 - 40;` and the `UDP_MTU_LIMIT` beside it):
+    /// what a group member's link reports as its MTU, in the link doors and in the session's
+    /// admin space.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    pub(crate) const ZENOH_UDP_MTU: u16 = u16::MAX - 8 - 40;
+    #[cfg(target_os = "macos")]
+    pub(crate) const ZENOH_UDP_MTU: u16 = 9_216;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    pub(crate) const ZENOH_UDP_MTU: u16 = 8_192;
+}
+
 // The engine's half of the session: one per build (`lib.rs` refuses a build with none or two).
 #[cfg(feature = "os-host")]
 mod coop_engine;

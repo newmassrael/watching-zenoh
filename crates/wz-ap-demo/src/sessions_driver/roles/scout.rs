@@ -452,6 +452,7 @@ mod tests {
             access_multicast: true,
             driver_roles: all_words().into_iter().filter(|w| *w != "scout").collect(),
             schemes: vec!["tcp"],
+            coop_engine: false,
         };
         let refusals: Vec<String> = plan
             .build_refusals(&without)

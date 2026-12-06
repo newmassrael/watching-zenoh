@@ -2602,6 +2602,22 @@ abis = ["core", "pico"]
 implies = []
 help = "A session's groups held beside its unicast links, and more than one group (wz-own). Off, a session's transport is its unicast links or one group, as zenoh-pico's session holds one transport: an open that names a group beside an endpoint to dial or listen on, or a second group, is refused by name before anything is built."
 
+
+# Two groups of a session on one port, told apart by where each datagram was sent. A host that
+# binds each group's socket on the port's wildcard hands it the datagrams of every group joined on
+# that port; with this, each group's link over the host's sockets reads the address each datagram
+# was sent to (IP_PKTINFO / IPV6_RECVPKTINFO, WSARecvMsg on Windows) and keeps its own group's. wz's
+# own, off in every original: zenoh-pico holds one group, and off a later group on an earlier one's
+# port is refused at its join, before its socket is bound, with no reading linked.
+[[capability]]
+id = "group-shared-port"
+kconfig = "WZ_CAP_GROUP_SHARED_PORT"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+default = "off"
+abis = ["core", "pico"]
+implies = ["multicast-beside-unicast"]
+help = "Two groups of a session on one port, each group's link keeping the datagrams sent to its own group by the address the host tells it each was sent to (wz-own). Off, a group on the port of an earlier group of the session is refused by its row before it is joined, and no reading of a datagram's destination is linked."
 [[capability]]
 id = "udp-listen"
 kconfig = "WZ_CAP_UDP_LISTEN"

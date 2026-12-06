@@ -84,7 +84,7 @@ use crate::abi::{
 use crate::ffi::{guard_val, guarded};
 use crate::publisher::{z_reliability_t, Z_RELIABILITY_BEST_EFFORT, Z_RELIABILITY_RELIABLE};
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
-use crate::session::{session_handle, EngineHold};
+use crate::session::{session_handle, EngineHold, ZENOH_UDP_MTU};
 use crate::zid::z_id_t;
 
 // ---------------------------------------------------------------------------
@@ -299,16 +299,6 @@ struct LinkState {
     reliability: Option<z_reliability_t>,
     zid: [u8; 16],
 }
-
-/// The MTU zenoh's UDP multicast link reports, by target
-/// (`io/zenoh-links/zenoh-link-udp/src/lib.rs` @ `const UDP_MAX_MTU: BatchSize = u16::MAX - 8 - 40;`
-/// and the `UDP_MTU_LIMIT` beside it).
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-const ZENOH_UDP_MTU: u16 = u16::MAX - 8 - 40;
-#[cfg(target_os = "macos")]
-const ZENOH_UDP_MTU: u16 = 9_216;
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-const ZENOH_UDP_MTU: u16 = 8_192;
 
 impl LinkState {
     fn from_snapshot(link: &LinkSnapshot, zid: [u8; 16]) -> Self {
