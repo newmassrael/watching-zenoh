@@ -13,22 +13,22 @@ what the census found on the wz side.
 
 ## 1. Answer
 
-About 565k production lines of hand-written Rust were classified in twelve
-slices. 7.2k already run through generated SCE code (A), 85k are expressible
-with a kind SCE has today (K), and 203k are blocked (G). The rest is platform
-seam (S, 79k), diagnostics (D, 36k) and glue (X, 155k), which do not move or
-move by a separate decision. Slices S1 to S6 were taken first (369k lines); S7
+About 577k production lines of hand-written Rust were classified in twelve
+slices. 7.3k already run through generated SCE code (A), 84k are expressible
+with a kind SCE has today (K), and 214k are blocked (G). The rest is platform
+seam (S, 79k), diagnostics (D, 36k) and glue (X, 156k), which do not move or
+move by a separate decision. Slices S1 to S6 were taken first (381k lines); S7
 to S10 added the C ABI crates, the MCU runtimes and network stacks, and the
 crates and files the first six left out; S11 and S12 added the application
 frame layer, its replay and the application transport. `crates.md` names a
 slice or a reason for every crate, and `files.md` does the same for every file
 of the crates a slice reads (section 2, Coverage).
 
-The blocked lines do not need 203k lines' worth of new language. They meet a
+The blocked lines do not need 214k lines' worth of new language. They meet a
 small set of missing elements, and one of them dominates: a machine cannot own a
-table keyed by a runtime value (U1, 143 rows, in every slice). After it come
-text as data (U2a, 63 rows), unbounded data (U10, 54 rows), shared state with a
-stated memory ordering (U8, 39 rows in S1 to S6, a request now withdrawn,
+table keyed by a runtime value (U1, 146 rows, in every slice). After it come
+text as data (U2a, 63 rows), unbounded data (U10, 53 rows), shared state with a
+stated memory ordering (U8, 40 rows in S1 to S6, a request now withdrawn,
 section 5), in-flight request tables (U9, 36 rows, most of which reduce to U1),
 and JSON documents (U12, 27 rows). A layout known only at run time (U15) is
 decided in section 5.1: the shape is a codec document compiled at build, and a
@@ -124,16 +124,16 @@ image.
 |---|---|---|
 | A | 7,341 | 1 % |
 | K | 84,276 | 15 % |
-| G | 201,905 | 36 % |
+| G | 214,326 | 37 % |
 | S | 78,928 | 14 % |
 | D | 36,220 | 6 % |
-| X | 156,156 | 28 % |
-| Total | 564,826 | |
+| X | 156,378 | 27 % |
+| Total | 577,469 | |
 
 | Slice | A | K | G | S | D | X |
 |---|---|---|---|---|---|---|
 | S1 | 45 | 10,871 | 40,472 | 6,581 | 2,697 | 10,424 |
-| S2 | 169 | 6,412 | 9,049 | 1,662 | 463 | 3,368 |
+| S2 | 169 | 6,412 | 21,470 | 1,662 | 463 | 3,590 |
 | S3 | 184 | 4,174 | 4,058 | 281 | 16,588 | 9,035 |
 | S4 | 3,513 | 5,352 | 46,356 | 6,609 | 4,610 | 9,431 |
 | S5 | 870 | 11,800 | 24,180 | 30,100 | 980 | 9,750 |
@@ -169,7 +169,7 @@ them; section 4.1 maps each slice's letters.
 
 | Code | Missing element | Rows | SCE evidence |
 |---|---|---|---|
-| U1 | A table keyed by a runtime value (id, zid, keyexpr, name) that a machine owns and mutates: bind, replace, unbind, lookup by key, a counted refusal when full | 143 (S1 12, S2 18, S3 1, S4 34, S5 14, S6 18, S7 28, S8 3, S9 6, S10 3, S11 3, S12 3) | a `sce-static` statechart has no bounded-collection variable; statechart `list<T>` variables append, clear and read by index only; `bounded-collection` addresses entries by handle. SCE ADR 0108 answers it, landed on the Interpreter, Rust and C11; section 7.4 reads the rows whose only gap it is |
+| U1 | A table keyed by a runtime value (id, zid, keyexpr, name) that a machine owns and mutates: bind, replace, unbind, lookup by key, a counted refusal when full | 146 (S1 12, S2 21, S3 1, S4 34, S5 14, S6 18, S7 28, S8 3, S9 6, S10 3, S11 3, S12 3) | a `sce-static` statechart has no bounded-collection variable; statechart `list<T>` variables append, clear and read by index only; `bounded-collection` addresses entries by handle. SCE ADR 0108 answers it, landed on the Interpreter, Rust and C11; section 7.4 reads the rows whose only gap it is |
 | U2a | Text as data: parse, produce, slice and compare texts (locators, keys, selectors, ACL subjects) | 63 (S1 8, S6 15, S7 20, S9 3, S10 6, S11 5, S12 6) | a record's string has one write and one comparison; `list<T>` refuses a string element |
 | U2b | A table keyed by a text | 22 (S5 4, S7 3, S8 2, S9 1, S10 4, S11 6, S12 2) | a lookup keyed by a text is refused; ADR 0108's map admits a text key |
 | U3 | A record or list element that holds bytes, a list or a collection | 20 (S1 5, S4 8, S7 1, S8 3, S11 3) | a record's fields are fixed-width numbers, `bool`, `enum:` or a bounded string. A bounded `bytes` field is accepted (SCE `docs/SCE_ACCEPTED_SUBSET.md`, "A byte string"), which S1 to S6 read as refused; section 7.4 reads the 20 rows again |
@@ -177,9 +177,9 @@ them; section 4.1 maps each slice's letters.
 | U5 | Recursive data: keyexpr trie, JSON5 value tree, persistent-map trie, shm `AllocPolicy` tree | 21 (S3 1, S4 3, S5 6, S6 7, S8 1, S11 3) | no tree kind exists; `docs/rfc-sce-protocol-synthesis.md` §5.H deferred it |
 | U6 | A general graph: shortest-path trees, reachability, removal of detached nodes | 9 (S4 7, S11 2) | no kind holds a graph |
 | U7 | A bounded pool of statechart instances routed by a runtime key | 10 (S1 4, S7 5, S12 1) | the reassembly, multicast and peer-table routers stay in Rust for this |
-| U8 | State shared across execution contexts with a stated memory ordering: locks, RCU snapshots, atomics protocols, fences between lanes | 39 (S1 7, S2 1, S4 20, S5 6, S6 5) | `queue` and `broadcast-log` state their guarantee for their own element only; no `sce:extern` for atomics or fences. Withdrawn as a request (section 5); S7 to S10 classify such state by what it is, behind a door |
+| U8 | State shared across execution contexts with a stated memory ordering: locks, RCU snapshots, atomics protocols, fences between lanes | 40 (S1 7, S2 2, S4 20, S5 6, S6 5) | `queue` and `broadcast-log` state their guarantee for their own element only; no `sce:extern` for atomics or fences. Withdrawn as a request (section 5); S7 to S10 classify such state by what it is, behind a door |
 | U9 | Many requests in flight, each with its own deadline and cancellation; executor `select` loops | 36 (S1 2, S4 14, S5 2, S6 6, S7 12) | see 4.2: a single deadline is expressible; the table of in-flight requests is U1 |
-| U10 | Unbounded data: growable buffers, payload arenas, caches, reorder buffers | 54 (S2 2, S3 1, S4 10, S5 11, S6 8, S7 2, S8 3, S9 5, S10 4, S11 6, S12 2) | AP may hold it; on MCU it is a permanent constraint (`ARCHITECTURE.md` §2.3) |
+| U10 | Unbounded data: growable buffers, payload arenas, caches, reorder buffers | 53 (S2 1, S3 1, S4 10, S5 11, S6 8, S7 2, S8 3, S9 5, S10 4, S11 6, S12 2) | AP may hold it; on MCU it is a permanent constraint (`ARCHITECTURE.md` §2.3) |
 | U11 | A value-returning host or library function inside a step: HMAC, SHAKE/keccak, lz4, RSA, xxh3, SipHash, RFC 3339, float formatting, a logarithm | 20 (S1 6, S3 1, S4 2, S5 1, S6 5, S9 4, S10 1) | only a procedure's `<sce:helper>` returns a host value; `sce:extern` is absent. SCE ADR 0109 D5 to D7 answer part of it |
 | U12 | A JSON / JSON5 document used as data (configuration, admin replies, profiles) | 27 (S5 10, S7 2, S8 1, S10 11, S11 3) | no codec encoding is JSON; `text-template` has no list or record hole |
 | U13 | A step that reads a value another component computed in the same macrostep (Q), or a host effect per element of a collection (I) | 6 (S3 5, S9 1) | `<sce:action>` returns only whether it ran; `<sce:action>` inside `<foreach>` is refused |
@@ -188,7 +188,7 @@ them; section 4.1 maps each slice's letters.
 | U16 | A queue or pool whose capacity is a run-time value (a C program states a channel's capacity when it makes it; W4's lend book) | 7 (S7 1, S11 5, S12 1), and W4 | a `queue` is bounded at build, segmented or intrusive |
 | U17 | A full queue that drops the newest or evicts the oldest, with one consumer that removes and several producers | 3 (S7 1, S8 1, S11 1) | a `queue` gives back only its oldest element, and `overwrite-oldest` was refused on it; `broadcast-log` forgets its oldest but is read without removal, with one producer |
 | U18 | A post from a thread that is not the machine's owner whose effects must be applied before the posting call returns (zenoh-c runs a session's delivery to itself inside the call) | 1 (S8) | ADR 0084: "no input waits for a macrostep"; only start, stop and the destructor wait |
-| P | Expressible, but the generated form would break a measured or stated performance property | 22 (S1 2, S2 7, S3 1, S4 7, S5 1, S6 1, S7 2, S10 1) | each row cites the measurement or `docs/query-answer-path.md` |
+| P | Expressible, but the generated form would break a measured or stated performance property | 23 (S1 2, S2 8, S3 1, S4 7, S5 1, S6 1, S7 2, S10 1) | each row cites the measurement or `docs/query-answer-path.md` |
 | L1 | The codec census's L1 (a body chosen by an extension's identity) | 1 (S2) | `docs/zenoh-as-sce-codec-documents.md` |
 
 ### 4.1 Slice letters to catalogue codes
