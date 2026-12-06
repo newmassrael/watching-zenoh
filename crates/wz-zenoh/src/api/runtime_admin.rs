@@ -73,6 +73,33 @@ pub(crate) fn start(session: &WeakSession) {
     host_documents(session, whatami);
 }
 
+/// What the configuration states of the space as a query is answered: the read permission, the
+/// `metadata` and the whole document as JSON, read at each query as upstream's handler reads the
+/// permission and the `metadata` (`zenoh/src/net/runtime/adminspace.rs` @
+/// `if !conf.adminspace.permissions().read {` and @
+/// `"metadata": context.runtime.config().lock().metadata(),`), so a write under `config/**`
+/// reaches the next answer. The document is the configuration's own JSON with its private values
+/// left out, as the configuration prints itself.
+pub(crate) struct StatedNow {
+    pub(crate) read: bool,
+    pub(crate) metadata_json: String,
+    pub(crate) config_json: String,
+}
+
+impl StatedNow {
+    /// What `config` states now.
+    pub(crate) fn of(config: &crate::api::config::Notifier<zenoh_config::ExpandedConfig>) -> Self {
+        let config = config.lock();
+        Self {
+            read: config.adminspace.permissions().read,
+            metadata_json: config
+                .get_json("metadata")
+                .unwrap_or_else(|_| "null".to_owned()),
+            config_json: config.to_string(),
+        }
+    }
+}
+
 /// Host the documents of the space on the cooperative engine: one queryable of the engine on
 /// `@/<zid>/<whatami>/**`, the `linkstate` legs among them, answered off the engine's tables
 /// under what the configuration states at each query.
@@ -201,16 +228,11 @@ fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
     let config = session.config_notifier();
     let version = env!("CARGO_PKG_VERSION").to_owned();
     let handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-        let (read, config_json, metadata_json) = {
-            let config = config.lock();
-            (
-                config.adminspace.permissions().read,
-                config.get_json("").unwrap_or_else(|_| "{}".to_owned()),
-                config
-                    .get_json("metadata")
-                    .unwrap_or_else(|_| "null".to_owned()),
-            )
-        };
+        let StatedNow {
+            read,
+            metadata_json,
+            config_json,
+        } = StatedNow::of(&config);
         let multicast_peers = views.admin_multicast_peers();
         let ctx = AdminAnswerCtx {
             zid_hex: &zid_hex,
@@ -325,5 +347,39 @@ mod tests {
             assert!(config.adminspace.permissions().read);
             assert!(!config.adminspace.permissions().write);
         }
+    }
+
+    /// The space reads the permission, the `metadata` and the whole document the configuration
+    /// holds at the call, a write made since among them. Turned red by a document read by a key
+    /// that names no value, which answers an empty object, or one kept from an earlier call.
+    #[test]
+    fn the_space_reads_what_the_configuration_states_now() {
+        let config = crate::api::config::Notifier::new(
+            crate::config::Config::from_json5(
+                r#"{ mode: "peer", metadata: { name: "m" },
+                     adminspace: { permissions: { read: false } } }"#,
+            )
+            .expect("a document")
+            .0
+            .expanded(),
+        );
+        let stated = super::StatedNow::of(&config);
+        assert!(!stated.read);
+        assert_eq!(stated.metadata_json, r#"{"name":"m"}"#);
+        assert!(
+            stated.config_json.contains(r#""mode":"peer""#),
+            "{}",
+            stated.config_json
+        );
+        assert!(!stated.config_json.contains(r#""probe":42"#));
+        config
+            .insert_json5("plugins/probe", "42")
+            .expect("a plugin's key");
+        let stated = super::StatedNow::of(&config);
+        assert!(
+            stated.config_json.contains(r#""probe":42"#),
+            "{}",
+            stated.config_json
+        );
     }
 }

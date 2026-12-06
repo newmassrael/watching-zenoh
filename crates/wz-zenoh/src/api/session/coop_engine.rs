@@ -477,20 +477,11 @@ impl CoopSession {
             let Some(engine) = <Hold as EngineHolder>::upgrade(&session) else {
                 return;
             };
-            let (read, metadata_json, config_json) = {
-                let config = config.lock();
-                (
-                    config.adminspace.permissions().read,
-                    config
-                        .get_json("metadata")
-                        .unwrap_or_else(|_| "null".to_owned()),
-                    config.get_json("").unwrap_or_else(|_| "{}".to_owned()),
-                )
-            };
+            let now = crate::api::runtime_admin::StatedNow::of(&config);
             let stated = AdminStated {
-                read,
-                metadata_json: &metadata_json,
-                config_json: &config_json,
+                read: now.read,
+                metadata_json: &now.metadata_json,
+                config_json: &now.config_json,
                 plugins: &[],
             };
             let _ = space.answer_stated(&*engine, query, row, &stated);
