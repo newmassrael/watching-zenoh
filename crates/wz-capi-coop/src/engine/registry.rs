@@ -83,7 +83,7 @@ use wz_session_core::slot_observer::{ObserverSinks, SlotObserverOf, TakenAhead};
 
 #[cfg(feature = "query")]
 use super::GetCall;
-use super::{RoundDelivery, SubscriberRow};
+use super::{OwnGetDelivery, SubscriberRow};
 #[cfg(wz_face_spans)]
 use crate::arena::FacePeers;
 use wz_session_core::session_state::{MatchingRead, SessionState};
@@ -1145,7 +1145,7 @@ impl<Abi: EngineCallbacks> ObserverSinks for CoopSinks<Abi> {
     type LivelinessSubscriber =
         <super::CoopRows<Abi> as wz_session_core::session_tables::RowCallbacks>::LivelinessSubscriber;
     type LivelinessSubscriberId = wz_session_core::session_tables::LivelinessSubscriberHandle;
-    type Delivery = RoundDelivery<Abi>;
+    type Delivery = OwnGetDelivery<Abi>;
     type Tables<P: wz_session_core::bounded::Storage> =
         wz_session_core::session_tables::SessionTables<super::CoopRows<Abi>, P>;
     type Queryable =
@@ -1390,7 +1390,7 @@ const READ_TAKES: TakenAhead = TakenAhead {
 };
 
 /// What the tests count of the dispatches of the faces' records and of the searches of what the
-/// peers declared: held by the session's delivery (`RoundDelivery::counts`), which every dispatch
+/// peers declared: held by the session's delivery (`OwnGetDelivery::counts`), which every dispatch
 /// borrows, so each is counted where the work it counts is done.
 #[cfg(test)]
 #[derive(Default)]
@@ -1579,7 +1579,7 @@ pub(super) fn peer_link(
 /// What a dispatch of one face does with the parts [`Dispatch::with_face`] hands it: the
 /// application's part, the delivery, the face's set, what the observer's fan reads of the session's
 /// gets on that face and the sets of the faces beside it.
-type WithFace<'w, Abi> = dyn FnMut(&mut App<Abi>, &mut RoundDelivery<Abi>, &mut FaceRow, &mut FaceAsks, &dyn OtherSets)
+type WithFace<'w, Abi> = dyn FnMut(&mut App<Abi>, &mut OwnGetDelivery<Abi>, &mut FaceRow, &mut FaceAsks, &dyn OtherSets)
     + 'w;
 
 impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
@@ -2618,7 +2618,7 @@ pub(super) mod test_faces {
         )
     ))]
     fn watches_beside(
-        _: &RoundDelivery<wz_capi_port::PortCallbacks>,
+        _: &OwnGetDelivery<wz_capi_port::PortCallbacks>,
     ) -> wz_session_core::placed::Placed<
         crate::engine::decl_watch::DeclWatches<wz_capi_port::DeclWatchSink>,
     > {
@@ -2643,15 +2643,14 @@ pub(super) mod test_faces {
         )
     ))]
     fn watches_beside(
-        _: &RoundDelivery<wz_capi_port::PortCallbacks>,
+        _: &OwnGetDelivery<wz_capi_port::PortCallbacks>,
     ) -> crate::engine::NoDeclWatches {
         crate::engine::NoDeclWatches
     }
 
     /// A session's state of `app`, what the faces' departures count `departed`, the table of its faces
     /// `faces`, the key store `keys` and the legs of its gets `gets`, as the engine's
-    /// state is made: its round and its queryables' plane, and a delivery of the two before them,
-    /// the declaration watches of the build, and a plane of watchers of the faces with none, each
+    /// state is made: its queryables' plane and a delivery of it before it, the declaration watches of the build, and a plane of watchers of the faces with none, each
     /// the state's own and placed in memory the test leaks. What a test hands a dispatch.
     #[cfg(any(
         wz_face_spans,
@@ -2673,9 +2672,9 @@ pub(super) mod test_faces {
             // one owner.
             unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) }
         };
-        let delivery = RoundDelivery {
+        let delivery = OwnGetDelivery {
             abi: core::marker::PhantomData,
-            // SAFETY: as the round's, the plane's field being after the delivery's too.
+            // SAFETY: the plane's field is after the delivery's, so the delivery is dropped first.
             #[cfg(feature = "queryable")]
             plane: unsafe { plane.share() },
             counts: DispatchCounts::default(),
@@ -2717,7 +2716,6 @@ pub(super) mod test_faces {
             #[cfg(not(feature = "queryable"))]
             plane: (),
             gets,
-            lane: (),
         }
     }
 

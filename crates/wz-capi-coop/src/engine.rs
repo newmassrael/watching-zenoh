@@ -2089,7 +2089,7 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     // SAFETY: as above, for the queryables' field.
     #[cfg(feature = "queryable")]
     let plane = unsafe { StatePlaces::queries(region_places, final_holds) };
-    let delivery = RoundDelivery {
+    let delivery = OwnGetDelivery {
         abi: core::marker::PhantomData,
         // SAFETY: the delivery is dropped before the plane wherever both are held: in
         // the session's state, which holds the plane in a field after it.
@@ -6267,7 +6267,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> SessionParts for CoopSession<Rec, Abi> 
         feature = "declarations-synced-event"
     )))]
     type DeclWatches = NoDeclWatches;
-    type Delivery = RoundDelivery<Abi>;
+    type Delivery = OwnGetDelivery<Abi>;
     /// The tables hold each plane's write filters to its own bound: nothing is kept apart.
     type Entities = ();
     #[cfg(feature = "queryable")]
@@ -6276,8 +6276,6 @@ impl<Rec: 'static, Abi: EngineCallbacks> SessionParts for CoopSession<Rec, Abi> 
     type Queryables = ();
     /// A get is a row of the session's tables; the legs it is asked by on each face are kept apart.
     type Gets = GetsStore;
-    /// The read hands each record out as it is read, so no lane of deliveries is placed.
-    type Lane = ();
     #[cfg(feature = "shared-key-ids")]
     type KeyIds = Option<SharedKeyIds>;
     #[cfg(not(feature = "shared-key-ids"))]
@@ -7130,16 +7128,13 @@ impl<S: PortSample> SubscriberCall<S> {
     }
 }
 
-/// What the session's dispatch hands what a row of its tables matched to: a sample, the round of
-/// deliveries, which holds a call begun on a subscriber's row until a delivery makes it with no
-/// lock held; a query, the queryables' plane, which holds a call begun on a queryable's row until
-/// the query is handed to its callback. The session's state holds it and each dispatch borrows
-/// it, so no row keeps a reference to either.
-/// The round is held only where a plane tells it through the delivery: where the read runs beside
-/// the program's calls, a subscriber's sample, a token, a query and a declaration watch's event.
-/// The read that hands each record out as it is read hands each of them out itself, so its delivery
-/// holds the queryables' plane alone, for the session's own get, or nothing.
-pub(crate) struct RoundDelivery<Abi: EngineCallbacks> {
+/// What the session's dispatch hands what a row of its tables matched to: the queryables' plane,
+/// where a query of the session's own get notes the call it begins on a queryable's row for the
+/// get to make once the session's lock is let go (`QueryPlane::arrive_own`). The read hands each
+/// record of a link out itself, so this is all a dispatch delivers to, and a build without
+/// queryables keeps nothing in it. The session's state holds it and each dispatch borrows it, so
+/// no row keeps a reference to the plane.
+pub(crate) struct OwnGetDelivery<Abi: EngineCallbacks> {
     /// The callbacks of the engine the plane's queries are handed to.
     abi: core::marker::PhantomData<fn() -> Abi>,
     #[cfg(feature = "queryable")]
@@ -7149,20 +7144,18 @@ pub(crate) struct RoundDelivery<Abi: EngineCallbacks> {
     counts: registry::DispatchCounts,
 }
 
-impl<Abi: EngineCallbacks> RoundDelivery<Abi> {}
-
 /// A read that steps its one link itself hands each peer token to the liveliness subscribers it
 /// reaches itself, one row at a time with the session let go of (`TakenAhead::tokens`), so no
 /// plane tells a row a token: the observer's sinks name a delivery all the same.
 #[cfg(feature = "liveliness")]
 impl<Abi: EngineCallbacks>
     wz_session_core::declare::liveliness_subscriber::LivelinessDelivered<
-        RoundDelivery<Abi>,
+        OwnGetDelivery<Abi>,
         LivelinessSubscriberHandle,
     > for LivelinessRow<Abi>
 {
     fn tell(
-        _cx: &mut RoundDelivery<Abi>,
+        _cx: &mut OwnGetDelivery<Abi>,
         _id: LivelinessSubscriberHandle,
         _row: RowAccess<'_, LivelinessRow<Abi>>,
         _sample: LivelinessSample<'_>,
@@ -7172,11 +7165,11 @@ impl<Abi: EngineCallbacks>
 
 #[cfg(feature = "queryable")]
 impl<Abi: EngineCallbacks>
-    wz_session_core::query::QueryDelivered<RoundDelivery<Abi>, QueryableHandle>
+    wz_session_core::query::QueryDelivered<OwnGetDelivery<Abi>, QueryableHandle>
     for QueryableRow<Abi>
 {
     fn ask(
-        cx: &mut RoundDelivery<Abi>,
+        cx: &mut OwnGetDelivery<Abi>,
         _id: QueryableHandle,
         row: RowAccess<'_, QueryableRow<Abi>>,
         query: &QueryRef<'_>,
@@ -11893,7 +11886,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .write(ReplayPacing::of_snapshot(&policy, resolve_limits(&config)));
             #[cfg(not(feature = "queryable"))]
             addr_of_mut!((*session).plane).write(());
-            addr_of_mut!((*session).lane).write(());
             #[cfg(any(feature = "time-base", feature = "threads"))]
             addr_of_mut!((*at).engine.wake).write(wake);
             #[cfg(not(wz_on_use))]
@@ -12099,7 +12091,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         replay_pacing: _,
                         plane: _,
                         gets: _,
-                        lane: _,
                     },
                 #[cfg(wz_on_use)]
                     _handle: _,

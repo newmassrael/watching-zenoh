@@ -149,9 +149,9 @@ compile_error!(
 
 // The memory a session's open reserves for what its limits size, and the rows it is laid out by.
 pub mod arena;
-// The calls the engine's rows are made through, as the round and the queries' plane name them:
-// only a build that keeps one of them names them. A get's call is its row's, read by the round
-// where the build keeps one and by the read that hands each record out otherwise.
+// The calls the engine's rows are made through, as the queries' plane names them: only a build
+// that keeps queryables names them. A get's call is its row's, read by the read that hands each
+// record out.
 #[cfg(feature = "queryable")]
 mod calls;
 mod engine;
