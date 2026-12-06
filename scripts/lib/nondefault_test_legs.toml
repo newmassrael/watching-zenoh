@@ -5939,10 +5939,34 @@
 "zenoh:_opened_in_a_span_:95a1ff24" = "zenoh|hook|_opened_in_a_span_|"
 "zenoh:_opened_in_a_span_:95a1ff24 tracing-instrument" = ""
 
+# The configuration's tests on the cooperative engine, in the build of the session's tests on it
+# (`api::session::tests:::393d45d5`): the four the engine compiles (`wz_engine`) resolve the
+# document as a session of that engine reads it. 12 tests, under a second.
+"zenoh:api::config::tests:::393d45d5" = "zenoh|hook|api::config::tests::|"
+"zenoh:api::config::tests:::393d45d5 -default" = ""
+"zenoh:api::config::tests:::393d45d5 engine-coop" = ""
+"zenoh:api::config::tests:::393d45d5 internal" = ""
+"zenoh:api::config::tests:::393d45d5 shared-key-ids" = ""
+"zenoh:api::config::tests:::393d45d5 transport_tcp" = ""
+"zenoh:api::config::tests:::393d45d5 transport_udp" = ""
+"zenoh:api::config::tests:::393d45d5 unstable" = ""
+
 # The configuration's `zext/key-ids`, which an open hands its session (`shared-key-ids`, no item
 # of the surface): the one test of the reader behind it.
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718" = "zenoh|hook|api::config::tests::the_members_key_ids_are_read_as_a_documents|"
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 shared-key-ids" = ""
+
+# The scouting tests on the cooperative engine, in the build of the session's tests on it
+# (`api::session::tests:::393d45d5`): who answers a scout and where it listens, its windows,
+# its end, which the default build runs on the tokio engine. 7 tests, 3 s.
+"zenoh:api::scouting::tests:::393d45d5" = "zenoh|hook|api::scouting::tests::|"
+"zenoh:api::scouting::tests:::393d45d5 -default" = ""
+"zenoh:api::scouting::tests:::393d45d5 engine-coop" = ""
+"zenoh:api::scouting::tests:::393d45d5 internal" = ""
+"zenoh:api::scouting::tests:::393d45d5 shared-key-ids" = ""
+"zenoh:api::scouting::tests:::393d45d5 transport_tcp" = ""
+"zenoh:api::scouting::tests:::393d45d5 transport_udp" = ""
+"zenoh:api::scouting::tests:::393d45d5 unstable" = ""
 
 # The crate's sessions on the cooperative engine (`engine-coop`), which a build that also names
 # `engine-tokio` does not run, so the leg builds without the default features: the open, the
