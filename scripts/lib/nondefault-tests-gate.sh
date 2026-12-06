@@ -969,6 +969,12 @@ files::decl_watch_doors::"
     # build, which no other leg compiles, so a door whose engine calls moved to another port trait
     # fails here and not after a landing. One test of the engine's open stands for the build.
     "wz-capi-c|hook|-default,os-host|session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key"
+    # The traffic policy on the cooperative engine: a config's access control is the session's
+    # through `z_open` (`interceptors`), and a build without it refuses the config by its key.
+    "wz-capi-c|hook|-default,os-host,interceptors|\
+session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber"
+    "wz-capi-c|hook|-default,os-host|\
+session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control"
     # Shared memory on the cooperative engine: a large put copied into the client's provider
     # reaches a peer opened over a client storage as shared memory.
     "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"

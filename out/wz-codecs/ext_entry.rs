@@ -232,7 +232,7 @@ impl<S: ExtEntryStorage> ExtEntryIn<S> {
     /// Decode the next frame from `cursor`. On success the cursor advances
     /// past the consumed bytes; on a refusal it does not move, so a caller that
     /// receives `NeedMoreBytes` reads the frame again from the same place once
-    /// more bytes have arrived (RFC §synth-5-B L494-519, docs/adr/0128).
+    /// more bytes have arrived (RFC §synth-5-B, docs/adr/0128).
     pub fn decode<'f>(cursor: &mut SceCursor<'f>) -> Result<Self, CodecError> where S: ExtEntryFrom<'f> {
         let mut _out = Self::default();
         Self::decode_into(cursor, &mut _out)?;
@@ -1212,21 +1212,18 @@ impl<'a> ExtEntryView<'a> {
     /// with what the frame says, and no arm's body is installed before it is
     /// read. Every read is total, each refusal is recorded in the reader and the
     /// first of them is the frame's verdict.
-    pub fn read(cursor: &mut SceReader<'a>) -> Self {
-        Self::read_with(cursor, &mut ())
-    }
-
-    /// [`Self::read`], each entry of every chain the frame holds, this view's
-    /// and those of every body it reads, shown to `_hook` right after the entry
-    /// is read (docs/adr/0130). What the hook refuses is the frame's refusal.
-    /// The hook is generic, so a read with `()` is [`Self::read`] itself. A
-    /// view that embeds, dispatches to or lists this one reads it through this
-    /// one function, out of line where the set reads it from two sites or more
-    /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
+    ///
+    /// No read of this view reaches a chain, so no hook is shown an entry: the
+    /// body is read here, one function whatever hook [`Self::read_with`] is
+    /// handed (docs/adr/0195), and a view that embeds, dispatches to or lists
+    /// this one reads it through this one function, out of line where the set
+    /// reads it from two sites or more so that no site holds a copy
+    /// (docs/adr/0136, docs/adr/0137).
     /// A body on the build's hot path reads the same body by
     /// [`Self::read_with_inline`], held in place (docs/adr/0140).
     #[inline(never)]
-    pub fn read_with<H: ExtEntryHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
+    pub fn read(cursor: &mut SceReader<'a>) -> Self {
+        let _hook = &mut ();
         // Decode fixed prefix (RFC §synth-5-B variant primitive: fields
         // sit before the variant suffix on the wire).
         let raw = cursor.take_array::<1>();
@@ -1250,6 +1247,15 @@ impl<'a> ExtEntryView<'a> {
             body,
         }
 
+    }
+
+    /// [`Self::read`], under the name every view reads with a chain hook
+    /// (docs/adr/0130): no read of this view reaches a chain, so `_hook` is
+    /// shown nothing and the read is one body whatever the hook
+    /// (docs/adr/0195).
+    #[inline(always)]
+    pub fn read_with<H: ExtEntryHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
+        Self::read(cursor)
     }
 
     /// [`Self::read_with`] held in place where it is called: the same body,

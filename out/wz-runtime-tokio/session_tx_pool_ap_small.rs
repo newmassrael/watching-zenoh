@@ -4,22 +4,24 @@
 // SCE-MAP: session_tx_pool_ap_small.scxml:60 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="buffer-pool")
-// Runtime: self-contained on (rust, std) — no SCE-side helper crate.
+// Runtime: sce_portable_bytes (`SlotIndex`, the one generational index of SCE).
+// The crate that includes this file depends on `sce-portable-bytes` itself: the
+// file names it by its absolute path, which a re-export through another crate
+// does not answer, so a crate without it fails with E0432 at the `pub use`.
 // Do not edit — regenerate from the source SCXML file.
 //
 // SCE Protocol-Synthesis RFC §synth-5-E DMA-aligned slot table with the seven-state
 // lifecycle FSM (free/cpu-mut/dma-armed-{tx,rx}/dma-busy-{tx,rx}/
-// cpu-ref) and phantom-typed `Slot<S>` author API per spec lines
-// 1116-1180 + 1232-1237. The eleven legal transitions are pinned in
+// cpu-ref) and phantom-typed `Slot<S>` author API per §synth-5-E.
+// The eleven legal transitions are pinned in
 // `sce-build/src/forge/buffer_pool_fsm.rs` and mirrored here as
 // `STATE_COUNT` / `TRANSITION_COUNT` constants.
 //
 // C5 cache-maintenance pinning (cache-policy: maintain): emits
-// `sce_dcache_clean_by_addr` before `link_arm_tx` (spec lines
-// 1186-1188) and `sce_dcache_invalidate_by_addr` on `link_arm_rx`
-// gated on `platform.has_speculative_prefetch` (spec lines
-// 1189-1198 + 1199-1212). Per spec lines 1222-1227, these calls
-// are FSM-driven; author authoring of the cache trio via
+// `sce_dcache_clean_by_addr` before `link_arm_tx` (§synth-5-E)
+// and `sce_dcache_invalidate_by_addr` on `link_arm_rx`
+// gated on `platform.has_speculative_prefetch` (§synth-5-E). Per §synth-5-E,
+// these calls are FSM-driven; author authoring of the cache trio via
 // `<sce:extern>` is rejected at parse time
 // (`pool/cache-maintenance-misplaced`). The 3 cache extern
 // declarations also auto-flow into the `<snake>_externs.rs`
@@ -41,8 +43,10 @@
 // storage does (docs/adr/0154). A pool over storage the caller holds (`over`,
 // `Over<'a>`, a `&'static mut` buffer the program owns among them) lends at
 // run time: a run-time count of slots of a run-time length under the build
-// bounds, with a headroom in front of a frame, a lent slot named by a
-// generational `SlotIndex` that crosses an interface, `&self` for every
+// bounds, with a headroom in front of a frame, a lent slot named by
+// `SlotIndex`, the one generational index of SCE (`sce_portable_bytes`,
+// docs/adr/0154 D2 and docs/adr/0111 D4 as amended 2026-12-05: a 64-bit
+// generation, and a slot that would wrap it retired), `&self` for every
 // transition over a book whose words `<sce:sharing>` chooses, and a received
 // slot lent to the events of its frame. The pool over its own storage
 // (`Owned`) lends every slot whole: it is the slots' bytes and one state byte
@@ -105,12 +109,12 @@ pub const CACHE_POLICY: &'static str = "none";
 pub const SHARING: &'static str = "owner";
 /// Number of declared lifecycle states. Mirrors
 /// `forge::buffer_pool_fsm::STATE_COUNT` — the seven states from
-/// spec §synth-5-E lines 1129-1135.
+/// spec §synth-5-E.
 pub const STATE_COUNT: usize = 7;
 
 /// Number of declared lifecycle transitions. Mirrors
 /// `forge::buffer_pool_fsm::TRANSITION_COUNT` — the eleven legal
-/// edges from spec §synth-5-E lines 1141-1156.
+/// edges from spec §synth-5-E.
 pub const TRANSITION_COUNT: usize = 11;
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // Slot lifecycle state — runtime tag value (mirrors C11 enum)
@@ -170,6 +174,13 @@ const LENT: u32 = 0x40;
 /// rebuilds it, so an index rebuilds at most one handle.
 const PARKED: u32 = 0x80;
 
+/// The book word of a retired slot (docs/adr/0111 D4, as amended 2026-12-05):
+/// one freed at the generation before [`SlotIndex::RETIRED`]. Its state bits
+/// are the ones no `SlotState` has, so no lending takes it again, no edge
+/// matches it, and the pool counts it neither free nor in a state: it stays out
+/// for the pool's life, so no index ever names it twice at one generation.
+const RETIRED: u32 = STATE_BITS;
+
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // The book's words (`<sce:sharing>`, docs/adr/0111 D4)
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -197,6 +208,24 @@ fn word_cas(word: &Word, from: u32, to: u32) -> bool {
     }
 }
 
+/// A slot's generation (docs/adr/0111 D4, as amended 2026-12-05): 64 bits, as
+/// [`SlotIndex`] carries it, written only by the one context returning the slot
+/// to `free` and read by every context that checks an index against it.
+/// The pool is the `owner`'s: a plain cell, as every word of its book is.
+type GenerationWord = core::cell::Cell<u64>;
+
+const fn generation_word(value: u64) -> GenerationWord {
+    GenerationWord::new(value)
+}
+
+fn generation_load(word: &GenerationWord) -> u64 {
+    word.get()
+}
+
+fn generation_store(word: &GenerationWord, value: u64) {
+    word.set(value);
+}
+
 /// Add one to a counting word, wrapping.
 fn word_bump(word: &Word) {
     loop {
@@ -211,11 +240,11 @@ fn word_bump(word: &Word) {
 /// been lent, which is what makes an empty pool all zero bytes.
 struct Entry {
     /// The slot's `SlotState` in `STATE_BITS`, with `CLAIM`, `LENT` and
-    /// `PARKED` above it.
+    /// `PARKED` above it, or `RETIRED`.
     state: Word,
     /// Advanced each time the slot returns to `free`, so a `SlotIndex` names
-    /// the one lending it was taken from.
-    generation: Word,
+    /// the one lending it was taken from; `SlotIndex::RETIRED` once retired.
+    generation: GenerationWord,
     /// The length the lending named: the slot is this many bytes long while
     /// it is out.
     len: Word,
@@ -232,7 +261,7 @@ impl Entry {
     const fn new() -> Self {
         Self {
             state: Word::new(0),
-            generation: Word::new(0),
+            generation: generation_word(0),
             len: Word::new(0),
             headroom: Word::new(0),
             frame: Word::new(0),
@@ -296,7 +325,7 @@ pub trait Held {
 /// return the new state's handle when the author retains it.
 ///
 /// `G` is what the handle carries of its slot's lending (docs/adr/0111 D4,
-/// `Storage::Generation`): `u32`, the generation of the lending, for a
+/// `Storage::Generation`): `u64`, the generation of the lending, for a
 /// slot of a pool that lends at run time, and `()` for one of a pool that
 /// lends every slot whole, whose handle is then the slot's number and no
 /// larger. The default is the handle of the pool over its own storage
@@ -305,7 +334,7 @@ pub trait Held {
 /// Silently dropping a `Slot<CpuMut>` or `Slot<CpuRef>` leaks the
 /// underlying slot — the `#[must_use]` attribute makes rustc warn
 /// when this happens at the lexical level.
-#[must_use = "Slot must be returned via pool_return or handed off via link_arm_tx; dropping silently leaks the slot per §synth-5-E lines 1162-1164"]
+#[must_use = "Slot must be returned via pool_return or handed off via link_arm_tx; dropping silently leaks the slot per §synth-5-E"]
 pub struct Slot<S, G = ()> {
     no: SlotNo,
     generation: G,
@@ -321,20 +350,17 @@ impl<S> Slot<S, ()> {
     }
 }
 
-impl<S> Slot<S, u32> {
+impl<S> Slot<S, u64> {
     /// This slot's name across an interface: its number and the generation
     /// of this lending (docs/adr/0111 D4). Useful for tracing and for a
     /// peripheral's descriptor; reading it gives nothing up, which
     /// [`Slot::into_index`] does.
     pub fn index(&self) -> SlotIndex {
-        SlotIndex {
-            slot: self.no.number(),
-            generation: self.generation,
-        }
+        SlotIndex::new(self.no.number(), self.generation)
     }
 }
 
-impl<S: Held> Slot<S, u32> {
+impl<S: Held> Slot<S, u64> {
     /// Give the handle up for its index, which can cross a trait object or a
     /// C ABI where the handle cannot. [`SessionTxPoolApSmall::reclaim`] with the index
     /// rebuilds the handle, once; until then the slot stays in its state and
@@ -345,19 +371,16 @@ impl<S: Held> Slot<S, u32> {
     }
 }
 
-/// A lent slot's name across an interface (docs/adr/0111 D4): its number
-/// and the generation of the lending it was taken from. The generation
-/// advances each time the slot returns to `free`, so an index kept past
-/// its lending names no slot, where a number alone would name the slot's next
-/// holder (the ABA problem the slot-map pattern answers).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(C)]
-pub struct SlotIndex {
-    /// The slot's number, below the pool's [`SessionTxPoolApSmall::count`].
-    pub slot: u32,
-    /// The generation the slot had when it was lent.
-    pub generation: u32,
-}
+/// A lent slot's name across an interface (docs/adr/0111 D4): its number, below
+/// the pool's [`SessionTxPoolApSmall::count`], and the generation of the lending it was
+/// taken from. The generation advances each time the slot returns to `free`,
+/// so an index kept past its lending names no slot, where a number alone would
+/// name the slot's next holder (the ABA problem the slot-map pattern answers).
+/// The one generational index of SCE, a map's slot's name as well
+/// (docs/adr/0154 D2): a 64-bit generation, 16 bytes laid out alike on every
+/// target and as the C11 runtime's `sce_slot_index_t`, and a slot that would
+/// wrap its generation retired.
+pub use ::sce_portable_bytes::SlotIndex;
 
 /// Why a pool was not made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4866,7 +4889,7 @@ struct SlotBytes([u8; SLOT_SIZE]);
 
 const _: () = assert!(
     core::mem::align_of::<SlotBytes>() == ALIGNMENT as usize,
-    "slot alignment must be the declared <sce:alignment> (RFC §synth-5-E lines 1024-1073)",
+    "slot alignment must be the declared <sce:alignment> (RFC §synth-5-E)",
 );
 const _: () = assert!(
     core::mem::size_of::<SlotBytes>() == SLOT_SIZE,
@@ -4882,7 +4905,7 @@ const _: () = assert!(
 pub trait Storage {
     /// The pool's record of its slots: [`Book`], or `[SlotState; SLOT_COUNT]`.
     type Book;
-    /// What a handle carries of its slot's lending: `u32`, the lending's
+    /// What a handle carries of its slot's lending: `u64`, the lending's
     /// generation, where a slot crosses an interface by its index, and `()`
     /// where it never does, so the handle is the slot's number alone.
     type Generation: Copy + Eq + core::fmt::Debug;
@@ -4909,7 +4932,7 @@ pub unsafe trait SlotStore {
 
 impl<T: SlotStore> Storage for T {
     type Book = Book;
-    type Generation = u32;
+    type Generation = u64;
 }
 
 /// Storage the pool owns: `SLOT_COUNT` slots of `SLOT_SIZE` bytes, zero until
@@ -4987,7 +5010,7 @@ impl Book {
 /// Generated buffer-pool. Each slot's lifecycle state is tracked in
 /// `book`; the phantom-typed `Slot<S>` API guarantees that at compile time,
 /// author code can only invoke the FSM transitions declared in spec
-/// §synth-5-E lines 1141-1156. Calling, e.g., `pool_return` on a
+/// §synth-5-E. Calling, e.g., `pool_return` on a
 /// `Slot<DmaArmedRx>` is a type error caught by rustc rather than a
 /// runtime check.
 ///
@@ -5031,8 +5054,8 @@ impl SessionTxPoolApSmall<Owned> {
         }
     }
 
-    /// Acquire a free slot for CPU-side encoding. Spec §synth-5-E line
-    /// 1141: `free → cpu-mut`. Returns `None` when every slot is in
+    /// Acquire a free slot for CPU-side encoding. Spec §synth-5-E:
+    /// `free → cpu-mut`. Returns `None` when every slot is in
     /// use, preserving the α-era full-pool semantics.
     pub fn pool_acquire_for_encode(&mut self) -> Option<Slot<CpuMut>> {
         for (idx, st) in SlotNo::ALL.iter().copied().zip(self.book.iter_mut()) {
@@ -5044,16 +5067,15 @@ impl SessionTxPoolApSmall<Owned> {
         None
     }
 
-    /// Arm a free slot for peripheral RX. Spec §synth-5-E line 1146:
+    /// Arm a free slot for peripheral RX. Spec §synth-5-E:
     /// `free → dma-armed-rx`. C5: pre-arm
     /// `sce_dcache_invalidate_by_addr` is emitted here when
     /// `cache-policy: maintain && platform.has_speculative_prefetch`
-    /// per spec lines 1189-1198 — evicts any cache lines the CPU's
+    /// per §synth-5-E — evicts any cache lines the CPU's
     /// prefetcher / speculative load may have populated for this
     /// slot region while it sat on the freelist. Without the
     /// pre-arm invalidate, those stale lines would shadow DMA
-    /// writes even after the post-RX invalidate (RFC §synth-5-E lines
-    /// 1199-1212).
+    /// writes even after the post-RX invalidate (RFC §synth-5-E).
     pub fn link_arm_rx(&mut self) -> Option<Slot<DmaArmedRx>> {
         for (idx, st) in SlotNo::ALL.iter().copied().zip(self.book.iter_mut()) {
             if *st == SlotState::Free {
@@ -5148,22 +5170,22 @@ impl SessionTxPoolApSmall<Owned> {
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 impl Slot<CpuMut, ()> {
-    /// Hand the slot off to the link's TX path. Spec §synth-5-E line 1142:
+    /// Hand the slot off to the link's TX path. Spec §synth-5-E:
     /// `cpu-mut → dma-armed-tx`. Consumes the handle — the slot
     /// progresses through `DmaArmedTx → DmaBusyTx → Free` via DMA
     /// controller and TX-complete IRQ; author code cannot observe
     /// these intermediate states. C5: when `cache-policy: maintain`,
     /// emits `sce_dcache_clean_by_addr` before the state transition
-    /// (spec lines 1186-1188) so the DMA controller reads the
+    /// (§synth-5-E) so the DMA controller reads the
     /// latest CPU writes from main memory.
     pub fn link_arm_tx(self, pool: &mut SessionTxPoolApSmall) {
         *self.no.of_mut(&mut pool.book) = SlotState::DmaArmedTx;
     }
 
-    /// Return the slot to the freelist. Spec §synth-5-E line 1155:
+    /// Return the slot to the freelist. Spec §synth-5-E:
     /// `cpu-mut → free` ("abort encode" error path) and the
-    /// `cpu-mut|cpu-ref → free` author-visible API on lines
-    /// 1232-1237. Consumes the handle.
+    /// `cpu-mut|cpu-ref → free` author-visible API in §synth-5-E.
+    /// Consumes the handle.
     pub fn pool_return(self, pool: &mut SessionTxPoolApSmall) {
         *self.no.of_mut(&mut pool.book) = SlotState::Free;
     }
@@ -5182,13 +5204,13 @@ impl Slot<CpuMut, ()> {
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // Slot<CpuRef> — the FSM edge leaving cpu-ref that author code
 // directly invokes: `cpu-ref → free` (pool_return). The
-// `cpu-ref → cpu-mut` in-place mutate edge (spec line 1153) requires
-// cache-clean pinning on the next hand-off (line 1154) and is
+// `cpu-ref → cpu-mut` in-place mutate edge (§synth-5-E) requires
+// cache-clean pinning on the next hand-off (§synth-5-E) and is
 // intentionally not emitted until a consumer needs in-place mutation.
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 impl Slot<CpuRef, ()> {
-    /// Return the slot to the freelist. Spec §synth-5-E line 1152:
+    /// Return the slot to the freelist. Spec §synth-5-E:
     /// `cpu-ref → free` ("handler complete; pool_return(slot)").
     /// Consumes the handle.
     pub fn pool_return(self, pool: &mut SessionTxPoolApSmall) {
@@ -5196,7 +5218,7 @@ impl Slot<CpuRef, ()> {
     }
 
     /// Read-only borrow of the slot's bytes — `cpu-ref` is a shared
-    /// CPU-read state per spec line 1135.
+    /// CPU-read state per §synth-5-E.
     pub fn read<'a>(&'a self, pool: &'a SessionTxPoolApSmall) -> &'a [u8; SLOT_SIZE] {
         &self.no.of(&pool.store.0).0
     }
@@ -5215,7 +5237,7 @@ impl Slot<CpuRef, ()> {
 
 impl Slot<DmaArmedRx, ()> {
     /// Address of this slot, for the descriptor the bus master reads
-    /// it from. Spec §synth-5-E lines 1024-1073 (the slot table is
+    /// it from. Spec §synth-5-E (the slot table is
     /// DMA-aligned so that this address is one a peripheral accepts).
     ///
     /// Borrows rather than consumes: publishing the address is not a
@@ -5242,11 +5264,10 @@ impl Slot<DmaArmedRx, ()> {
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // Runtime seam — the six FSM edges the DMA controller, the
-// peripheral, and the completion IRQs own (spec §synth-5-E lines
-// 1144, 1145, 1149, 1150, 1153, 1156).
+// peripheral, and the completion IRQs own (spec §synth-5-E).
 //
-// These are not part of the author-visible API on spec lines
-// 1232-1237, but they are emitted, because leaving them out does not
+// These are not part of the author-visible API in §synth-5-E,
+// but they are emitted, because leaving them out does not
 // make them unreachable — it makes the pool a one-way sink.
 // `pool_acquire_for_encode` and `link_arm_rx` hand slots out;
 // `dma-busy-tx → free` and `dma-busy-rx → cpu-ref` are the only
@@ -5472,10 +5493,10 @@ impl<St: SlotStore> SessionTxPoolApSmall<St> {
     }
 
     /// A handle on a slot this context has just moved into its state.
-    fn mint<S>(&self, no: SlotNo) -> Slot<S, u32> {
+    fn mint<S>(&self, no: SlotNo) -> Slot<S, u64> {
         Slot {
             no,
-            generation: word_load(&self.entry(no).generation),
+            generation: generation_load(&self.entry(no).generation),
             _state: PhantomData,
         }
     }
@@ -5489,7 +5510,7 @@ impl<St: SlotStore> SessionTxPoolApSmall<St> {
     fn named(&self, index: SlotIndex, word: u32) -> Option<SlotNo> {
         let no = SlotNo::from_number(index.slot).filter(|no| no.index() < self.count())?;
         let entry = self.entry(no);
-        (word_load(&entry.generation) == index.generation && word_load(&entry.state) == word)
+        (generation_load(&entry.generation) == index.generation && word_load(&entry.state) == word)
             .then_some(no)
     }
 
@@ -5502,16 +5523,24 @@ impl<St: SlotStore> SessionTxPoolApSmall<St> {
     }
 
     /// Return a slot to `free`: its next lending has the next generation, and
-    /// every word it was lent with is cleared. The caller is the one context
-    /// moving the slot (its handle's owner, or the winner of a claim).
+    /// every word it was lent with is cleared. A slot whose next generation is
+    /// [`SlotIndex::RETIRED`] is retired instead (`RETIRED`): never lent again,
+    /// so no index names it twice at one generation. The caller is the one
+    /// context moving the slot (its handle's owner, or the winner of a claim).
     fn free(&self, no: SlotNo) {
         let entry = self.entry(no);
-        word_store(&entry.generation, word_load(&entry.generation).wrapping_add(1));
+        let generation = SlotIndex::next_generation(generation_load(&entry.generation));
+        generation_store(&entry.generation, generation);
         word_store(&entry.len, 0);
         word_store(&entry.headroom, 0);
         word_store(&entry.frame, 0);
         word_store(&entry.holds, 0);
-        word_store(&entry.state, SlotState::Free.bits());
+        let state = if SlotIndex::is_retired(generation) {
+            RETIRED
+        } else {
+            SlotState::Free.bits()
+        };
+        word_store(&entry.state, state);
     }
 
     /// Move the first free slot the pool counts to `to`, lent `len` bytes long
@@ -5547,28 +5576,27 @@ impl<St: SlotStore> SessionTxPoolApSmall<St> {
         )
     }
 
-    /// Lend a free slot for CPU-side encoding. Spec §synth-5-E line 1141:
+    /// Lend a free slot for CPU-side encoding. Spec §synth-5-E:
     /// `free → cpu-mut`. The slot is `len` bytes long, at most
     /// [`Self::slot_len`], and the first `headroom` of them are kept for the
     /// prefix a link writes when it takes the slot (docs/adr/0111 D4): what
     /// [`Slot::write`] hands out starts after them. Refused when every slot
     /// the pool counts is out, or when the length or the headroom does not fit.
-    pub fn pool_acquire_for_encode(&self, len: usize, headroom: usize) -> Result<Slot<CpuMut, u32>, LendRefused> {
+    pub fn pool_acquire_for_encode(&self, len: usize, headroom: usize) -> Result<Slot<CpuMut, u64>, LendRefused> {
         let no = self.lend(SlotState::CpuMut, len, headroom)?;
         Ok(self.mint(no))
     }
 
-    /// Arm a free slot, `len` bytes long, for peripheral RX. Spec §synth-5-E
-    /// line 1146: `free → dma-armed-rx`. C5: pre-arm
+    /// Arm a free slot, `len` bytes long, for peripheral RX. Spec §synth-5-E:
+    /// `free → dma-armed-rx`. C5: pre-arm
     /// `sce_dcache_invalidate_by_addr` is emitted here when
     /// `cache-policy: maintain && platform.has_speculative_prefetch`
-    /// per spec lines 1189-1198 — evicts any cache lines the CPU's
+    /// per §synth-5-E — evicts any cache lines the CPU's
     /// prefetcher / speculative load may have populated for this
     /// slot region while it sat on the freelist. Without the
     /// pre-arm invalidate, those stale lines would shadow DMA
-    /// writes even after the post-RX invalidate (RFC §synth-5-E lines
-    /// 1199-1212).
-    pub fn link_arm_rx(&self, len: usize) -> Result<Slot<DmaArmedRx, u32>, LendRefused> {
+    /// writes even after the post-RX invalidate (RFC §synth-5-E).
+    pub fn link_arm_rx(&self, len: usize) -> Result<Slot<DmaArmedRx, u64>, LendRefused> {
         let no = self.lend(SlotState::DmaArmedRx, len, 0)?;
         Ok(self.mint(no))
     }
@@ -5578,7 +5606,7 @@ impl<St: SlotStore> SessionTxPoolApSmall<St> {
     /// generation, given up in state `S`. A stale or forged index, or one
     /// whose handle was already rebuilt, yields nothing and is counted as an
     /// ownership violation (`pool/ownership-violation`).
-    pub fn reclaim<S: Held>(&self, index: SlotIndex) -> Option<Slot<S, u32>> {
+    pub fn reclaim<S: Held>(&self, index: SlotIndex) -> Option<Slot<S, u64>> {
         let parked = S::STATE.bits() | PARKED;
         let Some(no) = self.named(index, parked) else {
             self.violation();
@@ -5591,7 +5619,7 @@ impl<St: SlotStore> SessionTxPoolApSmall<St> {
         }
         // A slot whose handle was rebuilt, returned and lent again between the
         // check and the claim has another generation: put it back.
-        if word_load(&entry.generation) != index.generation {
+        if generation_load(&entry.generation) != index.generation {
             word_store(&entry.state, parked);
             self.violation();
             return None;
@@ -5697,7 +5725,7 @@ impl<St: SlotStore> SessionTxPoolApSmall<St> {
             self.violation();
             return Err(TakeRefused::Stale);
         }
-        if word_load(&entry.generation) != index.generation {
+        if generation_load(&entry.generation) != index.generation {
             word_store(&entry.state, armed);
             self.violation();
             return Err(TakeRefused::Stale);
@@ -5724,7 +5752,8 @@ impl<St: SlotStore> SessionTxPoolApSmall<St> {
     }
 
     /// Inspect a slot's current lifecycle state. `None` for a position the
-    /// pool does not count, so debug introspection cannot panic.
+    /// pool does not count, so debug introspection cannot panic, and for a
+    /// retired slot, which is in no state.
     pub fn slot_state(&self, idx: usize) -> Option<SlotState> {
         let no = self.live_no(idx)?;
         SlotState::from_bits(word_load(&self.entry(no).state))
@@ -5801,8 +5830,8 @@ impl<St: SlotStore> SessionTxPoolApSmall<St> {
 // `cpu-mut → free` (pool_return / abort encode error path).
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-impl Slot<CpuMut, u32> {
-    /// Hand the slot off to the link's TX path. Spec §synth-5-E line 1142:
+impl Slot<CpuMut, u64> {
+    /// Hand the slot off to the link's TX path. Spec §synth-5-E:
     /// `cpu-mut → dma-armed-tx`. `frame` is how many bytes of the frame's room
     /// ([`Slot::write`]) the holder wrote; a frame larger than the room is
     /// refused and the handle handed back. Consumes the handle and answers the
@@ -5810,8 +5839,8 @@ impl Slot<CpuMut, u32> {
     /// ([`SessionTxPoolApSmall::take_prefixed`]); the slot progresses through
     /// `DmaArmedTx → DmaBusyTx → Free` via the driver and the TX-complete
     /// IRQ. C5: when `cache-policy: maintain`, emits
-    /// `sce_dcache_clean_by_addr` before the state transition (spec lines
-    /// 1186-1188) so the DMA controller reads the latest CPU writes from main
+    /// `sce_dcache_clean_by_addr` before the state transition (§synth-5-E)
+    /// so the DMA controller reads the latest CPU writes from main
     /// memory.
     pub fn link_arm_tx(self, pool: &SessionTxPoolApSmall<impl SlotStore>, frame: usize) -> Result<SlotIndex, Self> {
         let entry = pool.entry(self.no);
@@ -5824,10 +5853,10 @@ impl Slot<CpuMut, u32> {
         Ok(self.index())
     }
 
-    /// Return the slot to the freelist. Spec §synth-5-E line 1155:
+    /// Return the slot to the freelist. Spec §synth-5-E:
     /// `cpu-mut → free` ("abort encode" error path) and the
-    /// `cpu-mut|cpu-ref → free` author-visible API on lines
-    /// 1232-1237. Consumes the handle.
+    /// `cpu-mut|cpu-ref → free` author-visible API in §synth-5-E.
+    /// Consumes the handle.
     pub fn pool_return(self, pool: &SessionTxPoolApSmall<impl SlotStore>) {
         pool.free(self.no);
     }
@@ -5857,8 +5886,8 @@ impl Slot<CpuMut, u32> {
 // received frame to the events it raised (docs/adr/0111 D4).
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-impl Slot<CpuRef, u32> {
-    /// Return the slot to the freelist. Spec §synth-5-E line 1152:
+impl Slot<CpuRef, u64> {
+    /// Return the slot to the freelist. Spec §synth-5-E:
     /// `cpu-ref → free` ("handler complete; pool_return(slot)").
     /// Consumes the handle.
     pub fn pool_return(self, pool: &SessionTxPoolApSmall<impl SlotStore>) {
@@ -5866,7 +5895,7 @@ impl Slot<CpuRef, u32> {
     }
 
     /// Read-only borrow of the frame — `cpu-ref` is a shared CPU-read state
-    /// per spec line 1135.
+    /// per §synth-5-E.
     pub fn read<'a>(&'a self, pool: &'a SessionTxPoolApSmall<impl SlotStore>) -> &'a [u8] {
         let (ptr, len) = pool.frame_room(self.no);
         // SAFETY: the frame lies within the slot, which this handle holds in
@@ -5901,9 +5930,9 @@ impl Slot<CpuRef, u32> {
 // where it is.
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-impl Slot<DmaArmedRx, u32> {
+impl Slot<DmaArmedRx, u64> {
     /// Address of this slot, for the descriptor the bus master reads
-    /// it from. Spec §synth-5-E lines 1024-1073 (the slot table is
+    /// it from. Spec §synth-5-E (the slot table is
     /// DMA-aligned so that this address is one a peripheral accepts).
     ///
     /// Borrows rather than consumes: publishing the address is not a
@@ -5927,11 +5956,10 @@ impl Slot<DmaArmedRx, u32> {
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // Runtime seam — the six FSM edges the DMA controller, the
-// peripheral, and the completion IRQs own (spec §synth-5-E lines
-// 1144, 1145, 1149, 1150, 1153, 1156).
+// peripheral, and the completion IRQs own (spec §synth-5-E).
 //
-// These are not part of the author-visible API on spec lines
-// 1232-1237, but they are emitted, because leaving them out does not
+// These are not part of the author-visible API in §synth-5-E,
+// but they are emitted, because leaving them out does not
 // make them unreachable — it makes the pool a one-way sink.
 // `pool_acquire_for_encode` and `link_arm_rx` hand slots out;
 // `dma-busy-tx → free` and `dma-busy-rx → cpu-ref` are the only
@@ -6019,7 +6047,7 @@ impl<St: SlotStore> SessionTxPoolApSmall<St> {
     /// # Safety
     /// The caller must have observed RX-complete IRQ for this slot.
     /// Calling it early publishes memory the peripheral still owns.
-    pub unsafe fn rx_complete(&self, idx: usize) -> Option<Slot<CpuRef, u32>> {
+    pub unsafe fn rx_complete(&self, idx: usize) -> Option<Slot<CpuRef, u64>> {
         let from = SlotState::DmaBusyRx.bits();
         let slot = self.live_no(idx)?;
         if !word_cas(&self.entry(slot).state, from, SlotState::CpuRef.bits()) {
@@ -6041,7 +6069,7 @@ impl<St: SlotStore> SessionTxPoolApSmall<St> {
     /// # Safety
     /// The caller must have observed un-arm before DMA start (error path) for this slot.
     /// Calling it early publishes memory the peripheral still owns.
-    pub unsafe fn un_arm_tx(&self, idx: usize) -> Option<Slot<CpuMut, u32>> {
+    pub unsafe fn un_arm_tx(&self, idx: usize) -> Option<Slot<CpuMut, u64>> {
         let from = SlotState::DmaArmedTx.bits();
         let slot = self.live_no(idx)?;
         if !word_cas(&self.entry(slot).state, from, SlotState::CpuMut.bits()) {
@@ -6052,7 +6080,7 @@ impl<St: SlotStore> SessionTxPoolApSmall<St> {
 
 }
 
-impl Slot<DmaArmedRx, u32> {
+impl Slot<DmaArmedRx, u64> {
     /// `dma-armed-rx → dma-busy-rx` — peripheral start.
     /// Spec §synth-5-E line 1149.
     ///
@@ -6067,7 +6095,7 @@ impl Slot<DmaArmedRx, u32> {
     }
 }
 
-impl Slot<CpuRef, u32> {
+impl Slot<CpuRef, u64> {
     /// `cpu-ref → cpu-mut` — in-place mutate.
     /// Spec §synth-5-E line 1153.
     ///
@@ -6077,7 +6105,7 @@ impl Slot<CpuRef, u32> {
     /// # Safety
     /// The caller must have observed in-place mutate for this slot.
     /// Calling it early publishes memory the peripheral still owns.
-    pub unsafe fn mutate_in_place(self, pool: &SessionTxPoolApSmall<impl SlotStore>) -> Slot<CpuMut, u32> {
+    pub unsafe fn mutate_in_place(self, pool: &SessionTxPoolApSmall<impl SlotStore>) -> Slot<CpuMut, u64> {
         word_store(&pool.entry(self.no).state, SlotState::CpuMut.bits());
         Slot {
             no: self.no,
@@ -6132,7 +6160,7 @@ impl TxPool for &mut SessionTxPoolApSmall {
 }
 
 impl<'p, St: SlotStore> TxPool for &'p SessionTxPoolApSmall<St> {
-    type Slot = Slot<CpuMut, u32>;
+    type Slot = Slot<CpuMut, u64>;
 
     /// A lending of the pool's own slot length with no headroom, refused only
     /// when every slot is out: the length and the headroom fit.

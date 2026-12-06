@@ -106,8 +106,7 @@ tokio_only!(
     "auth_pubkey",
     "transport_serial",
     "transport_unixpipe",
-    "transport_vsock",
-    "interceptors"
+    "transport_vsock"
 );
 
 pub mod abi;
