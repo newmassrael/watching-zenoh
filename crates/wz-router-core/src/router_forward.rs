@@ -16307,6 +16307,23 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
         self.host.end_records();
     }
 
+    // No route reads a fragment: the chain it completes reaches the router as records. What the
+    // engine's hand does with one is the engine's, as an event is.
+    fn fragment(&mut self, fragment: wz_session_core::driver_loop::InPlaceFragment<'_>) {
+        self.run = None;
+        self.host.fragment(fragment);
+    }
+
+    // Whether the walk goes on is the engine's to say (a session it closed reads no further), as
+    // it is for a face no router reads.
+    fn takes_another(&mut self) -> bool {
+        self.host.takes_another()
+    }
+
+    fn reads_on(&self) -> bool {
+        self.host.reads_on()
+    }
+
     fn judges(&self) -> bool {
         self.host.judges()
     }
@@ -16657,6 +16674,46 @@ mod tests {
         let names: Vec<&str> = regions.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["north", "south:0:peer"]);
         assert_eq!(fwd.linkstate_regions_view().regions_text(), regions);
+    }
+
+    /// The router's read of a face asks the engine's hand what the walk asks besides the routing
+    /// of a record: whether it reads another unit and takes another record, so a session the
+    /// engine closed is read no further whether or not a router reads its face. Turned red by a
+    /// read whose hand answers the walk itself (`true` for both).
+    #[test]
+    fn the_read_of_a_face_asks_the_engines_hand_whether_the_walk_goes_on() {
+        struct Closed;
+
+        impl wz_session_core::driver_loop::EventSink for Closed {
+            fn event(&mut self, _: IterationEvent<'_, '_>) {}
+
+            fn takes_another(&mut self) -> bool {
+                false
+            }
+
+            fn reads_on(&self) -> bool {
+                false
+            }
+        }
+
+        let fwd = RouterForwarder::new(zid(0x01));
+        let mut asked = None;
+        crate::router_inbound::RouterInbound::read_unit(
+            &fwd,
+            FaceId(0),
+            &mut Closed,
+            &mut |hand| asked = Some((hand.reads_on(), hand.takes_another())),
+        );
+        assert_eq!(asked, Some((false, false)));
+        let mut open = |_: IterationEvent<'_, '_>| {};
+        crate::router_inbound::RouterInbound::read_unit(&fwd, FaceId(0), &mut open, &mut |hand| {
+            asked = Some((hand.reads_on(), hand.takes_another()))
+        });
+        assert_eq!(
+            asked,
+            Some((true, true)),
+            "CONTROL: an open session reads on"
+        );
     }
 
     #[test]
