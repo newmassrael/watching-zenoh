@@ -131,48 +131,41 @@ impl Drop for Dir {
     }
 }
 
-/// The one locator a listening session's `READY` line names, which must carry the port the host
-/// chose for a port named 0.
+/// The locator a listening session named in its READY line.
 fn listening_on(ready: &str) -> String {
-    let locator = ready
+    ready
         .rsplit("listening on ")
         .next()
-        .expect("a READY line names where it listens");
-    let port = locator
-        .rsplit_once(':')
-        .and_then(|(_, port)| port.parse::<u16>().ok());
-    assert!(
-        port.is_some_and(|port| port != 0),
-        "a bound port is named: {ready}"
-    );
-    locator.to_owned()
+        .expect("a READY line names its locator")
+        .to_owned()
 }
 
 /// A listening peer that holds a subscriber and a queryable and a dialling peer that publishes,
 /// puts, deletes and asks, both on the cooperative engine: each role says what it did in the
 /// tokio run's words, and what the listener received is what the dialler sent. The listener
-/// leaves its port to the host and its `READY` line names the one it was given, which the
-/// dialler reaches.
+/// leaves its port to the host and names the one it got on its READY line, which the dialler
+/// dials.
 #[test]
 fn the_roles_of_two_cooperative_sessions_meet_over_a_real_link() {
     let dir = Dir::new("meet");
     let listener_doc = dir.write(
         "listener.json5",
-        &format!(
-            r#"{{ sessions: [
-                {{ name: "inbound", mode: "peer", transport: "unicast", zid: "dd41",
-                  listen: {{ endpoints: ["tcp/127.0.0.1:0"] }},
-                  driver: [
-                    {{ role: "subscribe", key: "demo/in/**" }},
-                    {{ role: "answer", key: "demo/q", reply: "pong" }},
-                  ] }} ] }}"#
-        ),
+        r#"{ sessions: [
+            { name: "inbound", mode: "peer", transport: "unicast", zid: "dd41",
+              listen: { endpoints: ["tcp/127.0.0.1:0"] },
+              driver: [
+                { role: "subscribe", key: "demo/in/**" },
+                { role: "answer", key: "demo/q", reply: "pong" },
+              ] } ] }"#,
     );
     let mut listener = Node::spawn(&["--sessions", &listener_doc, "--coop-engine"]);
     let endpoint = listening_on(
         &listener.expect_line("wz-ap-demo session inbound: READY peer unicast listening on "),
     );
-    assert!(endpoint.starts_with("tcp/127.0.0.1:"), "{endpoint}");
+    assert!(
+        endpoint.starts_with("tcp/127.0.0.1:") && !endpoint.ends_with(":0"),
+        "{endpoint}"
+    );
 
     // As in the tokio run's test: each role is held until the peers have heard each other's
     // declarations, and the delete follows the put it deletes.

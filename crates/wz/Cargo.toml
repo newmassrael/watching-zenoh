@@ -1287,9 +1287,8 @@ api-compat-rust = [
 # that turns on `api-compat-rust` too runs the tokio engine, which that feature's `open-policies`
 # door names; a program that must run on the cooperative one reads `zenoh::FEATURES`.
 zenoh-engine-coop = ["dep:zenoh", "zenoh/engine-coop"]
-# The zenoh crate's `unstable` surface, for a build that has the crate by another feature
-# (`zenoh-engine-coop`, `api-compat-rust`): upstream's unstable API, among it the locators a
-# session listens on (`SessionInfo::locators`). Opens no crate of its own.
+# Upstream's `unstable` on the zenoh crate `zenoh_family` re-exports, for a program that reads that
+# crate's unstable surface (`info().locators()`); it selects no crate of the family by itself.
 zenoh-unstable = ["zenoh?/unstable"]
 # R311y498 — api-compat-c BUILT (slice 1: upstream's own z_put.c links and runs
 # against the wz cdylib). Pulls the wz-capi-c cdylib and the tokio runtime it

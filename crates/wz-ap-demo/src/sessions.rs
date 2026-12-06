@@ -262,12 +262,11 @@ fn coop_refusals(path: &str, session: &SessionSpec, out: &mut Vec<Refusal>) {
             format!("holding a multicast group to a policy is not carried {ON_COOP}"),
         ));
     }
-    match &session.link {
-        SessionLink::Group { .. } => out.push(Refusal::new(
+    if let SessionLink::Group { .. } = session.link {
+        out.push(Refusal::new(
             format!("{path}.transport"),
             format!("a multicast session is not carried {ON_COOP}"),
-        )),
-        SessionLink::Listen { .. } | SessionLink::Connect { .. } => {}
+        ));
     }
 }
 

@@ -52,11 +52,24 @@ given again.
 docs/abi/pending/<name>.toml, the change a lane declares, with exactly these keys:
 
     summary = '''...'''                  required
-    change = "addition"                  required: "addition" or "break"
-    reason = "..."                       a break's, which its baseline records; refused otherwise
+    change = "addition"                  required: "addition", "meaning" or "break"
+    reason = "..."                       required of a meaning and a break, refused of an addition
+    approved_by = "..."                  required of a meaning and a break, refused of an addition:
+                                         who approved it (the coordinator), on one line
     adds = ["<catalog id>", ...]         pico capabilities of the catalog to number
     retires = ["<catalog id>", ...]      numbered capabilities to retire
     release = true                       the current major has shipped
+
+The kinds of change, which capi_abi_baseline_gate.py holds to what the headers show (its section
+Declared changes):
+  addition  new names only: a function, a type, a macro, an enumerator of an open enum, a member
+            appended to a sized struct, or a capability it numbers;
+  meaning   what a door or a value does changes as its documentation states it, and no signature,
+            value or layout changes;
+  break     a signature, a value or a layout changes, or a capability is retired.
+A meaning and a break are a decision of the coordinator: the record names who approved it and why.
+The register's row keeps both with the record's summary, and a break's reason goes to the
+baselines' changes as well.
 
 ## How a landing numbers the pending records (assign)
 
@@ -123,12 +136,14 @@ TOKEN = "@abi-revision"
 TOKEN_DIRS = (Path("crates/wz-capi-core/include"), Path("crates/wz-capi-pico/src"))
 TOKEN_SUFFIXES = (".h", ".rs")
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
-CHANGES = ("addition", "break")
+CHANGES = ("addition", "meaning", "break")
+# The kinds the coordinator approves: each names who approved it and why.
+APPROVED = ("meaning", "break")
 REGISTER_KEYS = ("family", "released_majors", "revision", "capability")
 REVISION_KEYS = ("revision", "major", "records", "summary")
 REVISION_REQUIRED = ("revision", "major", "summary")
 CAPABILITY_KEYS = ("id", "name", "since", "retired")
-RECORD_KEYS = ("summary", "change", "reason", "adds", "retires", "release")
+RECORD_KEYS = ("summary", "change", "reason", "approved_by", "adds", "retires", "release")
 #: What a ''' string cannot hold as it is (round_descriptor.py says why).
 _NOT_LITERAL = re.compile("'''|[\x00-\x08\x0b-\x1f\x7f\x85\U00002028\U00002029]")
 
@@ -164,6 +179,10 @@ def _count(value: object) -> bool:
 
 def _prose(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip()) and not _NOT_LITERAL.search(value)
+
+
+def _line(value: object) -> bool:
+    return _prose(value) and "\n" not in value.strip()
 
 
 def _names(value: object) -> bool:
@@ -274,10 +293,14 @@ def read_record(text: str, name: str, register: dict, catalog: list[str]) -> dic
     change = data["change"]
     if change not in CHANGES:
         raise Refusal(f"{where}: change {change!r}; it is one of {', '.join(CHANGES)}")
-    if change == "break" and not _prose(data.get("reason")):
-        raise Refusal(f"{where}: a break names its reason")
-    if change == "addition" and "reason" in data:
-        raise Refusal(f"{where}: an addition has no reason; a reason is a break's")
+    if change in APPROVED:
+        if not _prose(data.get("reason")):
+            raise Refusal(f"{where}: a {change} names its reason")
+        if not _line(data.get("approved_by")):
+            raise Refusal(f"{where}: a {change} names who approved it (approved_by), on one line")
+    for key in ("reason", "approved_by"):
+        if change == "addition" and key in data:
+            raise Refusal(f"{where}: an addition has no {key}; it is a meaning's or a break's")
     lists = {}
     for key in ("adds", "retires"):
         lists[key] = data.get(key, [])
@@ -301,8 +324,17 @@ def read_record(text: str, name: str, register: dict, catalog: list[str]) -> dic
     if release and major in register["released"]:
         raise Refusal(f"{where}: releases major {major}, which the register records as released")
     return {"name": name, "summary": data["summary"].strip("\n") + "\n", "change": change,
-            "reason": data.get("reason"), "adds": lists["adds"], "retires": lists["retires"],
-            "release": release}
+            "reason": data.get("reason"), "approved_by": data.get("approved_by"),
+            "adds": lists["adds"], "retires": lists["retires"], "release": release}
+
+
+def approval(record: dict) -> str:
+    """What a record of a kind the coordinator approves states of it, a line of its own: its kind,
+    who approved it and why; empty for an addition."""
+    if record["change"] not in APPROVED:
+        return ""
+    return (f"A change of {record['change']}, approved by {record['approved_by'].strip()}: "
+            f"{record['reason'].strip()}\n")
 
 
 def pending_records(read, names: list[str], register: dict, catalog: list[str]) -> list[dict]:
@@ -347,7 +379,7 @@ def assign(register: dict, records: list[dict]) -> dict:
             by_name[name]["retired"] = revision
     revisions.append({"revision": revision, "major": major,
                       "records": [record["name"] for record in records],
-                      "summary": "\n".join(record["summary"] for record in records)})
+                      "summary": "\n".join(record["summary"] + approval(record) for record in records)})
     return {"released": released, "revisions": revisions, "capabilities": capabilities}
 
 
@@ -560,6 +592,11 @@ def _tree(read, names: list[str]) -> tuple[dict, list[dict]]:
     return register, pending_records(read, names, register, catalog_pico(catalog_text))
 
 
+def records_fs(root: Path) -> list[dict]:
+    """The pending records of the checkout at 'root', each held to the rules of a record."""
+    return _tree(read_fs(root), pending_fs(root))[1]
+
+
 def file_tree(root: Path, write_baselines) -> dict | None:
     """File the pending records of the checkout at 'root', as a landing does (section Filing): the
     revision row it filed, or None when there is no pending record and nothing is written.
@@ -580,7 +617,8 @@ def file_tree(root: Path, write_baselines) -> dict | None:
     held = sorted(set(writes) | set(gone) | {path.relative_to(root) for path in (root / BASELINES).glob("*")
                                               if path.is_file()})
     before = {path: (root / path).read_bytes() if (root / path).is_file() else None for path in held}
-    breaks = [f"{record['name']}: {record['reason']}" for record in records if record["change"] == "break"]
+    breaks = [f"{record['name']}: {approval(record).strip()}" for record in records
+              if record["change"] == "break"]
     try:
         for path, text in writes.items():
             (root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -744,9 +782,15 @@ def selftest() -> int:
         ("an unknown key", "r", record_text(round=4), "unknown key(s) round"),
         ("no summary", "r", 'change = "addition"\n', "summary missing"),
         ("no change", "r", "summary = '''\nx\n'''\n", "change missing"),
-        ("a change of no kind", "r", record_text("rename"), "one of addition, break"),
-        ("a break with no reason", "r", record_text("break"), "names its reason"),
+        ("a change of no kind", "r", record_text("rename"), "one of addition, meaning, break"),
+        ("a break with no reason", "r", record_text("break"), "a break names its reason"),
+        ("a break with no approval", "r", record_text("break", reason="why"), "names who approved it"),
+        ("a meaning with no reason", "r", record_text("meaning", approved_by="the coordinator"), "a meaning names its reason"),
+        ("a meaning with no approval", "r", record_text("meaning", reason="why"), "names who approved it"),
+        ("an approval on two lines", "r", record_text("meaning", reason="why", approved_by="a\nb"),
+         "on one line"),
         ("an addition with a reason", "r", record_text(reason="why"), "has no reason"),
+        ("an addition with an approval", "r", record_text(approved_by="the coordinator"), "has no approved_by"),
         ("an id the catalog lacks", "r", record_text(adds=["zeta"]), "does not hold"),
         ("an id of the core alone", "r", record_text(adds=["core-only"]), "does not hold"),
         ("an id the register numbered", "r", record_text(adds=["alpha"]), "numbered as id 1"),
@@ -780,10 +824,25 @@ def selftest() -> int:
     retire = assign(base, [record("r", retires=["beta"])])
     arm("assign: a retire marks the row with the new revision and keeps its id",
         retire["capabilities"][1] == {"id": 2, "name": "beta", "since": None, "retired": 3}, retire)
-    unreleased = assign(base, [record("a", "break", reason="why"), record("b", "break", reason="why")])
+    unreleased = assign(base, [record("a", "break", reason="why", approved_by="the coordinator"),
+                               record("b", "break", reason="why", approved_by="the coordinator")])
     arm("assign: breaks of an unreleased major leave the major", unreleased["revisions"][-1]["major"] == 1)
-    moved = assign(released, [read_record(record_text("break", reason="why"), "a", released, catalog)])
+    moved = assign(released, [read_record(record_text("break", reason="why", approved_by="the coordinator"), "a", released,
+                                          catalog)])
     arm("assign: a break of a released major moves it by one", moved["revisions"][-1]["major"] == 2)
+    meant = assign(released, [read_record(record_text("meaning", reason="Sends in place.", approved_by="the coordinator"),
+                                          "m", released, catalog)])
+    arm("assign: a meaning of a released major moves the revision and leaves the major",
+        meant["revisions"][-1]["revision"] == 3 and meant["revisions"][-1]["major"] == 1, meant)
+    arm("assign: the row keeps the kind, the approval and the reason of a meaning",
+        meant["revisions"][-1]["summary"]
+        == "What it does.\nA change of meaning, approved by the coordinator: Sends in place.\n",
+        meant["revisions"][-1]["summary"])
+    mixed = assign(base, [record("a", adds=["delta"]), record("b", "break", reason="why", approved_by="the coordinator")])
+    arm("assign: an addition's summary carries no approval line",
+        mixed["revisions"][-1]["summary"]
+        == "What it does.\n\nWhat it does.\nA change of break, approved by the coordinator: why\n",
+        mixed["revisions"][-1]["summary"])
     shipped = assign(base, [record("a", release=True)])
     arm("assign: a release records the major", shipped["released"] == [1]
         and shipped["revisions"][-1]["major"] == 1)
@@ -852,6 +911,9 @@ def selftest() -> int:
         put(PENDING / "lane.toml", record_text(adds=["delta", "epsilon"]))
         arm("check: a pending record numbers it, and the generated files may stay as committed",
             findings() == [], findings())
+        arm("records: the checkout's records are read as a landing reads them",
+            [(r["name"], r["change"], r["adds"]) for r in records_fs(root)]
+            == [("lane", "addition", ["delta", "epsilon"])])
         written = generate(root)
         arm("check: generate numbers the record on this tree, and the tree passes",
             written == [p.as_posix() for p in GENERATED] and findings() == []
@@ -940,7 +1002,7 @@ def filing_arms(arm, base: dict, text: str) -> None:
             reasons.append(reason)
             (at / baseline).write_text('{"revision": 3}\n', encoding="utf-8")
 
-        lay(("lane", record_text(adds=["delta"])), ("fix", record_text("break", reason="why")))
+        lay(("lane", record_text(adds=["delta"])), ("fix", record_text("break", reason="why", approved_by="the coordinator")))
         row = file_tree(root, writer)
         filed = read_register((root / REGISTER).read_text(encoding="utf-8"))
         arm("file: the records are one revision, numbered on the tree",
@@ -952,13 +1014,14 @@ def filing_arms(arm, base: dict, text: str) -> None:
         arm("file: the token is replaced by the revision",
             (root / door).read_text(encoding="utf-8") == "/// Since revision 3.\n")
         arm("file: the pending records are gone", pending_fs(root) == [])
-        arm("file: the baselines are written once, with the breaks' reasons",
-            reasons == ["fix: why"] and (root / baseline).read_text(encoding="utf-8") == '{"revision": 3}\n',
+        approved = "fix: A change of break, approved by the coordinator: why"
+        arm("file: the baselines are written once, with the breaks' reasons and approvals",
+            reasons == [approved] and (root / baseline).read_text(encoding="utf-8") == '{"revision": 3}\n',
             reasons)
         found = check(read_fs(root), pending_fs(root), tokens_fs(root), text)
         arm("file: the filed tree passes the check and grew from the one before", found == [], found)
         arm("file: a tree with no pending record files nothing",
-            file_tree(root, writer) is None and reasons == ["fix: why"])
+            file_tree(root, writer) is None and reasons == [approved])
 
         lay(("lane", record_text(adds=["delta"])))
         held = tree()
