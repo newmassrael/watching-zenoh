@@ -167,6 +167,10 @@ fn on_config_write(session: &WeakSession, own_config: &keyexpr, sample: Sample) 
             return;
         }
     };
+    #[cfg(feature = "plugins")]
+    if write_storage_intent(session, &config, &sample) {
+        return;
+    }
     match sample.kind() {
         SampleKind::Put => match std::str::from_utf8(&sample.payload().to_bytes()) {
             Ok(json) => {
@@ -196,6 +200,76 @@ fn on_config_write(session: &WeakSession, own_config: &keyexpr, sample: Sample) 
             }
         }
     }
+}
+
+/// Write wz's storage intent `sample` carries (`storage-add`, `storage-del`, `volume-add`,
+/// `volume-del` below the config space) as the storage manager's document it leaves,
+/// `plugins/storage_manager`, which the started storage manager checks and applies as any write
+/// of its document; whether `sample` was one. The intent is decoded as every wz host decodes it,
+/// and read and rewritten under one hold of the configuration, so two intents do not lose each
+/// other's change. Any other key is the configuration's, written as upstream writes it.
+#[cfg(feature = "plugins")]
+fn write_storage_intent(
+    session: &WeakSession,
+    config: &crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
+    sample: &Sample,
+) -> bool {
+    use wz_admin::adminspace::{
+        parse_admin_config_write, AdminConfigWrite, AdminConfigWriteBody, AdminConfigWriteOutcome,
+        AdminConfigWriteSpace,
+    };
+    use wz_session_core::json5::Json5Value;
+
+    let payload = sample.payload().to_bytes();
+    let body = match sample.kind() {
+        SampleKind::Put => AdminConfigWriteBody::Put(&payload[..]),
+        SampleKind::Delete => AdminConfigWriteBody::Del,
+    };
+    let space =
+        AdminConfigWriteSpace::new(&session.zid().to_string(), config.lock().mode().to_str());
+    // The permission was read before; a key that is no intent decodes as one of the configuration's.
+    let AdminConfigWriteOutcome::Apply(intent) =
+        parse_admin_config_write(&space, sample.key_expr().as_str(), body, true, &|_| true)
+    else {
+        return false;
+    };
+    if !matches!(
+        intent,
+        AdminConfigWrite::AddStorage { .. }
+            | AdminConfigWrite::RemoveStorage(_)
+            | AdminConfigWrite::AddVolume { .. }
+            | AdminConfigWrite::RemoveVolume(_)
+    ) {
+        return false;
+    }
+    let key = format!(
+        "plugins/{}",
+        wz_storage::storage_plugin_config::STORAGE_MANAGER_PLUGIN
+    );
+    let written = {
+        let mut held = config.lock();
+        let current = match held.get_json(&key) {
+            Ok(json) => wz_session_core::json5::parse(&json)
+                .map_err(|e| format!("{key} is no JSON5 document: {e}")),
+            Err(_) => Ok(Json5Value::Object(Vec::new())),
+        };
+        current
+            .and_then(|current| {
+                intent
+                    .storage_manager_document(current)
+                    .expect("a storage intent leaves a document or a refusal")
+                    .map_err(|refusal| refusal.to_string())
+            })
+            .and_then(|document| {
+                held.insert_json5(&key, &document.to_json5_text())
+                    .map_err(|e| e.to_string())
+            })
+    };
+    match written {
+        Ok(()) => config.notify(&key),
+        Err(e) => tracing::error!("Error applying {}: {}", sample.key_expr(), e),
+    }
+    true
 }
 
 /// Host the admin space of the session on `@/<own_zid>/<whatami>/**`, rooted at the session's own

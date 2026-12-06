@@ -338,6 +338,84 @@ mod tests {
         runtime.close().await.expect("closes");
     }
 
+    /// A storage intent written to the admin space reaches the storage manager as the write of its
+    /// document it leaves: an add declares the storage, a removal leaves it out, and an add of a
+    /// storage the document declares writes nothing. Turned red by an admin space that writes the
+    /// intent as a key of the configuration (`write_storage_intent` in `on_config_write`).
+    #[cfg(wz_engine)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_storage_intent_of_the_admin_space_is_a_write_of_the_managers_document() {
+        use std::time::{Duration, Instant};
+
+        use zenoh_core::Wait;
+
+        let config = crate::config::Config::from_json5(
+            r#"{ mode: "peer",
+                 scouting: { multicast: { enabled: false } },
+                 adminspace: { enabled: true, permissions: { read: true, write: true } } }"#,
+        )
+        .expect("a configuration zenoh reads");
+        let session = crate::open(config).await.expect("opens");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        session.start_plugin(
+            "storage_manager",
+            Box::new(Checker {
+                asked: asked.clone(),
+                answer: |_| Ok(None),
+            }),
+        );
+        let zid = session.zid();
+        let act = |key: &str, payload: &str| {
+            session
+                .put(format!("@/{zid}/peer/config/{key}"), payload.to_owned())
+                .wait()
+                .expect("puts");
+        };
+        let asked_times = |times: usize| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while asked.lock().unwrap().len() < times && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            asked.lock().unwrap().len()
+        };
+
+        act("storage-add", "s1:demo/**");
+        assert_eq!(asked_times(1), 1);
+        act("storage-add", "s1:other/**");
+        act("storage-del", "s1");
+        assert_eq!(
+            asked_times(2),
+            2,
+            "an add of a declared storage writes nothing"
+        );
+
+        let declared = serde_json::json!({
+            "storages": { "s1": { "key_expr": "demo/**", "volume": "memory" } }
+        });
+        let asked = asked.lock().unwrap();
+        assert_eq!(
+            asked[0],
+            (String::new(), serde_json::json!({}), declared.clone())
+        );
+        assert_eq!(
+            asked[1],
+            (
+                String::new(),
+                declared,
+                serde_json::json!({ "storages": {} })
+            )
+        );
+        assert_eq!(
+            session
+                .config()
+                .get("plugins/storage_manager")
+                .expect("the document is held"),
+            r#"{"storages":{}}"#
+        );
+        drop(asked);
+        session.close().await.expect("closes");
+    }
+
     /// A plugin that says when it is dropped.
     struct Dropped(Arc<std::sync::atomic::AtomicBool>);
 

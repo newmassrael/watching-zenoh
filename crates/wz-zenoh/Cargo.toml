@@ -168,8 +168,10 @@ internal =["zenoh-config/internal", "zenoh-keyexpr/internal", "zenoh-protocol/in
 # `internal`: with it the configuration's notifier can be subscribed to (`Notifier::subscribe`),
 # and a plugin an application starts on the node checks each change of its configuration before
 # it lands (`Session::start_plugin`, `internal::plugins`), as upstream's admin space puts the
-# change to the started plugin.
-plugins = []
+# change to the started plugin. wz's storage intents of the admin space (`storage-add` and the
+# others) are written there as the storage manager's document they leave, which the started
+# storage manager checks as any write of it.
+plugins = ["dep:wz-admin", "dep:wz-storage", "dep:wz-session-core"]
 shared-memory = [
     "dep:zenoh-shm",
     "zenoh-buffers/shared-memory",
@@ -246,6 +248,10 @@ wz-session-core = { path = "../wz-session-core", optional = true, default-featur
 wz-capi-port = { path = "../wz-capi-port", optional = true, features = ["shared-sinks", "key-anchors", "owned-key-rests"] }
 # The cooperative engine and the host it runs over (`engine-coop`).
 wz-capi-coop = { path = "../wz-capi-coop", optional = true }
+# The decoder of wz's storage intents and the storage manager's document each is written as
+# (`plugins`). Neither names a session, so neither closes a cycle back to this crate.
+wz-admin = { path = "../wz-admin", optional = true, default-features = false, features = ["adminspace-config-hotreload"] }
+wz-storage = { path = "../wz-storage", optional = true }
 wz-runtime-posix = { path = "../wz-runtime-posix", optional = true }
 # What the configuration document means for an open, read for the engine the build selects: the
 # one reader every engine's open shares.
