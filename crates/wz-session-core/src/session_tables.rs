@@ -814,10 +814,6 @@ pub type KeyexprHolds = u16;
 pub struct KeyexprRow<Key, Len = caps::KeyLen> {
     key: Key,
     head: KeyexprHead<Len>,
-    /// The links the declaration is told to (`link-sets`): every link for one declared on none.
-    /// A declaration on a set is a declaration of its own, apart from one of the same key on
-    /// another set or on none ([`SessionTables::declare_keyexpr_on`]).
-    links: RowLinks,
 }
 
 impl<Key, Len: crate::bounded::KeyLength> KeyexprRow<Key, Len> {
@@ -838,7 +834,7 @@ impl<Key, Len: crate::bounded::KeyLength> KeyexprRow<Key, Len> {
 
     /// The links the declaration is told to: every link for one declared on none.
     pub fn links(&self) -> RowLinks {
-        self.links
+        self.head.facts.links
     }
 }
 
@@ -870,12 +866,11 @@ impl<Key: KeyBacking, Len> KeyexprRow<Key, Len> {
 /// stale holder outliving that many declarations of one row, which only a program that retracts a
 /// key it still holds can make.
 #[derive(Debug)]
+#[repr(C)]
 pub struct KeyexprHead<Len = caps::KeyLen> {
-    /// The count of the declaration's holders, the one part of the head a holder that is not the
-    /// table touches: the same type whatever `Len` is, so a holder names it alone.
-    count: KeyexprCount,
-    /// The id the wire names the declaration by.
-    id: ExprId,
+    /// What a holder reads at the row's address, first in the head so that the address of the
+    /// count is the address of the facts whatever `Len` is ([`KeyexprCount::facts`]).
+    facts: KeyexprFacts,
     /// The length of the declared key, in bytes, in the integer of the table's policy
     /// ([`Storage::KeyLen`]).
     key_len: Len,
@@ -883,18 +878,27 @@ pub struct KeyexprHead<Len = caps::KeyLen> {
     table: usize,
 }
 
-impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
-    /// The head of a declaration of `id` on a key of `key_len` bytes in the tables at `table`. It
-    /// is held by none until the table takes its first hold at the generation of the row it was
-    /// put in ([`KeyexprCount::first_hold`]): a hold kept of the row's last declaration takes and
-    /// gives back nothing in between.
-    fn new(id: ExprId, key_len: Len, table: usize) -> Self {
-        Self {
-            count: KeyexprCount(AtomicU32::new(0)),
-            id,
-            key_len,
-            table,
-        }
+/// The facts of a declaration a holder reads at its row's address with no lock of the session: its
+/// count of holders, first, which the holder takes and gives back its hold at, then the id the wire
+/// names it by and the links it was told to. None of them changes while the row holds the
+/// declaration, so a holder keeps the address alone and reads the rest here.
+#[derive(Debug)]
+#[repr(C)]
+pub struct KeyexprFacts {
+    /// The count of the declaration's holders, the one part a holder that is not the table touches.
+    count: KeyexprCount,
+    /// The id the wire names the declaration by.
+    id: ExprId,
+    /// The links the declaration is told to (`link-sets`): every link for one declared on none.
+    /// A declaration on a set is a declaration of its own, apart from one of the same key on
+    /// another set or on none ([`SessionTables::declare_keyexpr_on`]).
+    links: RowLinks,
+}
+
+impl KeyexprFacts {
+    /// The count of the declaration's holders.
+    pub fn count(&self) -> &KeyexprCount {
+        &self.count
     }
 
     /// The id the wire names the declaration by.
@@ -902,9 +906,37 @@ impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
         self.id
     }
 
+    /// The links the declaration was told to: every link for one declared on none.
+    pub fn links(&self) -> RowLinks {
+        self.links
+    }
+}
+
+impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
+    /// The head of a declaration of `id` on a key of `key_len` bytes told to `links` in the tables
+    /// at `table`. It is held by none until the table takes its first hold at the generation of the
+    /// row it was put in ([`KeyexprCount::first_hold`]): a hold kept of the row's last declaration
+    /// takes and gives back nothing in between.
+    fn new(id: ExprId, key_len: Len, links: RowLinks, table: usize) -> Self {
+        Self {
+            facts: KeyexprFacts {
+                count: KeyexprCount(AtomicU32::new(0)),
+                id,
+                links,
+            },
+            key_len,
+            table,
+        }
+    }
+
+    /// The id the wire names the declaration by.
+    pub fn id(&self) -> ExprId {
+        self.facts.id
+    }
+
     /// Its holders now.
     pub fn holds(&self) -> KeyexprHolds {
-        self.count.holds()
+        self.facts.count.holds()
     }
 
     /// How many bytes of a key the declaration covers: the length of its own key, which every key
@@ -915,7 +947,12 @@ impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
 
     /// The count of the declaration's holders, where a holder takes and gives back its hold.
     pub fn count(&self) -> &KeyexprCount {
-        &self.count
+        &self.facts.count
+    }
+
+    /// What a holder reads at the row's address ([`KeyexprFacts`]).
+    pub fn facts(&self) -> &KeyexprFacts {
+        &self.facts
     }
 }
 
@@ -936,6 +973,16 @@ pub enum RowHoldRefused {
 }
 
 impl KeyexprCount {
+    /// The facts this count heads ([`KeyexprFacts`]), read at its address.
+    ///
+    /// # Safety
+    /// `self` is a count of a row's head, which every count is: a count is made only as the first
+    /// field of a head's facts ([`KeyexprHead`]), and each lies first in its `#[repr(C)]` struct.
+    pub unsafe fn facts(&self) -> &KeyexprFacts {
+        // SAFETY: the caller's: the count is the first field of its facts, at their address.
+        unsafe { &*core::ptr::from_ref(self).cast::<KeyexprFacts>() }
+    }
+
     /// The table's first hold of the declaration it put in `row`, at `row`'s generation.
     fn first_hold(&self, row: KeyexprHandle) {
         self.0.store(
@@ -3069,7 +3116,7 @@ fn release_keyexpr<P: Storage>(
 ) -> Option<ExprId> {
     let entry = keyexprs.into_entry(handle)?;
     let row = entry.get()?;
-    if !row.head.count.release() {
+    if !row.head.count().release() {
         return None;
     }
     let id = row.id();
@@ -3397,7 +3444,7 @@ fn admit_key<'a, P: Storage>(
     }
     let found = |handle: KeyexprHandle, row: &'a KeyexprRow<P::Key, P::KeyLen>| FoundDeclaration {
         handle,
-        count: &row.head.count,
+        count: row.head.count(),
     };
     let prefix = form.prefix.and_then(|prefix| {
         keyexprs
@@ -3973,8 +4020,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         } else {
             self.keyexprs()
                 .iter()
-                .find(|(_, row)| text(&row.key) == key && row.links == links)
-                .map(|(handle, row)| (handle, row, row.head.count.retain(handle)))
+                .find(|(_, row)| text(&row.key) == key && row.links() == links)
+                .map(|(handle, row)| (handle, row, row.head.count().retain(handle)))
         };
         match found {
             Some((handle, row, Ok(()))) => {
@@ -3982,7 +4029,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     handle,
                     id: row.id(),
                     new: false,
-                    count: core::ptr::from_ref(&row.head.count) as usize,
+                    count: core::ptr::from_ref(row.head.count()) as usize,
                 })
             }
             Some((_, _, Err(RowHoldRefused::Full))) => return Err(RegisterError::TableFull),
@@ -4003,18 +4050,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .into_insert_with_row(
                 KeyexprRow {
                     key: kept,
-                    head: KeyexprHead::new(id, key_len, table),
-                    links,
+                    head: KeyexprHead::new(id, key_len, links, table),
                 },
                 core::convert::identity,
             )
             .map_err(|_| RegisterError::TableFull)?;
-        row.head.count.first_hold(handle);
+        row.head.count().first_hold(handle);
         Ok(KeyexprDeclared {
             handle,
             id,
             new: true,
-            count: core::ptr::from_ref(&row.head.count) as usize,
+            count: core::ptr::from_ref(row.head.count()) as usize,
         })
     }
 
@@ -4029,7 +4075,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// holds as many as its count holds.
     pub fn retain_keyexpr(&self, handle: KeyexprHandle) -> bool {
         self.keyexpr(handle)
-            .is_some_and(|row| row.head.count.retain(handle).is_ok())
+            .is_some_and(|row| row.head.count().retain(handle).is_ok())
     }
 
     /// Whether `head` is of a row of these tables: the address its row names as its tables'
@@ -4052,7 +4098,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let id = row.id();
         // Its count goes to none first: a holder at the row's address takes no more hold of it and
         // gives its own back to the table, which finds the row gone.
-        row.head.count.retract(handle);
+        row.head.count().retract(handle);
         let _ = entry.discard();
         Some(id)
     }
@@ -4064,7 +4110,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// rows are not removed: a holder past the close still reads its count where it was.
     pub fn close_keyexpr_counts(&self) {
         for (handle, row) in self.keyexprs().iter() {
-            row.head.count.retract(handle);
+            row.head.count().retract(handle);
         }
     }
 
@@ -4561,7 +4607,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         match row.table {
             DeclaredTable::Keyexprs => KeyexprHandle::from_bits(row.row)
                 .and_then(|handle| self.keyexpr(handle))
-                .map_or(RowLinks::ANY, |found| found.links),
+                .map_or(RowLinks::ANY, KeyexprRow::links),
             DeclaredTable::Interests => row
                 .handle::<kind::WriteFilter>()
                 .and_then(|handle| self.kept_write_filter(handle))

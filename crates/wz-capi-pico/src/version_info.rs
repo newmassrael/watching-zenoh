@@ -84,11 +84,7 @@ pub const LAYOUT: zext_layout_t = bit_if(LAYOUT_SWITCHES[0].1, ZEXT_LAYOUT_MULTI
     | bit_if(cfg!(target_pointer_width = "64"), ZEXT_LAYOUT_POINTER_64);
 
 /// The engine of this build.
-pub const ENGINE: zext_engine_t = if cfg!(feature = "engine-tokio") {
-    ZEXT_ENGINE_TOKIO
-} else {
-    ZEXT_ENGINE_COOPERATIVE
-};
+pub const ENGINE: zext_engine_t = ZEXT_ENGINE_COOPERATIVE;
 
 /// Write which library this is into `out`, whose `struct_size` the program has set: the ABI
 /// major, the revision, the layout bits and the engine. In every build.
@@ -317,7 +313,7 @@ mod tests {
             assert_eq!(LAYOUT & bit != 0, on, "bit {bit:#x}");
         }
         assert_eq!(LAYOUT & !0x3f, 0, "no bit beyond the six");
-        assert_eq!(ENGINE == ZEXT_ENGINE_TOKIO, cfg!(feature = "engine-tokio"));
+        assert_eq!(ENGINE, ZEXT_ENGINE_COOPERATIVE);
     }
 
     /// A program newer than this library hands a longer struct: this build's fields are written,

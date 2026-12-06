@@ -6622,14 +6622,10 @@ impl PolicyValue for DialInFlight {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-dial-in-flight"),
-    )
-    .engine_fixed(cfg!(feature = "fixed-by-engine-tokio"), Self::On as usize);
-    const DEFAULT: Self = match option_env!("WZ_POLICY_DIAL_IN_FLIGHT") {
-        None if cfg!(feature = "fixed-by-engine-tokio") => Self::On,
-        _ => match Self::stated() {
-            Some(on) => Self::from_bool(on),
-            None => Self::Off,
-        },
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
     };
     const SCOPE: Scope = Scope::Link;
     const BINDING: Binding = Binding::Open;
@@ -6664,11 +6660,6 @@ const _: () = assert!(
 const _: () = assert!(
     default_is_allowed::<DialInFlight>(DialInFlight::DEFAULT as usize),
     "the default of dial-in-flight is outside its WZ_POLICY_*_ALLOWS_*"
-);
-
-const _: () = assert!(
-    !cfg!(feature = "fixed-by-engine-tokio") || DialInFlight::DEFAULT.is_on(),
-    "WZ_POLICY_DIAL_IN_FLIGHT states a value the tokio engine does not run"
 );
 
 impl PolicyField for DialInFlight {
@@ -6753,14 +6744,10 @@ impl PolicyValue for DialAddressReader {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-dial-address-reader"),
-    )
-    .engine_fixed(cfg!(feature = "fixed-by-engine-tokio"), Self::On as usize);
-    const DEFAULT: Self = match option_env!("WZ_POLICY_DIAL_ADDRESS_READER") {
-        None if cfg!(feature = "fixed-by-engine-tokio") => Self::On,
-        _ => match Self::stated() {
-            Some(on) => Self::from_bool(on),
-            None => Self::Off,
-        },
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
     };
     const SCOPE: Scope = Scope::Link;
     const BINDING: Binding = Binding::Open;
@@ -6795,11 +6782,6 @@ const _: () = assert!(
 const _: () = assert!(
     default_is_allowed::<DialAddressReader>(DialAddressReader::DEFAULT as usize),
     "the default of dial-address-reader is outside its WZ_POLICY_*_ALLOWS_*"
-);
-
-const _: () = assert!(
-    !cfg!(feature = "fixed-by-engine-tokio") || DialAddressReader::DEFAULT.is_on(),
-    "WZ_POLICY_DIAL_ADDRESS_READER states a value the tokio engine does not run"
 );
 
 impl PolicyField for DialAddressReader {
@@ -7172,14 +7154,10 @@ impl PolicyValue for QueryRepliesWithFinal {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-query-replies-with-final"),
-    )
-    .engine_fixed(cfg!(feature = "fixed-by-engine-tokio"), Self::Off as usize);
-    const DEFAULT: Self = match option_env!("WZ_POLICY_QUERY_REPLIES_WITH_FINAL") {
-        None if cfg!(feature = "fixed-by-engine-tokio") => Self::Off,
-        _ => match Self::stated() {
-            Some(on) => Self::from_bool(on),
-            None => Self::Off,
-        },
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -7214,11 +7192,6 @@ const _: () = assert!(
 const _: () = assert!(
     default_is_allowed::<QueryRepliesWithFinal>(QueryRepliesWithFinal::DEFAULT as usize),
     "the default of query-replies-with-final is outside its WZ_POLICY_*_ALLOWS_*"
-);
-
-const _: () = assert!(
-    !cfg!(feature = "fixed-by-engine-tokio") || !QueryRepliesWithFinal::DEFAULT.is_on(),
-    "WZ_POLICY_QUERY_REPLIES_WITH_FINAL states a value the tokio engine does not run"
 );
 
 impl PolicyField for QueryRepliesWithFinal {

@@ -43,7 +43,6 @@ pub const ZEXT_CONFIG_LIMITS_KEY: u8 = 0xC0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Stated {
     pub(crate) limits: SessionLimits,
-    #[cfg(wz_process_pools)]
     pub(crate) held: crate::process_pool::Held,
 }
 
@@ -52,7 +51,6 @@ impl Stated {
     pub(crate) const fn over(limits: SessionLimits) -> Self {
         Self {
             limits,
-            #[cfg(wz_process_pools)]
             held: crate::process_pool::Held::BUILD,
         }
     }
@@ -74,7 +72,6 @@ impl Stated {
         let Some(at) = position_named(statement_id, name) else {
             return false;
         };
-        #[cfg(wz_process_pools)]
         let at = match at.checked_sub(crate::process_pool::HELD) {
             Some(at) => at,
             None => return self.held.select_at(at, count),
@@ -147,7 +144,7 @@ fn trimmed(bytes: &[u8]) -> &[u8] {
 }
 
 /// Whether `name` spells the id `id`, byte for byte: a name that is no text spells none.
-#[cfg(any(feature = "config-limits", all(test, wz_process_pools)))]
+#[cfg(any(feature = "config-limits", test))]
 fn names(id: &str, name: &[u8]) -> bool {
     id.as_bytes() == name
 }
@@ -158,7 +155,6 @@ fn names(id: &str, name: &[u8]) -> bool {
 /// an item's name is found by one walk whichever it names.
 #[cfg(feature = "config-limits")]
 fn statement_id(at: usize) -> Option<&'static str> {
-    #[cfg(wz_process_pools)]
     let at = match at.checked_sub(crate::process_pool::HELD) {
         Some(at) => at,
         None => return crate::process_pool::held_id(at),
@@ -172,7 +168,7 @@ fn statement_id(at: usize) -> Option<&'static str> {
 /// short table known when compiled, walked where it is named, is unrolled into a comparison of its
 /// own for each row, and a table handed as an iterator object brings every method of its iterator.
 /// The held values' own test reads them by name through it, with or without the key.
-#[cfg(any(feature = "config-limits", all(test, wz_process_pools)))]
+#[cfg(any(feature = "config-limits", test))]
 #[inline(never)]
 pub(crate) fn position_named(
     id_at: fn(usize) -> Option<&'static str>,
@@ -353,7 +349,7 @@ mod tests {
     /// item: its sessions count no run, so a count would be taken and never read. The tokio engine
     /// counts the run whatever this crate names, so the case is the cooperative engine's. Turned
     /// red by the session core's entry of the limit reading as read in this build.
-    #[cfg(all(not(feature = "tx-expiry-run"), not(feature = "engine-tokio")))]
+    #[cfg(not(feature = "tx-expiry-run"))]
     #[test]
     fn a_build_without_the_expiry_run_refuses_its_count() {
         for text in [
@@ -414,7 +410,6 @@ mod tests {
     fn the_statements_ids_are_read_in_order() {
         use super::statement_id;
         use wz_session_core::limits::SESSION_LIMITS;
-        #[cfg(wz_process_pools)]
         let held = {
             use crate::process_pool::{held_id, HELD};
             for at in 0..HELD {
@@ -425,8 +420,6 @@ mod tests {
             assert_eq!(held_id(HELD), None);
             HELD
         };
-        #[cfg(not(wz_process_pools))]
-        let held = 0;
         for (at, entry) in SESSION_LIMITS.iter().enumerate() {
             assert_eq!(statement_id(held + at), Some(entry.id()));
         }
@@ -572,7 +565,6 @@ mod tests {
     /// A held value's count is stated beside the session's limits, and one past the build's value
     /// is refused with the whole text. Turned red by a door that reads only the session's limits,
     /// or one that holds a held value to no bound.
-    #[cfg(wz_process_pools)]
     #[test]
     fn a_held_value_is_stated_up_to_the_builds_value() {
         use wz_session_core::caps;

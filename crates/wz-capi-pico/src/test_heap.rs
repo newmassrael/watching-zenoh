@@ -23,7 +23,6 @@ std::thread_local! {
 /// on the cooperative one with threads, and by the time base's tests of the sleep the opens of a
 /// cooperative session over the program's transport wait on, each built with the module it reads.
 #[cfg(any(
-    all(feature = "engine-tokio", feature = "connectivity"),
     all(
         feature = "os-host",
         feature = "queryable",
@@ -31,11 +30,7 @@ std::thread_local! {
         feature = "query",
         feature = "multi-thread"
     ),
-    all(
-        not(feature = "engine-tokio"),
-        feature = "time-base",
-        feature = "app-transport"
-    )
+    all(feature = "time-base", feature = "app-transport")
 ))]
 pub(crate) fn allocations(run: impl FnOnce()) -> usize {
     COUNTING.with(|count| count.set(Some(0)));
@@ -54,7 +49,6 @@ pub(crate) fn refused<R>(run: impl FnOnce() -> R) -> R {
 
 /// `run`'s answer, what the calling thread allocates while it runs neither refused nor counted:
 /// the test binary's own reading of how it is run, which is no allocation of a door under test.
-#[cfg(wz_process_pools)]
 pub(crate) fn uncounted<R>(run: impl FnOnce() -> R) -> R {
     let was_refusing = REFUSING.with(|refusing| refusing.replace(false));
     let was_counting = COUNTING.with(Cell::take);
