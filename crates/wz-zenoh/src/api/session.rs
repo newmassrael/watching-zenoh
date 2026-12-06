@@ -998,7 +998,7 @@ impl Engine {
                 Box::new(move || {
                     hlc.clock_stamp()
                         .as_ref()
-                        .and_then(tokio_engine::timestamp_from)
+                        .and_then(port_glue::timestamp_from)
                 })
             }
             Engine::Tokio(state) => {
@@ -1008,7 +1008,7 @@ impl Engine {
                         .as_engine()
                         .node_timestamp()
                         .as_ref()
-                        .and_then(tokio_engine::timestamp_from)
+                        .and_then(port_glue::timestamp_from)
                 })
             }
         }
@@ -1034,13 +1034,13 @@ impl Engine {
                 .node_hlc()
                 .clock_stamp()
                 .as_ref()
-                .and_then(tokio_engine::timestamp_from),
+                .and_then(port_glue::timestamp_from),
             Engine::Tokio(state) => state
                 .shared
                 .as_engine()
                 .node_timestamp()
                 .as_ref()
-                .and_then(tokio_engine::timestamp_from),
+                .and_then(port_glue::timestamp_from),
         }
     }
 
@@ -1118,12 +1118,12 @@ impl Engine {
                 });
                 let _ = engine.declare_entity_on_wire(
                     key,
-                    tokio_engine::wire_key_of(0, None),
+                    port_glue::wire_key_of(0, None),
                     None,
                     wz_capi_port::EntityOrder::Queryable {
                         history: false,
                         complete: ADMIN_QUERYABLE_COMPLETE,
-                        allowed_origin: tokio_engine::engine_locality(Locality::Any),
+                        allowed_origin: port_glue::engine_locality(Locality::Any),
                         sink,
                     },
                 );
@@ -1181,9 +1181,9 @@ impl Engine {
                 tokio_engine::router_publish(&router.node, publication)
             }
             Engine::Tokio(state) => {
-                let attachment = tokio_engine::attachment_bytes(publication);
-                let options = tokio_engine::publish_options(publication, attachment.as_deref());
-                let wire = tokio_engine::wire_key(publication);
+                let attachment = port_glue::attachment_bytes(publication);
+                let options = port_glue::publish_options(publication, attachment.as_deref());
+                let wire = port_glue::wire_key(publication);
                 // A put whose payload is a buffer of shared memory is sent as the buffer: its
                 // descriptor to a peer that negotiated shared memory, its bytes to any other.
                 #[cfg(feature = "shared-memory")]
@@ -1194,7 +1194,7 @@ impl Engine {
                         return engine
                             .publish_shm_on_wire_all(publication.key, &wire, handle, &options)
                             .map(|_delivered| ())
-                            .map_err(|refusal| tokio_engine::publish_error(refusal, publication));
+                            .map_err(|refusal| port_glue::publish_error(refusal, publication));
                     }
                 }
                 let payload = publication.payload.to_bytes();
@@ -1203,7 +1203,7 @@ impl Engine {
                     .as_engine()
                     .publish_on_wire_all(publication.key, &wire, &payload, &options)
                     .map(|_delivered| ())
-                    .map_err(|refusal| tokio_engine::publish_error(refusal, publication))
+                    .map_err(|refusal| port_glue::publish_error(refusal, publication))
             }
         }
     }
@@ -1225,7 +1225,7 @@ impl Engine {
                     ..
                 } = subscription;
                 RouterEngine::refuse_links(links)?;
-                let sink = tokio_engine::subscriber_sink(
+                let sink = port_glue::subscriber_sink(
                     callback,
                     notifier,
                     #[cfg(feature = "unstable")]
@@ -1233,7 +1233,7 @@ impl Engine {
                 );
                 let id = router.node.forwarder().host_subscriber_from(
                     key,
-                    tokio_engine::engine_locality(origin),
+                    port_glue::engine_locality(origin),
                     Box::new(move |view: &tokio_engine::SampleRef<'_>| sink.call(view)),
                 );
                 Id::try_from(id).map_err(|_| {
@@ -1254,7 +1254,7 @@ impl Engine {
                     #[cfg(feature = "unstable")]
                     timestamps,
                 } = subscription;
-                let wire = tokio_engine::wire_key_of(scope, suffix)
+                let wire = port_glue::wire_key_of(scope, suffix)
                     .keeping(wz_capi_port::lodge::Kept::shared(keeps));
                 // Through the port's one entry, as every preset declares a subscriber.
                 let declared = state
@@ -1266,8 +1266,8 @@ impl Engine {
                         links,
                         None,
                         wz_capi_port::EntityOrder::Subscriber {
-                            allowed_origin: tokio_engine::engine_locality(origin),
-                            sink: tokio_engine::subscriber_sink(
+                            allowed_origin: port_glue::engine_locality(origin),
+                            sink: port_glue::subscriber_sink(
                                 callback,
                                 notifier,
                                 #[cfg(feature = "unstable")]
@@ -1276,7 +1276,7 @@ impl Engine {
                         },
                     )
                     .map_err(|refused| zerror!("the engine refused a subscriber: {refused}"))?;
-                tokio_engine::id_of(declared.id, "subscriber")
+                port_glue::id_of(declared.id, "subscriber")
             }
         }
     }
@@ -1336,7 +1336,7 @@ impl Engine {
                     retry: _,
                     atomic: _,
                 } = publisher;
-                let wire = tokio_engine::wire_key_of(scope, suffix.clone());
+                let wire = port_glue::wire_key_of(scope, suffix.clone());
                 let ask = tokio_engine::interest_of(scope, suffix, destination);
                 let id = state
                     .shared
@@ -1418,7 +1418,7 @@ impl Engine {
                 let id = router.node.forwarder().host_queryable_from(
                     key,
                     complete,
-                    tokio_engine::engine_locality(origin),
+                    port_glue::engine_locality(origin),
                     handler,
                 );
                 Id::try_from(id).map_err(|_| {
@@ -1444,7 +1444,7 @@ impl Engine {
                     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
                     shm_promoter,
                 } = queryable;
-                let wire = tokio_engine::wire_key_of(scope, suffix)
+                let wire = port_glue::wire_key_of(scope, suffix)
                     .keeping(wz_capi_port::lodge::Kept::shared(keeps));
                 // The registry is held weakly: the queryable lives in it.
                 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -1465,7 +1465,7 @@ impl Engine {
                         wz_capi_port::EntityOrder::Queryable {
                             history: false,
                             complete,
-                            allowed_origin: tokio_engine::engine_locality(origin),
+                            allowed_origin: port_glue::engine_locality(origin),
                             sink: tokio_engine::queryable_sink(
                                 Arc::downgrade(&engine),
                                 callback,
@@ -1480,7 +1480,7 @@ impl Engine {
                         },
                     )
                     .map_err(|refused| zerror!("the engine refused a queryable: {refused}"))?;
-                tokio_engine::id_of(declared.id, "queryable")
+                port_glue::id_of(declared.id, "queryable")
             }
         }
     }
@@ -1551,7 +1551,7 @@ impl Engine {
                     links: _,
                     peer: _,
                 } = querier;
-                let wire = tokio_engine::wire_key_of(scope, suffix.clone());
+                let wire = port_glue::wire_key_of(scope, suffix.clone());
                 let ask = tokio_engine::interest_of(scope, suffix, destination);
                 // Which queryables count for the matching of the querier depends on the target
                 // of each query, which the matching slice reads when it asks (slice Z4).
@@ -1606,7 +1606,7 @@ impl Engine {
                 let id = router.node.watch_matching(
                     tokio_engine::router_plane_of(kind),
                     key,
-                    tokio_engine::engine_locality(destination),
+                    port_glue::engine_locality(destination),
                     Box::new(move |matching| sink.call(matching)),
                 );
                 Id::try_from(id).map_err(|_| {
@@ -1622,7 +1622,7 @@ impl Engine {
                         tokio_engine::plane_of(kind),
                         key,
                         tokio_engine::matching_sink(callback, notifier),
-                        tokio_engine::engine_locality(destination),
+                        port_glue::engine_locality(destination),
                     )
                     .map_err(|refused| {
                         zerror!("the engine refused a matching listener: {refused}")
@@ -1668,7 +1668,7 @@ impl Engine {
                 })
             }
             Engine::Tokio(state) => {
-                let wire = tokio_engine::wire_key_of(scope, suffix);
+                let wire = port_glue::wire_key_of(scope, suffix);
                 // Through the port's one entry; with no retraction key named, the retraction
                 // names its token by id alone, as upstream's does.
                 let declared = state
@@ -1684,7 +1684,7 @@ impl Engine {
                     .map_err(|refused| {
                         zerror!("the engine refused a liveliness token: {refused}")
                     })?;
-                tokio_engine::id_of(declared.id, "liveliness token")
+                port_glue::id_of(declared.id, "liveliness token")
             }
         }
     }
@@ -1750,7 +1750,7 @@ impl Engine {
                     notifier,
                     keeps,
                 } = subscription;
-                let wire = tokio_engine::wire_key_of(scope, suffix)
+                let wire = port_glue::wire_key_of(scope, suffix)
                     .keeping(wz_capi_port::lodge::Kept::shared(keeps));
                 // Through the port's one entry, its callback minted for each leg the registry tells
                 // it through.
@@ -1772,7 +1772,7 @@ impl Engine {
                     .map_err(|refused| {
                         zerror!("the engine refused a liveliness subscriber: {refused}")
                     })?;
-                tokio_engine::id_of(declared.id, "liveliness subscriber")
+                port_glue::id_of(declared.id, "liveliness subscriber")
             }
         }
     }
@@ -1849,7 +1849,7 @@ impl Engine {
             Engine::Router(router) => Ok(router.node.matching_status(
                 tokio_engine::router_plane_of(kind),
                 key,
-                tokio_engine::engine_locality(destination),
+                port_glue::engine_locality(destination),
             )),
             Engine::Tokio(state) => state
                 .shared
@@ -1857,7 +1857,7 @@ impl Engine {
                 .matching_status(
                     tokio_engine::plane_of(kind),
                     key,
-                    tokio_engine::engine_locality(destination),
+                    port_glue::engine_locality(destination),
                 )
                 .ok_or_else(|| zerror!("this engine has no matching status").into()),
         }
@@ -2565,15 +2565,24 @@ mod open_document {
 // The cooperative engine's session, which a build that selects it alone opens (`build.rs`).
 #[cfg(wz_engine_coop)]
 mod coop_engine;
+// What either engine is handed and hands back through the port.
+#[cfg(wz_engine)]
+mod port_glue;
 
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine {
+    use super::port_glue::{
+        attachment_bytes, encoding_hint_of, encoding_of_parts, engine_locality, publish_options,
+        qos_from, qos_level_of, timestamp_hint_of, timestamp_of_parts, wire_key_of,
+    };
+    #[cfg(feature = "unstable")]
+    use super::port_glue::{
+        engine_stack_of, protocol_stack_of, source_info_from, source_info_hint_of,
+    };
     use super::GetsOwner;
     pub(super) use wz_capi_core::drive::{FaceDrive, NodeRole};
     pub(super) use wz_capi_core::runtime::declare::LivelinessSample;
     use wz_capi_core::runtime::declare::LivelinessSampleKind;
-    #[cfg(feature = "unstable")]
-    use wz_capi_core::runtime::sample::SourceInfo as EngineSourceInfo;
     pub(super) use wz_capi_core::runtime::session::LocalDeliveryDrain;
     #[cfg(feature = "unstable")]
     use wz_capi_core::runtime::Reliability as EngineReliability;
@@ -2587,24 +2596,21 @@ mod tokio_engine {
     pub(super) use wz_capi_core::faces::no_shm_clients;
     pub(super) use wz_capi_core::runtime::sink::SampleRef;
     use wz_capi_core::{
-        faces::{FanoutError, WireKey},
+        faces::WireKey,
         runtime::{
-            locality::Locality as EngineLocality,
             qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
             query_sink::{QueryRef, ReplyMeta, ReplyOut},
             reply_sink::{ReplyKind, ReplyRef},
-            sample::{EncodingHint, QosLevel, SampleKind as EngineSampleKind, TimestampHint},
-            session::{InterestForm, PublishOptions, QueryOptions},
+            session::{InterestForm, QueryOptions},
             session_glue::{ConsolidationMode as EngineConsolidation, QueryTarget as EngineTarget},
         },
     };
     use wz_capi_port::{
-        EntityRow, MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback,
-        SharedLivelinessFn, SubscriberSink,
+        MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback, SharedLivelinessFn,
     };
     use zenoh_config::wrappers::ZenohId;
     use zenoh_protocol::{
-        core::{CongestionControl, ExprId, Parameters, WhatAmI},
+        core::{ExprId, Parameters, WhatAmI},
         network::request::ext::QueryTarget,
         zenoh::query::ConsolidationMode,
     };
@@ -2614,10 +2620,8 @@ mod tokio_engine {
         crate::api::info::{Face, FaceSink, Link, Transport},
         crate::api::timestamp_stack::TimestampSource,
         wz_capi_core::faces::{FaceEventKind, FaceEventSink, FaceSnapshot, LinkSnapshot},
-        wz_capi_core::runtime::{
-            reply_sink::ReplyArrival,
-            ts_stack::{Interception as EngineInterception, TsStack},
-        },
+        wz_capi_core::runtime::locality::Locality as EngineLocality,
+        wz_capi_core::runtime::{reply_sink::ReplyArrival, ts_stack::TsStack},
         zenoh_protocol::core::{Locator, Priority as WirePriority, Reliability as WireReliability},
         zenoh_protocol::network::timestamp_stack::interception_point,
     };
@@ -2627,6 +2631,8 @@ mod tokio_engine {
     use zenoh_protocol::core::Timestamp;
 
     use super::{Arc, LivelinessRequest, Publication, QueryRequest};
+    #[cfg(feature = "unstable")]
+    use crate::api::cancellation::CancellationToken;
     use crate::api::{
         bytes::ZBytes,
         cancellation::SyncGroupNotifier,
@@ -2639,8 +2645,6 @@ mod tokio_engine {
         sample::{peer_zid, Locality, QoS, Sample, SampleKind, TargetPeer},
         Id,
     };
-    #[cfg(feature = "unstable")]
-    use crate::api::{cancellation::CancellationToken, sample::SourceInfo};
 
     /// Start a scout for the roles `what` names, on the group, the interface and the hop limit
     /// the configuration states, handing each Hello to `callback` as it arrives, until what this
@@ -2722,171 +2726,6 @@ mod tokio_engine {
         },
     };
 
-    /// The bytes of the attachment `publication` carries, read where they lie when it is one
-    /// slice, which [`publish_options`] borrows.
-    pub(super) fn attachment_bytes<'p>(
-        publication: &'p Publication<'_>,
-    ) -> Option<std::borrow::Cow<'p, [u8]>> {
-        publication
-            .attachment
-            .as_ref()
-            .map(|attachment| attachment.to_bytes())
-    }
-
-    /// The options of the engine's publication that `publication` asks for, carrying
-    /// `attachment`, the bytes of its attachment, which the caller holds while the publish
-    /// borrows them ([`attachment_bytes`]).
-    ///
-    /// The engine stamps a publication that carries no time with the node's clock when the node
-    /// holds one, as upstream's session does, so an absent timestamp is left absent.
-    pub(super) fn publish_options<'a>(
-        publication: &Publication<'_>,
-        attachment: Option<&'a [u8]>,
-    ) -> PublishOptions<'a> {
-        let mut options = match publication.kind {
-            SampleKind::Put => PublishOptions::put(),
-            SampleKind::Delete => PublishOptions::del(),
-        }
-        .with_locality(engine_locality(publication.destination))
-        .with_links(publication.links)
-        // The priority is the protocol's byte; the engine reads it the same way.
-        .with_priority(EnginePriority::from_wire(publication.priority as u8))
-        .with_congestion_control(match publication.congestion_control {
-            CongestionControl::Drop => EngineCongestion::Drop,
-            CongestionControl::Block => EngineCongestion::Block,
-            #[cfg(feature = "unstable")]
-            CongestionControl::BlockFirst => EngineCongestion::BlockFirst,
-        })
-        .with_express(publication.is_express);
-        if let Some(retry) = publication.retry {
-            options = options.with_admission_retry(retry);
-        }
-        if publication.atomic {
-            options = options.with_atomic_tx();
-        }
-        #[cfg(feature = "unstable")]
-        {
-            options = options.with_reliability(match publication.reliability {
-                zenoh_protocol::core::Reliability::BestEffort => {
-                    wz_capi_core::runtime::Reliability::BestEffort
-                }
-                zenoh_protocol::core::Reliability::Reliable => {
-                    wz_capi_core::runtime::Reliability::Reliable
-                }
-            });
-        }
-        if publication.kind == SampleKind::Put {
-            if let Some(hint) = encoding_hint_of(&publication.encoding) {
-                options = options.with_encoding(hint);
-            }
-        }
-        if let Some(timestamp) = &publication.timestamp {
-            options = options.with_timestamp(timestamp_hint_of(timestamp));
-        }
-        #[cfg(feature = "unstable")]
-        if let Some(info) = &publication.source_info {
-            options = options.with_source_info(source_info_hint_of(info));
-        }
-        if let Some(attachment) = attachment {
-            options = options.with_attachment(attachment);
-        }
-        #[cfg(feature = "unstable")]
-        if publication.ts_stack.is_some() {
-            options = options.with_ts_stack(
-                publication.ts_stack.as_ref().map(engine_stack_of),
-                publication.wire_ts_stack.as_ref().map(engine_stack_of),
-            );
-        }
-        options
-    }
-
-    /// The engine's hint for `encoding`, or `None` for the default one: it is the absence of an
-    /// encoding on the wire, in both crates.
-    pub(super) fn encoding_hint_of(encoding: &Encoding) -> Option<EncodingHint> {
-        let encoding: zenoh_protocol::core::Encoding = encoding.clone().into();
-        if encoding == zenoh_protocol::core::Encoding::default() {
-            return None;
-        }
-        // The schema's bytes as they are: zenoh holds a schema as bytes, and one
-        // that is not UTF-8 crosses into the engine and onto the wire unchanged.
-        let schema = encoding
-            .schema
-            .as_ref()
-            .map(|schema| schema.as_slice().to_vec());
-        Some(EncodingHint {
-            packed_id: (u32::from(encoding.id) << 1) | u32::from(schema.is_some()),
-            schema,
-        })
-    }
-
-    /// The encoding the parts of a hint say, as a view of a reply borrows them: the packed id and
-    /// the schema; none is the default one.
-    fn encoding_of_parts(parts: Option<(u32, Option<&[u8]>)>) -> Encoding {
-        parts
-            .and_then(|(packed_id, schema)| {
-                let id = u16::try_from(packed_id >> 1).ok()?;
-                let schema = schema
-                    .filter(|_| packed_id & 1 == 1)
-                    .map(|schema| zenoh_buffers::ZSlice::from(schema.to_vec()));
-                Some(zenoh_protocol::core::Encoding { id, schema })
-            })
-            .map(Encoding::from)
-            .unwrap_or_default()
-    }
-
-    /// The engine's hint for `timestamp`.
-    fn timestamp_hint_of(timestamp: &uhlc::Timestamp) -> TimestampHint {
-        let id = timestamp.get_id();
-        TimestampHint::new(
-            timestamp.get_time().as_u64(),
-            &id.to_le_bytes()[..id.size()],
-        )
-        .expect("a uhlc id is at most sixteen bytes")
-    }
-
-    /// The timestamp a hint says, when its id is one.
-    pub(super) fn timestamp_from(hint: &TimestampHint) -> Option<uhlc::Timestamp> {
-        timestamp_of_parts(hint.time, &hint.zid)
-    }
-
-    /// The timestamp its parts say, the time and the clock's id, when the id is one.
-    fn timestamp_of_parts(time: u64, id: &[u8]) -> Option<uhlc::Timestamp> {
-        let id = uhlc::ID::try_from(id).ok()?;
-        Some(uhlc::Timestamp::new(uhlc::NTP64(time), id))
-    }
-
-    /// The quality of service a level of the engine says.
-    fn qos_from(level: QosLevel) -> QoS {
-        let priority =
-            zenoh_protocol::core::Priority::try_from(level.priority() as u8).unwrap_or_default();
-        let congestion = match level.congestion() {
-            EngineCongestion::Drop => CongestionControl::Drop,
-            EngineCongestion::Block => CongestionControl::Block,
-            #[cfg(feature = "unstable")]
-            EngineCongestion::BlockFirst => CongestionControl::BlockFirst,
-            #[cfg(not(feature = "unstable"))]
-            EngineCongestion::BlockFirst => CongestionControl::Block,
-        };
-        QoS::from(zenoh_protocol::network::push::ext::QoSType::new(
-            priority,
-            congestion,
-            level.is_express(),
-        ))
-    }
-
-    /// The level of the engine that says `qos`.
-    fn qos_level_of(qos: QoS) -> QosLevel {
-        QosLevel::from_raw(0)
-            .with_priority(EnginePriority::from_wire(qos.priority() as u8))
-            .with_congestion(match qos.congestion_control() {
-                CongestionControl::Drop => EngineCongestion::Drop,
-                CongestionControl::Block => EngineCongestion::Block,
-                #[cfg(feature = "unstable")]
-                CongestionControl::BlockFirst => EngineCongestion::BlockFirst,
-            })
-            .with_express(qos.express())
-    }
-
     /// What the configuration gives a publication (the engine's one reading of `qos/publication`,
     /// `wz_capi_core::session_defaults::PublicationDefaults`), in the form this crate's builders
     /// write over what the application states (`PublisherBuilder::apply_qos_overwrites`).
@@ -2940,43 +2779,6 @@ mod tokio_engine {
         }
     }
 
-    /// The engine's source information for `info`.
-    #[cfg(feature = "unstable")]
-    fn source_info_hint_of(info: &SourceInfo) -> EngineSourceInfo {
-        let zid = info.source_id.zid();
-        let size = zenoh_protocol::core::ZenohIdProto::from(zid).size();
-        EngineSourceInfo::new(
-            &zid.to_le_bytes()[..size],
-            info.source_id.eid(),
-            info.source_sn,
-        )
-    }
-
-    /// The source information the engine's says.
-    #[cfg(feature = "unstable")]
-    fn source_info_from(info: &EngineSourceInfo) -> Option<SourceInfo> {
-        let zid =
-            zenoh_protocol::core::ZenohIdProto::try_from(&info.zid[..usize::from(info.zid_len)])
-                .ok()?;
-        let id = zenoh_protocol::core::EntityGlobalIdProto { zid, eid: info.eid };
-        Some(SourceInfo::new(id.into(), info.sn))
-    }
-
-    /// The name the wire gives the key of `publication`: the literal, or a declaration and what
-    /// follows it.
-    pub(super) fn wire_key(publication: &Publication<'_>) -> WireKey {
-        wire_key_of(publication.scope, publication.suffix.clone())
-    }
-
-    /// The name the wire gives a key that is `suffix` after the declaration `scope`, `0` for none.
-    pub(super) fn wire_key_of(scope: ExprId, suffix: Option<String>) -> WireKey {
-        if scope == 0 {
-            WireKey::literal()
-        } else {
-            WireKey::aliased(scope, suffix)
-        }
-    }
-
     /// How the peers are asked for the subscribers matching a publisher's key, or `None` when the
     /// publisher writes to the session itself and nobody is asked. Upstream asks for the key as
     /// the wire names it, once and for the future, with no aggregation.
@@ -2990,15 +2792,6 @@ mod tokio_engine {
             suffix,
             aggregate: false,
         })
-    }
-
-    /// The locality of the engine that is `locality`.
-    pub(super) fn engine_locality(locality: Locality) -> EngineLocality {
-        match locality {
-            Locality::Any => EngineLocality::Any,
-            Locality::SessionLocal => EngineLocality::SessionLocal,
-            Locality::Remote => EngineLocality::Remote,
-        }
     }
 
     /// Put or delete `publication` on a router node, which publishes a payload (a put) with a
@@ -3049,53 +2842,7 @@ mod tokio_engine {
         })
     }
 
-    /// What the engine hands the samples of a subscription to: the callback, called once for each
-    /// sample, from whichever thread the engine delivers on, through a shared borrow. The notifier
-    /// is let go with the callback, after its last call.
-    pub(super) fn subscriber_sink(
-        callback: Callback<Sample>,
-        notifier: Option<SyncGroupNotifier>,
-        #[cfg(feature = "unstable")] timestamps: Arc<TimestampSource>,
-    ) -> SubscriberSink {
-        let ordered = Ordered::new(callback, notifier);
-        SubscriberSink::shared(move |view: &SampleRef<'_>| {
-            match sample_of(
-                view,
-                #[cfg(feature = "unstable")]
-                Some(&timestamps),
-            ) {
-                Ok(sample) => ordered.deliver(sample),
-                Err(error) => tracing::error!("a sample could not be delivered: {error}"),
-            }
-        })
-    }
-
-    /// The id the API names an entity of the registry by: the registry names its entities by
-    /// their ids ([`EntityRow::by_id`]), so a row that names none is not one of its own.
-    pub(super) fn id_of(row: EntityRow, kind: &str) -> ZResult<Id> {
-        row.as_id()
-            .ok_or_else(|| zerror!("the engine named a {kind} by no id").into())
-    }
-
-    /// The sample the engine's view of a frame is.
-    ///
-    /// The payload is copied out of the frame: handing it over as the frame's own bytes is the
-    /// zero-copy payload of slice Z2 that no engine offers yet.
-    /// The payload of a sample the engine hands up: the buffer of shared memory it is when the
-    /// reader of this crate made it ([`crate::api::shm::transport`]), the bytes copied out of the
-    /// frame otherwise.
-    fn payload_of_sample(sample: &SampleRef<'_>) -> ZBytes {
-        #[cfg(feature = "shared-memory")]
-        if let Some(shared) = sample
-            .payload_shared
-            .and_then(crate::api::shm::transport::payload_of)
-        {
-            return shared;
-        }
-        ZBytes::from(sample.payload.to_vec())
-    }
-
-    /// The value of a Put reply the engine hands up, as [`payload_of_sample`] reads a sample's:
+    /// The value of a Put reply the engine hands up, as [`payload_of_sample`](super::port_glue::payload_of_sample) reads a sample's:
     /// the buffer of shared memory it is when the reader of this crate made it, the bytes
     /// otherwise.
     fn payload_of_reply(reply: &ReplyRef<'_>) -> ZBytes {
@@ -3196,7 +2943,7 @@ mod tokio_engine {
         )
     }
 
-    /// The value of a query the engine hands up, as [`payload_of_sample`] reads a sample's: the
+    /// The value of a query the engine hands up, as [`payload_of_sample`](super::port_glue::payload_of_sample) reads a sample's: the
     /// buffer of shared memory it is when the reader of this crate made it, the bytes otherwise.
     fn value_of_query(query: &QueryRef<'_>) -> Option<ZBytes> {
         #[cfg(feature = "shared-memory")]
@@ -3207,101 +2954,6 @@ mod tokio_engine {
             return Some(shared);
         }
         query.payload.map(|payload| ZBytes::from(payload.to_vec()))
-    }
-
-    fn sample_of(
-        sample: &SampleRef<'_>,
-        #[cfg(feature = "unstable")] receive: Option<&TimestampSource>,
-    ) -> ZResult<Sample> {
-        let key_expr = KeyExpr::try_from(sample.keyexpr.to_owned())?;
-        let kind = match sample.kind {
-            EngineSampleKind::Put => SampleKind::Put,
-            EngineSampleKind::Del => SampleKind::Delete,
-        };
-        let encoding = encoding_of_parts(sample.encoding);
-        let timestamp = sample
-            .timestamp
-            .and_then(|(time, zid)| timestamp_of_parts(time, zid));
-        let qos = sample.qos.map_or_else(QoS::default, qos_from);
-        Ok(Sample {
-            key_expr,
-            payload: payload_of_sample(sample),
-            kind,
-            encoding,
-            timestamp,
-            qos,
-            #[cfg(feature = "unstable")]
-            reliability: match sample.reliability {
-                EngineReliability::BestEffort => zenoh_protocol::core::Reliability::BestEffort,
-                EngineReliability::Reliable => zenoh_protocol::core::Reliability::Reliable,
-            },
-            #[cfg(feature = "unstable")]
-            source_info: sample.source_info.and_then(source_info_from),
-            attachment: sample.attachment.map(|bytes| ZBytes::from(bytes.to_vec())),
-            #[cfg(feature = "unstable")]
-            timestamp_stack: sample
-                .ts_stack
-                .and_then(|stack| received_stack(stack, sample.routed, receive)),
-        })
-    }
-
-    /// The timestamp stack of a message as the application is given it: what the nodes it crossed
-    /// recorded, and what this node records on delivering it when it is the point asked for.
-    /// `None` for a stack that cannot be read.
-    #[cfg(feature = "unstable")]
-    fn received_stack(
-        stack: &TsStack,
-        routed: bool,
-        receive: Option<&TimestampSource>,
-    ) -> Option<crate::api::timestamp_stack::TimestampStack> {
-        let mut stack = protocol_stack_of(stack);
-        if let Some(source) = receive {
-            // A message that came in over a link was routed by this node on its way, and one the
-            // session published itself was not.
-            if routed {
-                source.record(&mut stack, interception_point::ROUTE);
-            }
-            source.record(&mut stack, interception_point::RECEIVE);
-        }
-        crate::api::timestamp_stack::TimestampStack::try_from(&stack).ok()
-    }
-
-    /// The stack of this crate's protocol types that the engine's stack says.
-    #[cfg(feature = "unstable")]
-    fn protocol_stack_of(
-        stack: &TsStack,
-    ) -> zenoh_protocol::network::timestamp_stack::TimestampStack {
-        zenoh_protocol::network::timestamp_stack::TimestampStack {
-            conf_flags: stack.conf_flags,
-            stack: stack
-                .stack
-                .iter()
-                .map(
-                    |record| zenoh_protocol::network::timestamp_stack::Interception {
-                        flags: record.flags,
-                        timestamp: record.timestamp.clone(),
-                    },
-                )
-                .collect(),
-        }
-    }
-
-    /// The engine's stack that a stack of this crate's protocol types says.
-    #[cfg(feature = "unstable")]
-    pub(super) fn engine_stack_of(
-        stack: &zenoh_protocol::network::timestamp_stack::TimestampStack,
-    ) -> TsStack {
-        TsStack {
-            conf_flags: stack.conf_flags,
-            stack: stack
-                .stack
-                .iter()
-                .map(|record| EngineInterception {
-                    flags: record.flags,
-                    timestamp: record.timestamp.clone(),
-                })
-                .collect(),
-        }
     }
 
     /// What the engine hands the queries of a queryable to: the callback, called once for each
@@ -4048,8 +3700,10 @@ mod tokio_engine {
 
     #[cfg(test)]
     mod record_tests {
+        use super::super::port_glue::sample_of;
         use super::*;
         use wz_session_core::reply_stage::TimestampParts;
+        use wz_session_core::sample::SampleKind as EngineSampleKind;
 
         /// `text/plain` with the schema `utf8`, as its packed id and its schema's bytes.
         const TEXT_UTF8: (u32, Option<&[u8]>) = ((4 << 1) | 1, Some(b"utf8"));
@@ -4647,53 +4301,6 @@ mod tokio_engine {
                 }
             },
         ))
-    }
-
-    /// A publication the engine refused.
-    pub(super) fn publish_error(
-        refusal: FanoutError,
-        publication: &Publication<'_>,
-    ) -> zenoh_result::Error {
-        match refusal {
-            FanoutError::ExceedsCapacity => zerror!(
-                "the publication on {} is larger than what the session can send (its key \
-                 or its payload exceeds the capacity of the codec)",
-                publication.key
-            )
-            .into(),
-            FanoutError::NotHonoured(statement) => zerror!(
-                "the publication on {} states what the engine does not carry out, and nothing \
-                 was sent: {}",
-                publication.key,
-                statement
-            )
-            .into(),
-            FanoutError::HeldConduit => zerror!(
-                "the publication on {} was dropped: another sender held its conduit and the \
-                 session's queue profile drops such a publication at once and reports it",
-                publication.key
-            )
-            .into(),
-            FanoutError::Expired => zerror!(
-                "the publication on {} was dropped: its link took nothing of it within the \
-                 deadline, and the session's tx-expiry-keeps-session policy kept the session",
-                publication.key
-            )
-            .into(),
-            FanoutError::RetriedChain => zerror!(
-                "the publication on {} states a retry, and on a link it is a chain of \
-                 fragments longer than that link's queue holds, which only a send that waits \
-                 begins: it was not sent on that link",
-                publication.key
-            )
-            .into(),
-            FanoutError::NoRoom => zerror!(
-                "the publication on {} was not sent: its link had no room for it, and its \
-                 sender, the session's reader, may not wait for room",
-                publication.key
-            )
-            .into(),
-        }
     }
 
     /// What an open was to do, as far as it says which link failed: the engine says that a link
@@ -9548,11 +9155,11 @@ mod tests {
     fn each_refusal_of_a_publication_names_it() {
         use wz_capi_core::faces::FanoutError;
         let publication = stated_publication(SampleKind::Put);
-        let too_large = tokio_engine::publish_error(FanoutError::ExceedsCapacity, &publication);
+        let too_large = port_glue::publish_error(FanoutError::ExceedsCapacity, &publication);
         let too_large = too_large.to_string();
         assert!(too_large.contains("demo/stated"), "{too_large}");
         assert!(too_large.contains("larger than"), "{too_large}");
-        let refused = tokio_engine::publish_error(
+        let refused = port_glue::publish_error(
             FanoutError::NotHonoured(wz_capi_core::faces::StatementNotHonoured::AtomicTx),
             &publication,
         );
@@ -9571,8 +9178,8 @@ mod tests {
         };
 
         let publication = stated_publication(SampleKind::Put);
-        let attachment = tokio_engine::attachment_bytes(&publication);
-        let options = tokio_engine::publish_options(&publication, attachment.as_deref());
+        let attachment = port_glue::attachment_bytes(&publication);
+        let options = port_glue::publish_options(&publication, attachment.as_deref());
         assert_eq!(options.allowed_destination, EngineLocality::Remote);
         assert_eq!(
             options.qos,
@@ -9608,7 +9215,7 @@ mod tests {
         publication.encoding = Encoding::default();
         publication.timestamp = None;
         publication.attachment = None;
-        let options = tokio_engine::publish_options(&publication, None);
+        let options = port_glue::publish_options(&publication, None);
         assert!(
             options.encoding.is_none(),
             "the default is the absence of one"
@@ -9622,7 +9229,7 @@ mod tests {
 
     #[test]
     fn a_delete_carries_no_encoding() {
-        let options = tokio_engine::publish_options(&stated_publication(SampleKind::Delete), None);
+        let options = port_glue::publish_options(&stated_publication(SampleKind::Delete), None);
         assert!(options.encoding.is_none());
         assert_eq!(options.kind, wz_capi_core::runtime::sample::SampleKind::Del);
     }
@@ -9663,12 +9270,12 @@ mod tests {
     fn a_publication_asks_the_engine_for_the_links_it_states() {
         let mut publication = stated_publication(SampleKind::Put);
         assert_eq!(
-            tokio_engine::publish_options(&publication, None).links,
+            port_glue::publish_options(&publication, None).links,
             Links::Any
         );
         publication.links = some_links();
         assert_eq!(
-            tokio_engine::publish_options(&publication, None).links,
+            port_glue::publish_options(&publication, None).links,
             some_links()
         );
     }
@@ -10099,12 +9706,12 @@ mod tests {
     #[test]
     fn a_publication_asks_the_engine_for_the_all_or_none_form_it_states() {
         let mut publication = stated_publication(SampleKind::Put);
-        assert!(!tokio_engine::publish_options(&publication, None).atomic_tx);
+        assert!(!port_glue::publish_options(&publication, None).atomic_tx);
         publication.atomic = true;
-        assert!(tokio_engine::publish_options(&publication, None).atomic_tx);
+        assert!(port_glue::publish_options(&publication, None).atomic_tx);
         publication.kind = SampleKind::Delete;
         assert!(
-            tokio_engine::publish_options(&publication, None).atomic_tx,
+            port_glue::publish_options(&publication, None).atomic_tx,
             "a delete states all-or-none as a put does"
         );
     }
@@ -10114,17 +9721,17 @@ mod tests {
         let mut publication = stated_publication(SampleKind::Put);
         publication.retry = Some(some_retry());
         publication.atomic = true;
-        let options = tokio_engine::publish_options(&publication, None);
+        let options = port_glue::publish_options(&publication, None);
         assert_eq!(options.admission_retry, Some(some_retry()));
         assert!(options.atomic_tx);
         // Each is read on its own: stating one does not state the other.
         publication.atomic = false;
-        let options = tokio_engine::publish_options(&publication, None);
+        let options = port_glue::publish_options(&publication, None);
         assert_eq!(options.admission_retry, Some(some_retry()));
         assert!(!options.atomic_tx);
         publication.atomic = true;
         publication.retry = NO_RETRY;
-        let options = tokio_engine::publish_options(&publication, None);
+        let options = port_glue::publish_options(&publication, None);
         assert_eq!(options.admission_retry, None);
         assert!(options.atomic_tx);
     }
@@ -10133,17 +9740,17 @@ mod tests {
     fn a_publication_asks_the_engine_for_the_retry_it_states() {
         let mut publication = stated_publication(SampleKind::Put);
         assert_eq!(
-            tokio_engine::publish_options(&publication, None).admission_retry,
+            port_glue::publish_options(&publication, None).admission_retry,
             None
         );
         publication.retry = Some(some_retry());
         assert_eq!(
-            tokio_engine::publish_options(&publication, None).admission_retry,
+            port_glue::publish_options(&publication, None).admission_retry,
             Some(some_retry())
         );
         publication.kind = SampleKind::Delete;
         assert_eq!(
-            tokio_engine::publish_options(&publication, None).admission_retry,
+            port_glue::publish_options(&publication, None).admission_retry,
             Some(some_retry()),
             "a delete states a retry as a put does"
         );
@@ -10660,10 +10267,10 @@ mod tests {
     #[test]
     fn the_wire_names_a_key_by_its_declaration_only_when_it_has_one() {
         let mut publication = stated_publication(SampleKind::Put);
-        assert!(tokio_engine::wire_key(&publication).is_literal());
+        assert!(port_glue::wire_key(&publication).is_literal());
         publication.scope = 3;
         publication.suffix = Some("/leaf".to_owned());
-        let wire = tokio_engine::wire_key(&publication);
+        let wire = port_glue::wire_key(&publication);
         assert!(!wire.is_literal());
         assert_eq!(wire.names_in("demo/leaf"), (3, Some("/leaf")));
     }

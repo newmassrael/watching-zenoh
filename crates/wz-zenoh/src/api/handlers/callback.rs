@@ -226,10 +226,10 @@ where
     }
 }
 
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 pub(crate) use ordered::Ordered;
 
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 mod ordered {
     //! Where the callback of an entity runs.
     //!
