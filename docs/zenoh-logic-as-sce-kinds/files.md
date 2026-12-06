@@ -172,6 +172,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/timestamp.rs` | S8 | |
 | `crates/wz-capi-c/src/zenoh_ext.rs` | S8 | |
 | `crates/wz-capi-c/src/zid.rs` | S8 | |
+| `crates/wz-capi-coop/src/admin_space.rs` | S7 | |
+| `crates/wz-capi-coop/src/admin_space/entities.rs` | S7 | |
+| `crates/wz-capi-coop/src/advertised.rs` | S7 | |
 | `crates/wz-capi-coop/src/arena.rs` | S7 | |
 | `crates/wz-capi-coop/src/calls.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine.rs` | S7 | |

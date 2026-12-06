@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The runtime admin space a session of this engine answers, as upstream's runtime answers it
+//! when its configuration enables it (`zenoh/src/net/runtime/mod.rs` @
+//! `let start_admin_space = *config.adminspace.enabled();`): one queryable on
+//! `@/<zid>/<whatami>/**`, declared incomplete (`zenoh/src/net/runtime/adminspace.rs` @
+//! `.declare_queryable(&queryable_key, QueryableInfoType::DEFAULT, Some(&info))`), whose answer is
+//! nothing but the final when the read permission is off (@ `if !query_handler.permissions.read`).
+//!
+//! The documents are `wz_admin`'s, read here off the session as it stands at each query:
+//!
+//! | key under `@/<zid>/<whatami>/` | document | where it is read |
+//! |---|---|---|
+//! | (the root) | `zid`, `version`, `metadata`, `locators`, `sessions`, `plugins` | the faces the session stands on and the ports it listens on |
+//! | `metrics` | the build's information | |
+//! | `linkstate/north` | the peer's graph, `graph {}` without gossip; none for a client | the session's gossip |
+//! | `config` | the document the session was opened with | the open |
+//! | `subscriber`, `queryable`, `token`, `publisher`, `querier` | the nodes each entity is sourced from | the session's own entities and its faces' peers' (`entities`) |
+//!
+//! A client's hat holds no graph, so a client answers no `linkstate` leg, as upstream's
+//! (@ `.filter(|(_, hat)| hat.mode().is_peer() || hat.mode().is_router())`); a peer's hat
+//! without gossip answers `graph {}` (`zenoh/src/net/routing/hat/peer/mod.rs` @
+//! `.unwrap_or_else(|| "graph {}".to_string())`). The plugins and a router's routes are not answered:
+//! this engine runs no plugin and is no router. The members of a group are left out of the entity
+//! legs: what they declared is held by the group, which the legs do not read yet.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use wz_admin::adminspace::{
+    admin_queryable_key, answer_admin_query, answer_router_admin_query, denied_read_diagnostic,
+    AdminAnswerCtx, AdminAnswerOutcome, AdminLink, AdminMulticastPeer, AdminRouterCtx,
+    AdminSession,
+};
+use wz_capi_port::{EngineCallbacks, QueryRow, SessionApi};
+use wz_session_core::face::FaceSnapshot;
+use wz_session_core::query_sink::{QueryRef, ReplyError};
+use wz_session_core::zid_hex::zid_to_zenoh_hex;
+use wz_session_core::WhatAmI;
+
+use crate::{ClockSource, CoopEngine, CoopLinks};
+
+pub(crate) mod entities;
+
+/// Whether the space's queryable is declared complete: not, as upstream's runtime declares it.
+pub const COMPLETE: bool = wz_admin::adminspace::ADMIN_QUERYABLE_COMPLETE;
+
+/// The region a peer's hat holds its graph for, as upstream's `Region` displays it
+/// (`commons/zenoh-protocol/src/core/region.rs` @ `Region::North => write!(f, "north"),`).
+const NORTH: &str = "north";
+
+/// One session's admin space: who the session is and what its open stated of the space.
+#[derive(Clone, Debug)]
+pub struct AdminSpace {
+    zid_hex: String,
+    whatami: WhatAmI,
+    version: String,
+    read: bool,
+    metadata_json: String,
+    config_json: String,
+}
+
+impl AdminSpace {
+    /// The admin space of the session `zid` opened as `whatami`, reporting `version`, under the
+    /// read permission `read`, with the `metadata` and the document the open stated as JSON.
+    pub fn new(
+        zid: [u8; 16],
+        whatami: WhatAmI,
+        version: impl Into<String>,
+        read: bool,
+        metadata_json: impl Into<String>,
+        config_json: impl Into<String>,
+    ) -> Self {
+        Self {
+            zid_hex: zid_to_zenoh_hex(&zid),
+            whatami,
+            version: version.into(),
+            read,
+            metadata_json: metadata_json.into(),
+            config_json: config_json.into(),
+        }
+    }
+
+    /// The key the space's queryable is declared on: `@/<zid>/<whatami>/**`.
+    pub fn queryable_key(&self) -> String {
+        admin_queryable_key(&self.zid_hex, self.whatami.to_str())
+    }
+
+    /// Answer `query`, the call of the space's queryable on the row `row`, with every document
+    /// whose key it intersects, read off `engine`, the session the queryable is declared on.
+    pub fn answer<L, C, Abi>(
+        &self,
+        engine: &CoopEngine<L, C, Abi>,
+        query: &QueryRef<'_>,
+        row: QueryRow,
+    ) -> Result<(), ReplyError>
+    where
+        L: CoopLinks + 'static,
+        C: ClockSource + Clone + 'static,
+        Abi: EngineCallbacks,
+    {
+        let (sessions, multicast_peers) = admin_rows(engine.admin_faces());
+        let declarations = engine.admin_declarations(&self.zid_hex);
+        let locators = engine.listen_locators();
+        let linkstate = self.linkstate(engine.linkstate_regions());
+        let whatami = self.whatami.to_str();
+        let ctx = AdminAnswerCtx {
+            zid_hex: &self.zid_hex,
+            whatami,
+            version: &self.version,
+            locators: &locators,
+            metadata_json: &self.metadata_json,
+            read: self.read,
+            stats: None,
+            multicast_peers: &multicast_peers,
+        };
+        let router = AdminRouterCtx {
+            zid_hex: &self.zid_hex,
+            whatami,
+            linkstate: &linkstate,
+            successors: &[],
+            read: self.read,
+        };
+        engine.answer_query(row, query.keyexpr, &mut |out| {
+            let outcome = answer_admin_query(
+                query,
+                out,
+                &ctx,
+                &sessions,
+                &declarations,
+                &[],
+                &self.config_json,
+            );
+            if outcome == AdminAnswerOutcome::DeniedRead {
+                wz_session_core::diag_warn!("{}", denied_read_diagnostic(query.keyexpr));
+            }
+            // A denial is the root's to report: the same permission refuses both.
+            let _ = answer_router_admin_query(query, out, &router);
+        })
+    }
+
+    /// The graphs the space answers `linkstate` for, of the `regions` the engine holds one of: a
+    /// client's hat holds none, and a peer's that holds none answers an empty graph.
+    fn linkstate(&self, regions: Vec<(String, String)>) -> Vec<(String, String)> {
+        match self.whatami {
+            WhatAmI::Client => Vec::new(),
+            _ if regions.is_empty() => alloc::vec![(String::from(NORTH), String::from("graph {}"))],
+            _ => regions,
+        }
+    }
+}
+
+/// The `sessions` of the root document: a row for each face of a link, with the region the
+/// engine placed its peer in, and a row for each member of a group the session joined, after
+/// them, as upstream lists its unicast transports and then each multicast transport's peers
+/// (`zenoh/src/net/runtime/adminspace.rs` @ `let transport_multicast_peer_to_json =`).
+fn admin_rows(
+    faces: Vec<(FaceSnapshot, Option<String>)>,
+) -> (Vec<AdminSession>, Vec<AdminMulticastPeer>) {
+    let mut sessions = Vec::new();
+    let mut members = Vec::new();
+    for (face, region) in faces {
+        let peer_zid_hex = zid_to_zenoh_hex(&face.zid);
+        let role = WhatAmI::from_wire(face.whatami).map(WhatAmI::to_str);
+        let links = face
+            .links
+            .iter()
+            .map(|link| AdminLink {
+                src: link.src.clone(),
+                dst: link.dst.clone(),
+            })
+            .collect();
+        if face.is_multicast {
+            // A Join of no role the protocol defines admits no member, so a member always has one.
+            let Some(role) = role else { continue };
+            members.push(AdminMulticastPeer {
+                peer_zid_hex,
+                whatami: String::from(role),
+                group: face
+                    .links
+                    .first()
+                    .and_then(|link| link.group.as_ref())
+                    .map(|group| group.locator.clone()),
+                links,
+            });
+        } else {
+            sessions.push(AdminSession {
+                peer_zid_hex,
+                whatami: role.map(String::from),
+                links,
+                shm: face.is_shm,
+                // A weight is a router graph's, which no session of this engine holds.
+                weight: None,
+                region,
+            });
+        }
+    }
+    (sessions, members)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wz_session_core::face::LinkSnapshot;
+
+    fn space(whatami: WhatAmI) -> AdminSpace {
+        AdminSpace::new([0x11; 16], whatami, "v", true, "null", "{}")
+    }
+
+    /// The space's key is upstream's, its zid in zenoh's hex form and its role's name. Turned red
+    /// by a key under another role or a zid spelled otherwise.
+    #[test]
+    fn the_spaces_key_is_the_sessions_zid_and_role() {
+        assert_eq!(
+            space(WhatAmI::Peer).queryable_key(),
+            alloc::format!("@/{}/peer/**", "11".repeat(16))
+        );
+        assert_eq!(
+            space(WhatAmI::Client).queryable_key(),
+            alloc::format!("@/{}/client/**", "11".repeat(16))
+        );
+    }
+
+    /// A client answers no graph, a peer without one an empty graph, and a peer with one its
+    /// graph. Turned red by a client given a graph or a peer left without one.
+    #[test]
+    fn a_peer_answers_a_graph_and_a_client_none() {
+        let held = alloc::vec![(String::from(NORTH), String::from("graph { 0 }"))];
+        assert!(space(WhatAmI::Client).linkstate(held.clone()).is_empty());
+        assert_eq!(space(WhatAmI::Peer).linkstate(held.clone()), held);
+        assert_eq!(
+            space(WhatAmI::Peer).linkstate(Vec::new()),
+            alloc::vec![(String::from(NORTH), String::from("graph {}"))]
+        );
+    }
+
+    /// A face of a link is a session row with its region, and a member of a group a member row
+    /// with its group. Turned red by a member listed as a session or a region left out.
+    #[test]
+    fn faces_are_sessions_and_members_are_a_groups() {
+        let link = LinkSnapshot::unicast("tcp/127.0.0.1:1", "tcp/127.0.0.1:2", None, 512);
+        let unicast = FaceSnapshot {
+            zid: [0x22; 16],
+            whatami: WhatAmI::Peer.to_wire(),
+            is_qos: true,
+            is_multicast: false,
+            is_shm: false,
+            links: alloc::vec![link.clone()],
+        };
+        let member = FaceSnapshot {
+            is_multicast: true,
+            whatami: WhatAmI::Client.to_wire(),
+            ..unicast.clone()
+        };
+        let (sessions, members) = admin_rows(alloc::vec![
+            (unicast, Some(String::from("north"))),
+            (member, None),
+        ]);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].peer_zid_hex, "22".repeat(16));
+        assert_eq!(sessions[0].whatami.as_deref(), Some("peer"));
+        assert_eq!(sessions[0].region.as_deref(), Some("north"));
+        assert_eq!(sessions[0].links[0].dst, "tcp/127.0.0.1:2");
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].whatami, "client");
+        assert_eq!(members[0].group, None);
+    }
+}

@@ -306,6 +306,15 @@ pub mod host_serial;
     any(target_os = "linux", target_os = "android", target_os = "macos")
 ))]
 pub mod host_unixpipe;
+// Where the session's ports are reached, which a Hello and the admin space name.
+#[cfg(any(
+    feature = "scout-answer",
+    all(feature = "admin-space", feature = "listen")
+))]
+mod advertised;
+// The runtime admin space a session of this engine answers.
+#[cfg(feature = "admin-space")]
+pub mod admin_space;
 // What an open reads its session's config from, and how the endpoints' texts reach its rows.
 #[cfg(feature = "open-plan")]
 pub mod open_plan;

@@ -3970,6 +3970,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "sce-forge-runtime",
+ "wz-admin",
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
