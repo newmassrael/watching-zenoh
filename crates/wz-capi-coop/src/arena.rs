@@ -380,9 +380,10 @@ const ENDPOINT_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// the places are: none where the tables take their memory on use, whose links take their own as
 /// they open.
 const LINK_ROWS: usize = (5 + 2 * cfg!(feature = "listen") as usize) * !cfg!(wz_on_use) as usize;
-/// The reassembly buffers' flags and the buffers: none where the tables take their memory on use,
-/// whose chains each take a buffer of their own at their first fragment.
-const REASSEMBLY_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
+/// The reassembly buffers' flags and the buffers: none where the tables take their memory on use
+/// or chains grow (`grow-with-peers`), whose chains each take a buffer of their own at their first
+/// fragment.
+const REASSEMBLY_ROWS: usize = 2 * !(cfg!(wz_on_use) || cfg!(feature = "grow-with-peers")) as usize;
 /// The read slots and send places of the faces, where each face is read where it lies
 /// (`crate::engine::direct`) and the session has places past the dial role's (`TAKES_FACES`): a
 /// build of the dial role's face alone has none, its one row lying inline in the engine's place. A session whose tables take their

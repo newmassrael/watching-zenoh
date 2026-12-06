@@ -1471,8 +1471,9 @@ fn a_session_that_sends_each_face_its_own_leg_reserves_no_handed_places() {
 /// none, and a value over the build's refuses the plan under its own name. A report reads the same
 /// count (`link_buffers`). Turned red by a table laid out at the build's count whatever the
 /// session states, or one that grows with the links or the faces. A session whose tables take
-/// their memory on use is lent no table, each chain taking a buffer of its own (`tests::on_use`).
-#[cfg(not(wz_on_use))]
+/// their memory on use is lent no table, each chain taking a buffer of its own (`tests::on_use`),
+/// nor one whose chains grow (`an_arena_of_growing_chains_lays_out_no_reassembly_buffer`).
+#[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
 #[test]
 fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_and_length() {
     let config = CoopConfig {
@@ -4004,13 +4005,14 @@ fn each_face_read_where_it_lies_claims_its_chains_from_the_sessions_one_pool() {
         );
     }
     assert_eq!(plan.reassembly().1, caps::REASSEMBLY_CHAINS);
-    // On use each chain takes a buffer of its own, so no table of them is laid out.
-    #[cfg(not(wz_on_use))]
+    // On use, or where chains grow, each chain takes a buffer of its own, so no table of them is
+    // laid out.
+    #[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
     assert_eq!(
         row(&plan, "reassembly buffers").count,
         caps::REASSEMBLY_CHAINS
     );
-    #[cfg(wz_on_use)]
+    #[cfg(any(wz_on_use, feature = "grow-with-peers"))]
     assert!(plan.rows().all(|laid| laid.part() != "reassembly buffers"));
     let direct = plan.rows().find(|row| row.part() == "direct faces");
     #[cfg(not(wz_on_use))]
