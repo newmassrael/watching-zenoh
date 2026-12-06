@@ -4086,20 +4086,20 @@ mod tests {
         feature = "local-queryable",
         feature = "local-subscriber"
     ))]
-    type Told = std::sync::Mutex<Vec<(String, bool)>>;
+    type SpaceTold = std::sync::Mutex<Vec<(String, bool)>>;
 
     #[cfg(all(
         feature = "queryable",
         feature = "local-queryable",
         feature = "local-subscriber"
     ))]
-    unsafe extern "C" fn tell(
+    unsafe extern "C" fn tell_space(
         sample: *const crate::abi::z_loaned_sample_t,
         context: *mut std::ffi::c_void,
     ) {
-        // SAFETY: the context is a leaked `Told` of the test's; the sample is live for the call.
+        // SAFETY: the context is a leaked `SpaceTold` of the test's; the sample is live for the call.
         unsafe {
-            let told = &*(context as *const Told);
+            let told = &*(context as *const SpaceTold);
             let key = crate::keyexpr::keyexpr_str(crate::sample::z_sample_keyexpr(sample))
                 .unwrap_or_default()
                 .to_owned();
@@ -4126,7 +4126,7 @@ mod tests {
         };
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
-        let told: &'static Told = Box::leak(Box::default());
+        let told: &'static SpaceTold = Box::leak(Box::default());
         let endpoint = format!(
             "[\"tcp/127.0.0.1:{}\"]",
             wz_runtime_tokio_test_support::free_port()
@@ -4145,9 +4145,9 @@ mod tests {
             let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
             crate::sub::z_closure_sample(
                 &mut closure,
-                Some(tell),
+                Some(tell_space),
                 None,
-                (told as *const Told).cast_mut().cast(),
+                (told as *const SpaceTold).cast_mut().cast(),
             );
             let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
             assert_eq!(
