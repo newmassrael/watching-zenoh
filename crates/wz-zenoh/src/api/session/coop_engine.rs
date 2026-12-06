@@ -1076,6 +1076,132 @@ mod tests {
         .expect("a configuration zenoh reads")
     }
 
+    /// The callbacks of two peers' puts run at once, each on the thread of the session's read team
+    /// that owns its face, as upstream runs each link's receive task on the two workers of its
+    /// receive runtime (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`,
+    /// the task spawned at `io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`). Each callback waits until two are
+    /// inside or its bound passes. CONTROL: one peer's two puts, read off one face, run one at a
+    /// time, so the count is not the harness's. Turned red by a session read by one thread
+    /// (`engine-coop` without `wz-capi-coop/read-team`): the two peers' callbacks then run in
+    /// turn, the first waiting out its bound.
+    #[test]
+    fn two_peers_callbacks_run_at_once_on_the_read_teams_owners() {
+        use std::collections::HashSet;
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        use std::thread::ThreadId;
+
+        #[derive(Default)]
+        struct Meeting {
+            inside: AtomicUsize,
+            most: AtomicUsize,
+            heard: AtomicUsize,
+            bound_ms: AtomicU64,
+            threads: Mutex<HashSet<ThreadId>>,
+        }
+
+        impl Meeting {
+            fn begin(&self, bound_ms: u64) {
+                self.most.store(0, Ordering::SeqCst);
+                self.heard.store(0, Ordering::SeqCst);
+                self.bound_ms.store(bound_ms, Ordering::SeqCst);
+                self.threads.lock().unwrap().clear();
+            }
+
+            fn until_heard(&self, what: &str, puts: usize) {
+                let deadline = Instant::now() + Duration::from_secs(15);
+                while self.heard.load(Ordering::SeqCst) < puts {
+                    assert!(Instant::now() < deadline, "{what}: not every put heard");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let peers = [
+            crate::open(peer("", &endpoint))
+                .wait()
+                .expect("the first dialling peer opens"),
+            crate::open(peer("", &endpoint))
+                .wait()
+                .expect("the second dialling peer opens"),
+        ];
+        let warm = Arc::new(AtomicUsize::new(0));
+        let warmed = Arc::clone(&warm);
+        let _warm = listener
+            .declare_subscriber("lab/team/warm")
+            .callback(move |_| {
+                warmed.fetch_add(1, Ordering::SeqCst);
+            })
+            .wait()
+            .expect("declares");
+        let meeting = Arc::new(Meeting::default());
+        let met = Arc::clone(&meeting);
+        let _meet = listener
+            .declare_subscriber("lab/team/meet")
+            .callback(move |_| {
+                let now = met.inside.fetch_add(1, Ordering::SeqCst) + 1;
+                met.most.fetch_max(now, Ordering::SeqCst);
+                met.threads
+                    .lock()
+                    .unwrap()
+                    .insert(std::thread::current().id());
+                let bound =
+                    Instant::now() + Duration::from_millis(met.bound_ms.load(Ordering::SeqCst));
+                while met.most.load(Ordering::SeqCst) < 2 && Instant::now() < bound {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                met.inside.fetch_sub(1, Ordering::SeqCst);
+                met.heard.fetch_add(1, Ordering::SeqCst);
+            })
+            .wait()
+            .expect("declares");
+        // Each peer's puts reach the listener once it has heard the subscriptions.
+        for peer in &peers {
+            let before = warm.load(Ordering::SeqCst);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while warm.load(Ordering::SeqCst) == before {
+                assert!(
+                    Instant::now() < deadline,
+                    "a peer's put never reached the listener"
+                );
+                peer.put("lab/team/warm", "warm").wait().expect("puts");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        meeting.begin(1_000);
+        peers[0].put("lab/team/meet", "a").wait().expect("puts");
+        peers[0].put("lab/team/meet", "b").wait().expect("puts");
+        meeting.until_heard("CONTROL", 2);
+        assert_eq!(
+            meeting.most.load(Ordering::SeqCst),
+            1,
+            "CONTROL: one face's callbacks ran one at a time"
+        );
+
+        meeting.begin(5_000);
+        let asked = Instant::now();
+        peers[0].put("lab/team/meet", "a").wait().expect("puts");
+        peers[1].put("lab/team/meet", "b").wait().expect("puts");
+        meeting.until_heard("two peers", 2);
+        let took = asked.elapsed();
+        assert_eq!(
+            meeting.most.load(Ordering::SeqCst),
+            2,
+            "two peers' callbacks ran at once (in {took:?})"
+        );
+        assert_eq!(
+            meeting.threads.lock().unwrap().len(),
+            2,
+            "each on a thread of its own"
+        );
+    }
+
     /// The open's own statement of a policy wins over the document's `zext` member, the profile it
     /// names is the layer below the member, and the engine runs under the snapshot the session
     /// says it resolved. Turned red by an open on this engine that drops the open's layer, or an
