@@ -1284,6 +1284,8 @@ impl Staging {
     /// past the queue's places, which those bounds never reach. The places are the bounds summed,
     /// so the queue is full only once a kind ran past its bound, as only a test's filling does
     /// (`State::fill_kept`).
+    // Out of line: the walk, the outlet and the machine's own entries all keep through this body.
+    #[inline(never)]
     fn keep(&mut self, kept: KeptOut) -> bool {
         let pushed = self.kept.push(kept);
         debug_assert!(
@@ -1541,29 +1543,31 @@ impl Outlet<'_> {
     /// with no source counted on the subscriber ([`State::unattributed_losses`]).
     fn deliver(&mut self, sample: Delivery<'_>) {
         #[cfg(feature = "engine-host")]
-        if let Some(stage) = self.stage.as_mut() {
+        if let Some(walk_entry) = self.stage.as_ref().map(|stage| stage.entry) {
             // The walk's own entry is told by the address of the record it lent.
             let entry = match &sample {
                 Delivery::Lent(view) => core::ptr::eq(
                     core::ptr::from_ref::<SampleRef<'_>>(*view).cast::<()>(),
-                    stage.entry,
+                    walk_entry,
                 ),
                 Delivery::Held(_) => false,
             };
             let view = sample.view();
-            let source = source_of(&view);
-            if let Some(ring) = self.ring.as_mut() {
-                if let Some(at) = ring.place(HANDED, &view) {
-                    if !stage.held(at, source) {
-                        ring.let_go(at);
-                    }
-                    return;
-                }
+            if let Some(at) = self
+                .ring
+                .as_mut()
+                .and_then(|ring| ring.place(HANDED, &view))
+            {
+                self.pass(at);
+                return;
             }
-            if entry {
-                stage.entry(source);
-            } else {
-                stage.lose(source, 1);
+            let source = source_of(&view);
+            if let Some(stage) = self.stage.as_mut() {
+                if entry {
+                    stage.entry(source);
+                } else {
+                    stage.lose(source, 1);
+                }
             }
             #[cfg(any(test, feature = "callback-outlet"))]
             return;
@@ -1630,69 +1634,68 @@ impl Outlet<'_> {
         }
     }
 
-    /// Hand the record at `at` of `chain` to the sample callback, lent where it lies, and let it
-    /// go.
+    /// Hand the record at `at` of `chain` on ([`Self::pass`]), taken out of the chain.
     #[cfg(feature = "advanced-recovery")]
     fn hand_on(&mut self, chain: &mut Chain, at: usize) {
         if let Some(ring) = self.ring.as_mut() {
-            // In a walk, the record leaves its chain and is kept where it lies until it is handed.
-            #[cfg(feature = "engine-host")]
-            if let Some(stage) = self.stage.as_mut() {
-                ring.chain_unlink(chain, at);
-                let source = ring.view_at(at).and_then(|view| source_of(&view.record()));
-                if !stage.held(at, source) {
-                    ring.let_go(at);
-                }
-                return;
-            }
-            #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
-            if let Some(view) = ring.view_at(at) {
-                self.on_sample.call(Delivery::Lent(&view.record()));
-            }
-            ring.chain_let_go(chain, at);
+            ring.chain_unlink(chain, at);
+            self.pass(at);
         }
     }
 
-    /// Go through every record of `chain`, least key by `order` first, handing each to the sample
-    /// callback when `goes` says so of its key and its timestamp, and letting each go either way.
-    /// `goes` is handed the miss listeners, to report a hole it gives up. The one walk of a
-    /// source's held records, which the sequenced and the timestamped arms share.
+    /// Hand the ring's record at `at`, in no chain, on: in a walk, kept where it lies for the host
+    /// to hand ([`KeptOut::Held`]), or let go of as a hole of its source where the walk has no
+    /// room for it; outside one, lent to the sample callback where it lies, then let go of.
+    // Out of line: a delivery, a held record handed in order and a drain all hand a record on
+    // through this one body.
+    #[cfg(feature = "advanced-recovery")]
+    #[inline(never)]
+    fn pass(&mut self, at: usize) {
+        let Some(ring) = self.ring.as_mut() else {
+            return;
+        };
+        #[cfg(feature = "engine-host")]
+        if let Some(stage) = self.stage.as_mut() {
+            let source = ring.view_at(at).and_then(|view| source_of(&view.record()));
+            if !stage.held(at, source) {
+                ring.let_go(at);
+            }
+            return;
+        }
+        #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
+        if let Some(view) = ring.view_at(at) {
+            self.on_sample.call(Delivery::Lent(&view.record()));
+        }
+        ring.let_go(at);
+    }
+
+    /// Go through every record of `chain`, least key by `order` first, handing each on
+    /// ([`Self::pass`]) when `goes` says so of its key and its timestamp, and letting it go
+    /// otherwise. `goes` is handed where a hole is told ([`Self::report`]), to report one it gives
+    /// up. The one walk of a source's held records, which the sequenced and the timestamped arms
+    /// share.
     // Out of line, over a callback of one type: every flush of either arm is this one body.
     #[cfg(feature = "advanced-recovery")]
     #[inline(never)]
     fn drain(&mut self, chain: &mut Chain, order: Order, goes: &mut Goes<'_>) {
-        let Some(ring) = self.ring.as_mut() else {
-            return;
-        };
-        while let Some((key, at)) = ring.chain_first(chain, order) {
-            // In a walk, a record that goes on leaves its chain and is kept until it is handed.
-            #[cfg(feature = "engine-host")]
-            if let Some(stage) = self.stage.as_mut() {
-                let goes_on = ring.view_at(at).and_then(|view| {
-                    let record = view.record();
-                    goes(key, record.timestamp_hint().as_ref(), stage).then(|| source_of(&record))
-                });
-                if let Some(source) = goes_on {
-                    ring.chain_unlink(chain, at);
-                    if !stage.held(at, source) {
-                        ring.let_go(at);
-                    }
-                } else {
-                    ring.chain_let_go(chain, at);
-                }
-                continue;
+        while let Some((key, at, stamp)) = self.ring.as_ref().and_then(|ring| {
+            let (key, at) = ring.chain_first(chain, order)?;
+            Some((
+                key,
+                at,
+                ring.view_at(at).map(|view| view.record().timestamp_hint()),
+            ))
+        }) {
+            let goes_on = stamp.is_some_and(|stamp| goes(key, stamp.as_ref(), self.report()));
+            let Some(ring) = self.ring.as_mut() else {
+                return;
+            };
+            if goes_on {
+                ring.chain_unlink(chain, at);
+                self.pass(at);
+            } else {
+                ring.chain_let_go(chain, at);
             }
-            #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
-            if let Some(view) = ring.view_at(at) {
-                if goes(
-                    key,
-                    view.record().timestamp_hint().as_ref(),
-                    &mut *self.miss_handlers,
-                ) {
-                    self.on_sample.call(Delivery::Lent(&view.record()));
-                }
-            }
-            ring.chain_let_go(chain, at);
         }
     }
 }
