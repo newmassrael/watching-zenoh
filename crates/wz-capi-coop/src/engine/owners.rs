@@ -29,7 +29,8 @@
 //! A session's stop takes its faces back before it returns: the owners holding them let go of them
 //! after the turn each is in, and a stop on a thread of the pool lets go of its own at once. An
 //! owner whose turn has run for two of the watchers' waits ([`STALL_MS`]) is stuck in a callback:
-//! an owner not in a turn takes its faces whose read slots are free, so a callback that blocks holds
+//! an owner holding no face, which watches, takes its faces whose read slots are free (an owner
+//! holding faces looks at every wake of its own, too close together to tell), so a callback that blocks holds
 //! its own face and nothing else while fewer owners than the width are stuck.
 
 use alloc::boxed::Box;
@@ -588,6 +589,8 @@ impl OwnerPool {
         let mut share = None;
         let mut seen = [0u64; MOST_OWNERS];
         let mut lingered = false;
+        // Whether the last wait was a watch of the others' turns (`STALL_MS`).
+        let mut watched = false;
         loop {
             let now = self
                 .shares
@@ -632,18 +635,24 @@ impl OwnerPool {
                 }
                 entries.retain(|entry| !entry.over && !entry.mine.faces.is_empty());
             }
-            if self.take_stuck(me, &mut seen) {
+            // Only a watch judges a turn stuck: its looks are a watch's wait apart, where an owner
+            // holding faces looks again at every wake its faces bring, and a turn seen at two of
+            // those looks may have run for no time at all.
+            if !watched {
+                seen = [0; MOST_OWNERS];
+            } else if self.take_stuck(me, &mut seen) {
                 continue;
             }
             // An owner holding faces waits for them alone, so a stuck turn costs its waits
             // nothing; one holding none watches the turns of the others while there are any.
             let others = (0..MOST_OWNERS).any(|member| member != me && self.in_turn(member));
-            let ms = match (entries.is_empty(), others) {
-                (true, false) => LINGER_MS,
-                (true, true) => STALL_MS,
-                (false, _) => ms,
+            let (ms, watch) = match (entries.is_empty(), others) {
+                (true, false) => (LINGER_MS, false),
+                (true, true) => (STALL_MS, true),
+                (false, _) => (ms, false),
             };
             found = set.wait(&mut keys, ms);
+            watched = watch;
             lingered = entries.is_empty()
                 && !others
                 && self
@@ -789,7 +798,8 @@ impl OwnerPool {
         }
     }
 
-    /// Take the faces of every owner whose turn has not moved since the last look (`seen`), each
+    /// Take the faces of every owner whose turn has not moved since the last look (`seen`), the
+    /// owner `me` watching (`STALL_MS`), each
     /// one whose read slot is free: into the set of the owner `me` and out of the stuck one's.
     /// Whether one was taken.
     fn take_stuck(&'static self, me: usize, seen: &mut [u64; MOST_OWNERS]) -> bool {
@@ -1395,6 +1405,44 @@ mod tests {
         );
         stuck.block.store(false, Ordering::SeqCst);
         stop_all(pool, &[&stuck, &other]);
+    }
+
+    /// An owner that holds faces takes none from an owner in a turn, however often it looks at
+    /// that turn between the wakes of its own faces: its looks are no watch's, so they tell a
+    /// long turn from a short one no better than a stuck one. The turn is held while the busy
+    /// owner turns its own face many times over. CONTROL: the busy owner kept turning. Turned
+    /// red by a look of an owner holding faces judging a turn stuck (`OwnerPool::run_owner`).
+    #[test]
+    fn an_owner_holding_faces_takes_none_from_a_turn_it_looks_at() {
+        let pool = pool(2);
+        let (held, busy) = (Fake::new(), Fake::new());
+        assert!(held.give(pool, 0, RUN));
+        assert!(busy.give(pool, 0, RUN));
+        assert!(held.give(pool, 1, RUN));
+        until("both sessions turned", || {
+            held.passes.load(Ordering::SeqCst) > 0 && busy.passes.load(Ordering::SeqCst) > 0
+        });
+        let (first, other) = (held.owners.owner_of(0), held.owners.owner_of(1));
+        assert!(
+            first.is_some() && first == other && busy.owners.owner_of(0) != first,
+            "CONTROL: the held session's faces on one owner, the busy one's on the other"
+        );
+        held.block_at.store(0, Ordering::SeqCst);
+        held.block.store(true, Ordering::SeqCst);
+        until("the turn is held", || {
+            held.in_turn.load(Ordering::SeqCst) == 0
+        });
+        let before = busy.passes.load(Ordering::SeqCst);
+        until("the busy owner turned its face many times", || {
+            busy.passes.load(Ordering::SeqCst) > before + 20
+        });
+        assert_eq!(
+            held.owners.owner_of(1),
+            other,
+            "an owner holding faces took a face of the turn it looked at"
+        );
+        held.block.store(false, Ordering::SeqCst);
+        stop_all(pool, &[&held, &busy]);
     }
 
     /// A wait an owner counted for a session's faces ends once they left it for another owner,
