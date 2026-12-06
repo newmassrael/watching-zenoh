@@ -11817,7 +11817,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The paced session's turn of the thread beside it ([`Self::pace_batching`]): write what
     /// has been held for the batching time limit. Answers how long, in microseconds, until the
     /// next turn is owed, or `None` while nothing is held. The write waits for no conduit: one a
-    /// sender holds is left open, and owed again a limit later.
+    /// sender holds is left open, and owed again a limit later. It holds each conduit it writes
+    /// as a sender does (`TxRoute::drain_conduits_sending`), so pico's profile drops a send that
+    /// finds it there, as pico's drops one behind its lease task's write of a held batch.
     ///
     /// While the caller's window is open nothing is written and nothing owed: the window's stop
     /// writes what was held before it opened, with its own frames.
@@ -11837,7 +11839,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         pace.end_hold(since);
         pace.flushed(now_us);
-        if self.try_flush_open_batch() {
+        if self.route().drain_conduits_sending() {
             return None;
         }
         pace.hold_again(now_us);
@@ -11861,7 +11863,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let heard_ms = self.link.stamps().last_inbound_at;
         if pace.staged(now_us, heard_ms) == crate::tx_pace::Staged::Write {
             // A conduit another sender holds is left open: that sender judges after it.
-            let _ = self.try_flush_open_batch();
+            let _ = self.route().drain_conduits_sending();
         }
         true
     }

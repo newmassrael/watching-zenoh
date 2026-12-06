@@ -361,12 +361,15 @@ mod paced {
     }
 
     /// Under pico's queue profile (`HeldDrop::DropAtOnce`, the tests' sessions), a put that may be
-    /// dropped and finds its face held by a send is dropped at once, as pico's try of a held
-    /// transmit lock fails. CONTROL: unpaced, a turn past the batching time limit writes nothing,
-    /// so no put can meet it, and the put after it is sent. Paced, the turn writes what was held,
-    /// holding the face, and a put made inside that write (on the turn's own thread, where another
-    /// thread's would find the face held the same way) is dropped: a drop pico's session never
-    /// makes, whose lease task writes no held batch.
+    /// dropped and finds its face held by a send is dropped at once and told, as pico's try of a
+    /// held transmit lock fails. CONTROL: unpaced, a turn past the batching time limit writes
+    /// nothing, so no put can meet it, and the put after it is sent. Paced, the turn writes what
+    /// was held, holding the face, and a put made inside that write (on the turn's own thread,
+    /// where another thread's would find the face held the same way) is dropped, as zenoh-pico's
+    /// put is behind its lease task's keep-alive, which writes the held batch first under the
+    /// transmit lock (`vendor/zenoh-pico/src/transport/common/tx.c` @ `// Send batch if needed`).
+    /// Turned red by a turn that writes nothing it held, or by a put sent behind a write that
+    /// holds its face.
     #[test]
     fn under_picos_profile_a_put_inside_a_paced_turns_write_is_dropped() {
         each_seed(|seed| {

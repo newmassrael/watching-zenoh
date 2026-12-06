@@ -220,8 +220,16 @@ lease-beside-read = ["threads"]
 # and the thread writes the last of a burst at the batching time limit, as upstream's pipeline
 # batches what its producers stage while its writer is busy. A put after a quiet line, or after
 # the peer spoke, leaves at once. Off, which is zenoh-pico's one executor, each put is written as
-# it is made.
-tx-paced-batching = ["lease-beside-read", "std", "wz-session-core/tx-paced-batching"]
+# it is made. A put that may be dropped and finds its face held by the thread's write is answered
+# as the queue profile says: zenoh's asks the link for room and waits (`tx-held-wait`, which the
+# pacing carries so no build answers it as pico's), pico's is dropped, as pico's put behind its
+# lease task's write of a held batch.
+tx-paced-batching = [
+    "lease-beside-read",
+    "std",
+    "tx-held-wait",
+    "wz-session-core/tx-paced-batching",
+]
 # `concurrent-reads`: reads of one session from several threads at once (a program's read beside the
 # read task, or several program threads), which lead and follow each other on the reader's seat
 # (`src/engine/leader_seat.rs`): the read in the seat waits on every face no other read steps,

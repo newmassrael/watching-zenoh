@@ -1643,6 +1643,34 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         every_conduit
     }
 
+    /// Send the frames a paced link held ([`crate::tx_pace`]), every conduit taken only if free and
+    /// drained as a sender holds it ([`SenderInside`]): what a send that may be dropped and finds
+    /// the conduit held reads, so under pico's profile it is dropped behind this write as behind
+    /// any send. zenoh-pico writes a held batch under the transmit lock every send takes, its
+    /// lease task's keep-alive writing what is batched first
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `// Send batch if needed`), and its
+    /// dropping send gives up on that lock held
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`).
+    /// Whether every conduit was taken and drained.
+    #[cfg(wz_paced_sends)]
+    #[inline(never)]
+    pub(crate) fn drain_conduits_sending(&self) -> bool {
+        let mut every_conduit = true;
+        for idx in 0..TX_CONDUITS {
+            let priority = TxConduits::<R>::conduit_priority(idx);
+            every_conduit &= self
+                .tx
+                .conduits
+                .try_with_conduit(priority, |batch: &mut BatchTx| {
+                    let _sender = SenderInside::mark(self.tx.conduits.sender_flag(priority));
+                    self.flush_conduit(priority, batch);
+                })
+                .is_some();
+        }
+        every_conduit
+    }
+
     /// Send the batches open in slots `link` lent, each as its conduit's flush sends it
     /// ([`Self::flush_conduit`]), under that conduit's lock taken only if free: the caller holds
     /// its own conduit's, and a conduit a sender holds is that sender's to send. Whether any

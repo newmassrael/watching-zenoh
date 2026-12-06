@@ -9897,29 +9897,10 @@ mod paced_batching {
         }
     }
 
-    /// Under pico's queue profile (`HeldDrop::DropAtOnce`) a put that may be dropped and finds its
-    /// conduit held is dropped only behind another sender, as pico's try of its transmit lock
-    /// fails behind a send. CONTROL: unpaced, behind a put held inside its own write, it is dropped
-    /// and told (`SendWireError::HeldConduit`). Paced, behind the flush of what the pacing held,
-    /// held inside the same write, it waits for the flush to let go and is taken: the flush is no
-    /// sender. Turned red by a flush that marks itself a sender, by a put written past the flush,
-    /// or by a harness that drops nothing behind a sender.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn behind_a_paced_flush_a_put_that_pico_drops_behind_a_sender_waits() {
+    /// Pace `session`, hold a put in its open frame and set its clock to the batching time limit:
+    /// the paced flush is then owed.
+    fn hold_one_past_the_limit(session: &Gated) {
         use crate::qos::CongestionControl;
-        use crate::send_wire_error::SendWireError;
-        use crate::session_init_params::HeldDrop;
-
-        let session = Gated::new(HeldDrop::DropAtOnce);
-        let (answer, released) = session.put_beside_a_held_write(|| {
-            assert_eq!(session.put(CongestionControl::Block), Some(Ok(())));
-        });
-        assert_eq!(
-            (answer, released),
-            (Some(Err(SendWireError::HeldConduit)), false),
-            "CONTROL: behind a sender the put is dropped at once"
-        );
         let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
         assert!(
             session.actions.pace_batching(Some(Waker::from(wakes))),
@@ -9934,6 +9915,59 @@ mod paced_batching {
             .flush_paced()
             .expect("the second put is held");
         session.now_us.fetch_add(limit_us, SeqCst);
+    }
+
+    /// Under pico's queue profile (`HeldDrop::DropAtOnce`) a put that may be dropped and finds its
+    /// conduit held by the paced flush is dropped and told (`SendWireError::HeldConduit`), as
+    /// zenoh-pico's put whose try of the transmit lock finds its lease task writing the held batch
+    /// is (`TxRoute::drain_conduits_sending`). CONTROL first: unpaced, behind a put held inside its
+    /// own write, the same put is dropped the same way. Each holder is held inside the link's write
+    /// on a thread of its own until a third lets it go. Turned red by a flush that holds the
+    /// conduit as no sender, or by a harness that drops nothing behind a sender.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn under_picos_profile_a_put_behind_the_paced_flush_is_dropped_as_behind_a_send() {
+        use crate::qos::CongestionControl;
+        use crate::send_wire_error::SendWireError;
+        use crate::session_init_params::HeldDrop;
+
+        let session = Gated::new(HeldDrop::DropAtOnce);
+        let (answer, released) = session.put_beside_a_held_write(|| {
+            assert_eq!(session.put(CongestionControl::Block), Some(Ok(())));
+        });
+        assert_eq!(
+            (answer, released),
+            (Some(Err(SendWireError::HeldConduit)), false),
+            "CONTROL: behind a sender the put is dropped at once"
+        );
+        hold_one_past_the_limit(&session);
+        let (answer, released) = session.put_beside_a_held_write(|| {
+            assert_eq!(
+                session.actions.flush_paced(),
+                None,
+                "the flush wrote what was held"
+            );
+        });
+        assert_eq!(
+            (answer, released),
+            (Some(Err(SendWireError::HeldConduit)), false),
+            "behind the paced flush the put is dropped at once"
+        );
+    }
+
+    /// Under zenoh's queue profile (`HeldDrop::WaitForRoom`) a put that may be dropped and finds
+    /// its conduit held by the paced flush asks the link for room, which it has, waits for the
+    /// flush to let go and is taken, as upstream's put waits for its stage's lock behind the
+    /// transmit task (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `let mut queue = zlock!(self.stage_in[idx]);`). Turned red by a put dropped behind the
+    /// flush, or written past it.
+    #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
+    #[test]
+    fn under_zenohs_profile_a_put_behind_the_paced_flush_waits_for_it() {
+        use crate::session_init_params::HeldDrop;
+
+        let session = Gated::new(HeldDrop::WaitForRoom);
+        hold_one_past_the_limit(&session);
         let (answer, released) = session.put_beside_a_held_write(|| {
             assert_eq!(
                 session.actions.flush_paced(),
@@ -9944,7 +9978,7 @@ mod paced_batching {
         assert_eq!(
             (answer, released),
             (Some(Ok(())), true),
-            "behind the flush the put waited for it and was taken"
+            "behind the paced flush the put waited for it and was taken"
         );
     }
 }
