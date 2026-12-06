@@ -334,4 +334,29 @@ mod tests {
             first.close().wait().expect("closes");
         }
     }
+
+    #[cfg(feature = "transport_udp")]
+    #[test]
+    fn zz_diag_group_open_forms() {
+        let port = wz_runtime_tokio_test_support::free_port();
+        for endpoint in [
+            format!("udp/224.0.0.233:{port}#iface=127.0.0.1"),
+            format!("udp/224.0.0.234:{port}#iface=lo"),
+            format!("udp/224.0.0.235:{port}"),
+            format!("udp/239.255.77.21:{port}"),
+            format!("udp/239.255.77.22:0"),
+        ] {
+            let opened = crate::open(peer(&[&endpoint], &[])).wait();
+            eprintln!("ZZDIAG {endpoint}: {:?}", opened.as_ref().map(|_| "opened"));
+            if let Ok(session) = opened {
+                let second = crate::open(peer(&[&endpoint], &[])).wait();
+                eprintln!(
+                    "ZZDIAG second {endpoint}: {:?}",
+                    second.as_ref().map(|_| "opened")
+                );
+                drop(second);
+                drop(session);
+            }
+        }
+    }
 }
