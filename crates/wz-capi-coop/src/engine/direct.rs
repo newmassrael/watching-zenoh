@@ -92,6 +92,8 @@ use wz_runtime_coop::transport::{LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPla
 use wz_session_core::drive::LentDatagram;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
+#[cfg(feature = "router")]
+use wz_session_core::face_read::ThroughInput;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::face_read::{FaceMarks, RowKind};
 use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, Walked};
@@ -8709,25 +8711,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(pump) = pump_of(slot) else {
             return;
         };
-        let due = now_us >= face.read.due.pump_us() || pump.owes_out_of_band();
+        let input = if now_us >= face.read.due.pump_us() || pump.owes_out_of_band() {
+            ReadInput::Due
+        } else {
+            ReadInput::Resume
+        };
         // A face the router does not read now has its own time served and nothing of its input
         // taken: what it holds waits for the router to let it go.
         #[cfg(feature = "router")]
         let gated = face.gated.load(Ordering::Acquire);
         #[cfg(feature = "router")]
-        if gated && !due {
-            return;
-        }
-        #[cfg(feature = "router")]
-        let serves = gated;
-        #[cfg(not(feature = "router"))]
-        let serves = false;
-        let input = if !due {
-            ReadInput::Resume
-        } else if serves {
-            ReadInput::Serve
-        } else {
-            ReadInput::Due
+        let input = match (gated, input) {
+            (false, input) => ThroughInput::Walk(input),
+            (true, ReadInput::Due) => ThroughInput::Serve,
+            (true, _) => return,
         };
         let read = slot;
         read.rx_mut().sweep_chains(now_ms);
