@@ -804,6 +804,32 @@ impl<T: TransportFaces> TransportState<T> {
             .form_of(endpoint.map(|endpoint| endpoint.text(&self.endpoints)))
     }
 
+    /// The offer of the link dialled to or taken on `endpoint`: the session's, with the QoS band
+    /// and class the endpoint states (`prio`, `rel`) in place of the session's, on a session that
+    /// offers the QoS transport (`session-extqos`). An endpoint that states neither gives a link
+    /// that states neither, as upstream reads the metadata of the link's endpoint alone, and only
+    /// where it offers QoS
+    /// (`io/zenoh-transport/src/unicast/establishment/ext/qos.rs` @ `let metadata = endpoint.metadata();`).
+    #[cfg(feature = "session-extqos")]
+    fn offer_of(&self, endpoint: Option<&DialEndpoint>) -> SessionOffer {
+        use wz_session_core::transport_mode::TransportMode;
+        let qos_link = match endpoint {
+            Some(endpoint) if self.offer.mode == TransportMode::Qos => {
+                let view = wz_session_core::endpoint::read_endpoint(endpoint.text(&self.endpoints));
+                // Every endpoint a link is made on was read by the reader of its text first
+                // (`crate::locator_text`), which refuses one whose values do not read.
+                wz_session_core::extqos::qos_link_from_metadata(view.metadata)
+                    .ok()
+                    .flatten()
+            }
+            _ => None,
+        };
+        SessionOffer {
+            qos_link,
+            ..self.offer
+        }
+    }
+
     /// The statement of the link dialled to or taken on `endpoint` apart from the session's, when
     /// its endpoint has one (`link-settings`).
     #[cfg(feature = "link-settings")]
@@ -1097,7 +1123,11 @@ impl<T: TransportFaces> TransportState<T> {
             role,
             endpoint,
         } = opened_as;
-        #[cfg(not(any(feature = "link-settings", feature = "shared-key-ids")))]
+        #[cfg(not(any(
+            feature = "link-settings",
+            feature = "shared-key-ids",
+            feature = "session-extqos"
+        )))]
         let _ = endpoint;
         // SAFETY: the pump goes to its owner's row, and the sink to the hold beside it, which
         // outlives every read of the pump (`PlacedWire::held`).
@@ -1154,7 +1184,10 @@ impl<T: TransportFaces> TransportState<T> {
             feature = "transport-shm"
         ))]
         {
+            #[cfg(not(feature = "session-extqos"))]
             let staged = actions.apply_offer(&self.offer);
+            #[cfg(feature = "session-extqos")]
+            let staged = actions.apply_offer(&self.offer_of(endpoint));
             debug_assert!(
                 staged.is_ok(),
                 "the open admits only an offer its build carries: {staged:?}"

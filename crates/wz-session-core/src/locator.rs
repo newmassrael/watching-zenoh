@@ -245,7 +245,7 @@ pub struct LocatorQosMetadata {
 
 /// zenoh `Metadata::PRIORITIES` metadata key
 /// (`commons/zenoh-protocol/src/core/endpoint.rs` @ `pub const PRIORITIES: &'static str = "prio";`).
-const LOCATOR_PRIORITIES_KEY: &str = "prio";
+pub(crate) const LOCATOR_PRIORITIES_KEY: &str = "prio";
 
 /// R2944 — the endpoint's QoS metadata, read off its `?`-metadata span:
 /// `None` when the span names neither key.
@@ -801,7 +801,7 @@ const LOCATOR_EXIT_ON_FAILURE_KEY: &str = "exit_on_failure";
 
 /// zenoh `Metadata::RELIABILITY` metadata key
 /// (`zenoh-protocol/src/core/endpoint.rs:196`).
-const LOCATOR_RELIABILITY_KEY: &str = "rel";
+pub(crate) const LOCATOR_RELIABILITY_KEY: &str = "rel";
 
 /// The two values upstream's `Reliability::from_str` accepts: it parses a `u8`
 /// and compares it with the enum's discriminants, `BestEffort = 0` and

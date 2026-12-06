@@ -278,13 +278,41 @@ impl From<crate::extqos_offer::QosOfferError> for QosLinkError {
 pub fn qos_link_from_endpoint(
     metadata: &crate::locator::LocatorQosMetadata,
 ) -> Result<QosLinkState, QosLinkError> {
+    qos_link_from_written(
+        metadata.priorities.as_deref(),
+        metadata.reliability.as_deref(),
+    )
+}
+
+/// [`qos_link_from_endpoint`] read off an endpoint's `?metadata` span as written, its values
+/// borrowed from the span: `None` where the span names neither key, as the locator's metadata is
+/// absent then, so a link whose endpoint declares nothing declares nothing. What an engine that
+/// keeps each endpoint as its text reads.
+#[cfg(feature = "session-extqos")]
+pub fn qos_link_from_metadata(metadata: &str) -> Result<Option<QosLinkState>, QosLinkError> {
+    use crate::locator::{config_span_value, LOCATOR_PRIORITIES_KEY, LOCATOR_RELIABILITY_KEY};
+    let priorities = config_span_value(metadata, LOCATOR_PRIORITIES_KEY);
+    let reliability = config_span_value(metadata, LOCATOR_RELIABILITY_KEY);
+    if priorities.is_none() && reliability.is_none() {
+        return Ok(None);
+    }
+    qos_link_from_written(priorities, reliability).map(Some)
+}
+
+/// The one reading of the two values as written, for [`qos_link_from_endpoint`] and
+/// [`qos_link_from_metadata`] alike.
+#[cfg(feature = "session-extqos")]
+fn qos_link_from_written(
+    priorities: Option<&str>,
+    reliability: Option<&str>,
+) -> Result<QosLinkState, QosLinkError> {
     fn priority(bound: &str) -> Result<crate::qos::Priority, QosLinkError> {
         let byte = bound
             .parse::<u8>()
             .map_err(|_| QosLinkError::InvalidEndpointMetadata)?;
         priority_try_from_wire(byte).ok_or(QosLinkError::InvalidEndpointMetadata)
     }
-    let priorities = match metadata.priorities.as_deref() {
+    let priorities = match priorities {
         None => None,
         Some(written) => {
             let mut bounds = written.split('-');
@@ -299,7 +327,7 @@ pub fn qos_link_from_endpoint(
             Some(crate::session_actions::LinkPriorityRange::new(start, end))
         }
     };
-    let reliability = match metadata.reliability.as_deref() {
+    let reliability = match reliability {
         None => None,
         Some(written) => Some(match written.parse::<u8>() {
             Ok(0) => crate::reliability::Reliability::BestEffort,
@@ -596,6 +624,38 @@ mod tests {
                     read(prio, rel),
                     Err(QosLinkError::InvalidEndpointMetadata),
                     "prio={prio:?} rel={rel:?} is refused"
+                );
+            }
+        }
+
+        /// An endpoint's metadata span read with its values borrowed, as an engine that keeps
+        /// the endpoint as its text reads it: the two keys read as the locator's metadata reads
+        /// them, a span that names neither key declaring nothing, and a key of no QoS meaning left
+        /// to the link's reader. Turned red by a span that names neither key read as a declared
+        /// empty state, which would put the `QoSLink` form on a link that declares nothing.
+        #[test]
+        fn an_endpoints_metadata_span_is_read_as_its_locator_reads_it() {
+            assert_eq!(
+                qos_link_from_metadata("prio=1-4;rel=1"),
+                Ok(Some(state(
+                    Some(band(Priority::RealTime, Priority::DataHigh)),
+                    Some(Reliability::Reliable)
+                )))
+            );
+            assert_eq!(
+                qos_link_from_metadata("multistream=0;prio=7"),
+                Ok(Some(state(
+                    Some(band(Priority::Background, Priority::Background)),
+                    None
+                )))
+            );
+            assert_eq!(qos_link_from_metadata(""), Ok(None));
+            assert_eq!(qos_link_from_metadata("multistream=0"), Ok(None));
+            for span in ["prio=5-2", "prio=8", "rel=2", "prio=1;rel=x"] {
+                assert_eq!(
+                    qos_link_from_metadata(span),
+                    Err(QosLinkError::InvalidEndpointMetadata),
+                    "{span} is refused"
                 );
             }
         }

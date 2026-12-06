@@ -376,6 +376,12 @@ transport-batching = ["dep:wz-session-core", "wz-session-core/transport-batching
 # no_std session core (proves the `[..; Priority::NUM]` conduit arrays
 # cross-compile no-alloc on the MCU targets; the array shape is compile-time).
 transport-qos = ["dep:wz-session-core", "wz-session-core/transport-qos"]
+# The QoS band and class a link's endpoint states (zenoh's endpoint metadata `prio=` and `rel=`,
+# read into the `QoSLink` extension): the readers of an IP endpoint's text take them, a link
+# dialled to or taken on such an endpoint offers them in its handshake
+# (`TransportState::offer_of`), and the band its handshake settles routes the session's sends
+# among its links. Off, a text that states them is refused, as one no link here honours.
+session-extqos = ["alloc", "session-unicast", "transport-qos", "wz-session-core/session-extqos"]
 # The lean transport (zenoh's `transport/unicast/lowlatency`): once a link's session establishes
 # it, the link frames each batch it writes and reads on a stream behind a length of four bytes
 # (`SessionDatagramLink::lean_framing`); the session core's feature of the same name sends and
