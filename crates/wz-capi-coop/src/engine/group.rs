@@ -490,20 +490,28 @@ impl<
         }
     }
 
-    /// The earlier row whose group's UDP port the plan of the group of `row` states again: two
-    /// groups on one port, which links that do not read where each datagram was sent cannot tell
-    /// apart. Port 0 asks the host for a port of its own, so it is shared with no row. Out of the
-    /// open's body, which asks it once a group.
+    /// The nearest earlier row whose group's UDP port the plan of the group of `row` states again:
+    /// two groups on one port, which links that do not read where each datagram was sent cannot
+    /// tell apart. Port 0 asks the host for a port of its own, so it is shared with no row. Out of
+    /// the open's body, which asks it once a group, and one walk from `row` down, so the port of
+    /// a plan is read by one body.
     #[cfg(feature = "multicast-beside-unicast")]
     #[inline(never)]
     pub(super) fn shares_port(&self, row: usize) -> Option<usize> {
-        let port = |at| {
-            self.plan(at)
+        let mut stated = None;
+        for (at, slot) in self.rows.get(..=row)?.iter().enumerate().rev() {
+            // SAFETY: as in `Self::plan`: the plan is written only with the table borrowed unique.
+            let port = unsafe { &*slot.plan.get() }
+                .as_ref()
                 .and_then(|plan| plan.locator().udp())
-                .map(|group| group.group().port())
-        };
-        let stated = port(row).filter(|port| *port != 0)?;
-        (0..row).find(|&at| port(at) == Some(stated))
+                .map(|group| group.group().port());
+            match stated {
+                None => stated = Some(port.filter(|port| *port != 0)?),
+                Some(_) if port == stated => return Some(at),
+                Some(_) => {}
+            }
+        }
+        None
     }
 
     /// The handle on the row of the config's group `row`; `None` past the table.
