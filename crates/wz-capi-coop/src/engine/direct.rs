@@ -5120,6 +5120,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "read-team")] run: Option<usize>,
         #[cfg(wz_watches)] mut watcher: Option<&mut super::watch::Watcher>,
     ) -> Result<(), SessionClosed> {
+        // A program's read is told to the team's threads before it waits for the seat, so none
+        // keeps a face from it by watching.
+        #[cfg(wz_watches)]
+        let _program = (!task).then(|| self.watches.program_reads());
         // The kept set is resumed by the read's first pass, as a pump resumes it once
         // (`Self::resume_kept`): a pass after it waits from the last pass's reading.
         let mut resumes = true;
@@ -5782,10 +5786,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// sits in the seat (`watch`): wait on that entry and the thread's own wake alone, and step
     /// the face's pump each time its input comes, as a pass on the kept set steps it
     /// (`Self::kept_turn`), its read slot taken by a try for the step. The watch ends, and the
-    /// face goes back to the reads in the seat, where the seat is found free as it begins, a read
-    /// that stood up recalls it, the run is over or the session closed, the face owes its stack a write, waits
-    /// for a buffer, is no longer established or ending, its due came (a look, a keep-alive, a
-    /// lease), its slot is held by another taker, or a step left its life to be looked at.
+    /// face goes back to the reads in the seat, where the seat is found free or a program's read
+    /// under way as it begins, a read that stood up or a program's read recalls it, the run is
+    /// over or the session closed, the face owes its stack a write, waits for a buffer, is no
+    /// longer established or ending, its due came (a look, a keep-alive, a lease), its slot is
+    /// held by another taker, or a step left its life to be looked at.
     #[cfg(wz_watches)]
     fn watch(
         &self,
@@ -5801,10 +5806,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         watch.begin();
         // A seat found free once the watch began, behind its fence, was left by a read that stood
-        // up with faces to step before it could see this watch to recall it: the face goes back,
-        // and this read takes the seat. Once a read sits, each that stands up after it either
-        // recalls the watch or sits again, as the team's threads do between their passes.
-        if !self.seat.occupied() {
+        // up with faces to step before it could see this watch to recall it, and a program's read
+        // under way reads every face itself: the face goes back, to this read in the seat or to
+        // the one in it. Once a read sits, each that stands up after it either recalls the watch or
+        // sits again, as the team's threads do between their passes.
+        if !self.seat.occupied() || self.watches.programs_read() {
             watch.end();
             self.back_watched(face);
             return;

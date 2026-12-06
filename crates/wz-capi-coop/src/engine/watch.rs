@@ -13,10 +13,11 @@
 //! wake is (`LinkWaits::wake`): the session's wake is the seat's, which one wait finding it ready
 //! makes quiet again, so two threads polling it could each take what the other was to find. A
 //! watcher's wake is rung by what ends its watch: the stop of the read task, the session's close,
-//! a due of the face armed from another thread, and a read that stands up from the seat with
-//! faces to step while a thread watches (a recall), so a thread always holds the seat.
+//! a due of the face armed from another thread, a read that stands up from the seat with faces to
+//! step while a thread watches (a recall), so a thread always holds the seat, and a program's
+//! read, which reads every face itself.
 
-use core::sync::atomic::{fence, AtomicBool, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
 
 use alloc::vec::Vec;
 use wz_runtime_coop::session_drive::{LinkWait, SessionWake, WaitOn};
@@ -67,6 +68,11 @@ impl<W: SessionWake> Watch<W> {
 /// The watches of the read team's threads, one each, by the thread's place in the team.
 pub(crate) struct Watches<W> {
     members: [Watch<W>; READ_TEAM],
+    /// The program's reads under way, in the seat or waiting for it: a face is watched only while
+    /// there is none, since a program's read returns once its pass is done and reads every face
+    /// itself, as zenoh-pico's read does, and one that waits for the seat leads only once the read
+    /// in it stands up, which a give-back wakes and a watch would not.
+    programs: AtomicUsize,
 }
 
 impl<W: SessionWake> Watches<W> {
@@ -79,7 +85,24 @@ impl<W: SessionWake> Watches<W> {
                 watching: AtomicBool::new(false),
                 recalled: AtomicBool::new(false),
             }),
+            programs: AtomicUsize::new(0),
         }
+    }
+
+    /// A program's read begins, before it waits for the seat: every watch is recalled, and none
+    /// begins until the read ends (the returned guard drops). Counted before the recall's fence,
+    /// as a watch's begin is before its look (`Self::programs_read`): of the two, at least one
+    /// sees the other.
+    pub(crate) fn program_reads(&self) -> ProgramRead<'_, W> {
+        self.programs.fetch_add(1, Ordering::Relaxed);
+        self.recall();
+        ProgramRead(self)
+    }
+
+    /// Whether a program's read is under way, read behind the fence of a watch's begin
+    /// (`Watch::begin`).
+    pub(crate) fn programs_read(&self) -> bool {
+        self.programs.load(Ordering::Relaxed) != 0
     }
 
     /// The watch of the team's thread `member`.
@@ -88,8 +111,11 @@ impl<W: SessionWake> Watches<W> {
     }
 
     /// Ring every thread's wake: what ends a watch whatever face it is of (the stop, the close, a
-    /// face's due armed from another thread) is read by each watcher once its wait ends.
+    /// face's due armed from another thread) is read by each watcher once its wait ends. Called
+    /// after what it tells is written, and behind a fence, as a watch's begin is before its look
+    /// at what ends it: of the two, at least one sees the other.
     pub(crate) fn wake_all(&self) {
+        fence(Ordering::SeqCst);
         for watch in &self.members {
             if watch.watching.load(Ordering::Relaxed) {
                 watch.ring();
@@ -109,6 +135,15 @@ impl<W: SessionWake> Watches<W> {
                 watch.ring();
             }
         }
+    }
+}
+
+/// A program's read under way (`Watches::program_reads`), counted until it drops.
+pub(crate) struct ProgramRead<'a, W>(&'a Watches<W>);
+
+impl<W> Drop for ProgramRead<'_, W> {
+    fn drop(&mut self) {
+        self.0.programs.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -196,6 +231,31 @@ mod tests {
             "and nobody once it stopped"
         );
         assert!(watches.member(super::READ_TEAM).is_none());
+    }
+
+    /// A program's read recalls the thread that watches and is counted until it ends, so no watch
+    /// begins meanwhile. CONTROL: no program's read before it. Turned red by a program's read that
+    /// recalls nothing (`Watches::program_reads`), or one still counted once it ended.
+    #[test]
+    fn a_programs_read_recalls_every_watch_until_it_ends() {
+        let rings = Arc::new(AtomicUsize::new(0));
+        let made = rings.clone();
+        let watches = Watches::new(|| Some(Counted(made.clone())));
+        let first = watches.member(0).unwrap();
+        assert!(!watches.programs_read(), "CONTROL: no program's read");
+        first.begin();
+        let read = watches.program_reads();
+        assert!(watches.programs_read(), "the read is counted");
+        assert!(
+            first.recalled(),
+            "the watcher is asked to give its face back"
+        );
+        assert_eq!(rings.load(Ordering::SeqCst), 1, "and woken");
+        let second = watches.program_reads();
+        drop(read);
+        assert!(watches.programs_read(), "one read still under way");
+        drop(second);
+        assert!(!watches.programs_read(), "none once both ended");
     }
 
     /// A watcher's buffer holds the face's entry and the thread's wake with no growth.
