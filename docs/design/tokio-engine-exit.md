@@ -1003,7 +1003,7 @@ Debts the rows above found and left unassigned:
 | debt | where | what it leaves |
 |---|---|---|
 | `quic/` on an image | `quic_link` is built without `session-slot` alone (`crates/wz-runtime-coop/src/lib.rs:219`), `quic` takes `alloc` (`crates/wz-runtime-coop/Cargo.toml:308`), and the connections are quinn-proto's over `std` (`crates/wz-capi-coop/src/quic.rs:11`, `crates/wz-link-quic/Cargo.toml:16`) | an image of the slot profile, and an MCU image, carry no `quic/` link |
-| a `ws/` open that is not asked again | `crates/wz-runtime-coop/src/ws_link/links.rs:626-634`: the dial's own wait loop holds the caller until the server answers | a caller's thread held through a handshake, where a `quic/` open is refused instead (`QuicLinks::open_initiator`) |
+| a `ws/` open that is not asked again | paid: `WsLinks::open_initiator` refuses `ws/` as `Unsupported` and begins no connection, as `QuicLinks::open_initiator` refuses `quic/`; the dial's own wait loop is gone, and every `ws/` dial is begun and polled on the session's turns, bounded by its open deadline (`crates/wz-runtime-coop/src/ws_link/links.rs`, `an_open_of_a_ws_link_not_asked_again_is_refused`) | nothing on the heap profile; the slot profile's `WsStack` still waits out a dial's handshake inside its bind (`crates/wz-runtime-coop/src/ws_link/slot.rs`, `dial_ws_in`) |
 
 ## 4. Interlocks: rows of other lanes that close by deletion
 
