@@ -376,7 +376,16 @@ group = [
 gossip = ["peer", "wz-capi-core?/gossip", "wz-capi-coop?/gossip"]
 # Open-debt item 913 — a UDP multicast group in `listen/endpoints`, joined as one transport to
 # every member of the group, as zenoh's runtime joins one (its listener of a multicast locator).
-multicast-transport = ["engine-tokio", "link-udp", "peer", "wz-capi-core/multicast-transport"]
+# Both engines join it, so it selects neither: the cooperative one over the host's sockets
+# (`wz-capi-coop`'s `group-host`), its groups held beside its unicast links as zenoh's runtime
+# holds them (`multicast-beside-unicast`).
+multicast-transport = [
+    "link-udp",
+    "peer",
+    "wz-capi-core?/multicast-transport",
+    "wz-capi-coop?/group-host",
+    "wz-capi-coop?/multicast-beside-unicast",
+]
 # A session that forwards between the faces it holds (`wz-capi-core`'s `router-node`), where
 # the registry of faces joins none: a config that keeps its south apart (`gateway/south` names
 # subregions) opens as one, since only a node places a remote by a subregion. Not in a default

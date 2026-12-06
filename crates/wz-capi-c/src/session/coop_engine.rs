@@ -46,7 +46,7 @@ mod host {
     pub(super) type Clock = wz_runtime_posix::PosixClock;
     pub(super) type Entropy = wz_runtime_posix::PosixEntropy;
     /// The host's datagram socket a scout asks and listens on.
-    #[cfg(feature = "scout")]
+    #[cfg(any(feature = "scout", feature = "multicast-transport"))]
     pub(super) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
     /// [`Made`], counted as the engine's sessions count the parts of a link.
     #[cfg(feature = "link-udp")]
@@ -55,6 +55,15 @@ mod host {
     pub(super) type Counted = wz_runtime_posix::links::PosixStreamLinks<wz_capi_coop::LinkCount>;
     /// The host's `tcp/` dial, which a `tls/` link's secure channel runs over too.
     pub(super) type TcpDial = wz_runtime_posix::stream::PosixTcpDial;
+    /// [`Counted`], joining the UDP multicast groups a session listens on where the build joins
+    /// them (`multicast-transport`), under the session's two link policies, as the tokio engine's
+    /// group sockets are; without it a listened group is refused at the open.
+    #[cfg(feature = "multicast-transport")]
+    pub(super) type Joined = <Counted as wz_capi_coop::ComposedLinks>::WithGroups<
+        wz_capi_coop::host_group::HostGroups<Multicast>,
+    >;
+    #[cfg(not(feature = "multicast-transport"))]
+    pub(super) type Joined = Counted;
 
     /// The links `S` with links over the host's Unix-domain stream sockets beside them, which
     /// `unixsock-stream/` locators are dialled and listened on with.
@@ -75,11 +84,18 @@ mod host {
     pub(super) type SockStream = wz_runtime_posix::sock_stream::PosixSockStream;
 
     /// Links bound on every IPv4 interface of the host, counted as the engine's sessions count the
-    /// parts of a link; a dial to an IPv6 locator binds the unspecified IPv6 address, so both
-    /// families are reached.
-    pub(super) fn links() -> Counted {
-        Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial())
-            .counted_by::<wz_capi_coop::LinkCount>()
+    /// parts of a link, and joining the session's groups under `policy` where the build joins
+    /// them; a dial to an IPv6 locator binds the unspecified IPv6 address, so both families are
+    /// reached.
+    pub(super) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Joined {
+        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial())
+            .counted_by::<wz_capi_coop::LinkCount>();
+        #[cfg(feature = "multicast-transport")]
+        let counted = counted
+            .with_groups(wz_capi_coop::host_group::HostGroups::<Multicast>::of_policy(policy));
+        #[cfg(not(feature = "multicast-transport"))]
+        let _ = policy;
+        counted
     }
 
     pub(super) fn tcp_dial() -> TcpDial {
@@ -167,7 +183,7 @@ mod host {
     pub(super) type Clock = wz_runtime_posix::windows::WindowsClock;
     pub(super) type Entropy = wz_runtime_posix::windows::WindowsEntropy;
     /// See the POSIX host's.
-    #[cfg(feature = "scout")]
+    #[cfg(any(feature = "scout", feature = "multicast-transport"))]
     pub(super) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
     /// See the POSIX host's.
     #[cfg(feature = "link-udp")]
@@ -178,13 +194,27 @@ mod host {
         wz_runtime_posix::windows::links::WindowsStreamLinks<wz_capi_coop::LinkCount>;
     /// Winsock's `tcp/` dial, which a `tls/` link's secure channel runs over too.
     pub(super) type TcpDial = wz_runtime_posix::windows::stream::WindowsTcpDial;
+    /// See the POSIX host's.
+    #[cfg(feature = "multicast-transport")]
+    pub(super) type Joined = <Counted as wz_capi_coop::ComposedLinks>::WithGroups<
+        wz_capi_coop::host_group::HostGroups<Multicast>,
+    >;
+    #[cfg(not(feature = "multicast-transport"))]
+    pub(super) type Joined = Counted;
 
     /// Links bound on every IPv4 interface of the host, counted as the engine's sessions count the
-    /// parts of a link; a dial to an IPv6 locator binds the unspecified IPv6 address, so both
-    /// families are reached.
-    pub(super) fn links() -> Counted {
-        Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial())
-            .counted_by::<wz_capi_coop::LinkCount>()
+    /// parts of a link, and joining the session's groups under `policy` where the build joins
+    /// them; a dial to an IPv6 locator binds the unspecified IPv6 address, so both families are
+    /// reached.
+    pub(super) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Joined {
+        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial())
+            .counted_by::<wz_capi_coop::LinkCount>();
+        #[cfg(feature = "multicast-transport")]
+        let counted = counted
+            .with_groups(wz_capi_coop::host_group::HostGroups::<Multicast>::of_policy(policy));
+        #[cfg(not(feature = "multicast-transport"))]
+        let _ = policy;
+        counted
     }
 
     pub(super) fn tcp_dial() -> TcpDial {
@@ -279,11 +309,11 @@ pub(crate) fn link_schemes() -> &'static [&'static str] {
 /// The host's links, whose `tls/` links run over a secure channel on the host's streams where the
 /// build has one, made of the certificate material the config names (`open_config`).
 #[cfg(feature = "transport_tls")]
-type SecuredLinks = <host::Counted as ComposedLinks>::WithTls<
+type SecuredLinks = <host::Joined as ComposedLinks>::WithTls<
     wz_capi_coop::tls::HostTls<host::TcpDial, SessionClock>,
 >;
 #[cfg(not(feature = "transport_tls"))]
-type SecuredLinks = host::Counted;
+type SecuredLinks = host::Joined;
 
 /// The place of the host's sockets, and of the line a `serial/` link holds beside them where the
 /// build has serial links (`transport_serial`). A `ws/` link runs over the host's own TCP stream,
@@ -1172,7 +1202,7 @@ fn open_planned(
     let opened_policy = policy;
     #[cfg(feature = "peer")]
     let scouting_policy = policy;
-    let links = host::links();
+    let links = host::links(&policy);
     // The `tls/` links' secure channel over the host's streams, for the dial and the listen. A
     // material that cannot make one (a key that is not a key, roots that hold no certificate)
     // refuses the open as material that cannot be read does, and never degrades to a session
@@ -3693,6 +3723,136 @@ mod tests {
     fn a_build_without_serial_refuses_a_serial_endpoint() {
         refused_to_listen_and_dial("[\"serial//dev/wz-no-tty#baudrate=115200\"]");
     }
+
+    /// A group no other test joins, on a port of this test's, on the interface the host joins a
+    /// group on where the locator names none.
+    #[cfg(feature = "peer")]
+    fn group_endpoint() -> String {
+        format!(
+            "udp/239.255.77.14:{}",
+            wz_runtime_tokio_test_support::free_port()
+        )
+    }
+
+    /// Why a config stating `entries` opens no session, read by opening it again where an open
+    /// answered another code than `Z_OK`, so the assertion names the engine's refusal and not
+    /// only its code; `None` where the second open does open.
+    #[cfg(all(feature = "multicast-transport", target_os = "linux"))]
+    fn why_not_opened(entries: &[(&str, String)]) -> Option<NotOpened> {
+        // SAFETY: the config and the session are locals of this function's, handed on by move.
+        let cfg = unsafe {
+            let mut cfg = config_stating(entries);
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            crate::session::take_config(
+                &mut session,
+                (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
+            )
+            .expect("the config is taken")
+        };
+        open_config(cfg, NO_SHM_CLIENTS).err()
+    }
+
+    /// Two peers of the cooperative engine that listen on one UDP multicast group join it
+    /// (`multicast-transport`), and a put of one reaches the other's subscriber over the group
+    /// whole. The first also listens on `tcp/` beside the group, as zenoh's runtime holds a group
+    /// beside its unicast links. Turned red by host links without the host's joiner, which
+    /// refuses the group and the open with it, or by a build that holds a group only alone. The
+    /// group is a real one, so the test runs only on a machine whose joined socket hears its own
+    /// datagram, as every group test of the host's sockets does (bx's `multicast-loopback`).
+    #[cfg(all(feature = "multicast-transport", target_os = "linux"))]
+    #[test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    fn two_peers_on_one_group_carry_a_put() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let group = group_endpoint();
+        let tcp = format!(
+            "tcp/127.0.0.1:{}",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let first_states = [
+                ("mode", "\"peer\"".to_owned()),
+                ("scouting/multicast/enabled", "false".to_owned()),
+                ("listen/endpoints", format!("[\"{tcp}\", \"{group}\"]")),
+            ];
+            let (code, mut first) = open_stating(&first_states);
+            assert_eq!(
+                code,
+                Z_OK,
+                "the first peer joins {group} beside {tcp}: {:?}",
+                why_not_opened(&first_states)
+            );
+            let second_states = [
+                ("mode", "\"peer\"".to_owned()),
+                ("scouting/multicast/enabled", "false".to_owned()),
+                ("listen/endpoints", format!("[\"{group}\"]")),
+            ];
+            let (code, mut second) = open_stating(&second_states);
+            assert_eq!(
+                code,
+                Z_OK,
+                "the second peer joins {group}: {:?}",
+                why_not_opened(&second_states)
+            );
+
+            let key = CString::new("wz/coop/group").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut at_first = subscribe(&first, ke, heard);
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(9);
+                    crate::put::z_put(
+                        z_session_loan(&second),
+                        ke,
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the second's put reached the first's subscriber over {group}"
+            );
+            assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), 9);
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_first as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut second as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut first as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A peer of a build that joins no group (`multicast-transport` off) told to listen on one
+    /// fails its open as a group not joined, `Z_ENETWORK`. The CONTROL is the build with it
+    /// (`two_peers_on_one_group_carry_a_put`).
+    #[cfg(all(feature = "peer", not(feature = "multicast-transport")))]
+    #[test]
+    fn a_build_without_multicast_transport_refuses_a_listened_group() {
+        let group = group_endpoint();
+        // SAFETY: the session is a local of the test's, dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("scouting/multicast/enabled", "false".to_owned()),
+                ("listen/endpoints", format!("[\"{group}\"]")),
+            ]);
+            assert_eq!(code, Z_ENETWORK, "the group {group} is refused");
+            z_session_drop(
+                (&mut peer as *mut z_owned_session_t).cast::<crate::abi::z_moved_session_t>(),
+            );
+        }
+    }
+
     #[cfg(feature = "queryable")]
     unsafe extern "C" fn no_query(
         _query: *mut crate::abi::z_loaned_query_t,

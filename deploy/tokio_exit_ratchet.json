@@ -50,7 +50,6 @@
       "activate": [
         "default",
         "engine-tokio",
-        "multicast-transport",
         "router-node"
       ],
       "forward": [
@@ -77,6 +76,7 @@
         "liveliness-get",
         "local-queryable",
         "local-subscriber",
+        "multicast-transport",
         "peer",
         "query",
         "queryable",
