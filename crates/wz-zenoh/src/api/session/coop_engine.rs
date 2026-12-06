@@ -1037,10 +1037,13 @@ mod tests {
         }
 
         /// A get whose value is a buffer of shared memory reaches the queryable of the other
-        /// session as one, and the reply it answers with in a buffer reaches the getter as one,
-        /// the listener reading through the clients it was opened with. Turned red by an open that
-        /// refuses or drops shared memory, a value or a reply read back as bytes, or a reader
-        /// over the application's clients that lists protocols it does not map.
+        /// session as one, and the reply it answers with in a buffer reaches the getter as one, each
+        /// way across the link, the listener reading through the clients it was opened with. The
+        /// second way sends from the listener on the program's thread what its read task sent
+        /// before. Turned red by an open that refuses or drops shared memory, a value or a reply
+        /// read back as bytes, a reader over the application's clients that lists protocols it does
+        /// not map, or a session's value of shared memory reached by two threads under no lock in
+        /// common (the lockset check of a debug build).
         #[test]
         fn a_value_and_a_reply_in_shared_memory_cross_the_link_as_shared_memory() {
             const VALUE: &[u8] = b"a value in shared memory";
@@ -1054,15 +1057,17 @@ mod tests {
                 buffer.copy_from_slice(body);
                 ZBytes::from(buffer)
             });
-            let (to, told) = mpsc::channel();
-            let answers = Arc::clone(&in_shm);
-            let _queryable = telling(&listener, "lab/coop/shm/value", to, move || {
-                (*answers)(REPLY)
-            });
-            let (value, reply) =
-                ask_until_answered(&dialler, "lab/coop/shm/value", || (*in_shm)(VALUE), &told);
-            assert_eq!(value, (VALUE.to_vec(), true), "the value");
-            assert_eq!(reply, (REPLY.to_vec(), true), "the reply");
+            for (who, asker, answerer, key) in [
+                ("the dialler", &dialler, &listener, "lab/coop/shm/in"),
+                ("the listener", &listener, &dialler, "lab/coop/shm/out"),
+            ] {
+                let (to, told) = mpsc::channel();
+                let answers = Arc::clone(&in_shm);
+                let _queryable = telling(answerer, key, to, move || (*answers)(REPLY));
+                let (value, reply) = ask_until_answered(asker, key, || (*in_shm)(VALUE), &told);
+                assert_eq!(value, (VALUE.to_vec(), true), "the value {who} asked with");
+                assert_eq!(reply, (REPLY.to_vec(), true), "the reply {who} was given");
+            }
         }
 
         /// A large plain value and a large plain reply, from the threshold the document states,
