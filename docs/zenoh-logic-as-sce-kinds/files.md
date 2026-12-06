@@ -1729,6 +1729,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/selector.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/coop_engine.rs` | S6 | |
+| `crates/wz-zenoh/src/api/session/coop_engine/links.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/port_glue.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/query_glue.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/span_witness.rs` | excluded: test | The recorder and the span test both engines' session tests share; reached only by `mod span_witness` under `all(test, wz_engine)` (`session.rs`). |
