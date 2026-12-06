@@ -5951,6 +5951,14 @@
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718" = "zenoh|hook|api::config::tests::the_members_key_ids_are_read_as_a_documents|"
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 shared-key-ids" = ""
 
+# The check a plugin started on a node makes of a change of its configuration, before the change
+# lands (`plugins`, which upstream turns on with `unstable` and `internal`): the table of the
+# started plugins and its answers, with no engine.
+"zenoh:api::plugins:::93a970d0" = "zenoh|hook|api::plugins::|"
+"zenoh:api::plugins:::93a970d0 internal" = ""
+"zenoh:api::plugins:::93a970d0 plugins" = ""
+"zenoh:api::plugins:::93a970d0 unstable" = ""
+
 # The crate's sessions on the cooperative engine (`engine-coop`), which a build that also names
 # `engine-tokio` does not run, so the leg builds without the default features: the open, the
 # entities the engine carries, the refusals of what it does not, a blocking wait inside its
@@ -6004,6 +6012,17 @@
 "zenoh:api::session::coop_engine::tests::a_port_:be04c196 engine-coop" = ""
 "zenoh:api::session::coop_engine::tests::a_port_:be04c196 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::a_port_:be04c196 unstable" = ""
+
+# A plugin started on a cooperative engine's peer, checking each write of its configuration that
+# comes by the runtime admin space (`plugins`, with `unstable` and `internal`), whose test names
+# begin `a_started_plugin_`.
+"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8" = "zenoh|hook|api::session::coop_engine::tests::a_started_plugin_|"
+"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 -default" = ""
+"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 internal" = ""
+"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 plugins" = ""
+"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 transport_tcp" = ""
+"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 unstable" = ""
 
 # The span an open and a close are called in, carried onto the engine's threads and the
 # facade's close exactly when `tracing-instrument` is on (`span_witness::`): on the cooperative

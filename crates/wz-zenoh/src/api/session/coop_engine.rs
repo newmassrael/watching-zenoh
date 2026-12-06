@@ -1815,6 +1815,96 @@ mod tests {
         );
     }
 
+    /// A plugin started on a peer whose document enables the runtime admin space is put each write
+    /// under `config/plugins/<name>` before it lands, with the path below the plugin and the
+    /// document the write makes, and a write it refuses does not land; a plugin of another name is
+    /// not asked (the control). Turned red by an admin space that does not hang the check on the
+    /// node's configuration, by a refused write that lands, or by a check put to another plugin.
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn a_started_plugin_is_put_each_write_of_its_configuration_through_the_admin_space() {
+        use std::sync::{Arc, Mutex};
+
+        use zenoh_util::ffi::JsonKeyValueMap;
+
+        type Asked = Arc<Mutex<Vec<(String, String)>>>;
+        struct Volumes(Asked);
+        impl crate::internal::plugins::RunningPluginTrait for Volumes {
+            fn config_checker(
+                &self,
+                path: &str,
+                _current: &JsonKeyValueMap,
+                new: &JsonKeyValueMap,
+            ) -> zenoh_result::ZResult<Option<JsonKeyValueMap>> {
+                let new: serde_json::Map<String, serde_json::Value> = new.into();
+                let volume = new
+                    .get("volume")
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((path.to_owned(), volume.clone()));
+                if volume == r#""refused""# {
+                    zenoh_result::bail!("no such volume");
+                }
+                Ok(None)
+            }
+        }
+        let asked_at_least = |asked: &Asked, count: usize| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while asked.lock().unwrap().len() < count && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            asked.lock().unwrap().len() >= count
+        };
+
+        let session = admin_peer("\"tcp/127.0.0.1:0\"", true, true);
+        let zid = session.zid();
+        let (asked, other): (Asked, Asked) = Default::default();
+        session.start_plugin("volumes", Box::new(Volumes(asked.clone())));
+        session.start_plugin("other", Box::new(Volumes(other.clone())));
+        let held = || {
+            session
+                .0
+                .config
+                .lock()
+                .get_json("plugins/volumes/volume")
+                .ok()
+        };
+
+        session
+            .put(
+                format!("@/{zid}/peer/config/plugins/volumes/volume"),
+                r#""mem""#,
+            )
+            .wait()
+            .expect("puts");
+        assert!(asked_at_least(&asked, 1), "the plugin is asked");
+        assert_eq!(held().as_deref(), Some(r#""mem""#));
+        session
+            .put(
+                format!("@/{zid}/peer/config/plugins/volumes/volume"),
+                r#""refused""#,
+            )
+            .wait()
+            .expect("puts");
+        assert!(asked_at_least(&asked, 2), "the plugin is asked again");
+        assert_eq!(
+            held().as_deref(),
+            Some(r#""mem""#),
+            "a refused write does not land"
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                ("volume".to_owned(), r#""mem""#.to_owned()),
+                ("volume".to_owned(), r#""refused""#.to_owned()),
+            ]
+        );
+        assert!(other.lock().unwrap().is_empty());
+    }
+
     /// A get of either session is answered by the other's queryable, and by its own; once the
     /// queryable is undeclared, a get of it ends with no reply. Turned red by a query the engine
     /// is not handed, or a reply the queryable's sink cannot send through its hold of the engine.

@@ -438,12 +438,20 @@ pub mod timestamp_stack {
     };
 }
 
+#[cfg(all(
+    feature = "plugins",
+    not(all(feature = "unstable", feature = "internal"))
+))]
+compile_error!(
+    "Plugin support is internal and unstable. The `unstable` and `internal` features must be enabled to use `plugins`."
+);
+
 /// What zenoh's own crates and the language bindings reach into: the traits of the builders, which
 /// the builders of a sample implement, the node sessions share, the task controller of
-/// `zenoh-task`, which the ecosystem's crates spawn and stop their tasks through, and the helpers of
-/// the family's own crates, which the ecosystem crate `zenoh-ext` names through this module. The
-/// rest of upstream's module (the plugins, the buffers and the timers) arrives with the slices that
-/// give them a body.
+/// `zenoh-task`, which the ecosystem's crates spawn and stop their tasks through, the helpers of
+/// the family's own crates, which the ecosystem crate `zenoh-ext` names through this module, and
+/// the check a started plugin makes of its configuration. The rest of upstream's module (the
+/// plugins manager, the buffers and the timers) arrives with the slices that give them a body.
 #[zenoh_macros::internal]
 pub mod internal {
     pub use zenoh_core::{zasynclock, zerror, zlock, zread, ztimeout, zwrite, ResolveFuture};
@@ -460,6 +468,12 @@ pub mod internal {
         pub use zenoh_runtime::ZRuntime;
 
         pub use crate::api::runtime::{DynamicRuntime, Runtime, RuntimeBuilder};
+    }
+    /// Plugins support: what a started plugin answers when its configuration is about to change
+    /// ([`Session::start_plugin`](crate::Session::start_plugin)).
+    #[cfg(feature = "plugins")]
+    pub mod plugins {
+        pub use crate::api::plugins::{RunningPlugin, RunningPluginTrait};
     }
     #[zenoh_macros::unstable]
     pub mod builders {

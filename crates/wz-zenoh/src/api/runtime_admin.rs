@@ -80,6 +80,11 @@ pub(crate) fn start(session: &WeakSession) {
     if !admin_enabled {
         return;
     }
+    // A change of a plugin's document is put to the plugin first, as upstream's admin space
+    // checks it (`zenoh/src/net/runtime/adminspace.rs` @
+    // `config.set_plugin_validator(Arc::downgrade(&admin));`): how a running plugin is reloaded.
+    #[cfg(feature = "plugins")]
+    session.started_plugins().check_changes_of(&config);
     let own_zid = session.zid().into_keyexpr();
     let own_config: OwnedKeyExpr = format!("@/{own_zid}/{whatami}/config/**")
         .try_into()

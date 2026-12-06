@@ -3099,6 +3099,9 @@ pub(crate) struct SessionInner {
     /// session was opened with one, and the clock of a node that holds none.
     #[cfg(feature = "unstable")]
     timestamps: Arc<TimestampSource>,
+    /// The plugins started on the node ([`Session::start_plugin`]).
+    #[cfg(feature = "plugins")]
+    plugins: crate::api::plugins::StartedPlugins,
     /// The node's clock as the session lends it ([`Session::hlc`]), `None` for a node that holds
     /// none.
     #[cfg(feature = "internal")]
@@ -4111,6 +4114,8 @@ impl Session {
             config: core.config,
             #[cfg(feature = "unstable")]
             timestamps: core.timestamps,
+            #[cfg(feature = "plugins")]
+            plugins: core.plugins,
             #[cfg(feature = "internal")]
             hlc,
             #[cfg(all(
@@ -4158,6 +4163,8 @@ pub(crate) struct RuntimeCore {
     config: crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
     #[cfg(feature = "unstable")]
     timestamps: Arc<TimestampSource>,
+    #[cfg(feature = "plugins")]
+    plugins: crate::api::plugins::StartedPlugins,
     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
     shm_provider: Option<Arc<crate::api::shm::LazyShmProvider>>,
     #[cfg(all(
@@ -4268,6 +4275,8 @@ impl RuntimeCore {
             config: crate::api::config::Notifier::new(config.0.clone().expanded()),
             #[cfg(feature = "unstable")]
             timestamps,
+            #[cfg(feature = "plugins")]
+            plugins: Default::default(),
             #[cfg(all(
                 feature = "unstable",
                 feature = "shared-memory",
@@ -4279,6 +4288,28 @@ impl RuntimeCore {
             #[cfg(feature = "shared-memory")]
             shm_clients,
         })
+    }
+}
+
+/// The door to the plugins a node runs. Upstream's plugins manager starts a plugin from the
+/// configuration; here the application starts one, and the node puts every later change of the
+/// plugin's configuration to it ([`RunningPluginTrait::config_checker`]), whether it comes by the
+/// admin space's `config/**` or from the application.
+///
+/// [`RunningPluginTrait::config_checker`]: crate::internal::plugins::RunningPluginTrait::config_checker
+#[cfg(feature = "plugins")]
+impl Session {
+    /// Run `plugin` as the plugin `name` of the session's node, in place of one started under that
+    /// name before. A change under `plugins/<name>` is checked by it from then on, on a node
+    /// whose configuration enables the admin space, as upstream's admin space checks one.
+    pub fn start_plugin(&self, name: &str, plugin: crate::api::plugins::RunningPlugin) {
+        self.0.plugins.start(name, plugin);
+    }
+
+    /// Stop the plugin `name` of the session's node: a change of its configuration is then
+    /// accepted as written, as one of a plugin that is not started is. Whether one was started.
+    pub fn stop_plugin(&self, name: &str) -> bool {
+        self.0.plugins.stop(name)
     }
 }
 
@@ -4485,6 +4516,13 @@ impl WeakSession {
         &self,
     ) -> crate::api::config::Notifier<zenoh_config::ExpandedConfig> {
         self.0.config.clone()
+    }
+
+    /// The plugins started on the session's node, which the admin space puts a change of their
+    /// configuration to.
+    #[cfg(all(feature = "plugins", wz_engine))]
+    pub(crate) fn started_plugins(&self) -> &crate::api::plugins::StartedPlugins {
+        &self.0.plugins
     }
 
     /// A group for the callback of one entity of the session, which the session's close can wait

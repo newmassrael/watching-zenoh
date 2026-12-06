@@ -164,8 +164,11 @@ transport_udp = ["wz-capi-core?/link-udp", "wz-capi-coop?/udp-listen"]
 transport_tls = ["wz-capi-core?/transport_tls"]
 transport_quic = ["wz-capi-core?/transport_quic"]
 internal =["zenoh-config/internal", "zenoh-keyexpr/internal", "zenoh-protocol/internal"]
-# Upstream's marker for the plugin interface: with it the configuration's notifier can be
-# subscribed to (`Notifier::subscribe`).
+# Upstream's marker for the plugin interface, which upstream refuses without `unstable` and
+# `internal`: with it the configuration's notifier can be subscribed to (`Notifier::subscribe`),
+# and a plugin an application starts on the node checks each change of its configuration before
+# it lands (`Session::start_plugin`, `internal::plugins`), as upstream's admin space puts the
+# change to the started plugin.
 plugins = []
 shared-memory = [
     "dep:zenoh-shm",

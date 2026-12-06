@@ -1,0 +1,266 @@
+//
+// Copyright (c) 2023 ZettaScale Technology
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
+// which is available at https://www.apache.org/licenses/LICENSE-2.0.
+//
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Contributors:
+//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+//
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+// Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, files
+// src/api/plugins.rs and src/net/runtime/adminspace.rs (https://github.com/eclipse-zenoh/zenoh, tag
+// 1.10.2): the names and the signatures of `RunningPlugin` and `RunningPluginTrait::config_checker`,
+// and the admin space's check of a plugin's configuration, which puts a change to the started
+// plugin of that name. The plugins manager, the loading and the starting of a plugin and its part
+// of the admin space are not here.
+
+//! The plugins a node runs, as a change of the node's configuration reaches them.
+//!
+//! Upstream hot-reloads a plugin through its configuration: a write below `plugins/<name>`, by the
+//! admin space's `config/**` or by the application, merges into the plugin's document, and the
+//! document before and the one after are put to the started plugin `<name>`
+//! ([`RunningPluginTrait::config_checker`]) before the write lands. The plugin applies the change
+//! there (the storage manager adds and removes its storages), may answer with another document
+//! to hold instead, or refuses, and a refused write leaves the configuration as it was. A plugin
+//! that is not started accepts any document.
+//!
+//! The admin space hangs that check on the node's configuration when it starts
+//! (`zenoh/src/net/runtime/adminspace.rs` @ `config.set_plugin_validator(Arc::downgrade(&admin));`),
+//! and this crate's does the same, whichever engine the node runs on. What starts a plugin here is
+//! the application, by [`Session::start_plugin`](crate::Session::start_plugin), where upstream's
+//! plugins manager starts one from the configuration.
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+use zenoh_result::{bail, ZResult};
+use zenoh_util::ffi::JsonKeyValueMap;
+
+type Document = serde_json::Map<String, serde_json::Value>;
+
+/// A started plugin.
+pub type RunningPlugin = Box<dyn RunningPluginTrait + Send + Sync + 'static>;
+
+/// What a started plugin answers. Of upstream's trait, the check of a change of the plugin's
+/// configuration; its report and its part of the admin space arrive with the plugins manager.
+pub trait RunningPluginTrait: Send + Sync {
+    /// Function that will be called when the configuration relevant to the plugin is about to change.
+    ///
+    /// This function is called with 3 arguments:
+    /// * `path`, the relative path from the plugin's configuration root to the changed value.
+    /// * `current`, the current configuration of the plugin (from its root).
+    /// * `new`, the proposed new configuration of the plugin.
+    ///
+    /// It may return one of 3 cases:
+    /// * `Err` indicates that the plugin refuses this configuration change, cancelling it altogether.
+    ///   Useful when the changes affect settings that aren't hot-configurable for your plugin.
+    /// * `Ok(None)` indicates that the plugin has accepted the configuration change.
+    /// * `Ok(Some(value))` indicates that the plugin would rather the new configuration be `value`.
+    fn config_checker(
+        &self,
+        _path: &str,
+        _current: &JsonKeyValueMap,
+        _new: &JsonKeyValueMap,
+    ) -> ZResult<Option<JsonKeyValueMap>> {
+        bail!("Runtime configuration change not supported");
+    }
+}
+
+/// A started plugin, as the table of a node holds it.
+type Shared = Arc<dyn RunningPluginTrait + Send + Sync>;
+
+/// The plugins started on a node, by name, which every session of the node shares.
+#[derive(Clone, Default)]
+pub(crate) struct StartedPlugins(Arc<Started>);
+
+#[derive(Default)]
+struct Started(Mutex<BTreeMap<String, Shared>>);
+
+impl StartedPlugins {
+    /// Run `plugin` as the started plugin `name`, in place of one started under that name before.
+    pub(crate) fn start(&self, name: &str, plugin: RunningPlugin) {
+        self.0.lock().insert(name.to_owned(), Arc::from(plugin));
+    }
+
+    /// Stop the started plugin `name`; whether one was started.
+    pub(crate) fn stop(&self, name: &str) -> bool {
+        self.0.lock().remove(name).is_some()
+    }
+
+    /// Put every later change of a plugin's document in `config` to the plugin of that name. The
+    /// configuration holds the check weakly; the node holds it for as long as it lives.
+    pub(crate) fn check_changes_of(
+        &self,
+        config: &crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
+    ) {
+        config.lock().set_plugin_validator(Arc::downgrade(&self.0));
+    }
+}
+
+impl Started {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Shared>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Upstream's `impl ConfigValidator for AdminSpace`: the started plugin of the name checks the
+/// change, and one that is not started accepts it.
+impl zenoh_config::ConfigValidator for Started {
+    fn check_config(
+        &self,
+        name: &str,
+        path: &str,
+        current: &Document,
+        new: &Document,
+    ) -> ZResult<Option<Document>> {
+        // The plugin is taken out of the table before it is asked, so a plugin that starts or
+        // stops another one while it checks does not wait on itself.
+        let Some(plugin) = self.lock().get(name).cloned() else {
+            tracing::warn!("Plugin `{}` is not started", name);
+            return Ok(None);
+        };
+        plugin
+            .config_checker(path, &current.into(), &new.into())
+            .map(|answer| answer.map(Into::into))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use zenoh_result::{bail, ZResult};
+    use zenoh_util::ffi::JsonKeyValueMap;
+
+    use super::{RunningPluginTrait, StartedPlugins};
+    use crate::api::config::Notifier;
+
+    /// What a plugin is asked, and how it answers.
+    struct Checker {
+        asked: Arc<Mutex<Vec<(String, serde_json::Value, serde_json::Value)>>>,
+        answer: fn(&JsonKeyValueMap) -> ZResult<Option<JsonKeyValueMap>>,
+    }
+
+    impl RunningPluginTrait for Checker {
+        fn config_checker(
+            &self,
+            path: &str,
+            current: &JsonKeyValueMap,
+            new: &JsonKeyValueMap,
+        ) -> ZResult<Option<JsonKeyValueMap>> {
+            self.asked.lock().unwrap().push((
+                path.to_owned(),
+                serde_json::Value::Object(current.into()),
+                serde_json::Value::Object(new.into()),
+            ));
+            (self.answer)(new)
+        }
+    }
+
+    struct Silent;
+    impl RunningPluginTrait for Silent {}
+
+    fn node() -> (Notifier<zenoh_config::ExpandedConfig>, StartedPlugins) {
+        let config = Notifier::new(zenoh_config::Config::default().expanded());
+        let plugins = StartedPlugins::default();
+        plugins.check_changes_of(&config);
+        (config, plugins)
+    }
+
+    /// A change of a started plugin's document is put to it with the document before and after
+    /// and the path below the plugin, and lands as it answers: as written, as the document it
+    /// would rather hold, or not at all. Turned red by a check that does not reach the plugin of
+    /// the name, by a refusal that still lands, or by an answer that is not what lands.
+    #[test]
+    fn a_change_of_a_started_plugin_lands_as_the_plugin_answers() {
+        let (config, plugins) = node();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        plugins.start(
+            "probe",
+            Box::new(Checker {
+                asked: asked.clone(),
+                answer: |new| {
+                    let new: serde_json::Map<String, serde_json::Value> = new.into();
+                    match new.get("mode").and_then(serde_json::Value::as_str) {
+                        Some("refuse") => bail!("not this one"),
+                        Some("swap") => Ok(Some(
+                            serde_json::json!({ "mode": "swapped" })
+                                .as_object()
+                                .expect("an object")
+                                .into(),
+                        )),
+                        _ => Ok(None),
+                    }
+                },
+            }),
+        );
+
+        config
+            .insert_json5("plugins/probe/mode", r#""kept""#)
+            .expect("accepted");
+        assert_eq!(
+            config.lock().get_json("plugins/probe/mode").expect("held"),
+            r#""kept""#
+        );
+        assert!(config
+            .insert_json5("plugins/probe/mode", r#""refuse""#)
+            .is_err());
+        assert_eq!(
+            config.lock().get_json("plugins/probe/mode").expect("held"),
+            r#""kept""#,
+            "a refused change does not land"
+        );
+        config
+            .insert_json5("plugins/probe/mode", r#""swap""#)
+            .expect("accepted");
+        assert_eq!(
+            config.lock().get_json("plugins/probe/mode").expect("held"),
+            r#""swapped""#
+        );
+        config.remove("plugins/probe/mode").expect("accepted");
+
+        let asked = asked.lock().unwrap();
+        let paths: Vec<&str> = asked.iter().map(|(path, _, _)| path.as_str()).collect();
+        assert_eq!(paths, ["mode", "mode", "mode", "mode"]);
+        assert_eq!(asked[0].1, serde_json::json!({}));
+        assert_eq!(asked[0].2, serde_json::json!({ "mode": "kept" }));
+        assert_eq!(asked[2].1, serde_json::json!({ "mode": "kept" }));
+        assert_eq!(asked[3].1, serde_json::json!({ "mode": "swapped" }));
+        assert_eq!(asked[3].2, serde_json::json!({}));
+    }
+
+    /// A plugin that is not started, or no longer, accepts any document, and one whose check is
+    /// upstream's default refuses every change. Turned red by a check put to a plugin of another
+    /// name, by a stopped plugin still asked, or by a default that accepts.
+    #[test]
+    fn a_change_of_a_plugin_not_started_lands_as_written() {
+        let (config, plugins) = node();
+        config
+            .insert_json5("plugins/other/a", "1")
+            .expect("nobody checks it");
+        plugins.start("other", Box::new(Silent));
+        assert!(config.insert_json5("plugins/other/a", "2").is_err());
+        assert_eq!(
+            config.lock().get_json("plugins/other/a").expect("held"),
+            "1"
+        );
+        assert!(plugins.stop("other"));
+        assert!(!plugins.stop("other"));
+        config
+            .insert_json5("plugins/other/a", "3")
+            .expect("nobody checks it");
+        assert_eq!(
+            config.lock().get_json("plugins/other/a").expect("held"),
+            "3"
+        );
+    }
+}

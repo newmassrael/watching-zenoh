@@ -961,6 +961,21 @@ folds no plugin record (`crates/wz-zenoh/src/api/runtime_admin.rs` @
 `plugins` keys through `wz-zenoh`'s internal door, the test moves onto the bridge's own session
 and the dev edge goes; that is (b).
 
+Where the hot reload of (c) stands: upstream reloads a plugin through its configuration alone. A
+write below `plugins/<name>`, by the admin space's `config/**` or by the application, is put to
+the started plugin `<name>` with the document before and after (`config_checker`), which applies
+it, answers another document or refuses, and a refused write does not land
+(`zenoh/src/net/runtime/adminspace.rs` @ `config.set_plugin_validator(Arc::downgrade(&admin));`).
+`wz-zenoh` does the same on either engine under `plugins`: the runtime admin space hangs the
+check on the node's configuration, and an application starts a plugin by
+`Session::start_plugin` (`internal::plugins::RunningPluginTrait`), where upstream's plugins
+manager starts one from the configuration. The storage host's own plugin, which applies the
+storage manager's document difference (`wz_storage::storage_plugin_config::diffs`), is the
+storage lane's; wz's own action keys (`storage-add`, `volume-add` and their removals) reach it
+once they are read as writes of that document, which `wz-zenoh` cannot decode through `wz-admin`
+without the storage crate's cycle back to it. The plugins manager, the report of a plugin and its
+part of the admin space are (b)'s.
+
 ### 3.8 T7, what `wz-zenoh`'s cooperative arm does not carry yet
 
 This is read off the cooperative `SessionApi` arm (`crates/wz-zenoh/src/api/session.rs`, `impl` for
