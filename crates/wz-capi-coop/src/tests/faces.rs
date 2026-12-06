@@ -235,10 +235,14 @@ fn a_face_change_is_told_before_the_records_that_follow_it() {
         listener
             .watch_faces(wz_session_core::face::FaceEventSink::of_arc(Arc::new(
                 move |kind: FaceEventKind, face: &FaceSnapshot| {
-                    into.lock().unwrap().push(match (kind, face.zid[0]) {
-                        (FaceEventKind::Up, _) => "up",
-                        (FaceEventKind::Down, 0xc1) => "down",
-                        (FaceEventKind::Down, _) => "down of another face",
+                    into.lock().unwrap().push(if !kind.of_face() {
+                        "a link of a face"
+                    } else if kind.is_arrival() {
+                        "up"
+                    } else if face.zid[0] == 0xc1 {
+                        "down"
+                    } else {
+                        "down of another face"
                     });
                 },
             )))

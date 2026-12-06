@@ -253,6 +253,21 @@ impl MulticastParams {
         (self.batch_size as usize).saturating_sub(header)
     }
 
+    /// `datagram`, a transport message no frame carries (the JOIN, the Close), as this group sends
+    /// it: in a batch of its own, the `BatchHeader` in front, where the group compresses, as
+    /// upstream's group link writes every transport message through a batch
+    /// (`io/zenoh-transport/src/multicast/link.rs` @ `let mut batch = WBatch::new(self.inner.config.batch);`),
+    /// and as it is written otherwise. A member of a compressing group drops a datagram without
+    /// the header.
+    #[cfg(feature = "alloc")]
+    pub fn unframed_datagram(&self, datagram: alloc::vec::Vec<u8>) -> alloc::vec::Vec<u8> {
+        #[cfg(feature = "transport-compression")]
+        if self.compression {
+            return crate::compression::compress_batch(&datagram);
+        }
+        datagram
+    }
+
     /// These parameters with their batch held to a link's `budget`, when the link's datagram
     /// carries less than [`Self::batch_size`] (a raw Ethernet frame): what a group's pipeline
     /// frames by over that link, while the group's JOIN still states its batch. `None` when the
