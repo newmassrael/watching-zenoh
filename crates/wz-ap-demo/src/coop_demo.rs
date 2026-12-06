@@ -1,0 +1,818 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The single-session run (`--connect` / `--listen`) on the zenoh API over the cooperative engine,
+//! which `--coop-engine` asks in place of the tokio one (`runner::run_demo`) in a build with
+//! `engine-coop`.
+//!
+//! It opens one session from the arguments, declares on it what they ask (a subscriber, a queryable,
+//! the application machine's subscribers), publishes and queries through it, and runs until the
+//! shutdown signal or, for a run that does not reconnect, until the session has lost the node it
+//! reached. A run that reconnects keeps its session open across the loss: the engine dials its
+//! endpoints again, as upstream's client does when its session closes
+//! (`zenoh/src/net/runtime/orchestrator.rs` @ `fn closed_session`).
+//!
+//! What the arguments ask that this run does not carry is refused by its flag before the session
+//! opens ([`CoopRun::refused`]); each refusal is a debt of docs/design/tokio-engine-exit.md, T9.
+
+use std::io;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use wz::zenoh_family::zenoh;
+use zenoh::session::ZenohId;
+use zenoh::{Config, Session, Wait};
+
+use crate::args::{
+    DeclareEmitSpec, NodeTimestamping, PublisherSpec, PushOperation, QueryEmitSpec, QueryRoleSpec,
+    QueryableReply, QueryableSpec, RemoteLogSpec, ReplyConsumerSpec, Role, TransportTuning,
+};
+
+/// The Puts or Deletes a one-shot publisher sends, as the tokio run's burst does.
+const BURST_COUNT: usize = 5;
+/// The wait between two of them.
+const BURST_INTERVAL: Duration = Duration::from_millis(200);
+/// How long a publisher or a query waits for the session to reach a node.
+const REACH_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often the run looks at the nodes its session reaches.
+const WATCH_PERIOD: Duration = Duration::from_millis(100);
+
+/// The run-modes other than the single-session one. Each runs on the tokio engine and would take
+/// `--coop-engine` and ignore it.
+const OTHER_RUN_MODES: [&str; 5] = [
+    "--peer",
+    "--client-node",
+    "--router",
+    "--router-hat",
+    "--storage-host",
+];
+
+/// Whether the arguments ask the single-session run on the cooperative engine; a run-mode that
+/// does not carry it, named beside the flag, is refused by name.
+pub(crate) fn coop_engine_flag(args: &[String]) -> Result<bool, String> {
+    if !args.iter().any(|a| a == "--coop-engine") {
+        return Ok(false);
+    }
+    match OTHER_RUN_MODES
+        .iter()
+        .find(|mode| args.iter().any(|a| a == *mode))
+    {
+        Some(mode) => Err(format!(
+            "--coop-engine runs the single-session run (--listen / --connect); {mode} runs on \
+             the tokio engine and does not take it"
+        )),
+        None => Ok(true),
+    }
+}
+
+/// What the single-session run was asked, as `main` read it from the arguments.
+pub(crate) struct CoopRun {
+    pub(crate) role: Role,
+    pub(crate) key: Option<String>,
+    pub(crate) publisher: Option<PublisherSpec>,
+    pub(crate) query_role: QueryRoleSpec,
+    pub(crate) declare: DeclareEmitSpec,
+    pub(crate) remote_log: RemoteLogSpec,
+    pub(crate) reply_log: ReplyConsumerSpec,
+    pub(crate) zid: Vec<u8>,
+    pub(crate) tuning: TransportTuning,
+    pub(crate) timestamping: NodeTimestamping,
+    pub(crate) connect_retry_stated: bool,
+    pub(crate) connect_timeout_stated: bool,
+    pub(crate) scout_listen: bool,
+    pub(crate) admin_host: bool,
+}
+
+impl CoopRun {
+    /// The flags of the arguments this run does not carry, in the order the run reads them. Each is
+    /// either a door of the tokio session the zenoh API has no counterpart of, or one the
+    /// cooperative engine does not run yet.
+    pub(crate) fn refused(&self) -> Vec<&'static str> {
+        let mut refused = Vec::new();
+        let mut refuse = |asked: bool, flag: &'static str| {
+            if asked {
+                refused.push(flag);
+            }
+        };
+        match &self.role {
+            Role::Acceptor {
+                listen: _,
+                tls_cert,
+                tls_key,
+                quic_cert,
+                quic_key,
+                shm,
+            } => {
+                refuse(
+                    tls_cert.is_some() || tls_key.is_some(),
+                    "--tls-cert/--tls-key",
+                );
+                refuse(
+                    quic_cert.is_some() || quic_key.is_some(),
+                    "--quic-cert/--quic-key",
+                );
+                refuse(*shm, "--shm");
+            }
+            Role::Initiator {
+                connect: _,
+                reconnect: _,
+                tls_ca,
+                tls_connect,
+                quic_ca,
+                namespace,
+                qos,
+                lowlatency,
+                compression,
+                shm,
+                rescout,
+                south_partition,
+            } => {
+                refuse(tls_ca.is_some(), "--tls-ca");
+                refuse(tls_connect.cert.is_some(), "--tls-connect-cert");
+                #[cfg(feature = "tls")]
+                refuse(tls_connect.key.is_some(), "--tls-connect-key");
+                refuse(quic_ca.is_some(), "--quic-ca");
+                refuse(namespace.is_some(), "--namespace");
+                refuse(*qos, "--qos");
+                refuse(*lowlatency, "--lowlatency");
+                refuse(*compression, "--compression");
+                refuse(*shm, "--shm");
+                refuse(rescout.is_some(), "--scout with --reconnect");
+                refuse(
+                    *south_partition != wz::runtime_tokio::region_partition::SouthPartition::Auto,
+                    "--gateway-south",
+                );
+            }
+        }
+        if let Some(publisher) = &self.publisher {
+            refuse(publisher.declare_id.is_some(), "--declare-id");
+            refuse(publisher.batch, "--batch");
+            refuse(publisher.matching_log, "--matching-log");
+            refuse(publisher.matching_poll, "--matching-poll");
+        }
+        if let Some(query) = &self.query_role.query {
+            refuse(query.attachment.is_some(), "--query-attachment");
+        }
+        refuse(self.query_role.liveliness_get.is_some(), "--liveliness-get");
+        let declare = &self.declare;
+        refuse(
+            !declare.aggregation.is_empty(),
+            "--aggregation-subscribers/--aggregation-publishers",
+        );
+        refuse(declare.token_keyexpr.is_some(), "--declare-token");
+        refuse(
+            !declare.liveliness_subscriber_keyexpr.is_empty(),
+            "--liveliness-subscribe",
+        );
+        refuse(
+            declare.querier_matching_log_keyexpr.is_some(),
+            "--querier-matching-log",
+        );
+        refuse(
+            declare.advanced_subscriber_keyexpr.is_some(),
+            "--advanced-subscribe",
+        );
+        refuse(declare.advanced_publish.is_some(), "--advanced-publish");
+        refuse(declare.group_join.is_some(), "--group-join");
+        refuse(
+            self.remote_log.on_remote_subscriber,
+            "--on-remote-subscriber-log",
+        );
+        refuse(
+            self.remote_log.on_remote_queryable,
+            "--on-remote-queryable-log",
+        );
+        refuse(
+            self.remote_log.on_remote_liveliness,
+            "--on-remote-liveliness-log",
+        );
+        refuse(
+            !tuning_is_carried(&self.tuning),
+            "transport tuning other than the lease and the batch size",
+        );
+        refuse(self.connect_retry_stated, "--connect-retry");
+        refuse(self.connect_timeout_stated, "--connect-timeout");
+        refuse(self.scout_listen, "--scout-listen");
+        refuse(self.admin_host, "--config-queryable");
+        refused
+    }
+}
+
+/// Whether `tuning` differs from the build's only in what the configuration carries to the
+/// cooperative engine: the lease and the batch size.
+fn tuning_is_carried(tuning: &TransportTuning) -> bool {
+    let build = TransportTuning::default();
+    TransportTuning {
+        batch_size: build.batch_size,
+        lease_ms: build.lease_ms,
+        ..tuning.clone()
+    } == build
+}
+
+/// Whether `features`, as `zenoh::FEATURES` lists them, run the sessions on the cooperative
+/// engine: it is on and the tokio one is not, the one form in which the zenoh crate opens on it
+/// (its `build.rs`, `select_engine`).
+fn runs_the_cooperative_engine(features: &str) -> bool {
+    let on = |feature: &str| features.split_whitespace().any(|word| word == feature);
+    on("zenoh/engine-coop") && !on("zenoh/engine-tokio")
+}
+
+/// The endpoints a session of the run opens with: the one it listens on, or those it dials.
+#[derive(Debug, Clone, Copy)]
+enum Endpoints<'a> {
+    Listen(&'a str),
+    Connect(&'a [String]),
+}
+
+/// `endpoint` as the locator the configuration names: the demo's scheme-less `HOST:PORT` is a
+/// tcp endpoint, as its tokio run reads it; any other is kept.
+fn locator_of(endpoint: &str) -> String {
+    if endpoint.contains('/') {
+        endpoint.to_owned()
+    } else {
+        format!("tcp/{endpoint}")
+    }
+}
+
+/// `text` as a JSON5 string.
+fn json_text(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => quoted.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+fn json_list(texts: &[&str]) -> String {
+    let items: Vec<String> = texts.iter().map(|text| json_text(text)).collect();
+    format!("[{}]", items.join(", "))
+}
+
+/// The configuration a session of the run opens with: a peer that listens or a client that dials,
+/// named `zid`, scouting for nobody, with the lease and the batch size of `tuning` where they are
+/// not the build's and the timestamping the arguments stated.
+fn config_of(
+    endpoints: Endpoints<'_>,
+    zid: &[u8],
+    tuning: &TransportTuning,
+    timestamping: Option<bool>,
+) -> io::Result<Config> {
+    let id = ZenohId::try_from(zid).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("--zid is no node id: {e}"),
+        )
+    })?;
+    let build = TransportTuning::default();
+    let mut members: Vec<(&str, String)> = vec![("id", json_text(&id.to_string()))];
+    match endpoints {
+        Endpoints::Listen(listen) => {
+            members.push(("mode", json_text("peer")));
+            members.push(("listen/endpoints", json_list(&[&locator_of(listen)])));
+            members.push(("connect/endpoints", json_list(&[])));
+        }
+        Endpoints::Connect(connect) => {
+            let connect: Vec<String> = connect.iter().map(|e| locator_of(e)).collect();
+            let connect: Vec<&str> = connect.iter().map(String::as_str).collect();
+            members.push(("mode", json_text("client")));
+            members.push(("connect/endpoints", json_list(&connect)));
+            members.push(("listen/endpoints", json_list(&[])));
+        }
+    }
+    members.push(("scouting/multicast/enabled", "false".to_owned()));
+    if tuning.lease_ms != build.lease_ms {
+        members.push(("transport/link/tx/lease", tuning.lease_ms.to_string()));
+    }
+    if tuning.batch_size != build.batch_size {
+        members.push((
+            "transport/link/tx/batch_size",
+            tuning.batch_size.to_string(),
+        ));
+    }
+    if let Some(on) = timestamping {
+        members.push(("timestamping/enabled", on.to_string()));
+    }
+    let mut config = Config::default();
+    for (key, value) in members {
+        config.insert_json5(key, &value).map_err(|e| {
+            io::Error::new(io::ErrorKind::InvalidInput, format!("{key} = {value}: {e}"))
+        })?;
+    }
+    Ok(config)
+}
+
+/// Whether `session` reaches a node: a router of a client, or a peer.
+fn reaches_a_node(session: &Session) -> bool {
+    session.info().routers_zid().wait().next().is_some()
+        || session.info().peers_zid().wait().next().is_some()
+}
+
+/// Wait until `session` reaches a node, or [`REACH_TIMEOUT`] passes.
+async fn reached(session: &Session) -> bool {
+    let deadline = Instant::now() + REACH_TIMEOUT;
+    while !reaches_a_node(session) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    true
+}
+
+/// Run the single session `run` asks, as the tokio run does on its own engine.
+pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
+    if !runs_the_cooperative_engine(zenoh::FEATURES) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "this build runs the zenoh API on the tokio engine (zenoh::FEATURES ={}); \
+                 the cooperative run refuses it",
+                zenoh::FEATURES
+            ),
+        ));
+    }
+    let refused = run.refused();
+    if !refused.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("the cooperative run does not carry {}", refused.join(", ")),
+        ));
+    }
+    let CoopRun {
+        role,
+        key,
+        publisher,
+        query_role,
+        reply_log,
+        zid,
+        tuning,
+        timestamping,
+        ..
+    } = run;
+    let (endpoints, reconnect) = match &role {
+        Role::Acceptor { listen, .. } => (Endpoints::Listen(listen), false),
+        Role::Initiator {
+            connect, reconnect, ..
+        } => (Endpoints::Connect(connect), *reconnect),
+    };
+    let config = config_of(endpoints, &zid, &tuning, timestamping.stated())?;
+    let session = Arc::new(zenoh::open(config).wait().map_err(io::Error::other)?);
+    log::info!(
+        "wz-ap-demo: OPENED SESSION zid={} on the cooperative engine ({endpoints:?})",
+        session.zid()
+    );
+
+    #[cfg(feature = "switchboard")]
+    let machine = {
+        let engine = Arc::new(std::sync::Mutex::new(wz_ap_demo_app::new_engine()));
+        let attached =
+            wz_ap_demo_app::session::attach(&session, engine.clone()).map_err(io::Error::other)?;
+        log::info!(
+            "wz-ap-demo: switchboard attached ({} pattern(s) from wz-ap-demo-app's sidecar); \
+             app machine = sensor_monitor",
+            attached.subscribed().len()
+        );
+        (attached, engine)
+    };
+
+    let _subscriber = match &key {
+        Some(filter) => Some(declare_subscriber(&session, filter)?),
+        None => None,
+    };
+    let QueryRoleSpec {
+        queryable, query, ..
+    } = query_role;
+    let _queryable = match queryable {
+        Some(spec) => Some(declare_queryable(&session, spec)?),
+        None => None,
+    };
+    let publishing = publisher.map(|spec| tokio::spawn(publish(session.clone(), spec, reconnect)));
+    let asking = query.map(|spec| tokio::spawn(ask(session.clone(), spec, reply_log)));
+
+    let shutdown = crate::shutdown::shutdown_signal();
+    tokio::pin!(shutdown);
+    let mut watch = tokio::time::interval(WATCH_PERIOD);
+    let mut was_reached = false;
+    #[cfg(feature = "switchboard")]
+    let mut fired_before = 0usize;
+    loop {
+        tokio::select! {
+            biased;
+            () = &mut shutdown => {
+                log::info!("wz-ap-demo: shutdown signal; closing the session");
+                break;
+            }
+            _ = watch.tick() => {
+                #[cfg(feature = "switchboard")]
+                {
+                    let fired = machine.0.fired();
+                    if fired > fired_before {
+                        let state = machine
+                            .1
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .get_current_state();
+                        log::info!(
+                            "wz-ap-demo: APP SWITCHBOARD FIRED fired={} app_state={state:?}",
+                            fired - fired_before
+                        );
+                        fired_before = fired;
+                    }
+                }
+                let reaches = reaches_a_node(&session);
+                if reaches && !was_reached {
+                    log::info!("wz-ap-demo: the session reached a node");
+                } else if !reaches && was_reached {
+                    if !reconnect {
+                        log::info!(
+                            "wz-ap-demo: the session lost the node it reached; ending the run"
+                        );
+                        break;
+                    }
+                    log::info!("wz-ap-demo: the session lost the node it reached; dialling again");
+                }
+                was_reached = reaches;
+            }
+        }
+    }
+    for task in [publishing, asking].into_iter().flatten() {
+        task.abort();
+    }
+    #[cfg(feature = "switchboard")]
+    machine.0.undeclare().map_err(io::Error::other)?;
+    session.close().wait().map_err(io::Error::other)
+}
+
+fn declare_subscriber(
+    session: &Session,
+    filter: &str,
+) -> io::Result<zenoh::pubsub::Subscriber<()>> {
+    let filter_for_callback = filter.to_owned();
+    let subscriber = session
+        .declare_subscriber(filter.to_owned())
+        .callback(move |sample: zenoh::sample::Sample| {
+            let kind = match sample.kind() {
+                zenoh::sample::SampleKind::Put => "Put",
+                zenoh::sample::SampleKind::Delete => "Del",
+            };
+            log::info!(
+                "wz-ap-demo: SUBSCRIBER FIRED filter='{filter_for_callback}' keyexpr='{}' \
+                 kind={kind} payload_len={}",
+                sample.key_expr(),
+                sample.payload().len(),
+            );
+        })
+        .wait()
+        .map_err(io::Error::other)?;
+    log::info!("wz-ap-demo: DECLARED ROUTED SUBSCRIBER keyexpr='{filter}'");
+    Ok(subscriber)
+}
+
+fn declare_queryable(
+    session: &Session,
+    spec: QueryableSpec,
+) -> io::Result<zenoh::query::Queryable<()>> {
+    let QueryableSpec {
+        keyexpr: pattern,
+        reply,
+        complete,
+    } = spec;
+    let pattern_for_callback = pattern.clone();
+    let queryable = session
+        .declare_queryable(pattern.clone())
+        .complete(complete)
+        .callback(move |query: zenoh::query::Query| {
+            let arm = match &reply {
+                QueryableReply::Ok { text, keyexprs } if keyexprs.is_empty() => {
+                    if let Err(e) = query.reply(query.key_expr().clone(), text.as_str()).wait() {
+                        log::info!(
+                            "wz-ap-demo: QUERYABLE REPLY REFUSED keyexpr='{}': {e}",
+                            query.key_expr()
+                        );
+                    }
+                    format!("reply='{text}'")
+                }
+                QueryableReply::Ok { text, keyexprs } => {
+                    for key in keyexprs {
+                        match query.reply(key.as_str(), text.as_str()).wait() {
+                            Ok(()) => {
+                                log::info!("wz-ap-demo: QUERYABLE REPLY ADMITTED keyexpr='{key}'")
+                            }
+                            Err(e) => log::info!(
+                                "wz-ap-demo: QUERYABLE REPLY REFUSED keyexpr='{key}': {e}"
+                            ),
+                        }
+                    }
+                    format!("reply='{text}' under {} key(s)", keyexprs.len())
+                }
+                QueryableReply::Err(text) => {
+                    if let Err(e) = query.reply_err(text.as_str()).wait() {
+                        log::info!("wz-ap-demo: QUERYABLE REPLY-ERR REFUSED: {e}");
+                    }
+                    format!("reply-err='{text}'")
+                }
+            };
+            log::info!(
+                "wz-ap-demo: QUERYABLE FIRED pattern='{pattern_for_callback}' keyexpr='{}' {arm}",
+                query.key_expr(),
+            );
+        })
+        .wait()
+        .map_err(io::Error::other)?;
+    log::info!("wz-ap-demo: DECLARED ROUTED QUERYABLE keyexpr='{pattern}'");
+    Ok(queryable)
+}
+
+/// Publish what `spec` asks once the session reaches a node: a burst of [`BURST_COUNT`], or, for a
+/// run that reconnects, one each [`BURST_INTERVAL`] until the run ends.
+async fn publish(session: Arc<Session>, spec: PublisherSpec, long_lived: bool) {
+    let PublisherSpec {
+        keyexpr,
+        operation,
+        publish_after_ms,
+        ..
+    } = spec;
+    if !reached(&session).await {
+        log::warn!(
+            "wz-ap-demo: publisher_task gave up waiting for the session to reach a node after {}ms",
+            REACH_TIMEOUT.as_millis()
+        );
+        return;
+    }
+    if let Some(ms) = publish_after_ms {
+        log::info!("wz-ap-demo: publisher_task holding the burst {ms}ms (--publish-after-ms)");
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+    let mut idx = 0usize;
+    while long_lived || idx < BURST_COUNT {
+        let (kind, emitted) = match &operation {
+            PushOperation::Put { value } => {
+                ("PUT", session.put(keyexpr.as_str(), value.as_str()).wait())
+            }
+            PushOperation::Delete => ("DEL", session.delete(keyexpr.as_str()).wait()),
+        };
+        match emitted {
+            Ok(()) => log::info!(
+                "wz-ap-demo: PUBLISHER EMITTED kind={kind} mode=literal keyexpr='{keyexpr}' \
+                 idx={idx}"
+            ),
+            Err(e) => {
+                log::warn!("wz-ap-demo: PUBLISHER {kind} on keyexpr='{keyexpr}' refused: {e}")
+            }
+        }
+        idx += 1;
+        tokio::time::sleep(BURST_INTERVAL).await;
+    }
+}
+
+/// Logs the end of a get's replies when the session lets its callback go, which it does once the
+/// get is answered in full or its time is up.
+struct FinalLog {
+    keyexpr: String,
+    on: bool,
+}
+
+impl Drop for FinalLog {
+    fn drop(&mut self) {
+        if self.on {
+            log::info!("wz-ap-demo: FINAL RECEIVED keyexpr='{}'", self.keyexpr);
+        }
+    }
+}
+
+/// Ask what `spec` asks once the session reaches a node, logging the replies and their end as
+/// `answers` says.
+async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerSpec) {
+    let QueryEmitSpec {
+        keyexpr,
+        parameters,
+        after_ms,
+        ..
+    } = spec;
+    if !reached(&session).await {
+        log::warn!(
+            "wz-ap-demo: query_task gave up waiting for the session to reach a node after {}ms",
+            REACH_TIMEOUT.as_millis()
+        );
+        return;
+    }
+    if let Some(ms) = after_ms {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+        log::info!("wz-ap-demo: query_task hold elapsed after {ms}ms");
+    }
+    let selector = match &parameters {
+        Some(parameters) => format!("{keyexpr}?{parameters}"),
+        None => keyexpr.clone(),
+    };
+    let final_log = FinalLog {
+        keyexpr: keyexpr.clone(),
+        on: answers.on_query_final,
+    };
+    let replies = answers.on_query_reply;
+    let asked = session
+        .get(selector.as_str())
+        .timeout(Duration::from_millis(u64::from(answers.query_timeout_ms)))
+        .callback(move |reply: zenoh::query::Reply| {
+            // The callback holds the log of the end, so the end is logged when it is let go.
+            let _ = &final_log;
+            if !replies {
+                return;
+            }
+            match reply.result() {
+                Ok(sample) => log::info!(
+                    "wz-ap-demo: REPLY RECEIVED keyexpr='{}' body=Put payload={:?}",
+                    sample.key_expr(),
+                    String::from_utf8_lossy(&sample.payload().to_bytes()),
+                ),
+                Err(error) => log::info!(
+                    "wz-ap-demo: REPLY RECEIVED body=Err payload={:?}",
+                    String::from_utf8_lossy(&error.payload().to_bytes()),
+                ),
+            }
+        })
+        .wait();
+    match asked {
+        Ok(()) => {
+            log::info!("wz-ap-demo: QUERY EMITTED keyexpr='{keyexpr}' params={parameters:?}")
+        }
+        Err(e) => log::warn!("wz-ap-demo: --query on keyexpr='{keyexpr}' was refused: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a build whose features turn the cooperative engine on and the tokio one off runs on
+    /// it. Turned red by a check that reads `engine-coop` alone, which would let a build whose
+    /// features also turn the tokio engine on run there while it says it runs here.
+    #[test]
+    fn only_the_cooperative_engine_alone_is_read_as_running() {
+        assert!(runs_the_cooperative_engine(" zenoh/engine-coop"));
+        assert!(runs_the_cooperative_engine(
+            " zenoh/transport_tcp zenoh/engine-coop"
+        ));
+        assert!(!runs_the_cooperative_engine(
+            " zenoh/engine-tokio zenoh/engine-coop"
+        ));
+        assert!(!runs_the_cooperative_engine(
+            " zenoh/engine-tokio zenoh/default"
+        ));
+        assert!(!runs_the_cooperative_engine(""));
+        assert!(!runs_the_cooperative_engine(" zenoh/engine-coop-extra"));
+    }
+
+    /// The test build of `engine-coop` is one whose features run on it.
+    #[test]
+    fn this_build_runs_the_cooperative_engine() {
+        assert!(
+            runs_the_cooperative_engine(zenoh::FEATURES),
+            "{}",
+            zenoh::FEATURES
+        );
+    }
+
+    fn words(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    /// The flag asks the cooperative run of a single-session command line, its absence the tokio
+    /// one, and beside another run-mode it is refused by that mode's name. Turned red by a mode
+    /// left out of [`OTHER_RUN_MODES`], which would run that mode on the tokio engine while the
+    /// operator asked the cooperative one.
+    #[test]
+    fn the_flag_asks_the_cooperative_single_session_run_alone() {
+        assert_eq!(
+            coop_engine_flag(&words(&["--connect", "tcp/127.0.0.1:7447"])),
+            Ok(false)
+        );
+        assert_eq!(
+            coop_engine_flag(&words(&["--coop-engine", "--listen", "127.0.0.1:7447"])),
+            Ok(true)
+        );
+        for mode in OTHER_RUN_MODES {
+            let refused = coop_engine_flag(&words(&["--coop-engine", mode, "127.0.0.1:7447"]))
+                .expect_err("refused beside another run-mode");
+            assert!(refused.contains(mode), "{refused}");
+        }
+        assert_eq!(
+            coop_engine_flag(&words(&["--peer", "127.0.0.1:7447"])),
+            Ok(false),
+            "without the flag, the other run-modes are not this module's to judge"
+        );
+    }
+
+    /// The demo's scheme-less `HOST:PORT` is a tcp endpoint and a locator is kept. Turned red by
+    /// a bare address passed through, which upstream's configuration refuses as no locator.
+    #[test]
+    fn a_scheme_less_address_is_a_tcp_locator() {
+        assert_eq!(locator_of("127.0.0.1:7447"), "tcp/127.0.0.1:7447");
+        assert_eq!(locator_of("[::1]:7447"), "tcp/[::1]:7447");
+        assert_eq!(locator_of("udp/127.0.0.1:7447"), "udp/127.0.0.1:7447");
+    }
+
+    /// A quote, a backslash and a control character are escaped, the rest kept.
+    #[test]
+    fn a_text_is_written_as_a_json5_string() {
+        assert_eq!(json_text("tcp/[::1]:7447"), r#""tcp/[::1]:7447""#);
+        assert_eq!(json_text("a\"b\\c"), r#""a\"b\\c""#);
+        let control = json_text("\n");
+        assert!(
+            !control.contains('\n') && control.ends_with("000a\""),
+            "{control}"
+        );
+        assert_eq!(json_list(&["a", "b"]), r#"["a", "b"]"#);
+        assert_eq!(json_list(&[]), "[]");
+    }
+
+    fn read(config: &Config, key: &str) -> String {
+        config
+            .get_json(key)
+            .unwrap_or_else(|e| panic!("{key}: {e}"))
+    }
+
+    /// An acceptor is a peer listening on its endpoint and dialling none, a dialler a client of
+    /// its endpoints, each named by the node id and scouting for nobody; the build's lease and
+    /// batch size and an unstated timestamping write nothing. Turned red by a role mapped to the
+    /// other mode, an endpoint written to the other list, or a member written where the arguments
+    /// stated nothing.
+    #[test]
+    fn the_configuration_carries_the_role_its_endpoints_and_the_node_id() {
+        let zid = [0x01, 0x02, 0x03, 0x04];
+        let tuning = TransportTuning::default();
+        let listen = config_of(Endpoints::Listen("tcp/127.0.0.1:7447"), &zid, &tuning, None)
+            .expect("configures");
+        assert_eq!(read(&listen, "mode"), r#""peer""#);
+        assert_eq!(
+            read(&listen, "listen/endpoints"),
+            r#"["tcp/127.0.0.1:7447"]"#
+        );
+        assert_eq!(read(&listen, "connect/endpoints"), "[]");
+        assert_eq!(read(&listen, "scouting/multicast/enabled"), "false");
+        let id = ZenohId::try_from(&zid[..]).expect("an id").to_string();
+        assert_eq!(read(&listen, "id"), json_text(&id));
+        let default = Config::default();
+        for key in [
+            "transport/link/tx/lease",
+            "transport/link/tx/batch_size",
+            "timestamping/enabled",
+        ] {
+            assert_eq!(read(&listen, key), read(&default, key), "{key}");
+        }
+
+        let connect = ["10.0.0.1:7447".to_owned(), "tcp/10.0.0.2:7447".to_owned()];
+        let dial =
+            config_of(Endpoints::Connect(&connect), &zid, &tuning, None).expect("configures");
+        assert_eq!(read(&dial, "mode"), r#""client""#);
+        assert_eq!(
+            read(&dial, "connect/endpoints"),
+            r#"["tcp/10.0.0.1:7447","tcp/10.0.0.2:7447"]"#
+        );
+        assert_eq!(read(&dial, "listen/endpoints"), "[]");
+    }
+
+    /// A lease, a batch size and a timestamping the arguments stated reach the configuration,
+    /// and a tuning that differs in those two alone is one this run carries. Turned red by one of
+    /// them left out or written under another key.
+    #[test]
+    fn a_stated_lease_batch_size_and_timestamping_are_written() {
+        let tuning = TransportTuning {
+            lease_ms: 3_000,
+            batch_size: 2_048,
+            ..TransportTuning::default()
+        };
+        let config = config_of(
+            Endpoints::Listen("tcp/127.0.0.1:7447"),
+            &[0x0a],
+            &tuning,
+            Some(true),
+        )
+        .expect("configures");
+        assert_eq!(read(&config, "transport/link/tx/lease"), "3000");
+        assert_eq!(read(&config, "transport/link/tx/batch_size"), "2048");
+        assert_eq!(read(&config, "timestamping/enabled"), "true");
+        assert!(tuning_is_carried(&tuning));
+    }
+
+    /// A node id that is no zenoh id is refused, not replaced.
+    #[test]
+    fn a_node_id_that_is_no_zenoh_id_is_refused() {
+        let tuning = TransportTuning::default();
+        let Err(refused) = config_of(
+            Endpoints::Listen("tcp/127.0.0.1:7447"),
+            &[0u8; 17],
+            &tuning,
+            None,
+        ) else {
+            panic!("a 17-byte id is refused");
+        };
+        assert!(refused.to_string().contains("--zid"), "{refused}");
+    }
+}

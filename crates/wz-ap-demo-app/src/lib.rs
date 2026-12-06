@@ -84,6 +84,9 @@ mod sidecar {
     ));
 }
 
+#[cfg(feature = "session")]
+pub mod session;
+
 use wz_session_core::switchboard::SwitchboardRegistry;
 
 /// Re-export of the SCE engine type so the demo can hold an

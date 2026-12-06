@@ -11398,6 +11398,12 @@ impl NodeTimestamping {
         self.drop_future.unwrap_or(false)
     }
 
+    /// The operator's answer for the role this node plays, `None` when they gave none.
+    #[cfg(feature = "engine-coop")]
+    pub(crate) fn stated(self) -> Option<bool> {
+        self.stated
+    }
+
     /// The `timestamping.enabled` map a node of role `whatami` should run with.
     ///
     /// Silence yields zenoh's shipped map verbatim; a stated value overrides

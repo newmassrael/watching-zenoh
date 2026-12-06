@@ -27,6 +27,15 @@
 # rewrote its line ends would make the whole store unreadable there.
 docs/.atomic/ledger/*.json text eol=lf
 
+# The tokio exit ratchet table is sets of rows, and two branches that each move rows meet in
+# it as a text conflict, though no row conflicts. Writing it again with --fill would merge
+# them and take in, unseen, every row the merged manifests grew. The driver merges the rows
+# as sets and refuses a scalar both sides changed; --check judges the merged table against
+# the merged manifests. git config holds a driver's command, so a clone registers it once
+# (scripts/lib/tokio_exit_ratchet.py, "Merging the table"); a clone that has not falls
+# back to git's text merge, and the landing queue installs its own from bx.toml.
+deploy/tokio_exit_ratchet.json merge=wz-ratchet-table
+
 # A Rust source a Rust test reads from the tree is the same kind of bytes.
 # `wz-capi-pico`'s `result::tests::no_door_answers_a_bare_number` cuts each
 # file at "#[cfg(test)]\nmod "; on the Windows checkout the sources arrived
