@@ -1758,7 +1758,17 @@ impl PlaceState {
             // covered wait). One that finds none, or no bytes to be written into, cuts the chain
             // there; a link whose writer went takes no more of it. The first is the message's. The
             // span says which it is, so the first's steps are not compiled twice over.
-            if !span.first {
+            if span.first {
+                if self.claimed {
+                    io.reopened(BatchFor {
+                        priority: lane.priority,
+                        reliable: lane.reliable,
+                        kind: BatchKind::Fragment,
+                    });
+                } else if !self.claim(io, lane, BatchKind::Fragment) {
+                    return io.unlent();
+                }
+            } else {
                 let room = if !self.room(io, &mut deadline) {
                     LinkRoom::Congested
                 } else if deadline.is_covered() {
@@ -1784,21 +1794,13 @@ impl PlaceState {
                     self.owe_stop(io, sns, lane, span.sn);
                     return Err(SendWireError::FragmentTxBudgetExhausted);
                 }
-            }
-            // The first is written in the bytes its message claimed; every fragment else claims
-            // its own here, at the one claim of the chain, so the write after it is one.
-            if span.first && self.claimed {
-                io.reopened(BatchFor {
-                    priority: lane.priority,
-                    reliable: lane.reliable,
-                    kind: BatchKind::Fragment,
-                });
-            } else if !self.claim(io, lane, BatchKind::Fragment) {
-                #[cfg(feature = "tx-fragment-credit")]
-                if !span.first && deadline.credits_fragments() {
-                    self.owe_stop(io, sns, lane, span.sn);
+                if !self.claim(io, lane, BatchKind::Fragment) {
+                    #[cfg(feature = "tx-fragment-credit")]
+                    if deadline.credits_fragments() {
+                        self.owe_stop(io, sns, lane, span.sn);
+                    }
+                    return io.unlent();
                 }
-                return io.unlent();
             }
             let written = self.write_at(io, 0, |buf| {
                 write_fragment(buf, &span, message, lane.reliable, ext_qos)
