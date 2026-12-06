@@ -56,6 +56,21 @@ fn members_of_a_scoped_group_on_the_loopback_meet() {
     assert!(members_meet(&endpoint, "lab/coop/groups/scoped"));
 }
 
+/// A member of a group on the loopback named by its address opens.
+#[test]
+fn a_member_of_a_group_on_the_loopback_named_by_its_address_opens() {
+    let _member = member(&format!(
+        "udp/239.255.77.33:{}#iface=127.0.0.1",
+        free_port()
+    ));
+}
+
+/// A member of a group with no interface named opens.
+#[test]
+fn a_member_of_a_group_with_no_interface_named_opens() {
+    let _member = member(&format!("udp/239.255.77.34:{}", free_port()));
+}
+
 /// Two members of the all-hosts group on a port of their own meet on it, as upstream's do.
 /// Turned red by a session that does not join the all-hosts group, which every host is a member
 /// of on each interface that carries multicast.
