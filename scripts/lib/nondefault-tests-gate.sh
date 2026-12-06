@@ -1589,6 +1589,10 @@ tests::traffic_rules::"
     # publishes of `tests::congestion::stalled_link::retried::`, and the retry a session carries
     # out passing its statements (`engine::link_sets::publish_refusals::`). One build for the two.
     "wz-capi-coop|hook|admission-retry,listen|tests::congestion::stalled_link::retried::"
+    # The same retry under an egress rate limit (`access-downsampling`): a message offered on
+    # several passes is asked of the limit once.
+    "wz-capi-coop|hook|access-downsampling,admission-retry,listen|\
+tests::congestion::stalled_link::retried::a_retried_publish_is_asked_of_its_rate_limit_once"
     "wz-capi-coop|hook|admission-retry,listen|engine::link_sets::publish_refusals::"
     # A write filter answered link by link (`filter-links`) and the set of an entity and of a write
     # filter read back off its row (`set-reads`), each over the `link-sets` it turns on: each build

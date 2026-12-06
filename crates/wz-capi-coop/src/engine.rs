@@ -210,6 +210,7 @@ use wz_session_core::publish_options::{PlainPutParams, PublishError, PublishOpti
 use wz_session_core::push_build;
 use wz_session_core::sample::{QosLevel, SampleKind};
 use wz_session_core::send_wire_error::SendWireError;
+use wz_session_core::session_actions::EgressAsk;
 use wz_session_core::session_actions::Probed;
 use wz_session_core::session_actions::SessionLinkActions;
 use wz_session_core::session_init_params::{
@@ -4635,23 +4636,30 @@ impl LinkLeg<'_> {
     /// link does not take from its parts is offered as the owned message the put's own send would
     /// send ([`Self::offer_owned`]). A chain of fragments longer than the link's queue, which no
     /// send that may not wait begins, is refused on the link ([`FanoutError::RetriedChain`]):
-    /// sending it as the put's own send would wait for room, the wait the retry replaces.
+    /// sending it as the put's own send would wait for room, the wait the retry replaces. The
+    /// link's egress gate is asked as `ask` says: whether the put leaves on its first pass, and
+    /// on a later one, which offers it only to a link that admitted it and had no room, its QoS
+    /// alone.
     #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
     fn offer_to<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,
+        ask: EgressAsk,
     ) -> (Result<usize, FanoutError>, Option<Offered>) {
         #[cfg(feature = "transport-shm")]
-        if let Some(offered) = self.shm.and_then(|buffer| self.offer_shm(actions, buffer)) {
+        if let Some(offered) = self
+            .shm
+            .and_then(|buffer| self.offer_shm(actions, buffer, ask))
+        {
             return offered;
         }
         let (key, parts) = self.push_on(actions);
-        match actions.offer_push_qos(key, parts, self.send) {
+        match actions.offer_push_qos(key, parts, self.send, ask) {
             Some(Ok(Probed::Sent)) => (Ok(0), Some(Offered::Took)),
             Some(Ok(Probed::NoRoom)) => (Ok(0), Some(Offered::NoRoom)),
             Some(Ok(Probed::Chain)) => (Err(FanoutError::RetriedChain), None),
             Some(Err(error)) => (leg_outcome(Err(error)), None),
-            None => self.offer_owned(actions, key),
+            None => self.offer_owned(actions, key, ask),
         }
     }
 
@@ -4665,6 +4673,7 @@ impl LinkLeg<'_> {
         &self,
         actions: &LinkActions<C, D>,
         key: NamedKey<'_>,
+        ask: EgressAsk,
     ) -> (Result<usize, FanoutError>, Option<Offered>) {
         use wz_session_core::session_actions::Unsent;
         let msg = match self.owned_push(actions, key) {
@@ -4676,7 +4685,7 @@ impl LinkLeg<'_> {
             express,
             priority,
         } = self.send;
-        match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
+        match actions.try_send_network_message_asked(&msg, reliable, express, priority, ask) {
             Ok(()) => (Ok(0), Some(Offered::Took)),
             Err(Unsent::NoRoom) => (Ok(0), Some(Offered::NoRoom)),
             Err(Unsent::Chain) => (Err(FanoutError::RetriedChain), None),
@@ -4804,18 +4813,23 @@ impl LinkLeg<'_> {
             priority,
         } = self.send;
         // A send that may not wait passes a link with no room by, as the bytes' probe does, and
-        // sends a chain of fragments as the caller's own send.
+        // sends a chain of fragments as the caller's own send. The link's egress gate is asked
+        // whether the put leaves once: by the probe, or by the send of a put no probe offered.
         let sent = if how == FaceSend::Probe {
             match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
                 Ok(()) => Ok(()),
                 Err(Unsent::NoRoom) => return Some(LegSent::of(Ok(0), true)),
-                Err(Unsent::Chain) => {
-                    actions.send_network_message_qos(msg, reliable, express, priority)
-                }
+                Err(Unsent::Chain) => actions.send_network_message_asked(
+                    msg,
+                    reliable,
+                    express,
+                    priority,
+                    EgressAsk::Qos,
+                ),
                 Err(Unsent::Failed(error)) => Err(error),
             }
         } else {
-            actions.send_network_message_qos(msg, reliable, express, priority)
+            actions.send_network_message_asked(msg, reliable, express, priority, asked_by(how))
         };
         if sent.is_ok() {
             reservation.commit();
@@ -4837,6 +4851,7 @@ impl LinkLeg<'_> {
         &self,
         actions: &LinkActions<C, D>,
         buffer: &wz_session_core::extshm::ShmSendHandle,
+        ask: EgressAsk,
     ) -> Option<(Result<usize, FanoutError>, Option<Offered>)> {
         use wz_session_core::session_actions::Unsent;
         let ShmMessage { msg, reservation } = match self.shm_push(actions, buffer)? {
@@ -4849,7 +4864,7 @@ impl LinkLeg<'_> {
             priority,
         } = self.send;
         Some(
-            match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
+            match actions.try_send_network_message_asked(&msg, reliable, express, priority, ask) {
                 Ok(()) => {
                     reservation.commit();
                     (Ok(0), Some(Offered::Took))
@@ -4889,6 +4904,7 @@ impl LinkLeg<'_> {
         let _ = shm;
         let mut outcome = Ok(0);
         let (key, parts) = self.push_on(actions);
+        let mut ask = asked_by(how);
         // A send that may not wait is told apart from one whose link has room: one with none
         // passes the face by, which its pass then waits for, and a chain of fragments, which such
         // a send does not begin, is sent as the caller's own send.
@@ -4906,7 +4922,13 @@ impl LinkLeg<'_> {
                     }
                     ProbeAnswer::Failed
                 }
-                Some(Ok(Probed::Chain)) | None => ProbeAnswer::Chain,
+                // The probe asked the link's egress gate whether the put leaves, so the send
+                // that follows it does not.
+                Some(Ok(Probed::Chain)) => {
+                    ask = EgressAsk::Qos;
+                    ProbeAnswer::Chain
+                }
+                None => ProbeAnswer::Chain,
             };
             match after_probe(answer) {
                 AfterProbe::WaitForRoom => return LegSent::of(outcome, true),
@@ -4918,7 +4940,7 @@ impl LinkLeg<'_> {
         let lent = if how == FaceSend::Spent {
             actions.spent_push_qos(key, parts, send)
         } else {
-            actions.send_push_qos(key, parts, send)
+            actions.send_push_qos(key, parts, send, ask)
         };
         let sent = if let Some(lent) = lent {
             leg_outcome(lent)
@@ -4929,7 +4951,9 @@ impl LinkLeg<'_> {
                 priority,
             } = send;
             self.owned_push(actions, key).and_then(|push| {
-                leg_outcome(actions.send_network_message_qos(push, reliable, express, priority))
+                leg_outcome(
+                    actions.send_network_message_asked(push, reliable, express, priority, ask),
+                )
             })
         };
         if sent.is_err() {
@@ -7830,6 +7854,16 @@ fn kinds(kind: InterestKind) -> InterestKinds {
 /// has nothing to end.
 fn face_ended(stands: bool, established: bool) -> bool {
     stands && !established
+}
+
+/// How a send made as `how` says asks a link's egress gate of the put it sends: its QoS alone
+/// where a probe already asked whether it leaves (`FaceSend::Spent`), and whole otherwise.
+fn asked_by(how: FaceSend) -> EgressAsk {
+    if how == FaceSend::Spent {
+        EgressAsk::Qos
+    } else {
+        EgressAsk::Admission
+    }
 }
 
 /// What one send's failure means for a publish: a link that is down skips it, a link that is up
@@ -14440,8 +14474,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         take: u64,
         retry: AdmissionRetry,
     ) -> Result<usize, FanoutError> {
+        // A pass after the first offers the put only to a link that admitted it and had no room.
+        let ask = core::cell::Cell::new(EgressAsk::Admission);
         let mut offer_on = |tx: LinkTxOf<'_, C, L>| match tx.alone_wire() {
-            Some(alone) => leg.offer_to(&alone.actions),
+            Some(alone) => leg.offer_to(&alone.actions, ask.get()),
             None => (Ok(0), None),
         };
         let mut passes = RetryPasses::of(retry);
@@ -14472,6 +14508,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .write_owed_now(&core.0.session.faces);
             drop(core);
             again = Some(no_room);
+            ask.set(EgressAsk::Qos);
         }
     }
 

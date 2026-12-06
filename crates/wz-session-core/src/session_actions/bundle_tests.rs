@@ -1996,6 +1996,108 @@ mod egress_gate {
         );
         assert_eq!(replies.load(Ordering::SeqCst), 1);
     }
+    /// A gate that admits the first message it is asked whole and refuses every later one, as a
+    /// rate limit of one message does, and admits every message it is asked the QoS of.
+    fn one_message(asked_whole: &Arc<AtomicUsize>) -> EgressGate<PlainRuntime, StillClock> {
+        let asked_whole = Arc::clone(asked_whole);
+        Box::new(
+            move |_: &JudgedFacts<'_>, _: &Actions, ask: EgressAsk| match ask {
+                EgressAsk::Admission if asked_whole.fetch_add(1, Ordering::SeqCst) > 0 => {
+                    EgressVerdict::Refuse
+                }
+                EgressAsk::Admission | EgressAsk::Qos => EgressVerdict::Admit,
+            },
+        )
+    }
+
+    /// A send of a message offered the link before, which names it so (`EgressAsk::Qos`), is
+    /// not asked whether it leaves: under a gate that admits one message whole, each such send
+    /// of the message is written, and a send that asks it whole again is refused. The CONTROL is
+    /// the first offer, written and counted. Turned red by a send that asks the gate whole
+    /// whatever its caller names (`offer_push_qos`, `send_push_qos`,
+    /// `try_send_network_message_asked`, `send_network_message_asked`).
+    #[test]
+    fn a_message_offered_again_is_not_asked_whether_it_leaves() {
+        let (actions, link) = established_bundle();
+        let asked_whole = Arc::new(AtomicUsize::new(0));
+        actions.set_egress_gate(Some(one_message(&asked_whole)));
+        let none = crate::metadata::PushMetadata::default();
+        let parts = crate::session_actions::PushParts {
+            kind: crate::sample::SampleKind::Put,
+            value: b"value",
+            meta: &none,
+            head: None,
+        };
+        let key = NamedKey::literal("lab/a").expect("a key");
+        let owned = || {
+            NetworkMessage::Push(Box::new(
+                crate::push_build::build_push_literal("lab/a", b"value").expect("a push"),
+            ))
+        };
+
+        assert_eq!(
+            actions.offer_push_qos(key, parts, SEND, EgressAsk::Admission),
+            Some(Ok(crate::session_actions::Probed::Sent))
+        );
+        assert_eq!(
+            asked_whole.load(Ordering::SeqCst),
+            1,
+            "CONTROL: asked whole"
+        );
+        let mut before = written(&link);
+        assert_ne!(before, 0, "CONTROL: the first offer is written");
+
+        let again: [(&str, &dyn Fn()); 4] = [
+            ("offer", &|| {
+                assert_eq!(
+                    actions.offer_push_qos(key, parts, SEND, EgressAsk::Qos),
+                    Some(Ok(crate::session_actions::Probed::Sent))
+                );
+            }),
+            ("send", &|| {
+                assert_eq!(
+                    actions.send_push_qos(key, parts, SEND, EgressAsk::Qos),
+                    Some(Ok(()))
+                );
+            }),
+            ("try send", &|| {
+                assert!(actions
+                    .try_send_network_message_asked(
+                        &owned(),
+                        true,
+                        true,
+                        Priority::DEFAULT,
+                        EgressAsk::Qos
+                    )
+                    .is_ok());
+            }),
+            ("owned send", &|| {
+                assert_eq!(
+                    actions.send_network_message_asked(
+                        owned(),
+                        true,
+                        true,
+                        Priority::DEFAULT,
+                        EgressAsk::Qos
+                    ),
+                    Ok(())
+                );
+            }),
+        ];
+        for (name, send) in again {
+            send();
+            assert!(written(&link) > before, "{name}: written");
+            before = written(&link);
+        }
+        assert_eq!(asked_whole.load(Ordering::SeqCst), 1, "none asked whole");
+
+        assert_eq!(
+            actions.offer_push_qos(key, parts, SEND, EgressAsk::Admission),
+            Some(Ok(crate::session_actions::Probed::Sent))
+        );
+        assert_eq!(written(&link), before, "a second message is refused");
+    }
+
     /// A gate that gives what it admits a QoS of its own (`EgressVerdict::AdmitWith`) has each
     /// send write the message as the same send of a message that carried that QoS would.
     #[cfg(wz_egress_qos)]
@@ -3012,7 +3114,12 @@ mod lent_frame_refusal {
             assert!(with_head(Some(own)).takes_head(key), "qos {:#04x}", qos.raw);
             let before = runs();
             assert_eq!(
-                one_frame(&|actions| actions.send_push_qos(key, with_head(Some(own)), send)),
+                one_frame(&|actions| actions.send_push_qos(
+                    key,
+                    with_head(Some(own)),
+                    send,
+                    crate::session_actions::EgressAsk::Admission
+                )),
                 parts,
                 "the head of the key, qos {:#04x}",
                 qos.raw
@@ -3026,7 +3133,12 @@ mod lent_frame_refusal {
             );
             let before = runs();
             assert_eq!(
-                one_frame(&|actions| actions.send_push_qos(key, with_head(Some(other)), send)),
+                one_frame(&|actions| actions.send_push_qos(
+                    key,
+                    with_head(Some(other)),
+                    send,
+                    crate::session_actions::EgressAsk::Admission
+                )),
                 parts,
                 "the head of another declaration is not written, qos {:#04x}",
                 qos.raw
@@ -3067,7 +3179,12 @@ mod lent_frame_refusal {
         };
         assert!(!push.takes_head(key), "the head carries the default QoS");
         assert_eq!(
-            one_frame(&|actions| actions.send_push_qos(key, push, send)),
+            one_frame(&|actions| actions.send_push_qos(
+                key,
+                push,
+                send,
+                crate::session_actions::EgressAsk::Admission
+            )),
             one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send)),
             "the put carries its own QoS"
         );
@@ -3103,11 +3220,17 @@ mod lent_frame_refusal {
         assert!(!del.takes_head(key), "a Del is no plain Put");
         assert!(push(crate::sample::SampleKind::Put).takes_head(key));
         assert_ne!(
-            one_frame(&|actions| actions.send_push_qos(key, del, send)),
+            one_frame(&|actions| actions.send_push_qos(
+                key,
+                del,
+                send,
+                crate::session_actions::EgressAsk::Admission
+            )),
             one_frame(&|actions| actions.send_push_qos(
                 key,
                 push(crate::sample::SampleKind::Put),
-                send
+                send,
+                crate::session_actions::EgressAsk::Admission,
             )),
             "the Del is not the Put its head begins"
         );
@@ -7801,6 +7924,7 @@ mod offered_push {
                 express: true,
                 priority: Priority::DEFAULT,
             },
+            crate::session_actions::EgressAsk::Admission,
         )
     }
 
