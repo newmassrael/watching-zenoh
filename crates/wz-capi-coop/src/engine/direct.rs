@@ -6188,10 +6188,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // its receive instead, for as long (`Self::link_wait`).
         #[cfg(feature = "group")]
         let mut awaited_us = None;
-        #[cfg(feature = "group")]
-        let awaits = Some(&mut awaited_us);
-        #[cfg(not(feature = "group"))]
-        let awaits = None;
         // A buffer the pass holds goes back to the reader's room before the wait is gathered anew
         // in it (`Self::link_wait`).
         #[cfg(test)]
@@ -6204,7 +6200,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &mut own.room,
             rows,
             most_ms,
-            awaits,
+            #[cfg(feature = "group")]
+            &mut awaited_us,
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             &mut wait,
         ) else {
@@ -8510,8 +8507,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// input, or the earliest of the faces' deadline (`rows`' `due_us`) and the session's, for at
     /// most `most_ms` milliseconds. `None` once the session closed.
     ///
-    /// Where `awaits` is given and the wait is on one input, a group's that its step can wait for
-    /// in its receive (`GroupFace::awaits`), the wait's time is answered in it, in microseconds.
+    /// In a build with groups, where the wait is on one input, a group's that its step can wait for
+    /// in its receive (`GroupFace::awaits`), the wait's time is answered in `awaits`, in
+    /// microseconds.
     /// `back`, the buffer the reader held across its last passes (`KeptWaits`), goes back to
     /// `room`, what it found untold, before the wait is gathered anew in it, and stays where it is
     /// when the wait is answered with no take.
@@ -8521,14 +8519,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// A face whose row is lent to another read's step (`rows`' `lent`) is passed over
     /// (`leader_seat`): its input, what its link holds and its time are that step's.
-    // Out of line: the open's wait and every read's are made by this one body.
-    #[inline(never)]
     fn link_wait(
         &self,
         room: &mut WaitRoom,
         rows: WaitedRows<impl RowsLent>,
         most_ms: u32,
-        awaits: Option<&mut Option<u64>>,
+        #[cfg(feature = "group")] awaits: &mut Option<u64>,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         back: &mut Option<IdleWait>,
     ) -> Option<IdleWait> {
@@ -8598,7 +8594,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // half waits there, its bound read off the session's dues with no wait over the rows
         // gathered: the reactor with one handle (`Core::group_receive_ms`).
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-        if let Some(awaits) = awaits.filter(|_| self.joins_groups) {
+        if self.joins_groups {
             if let Some(ms) = held.0.group_receive_ms(due_us, most_ms) {
                 *awaits = (ms > 0).then(|| u64::from(ms) * 1000);
                 return Some(IdleWait::None);
@@ -8610,7 +8606,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let mut wait = wait;
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-        if let (Some(awaits), IdleWait::Input { on, ms, .. }) = (awaits, &mut wait) {
+        if let IdleWait::Input { on, ms, .. } = &mut wait {
             let core = &held.0;
             if let Some(most) =
                 super::group::awaited_alone(on, *ms, core.wake_left_to_groups(), |only| {
@@ -8620,8 +8616,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 *awaits = Some(u64::from(most) * 1000);
             }
         }
-        #[cfg(not(feature = "group"))]
-        let _ = awaits;
         Some(wait)
     }
 
