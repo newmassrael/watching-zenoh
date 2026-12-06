@@ -796,8 +796,8 @@ enum NotOpened {
     /// A client's lookup found no node it could open a session to within `scouting/timeout`.
     #[cfg(feature = "scout")]
     NoneFound,
-    /// The session's scouting could not take the sockets or the threads it answers and connects
-    /// on, as zenoh's open fails on a scouting socket it cannot bind.
+    /// The session's scouting could not take the sockets or the thread it connects on, as zenoh's
+    /// open fails on a scouting socket it cannot bind.
     #[cfg(feature = "peer")]
     Scouting,
     /// The client storage the program gave lists more protocols than an auth segment has slots
@@ -880,18 +880,17 @@ fn open_keeping(
     open_planned(plan, keeps, shm_clients, lease)
 }
 
-/// What a session finds and is found by over the host's sockets for its life, as zenoh's runtime
-/// starts it beside the session's open (`zenoh/src/net/runtime/orchestrator.rs` @
-/// `self.start_scout(listen, autoconnect, addr, ifaces).await?;`): the answer to a Scout for its
-/// role where `scouting/multicast/listen` says so, and the faces to the nodes its scouting finds
-/// where it autoconnects.
+/// What a session finds over the host's sockets for its life, as zenoh's runtime starts it beside
+/// the session's open (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `self.start_scout(listen, autoconnect, addr, ifaces).await?;`): the faces to the nodes its
+/// scouting finds where it autoconnects. Its answer to a Scout is the session's own read's
+/// (`scout-answer`), which the open binds.
 #[cfg(feature = "peer")]
 mod scouted {
     use core::time::Duration;
     use std::time::Instant;
 
     use wz_capi_coop::scout::autoconnect::{AutoconnectSockets, Connecting};
-    use wz_capi_coop::scout::responder::{Answering, ResponderSockets};
     use wz_capi_port::{ScoutAsk, SessionDrive};
     use wz_open_plan::open_plan::OpenPlan;
     use wz_open_plan::scouting_plan::ScoutingPlan;
@@ -954,28 +953,23 @@ mod scouted {
         }
     }
 
-    /// The threads a session answers and connects on, each holding the session's engine until it
-    /// is dropped or the session is closed.
+    /// The thread a session connects on, holding the session's engine until it is dropped or the
+    /// session is closed.
     pub(super) struct Scouted {
-        _answering: Option<Answering>,
         _connecting: Option<Connecting>,
     }
 
     /// Start what `plan` states for the session `engine` holds, under `policy`, and hold the
-    /// open for its window. A group socket that cannot be bound, or a thread the system refuses,
-    /// fails the open, as zenoh's open fails on a scouting socket it cannot bind; no interface to
-    /// answer by answers nobody, as zenoh's does.
+    /// open for its window. A thread the system refuses fails the open, as zenoh's open fails on a
+    /// scouting socket it cannot bind.
     pub(super) fn start(
         plan: ScoutedPlan,
         policy: &SessionPolicy,
         engine: &EngineHold,
     ) -> Result<Scouted, NotOpened> {
-        let (answering, connecting) = match plan.scouting {
-            Some(scouting) => (
-                answering(&scouting, plan.role, engine)?,
-                connecting(scouting, plan.role, policy, plan.open_wait, engine)?,
-            ),
-            None => (None, None),
+        let connecting = match plan.scouting {
+            Some(scouting) => connecting(scouting, plan.role, policy, plan.open_wait, engine)?,
+            None => None,
         };
         match (plan.router_hold, plan.window) {
             (Some(hold), _) => std::thread::sleep(hold),
@@ -988,7 +982,6 @@ mod scouted {
             (None, None) => {}
         }
         Ok(Scouted {
-            _answering: answering,
             _connecting: connecting,
         })
     }
@@ -1000,26 +993,6 @@ mod scouted {
     /// endpoint `behind` is among those reached.
     fn started(behind: &[usize], engine: &EngineHold) -> bool {
         engine.faces_up() > 0 && behind.iter().all(|row| engine.endpoint_up(*row))
-    }
-
-    /// The answer to a Scout for `role`, where `scouting/multicast/listen` says so.
-    fn answering(
-        scouting: &ScoutingPlan,
-        role: WhatAmI,
-        engine: &EngineHold,
-    ) -> Result<Option<Answering>, NotOpened> {
-        if !scouting.answers {
-            return Ok(None);
-        }
-        ResponderSockets::<host::Multicast>::open(
-            scouting.group,
-            scouting.port,
-            scouting.interface.as_deref(),
-        )
-        .map_err(|_| NotOpened::Scouting)?
-        .map(|sockets| Answering::start(sockets, role, engine.clone()))
-        .transpose()
-        .map_err(|_| NotOpened::Scouting)
     }
 
     /// The faces to the nodes the scouting finds that its autoconnect admits, for a node that
@@ -1529,8 +1502,8 @@ mod tests {
     /// A peer that scouts finds the peer that answers its Scout and connects to it at the port it
     /// listens on, as zenoh's peer autoconnects, and its open, which states nothing to dial,
     /// returns once that node is reached, well within `scouting/delay`: the found peer answers
-    /// and does not scout, the finding one scouts and answers nobody, and the group is a loopback
-    /// address of the test's, so no multicast route is needed. The CONTROL is a peer whose
+    /// and does not scout, the finding one scouts and answers nobody, and the group is one of the
+    /// test's, heard on the loopback interface. The CONTROL is a peer whose
     /// autoconnect names only routers: it finds nobody it connects to and its open waits the delay
     /// out. Turned red by a peer that answers no Scout, one that connects to nothing it finds, or
     /// an open that returns before its start condition or its delay.
@@ -1542,7 +1515,7 @@ mod tests {
         use wz_session_core::credential_identity::canonical_zid;
 
         let group = format!(
-            "\"127.0.0.1:{}\"",
+            "\"239.255.77.36:{}\"",
             wz_runtime_tokio_test_support::free_port()
         );
         let peer = |zid: &str, scouts: &str, answers: &str, delay: &str| {

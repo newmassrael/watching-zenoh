@@ -197,7 +197,6 @@ peer = [
     "wz-capi-coop?/listen",
     "wz-capi-coop?/udp-listen",
     "wz-capi-coop?/scout-answer",
-    "wz-capi-coop?/scout-responder",
     "wz-capi-coop?/scout-autoconnect",
 ]
 # A `udp/` endpoint to dial; `scout` implies it, the scouting group being a UDP one. Each engine

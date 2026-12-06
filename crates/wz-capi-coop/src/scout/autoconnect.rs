@@ -8,8 +8,8 @@
 //! with the period doubling to its most; whom to connect to is the caller's to say (an ABI reads it
 //! from its plan); the face is the engine's own beside the dial role's
 //! (`CoopEngine::attach_face`), so the node is reached as one the session dialled. The answering
-//! end is [`super::responder`]. zenoh-pico connects to no node it scouts, so its ABI leaves this
-//! off.
+//! end is the session's own read (`crate::scout_answer`). zenoh-pico connects to no node it
+//! scouts, so its ABI leaves this off.
 
 use core::time::Duration;
 use std::sync::atomic::{AtomicBool, Ordering};

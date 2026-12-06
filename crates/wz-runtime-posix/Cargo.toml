@@ -130,10 +130,6 @@ host-multicast = ["alloc"]
 # asker, and asks itself when no interface could be asked on. Without it a window has its ask
 # sockets alone. Read only with `host-multicast`, which holds the window.
 scout-group-socket = []
-# The socket a scouting responder hears its group on (`multicast::bind_responder_group`), joined
-# on each interface it answers on as zenoh's responder socket is. zenoh-pico answers no Scout, so
-# its builds leave it off. Read only with `host-multicast`.
-scout-responder = ["host-multicast"]
 # The host's serial lines as the lines of the cooperative engine's `serial/` links (`serial`:
 # `PosixSerialLine`, a tty set as zenoh-pico's POSIX tty sets one, on Linux, Android and macOS;
 # `windows::serial::WindowsSerialLine`, a COM port set the same way, on Windows). The heap

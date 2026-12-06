@@ -294,12 +294,6 @@ scout = ["scout-datagram", "dep:wz-runtime-posix"]
 # asks once and hands its Hellos over after the window, so its ABI leaves this off. It sleeps the
 # calling thread between windows, which takes `std`.
 scout-survey = ["scout", "std"]
-# The answering end of scouting (`scout::responder`): a session answers a Scout for its role with a
-# Hello naming its zid and where it listens, on the group socket and the reply sockets zenoh's
-# runtime opens, from a thread of its own, as zenoh's runtime answers for a router, a peer and a
-# client whose `scouting/multicast/listen` is on. zenoh-pico answers no Scout, so its ABI leaves it
-# off. The host's addresses an unspecified listener stands for are `wz-host-net`'s reading.
-scout-responder = ["scout-survey", "wz-runtime-posix/scout-responder", "dep:wz-host-net"]
 # A session's autoconnect (`scout::autoconnect`): for its life it scouts for the roles its ABI
 # names and opens a face beside the dial role's to each node that answers and is admitted, as
 # zenoh's runtime connects a peer to the nodes it scouts. The faces are the listening role's
