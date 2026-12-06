@@ -189,6 +189,13 @@ pub mod ws_link;
 #[cfg(all(feature = "unixpipe", not(feature = "session-slot")))]
 pub mod unixpipe_link;
 
+// The session's link over a Unix-domain stream socket on this host: the sockets a platform
+// connects and listens on ([`unixsock_link::UnixsockOpen`], [`unixsock_link::UnixSocket`]) under
+// the stream link's framing, and the stack that opens it beside another's
+// ([`unixsock_link::UnixsockLinks`]).
+#[cfg(all(feature = "unixsock-stream", not(feature = "session-slot")))]
+pub mod unixsock_link;
+
 // The session's link over a QUIC connection: the connections a host makes
 // ([`quic_link::QuicOpen`]) under the stream link's framing, each frame written where its priority
 // goes, and the stack that opens it beside another's ([`quic_link::QuicLinks`]).

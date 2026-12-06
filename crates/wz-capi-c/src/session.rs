@@ -28,6 +28,8 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_ENULL, Z_OK};
 mod coop_engine;
 #[cfg(feature = "os-host")]
 use coop_engine as engine;
+#[cfg(all(feature = "os-host", feature = "scout"))]
+pub(crate) use coop_engine::survey;
 #[cfg(feature = "os-host")]
 pub(crate) use coop_engine::{own_publication, Engine, EngineHold, SessionHandle};
 /// The link schemes a session of this build opens a link of, as its engine carries them.
