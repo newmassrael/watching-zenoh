@@ -3499,11 +3499,12 @@ mod heap_past_the_budget {
     }
 }
 
-/// A chain of fragments its link cuts, on a queue that does not credit its fragments (the
-/// `tx-fragment-credit` policy off, or a build without it): nothing more of the chain leaves, as
-/// zenoh-pico's chain ends at the fragment whose write failed, and the next frame of the conduit
-/// carries the sequence number of the fragment that did not leave, so the reliable ring has no
-/// gap. Under the policy the cut chain ends with its stop fragment.
+/// A chain of fragments its link cuts once its first fragment left: where the build carries the
+/// stop fragment (`tx-fragment-credit`) the chain ends with it, whatever the queue's policy, as
+/// zenoh's queue ends every chain it cuts; a build without it ends the chain at the fragment that
+/// did not leave, as zenoh-pico's does. A fragment no slot is lent for is not sent, nor is a stop
+/// in its place, and the next frame of the conduit carries its sequence number, so the reliable
+/// ring has no gap.
 #[cfg(all(
     feature = "tx-lend-only",
     feature = "codec-push",
@@ -3668,11 +3669,12 @@ mod chain_cut_without_a_stop_fragment {
         budget.saturating_mul(2)
     }
 
-    /// A chain whose link has no room after its first fragment ends there: the put is the
-    /// congestion drop a droppable message is, nothing follows the first fragment, and the next
-    /// frame carries the sequence number the second fragment would have had. Turned red by a stop
-    /// fragment written on this queue (a frame between the two), or by the cut fragment's number
+    /// In a build without the stop fragment, a chain whose link has no room after its first
+    /// fragment ends there: the put is the congestion drop a droppable message is, nothing follows
+    /// the first fragment, and the next frame carries the sequence number the second fragment
+    /// would have had. Turned red by a frame between the two, or by the cut fragment's number
     /// spent (the next frame on SN 2).
+    #[cfg(not(feature = "tx-fragment-credit"))]
     #[test]
     fn a_chain_cut_for_room_ends_where_it_was_cut() {
         let link = CuttingLink::new(1, usize::MAX);
@@ -3700,37 +3702,39 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
-    /// The same cut on a queue that credits its fragments ends the chain with its stop fragment,
-    /// on the number the cut fragment would have had, and the next frame takes the number after
-    /// it. Turned red by the stop fragment written whatever the queue says (the test above), or
-    /// by a queue that credits its fragments writing none (two frames held after the cut).
+    /// The same cut ends the chain with its stop fragment on a queue that credits its fragments
+    /// and on one that does not, on the number the cut fragment would have had, and the next
+    /// frame takes the number after it. Turned red by a stop fragment owed only under the credit
+    /// policy (one frame held after the cut, on the queue that does not credit).
     #[cfg(feature = "tx-fragment-credit")]
     #[test]
-    fn a_chain_cut_under_the_credit_ends_with_its_stop_fragment() {
-        let link = CuttingLink::new(1, usize::MAX);
-        let actions = session_crediting(&link, true);
-        let long = chain_len(&actions);
-        assert_eq!(
-            put(&actions, long),
-            Some(Ok(())),
-            "a droppable chain cut for room is dropped, not refused"
-        );
-        assert_eq!(
-            link.held(),
-            2,
-            "the first fragment and the stop fragment left"
-        );
-        link.free();
-        assert_eq!(put(&actions, 1), Some(Ok(())));
-        let sent = link.sent.lock().expect("the sends");
-        assert_eq!(sent.len(), 3);
-        // The second byte of a frame or a fragment is its SN while it is below 128.
-        assert_eq!(sent[0][1], 0, "the first fragment carries SN 0");
-        assert_eq!(
-            sent[1][1], 1,
-            "the stop fragment carries the cut fragment's SN"
-        );
-        assert_eq!(sent[2][1], 2, "the next frame carries the SN after it");
+    fn a_chain_cut_for_room_ends_with_its_stop_fragment_whatever_the_credit() {
+        for credits in [false, true] {
+            let link = CuttingLink::new(1, usize::MAX);
+            let actions = session_crediting(&link, credits);
+            let long = chain_len(&actions);
+            assert_eq!(
+                put(&actions, long),
+                Some(Ok(())),
+                "a droppable chain cut for room is dropped, not refused"
+            );
+            assert_eq!(
+                link.held(),
+                2,
+                "the first fragment and the stop fragment left (credits {credits})"
+            );
+            link.free();
+            assert_eq!(put(&actions, 1), Some(Ok(())));
+            let sent = link.sent.lock().expect("the sends");
+            assert_eq!(sent.len(), 3);
+            // The second byte of a frame or a fragment is its SN while it is below 128.
+            assert_eq!(sent[0][1], 0, "the first fragment carries SN 0");
+            assert_eq!(
+                sent[1][1], 1,
+                "the stop fragment carries the cut fragment's SN"
+            );
+            assert_eq!(sent[2][1], 2, "the next frame carries the SN after it");
+        }
     }
 
     /// A spent fragment budget refuses a chain on a queue that credits its fragments, before any
@@ -3765,8 +3769,8 @@ mod chain_cut_without_a_stop_fragment {
     /// A chain whose link lends no slot for its second fragment ends there: the put is refused
     /// for want of a slot, nothing follows the first fragment, and the number the second fragment
     /// took is not taken, so the next frame carries it. Turned red by a chain that mints a
-    /// fragment's number before its slot is lent (the next frame on SN 2), or by a stop fragment
-    /// written on this queue.
+    /// fragment's number before its slot is lent, or a stop no slot was lent for that takes one
+    /// (the next frame on SN 2), or by a stop fragment written with no slot.
     #[test]
     fn a_chain_cut_for_want_of_a_slot_gives_the_cut_fragments_number_back() {
         let link = CuttingLink::new(usize::MAX, 1);
