@@ -1825,29 +1825,30 @@ jobs:
   # SHARDED (run 39295676896). One job read `elapsed 1783s of 1800s budget (99%)`
   # and failed its margin step with every gate in it green, 21 of its 26 minutes
   # being the census (`-- --list` of every crate twice; wz-runtime-tokio alone is
-  # nine). The census is a matrix, and every crate is examined by exactly one
+  # nine). The census is a matrix, and every unit of it is listed by exactly one
   # shard; the builds are the `nondefault-builds` job's.
   #
-  # SIX SHARDS, DEALT BY COST. `census_shard_plan.py` deals the members by
-  # measured cost (`c1cn_census_weights.tsv`). The count is the least that keeps
-  # the heaviest shard inside the budget on a runner a third slower than the one
-  # measured, once the job's own setup is added (about 270 s, run 47129797247:
-  # 1,659 s elapsed for 1,387 s of census in shard 0). Run 47129797247 and the
-  # runs before it read the census at about 5,770 s, three members alone at
-  # 1,098 s (wz-capi-coop), 1,045 s or more (wz-session-core) and 963 s
-  # (wz-capi-pico); three shards of it were cancelled at 100 percent. Five
-  # balanced shards hold about 1,159 s each, 1,815 s on that slower runner; six
-  # hold at most 1,098 s, wz-capi-coop alone, 1,734 s. A member is never split,
-  # so once one member alone passes about 1,150 s no shard count helps: that is
-  # its legs' cost to cut, not a budget to raise.
+  # DEALT BY COST, IN UNITS. `census_shard_plan.py --units` deals the census's
+  # units by measured cost (`c1cn_census_weights.tsv`): a member's population,
+  # and each set of its legs that name one feature set (one build). It used to
+  # deal whole members, and run 47633449680 read two of them past what a job
+  # holds alone: wz-capi-coop and wz-capi-pico, each the only member of its
+  # shard, were cancelled at the timeout after 1,625 s and 1,584 s of census.
+  # Measured there, the census is at least 8,076 s. The count is the least that
+  # keeps the heaviest shard inside the budget on a runner a third slower than
+  # the one measured, once the job's own setup is added (about 270 s, run
+  # 47129797247): 1,147 s of census a shard at most, so eight. A shard LISTS its
+  # units and judges nothing, since a member's units may lie in two shards; the
+  # verdict is `nondefault-census-join`'s, below.
   #
   # DROP-PROOF INVARIANT (the footprint job's, co-located on purpose): `shard`
   # MUST list exactly [0 .. WZ_CENSUS_SHARDS-1]. The census asserts SHARD <
   # SHARDS but cannot see a missing shard, and a missing shard is a set of
-  # crates no longer examined while everything stays green. Change the list and
+  # units no longer listed. The join names any unit that did not reach it, and
+  # `c1cn_part_binding.py` holds the join to the shards. Change the list and
   # the count together.
   nondefault:
-    name: non-default feature compile + census (Layer C1cn, shard ${{ matrix.shard }}/6)
+    name: non-default feature compile + census (Layer C1cn, shard ${{ matrix.shard }}/8)
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1855,10 +1856,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     env:
-      WZ_CENSUS_SHARDS: "6"
+      WZ_CENSUS_SHARDS: "8"
       WZ_CENSUS_SHARD: ${{ matrix.shard }}
+      # Where this shard writes the units it lists, handed to the join below.
+      WZ_CENSUS_OUT: census-units
       # The census slice only: the builds of this layer are the next job's
       # (`nondefault-builds`), and `scripts/lib/c1cn_part_binding.py` holds the
       # two together.
@@ -1966,6 +1969,18 @@ jobs:
         # which asks whether anything RUNS the code the half above compiles.
         run: bash scripts/run-ci.sh --layer C1cn
 
+      - name: Hand this shard's census units to the join
+        # `always()`: a shard whose census failed or was cancelled still hands
+        # on every unit it finished, so the join names only the units truly
+        # missing. A unit cut off midway has no `status` and counts as missing.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: c1cn-census-units-${{ matrix.shard }}
+          path: census-units/
+          if-no-files-found: ignore
+          retention-days: 1
+
       - name: Budget margin — this job's own clock
         # The floor is 20, not `ci`'s 30: a job holding ONE lane is exactly the
         # case the floor exists to catch, and if C1cn ever shrinks back under a
@@ -1973,6 +1988,52 @@ jobs:
         # it. The alarm stays 90 for the reason the `ci` copy gives.
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
+
+  # ─────────────────────────────────────────────────────────────────
+  # The VERDICT of the census, joined from its shards. A shard lists units (a
+  # member's population, a set of its legs) and judges nothing, because one
+  # member's units may lie in two shards; this job gathers every shard's units
+  # and judges each member whole (`nondefault-tests-gate.sh --census-join`).
+  # `always()`: a shard that failed or was cancelled still hands on what it
+  # finished, and the join names every unit that did not arrive and fails, so
+  # a unit nobody listed is never read as a pass. It reads files and builds
+  # nothing: no toolchain, no cache, no submodules. What it adds to the run is
+  # its own start after the last shard ends (a runner, the checkout and the
+  # artifact download), expected under a minute and not yet measured.
+  # `scripts/lib/c1cn_part_binding.py` holds it to the shards.
+  nondefault-census-join:
+    name: census verdict (Layer C1cn, the join of the census shards)
+    needs: nondefault
+    if: always()
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    env:
+      WZ_C1CN_PART: join
+      WZ_CENSUS_JOIN_DIR: census-units
+    steps:
+      - name: Budget stamp — start this job's own clock
+        run: date +%s > "$RUNNER_TEMP/wz_job_start"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Gather every census shard's units
+        # A shard that handed on nothing leaves no artifact; the join then names
+        # its units as missing, which is the verdict, so a download that finds
+        # fewer artifacts than shards is not this step's failure.
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: c1cn-census-units-*
+          path: census-units
+          merge-multiple: true
+
+      - name: Layer C1cn — the census verdict over every shard's units
+        run: bash scripts/run-ci.sh --layer C1cn
+
+      - name: Budget margin — this job's own clock
+        if: always()
+        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 600 90 20 '${{ job.status }}'
 
   # ─────────────────────────────────────────────────────────────────
   # The BUILDS of Layer C1cn, peeled off its last census shard. On run 40429162789

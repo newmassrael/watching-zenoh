@@ -1,9 +1,12 @@
-# Census cost of each Layer C1cn member, in seconds on a hosted runner.
-# Read by census_shard_plan.py to deal the members to the census shards. The weights decide
-# balance only: a member with no row is planned at the median, and a row for a crate that is no
-# member is ignored. Both are named on the census job's stderr.
+# Census cost in seconds on a hosted runner, read by census_shard_plan.py --units to deal the
+# census's units to its shards. A row is a crate (its whole census), `<crate>:population` (its
+# listings at default features and with every feature) or a leg's name (--list-legs). A unit
+# weighs the sum of its keys' rows; a key with no row takes its crate's row over the crate's
+# number of keys, and a crate with no row the median of the crate rows. The weights decide
+# balance only, and what they do not cover is named on the census job's stderr. The census prints
+# `(Ns)` after each population and each leg, which the key rows are added from.
 #
-# Source: run 47633449680 (0ca30c09ff), the `(Ns)` the census printed after each member. A
+# The crate rows below were read before the census had units. Source: run 47633449680 (0ca30c09ff), the `(Ns)` the census printed after each member. A
 # member whose census failed printed no figure; its row is the time from the member before it
 # to the member after it ("interval"), which a failure that stops early makes short. A member
 # that no shard of that run reached keeps the row of the run it names. wz-capi-coop and
@@ -12,7 +15,6 @@
 #
 # crate                        seconds
 lwip-sys                         8
-wz                               0   # excluded from all-features
 wz-admin                        57
 wz-ap-demo                     145
 wz-app-frame                    30
