@@ -21,16 +21,18 @@
 //! A client's hat holds no graph, so a client answers no `linkstate` leg, as upstream's
 //! (@ `.filter(|(_, hat)| hat.mode().is_peer() || hat.mode().is_router())`); a peer's hat
 //! without gossip answers `graph {}` (`zenoh/src/net/routing/hat/peer/mod.rs` @
-//! `.unwrap_or_else(|| "graph {}".to_string())`). The plugins and a router's routes are not answered:
-//! this engine runs no plugin and is no router. The members of a group are left out of the entity
-//! legs: what they declared is held by the group, which the legs do not read yet.
+//! `.unwrap_or_else(|| "graph {}".to_string())`). The plugins are the ones the session states it
+//! hosts at each query ([`AdminStated`]), listed where `wz-admin` is built with its plugin legs
+//! and `null` where it is not, as upstream's root is without its `plugins` feature; a router's
+//! routes are not answered: this engine is no router. The members of a group are left out of the
+//! entity legs: what they declared is held by the group, which the legs do not read yet.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use wz_admin::adminspace::{
     admin_queryable_key, answer_admin_query, answer_router_admin_query, denied_read_diagnostic,
-    AdminAnswerCtx, AdminAnswerOutcome, AdminLink, AdminMulticastPeer, AdminRouterCtx,
+    AdminAnswerCtx, AdminAnswerOutcome, AdminLink, AdminMulticastPeer, AdminPlugin, AdminRouterCtx,
     AdminSession,
 };
 use wz_capi_port::{EngineCallbacks, QueryRow, SessionApi};
@@ -51,11 +53,12 @@ pub const COMPLETE: bool = wz_admin::adminspace::ADMIN_QUERYABLE_COMPLETE;
 const NORTH: &str = "north";
 
 /// What a session's configuration states of its space when a query is answered: whether the space
-/// answers at all, and the metadata and the document its answers report. The open states it once
-/// ([`AdminSpace::new`]); a host whose configuration the space's own `config/**` writes change
-/// states it at each query ([`AdminSpace::answer_stated`]), as upstream's runtime reads the
-/// configuration there (`zenoh/src/net/runtime/adminspace.rs` @
-/// `if !query_handler.permissions.read`).
+/// answers at all, the metadata and the document its answers report, and the plugins the session
+/// hosts, which the root lists and whose own legs are answered under `plugins/` and
+/// `status/plugins/`. The open states it once ([`AdminSpace::new`]); a host whose configuration
+/// the space's own `config/**` writes change states it at each query
+/// ([`AdminSpace::answer_stated`]), as upstream's runtime reads the configuration there
+/// (`zenoh/src/net/runtime/adminspace.rs` @ `if !query_handler.permissions.read`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AdminStated<'a> {
     /// `adminspace/permissions/read`: whether a query is answered with anything but the final.
@@ -64,6 +67,8 @@ pub struct AdminStated<'a> {
     pub metadata_json: &'a str,
     /// The document the `config` leg reports, as JSON.
     pub config_json: &'a str,
+    /// The plugins the session hosts, none for a session that hosts none.
+    pub plugins: &'a [AdminPlugin],
 }
 
 /// One session's admin space: who the session is and what its open stated of the space.
