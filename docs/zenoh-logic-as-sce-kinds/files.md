@@ -172,6 +172,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/timestamp.rs` | S8 | |
 | `crates/wz-capi-c/src/zenoh_ext.rs` | S8 | |
 | `crates/wz-capi-c/src/zid.rs` | S8 | |
+| `crates/wz-capi-coop/src/admin_space.rs` | S7 | |
+| `crates/wz-capi-coop/src/admin_space/entities.rs` | S7 | |
+| `crates/wz-capi-coop/src/advertised.rs` | S7 | |
 | `crates/wz-capi-coop/src/arena.rs` | S7 | |
 | `crates/wz-capi-coop/src/calls.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine.rs` | S7 | |
@@ -208,6 +211,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/replay.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/replies.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/room_wait.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/router_role.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/seat.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/state_places.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/told.rs` | S7 | |
@@ -237,6 +241,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/compression.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_serial.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_unixpipe.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/router_role.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/rsa_identity.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/user_password.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena_host.rs` | excluded: test | Test-only file by its name. |
@@ -657,6 +662,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/future_interest.rs` | S4 | |
 | `crates/wz-router-core/src/gossip.rs` | S4 | |
 | `crates/wz-router-core/src/hash.rs` | S4 | |
+| `crates/wz-router-core/src/host_router.rs` | S4 | |
 | `crates/wz-router-core/src/interceptor/access_control.rs` | S4 | |
 | `crates/wz-router-core/src/interceptor/downsampling.rs` | S4 | |
 | `crates/wz-router-core/src/interceptor/keyexpr.rs` | S4 | |
@@ -677,6 +683,30 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/persistent_map.rs` | S5 | |
 | `crates/wz-router-core/src/route_cache.rs` | S4 | |
 | `crates/wz-router-core/src/router_engine.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/brokered_interest.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/client_hat_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/declaration_ids.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/egress.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/egress_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/face_rates.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/face_runtime.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/face_table.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/face_watch_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/held_route.rs` | S10 | |
+| `crates/wz-router-core/src/router_forward/local_publish.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/peer_differential_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/peer_network_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/policy_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/routing_spans.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/shed.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/shed_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/table_sharing_pair_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/table_sharing_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/tables.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/tables_cell.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/test_engine.rs` | excluded: test | The engine the router's own unit tests run it on, compiled only under `#[cfg(test)]` (`router_forward.rs:421-422`). |
+| `crates/wz-router-core/src/router_forward/test_session.rs` | excluded: test | The sessions the router's own unit tests hand it as faces, compiled only under `#[cfg(test)]` (`router_forward.rs:423-424`). |
 | `crates/wz-router-core/src/router_inbound.rs` | S4 | |
 | `crates/wz-router-core/src/router_locks.rs` | S4 | |
 | `crates/wz-router-core/src/routing_region.rs` | S4 | |
@@ -865,35 +895,12 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/reply.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/resource_snapshot_host.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/retry_period.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/router_forward.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/router_forward/brokered_interest.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/router_forward/client_hat_tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-runtime-tokio/src/router_forward/declaration_ids.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/router_forward/egress.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/router_forward/egress_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/router_forward/engine_face.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/router_forward/face_forwarder.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/router_forward/face_rates.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/router_forward/face_runtime.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/router_forward/face_table.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/router_forward/face_watch_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/router_forward/fanout_io_tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-runtime-tokio/src/router_forward/held_route.rs` | S10 | |
 | `crates/wz-runtime-tokio/src/router_forward/joined_link_tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-runtime-tokio/src/router_forward/local_publish.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/router_forward/peer_differential_tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-runtime-tokio/src/router_forward/peer_network_tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-runtime-tokio/src/router_forward/policy_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-runtime-tokio/src/router_forward/mod.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/router_forward/router_engine.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/router_forward/routing_spans.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/router_forward/shed.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/router_forward/shed_tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-runtime-tokio/src/router_forward/table_sharing_pair_tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-runtime-tokio/src/router_forward/table_sharing_tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-runtime-tokio/src/router_forward/tables.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/router_forward/tables_cell.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/router_forward/test_engine.rs` | excluded: test | The engine the router's own unit tests run it on, compiled only under `#[cfg(test)]` (`router_forward.rs:404-405`). |
-| `crates/wz-runtime-tokio/src/router_forward/test_session.rs` | excluded: test | The sessions the router's own unit tests hand it as faces, compiled only under `#[cfg(test)]` (`router_forward.rs:406-407`). |
 | `crates/wz-runtime-tokio/src/routing_policy.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/runtime_impl.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/runtime_pool.rs` | S5 | |
@@ -1704,6 +1711,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/selector.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/coop_engine.rs` | S6 | |
+| `crates/wz-zenoh/src/api/session/port_glue.rs` | S6 | |
+| `crates/wz-zenoh/src/api/session/query_glue.rs` | S6 | |
 | `crates/wz-zenoh/src/api/shm.rs` | S6 | |
 | `crates/wz-zenoh/src/api/subscriber.rs` | S6 | |
 | `crates/wz-zenoh/src/api/timestamp_stack.rs` | S6 | |

@@ -5503,11 +5503,12 @@ mod user_password;
 // The public-key authentication a session's links run, and the peers it refuses.
 #[cfg(feature = "auth-pubkey")]
 mod rsa_identity;
-// The multilink extension a session's links run when it holds more than one link to a peer.
-#[cfg(feature = "transport-multilink")]
+// The multilink extension a session's links run when it holds more than one link to a peer, which
+// a build with the router role refuses (`OpenError::RouterMultiLink`).
+#[cfg(all(feature = "transport-multilink", not(feature = "router")))]
 mod multilink_offer;
 // A second link to a peer a face is up to, joining that face or refused.
-#[cfg(feature = "transport-multilink")]
+#[cfg(wz_face_joins)]
 mod multilink_join;
 // The access control of the session's faces, judging what each face's peer sends and what each
 // link sends.
@@ -5538,6 +5539,9 @@ mod get;
 // A peer's gossip: two peers that each dial a third come to hold a face to each other.
 #[cfg(feature = "gossip")]
 mod gossip;
+// The router role: the engine's router over two faces routes a put one reads to the other.
+#[cfg(feature = "router")]
+mod router_role;
 // A peer found by the engine's own scout over the host's loopback multicast.
 #[cfg(feature = "scout-answer")]
 mod scout_answer;
@@ -5729,7 +5733,11 @@ fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_lock
             target_has_atomic = "8",
             target_has_atomic = "64"
         ));
-    let face_joins = cfg!(all(feature = "transport-multilink", feature = "listen"));
+    let face_joins = cfg!(all(
+        feature = "transport-multilink",
+        feature = "listen",
+        not(feature = "router")
+    ));
     assert_eq!(cfg!(wz_face_joins), face_joins);
     let one_lock = cfg!(feature = "threads") && (!face_locks || face_joins);
     assert_eq!(cfg!(wz_one_lock), one_lock);
