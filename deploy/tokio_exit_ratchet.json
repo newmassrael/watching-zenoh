@@ -24,11 +24,8 @@
       "wz-integration-tests": [
         "dev"
       ],
-      "wz-mesh-client": [
-        "normal"
-      ],
       "wz-rest": [
-        "normal"
+        "dev"
       ],
       "wz-runtime-tokio-multicast-tests": [
         "dev"
@@ -50,11 +47,10 @@
       "activate": [
         "default",
         "engine-tokio",
-        "gossip",
-        "multicast-transport",
         "router-node"
       ],
       "forward": [
+        "accept-pending-close",
         "advanced",
         "advanced-periodic-at-declare",
         "auth_pubkey",
@@ -63,6 +59,7 @@
         "config-verdict",
         "e2e-sender",
         "event-ring",
+        "gossip",
         "group",
         "identity-make",
         "interceptors",
@@ -71,10 +68,12 @@
         "lease-expiry-close",
         "lifecycle-doors",
         "link-udp",
+        "listen-in-background",
         "liveliness",
         "liveliness-get",
         "local-queryable",
         "local-subscriber",
+        "multicast-transport",
         "peer",
         "query",
         "queryable",

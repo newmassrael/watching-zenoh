@@ -417,6 +417,15 @@ alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
+[commands.pico-parity-c-engines]
+run = "bash scripts/pico-compare.sh parity c-engines 24"
+alone = true
+alone_uncovered = { wait_s = 900 }
+alone_quiet_within = "15m"
+alone_on_starve = "retry"
+alone_starve_backoff = "15m"
+alone_starve_cycles = 4
+
 [commands.pico-parity-rust]
 run = "bash scripts/pico-compare.sh parity rust 24"
 alone = true
@@ -675,3 +684,92 @@ window_max     = 1
 [land.merge.atomic-store]
 paths  = ["docs/.atomic/workspace.atomic.json"]
 driver = "python3 scripts/lib/atomic_store_merge.py %O %A %B %P"
+
+# THE TOKIO EXIT RATCHET TABLE IS MERGED BY ITS ROWS (bx RFC 0024, 4.5b). Two items that each move
+# rows of deploy/tokio_exit_ratchet.json meet there as a text conflict though no row conflicts.
+# scripts/lib/tokio_exit_ratchet.py --merge merges each list of rows as a set, (ours | theirs) less
+# what either side removed, and refuses a scalar both sides changed differently, which returns the
+# item as a conflict. It does not write the table again from the merged manifests: that would take
+# in, unseen, every row they grew. Its --check, the tokio_exit_ratchet leg of scripts/run-ci.sh,
+# judges the merged table against the merged manifests, and a row either side lost or gained in
+# the merge fails there, where review reads it.
+# .gitattributes names the same driver as `wz-ratchet-table` for a session's own clone; the
+# integrator's `info/attributes` line, which bx writes from this section, outranks it.
+[land.merge.ratchet-table]
+paths  = ["deploy/tokio_exit_ratchet.json"]
+driver = "python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B"
+
+# THE LEG AND OFF-AXIS REGISTRIES ARE MERGED BY THEIR ROWS. The legs of the non-default tests gate
+# and the census's off-axis rows were the most common shared text two items met in at landing. They
+# are row tables (scripts/lib/row_table.py): one fact a line under a key, a leg's tokens and a
+# package's features rows of their own. --merge merges the three copies key by key, keeps the notes
+# both sides added above one row, and refuses a row both sides changed differently, which returns
+# the item as a conflict; the merged rows are read as the table at %P is read, so a token left
+# without its leg is refused there too. What a merge cannot judge (a feature the merged manifests
+# no longer declare) the legs' and the census's own checks judge on the merged tree. The replay of
+# the merges that met in the two tables before they were rows is the driver's --selftest.
+# .gitattributes names the same driver as `wz-row-table` for a session's own clone.
+[land.merge.row-tables]
+paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_rows.toml"]
+driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P"
+
+# THE DERIVED FILES ARE DERIVED AGAIN (scripts/lib/derived_merge.py). Every Cargo.lock and every file
+# scripts/lib/wz_config.py generates is a function of other files, and two items that each add a
+# dependency or a capability meet in it as a text conflict though their inputs merge. --merge merges
+# a lock by its packages, then has cargo resolve the merged tree's workspace from that lock with
+# --offline, and has the merged tree's wz_config.py --write write a generated file: the merged tree
+# is the one git merge-tree gives for the commit the merge names. A resolution that needs a crate
+# this machine has not downloaded is refused with the crate named ("offline resolution needs
+# <crate>"), which returns the item as a conflict; so is a lock both sides moved a package of to
+# other versions. The paths are listed one by one because a pattern here may not cover a path
+# another merge covers; --check, a leg of scripts/run-ci.sh, holds the list to the tracked locks and
+# the generated files, and .gitattributes names the same driver as `wz-derived` for a session's
+# own clone. The replay of history's lock merges is the driver's --selftest.
+[land.merge.derived]
+paths  = [
+    "configs/zenoh-c_defconfig",
+    "configs/zenoh-pico_defconfig",
+    "configs/zenoh_defconfig",
+    "conformance/differential-shm/Cargo.lock",
+    "conformance/differential/Cargo.lock",
+    "conformance/patch-control/Cargo.lock",
+    "conformance/patch-scenario/Cargo.lock",
+    "crates/Cargo.lock",
+    "crates/wz-conformance-build/src/items_generated.rs",
+    "crates/wz-conformance-build/statement_vectors.json",
+    "crates/wz-fuzz/Cargo.lock",
+    "crates/wz-host-sync/src/limits_generated.rs",
+    "crates/wz-session-core/src/caps_binding_generated.rs",
+    "crates/wz-session-core/src/caps_generated.rs",
+    "crates/wz-session-core/src/feature_bits_generated.rs",
+    "crates/wz-session-core/src/limits_generated.rs",
+    "crates/wz-session-core/src/policy_generated.rs",
+    "deploy/Kconfig",
+    "deploy/Kconfig.axes",
+    "deploy/Kconfig.capabilities",
+    "deploy/Kconfig.limits",
+    "deploy/Kconfig.policies",
+    "deploy/host-slot-node/Cargo.lock",
+    "deploy/mcu-admin-node/Cargo.lock",
+    "deploy/mcu-freertos-demo/Cargo.lock",
+    "deploy/mcu-link-noalloc-probe/Cargo.lock",
+    "deploy/mcu-multicast-e2e/Cargo.lock",
+    "deploy/mcu-noheap-probe/Cargo.lock",
+    "deploy/mcu-qemu-demo/Cargo.lock",
+    "deploy/mcu-session-acceptor/Cargo.lock",
+    "deploy/wz-config.schema.json",
+    "deploy/zephyr-admin-loopback/rust/Cargo.lock",
+    "deploy/zephyr-admin-node/Kconfig.axes",
+    "deploy/zephyr-admin-node/Kconfig.policies",
+    "deploy/zephyr-admin-node/rust/Cargo.lock",
+    "deploy/zephyr-admin-node/wz_axes.cmake",
+    "deploy/zephyr-app/rust/Cargo.lock",
+    "deploy/zephyr-capi-pico/rust/Cargo.lock",
+    "deploy/zephyr-pico-compare/rust/Cargo.lock",
+    "deploy/zephyr-tls-loopback/rust/Cargo.lock",
+    "examples/pinned-library/Cargo.lock",
+    "oracles/Cargo.lock",
+    "tools/wz-verify/Cargo.lock",
+    "xtask/Cargo.lock",
+]
+driver = "python3 scripts/lib/derived_merge.py --merge %O %A %B %P"

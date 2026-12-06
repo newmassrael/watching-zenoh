@@ -286,7 +286,7 @@ where
 /// deadline.
 #[cfg(feature = "reassembly")]
 impl<const MAX_PEERS: usize, G, W, const SLOTS: usize, const CAP: usize, S>
-    GroupChains<MAX_PEERS, G, W> for crate::face_rejoin::MemberRejoin<MAX_PEERS, SLOTS, CAP, S>
+    GroupChains<MAX_PEERS, G, W> for crate::face_rejoin::MemberRejoin<MAX_PEERS, SLOTS, CAP, S, G>
 where
     G: TableGrowth,
     W: WordCell,

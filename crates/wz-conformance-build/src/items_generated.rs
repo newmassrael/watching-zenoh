@@ -125,6 +125,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("tx-held-wait", &["core", "pico"]),
     ("dial-in-flight", &["core", "pico"]),
     ("dial-address-reader", &["core", "pico"]),
+    ("listen-in-background", &["core", "pico", "c"]),
+    ("accept-pending-close", &["core", "pico", "c"]),
     ("config-limits", &["core", "pico"]),
     ("interest-future", &["core", "pico", "c"]),
     ("interest-answer", &["core", "pico", "c"]),
@@ -135,6 +137,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("query-replies-with-final", &["core", "pico"]),
     ("multicast-send-hold", &["core", "pico"]),
     ("multicast-beside-unicast", &["core", "pico"]),
+    ("group-shared-port", &["core", "pico"]),
     ("udp-listen", &["core", "pico"]),
     ("link-admission", &["core", "pico"]),
     ("accept-cookie", &["core", "pico"]),
@@ -217,6 +220,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     ("HELD_SESSIONS", "WZ_LIMIT_HELD_SESSIONS", 4),
     ("CALLBACK_THREADS", "WZ_LIMIT_CALLBACK_THREADS", 8),
     ("ENGINE_ROWS", "WZ_LIMIT_ENGINE_ROWS", 256),
+    ("HOST_THREADS", "WZ_LIMIT_HOST_THREADS", 64),
     ("HELD_SAMPLES", "WZ_LIMIT_HELD_SAMPLES", 18),
     ("HELD_REPLIES", "WZ_LIMIT_HELD_REPLIES", 18),
     ("HELD_QUERIES", "WZ_LIMIT_HELD_QUERIES", 18),
@@ -515,7 +519,10 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
 pub const ZENOH_LIMITS_STATED_BY: &str = "DEP_WZ_SESSION_CORE_LIMITS_ZENOH";
 /// Each limit whose default is zenoh's own in a session core built for a zenoh preset: its
 /// environment name and that value.
-pub const ZENOH_LIMITS: &[(&str, u64)] = &[("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES", 65535)];
+pub const ZENOH_LIMITS: &[(&str, u64)] = &[
+    ("WZ_LIMIT_HOST_THREADS", 1024),
+    ("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES", 65535),
+];
 
 /// Each policy, the environment name a build states it by, the values it may take (`off`
 /// and `on` for a bool), and upstream's value, which a build that states none runs.
@@ -833,6 +840,18 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "listen-in-background",
+        "WZ_POLICY_LISTEN_IN_BACKGROUND",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "accept-pending-close",
+        "WZ_POLICY_ACCEPT_PENDING_CLOSE",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "query-replies-with-final",
         "WZ_POLICY_QUERY_REPLIES_WITH_FINAL",
         &["off", "on"],
@@ -896,6 +915,8 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_DIAL_ADDRESS_READER", "dial-address-reader"),
     ("WZ_POLICY_INTEREST_FUTURE", "interest-future"),
     ("WZ_POLICY_INTEREST_ANSWER", "interest-answer"),
+    ("WZ_POLICY_LISTEN_IN_BACKGROUND", "listen-in-background"),
+    ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "accept-pending-close"),
     (
         "WZ_POLICY_QUERY_REPLIES_WITH_FINAL",
         "query-replies-with-final",
@@ -927,6 +948,10 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_INTEREST_FUTURE", "zenoh", "on"),
     ("WZ_POLICY_INTEREST_ANSWER", "zenoh-c", "on"),
     ("WZ_POLICY_INTEREST_ANSWER", "zenoh", "on"),
+    ("WZ_POLICY_LISTEN_IN_BACKGROUND", "zenoh-c", "on"),
+    ("WZ_POLICY_LISTEN_IN_BACKGROUND", "zenoh", "on"),
+    ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh-c", "on"),
+    ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh", "on"),
 ];
 
 /// The features through which a pico build selects a policy after it; a build of the

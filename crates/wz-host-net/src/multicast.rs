@@ -278,6 +278,44 @@ impl Plan {
         Ok(())
     }
 
+    /// The datagrams a link of this plan keeps: those sent to its group or a `#join=` group, on
+    /// its interface where it names one the host's table resolves to exactly one index.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    ))]
+    fn destinations(&self) -> wz_dgram_dest::Destinations {
+        let only = |indices: Option<Vec<u32>>| match indices.as_deref() {
+            Some([index]) if *index != 0 => Some(*index),
+            _ => None,
+        };
+        match self {
+            Self::V4 {
+                group,
+                iface,
+                joins,
+            } => wz_dgram_dest::Destinations::of_groups(
+                std::iter::once(group).chain(joins).map(|g| IpAddr::V4(*g)),
+                iface.and_then(|address| {
+                    only(
+                        crate::link_interfaces::interface_indices_of_address(IpAddr::V4(address))
+                            .ok(),
+                    )
+                }),
+            ),
+            Self::V6 {
+                group,
+                iface,
+                joins,
+            } => wz_dgram_dest::Destinations::of_groups(
+                std::iter::once(group).chain(joins).map(|g| IpAddr::V6(*g)),
+                iface.filter(|index| *index != 0),
+            ),
+        }
+    }
+
     fn domain(&self) -> Domain {
         match self {
             Self::V4 { .. } => Domain::IPV4,
@@ -642,6 +680,17 @@ pub struct Bound {
     /// The group and port a datagram is sent to (`LinkDriver::send` writes here in the tokio
     /// runtime): the group itself.
     pub peer: SocketAddr,
+    /// For a LINK's joined socket on a host that tells each datagram's destination: what reads
+    /// them, and which datagrams the link keeps by them (its group and `#join=` groups, on its
+    /// interface), so a group that shares the port is not read as the link's own. `None` for a
+    /// scouting socket, a sender, and a host that tells none.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    ))]
+    pub told: Option<(wz_dgram_dest::Receiver, wz_dgram_dest::Destinations)>,
 }
 
 /// Make the socket that receives `group` on `port` (and sends to it): `SO_REUSEADDR` and, where it
@@ -699,6 +748,22 @@ pub fn bind_joined(
     // below), because the multicast interface chooses the egress path, not the local name.
     plan.pin_egress(&raw)?;
     raw.bind(&plan.rx_bind_addr(port, rx_bind).into())?;
+    // A link asks for each datagram's destination before it joins, so none of its group's
+    // datagrams is read without one.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    ))]
+    let told = match rx_bind {
+        RxBind::Wildcard => Some((
+            wz_dgram_dest::ask_destination(raw_socket(&raw), plan.domain() == Domain::IPV6)
+                .map_err(io::Error::from_raw_os_error)?,
+            plan.destinations(),
+        )),
+        RxBind::Group => None,
+    };
 
     // Every family-specific step stays on the `socket2` handle, so the two families share one
     // code path (tokio wraps neither the v6 hop limit nor the v6 egress interface).
@@ -713,7 +778,29 @@ pub fn bind_joined(
     Ok(Bound {
         socket: raw,
         peer: plan.peer(port),
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            windows
+        ))]
+        told,
     })
+}
+
+/// The socket as the host names it, for the reading of each datagram's destination.
+#[cfg(unix)]
+fn raw_socket(socket: &Socket) -> wz_dgram_dest::RawSocket {
+    use std::os::fd::AsRawFd;
+    socket.as_raw_fd()
+}
+
+/// The socket as the host names it, for the reading of each datagram's destination.
+#[cfg(windows)]
+fn raw_socket(socket: &Socket) -> wz_dgram_dest::RawSocket {
+    use std::os::windows::io::AsRawSocket;
+    // A `SOCKET` is the handle's own value.
+    socket.as_raw_socket() as wz_dgram_dest::RawSocket
 }
 
 /// Make a socket that only sends to `group` on `port`: an ephemeral local port (or `#bind=`), the
@@ -775,6 +862,13 @@ pub fn bind_sender(
     Ok(Bound {
         socket: raw,
         peer: plan.peer(port),
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            windows
+        ))]
+        told: None,
     })
 }
 

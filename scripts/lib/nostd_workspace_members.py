@@ -74,28 +74,33 @@ def enables_node(tree: str, node: str) -> bool:
     return False
 
 
-def found_members(members: list, tree=None, jobs: int = 0, reach: dict | None = None) -> list:
-    """The members whose own build switches on a feature the workspace graph cannot hold.
+def asked(member: str, target: str, reach: dict) -> bool:
+    """Whether `member`'s tree of `target` can hold anything: a target outside a member's closure
+    (`reach`, `closures`) has an empty tree, which no run is needed to say."""
+    return member not in reach or target in reach[member]
 
-    Each member's tree of each target is one cargo run of about a third of a second, and the
-    workspace asks for two hundred and more. A target outside a member's closure (`reach`, `closures`) has an empty tree, which
-    no run is needed to say; the rest are started side by side (`jobs` at once, at most 16: cargo
-    serializes much of each run, and more gained under a tenth). They are read in the order a
+
+def found_members(members: list, tree, reach: dict | None = None) -> list:
+    """The members whose own build switches on a feature the workspace graph cannot hold, each
+    member's tree of a target read with `tree(member, target)`. The trees are read in the order a
     run after another reads them, a target's tree only when the one before it found nothing, so
     the answer, and the failure that stops it, are that order's."""
-    tree = tree or member_tree
     reach = reach or {}
+    return [m for m in members
+            if any(enables_node(tree(m, target), node)
+                   for target, node in EXCLUSIVE if asked(m, target, reach))]
 
-    def asked(member: str, target: str):
-        return member not in reach or target in reach[member]
 
+def found_side_by_side(members: list, reach: dict, jobs: int = 0) -> list:
+    """`found_members` of cargo's trees, started side by side. Each member's tree of each target is
+    one cargo run of about a third of a second, and the workspace asks for two hundred and more,
+    so every tree a run in order could read is started at once (`jobs` at a time, at most 16:
+    cargo serializes much of each run, and more gained under a tenth) and read in that order."""
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=jobs or min(16, os.cpu_count() or 1))
     try:
-        trees = {(m, target): pool.submit(tree, m, target)
-                 for m in members for target, _ in EXCLUSIVE if asked(m, target)}
-        return [m for m in members
-                if any(enables_node(trees[(m, target)].result(), node)
-                       for target, node in EXCLUSIVE if asked(m, target))]
+        trees = {(m, target): pool.submit(member_tree, m, target)
+                 for m in members for target, _ in EXCLUSIVE if asked(m, target, reach)}
+        return found_members(members, lambda m, target: trees[(m, target)].result(), reach)
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
 
@@ -213,9 +218,9 @@ def selftest() -> int:
         print("selftest FAIL: the excluded features are the runtime's no_std and the session "
               "core's lent-only receive", file=sys.stderr)
         return 1
-    # Red if the members asked side by side are not those a run one after another names, or a
-    # tree that run never reads (the second target of a member the first already excludes) is
-    # read, so that its failure stops the answer.
+    # Red if the members named are not those a run one after another names, or a tree that run
+    # never reads (the second target of a member the first already excludes) is read, so that its
+    # failure stops the answer.
     trees = {("a", TARGET): forcing, ("b", TARGET): std_only, ("b", LENT_TARGET): lent,
              ("c", TARGET): "", ("c", LENT_TARGET): owned}
 
@@ -224,11 +229,11 @@ def selftest() -> int:
             raise subprocess.CalledProcessError(101, ["cargo", "tree", "-p", member])
         return trees[(member, target)]
 
-    if found_members(["a", "b", "c"], tree, 2) != ["a", "b"]:
-        print("selftest FAIL: the members asked side by side are not a serial run's", file=sys.stderr)
+    if found_members(["a", "b", "c"], tree) != ["a", "b"]:
+        print("selftest FAIL: the members named are not a serial run's", file=sys.stderr)
         return 1
     try:
-        found_members(["a", "b", "c", "d"], tree, 2)
+        found_members(["a", "b", "c", "d"], tree)
     except subprocess.CalledProcessError:
         pass
     else:
@@ -248,7 +253,7 @@ def selftest() -> int:
         return 1
     # "d" reaches neither target, and its trees fail when asked for.
     try:
-        inside = found_members(["a", "b", "c", "d"], tree, 2,
+        inside = found_members(["a", "b", "c", "d"], tree,
                                {"b": {"b", LENT_TARGET}, "a": {TARGET}, "d": {"d"}})
     except subprocess.CalledProcessError:
         inside = None
@@ -267,7 +272,7 @@ def main() -> int:
         return 2
     try:
         meta = workspace_graph()
-        found = found_members(workspace_members(meta), reach=closures(meta))
+        found = found_side_by_side(workspace_members(meta), closures(meta))
     except (subprocess.CalledProcessError, FileNotFoundError, KeyError, ValueError) as e:
         print(f"nostd-workspace-members: cargo could not answer: {e}", file=sys.stderr)
         return 2

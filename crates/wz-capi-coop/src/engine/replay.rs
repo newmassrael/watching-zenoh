@@ -795,8 +795,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             fails_whole(true, whatami),
             #[cfg(feature = "interest-answer")]
             asked,
-            legs,
-            &mut entry,
+            ToldThrough {
+                legs,
+                entry: &mut entry,
+            },
         );
         let failed = fails_whole(refused, whatami);
         // The groups are told the same change, unless the declaration failed.
@@ -962,8 +964,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             false,
             #[cfg(feature = "interest-answer")]
             asked,
-            legs,
-            &mut entry,
+            ToldThrough {
+                legs,
+                entry: &mut entry,
+            },
         );
     }
 
@@ -2043,9 +2047,9 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallback
     links: RowLinks,
     refusal_fails_whole: bool,
     #[cfg(feature = "interest-answer")] asked: Option<&super::CoopTables<Abi>>,
-    legs: &mut Legs<'_, C, L, Abi>,
-    entry: &mut EntryAt,
+    through: ToldThrough<'_, '_, C, L, Abi>,
 ) -> bool {
+    let ToldThrough { legs, entry } = through;
     #[cfg(not(feature = "declaration-refusal-excludes"))]
     let _ = refusal_fails_whole;
     // Nothing is sent through a hold that lends no link, and a walk with nothing to send only moves
@@ -2251,6 +2255,14 @@ fn exclude_refusing<W: FaceWire + ?Sized>(replay: &mut Replay, wire: &W) {
 /// Where the entry of one message stands in a plan as its faces are told it ([`Legs`]): not made
 /// yet, made at its index, or found no room for.
 type EntryAt = Option<Option<usize>>;
+
+/// What one change is told through ([`fan_out`]): the `legs` of the decision and the change's
+/// `entry` in a plan, shared by every face and group it is told to.
+// Two references only: a call passes the pair in two registers, as it passes them apart.
+struct ToldThrough<'l, 'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> {
+    legs: &'l mut Legs<'a, C, L, Abi>,
+    entry: &'l mut EntryAt,
+}
 
 /// What a decision tells the faces through ([`Core::announce`], [`Core::retract`], a turn of a
 /// transfer): where the build writes plans (`wz_plans`) and the caller holds a slot, the plan of
