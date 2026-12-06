@@ -834,13 +834,6 @@ admin-space = [
     "wz-admin/adminspace-introspection-handlers",
     "dep:wz-host-net",
 ]
-# The locators a session's ports are reached at (`SessionApi::listen_locators`), as a Hello names
-# them to a node beside this host: each port as bound, a port the config named as 0 being the one
-# the host chose, and a port bound to the unspecified address standing for the host's addresses
-# but its loopback ones (`wz-host-net`), as upstream's runtime lists its listeners' locators. The
-# zenoh crate's `info().locators()` reads it, and `admin-space` beside `listen` reads the same
-# list; without either the engine lists none, the port's answer.
-listen-locators = ["std", "listen", "dep:wz-host-net"]
 # What a connectivity reader is told of one link beside its row
 # (`wz_capi_port::SessionApi::face_link_facts_at`): which end opened it and whether the two ends have told
 # each other their declarations, read off what the face keeps of its link as it came up, and the

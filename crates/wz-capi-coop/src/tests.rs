@@ -5656,7 +5656,7 @@ mod listen;
 #[cfg(all(feature = "listen", feature = "std"))]
 mod close_ports;
 // The locators a listening session's ports are reached at, over the host's loopback.
-#[cfg(feature = "listen-locators")]
+#[cfg(feature = "host-locators")]
 mod listen_locators;
 // What a listener's read task does on a thread of its own, timed by the wall clock: the quiet read
 // a build whose read steps every face itself enters, under the face's locks or, in the one-lock
