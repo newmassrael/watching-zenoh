@@ -158,11 +158,18 @@ These are `wz-ext-pubsub`'s rules, which the C ABIs already ship; this crate add
 - A sample of a publisher whose node holds no clock is stamped with the wall clock
   (`proposed_stamp`), where upstream sends it unstamped (`zenoh-ext/src/advanced_publisher.rs:585`):
   every sample the cache keeps is stamped.
-- A put's sample is stamped (its timestamp, and with sample miss detection its number) by the
-  publisher when the put is waited on, and a timestamp given to the put's builder is replaced by the
-  publisher's, as `ze_advanced_publisher_put` replaces the caller's
-  (`vendor/zenoh-pico/src/api/advanced_publisher.c:402-407`); upstream's Rust publisher takes the
-  builder's timestamp when it was given one.
+- A timestamp set on a put's or a delete's builder is the one the sample is sent and kept with,
+  as upstream's builder replaces the publisher's stamp with it
+  (`zenoh-ext/src/advanced_publisher.rs` @ `builder = builder.timestamp(hlc.new_timestamp());`);
+  the host hands it to the block (`AdvancedPutOptions::with_timestamp`, `PublisherBlock::delete_at`),
+  and a zenoh-pico host hands none, as `ze_advanced_publisher_put` overwrites the caller's
+  (`vendor/zenoh-pico/src/api/advanced_publisher.c:402-407`). A timestamp set to none sends the
+  sample unstamped, as upstream's, and the cache, whose every sample is stamped, keeps it with the
+  publisher's stamp, where upstream's keeps it unstamped.
+- The publisher's stamp and number are taken when the put is waited on, where upstream's are taken
+  when `put` makes the builder (`zenoh-ext/src/advanced_publisher.rs` @
+  `seqnum.fetch_add(1, Ordering::Relaxed),`): a builder dropped unsent spends no number here, so a
+  subscriber is told of no miss for a sample that was never sent.
 - An entity the session's engine refuses at declaration is reported by its name ("the session's
   engine refused its liveliness token"), as the host names it, where upstream returns the error of the
   declaration that failed.

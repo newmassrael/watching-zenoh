@@ -10,7 +10,7 @@
 use wz_node_time::node_clock::NodeHlcRef;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::{CongestionControl as EngineCongestion, Priority as EnginePriority};
-use wz_session_core::sample::EncodingHint;
+use wz_session_core::sample::{EncodingHint, TimestampHint};
 use wz_session_core::session_zid::SessionZid;
 use zenoh_protocol::core::CongestionControl;
 use zenoh_result::ZResult;
@@ -100,6 +100,12 @@ pub fn stamps_of(options: &PublishOptions<'_>) -> (Option<uhlc::Timestamp>, Opti
             .as_ref()
             .and_then(port_glue::source_info_from),
     )
+}
+
+/// The engine's timestamp for `timestamp`: what a hosted put hands its block for a timestamp the
+/// caller set, which the sample is sent and kept with.
+pub fn timestamp_hint(timestamp: &uhlc::Timestamp) -> TimestampHint {
+    port_glue::timestamp_hint_of(timestamp)
 }
 
 /// The engine's hint for `encoding`, or `None` for the default one, as a publication of this

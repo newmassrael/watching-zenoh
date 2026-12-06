@@ -12,6 +12,7 @@ use wz_runtime_tokio_test_support::unbound_unautoselected;
 use zenoh::{
     query::{ConsolidationMode, ReplyKeyExpr},
     sample::Sample,
+    time::{Timestamp, TimestampId, NTP64},
     Config, Session, Wait,
 };
 use zenoh_ext::{AdvancedPublisherBuilderExt, CacheConfig, MissDetectionConfig};
@@ -166,6 +167,65 @@ fn a_detectable_publisher_holds_its_token_until_it_goes() {
     until("the token's retraction", || {
         tokens().is_empty().then_some(())
     });
+}
+
+/// A timestamp set on a put's builder is the one the sample arrives with and the cache keeps, as
+/// upstream's builder replaces the publisher's stamp with it; the put that sets none arrives with
+/// the publisher's stamp, and one set to none arrives unstamped while the cache, whose every sample
+/// is stamped, keeps the publisher's stamp.
+#[test]
+fn a_timestamp_set_on_a_put_is_the_one_it_arrives_and_is_kept_with() {
+    let (writer, reader) = pair();
+    let key = "zext/given";
+    let subscriber = reader.declare_subscriber(key).wait().expect("subscribe");
+    // The subscription has reached the writer once a plain put of it arrives.
+    until("the subscription", || {
+        writer.put(key, "probe").wait().expect("put");
+        subscriber
+            .recv_timeout(Duration::from_millis(100))
+            .expect("the subscriber stands")
+    });
+    while subscriber
+        .try_recv()
+        .expect("the subscriber stands")
+        .is_some()
+    {}
+    let publisher = writer
+        .declare_publisher(key)
+        .cache(CacheConfig::default().max_samples(3))
+        .wait()
+        .expect("a cache on a node that stamps is declared");
+    let id = TimestampId::try_from(&[0x07u8][..]).expect("an id");
+    let given = Timestamp::new(NTP64(42 << 32), id);
+    publisher.put("given").timestamp(given).wait().expect("put");
+    publisher.put("stamped").wait().expect("put");
+    publisher
+        .put("unstamped")
+        .timestamp(None)
+        .wait()
+        .expect("put");
+    let arrived: Vec<Sample> = (0..3)
+        .map(|_| {
+            subscriber
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the subscriber stands")
+                .expect("each put arrives")
+        })
+        .collect();
+    assert_eq!(payloads(&arrived), ["given", "stamped", "unstamped"]);
+    assert_eq!(arrived[0].timestamp(), Some(&given));
+    let stamped = arrived[1].timestamp().expect("the publisher's stamp");
+    assert_eq!(stamped.get_id().to_le_bytes(), writer.zid().to_le_bytes());
+    assert!(arrived[2].timestamp().is_none());
+    let kept = until("the cache's three samples", || {
+        let samples = cached(&reader, key);
+        (samples.len() == 3).then_some(samples)
+    });
+    assert_eq!(payloads(&kept), ["given", "stamped", "unstamped"]);
+    assert_eq!(kept[0].timestamp(), Some(&given));
+    assert_eq!(kept[1].timestamp(), Some(stamped));
+    let restamped = kept[2].timestamp().expect("the cache keeps a stamp");
+    assert_eq!(restamped.get_id().to_le_bytes(), writer.zid().to_le_bytes());
 }
 
 #[test]

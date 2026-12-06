@@ -217,6 +217,51 @@ fn a_delete_is_sent_and_kept_as_a_del_through_the_puts_body() {
     );
 }
 
+/// A timestamp the caller hands a put or a delete is the one the sample is sent with, in place of
+/// the publisher's stamp, and the number is taken as for any sample; the put that hands none is
+/// sent with the publisher's. Turned red by `publish_sample` stamping over the caller's timestamp.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
+#[test]
+fn a_callers_timestamp_replaces_the_publishers_stamp() {
+    let config = CacheConfig {
+        max_samples: 3,
+        ..CacheConfig::default()
+    };
+    let block = block_on("demo/given", plain(), Some(CacheStore::new(config)));
+    let (hlc, sent) = (NodeHlc::disabled(), Sent::default());
+    let given = |time| TimestampHint::new(time, &[0x07]).expect("a short id");
+    block
+        .put_with(
+            hlc.view(),
+            b"x",
+            AdvancedPutOptions::default().with_timestamp(given(42)),
+            |p, o| sent.send(p, o),
+        )
+        .expect("a put is accepted");
+    block
+        .put_with(hlc.view(), b"y", AdvancedPutOptions::default(), |p, o| {
+            sent.send(p, o)
+        })
+        .expect("a put is accepted");
+    block
+        .delete_at(hlc.view(), Some(given(43)), |p, o| sent.send(p, o))
+        .expect("a delete is accepted");
+    let all = sent.all();
+    assert_eq!(all[0].2, Some(42), "the caller's timestamp");
+    assert_eq!(all[2].2, Some(43), "the caller's timestamp on a delete");
+    let stamped = all[1]
+        .2
+        .expect("the publisher stamps a put that hands none");
+    assert!(stamped >> 32 > 1_700_000_000, "the wall clock: {stamped}");
+    assert_eq!(
+        all.iter().map(|s| s.3).collect::<Vec<_>>(),
+        [Some(0), Some(1), Some(2)],
+        "every sample takes its number"
+    );
+    assert_eq!(block.cache().map(CacheStore::len), Some(3));
+}
+
 /// A node clock under the `trusted-only` policy (`true`) or `always` (`false`).
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]

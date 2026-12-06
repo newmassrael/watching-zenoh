@@ -89,14 +89,15 @@ impl MissDetectionConfig {
 
 /// R311y562 — per-put value metadata for [`PublisherBlock::put_with`].
 ///
-/// Deliberately just the two fields upstream lets a caller set on an advanced
-/// put. `ze_advanced_publisher_put` takes the caller's whole
-/// `ze_advanced_publisher_put_options_t` and then overwrites
-/// `put_options.timestamp` and `put_options.source_info` with the publisher's
-/// own sequencing values before publishing
-/// (`vendor/zenoh-pico/src/api/advanced_publisher.c:396-407`) — so on this
-/// publisher those two are not caller-settable anywhere, and modelling them
-/// here would advertise a knob whose value is discarded one line later.
+/// The fields upstream lets a caller set on an advanced put: the encoding, the attachment and,
+/// for a host whose contract keeps it, the timestamp. zenoh's publisher stamps the put's builder
+/// and lets the caller's own timestamp replace that stamp (`zenoh-ext/src/advanced_publisher.rs`
+/// @ `builder = builder.timestamp(hlc.new_timestamp());`, then the builder's
+/// `fn timestamp<TS: Into<Option<uhlc::Timestamp>>>(self, timestamp: TS) -> Self {`), so its host
+/// hands the caller's timestamp here. `ze_advanced_publisher_put` overwrites
+/// `put_options.timestamp` and `put_options.source_info` with the publisher's own values
+/// (`vendor/zenoh-pico/src/api/advanced_publisher.c:396-407`), so a zenoh-pico host hands none.
+/// The source info is the publisher's on every contract.
 ///
 /// `#[non_exhaustive]`, matching [`AdvancedPublisherOptions`]: the QoS trio
 /// (priority / congestion control / express) also rides upstream's struct and
@@ -114,6 +115,9 @@ pub struct AdvancedPutOptions<'a> {
     /// An opaque attachment side-band — the inner body ext id 0x03. Put-only
     /// on the wire, so there is no delete-side counterpart.
     pub attachment: Option<Cow<'a, [u8]>>,
+    /// The caller's timestamp, which the sample is sent and kept with in place of the
+    /// publisher's stamp; `None` for the publisher's.
+    pub timestamp: Option<TimestampHint>,
 }
 
 impl<'a> AdvancedPutOptions<'a> {
@@ -138,6 +142,12 @@ impl<'a> AdvancedPutOptions<'a> {
     /// Set the attachment side-band, read where its holder keeps it for as long as the put runs.
     pub fn with_attachment_lent(mut self, attachment: &'a [u8]) -> Self {
         self.attachment = Some(Cow::Borrowed(attachment));
+        self
+    }
+
+    /// Set the caller's timestamp, which replaces the publisher's stamp.
+    pub fn with_timestamp(mut self, timestamp: TimestampHint) -> Self {
+        self.timestamp = Some(timestamp);
         self
     }
 }
@@ -773,8 +783,13 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
         NumberOrder::BeforeTime => number(),
         NumberOrder::AfterTime => None,
     };
-    // A session's zid is at most sixteen bytes, which is all a timestamp refuses.
-    let timestamp = TimestampHint::new(time()?, stamps.zid).ok_or(PublishError::ExceedsCapacity)?;
+    // The caller's timestamp replaces the publisher's stamp where its host handed one, and then
+    // no time is asked of the clock. A session's zid is at most sixteen bytes, which is all a
+    // timestamp refuses.
+    let timestamp = match &put.options.timestamp {
+        Some(given) => given.clone(),
+        None => TimestampHint::new(time()?, stamps.zid).ok_or(PublishError::ExceedsCapacity)?,
+    };
     let sn = match order {
         NumberOrder::BeforeTime => early,
         NumberOrder::AfterTime => number(),
@@ -899,10 +914,25 @@ impl PublisherBlock {
         hlc: NodeHlcRef<'_>,
         send: impl FnOnce(&[u8], PublishOptions<'_>) -> Result<usize, PublishError>,
     ) -> Result<usize, PublishError> {
+        self.delete_at(hlc, None, send)
+    }
+
+    /// [`Self::delete`] carrying the caller's `timestamp` in place of the publisher's stamp
+    /// where it is `Some`, as [`AdvancedPutOptions::timestamp`] does for a put.
+    pub fn delete_at(
+        &self,
+        hlc: NodeHlcRef<'_>,
+        timestamp: Option<TimestampHint>,
+        send: impl FnOnce(&[u8], PublishOptions<'_>) -> Result<usize, PublishError>,
+    ) -> Result<usize, PublishError> {
+        let options = AdvancedPutOptions {
+            timestamp,
+            ..AdvancedPutOptions::default()
+        };
         self.put_sample(
             hlc,
             SamplePayload::Bytes(&[]),
-            AdvancedPutOptions::default(),
+            options,
             SampleKind::Del,
             |opts| send(&[], opts),
         )

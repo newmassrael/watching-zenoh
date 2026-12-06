@@ -460,7 +460,8 @@ pub mod internal {
     #[cfg(feature = "advanced-host")]
     pub mod advanced_host {
         pub use crate::api::session::advanced_host::{
-            encoding_hint, engine_congestion, engine_priority, stamps_of, EngineHold, SessionHost,
+            encoding_hint, engine_congestion, engine_priority, stamps_of, timestamp_hint,
+            EngineHold, SessionHost,
         };
     }
 

@@ -35,7 +35,7 @@ use wz_session_core::publish_options::{PublishError, PublishOptions};
 use zenoh::{
     bytes::{Encoding, OptionZBytes, ZBytes},
     internal::{
-        advanced_host::{encoding_hint, stamps_of, EngineHold, SessionHost},
+        advanced_host::{encoding_hint, stamps_of, timestamp_hint, EngineHold, SessionHost},
         traits::{
             EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait, TimestampBuilderTrait,
             TimestampInstrumentationBuilderTrait,
@@ -377,8 +377,8 @@ struct Stamps {
 ///   allow it to be requested for missed samples if an advanced subscriber detects late publishers
 ///
 /// Each sample is stamped by the publisher's own time and, with sample miss detection, its next
-/// sequence number, when it is put; a timestamp given to [`put`](AdvancedPublisher::put)'s builder
-/// is replaced by the publisher's, as the C libraries' advanced publishers replace theirs.
+/// sequence number, when it is put; a timestamp set on [`put`](AdvancedPublisher::put)'s builder
+/// replaces the publisher's time, as upstream's does.
 ///
 /// # Example
 /// ```no_run
@@ -525,6 +525,7 @@ impl<'a> AdvancedPublisher<'a> {
         AdvancedPublicationBuilder {
             builder: self.publisher.put(payload),
             stamps: &self.stamps,
+            given: None,
         }
     }
 
@@ -548,6 +549,7 @@ impl<'a> AdvancedPublisher<'a> {
         AdvancedPublicationBuilder {
             builder: self.publisher.delete(),
             stamps: &self.stamps,
+            given: None,
         }
     }
 
@@ -657,16 +659,19 @@ fn declaration_error(key_expr: &KeyExpr<'_>, error: AdvancedPublisherError) -> z
 }
 
 /// Send one stamped sample through `builder`, its plain publisher's, with the stamps `wire`
-/// carries; a refusal of the send is kept in `failed`, for the put to report as it is.
+/// carries, its timestamp the one the caller `given` the builder where it gave one; a refusal of
+/// the send is kept in `failed`, for the put to report as it is.
 fn send<B>(
     builder: B,
     wire: &PublishOptions<'_>,
+    given: Option<Option<Timestamp>>,
     failed: &mut Option<zenoh::Error>,
 ) -> Result<usize, PublishError>
 where
     B: TimestampBuilderTrait + SampleBuilderTrait + Wait<To = ZResult<()>>,
 {
-    let (timestamp, source_info) = stamps_of(wire);
+    let (stamped, source_info) = stamps_of(wire);
+    let timestamp = given.unwrap_or(stamped);
     builder
         .timestamp(timestamp)
         .source_info(source_info)
@@ -699,6 +704,10 @@ pub type AdvancedPublisherDeleteBuilder<'a> =
 pub struct AdvancedPublicationBuilder<'a, P> {
     builder: PublicationBuilder<&'a Publisher<'a>, P>,
     stamps: &'a Stamps,
+    /// The timestamp the caller set, `None` when it set none: upstream's publisher stamps the
+    /// builder and a timestamp set on it after replaces the stamp, `None` included
+    /// (`zenoh-ext/src/advanced_publisher.rs` @ `builder = builder.timestamp(hlc.new_timestamp());`).
+    given: Option<Option<Timestamp>>,
 }
 
 #[zenoh_macros::unstable]
@@ -743,12 +752,12 @@ impl<P> AdvancedPublicationBuilder<'_, P> {
 #[zenoh_macros::unstable]
 impl<P> TimestampBuilderTrait for AdvancedPublicationBuilder<'_, P> {
     /// Sets an optional timestamp to be sent along with the publication.
-    ///
-    /// The publisher stamps every sample with its own time when it is put, which replaces this one.
     #[zenoh_macros::unstable]
     fn timestamp<TS: Into<Option<Timestamp>>>(self, timestamp: TS) -> Self {
+        let timestamp = timestamp.into();
         Self {
             builder: self.builder.timestamp(timestamp),
+            given: Some(timestamp),
             ..self
         }
     }
@@ -792,13 +801,19 @@ impl Wait for AdvancedPublisherPutBuilder<'_> {
         if let Some(attachment) = &attachment {
             options = options.with_attachment_lent(attachment);
         }
-        let mut failed = None;
+        // The caller's timestamp is the one the cache keeps too, as upstream's cache keeps the
+        // builder's sample. A timestamp set to none sends the sample unstamped, and the cache,
+        // whose every sample is stamped, keeps it with the publisher's stamp.
+        if let Some(Some(given)) = &self.given {
+            options = options.with_timestamp(timestamp_hint(given));
+        }
+        let (mut failed, given) = (None, self.given);
         let builder = self.builder;
         let sent =
             self.stamps
                 .block
                 .put_with(self.stamps.host.clock(), &payload, options, |_, wire| {
-                    send(builder, &wire, &mut failed)
+                    send(builder, &wire, given, &mut failed)
                 });
         outcome(sent, failed)
     }
@@ -809,13 +824,14 @@ impl Wait for AdvancedPublisherDeleteBuilder<'_> {
     #[inline]
     #[zenoh_macros::unstable]
     fn wait(self) -> <Self as Resolvable>::To {
-        let mut failed = None;
+        let (mut failed, given) = (None, self.given);
+        let kept = given.flatten().as_ref().map(timestamp_hint);
         let builder = self.builder;
         let sent = self
             .stamps
             .block
-            .delete(self.stamps.host.clock(), |_, wire| {
-                send(builder, &wire, &mut failed)
+            .delete_at(self.stamps.host.clock(), kept, |_, wire| {
+                send(builder, &wire, given, &mut failed)
             });
         outcome(sent, failed)
     }
