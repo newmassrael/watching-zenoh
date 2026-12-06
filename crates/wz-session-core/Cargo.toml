@@ -295,6 +295,15 @@ publish-statements = []
 # coop runtime's `connectivity`).
 face-departures = []
 
+# `transport-closed-whole`: a session keeps whether its transport was closed whole (by this side,
+# by the peer's Close of the session, by a sender that found no room) rather than lost with its
+# link (`SessionLinkActions::note_closed_whole`), which a face's departure then tells
+# (`FaceSnapshot::closed_whole`). Upstream zenoh deletes no link of a transport it closes, so the
+# zenoh-c ABI tells no link's going for it; zenoh-pico's ABI does not tell the two apart. Off by
+# default, so a build whose ABI does not read it keeps no flag and notes nothing: every departure
+# there is told as a lost link's.
+transport-closed-whole = ["face-departures"]
+
 # The Put and Del bodies of a Request, which zenoh-pico's decoder takes and zenoh 1.10.1's does not
 # (its `RequestBody` has the Query alone): the arms of `wz-codecs/request-put-del` and the code that
 # judges their extension chains. On by default and named by every dependent that must stay

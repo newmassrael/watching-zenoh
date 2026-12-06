@@ -112,6 +112,9 @@ WORKTREE_CMD = (
     # The formatter as a command, not a file named after it: Check 2 asks the INDEX
     # for `rustfmt.toml` paths, and that query read as rustfmt over the checkout.
     re.compile(r"\brustfmt(?![\w.-])"),
+    # The package graph as the checkout's manifests and locks state it: Check 7 asks the
+    # locks a staged manifest moves whether they still resolve, and cargo has no index mode.
+    re.compile(r"cargo\s+metadata"),
 )
 
 
@@ -279,6 +282,12 @@ _CASES = [
      _sec("Check 1", "worktree", "exec python3 -I scripts/lib/validate_once.py\n")),
     ("worktree declared over rustfmt on a checkout file", True,
      _sec("Check 1", "worktree", "rustfmt --check --edition 2021 src/lib.rs\n")),
+    ("worktree declared over the package graph of a lock's directory", True,
+     _sec("Check 1", "worktree",
+          _SELECT + '(cd "$lock_dir" && cargo metadata --locked --offline)\n')),
+    ("index-paths declared over the package graph of the checkout", False,
+     _sec("Check 1", "index-paths",
+          _SELECT + '(cd "$lock_dir" && cargo metadata --locked --offline)\n')),
     ("an index query for rustfmt config files is not rustfmt", True,
      _sec("Check 1", "index-content",
           "cfgs=\"$(git ls-files --cached -- '*/rustfmt.toml' '*/.rustfmt.toml')\"\n"

@@ -50,6 +50,14 @@ population is DERIVED from `git ls-files`. A finding is
   reason; a `scope` exclusion must name the slice whose scope paragraph leaves
   the file out, and that slice must name the file.
 
+## Row ids (2026-12-06)
+
+A slice's rows are cited by their id (`S9 row 88`, `as row 117`), so an id two rows of one
+slice carry names neither: S7, S9 and S12 had grown such pairs as lanes added rows in
+parallel, each taking the next free number of its own base. A finding is an id that two rows
+(table lines `| <id> | ...`) of one slice carry; a new row takes a number past the slice's
+last.
+
 ## What this does NOT claim
 
 That a row classified a file RIGHT, or that a short-form citation names the very
@@ -214,6 +222,26 @@ def tracked_files(root: Path, crate_rows: list[tuple[str, str, str]]) -> list[st
     return sorted(p for p in run.stdout.split() if p.endswith(".rs"))
 
 
+ROW_ID = re.compile(r"^\|\s*([0-9A-Z][0-9A-Za-z.-]*)\s*\|")
+
+
+def duplicate_row_ids(slice_text: dict[str, str]) -> list[str]:
+    """An id two rows of one slice carry, which a citation of the row cannot tell apart."""
+    out: list[str] = []
+    for s in sorted(slice_text):
+        lines: dict[str, list[int]] = {}
+        for n, line in enumerate(slice_text[s].splitlines(), 1):
+            m = ROW_ID.match(line)
+            if m is not None:
+                lines.setdefault(m.group(1), []).append(n)
+        for row_id, at in sorted(lines.items()):
+            if len(at) > 1:
+                out.append(f"slice {s}: row id {row_id} is carried by {len(at)} rows (lines "
+                           f"{', '.join(map(str, at))}); keep it on the row its citations mean and "
+                           f"give the others numbers past the slice's last")
+    return out
+
+
 def file_findings(file_rows: list[tuple[str, str, str]], files: list[str],
                   crate_rows: list[tuple[str, str, str]],
                   rows_of: dict[str, str], slice_text: dict[str, str]) -> list[str]:
@@ -285,7 +313,7 @@ def coverage(root: Path = REPO_ROOT) -> tuple[list[str], dict[str, int]]:
                           "lost its subject and must not pass over an empty population")
     slice_text = {p.stem: p.read_text(encoding="utf-8")
                   for p in (root / CENSUS_DIR).glob("S*.md")}
-    found = bad + findings(rows, crates, slice_text)
+    found = bad + findings(rows, crates, slice_text) + duplicate_row_ids(slice_text)
     file_table = root / FILE_TABLE
     file_rows: list[tuple[str, str, str]] = []
     files: list[str] = []
@@ -452,6 +480,17 @@ def selftest() -> int:
     expect("a scope exclusion the slice names passes", fhas("`crates/beta/src/quiet.rs`"), False)
     expect("a scope exclusion the slice never names is a finding",
            fhas("`crates/beta/src/loud.rs`: a `scope` exclusion"), True)
+
+    # ---- row ids
+    twice = duplicate_row_ids({
+        "S1": "| # | R |\n|---|---|\n| 1 | a |\n| 2 | b |\n\n## More\n\n| 2 | c |\n| C3 | d |\n",
+        "S2": "| 1 | a |\n| C3 | d |\n",
+    })
+    expect("an id two rows of one slice carry is a finding, named with its lines",
+           twice, ["slice S1: row id 2 is carried by 2 rows (lines 4, 8); keep it on the row "
+                   "its citations mean and give the others numbers past the slice's last"])
+    expect("the same id in two slices is no finding",
+           duplicate_row_ids({"S1": "| 7 | a |\n", "S2": "| 7 | b |\n"}), [])
     print(f"logic-census-coverage selftest: "
           f"{'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
