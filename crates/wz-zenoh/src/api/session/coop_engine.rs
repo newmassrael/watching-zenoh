@@ -1544,6 +1544,49 @@ mod tests {
         );
     }
 
+    /// A querier's matching listener is told when a peer's queryable on its key comes and when it
+    /// goes, and its matching status reads the same, as a publisher's follow a peer's subscriber.
+    /// Turned red by a querier the engine refuses, or a matching of queryables that does not count
+    /// what the peers declared.
+    #[test]
+    fn a_queriers_matching_follows_a_peers_queryable() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let key = "lab/coop/querier-matched";
+        let querier = dialler
+            .declare_querier(key)
+            .wait()
+            .expect("declares a querier");
+        let matching = |querier: &crate::query::Querier<'_>| {
+            querier
+                .matching_status()
+                .wait()
+                .expect("a matching status")
+                .matching()
+        };
+        assert!(!matching(&querier), "nothing answers yet");
+        let (sender, told) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let _listening = querier
+            .matching_listener()
+            .callback(move |status: crate::matching::MatchingStatus| {
+                let _ = sender.lock().unwrap().send(status.matching());
+            })
+            .wait()
+            .expect("a matching listener");
+        let queryable = answering(&listener, key, "answer");
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)).ok(), Some(true));
+        assert!(matching(&querier), "a peer's queryable matches");
+        queryable.undeclare().wait().expect("undeclares");
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)).ok(), Some(false));
+        assert!(!matching(&querier), "the peer's queryable is gone");
+    }
+
     /// The message of a panic the closure `step` ends with, or `None` when it returns.
     fn panicked<R>(step: impl FnOnce() -> R) -> Option<String> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(step))

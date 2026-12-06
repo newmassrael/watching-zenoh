@@ -949,12 +949,12 @@ lands alone.
 | 1 | `declare_publisher` | refused as not carried | this lane | done: the write filter of the subscribers on the publisher's links, its Interest asked as the tokio arm asks it (one reading, `port_glue::interest_ask`); the data goes by the put path's door |
 | 2 | TLS and QUIC links | `transport_tls` and `transport_quic` reach `wz-capi-core` alone | the QUIC lane | after its QUIC step |
 | 3 | shared memory | refused at the open; promoter, transport and bytes are tokio-only | the shared-memory lane | |
-| 4 | `declare_querier` | refused as not carried | the scouting lane | |
-| 5 | matching listener and status | refused as not carried | this lane | done for a publisher's key: the engine's listener and status on the key (`key-matching-listener`), the destination read as upstream reads it; a querier's with row 4 |
+| 4 | `declare_querier` | refused as not carried | the scouting lane | done: a querier is an id the engine holds nothing for; each get of it is the session's get with the querier's destination, links and target, and its undeclaration ends its gets by their owner |
+| 5 | matching listener and status | refused as not carried | this lane | done for a publisher's key: the engine's listener and status on the key (`key-matching-listener`), the destination read as upstream reads it; a querier's on the queryables of its key with row 4 |
 | 6 | admin space (`runtime_admin`) | tokio-only | this lane, split with the admin bridge lane where they overlap | |
-| 7 | `zenoh::scout` | refused: no engine to scout with | the scouting lane | |
+| 7 | `zenoh::scout` | refused: no engine to scout with | the scouting lane | done: a survey on the group, the interfaces and the hop limit the configuration states, on a thread of its own until the scout is dropped |
 | 8 | the node's clock and the interception source (`unstable`) | no clock, no routing record, interception a no-op | the QoS and clock lane | |
-| 10 | namespace | refused at the open | the scouting lane | |
+| 10 | namespace | refused at the open | the scouting lane | done: `routing-namespace` prefixes what the session sends and strips what it hears |
 | 11 | a publisher's QoS overwrite (`qos/publication`) | refused by key | the QoS and clock lane | |
 | 12 | the `tracing-instrument` spans of the runtime and its close | tokio-only | this lane | |
 | 13 | the tests: `session.rs`'s tests module, four of `config.rs`, the scouting tests | built with `engine-tokio` alone | this lane | cooperative variants before the default moves |
