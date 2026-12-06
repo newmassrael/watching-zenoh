@@ -1611,8 +1611,10 @@
 "wz-capi-coop:tests::router_role::node_traffic_policy:::8d13fa1e router" = ""
 
 # The router role with shared memory (`transport-shm`, which the router core carries beside
-# it): the routing session's own buffer, put or asked with, sent to each face as its
-# descriptor or its bytes as that face negotiated (`tests::router_role::routed_shared_memory::`).
+# it): the routing session's own buffer, put, asked with or answered with, sent to each face as
+# its descriptor or its bytes as that face negotiated, a face's buffer handed to the routing
+# session's own subscriber, queryable and get as the buffer, and a get with a buffer ended by its
+# owner (`tests::router_role::routed_shared_memory::`).
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346" = "wz-capi-coop|hook|tests::router_role::routed_shared_memory::|"
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 get-to-peer" = ""
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 local-queryable" = ""
@@ -1749,17 +1751,6 @@
 # none. The filter is the module path, so a test added there is covered.
 "wz-capi-core:drive::router_node:::3bd2a72b" = "wz-capi-core|hook|drive::router_node::|"
 "wz-capi-core:drive::router_node:::3bd2a72b router-node" = ""
-
-# A router node's shared memory taken through the port's engine
-# (`drive::router_node::engine::port_tests`): a node and two registry clients, one of which
-# offers shared memory, over links a build without `transport-qos` does not have, so the
-# module is compiled only with `session-extshm` and `transport-qos` beside `router-node`.
-# The rest of the port's tests are the cooperative routing session's (`wz-capi-coop`'s
-# `tests::router_role::`). The filter is the module path, so a test added there is covered.
-"wz-capi-core:drive::router_node::engine::port_tests:::cd349f1e" = "wz-capi-core|hook|drive::router_node::engine::port_tests::|"
-"wz-capi-core:drive::router_node::engine::port_tests:::cd349f1e router-node" = ""
-"wz-capi-core:drive::router_node::engine::port_tests:::cd349f1e session-extshm" = ""
-"wz-capi-core:drive::router_node::engine::port_tests:::cd349f1e transport-qos" = ""
 
 # The extension listener rows the tokio engine's session holds (`advanced`, which names the
 # port's `ext-listeners`): a table that grows by blocks past the rows of its own, since the
