@@ -503,7 +503,9 @@ impl<F: CellFlag> TxRegion<F> {
     /// [`Self::acquire_for`] with the slot's memory: what a link lends its session
     /// ([`wz_session_core::link::BoxedLinkDriver::tx_lend`]). A slot is granted only where it
     /// holds a byte of frame past `headroom` and, of a pool, once its memory is claimed, so the
-    /// memory is there and the headroom lies in it.
+    /// memory is there and the headroom lies in it. Out of line: a link lends from several of its
+    /// steps, one body for all of them.
+    #[inline(never)]
     pub fn lend_for(&self, headroom: usize, priority: Priority) -> Option<TxLent> {
         let grant = self.acquire_for(headroom, priority)?;
         let (base, len) = self.storage(grant.slot);
@@ -517,7 +519,9 @@ impl<F: CellFlag> TxRegion<F> {
     }
 
     /// Take `slot` back without sending it, or once what was sent of it is written: a slot of a
-    /// pool goes back to the pool.
+    /// pool goes back to the pool. Out of line: every way a slot comes back calls it, one body for
+    /// all of them.
+    #[inline(never)]
     pub fn release(&self, slot: TxSlot) {
         self.book.give_back(slot);
         self.give_back(usize::try_from(slot.0).unwrap_or(usize::MAX));

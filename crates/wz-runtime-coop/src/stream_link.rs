@@ -1336,7 +1336,8 @@ mod tx_half {
         /// while it holds the half (a frame that waits for the stream lets go of it for each
         /// wait, `StreamFlow::begin`), so this waits for writes that do not wait. No reach of the
         /// half is made from inside another's hold on the same thread: each step under a hold is
-        /// handed that hold.
+        /// handed that hold. Out of line: every reach of the half takes it here, one body for all.
+        #[inline(never)]
         pub(super) fn hold(&self) -> TxHold<'_, C> {
             loop {
                 if let Some(held) = self.try_hold() {
@@ -2327,11 +2328,9 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         reliability: Reliability,
         priority: Priority,
     ) -> LinkSendOutcome {
+        // A frame handed over to wait is always answered (`Self::begin`).
         self.begin(slot, start, len, reliability, priority, true)
-            .unwrap_or_else(|| {
-                self.tx_slot_abort(slot);
-                LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
-            })
+            .unwrap_or(LinkSendOutcome::Dropped(LinkDropCause::NoRoom))
     }
 
     // The Close is the link's last write: its two bytes are kept apart, no slot held for them, and
@@ -2504,10 +2503,10 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             return Some(LinkSendOutcome::Dropped(LinkDropCause::WriterGone));
         }
         if !(clear || wait && tx.waiting().get().is_none()) {
-            // A sender that keeps what is refused offers it again: the Close waits for it.
-            if !wait {
-                tx.hold_last().set(true);
-            }
+            // Only an offer comes here: a frame handed over to wait waited above until the cell
+            // was free. A sender that keeps what is refused offers it again: the Close waits for it.
+            debug_assert!(!wait, "a frame handed over to wait is never refused");
+            tx.hold_last().set(true);
             return None;
         }
         // The framing seals the batch in the slot: its head written into the headroom and, for a
