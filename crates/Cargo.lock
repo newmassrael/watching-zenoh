@@ -4420,9 +4420,7 @@ name = "wz-mesh-client"
 version = "0.1.0"
 dependencies = [
  "sce-rust-mesh",
- "tokio",
- "wz-runtime-tokio",
- "wz-session-core",
+ "zenoh",
 ]
 
 [[package]]

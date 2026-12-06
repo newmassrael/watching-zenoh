@@ -24,9 +24,6 @@
       "wz-integration-tests": [
         "dev"
       ],
-      "wz-mesh-client": [
-        "normal"
-      ],
       "wz-rest": [
         "normal"
       ],
