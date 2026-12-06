@@ -9739,4 +9739,212 @@ mod paced_batching {
         session.actions.release_replies(raised);
         assert_eq!(session.written(), 1, "the release wrote it");
     }
+
+    /// A link that takes every write and, once armed, holds the writer of the next one inside it
+    /// until the test lets it go: a write held where a socket's would block.
+    #[derive(Default)]
+    struct GatedLink {
+        gate: std::sync::Mutex<Gate>,
+        moved: std::sync::Condvar,
+    }
+
+    /// Where the next write of a [`GatedLink`] stands.
+    #[derive(Default)]
+    struct Gate {
+        /// The next write is held.
+        armed: bool,
+        /// A held write is inside.
+        inside: bool,
+        /// The held write may go on.
+        open: bool,
+    }
+
+    impl BoxedLinkDriver for GatedLink {
+        fn send_blocking(
+            &self,
+            _bytes: &[u8],
+            _reliability: crate::reliability::Reliability,
+        ) -> crate::link::LinkSendOutcome {
+            let mut gate = self.gate();
+            if gate.armed {
+                gate.armed = false;
+                gate.inside = true;
+                self.moved.notify_all();
+                while !gate.open {
+                    gate = self
+                        .moved
+                        .wait(gate)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            }
+            crate::link::LinkSendOutcome::Sent
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+    }
+
+    impl GatedLink {
+        fn gate(&self) -> std::sync::MutexGuard<'_, Gate> {
+            self.gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+
+        /// Hold the next write inside the link.
+        fn arm(&self) {
+            *self.gate() = Gate {
+                armed: true,
+                ..Gate::default()
+            };
+        }
+
+        /// Wait until a write is held inside the link.
+        fn wait_inside(&self) {
+            let (gate, waited) = self
+                .moved
+                .wait_timeout_while(self.gate(), std::time::Duration::from_secs(10), |gate| {
+                    !gate.inside
+                })
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(!waited.timed_out(), "the holder reached the link's write");
+            drop(gate);
+        }
+
+        /// Let the held write go on.
+        fn open(&self) {
+            self.gate().open = true;
+            self.moved.notify_all();
+        }
+    }
+
+    /// A session under the queue profile `held_drop` over a [`GatedLink`], and its clock.
+    struct Gated {
+        actions: Arc<SessionLinkActions<PlainRuntime, SetClock>>,
+        link: Arc<GatedLink>,
+        now_us: Arc<AtomicU64>,
+    }
+
+    impl Gated {
+        fn new(held_drop: crate::session_init_params::HeldDrop) -> Self {
+            let link = Arc::new(GatedLink::default());
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let now_us = Arc::new(AtomicU64::new(START_US));
+            let mut params = params();
+            params.tx_queue.held_drop = held_drop;
+            let actions = SessionLinkActions::<PlainRuntime, SetClock>::new_generic(
+                sink,
+                params,
+                SetClock(now_us.clone()),
+            )
+            .expect("the heap has room");
+            actions.enter_established();
+            Self {
+                actions,
+                link,
+                now_us,
+            }
+        }
+
+        /// A put of a literal key under `congestion`: what the session answered.
+        fn put(
+            &self,
+            congestion: crate::qos::CongestionControl,
+        ) -> Option<Result<(), crate::send_wire_error::SendWireError>> {
+            let key = crate::named_key::NamedKey::literal("home/paced").expect("a key");
+            let qos = crate::sample::QosLevel::from_raw(0)
+                .with_priority(Priority::DEFAULT)
+                .with_congestion(congestion);
+            self.actions.send_plain_put_qos(
+                key,
+                b"v",
+                Some(qos),
+                super::super::SendAs {
+                    reliable: true,
+                    express: false,
+                    priority: Priority::DEFAULT,
+                },
+            )
+        }
+
+        /// Run `holder` on a thread of its own until it is held inside the link's write, then a
+        /// put that may be dropped on this thread, while a third thread lets the write go a while
+        /// later: what the put answered, and whether the write had been let go when it returned.
+        fn put_beside_a_held_write(
+            &self,
+            holder: impl FnOnce() + Send,
+        ) -> (
+            Option<Result<(), crate::send_wire_error::SendWireError>>,
+            bool,
+        ) {
+            self.link.arm();
+            let released = core::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let held = scope.spawn(holder);
+                self.link.wait_inside();
+                let (released, link) = (&released, &self.link);
+                scope.spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    released.store(true, SeqCst);
+                    link.open();
+                });
+                let answer = self.put(crate::qos::CongestionControl::Drop);
+                let after = released.load(SeqCst);
+                held.join().expect("the holder ends");
+                (answer, after)
+            })
+        }
+    }
+
+    /// Under pico's queue profile (`HeldDrop::DropAtOnce`) a put that may be dropped and finds its
+    /// conduit held is dropped only behind another sender, as pico's try of its transmit lock
+    /// fails behind a send. CONTROL: unpaced, behind a put held inside its own write, it is dropped
+    /// and told (`SendWireError::HeldConduit`). Paced, behind the flush of what the pacing held,
+    /// held inside the same write, it waits for the flush to let go and is taken: the flush is no
+    /// sender. Turned red by a flush that marks itself a sender, by a put written past the flush,
+    /// or by a harness that drops nothing behind a sender.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn behind_a_paced_flush_a_put_that_pico_drops_behind_a_sender_waits() {
+        use crate::qos::CongestionControl;
+        use crate::send_wire_error::SendWireError;
+        use crate::session_init_params::HeldDrop;
+
+        let session = Gated::new(HeldDrop::DropAtOnce);
+        let (answer, released) = session.put_beside_a_held_write(|| {
+            assert_eq!(session.put(CongestionControl::Block), Some(Ok(())));
+        });
+        assert_eq!(
+            (answer, released),
+            (Some(Err(SendWireError::HeldConduit)), false),
+            "CONTROL: behind a sender the put is dropped at once"
+        );
+        let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
+        assert!(
+            session.actions.pace_batching(Some(Waker::from(wakes))),
+            "a queue that batches is paced"
+        );
+        session.now_us.fetch_add(1_000, SeqCst);
+        assert_eq!(session.put(CongestionControl::Block), Some(Ok(())));
+        session.now_us.fetch_add(1, SeqCst);
+        assert_eq!(session.put(CongestionControl::Block), Some(Ok(())));
+        let limit_us = session
+            .actions
+            .flush_paced()
+            .expect("the second put is held");
+        session.now_us.fetch_add(limit_us, SeqCst);
+        let (answer, released) = session.put_beside_a_held_write(|| {
+            assert_eq!(
+                session.actions.flush_paced(),
+                None,
+                "the flush wrote what was held"
+            );
+        });
+        assert_eq!(
+            (answer, released),
+            (Some(Ok(())), true),
+            "behind the flush the put waited for it and was taken"
+        );
+    }
 }

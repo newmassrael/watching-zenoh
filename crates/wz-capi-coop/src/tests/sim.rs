@@ -309,6 +309,10 @@ struct NetState {
     /// step bounded at nothing does not make, so the wait it ends finds it and the world's rest
     /// does not read it.
     wakes: BTreeMap<usize, bool>,
+    /// What the test runs inside the next datagram a link sends to the address it names, on the
+    /// thread that sends it, before the datagram is delivered ([`Sim::beside_next_send_to`]).
+    #[cfg(feature = "tx-paced-batching")]
+    beside_send: Option<(SocketAddr, BesideSend)>,
     /// The bytes the streams of a tapped stream address carried, both ways ([`Sim::tap_streams_at`]).
     #[cfg(all(
         any(
@@ -321,6 +325,11 @@ struct NetState {
     ))]
     tapped: Option<StreamTap>,
 }
+
+/// What a test runs inside a datagram's send ([`Sim::beside_next_send_to`]), on whichever thread
+/// sends it.
+#[cfg(feature = "tx-paced-batching")]
+type BesideSend = Box<dyn FnOnce() + Send>;
 
 /// What the streams of one stream address carried since the test tapped it ([`Sim::tap_streams_at`]):
 /// the bytes written to the end that holds the address, and those its peers were written, each
@@ -673,6 +682,20 @@ impl Net {
         uncounted(|| self.deliver_counted_by_none(from, to, bytes));
     }
 
+    /// What was set to run beside the next datagram sent to `peer` ([`Sim::beside_next_send_to`]),
+    /// taken: `None` where nothing was, or it waits for a datagram to another address.
+    #[cfg(feature = "tx-paced-batching")]
+    fn beside_send_to(&self, peer: SocketAddr) -> Option<BesideSend> {
+        let mut state = self.state();
+        match state.beside_send.take() {
+            Some((to, beside)) if to == peer => Some(beside),
+            other => {
+                state.beside_send = other;
+                None
+            }
+        }
+    }
+
     /// [`Self::deliver`], whose allocations are the world's.
     fn deliver_counted_by_none(&self, from: SocketAddr, to: SocketAddr, bytes: &[u8]) {
         let mut state = self.state();
@@ -814,6 +837,11 @@ impl BoxedLinkDriver for SimEnd {
         };
         if self.net.state().writes_lost.contains(&peer) {
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
+        }
+        // Run with the network let go of: what runs beside the send may send and read itself.
+        #[cfg(feature = "tx-paced-batching")]
+        if let Some(beside) = self.net.beside_send_to(peer) {
+            beside();
         }
         self.net.deliver(self.local, peer, bytes);
         LinkSendOutcome::Sent
@@ -2312,6 +2340,27 @@ impl Sim {
     ))]
     pub(super) fn tapped(&self) -> StreamTap {
         self.net.state().tapped.clone().unwrap_or_default()
+    }
+
+    /// Run `beside` once, on the thread that sends it, inside the next datagram a link of the
+    /// world sends to `peer`, before it is delivered: while the sender still holds what it sends
+    /// under, the face's send place among it. What a test runs beside a send that holds a face, the
+    /// one interleaving another thread would reach only by its schedule. Set again, it replaces
+    /// what was set.
+    #[cfg(feature = "tx-paced-batching")]
+    pub(super) fn beside_next_send_to(
+        &self,
+        peer: SocketAddr,
+        beside: impl FnOnce() + Send + 'static,
+    ) {
+        self.net.state().beside_send = Some((peer, Box::new(beside)));
+    }
+
+    /// Take back what [`Self::beside_next_send_to`] set: whether it was still waiting for its
+    /// datagram, so none was sent to its address since.
+    #[cfg(feature = "tx-paced-batching")]
+    pub(super) fn take_beside_send(&self) -> bool {
+        self.net.state().beside_send.take().is_some()
     }
 
     /// Give back the room [`Self::withhold_room`] withheld from the streams to `peer`.

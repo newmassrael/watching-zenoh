@@ -81,15 +81,18 @@ fn a_session_whose_read_sends_its_keep_alives_refuses_a_lease_turn() {
 /// floor. The datagrams the session addresses to the stand-in are its writes.
 #[cfg(feature = "tx-paced-batching")]
 mod paced {
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::sync::{mpsc, Arc};
     use std::task::{Wake, Waker};
+    use std::time::Duration;
 
-    use wz_capi_port::WireKey;
+    use wz_capi_port::{FanoutError, WireKey};
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
 
-    use super::super::sim::{each_seed, Sim, SimEngine, STAND_IN_AT};
+    use super::super::sim::{each_seed, Sim, SimEngine, StandIn, STAND_IN_AT};
     use super::super::CatchAll;
     use super::LEASE_MS;
     use crate::{CoopConfig, EngineHold, LeaseBesideRead};
@@ -113,10 +116,21 @@ mod paced {
     /// A client that sends its keep-alives beside its read, brought up with the stand-in, and the
     /// batching time limit of its queue.
     fn open(sim: &Sim) -> (EngineHold<SimEngine>, u64) {
+        open_as(sim, sim.config().tx_queue.held_drop)
+    }
+
+    /// [`open`]'s client, whose queue answers a put that may be dropped and finds its face held
+    /// as `held_drop` says.
+    fn open_as(sim: &Sim, held_drop: HeldDrop) -> (EngineHold<SimEngine>, u64) {
+        let config = sim.config();
         let config = CoopConfig {
             lease_ms: LEASE_MS,
             lease_beside_read: Some(LeaseBesideRead),
-            ..sim.config()
+            tx_queue: TxQueueConf {
+                held_drop,
+                ..config.tx_queue
+            },
+            ..config
         };
         let limit_us = config.tx_queue.batching_time_limit_us;
         let engine = sim.open(config);
@@ -146,6 +160,29 @@ mod paced {
         engine
             .publish_on_wire_all(KEY, &WireKey::literal(), &payload(n), &remote)
             .expect("the put is sent");
+    }
+
+    /// The `n`th put on [`KEY`], one the session may drop: what the session answered.
+    fn drop_put(engine: &SimEngine, n: usize) -> Result<usize, FanoutError> {
+        engine.publish_on_wire_all(
+            KEY,
+            &WireKey::literal(),
+            &payload(n),
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop),
+        )
+    }
+
+    /// The payloads of the puts on [`KEY`] `router` received, in order.
+    fn received(router: &StandIn) -> Vec<Vec<u8>> {
+        router.seen(|seen| {
+            seen.samples
+                .iter()
+                .filter(|(key, _)| key == KEY)
+                .map(|(_, value)| value.clone())
+                .collect()
+        })
     }
 
     /// CONTROL first: before the session is paced, each put of a burst made at one instant is a
@@ -257,6 +294,118 @@ mod paced {
             let received =
                 router.seen(|seen| seen.samples.iter().filter(|(key, _)| key == KEY).count());
             assert_eq!(received, 3, "every put arrived");
+        });
+    }
+
+    /// Under zenoh's queue profile (`HeldDrop::WaitForRoom`, the profile of the sessions the C
+    /// ABI's host build and the zenoh API open), a put that may be dropped, made while a turn of
+    /// the keep-alives holds the face to write what the pacing held, waits for the turn to let go
+    /// of the face and is sent, as upstream's put waits for its stage's lock behind the transmit
+    /// task (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `let mut queue = zlock!(self.stage_in[idx]);`). The turn runs on a thread of its own and is
+    /// held inside its write until a third thread lets it go. CONTROL: unpaced, a turn at the same
+    /// moment writes nothing, so no put can meet it. Turned red by a put dropped behind the turn's
+    /// write, by one written past it, or by a put lost.
+    #[test]
+    fn a_put_beside_a_paced_turns_write_waits_for_it_where_the_queue_waits_for_room() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::Held);
+            let (engine, limit_us) = open_as(&sim, HeldDrop::WaitForRoom);
+            sim.advance_ms(1);
+            put(&engine, 0);
+            put(&engine, 1);
+            sim.advance_ms(limit_us.div_ceil(1_000));
+            sim.beside_next_send_to(STAND_IN_AT, || {});
+            engine.lease_turn().expect("the session is open");
+            assert!(
+                sim.take_beside_send(),
+                "CONTROL: unpaced, the turn writes nothing"
+            );
+            let _wakes = pace(&engine);
+            sim.advance_ms(1);
+            put(&engine, 2);
+            put(&engine, 3);
+            sim.advance_ms(limit_us.div_ceil(1_000));
+            let (inside_tx, inside) = mpsc::channel();
+            let (go, gone) = mpsc::channel::<()>();
+            sim.beside_next_send_to(STAND_IN_AT, move || {
+                inside_tx.send(()).expect("the test waits for the write");
+                gone.recv().expect("the test lets the write go");
+            });
+            let released = AtomicBool::new(false);
+            let session: &SimEngine = &engine;
+            let (answer, after, turned) = std::thread::scope(|scope| {
+                let turn = scope.spawn(move || session.lease_turn());
+                inside
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("the turn writes what the pacing held");
+                let released = &released;
+                scope.spawn(move || {
+                    std::thread::sleep(Duration::from_millis(20));
+                    released.store(true, SeqCst);
+                    go.send(()).expect("the turn waits inside its write");
+                });
+                let answer = drop_put(session, 4);
+                let after = released.load(SeqCst);
+                (answer, after, turn.join().expect("the turn ends"))
+            });
+            assert!(turned.is_ok(), "the turn was made");
+            assert!(answer.is_ok(), "the put was sent: {answer:?}");
+            assert!(after, "the put waited for the turn to let go of the face");
+            sim.advance_ms(limit_us.div_ceil(1_000));
+            engine.lease_turn().expect("the session is open");
+            sim.rest(&engine);
+            assert_eq!(received(&router), (0..5).map(payload).collect::<Vec<_>>());
+        });
+    }
+
+    /// Under pico's queue profile (`HeldDrop::DropAtOnce`, the tests' sessions), a put that may be
+    /// dropped and finds its face held by a send is dropped at once, as pico's try of a held
+    /// transmit lock fails. CONTROL: unpaced, a turn past the batching time limit writes nothing,
+    /// so no put can meet it, and the put after it is sent. Paced, the turn writes what was held,
+    /// holding the face, and a put made inside that write (on the turn's own thread, where another
+    /// thread's would find the face held the same way) is dropped: a drop pico's session never
+    /// makes, whose lease task writes no held batch.
+    #[test]
+    fn under_picos_profile_a_put_inside_a_paced_turns_write_is_dropped() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::Held);
+            let (engine, limit_us) = open_as(&sim, HeldDrop::DropAtOnce);
+            let (told, answers) = mpsc::channel();
+            let beside = |n: usize| {
+                let (engine, told) = (engine.clone(), told.clone());
+                move || {
+                    let _ = told.send(drop_put(&engine, n));
+                }
+            };
+            sim.advance_ms(1);
+            put(&engine, 0);
+            put(&engine, 1);
+            sim.advance_ms(limit_us.div_ceil(1_000));
+            sim.beside_next_send_to(STAND_IN_AT, beside(2));
+            engine.lease_turn().expect("the session is open");
+            assert!(
+                sim.take_beside_send(),
+                "CONTROL: unpaced, the turn writes nothing"
+            );
+            assert!(drop_put(&engine, 2).is_ok(), "CONTROL: the put is sent");
+            let _wakes = pace(&engine);
+            sim.advance_ms(1);
+            put(&engine, 3);
+            put(&engine, 4);
+            sim.advance_ms(limit_us.div_ceil(1_000));
+            sim.beside_next_send_to(STAND_IN_AT, beside(5));
+            engine.lease_turn().expect("the session is open");
+            assert!(!sim.take_beside_send(), "the turn wrote what was held");
+            assert_eq!(
+                answers.try_recv(),
+                Ok(Err(FanoutError::HeldConduit)),
+                "the put inside the turn's write was dropped"
+            );
+            sim.rest(&engine);
+            assert_eq!(received(&router), (0..5).map(payload).collect::<Vec<_>>());
         });
     }
 }
