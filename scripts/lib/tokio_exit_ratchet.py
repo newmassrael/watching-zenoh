@@ -59,15 +59,34 @@ features.
      "dependents": {"wz-capi-core": {"<member>": ["<kind>", ...], ...},
                     "wz-runtime-tokio": {...}},
      "features": {"wz-capi-pico": {"activate": ["<feature>", ...], "forward": [...]},
-                  "wz-capi-c": {...}, "zenoh": {...}}}
+                  "wz-capi-c": {...}, "zenoh": {...}},
+     "router_reach": ["<preset>", ...]}
 
 Every list sorted, with no repeat. A row at no member or no feature is locked there.
+
+## The router's reach
+
+The router left the tokio engine for `wz-router-core`, behind its `router` feature, which turns on
+`std` (docs/design/t5-router-on-coop.md). No preset of the pico C library and no MCU image carries
+it: `router_reach` is the presets whose build turns that feature on, and it is held empty. The presets
+are the pico C library's three that ship without the tokio engine (`ROUTER_FREE_CASES`, built as
+`capability_cost_gate.py` builds them: its artifact crate, its features or its default), and every
+MCU image's own workspace under `deploy/` (`MCU_IMAGES`, globs, so an image added there is read
+without a row here), read from its directory so that its configured target is the build's. Whether
+a build turns the feature on is cargo's answer (`feature_closure.closure_by_package`), not a second
+resolver: unlike the features rows, this needs the dependency graph resolved, which is why it is not
+read off `cargo metadata --no-deps`. It is read `--locked`: a gate does not write the tree it
+judges, so an image whose lockfile its manifests have moved past is a FAIL to write the lockfile, not
+a lockfile written. A preset that reaches the router is a growth; the list only falls, and is empty.
 
 ## The rules of --check
 
     a member, or a kind of a member, the reading has and the table
     does not                                                       FAIL (grew)
     a feature in a list of the reading and not in the table's      FAIL (grew)
+    a preset whose build turns on wz-router-core/router that the
+    table's router_reach does not name                             FAIL (grew)
+    no preset to read the router's reach of                        FAIL
     a row of the table the reading no longer has                   FAIL (fell: write the table
                                                                    with --fill in that commit)
     a library the workspace has no package for                     FAIL
@@ -94,8 +113,11 @@ import argparse
 import json
 import subprocess
 import sys
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 ROOT = Path(__file__).resolve().parents[2]
 TABLE = Path("deploy/tokio_exit_ratchet.json")
@@ -108,11 +130,20 @@ KINDS = ("normal", "build", "dev")
 # The two lists of a library's features: those that turn the engine on, and those that only hand a
 # feature on to it by the weak form.
 LISTS = ("activate", "forward")
-TABLE_KEYS = {"about", "schema", "dependents", "features"}
+TABLE_KEYS = {"about", "schema", "dependents", "features", "router_reach"}
 ABOUT = ("The tokio engine's exit (docs/design/tokio-engine-exit.md, section 0, A1, A2, A6): the "
          "workspace members that depend on its two crates, and the features of the three libraries "
-         "that reach them, read off the manifests. Held by scripts/lib/tokio_exit_ratchet.py; "
-         "written with its --fill.")
+         "that reach them, read off the manifests; and the presets of the pico C library and the "
+         "MCU images whose build turns on the router (router_reach, held empty). Held by "
+         "scripts/lib/tokio_exit_ratchet.py; written with its --fill.")
+# The router's feature, which needs `std`, by package and name.
+ROUTER = ("wz-router-core", "router")
+# The pico C library's presets that ship without the tokio engine, by `capability_cost_gate`'s case
+# id: the cooperative client without `std`, the crate's default, and the twin of the Windows
+# library without `std`.
+ROUTER_FREE_CASES = ("pico-client-coop-nostd", "pico-default", "pico-api-coop-nostd")
+# The MCU images, each a workspace of its own, as globs from the repository root.
+MCU_IMAGES = ("deploy/mcu-*/Cargo.toml", "deploy/zephyr-*/rust/Cargo.toml")
 
 
 class Malformed(ValueError):
@@ -134,6 +165,64 @@ class Package:
     name: str
     deps: tuple[Dep, ...]
     features: dict[str, tuple[str, ...]]
+
+
+@dataclass(frozen=True)
+class Build:
+    """One preset's build, as `feature_closure.closure_by_package` takes it."""
+    package: str | None
+    features: tuple[str, ...]
+    no_default: bool
+    workspace: Path
+
+
+def presets() -> dict[str, Build]:
+    """The builds whose router reach is held, by preset name: the pico cases as the size gate
+    builds them, then each MCU image from its own directory."""
+    import capability_cost_gate as sizes  # the one definition of the pico cases' builds
+
+    out: dict[str, Build] = {}
+    for case_id in ROUTER_FREE_CASES:
+        case = next((c for c in sizes.CASES if c.id == case_id), None)
+        if case is None:
+            raise Malformed(f"the size gate has no case {case_id}: its router reach cannot be read")
+        try:
+            listed = sizes.feature_list(case)
+        except sizes.wz_config.PresetError as err:
+            raise Malformed(f"the features of {case_id} do not resolve, so its router reach "
+                            f"cannot be read: {err}") from None
+        features = (() if listed is None else
+                    tuple(f for f in sizes.artifact_features(case.package, listed).split(",") if f))
+        out[case_id] = Build(sizes.artifact_package(case.package), features, listed is not None,
+                             sizes.CRATES)
+    for pattern in MCU_IMAGES:
+        for manifest in sorted(ROOT.glob(pattern)):
+            image = manifest.parent.relative_to(ROOT).as_posix()
+            out[image] = Build(None, (), False, manifest.parent)
+    return out
+
+
+def router_reach(builds: dict[str, Build],
+                 closure_of: Callable[[Build], Mapping[str, frozenset[str]]]) -> list[str]:
+    """The presets whose build turns on the router's feature, sorted."""
+    if not builds:
+        raise Malformed("no preset to read the router's reach of: a reading of nothing reads clean")
+    package, feature = ROUTER
+    return sorted(name for name, build in builds.items()
+                  if feature in closure_of(build).get(package, frozenset()))
+
+
+def cargo_closure(build: Build) -> Mapping[str, frozenset[str]]:
+    """What cargo turns on in each wz package of `build`, read with the lockfile as it is: a stale
+    one fails the reading rather than being rewritten by it."""
+    import feature_closure  # the one asker of cargo for a build's features
+
+    try:
+        return feature_closure.closure_by_package(build.package, build.features,
+                                                  no_default=build.no_default,
+                                                  workspace=build.workspace, locked=True)
+    except RuntimeError as err:
+        raise Malformed(str(err)) from None
 
 
 def read_workspace(meta: dict) -> dict[str, Package]:
@@ -232,8 +321,9 @@ class Reach:
         return hit
 
 
-def reading(ws: dict[str, Package]) -> dict:
-    """The table the manifests write."""
+def reading(ws: dict[str, Package], reach: list[str] | None = None) -> dict:
+    """The table the manifests write, with `reach` the presets that reach the router (none when
+    it is not given)."""
     missing = [lib for lib in LIBRARIES if lib not in ws]
     if missing:
         raise Malformed(f"the workspace has no package for {', '.join(missing)}: the library's row "
@@ -255,7 +345,8 @@ def reading(ws: dict[str, Package]) -> dict:
         forward = sorted(f for f in ws[lib].features
                          if weak.feature(lib, f) and f not in activate)
         features[lib] = {"activate": activate, "forward": forward}
-    return {"about": ABOUT, "schema": SCHEMA, "dependents": dependents, "features": features}
+    return {"about": ABOUT, "schema": SCHEMA, "dependents": dependents, "features": features,
+            "router_reach": list(reach or [])}
 
 
 def _sorted_unique(value: object, order: tuple[str, ...] | None = None) -> bool:
@@ -296,6 +387,8 @@ def parse_table(text: str) -> dict:
                 raise Malformed(f"`features.{lib}.{which}` is not a sorted list of feature names")
         if set(lists["activate"]) & set(lists["forward"]):
             raise Malformed(f"`features.{lib}` holds a feature in both lists")
+    if not _sorted_unique(table["router_reach"]):
+        raise Malformed("`router_reach` is not a sorted list of preset names")
     return table
 
 
@@ -322,6 +415,14 @@ def judge(table_text: str, read: dict) -> list[str]:
             for f in sorted(was - now):
                 out.append(f"FAIL fell: feature {lib}/{f} is no longer in {which}; write the "
                            "table with --fill in the commit that moved it")
+    now, was = set(read["router_reach"]), set(table["router_reach"])
+    package, feature = ROUTER
+    for name in sorted(now - was):
+        out.append(f"FAIL grew: preset {name} turns on {package}/{feature}, which needs std, and "
+                   "the table's router_reach has no such row")
+    for name in sorted(was - now):
+        out.append(f"FAIL fell: preset {name} no longer turns on {package}/{feature}; write the "
+                   "table with --fill in the commit that moved it")
     return out
 
 
@@ -338,6 +439,9 @@ def summary(ws: dict[str, Package], read: dict) -> list[str]:
             verb = "activate" if which == "activate" else "forward to"
             lines.append(f"  features of {lib} that {verb} the tokio engine: {n}/{total}"
                          + (" (locked)" if not n else ""))
+    reach = read["router_reach"]
+    lines.append(f"  presets that turn on {'/'.join(ROUTER)}: {len(reach)}"
+                 + (" (locked)" if not reach else ""))
     return lines
 
 
@@ -532,6 +636,53 @@ def selftest() -> int:
     expect("a package outside the workspace is not a member",
            "always" not in reading(read_workspace(outsider))["dependents"]["wz-capi-core"])
 
+    # The router's reach, over builds and a closure of the fixture's own: the reading of a control
+    # that reaches nothing is held by the table it writes, and one preset that turns the router on
+    # reds it.
+    router_pkg, router_feature = ROUTER
+    builds = {"pico-a": Build("lib", ("abi/x",), True, Path("/w")),
+              "pico-b": Build("lib", (), False, Path("/w")),
+              "deploy/mcu-z": Build(None, (), False, Path("/w/deploy/mcu-z"))}
+
+    def closure_where(on: set[str]):
+        def closure_of(build: Build) -> Mapping[str, frozenset[str]]:
+            name = next(n for n, b in builds.items() if b == build)
+            seen = {"wz-session-core": frozenset({router_feature})}
+            if name in on:
+                seen[router_pkg] = frozenset({router_feature, "std"})
+            else:
+                seen[router_pkg] = frozenset({"routing-peer"})
+            return seen
+        return closure_of
+
+    quiet = router_reach(builds, closure_where(set()))
+    expect("no preset reaches the router when none turns its feature on, and a feature of the same "
+           "name in another package is not it", quiet == [])
+    held = render(reading(ws, quiet))
+    expect("the router's reach a reading writes holds against that reading",
+           judge(held, reading(ws, quiet)) == [])
+    reached = reading(ws, router_reach(builds, closure_where({"deploy/mcu-z"})))
+    lines = judge(held, reached)
+    expect("a preset that turns the router on fails as a growth",
+           bool(lines) and all(line.startswith("FAIL grew: preset deploy/mcu-z turns on "
+                                               f"{router_pkg}/{router_feature}")
+                               for line in lines))
+    expect("a preset that stops reaching the router fails until the table is written",
+           any("fell: preset deploy/mcu-z no longer turns on" in line
+               for line in judge(render(reached), reading(ws, quiet))))
+    try:
+        router_reach({}, closure_where(set()))
+        empty_refused = False
+    except Malformed:
+        empty_refused = True
+    expect("no preset to read is refused, not read as no reach", empty_refused)
+    bad = json.loads(held)
+    bad["router_reach"] = ["b", "a"]
+    expect("an unsorted router_reach is refused", refused(json.dumps(bad)))
+    bad = json.loads(held)
+    del bad["router_reach"]
+    expect("a table without router_reach is refused", refused(json.dumps(bad)))
+
     if failures:
         for label in failures:
             print(f"tokio_exit_ratchet selftest: FAIL {label}")
@@ -555,12 +706,12 @@ def main(argv: list[str]) -> int:
         meta = (json.loads(args.metadata.read_text(encoding="utf-8")) if args.metadata
                 else cargo_metadata())
         ws = read_workspace(meta)
-        read = reading(ws)
+        read = reading(ws, router_reach(presets(), cargo_closure))
         if args.fill:
             sys.stdout.write(render(read))
             return 0
         lines = judge(args.table.read_text(encoding="utf-8"), read)
-    except (Malformed, OSError) as err:
+    except (Malformed, OSError, ImportError) as err:
         print(f"tokio_exit_ratchet: FAIL {err}")
         return 1
     for line in lines:

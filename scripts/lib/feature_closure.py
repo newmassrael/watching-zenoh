@@ -86,6 +86,8 @@ import subprocess
 import sys
 from functools import lru_cache
 from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CRATES_DIR = REPO_ROOT / "crates"
@@ -98,20 +100,44 @@ WZ_ROW_RE = re.compile(r"^(wz[a-z0-9-]*) v[^|]*\|(.*)$")
 @lru_cache(maxsize=None)
 def closure(package: str, features: tuple[str, ...] = ()) -> frozenset[str]:
     """The set of wz feature names cargo enables when building `package`."""
-    cmd = ["cargo", "tree", "-p", package, "-e", "features",
-           "--prefix", "none", "-f", "{p}|{f}"]
+    return frozenset().union(*closure_by_package(package, features).values())
+
+
+@lru_cache(maxsize=None)
+def closure_by_package(package: str | None, features: tuple[str, ...] = (), *,
+                       no_default: bool = False, workspace: Path = CRATES_DIR,
+                       locked: bool = False) -> Mapping[str, frozenset[str]]:
+    """The wz feature names cargo enables in each wz package of one build, by package.
+
+    The build is of `package` in the workspace cargo runs in (`workspace`), or of that
+    workspace's own root package when `package` is None: an image with a workspace of its own
+    under `deploy/` is read from its directory, so that its cargo configuration (the MCU target
+    among it) is the build's. `no_default` is the build's `--no-default-features`. The same
+    reading as `closure`, kept by package, for a question about one package's feature that a
+    union of names cannot answer (another package may have a feature of the same name).
+    `locked` is cargo's `--locked`: a lockfile its manifests have moved past fails the reading
+    instead of being written, for a gate that must not change the tree it judges."""
+    cmd = ["cargo", "tree"]
+    if package is not None:
+        cmd += ["-p", package]
+    cmd += ["-e", "features", "--prefix", "none", "-f", "{p}|{f}"]
+    if no_default:
+        cmd.append("--no-default-features")
     if features:
         cmd += ["--features", ",".join(features)]
-    r = subprocess.run(cmd, cwd=CRATES_DIR, capture_output=True, text=True)
+    if locked:
+        cmd.append("--locked")
+    r = subprocess.run(cmd, cwd=workspace, capture_output=True, text=True)
     if r.returncode != 0:
-        raise RuntimeError("cargo tree failed for %s: %s" % (package, r.stderr.strip()))
-    out: set[str] = set()
+        raise RuntimeError("cargo tree failed for %s in %s: %s"
+                           % (package or "the root package", workspace, r.stderr.strip()))
+    out: dict[str, set[str]] = {}
     for line in r.stdout.splitlines():
         m = WZ_ROW_RE.match(line.strip())
         if not m:
             continue
-        out.update(f for f in m.group(2).split(",") if f)
-    return frozenset(out)
+        out.setdefault(m.group(1), set()).update(f for f in m.group(2).split(",") if f)
+    return MappingProxyType({name: frozenset(feats) for name, feats in out.items()})
 
 
 @lru_cache(maxsize=None)
