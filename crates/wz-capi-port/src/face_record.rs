@@ -340,6 +340,7 @@ mod tests {
             links: (0..links)
                 .map(|_| LinkSnapshot::unicast("tcp/a", "tcp/b", None, 1500))
                 .collect(),
+            closed_whole: false,
         }
     }
 

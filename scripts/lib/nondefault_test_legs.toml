@@ -485,6 +485,7 @@
 "wz-capi-coop:*:7ceb4a1c scout" = ""
 "wz-capi-coop:*:7ceb4a1c ticker" = ""
 "wz-capi-coop:*:7ceb4a1c tls-mbedtls" = ""
+"wz-capi-coop:*:7ceb4a1c transport-closed-whole" = ""
 "wz-capi-coop:*:7ceb4a1c transport-stats" = ""
 "wz-capi-coop:*:7ceb4a1c udp-listen" = ""
 
@@ -644,6 +645,8 @@
 "wz-capi-coop:clock_moves_tests:::0a17fd74" = "wz-capi-coop|hook|clock_moves_tests::|"
 "wz-capi-coop:clock_moves_tests:::0a17fd74 time-base" = ""
 
+# A publish to all of its faces or none (`atomic-tx`) on a build that listens: the passes of its
+# two phases.
 # A publish to all of its faces or none (`atomic-tx`), carried out on a build that listens: the
 # passes of its two phases (`engine::atomic::`), the refusals of a publish's statements that read
 # it (`engine::link_sets::publish_refusals::`) and a session that admits it beside one that does
@@ -726,6 +729,8 @@
 "wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0 admission-retry" = ""
 "wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0 listen" = ""
 
+# The refusals of a publish's statements that read the all-or-none form (`atomic-tx`), on a build
+# that listens.
 # The refusals of a publish's statements that read `atomic-tx`, in the build of
 # `engine::atomic::`.
 "wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0" = "wz-capi-coop|hook|engine::link_sets::publish_refusals::|"
@@ -1025,6 +1030,8 @@
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:65bc6508 app-transport" = ""
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:65bc6508 group" = ""
 
+# A session that admits a publish to all of its faces or none (`atomic-tx`) beside one that does
+# not, on a build that listens.
 # A session that admits a publish to all of its faces or none (`atomic-tx`) beside one that
 # does not, in the build of `engine::atomic::`.
 "wz-capi-coop:tests::atomic_tx:::dcea87c0" = "wz-capi-coop|hook|tests::atomic_tx::|"
@@ -3145,7 +3152,6 @@
 "wz-router-core:*:b9786d2c routing-interest-pending-gc" = ""
 "wz-router-core:*:b9786d2c routing-namespace" = ""
 "wz-router-core:*:b9786d2c routing-token-tables" = ""
-"wz-router-core:*:b9786d2c session-close-ingress" = ""
 "wz-router-core:*:b9786d2c session-extauth" = ""
 "wz-router-core:*:b9786d2c session-extshm" = ""
 "wz-router-core:*:b9786d2c time-hlc" = ""
@@ -4046,6 +4052,7 @@
 "wz-session-core:*:742376dd session-unicast" = ""
 "wz-session-core:*:742376dd session-unicast-accept" = ""
 "wz-session-core:*:742376dd session-unicast-open" = ""
+"wz-session-core:*:742376dd transport-closed-whole" = ""
 "wz-session-core:*:742376dd transport-keepalive" = ""
 "wz-session-core:*:742376dd tx-lend-only" = ""
 
@@ -5961,6 +5968,9 @@
 "zenoh:api::session::coop_engine:::72f83dc3 transport_tcp" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 transport_udp" = ""
 
+# The cooperative engine's sessions where the build's defaults turn on the four policies its
+# wz-only doors state, so a statement each refuses without them is taken, and carried to the
+# engine, here.
 # The same module where the build's defaults turn on the four policies those doors state (the
 # `@env` tokens), so a statement each refuses in the leg without them is taken, and carried to
 # the engine, here.
@@ -5985,6 +5995,8 @@
 "zenoh:api::session::coop_engine::tests::a_face_:be04c196 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::a_face_:be04c196 unstable" = ""
 
+# Where the cooperative engine's ports are reached, a port named 0 among them, and its
+# transports.
 # Where the session's ports are reached, a port named 0 among them, and its transports.
 "zenoh:api::session::coop_engine::tests::a_port_:be04c196" = "zenoh|hook|api::session::coop_engine::tests::a_port_|"
 "zenoh:api::session::coop_engine::tests::a_port_:be04c196 -default" = ""
@@ -6010,6 +6022,9 @@
 "zenoh:api::session::span_witness:::e90a09c9 transport_tcp" = ""
 "zenoh:api::session::span_witness:::e90a09c9 unstable" = ""
 
+# The tests of the tokio engine's session the configuration's `zext/key-ids` is handed to
+# (`shared-key-ids`): a shared link, its literal control, a node's refusal, whose names all begin
+# `the_members_`.
 # The tests of the tokio engine's session that the configuration's `zext/key-ids` are handed to
 # (`shared-key-ids`): a shared link, its literal control, a node's refusal, whose names all begin
 # `the_members_`.

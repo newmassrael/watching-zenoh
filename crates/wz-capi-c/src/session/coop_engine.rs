@@ -4759,9 +4759,11 @@ mod tests {
     }
 
     /// A session's own subscriber of its space is told a transport, and its link, put when a
-    /// client comes and deleted when it goes, under the keys the space answers them by, as
-    /// upstream's session publishes its transport and link events. Turned red by a session that
-    /// tells no change, one told under another key, or a departure told as a put.
+    /// client comes, under the keys the space answers them by, and the transport alone deleted when
+    /// the client closes its session, as upstream's session publishes its transport and link events
+    /// and deletes no link of a transport the peer closes whole. Turned red by a session that
+    /// tells no change, one told under another key, a departure told as a put, or the link of a
+    /// transport closed whole told deleted.
     #[cfg(all(
         feature = "queryable",
         feature = "local-queryable",
@@ -4836,11 +4838,28 @@ mod tests {
             }
             assert!(holds(true), "{:?}", told.lock().unwrap());
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            // A link's delete is told before the delete of its transport, so once the transport's
+            // is told, a link's would be too.
+            let gone = || {
+                told.lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(key, kind)| *key == transport && !*kind)
+            };
             let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            while !holds(false) && std::time::Instant::now() < stall {
+            while !gone() && std::time::Instant::now() < stall {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            assert!(holds(false), "{:?}", told.lock().unwrap());
+            assert!(gone(), "{:?}", told.lock().unwrap());
+            assert!(
+                !told
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(key, kind)| key.starts_with(&link) && !*kind),
+                "a transport closed whole deletes no link: {:?}",
+                told.lock().unwrap()
+            );
             assert_eq!(
                 crate::sub::z_undeclare_subscriber(
                     (&mut subscriber as *mut z_owned_subscriber_t)

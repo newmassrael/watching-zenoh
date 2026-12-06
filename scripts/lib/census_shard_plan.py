@@ -160,9 +160,10 @@ def read_units(text: str) -> list[tuple[str, str, list[str]]]:
 
 
 def plan_units(units: list[tuple[str, str, list[str]]], weights: dict[str, int], shards: int,
-               notes: list[str]) -> list[list[str]]:
+               notes: list[str], narrowed: bool = False) -> list[list[str]]:
     """The census units of each shard: each weighs the sum of its keys' rows, and a key with no
-    row takes its crate's row over the crate's number of keys."""
+    row takes its crate's row over the crate's number of keys. `narrowed` is a census of some
+    members only, whose units leave the other crates' rows unread without making them stale."""
     keys_of: dict[str, list[str]] = {}
     for _name, crate, keys in units:
         keys_of.setdefault(crate, []).extend(keys)
@@ -180,7 +181,7 @@ def plan_units(units: list[tuple[str, str, list[str]]], weights: dict[str, int],
             notes.append(f"{crate}: {len(unweighed)} of {len(keys_of[crate])} key(s) have no "
                          f"weight; each takes {total[crate]} s / {len(keys_of[crate])}")
     every_key = {key for keys in keys_of.values() for key in keys}
-    for name in sorted(set(weights) - set(keys_of) - every_key):
+    for name in sorted(set(weights) - set(keys_of) - every_key) if not narrowed else []:
         notes.append(f"{name} has a weight but is no unit's crate or key; the row is ignored")
 
     def weight(crate: str, key: str) -> float:
@@ -235,6 +236,11 @@ def selftest() -> int:
     assert any(n.startswith("b has no weight") for n in unit_notes), unit_notes
     assert any(n.startswith("a: 3 of 4 key(s)") for n in unit_notes), unit_notes
     assert any(n.startswith("stale has a weight") for n in unit_notes), unit_notes
+    # A census narrowed to some members reads no other crate's row, and calls none of them stale.
+    narrowed_notes: list[str] = []
+    assert plan_units(units, {"a": 100, "a:z": 60, "stale": 3}, 2, narrowed_notes,
+                      narrowed=True) == unit_parts
+    assert not any("stale" in n for n in narrowed_notes), narrowed_notes
     # The order the units arrive in does not move the plan, so every shard computes the same one.
     assert plan_units(list(reversed(units)), {"a": 100, "a:z": 60}, 2, []) == unit_parts
     # A unit named twice, a key in two units, or a line with no key is refused: each would make the
@@ -261,6 +267,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--weights", type=pathlib.Path, default=WEIGHTS)
     parser.add_argument("--units", action="store_true",
                         help="stdin holds the census's units, not its members")
+    parser.add_argument("--narrowed", action="store_true",
+                        help="the units are some members' only: no row is stale for lack of one")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
@@ -283,7 +291,7 @@ def main(argv: list[str]) -> int:
             print("census-shard-plan: FAIL -- no units on stdin", file=sys.stderr)
             return 2
         unit_notes: list[str] = []
-        unit_parts = plan_units(units, weights, args.shards, unit_notes)
+        unit_parts = plan_units(units, weights, args.shards, unit_notes, narrowed=args.narrowed)
         for note in unit_notes:
             print(f"census-shard-plan: {note}", file=sys.stderr)
         for name in unit_parts[args.shard]:
