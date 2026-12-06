@@ -672,7 +672,10 @@ where
     }
 
     #[cfg(feature = "udp-listen")]
-    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
+    fn lend_ports(
+        &mut self,
+        ports: N::Ports,
+    ) -> Result<Option<crate::udp_link::PortSources<N>>, usize> {
         self.links.lend_ports(ports)
     }
 

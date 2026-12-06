@@ -719,13 +719,13 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
 
 /// A `udp/` source arriving during a listener's quiet read is taken at once, with no wake of the
 /// port's own: its first datagram comes on the socket the quiet read waits on, which the port and
-/// the quiet face's link share; the face's read takes it into the port's book and tells so, and
-/// the next pass gives way to one that asks the port. The second face stands in well under the
-/// read's wait bound of 10 s, and no wait spends that bound. A wait a timer of the faces bounds
-/// may end with nothing found meanwhile, so the bound is read off the time taken, not off the
-/// waits that found nothing. CONTROL: the quiet read under way ended at the socket's readiness.
-/// Turned red by a face's read that tells nothing of the source it took
-/// (`SiteFacts::tell_port_source`), or a pass on the kept set that does not give way for it
+/// the quiet face's link share; the face's read takes it into the port's book, which tells the
+/// session so (`PortSources`), and the next pass gives way to one that asks the port. The second
+/// face stands in well under the read's wait bound of 10 s, and no wait spends that bound. A wait
+/// a timer of the faces bounds may end with nothing found meanwhile, so the bound is read off the
+/// time taken, not off the waits that found nothing. CONTROL: the quiet read under way ended at
+/// the socket's readiness. Turned red by a book that tells nothing of the source a read sorted
+/// into it (`UdpPort::sort`), or a pass on the kept set that does not give way for it
 /// (`CoopEngine::pass_on_kept`): the port is then asked only once the bound is spent.
 #[cfg(feature = "udp-listen")]
 #[test]

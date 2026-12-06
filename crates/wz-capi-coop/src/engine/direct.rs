@@ -89,6 +89,8 @@ use wz_runtime_coop::stream_link::DialPeer;
 #[cfg(not(feature = "threads"))]
 use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace};
+#[cfg(all(feature = "threads", feature = "udp-listen"))]
+use wz_runtime_coop::udp_link::PortSources;
 use wz_session_core::drive::LentDatagram;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
@@ -2519,12 +2521,21 @@ pub(crate) struct ReaderOwn {
 }
 
 impl ReaderOwn {
-    /// What a reader owns before its first read: the buffer `room` the open reserved.
-    pub(crate) fn new(room: WaitRoom) -> Self {
+    /// What a reader owns before its first read: the buffer `room` the open reserved, and what
+    /// the session reads of its udp ports, `ports`, which its kept set watches.
+    pub(crate) fn new(
+        room: WaitRoom,
+        #[cfg(all(feature = "threads", feature = "udp-listen"))] ports: Option<
+            PortSources<LinkCount>,
+        >,
+    ) -> Self {
         Self {
             room,
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-            kept: KeptWaits::new(),
+            kept: KeptWaits::new(
+                #[cfg(feature = "udp-listen")]
+                ports,
+            ),
             #[cfg(wz_leaders)]
             lent: LentSet::new(),
         }
@@ -2563,13 +2574,17 @@ struct KeptWaits {
     passes: usize,
     /// The read task's run the passes are of (`CoopEngine::reader_run`): a stop ends them.
     run: usize,
+    /// What the session reads of its udp ports with nothing of theirs held: a source sorted since
+    /// the last wait gathered whole ends the run on the set. `None` for a session with no port.
+    #[cfg(feature = "udp-listen")]
+    ports: Option<PortSources<LinkCount>>,
 }
 
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 impl KeptWaits {
     /// No buffer held, for no read task's run yet: the pump marks the run its passes are of
-    /// (`CoopEngine::resume_kept`).
-    fn new() -> Self {
+    /// (`CoopEngine::resume_kept`). `ports`: what the session reads of its udp ports.
+    fn new(#[cfg(feature = "udp-listen")] ports: Option<PortSources<LinkCount>>) -> Self {
         Self {
             set: None,
             owns: BoundedVec::new_static(),
@@ -2579,6 +2594,8 @@ impl KeptWaits {
             resumed: false,
             passes: 0,
             run: 0,
+            #[cfg(feature = "udp-listen")]
+            ports,
         }
     }
 
@@ -3440,13 +3457,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             actions.close_reason_word(),
         )
         .after_step(took);
-        // A new source the read took off the socket its port shares waits for the port, which a
-        // pass on the kept set would not ask (`Self::pass_on_kept`): told only where a read keeps
-        // a set, since a pass gathered whole asks the port's book itself.
-        #[cfg(all(feature = "udp-listen", feature = "threads"))]
-        if wz_runtime_coop::session_drive::SessionDatagramLink::holds_port_source(link) {
-            facts.tell_port_source();
-        }
         // Input kept for a chain buffer is not read at once, and the face is stepped each pass
         // until a buffer comes back (`LinkRx::waits_for_chain_buffer`).
         if read.rx().waits_for_chain_buffer() {
@@ -6054,6 +6064,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // in it (`Self::link_wait`).
         #[cfg(test)]
         self.takes.pass_gathers.fetch_add(1, Ordering::Relaxed);
+        // The wait gathered here asks each udp port how it stands, a source in its book too: only
+        // a source sorted from here on gives a kept pass way (`Self::pass_on_kept`).
+        #[cfg(all(feature = "threads", feature = "udp-listen"))]
+        if let Some(ports) = &own.kept.ports {
+            ports.looked();
+        }
         let rows = WaitedRows {
             due_us: self.pass_wait_due(lent),
             lent,
@@ -6845,6 +6861,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.direct.moves() != kept.moves {
             return ControlFlow::Continue(most_ms);
         }
+        // A source a face's read took off the socket it shares with its udp port waits in the
+        // port's book, which no wait on the socket finds: a pass gathered whole asks the port.
+        #[cfg(feature = "udp-listen")]
+        if kept.ports.as_ref().is_some_and(PortSources::told) {
+            return ControlFlow::Continue(0);
+        }
         let mut holds_input = false;
         for &(_, at) in kept.owns.iter() {
             let Some(face) = self.direct.get(at) else {
@@ -6857,12 +6879,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let read = facts.read();
             if read.waits_for_buffer || !read.established {
                 return ControlFlow::Continue(most_ms);
-            }
-            // A source the face's read took off the socket it shares with its port waits for the
-            // port, which no wait on the socket finds: a pass gathered whole asks the port for it.
-            #[cfg(feature = "udp-listen")]
-            if facts.take_port_source() {
-                return ControlFlow::Continue(0);
             }
             holds_input |= read.holds_input;
             // What a call over another user of the link's socket took off it waits in the stack,

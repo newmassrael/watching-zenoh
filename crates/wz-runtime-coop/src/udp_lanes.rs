@@ -367,15 +367,6 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
         }
     }
 
-    // A lane takes no source: the port it shares answers for its own.
-    #[cfg(feature = "udp-listen")]
-    fn holds_port_source(&self) -> bool {
-        match self {
-            Self::Own(socket) => socket.holds_port_source(),
-            Self::Lane { .. } => false,
-        }
-    }
-
     fn refuses_address(error: &S::Error) -> bool {
         S::refuses_address(error)
     }

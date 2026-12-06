@@ -1178,11 +1178,6 @@ pub struct SiteFacts {
     /// Whether the link ran the multilink extension with its node, told as it is established.
     #[cfg(all(feature = "listen", feature = "transport-multilink"))]
     joins: core::sync::atomic::AtomicBool,
-    /// Whether a read of the link took a new source its port waits to take, which no wait on
-    /// the socket they share ends for (`SessionDatagramLink::holds_port_source`): told by the
-    /// read, taken by the pass that asks the port for it ([`Self::take_port_source`]).
-    #[cfg(feature = "udp-listen")]
-    port_source: core::sync::atomic::AtomicBool,
     /// Whether a teller is in (`Self::one_teller`): a debug build's check of the read's rule.
     #[cfg(debug_assertions)]
     telling: core::sync::atomic::AtomicBool,
@@ -1202,25 +1197,9 @@ impl SiteFacts {
             dialled: core::sync::atomic::AtomicBool::new(false),
             #[cfg(all(feature = "listen", feature = "transport-multilink"))]
             joins: core::sync::atomic::AtomicBool::new(false),
-            #[cfg(feature = "udp-listen")]
-            port_source: core::sync::atomic::AtomicBool::new(false),
             #[cfg(debug_assertions)]
             telling: core::sync::atomic::AtomicBool::new(false),
         }
-    }
-
-    /// Tell that a read of the link took a new source its port waits to take
-    /// (`SessionDatagramLink::holds_port_source`).
-    #[cfg(feature = "udp-listen")]
-    pub fn tell_port_source(&self) {
-        self.port_source.store(true, Ordering::Release);
-    }
-
-    /// Whether a read told of a source its port waits to take since this was last asked: the pass
-    /// that asks the port takes it, so the port is asked for it once.
-    #[cfg(feature = "udp-listen")]
-    pub fn take_port_source(&self) -> bool {
-        self.port_source.swap(false, Ordering::AcqRel)
     }
 
     /// What the face's read last told of the link.
@@ -4305,8 +4284,6 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         // beside the links and the port was given it: its own work wakes the read.
         #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
         let wakes_ports = self.port_waker.is_some() && beside.is_some();
-        #[cfg(all(feature = "listen", not(any(feature = "quic", feature = "serial"))))]
-        let wakes_ports = false;
         #[cfg(feature = "listen")]
         let mut asleep = false;
         #[cfg(feature = "listen")]
@@ -4329,12 +4306,22 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             }
             let on = listening.listener.input_wait();
             let was = listening.on;
-            let was_asleep = listening.asleep();
             // A port that names no wait is asked how it stands only where it may sleep.
-            let asked = (on.is_some() || wakes_ports) && listening.listener.asked_when_ready();
-            listening.on = on.filter(|_| asked);
-            listening.sleep(on.is_none() && asked && wakes_ports);
-            if (listening.on.is_none() && was.is_some()) || (was_asleep && !listening.asleep()) {
+            #[cfg(any(feature = "quic", feature = "serial"))]
+            let woke = {
+                let was_asleep = listening.asleep();
+                let asked = (on.is_some() || wakes_ports) && listening.listener.asked_when_ready();
+                listening.on = on.filter(|_| asked);
+                listening.sleep(on.is_none() && asked && wakes_ports);
+                was_asleep && !listening.asleep()
+            };
+            // A build with no port that sleeps asks a port only where it names a wait.
+            #[cfg(not(any(feature = "quic", feature = "serial")))]
+            let woke = {
+                listening.on = on.filter(|_| listening.listener.asked_when_ready());
+                false
+            };
+            if (listening.on.is_none() && was.is_some()) || woke {
                 self.moves = self.moves.wrapping_add(1);
             }
             // A port whose own work waits for room on what it names is waited on for that too.
@@ -6295,22 +6282,6 @@ mod tests {
         fn asked_when_ready(&self) -> bool {
             true
         }
-    }
-
-    /// A read's word of a source its link's port waits to take is taken once, by the pass that
-    /// asks the port for it, and not again until a read tells it anew. Turned red by a take that
-    /// leaves the word told (`SiteFacts::take_port_source`), whose kept passes would each give way
-    /// to a pass gathered whole, or a tell that tells nothing.
-    #[cfg(feature = "udp-listen")]
-    #[test]
-    fn a_source_a_link_told_of_is_taken_once() {
-        let facts = SiteFacts::new();
-        assert!(!facts.take_port_source(), "none told yet");
-        facts.tell_port_source();
-        assert!(facts.take_port_source(), "the source told");
-        assert!(!facts.take_port_source(), "taken by the pass that asked");
-        facts.tell_port_source();
-        assert!(facts.take_port_source(), "told anew");
     }
 
     /// A port asked only when ready that gives no wait (a line a link holds) sleeps once the

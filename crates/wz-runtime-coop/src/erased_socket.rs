@@ -163,8 +163,6 @@ pub struct SocketOps {
     #[cfg(feature = "posted-reads")]
     recv_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
     holds_datagram: unsafe fn(&SocketPlace) -> bool,
-    #[cfg(feature = "udp-listen")]
-    holds_port_source: unsafe fn(&SocketPlace) -> bool,
     can_set_receive_timeout: bool,
     /// The longest datagram the socket lends where it queued it, `0` for a socket that does not
     /// lend (`DatagramSocket::LENT_CAPACITY`).
@@ -262,8 +260,6 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(feature = "posted-reads")]
             recv_posted: no_recv,
             holds_datagram: no_answer,
-            #[cfg(feature = "udp-listen")]
-            holds_port_source: no_answer,
             can_set_receive_timeout: false,
             lent_capacity: 0,
             lend_recv: no_lend,
@@ -333,8 +329,6 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             #[cfg(feature = "posted-reads")]
             recv_posted: datagram_recv_posted::<S>,
             holds_datagram: datagram_holds_datagram::<S>,
-            #[cfg(feature = "udp-listen")]
-            holds_port_source: datagram_holds_port_source::<S>,
             can_set_receive_timeout: S::CAN_SET_RECEIVE_TIMEOUT,
             lent_capacity: match S::LENT_CAPACITY {
                 Some(len) => len,
@@ -409,8 +403,6 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         #[cfg(feature = "posted-reads")]
         recv_posted: no_recv,
         holds_datagram: no_answer,
-        #[cfg(feature = "udp-listen")]
-        holds_port_source: no_answer,
         can_set_receive_timeout: false,
         lent_capacity: 0,
         lend_recv: no_lend,
@@ -803,14 +795,6 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
         unsafe { (self.ops.holds_datagram)(self.place()) }
     }
 
-    /// Whether a read of the link took a new source off a socket it shares with its port, which
-    /// waits for the port (`DatagramSocket::holds_port_source`).
-    #[cfg(feature = "udp-listen")]
-    pub fn holds_port_source(&self) -> bool {
-        // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.holds_port_source)(self.place()) }
-    }
-
     /// Whether the socket lends each datagram where it queued it
     /// (`DatagramSocket::LENT_CAPACITY`).
     pub fn lends_in_place(&self) -> bool {
@@ -1164,12 +1148,6 @@ unsafe fn datagram_recv_posted<S: DatagramSocket>(
 unsafe fn datagram_holds_datagram<S: DatagramSocket>(place: &SocketPlace) -> bool {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.holds_datagram()
-}
-
-#[cfg(feature = "udp-listen")]
-unsafe fn datagram_holds_port_source<S: DatagramSocket>(place: &SocketPlace) -> bool {
-    // SAFETY: the caller's contract.
-    unsafe { socket::<S>(place) }.holds_port_source()
 }
 
 unsafe fn datagram_lend_recv<S: DatagramSocket>(

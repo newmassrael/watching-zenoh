@@ -413,11 +413,6 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
         on_side!(EitherPump, self, link => link.holds_input())
     }
 
-    #[cfg(feature = "udp-listen")]
-    fn holds_port_source(&self) -> bool {
-        on_side!(EitherPump, self, link => link.holds_port_source())
-    }
-
     fn holds_whole_unit(&self) -> bool {
         on_side!(EitherPump, self, link => link.holds_whole_unit())
     }
@@ -834,7 +829,10 @@ where
 
     // The udp ports that take whoever sends first are the system's.
     #[cfg(feature = "udp-listen")]
-    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
+    fn lend_ports(
+        &mut self,
+        ports: N::Ports,
+    ) -> Result<Option<crate::udp_link::PortSources<N>>, usize> {
         match self {
             Self::Left(links) => links.lend_ports(ports),
             Self::Right(links) => links.lend_ports(ports),

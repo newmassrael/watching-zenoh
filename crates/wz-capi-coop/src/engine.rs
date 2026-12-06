@@ -11552,7 +11552,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let session_time = CoopTime::new(&runtime);
         // The ports go to the links first: their book is the heap's, the open's last refusal, and
         // the lend holds none of them (`PortsLent`).
-        #[cfg(feature = "udp-listen")]
+        #[cfg(all(feature = "udp-listen", feature = "threads"))]
+        let port_sources = links.lend_ports(ports).map_err(heap_refused)?;
+        #[cfg(all(feature = "udp-listen", not(feature = "threads")))]
         links.lend_ports(ports).map_err(heap_refused)?;
         // Nothing of the open refuses from here. The hold is given up: the parts the lend wrote stay
         // where they lie, the engine's from here, and what was lent beside them is taken apart once,
@@ -11968,6 +11970,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             row,
             #[cfg(feature = "interceptors")]
             ingress_rules,
+            #[cfg(all(feature = "threads", feature = "udp-listen"))]
+            port_sources,
         ))
     }
 
@@ -11978,8 +11982,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`lend_session`); put in the row `row` the open claimed for it, which reaches it without
     /// holding it (`EngineHandle`, in a build that keeps the table), with the reader's room
     /// (`room`), and the Router of the dial role's link (`router`) or the rows of the faces' read
-    /// slots (`taken`) where they lie inline in the engine, and the session's ingress rules
-    /// (`ingress_rules`). Out of line, so the open's measure shows it apart.
+    /// slots (`taken`) where they lie inline in the engine, the session's ingress rules
+    /// (`ingress_rules`), and what the reader reads of the session's udp ports
+    /// (`port_sources`). Out of line, so the open's measure shows it apart.
     #[inline(never)]
     fn engine_of(
         claim: SharedClaim<Self>,
@@ -11994,6 +11999,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "group"))] taken: direct::FaceSlots<L, C, Abi>,
         #[cfg(any(feature = "engine-rows", test))] row: RowClaim,
         #[cfg(feature = "interceptors")] ingress_rules: ingress::IngressRules,
+        #[cfg(all(feature = "threads", feature = "udp-listen"))] port_sources: Option<
+            wz_runtime_coop::udp_link::PortSources<LinkCount>,
+        >,
     ) -> EngineHold<Self> {
         let this = claim.value();
         let at = this.as_ptr();
@@ -12072,7 +12080,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(|wake| unsafe { wake.waker() });
         #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
         let lead_clock = core.engine.clock.clone();
-        let reader_own = direct::ReaderOwn::new(room);
+        let reader_own = direct::ReaderOwn::new(
+            room,
+            #[cfg(all(feature = "threads", feature = "udp-listen"))]
+            port_sources,
+        );
         // Under `every-face` a publish that finds the session held is dropped on every face and
         // kept for none, whatever places the arena laid out for kept ones.
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]

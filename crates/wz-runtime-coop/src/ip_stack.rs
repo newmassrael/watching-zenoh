@@ -901,13 +901,17 @@ where
     }
 
     /// Every udp port these links listen on from now on keeps its peers and their datagrams in
-    /// what `ports` gives, which the ports share through one book on the heap: the bytes of its
-    /// cell when the heap refuses it, and the links open no port. A source that gives nothing (a
-    /// session that lent its ports nothing, or sized nothing) leaves the links with no port.
+    /// what `ports` gives, which the ports share through one book on the heap, and the session
+    /// reads the word of the book's new sources: the bytes of its cell when the heap refuses it,
+    /// and the links open no port. A source that gives nothing (a session that lent its ports
+    /// nothing, or sized nothing) leaves the links with no port and the session with no word.
     #[cfg(feature = "udp-listen")]
-    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
+    fn lend_ports(
+        &mut self,
+        ports: N::Ports,
+    ) -> Result<Option<crate::udp_link::PortSources<N>>, usize> {
         self.ports = crate::udp_link::shared_book::<N::Shared, N::Ports>(ports)?;
-        Ok(())
+        Ok(self.ports.as_ref().map(crate::udp_link::PortSources::of))
     }
 
     /// Every group these links join from now on takes its receive buffer through `groups`.
@@ -1255,18 +1259,13 @@ where
         self.port.input_wait()
     }
 
-    // A source a wait on the socket finds is taken once the wait found it; one a peer's read took
-    // off the socket first waits in the book, where no wait finds it, and the port is asked at
-    // every step until it is taken. The session reads its links in the step a wait on their
-    // shared socket ended, so the source is in the book before that step asks the port again.
+    // A source a wait on the socket finds is taken once the wait found it; one a read took off
+    // the socket first waits in the book, where no wait finds it, and the port is asked at every
+    // step until a take finds none. An accept that took a source is followed by another while
+    // the wait's find stands, so a source past it is taken as well, and no accept of a udp port
+    // leaves work of its own under way (`LinkListener::accept_may_start_work`).
     fn asked_when_ready(&self) -> bool {
-        self.port.holds_fresh() == Some(false)
-    }
-
-    // An accept sorts everything the socket holds, so a source past the one it takes waits in
-    // the book, which the wait the port named no longer finds.
-    fn accept_may_start_work(&self) -> bool {
-        true
+        !self.port.holds_fresh()
     }
 }
 
@@ -4557,15 +4556,17 @@ mod tests {
         use alloc::rc::Rc;
         use alloc::vec;
         use alloc::vec::Vec;
-        use core::cell::RefCell;
+        use core::cell::{Cell, RefCell};
 
         type Queue = Rc<RefCell<VecDeque<(Vec<u8>, SocketAddr)>>>;
         type Sent = Rc<RefCell<Vec<(SocketAddr, Vec<u8>)>>>;
 
-        /// A socket that hands out what the test queued, in order, and keeps what it sends.
+        /// A socket that hands out what the test queued, in order, keeps what it sends, and counts
+        /// its receives, each of which a host's socket makes as one system call.
         struct Inbox {
             queued: Queue,
             sent: Sent,
+            recvs: Rc<Cell<usize>>,
         }
 
         impl DatagramSocket for Inbox {
@@ -4578,6 +4579,7 @@ mod tests {
                 Ok(Self {
                     queued: Queue::default(),
                     sent: Sent::default(),
+                    recvs: Rc::default(),
                 })
             }
             fn local(&self) -> SocketAddr {
@@ -4595,6 +4597,7 @@ mod tests {
                 self.try_recv(buf)
             }
             fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+                self.recvs.set(self.recvs.get() + 1);
                 Ok(self.queued.borrow_mut().pop_front().map(|(bytes, from)| {
                     buf[..bytes.len()].copy_from_slice(&bytes);
                     (bytes.len(), from)
@@ -4619,11 +4622,19 @@ mod tests {
         /// are, its port over rows of two peers and slots enough for one peer's whole backlog beside
         /// the slot read into.
         fn listener() -> (Port, Queue, Sent) {
+            let (listener, queued, sent, _) = counted_listener();
+            (listener, queued, sent)
+        }
+
+        /// [`listener`], with the count of its socket's receives.
+        fn counted_listener() -> (Port, Queue, Sent, Rc<Cell<usize>>) {
             let queued = Queue::default();
             let sent = Sent::default();
+            let recvs = Rc::<Cell<usize>>::default();
             let socket = Inbox {
                 queued: Rc::clone(&queued),
                 sent: Rc::clone(&sent),
+                recvs: Rc::clone(&recvs),
             };
             let (ports, _slots) =
                 crate::udp_link::leaked_ports(2, crate::udp_link::PORT_PEER_BACKLOG + 2, 64);
@@ -4633,7 +4644,35 @@ mod tests {
                 shape: LinkShape::default(),
                 added: core::marker::PhantomData,
             };
-            (listener, queued, sent)
+            (listener, queued, sent, recvs)
+        }
+
+        /// A udp port with no source waiting in its book is asked once a wait finds its socket
+        /// ready, so the steps whose waits found nothing read its socket not once: the session
+        /// asks such a port on no step a wait found nothing (`LinkSupervisor::accept_at`), which
+        /// these steps follow. CONTROL: the same port asked at every step, as it was before it
+        /// answered it is asked when ready, makes one receive at each step, the count the steps
+        /// save. Each receive of the socket is one system call on a host, so the count is that of
+        /// the calls. Turned red by a port that answers it is asked at every step with nothing
+        /// waiting (`DatagramPort::asked_when_ready`), or by an ask that makes no receive.
+        #[test]
+        fn an_idle_udp_port_reads_its_socket_on_no_step_a_wait_found_nothing() {
+            const STEPS: usize = 8;
+            let (listener, _queued, _sent, recvs) = counted_listener();
+            for _ in 0..STEPS {
+                if !listener.asked_when_ready() {
+                    assert!(matches!(listener.accept(), Ok(None)), "nothing queued");
+                }
+            }
+            assert_eq!(recvs.get(), 0, "no receive in {STEPS} idle steps");
+            for _ in 0..STEPS {
+                assert!(matches!(listener.accept(), Ok(None)), "nothing queued");
+            }
+            assert_eq!(
+                recvs.get(),
+                STEPS,
+                "CONTROL: one receive at each of {STEPS} steps that ask the port"
+            );
         }
 
         /// Everything `link` reads now, a datagram at a time.
@@ -4954,8 +4993,8 @@ mod tests {
             "a datagram port with no source waiting is asked when ready"
         );
         assert!(
-            udp.accept_may_start_work(),
-            "a datagram port's accept sorts sources past the one it takes"
+            !udp.accept_may_start_work(),
+            "a datagram port's accept leaves nothing a next accept does not take"
         );
     }
     /// A stream port's listener whose connections are secure channels, as far as the stack sees
