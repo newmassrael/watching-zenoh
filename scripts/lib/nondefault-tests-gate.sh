@@ -1005,8 +1005,11 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
         printf '%s\n' "$members" >"$out/members.$shard" || return 1
         census_units "$members" >"$tmp/units.all" || return 1
         if [[ "$shards" -gt 1 ]]; then
-            planned="$(python3 "$here/census_shard_plan.py" --units --shards "$shards" \
-                --shard "$shard" <"$tmp/units.all")" || {
+            # A rehearsal narrowed to some crates reads no other crate's weight, which is not stale.
+            local -a narrow=()
+            [[ -n "${CENSUS_ONLY:-}" ]] && narrow=(--narrowed)
+            planned="$(python3 "$here/census_shard_plan.py" --units ${narrow[@]+"${narrow[@]}"} \
+                --shards "$shards" --shard "$shard" <"$tmp/units.all")" || {
                 echo "nondefault-tests: FAIL -- census_shard_plan.py could not plan" \
                      "shard $shard of $shards" >&2
                 return 1
