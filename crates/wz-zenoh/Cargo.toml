@@ -103,8 +103,9 @@ targeted-query = ["engine-tokio"]
 # or a delete, with the types it takes (`AdmissionRetry`, in `sample`). It offers a publish again
 # when no link had room for it, and a build whose `publisher-admission-retry` policy is off
 # refuses it when the publish is made or the publisher declared. It is off by default for the
-# reason `link-restriction` is.
-admission-retry = ["engine-tokio"]
+# reason `link-restriction` is. The cooperative engine carries a retry out through its own
+# `admission-retry`, on the build that listens, and a build with no engine refuses it (`build.rs`).
+admission-retry = ["wz-capi-coop?/admission-retry"]
 # A wz-only door, not upstream's: `all_links_or_none` on the builders of a publisher and of a put
 # or a delete. It states that the publish reaches every link it may use or none, and a build whose
 # `multi-route-atomic-tx` policy is off refuses it when the publish is made or the publisher

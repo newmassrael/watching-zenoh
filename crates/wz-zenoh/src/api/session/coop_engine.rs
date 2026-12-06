@@ -821,7 +821,7 @@ mod tests {
 
     /// The answer to a call that stated what the policy `policy` governs: taken when the build's
     /// policy is on, and refused in the policy's own words when it is off.
-    #[cfg(feature = "link-restriction")]
+    #[cfg(any(feature = "link-restriction", feature = "admission-retry"))]
     fn assert_policy_decides<T>(
         on: bool,
         policy: &str,
@@ -887,6 +887,33 @@ mod tests {
                 .allowed_links(links)
                 .callback(|_| {})
                 .wait(),
+        );
+    }
+
+    /// A retry stated on a put and on a delete is taken where the build's
+    /// `publisher-admission-retry` is on and refused in the policy's words where it is off, as on
+    /// the tokio engine. Turned red, where the policy is on, by an engine built without its
+    /// retry, which refuses every one; and where it is off, by a retry that reaches the engine
+    /// unjudged, which the engine refuses in its own words.
+    #[cfg(feature = "admission-retry")]
+    #[test]
+    fn a_retry_is_decided_by_the_policy_on_the_engine() {
+        let on = wz_session_core::policy::SessionPolicy::from_build().publisher_admission_retry();
+        let decides = |what: &str, result: zenoh_result::ZResult<()>| {
+            assert_policy_decides(on, "publisher-admission-retry", what, result)
+        };
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let session = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("a peer opens alone");
+        let retry = crate::sample::AdmissionRetry::new(2, 5).expect("a retry");
+        decides(
+            "put",
+            session.put("lab/retry", "v").admission_retry(retry).wait(),
+        );
+        decides(
+            "delete",
+            session.delete("lab/retry").admission_retry(retry).wait(),
         );
     }
 
