@@ -133,7 +133,7 @@ yet are built by step T0, before any engine code moves.
 | 15 | the reliable UDP link | `lib.rs:2273` | `transport-link-udp-reliable` (`:1144`) | `wz` only | none |
 | 16 | the low-latency transport | the runtime's `transport-lowlatency` (`:831`) | the same | `wz-capi-c` (`Cargo.toml:502` list), `wz-zenoh` (`:172` list), `wz-ap-demo` | none; codec in the session core (`:494`) |
 | 17 | a subscriber's callback run off the receive | the runtime's `DetachedOffload` (named at `wz-capi-core/Cargo.toml:381`) | `rx-callback-offload` (`:384`) | `wz-capi-c`'s opt-in (`Cargo.toml:267`) | none |
-| 18 | a tracing span carried onto the drive's threads and tasks | `wz-capi-core/src/caller_span.rs` | `tracing-instrument` (`wz-capi-core/Cargo.toml:812`, `wz-runtime-tokio/Cargo.toml:90`) | `wz-zenoh` (`Cargo.toml:137-138`) | none |
+| 18 | a tracing span carried onto the drive's threads and tasks | `wz-platform/src/caller_span.rs`, which both engines cross with | `tracing-instrument` (`wz-platform/Cargo.toml`, `wz-runtime-tokio/Cargo.toml:90`) | `wz-zenoh` (`Cargo.toml:137-138`) | carried by the same carrier (section 3.8, row 12) |
 | 19 | plugins, the REST bridge, configuration hot reload and mutation at run time | `plugin` (`lib.rs:161`), the bridge's arms (`lib.rs:765-868`) | `plugin-dynamic-loading` (`:109`), `rest-http-bridge` (`:322`), `adminspace-config-hotreload`, `config-mutate-runtime` (`:1439`) | `wz-ap-demo`, `wz-rest`, `wz` | none |
 | 20 | io_uring and the zero-copy receive | `uring` (`lib.rs:431`), `zero_copy` (`:277`) | `runtime-tokio-uring` (`:819`), `runtime-zero-copy` (`:799`) | `wz` only | none: I/O strategies of the tokio links, which the cooperative pump replaces |
 
@@ -950,7 +950,8 @@ The order:
   (`adminspace-config-hotreload`, `config-mutate-runtime`) move, and `wz-ap-demo` with them.
 
 Where (a) stands: `wz-rest` serves a `wz-zenoh` session (`serve(session, addr)`), its get, put,
-delete and event stream are the API's, and its manifest names the engine under that session; the
+delete and event stream are the API's, and its manifest names no engine: the program that opens
+the session chooses it, and the crate's own tests open theirs on the cooperative engine; the
 `wz` facade's `rest-http-bridge` carries the marker that has the tokio engine's plugin registry
 report `rest` while a build carries that engine. One residual, with the condition that ends it:
 `wz-rest` keeps a dev-dependency on `wz-runtime-tokio` and its test support for
@@ -974,14 +975,14 @@ lands alone.
 | 1 | `declare_publisher` | refused as not carried | this lane | done: the write filter of the subscribers on the publisher's links, its Interest asked as the tokio arm asks it (one reading, `port_glue::interest_ask`); the data goes by the put path's door |
 | 2 | TLS and QUIC links | `transport_tls` and `transport_quic` reach `wz-capi-core` alone | the QUIC lane | after its QUIC step |
 | 3 | shared memory | refused at the open; promoter, transport and bytes are tokio-only | the shared-memory lane | |
-| 4 | `declare_querier` | refused as not carried | the scouting lane | |
-| 5 | matching listener and status | refused as not carried | this lane | done for a publisher's key: the engine's listener and status on the key (`key-matching-listener`), the destination read as upstream reads it; a querier's with row 4 |
+| 4 | `declare_querier` | refused as not carried | the scouting lane | done: a querier is an id the engine holds nothing for; each get of it is the session's get with the querier's destination, links and target, and its undeclaration ends its gets by their owner |
+| 5 | matching listener and status | refused as not carried | this lane | done for a publisher's key: the engine's listener and status on the key (`key-matching-listener`), the destination read as upstream reads it; a querier's on the queryables of its key with row 4 |
 | 6 | admin space (`runtime_admin`) | tokio-only | this lane | done: the `config/**` writes on either engine; on this engine the engine's own queryable (`wz_capi_coop::admin_space`), answered under what the configuration states at each query (`AdminStated`), so a write under `config/plugins/**` is read by the next answer of the `config` leg, which answers the whole document on both engines (`runtime_admin::StatedNow`); the root's `plugins` is `null` on both engines, as upstream's is without `unstable` and `plugins`; the plugins a host supplies (`AdminStated::plugins`) follow with the bridge's record, 3.7 (b) |
-| 7 | `zenoh::scout` | refused: no engine to scout with | the scouting lane | |
-| 8 | the node's clock and the interception source (`unstable`) | no clock, no routing record, interception a no-op | the QoS and clock lane | |
-| 10 | namespace | refused at the open | the scouting lane | |
-| 11 | a publisher's QoS overwrite (`qos/publication`) | refused by key | the QoS and clock lane | |
-| 12 | the `tracing-instrument` spans of the runtime and its close | tokio-only | this lane | |
+| 7 | `zenoh::scout` | refused: no engine to scout with | the scouting lane | done: a survey on the group, the interfaces and the hop limit the configuration states, on a thread of its own until the scout is dropped |
+| 8 | the node's clock and the interception source (`unstable`) | no clock, no routing record, interception a no-op | the QoS and clock lane | done: a role `timestamping/enabled` names lends the engine's node clock as the session's (`Session::hlc`) and its timestamp source reads it, reached for each use without keeping the engine standing; the engine routes for its one session, so the session records the routing of what it sends itself, and no node beside it records an interception (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `fn route_data(`); `a_session_whose_role_stamps_lends_the_engines_clock`, `the_clock_a_session_stamps_with_is_the_engines` |
+| 10 | namespace | refused at the open | the scouting lane | done: `routing-namespace` prefixes what the session sends and strips what it hears |
+| 11 | a publisher's QoS overwrite (`qos/publication`) | refused by key | the QoS and clock lane | done: the open's compiled rules give a put, a delete and a publisher the first rule's settings that includes the key, the others said, through the one mapping both engines read (`port_glue::publisher_qos_overwrite`; `zenoh/src/api/session.rs` @ `pub(crate) fn get_publisher_qos_overwrite(&self, key_expr: &keyexpr) -> PublisherQoSConfig {`); `a_put_is_given_what_its_key_is_configured_with`, `a_put_reaches_a_subscriber_with_the_qos_its_key_is_configured_with` |
+| 12 | the `tracing-instrument` spans of the runtime and its close | tokio-only | this lane | done: one carrier below both engines (`wz-platform/src/caller_span.rs`), which the facade's `tracing-instrument` turns on; the read task, the keep-alive thread, the autoconnect, the router's offloaded sends and a scout run in the span current where they are started, and the facade's close in its caller's, as upstream's spawns and close carry it (`commons/zenoh-task/src/lib.rs` @ `let future = tracing::Instrument::instrument(future, tracing::Span::current());`); `a_session_opened_in_a_span_calls_back_and_closes_in_it_exactly_when_the_feature_is_on` holds both engines to it |
 | 13 | the tests: `session.rs`'s tests module, four of `config.rs`, the scouting tests | built with `engine-tokio` alone | this lane | cooperative variants before the default moves |
 | 14 | `mode` = `"router"` | refused | R8 | depends on R8, not part of this table's close |
 

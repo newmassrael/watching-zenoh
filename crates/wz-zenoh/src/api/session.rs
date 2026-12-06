@@ -850,22 +850,10 @@ impl Engine {
         }
     }
 
-    /// The quality of service `qos/publication` sets for a publication on `key_expr`: the
-    /// settings of the first rule whose key expression includes it, or none set. When several
-    /// include it, the others are said, as upstream's session says them.
+    /// The quality of service `qos/publication` sets for a publication on `key_expr`
+    /// ([`port_glue::publisher_qos_overwrite`]).
     fn publisher_qos_overwrite(&self, key_expr: &str) -> PublisherQoSConfig {
-        let Some(found) = self.session_defaults().publication_qos.find(key_expr) else {
-            return PublisherQoSConfig::default();
-        };
-        if !found.also_including.is_empty() {
-            tracing::warn!(
-                "Publisher declared on `{}` which is included by multiple key_exprs in qos config ({}). Using qos config for `{}`",
-                key_expr,
-                found.also_including.join(", "),
-                found.key_expr,
-            );
-        }
-        tokio_engine::publisher_qos_of(&found.defaults)
+        port_glue::publisher_qos_overwrite(&self.session_defaults().publication_qos, key_expr)
     }
 
     /// Which large payloads the session copies into its provider, as the open compiled it.
@@ -2093,8 +2081,8 @@ impl Engine {
         self.coop().policy()
     }
 
-    fn publisher_qos_overwrite(&self, _key_expr: &str) -> PublisherQoSConfig {
-        PublisherQoSConfig::default()
+    fn publisher_qos_overwrite(&self, key_expr: &str) -> PublisherQoSConfig {
+        self.coop().publisher_qos_overwrite(key_expr)
     }
 
     fn close(&self) {
@@ -2128,22 +2116,32 @@ impl Engine {
         self.coop().node_timestamp()
     }
 
+    /// The engine's node clock, lent while the engine stands ([`NodeHlc::over_coop`]); `None`
+    /// for a session whose role does not stamp, as upstream's runtime holds none.
     #[cfg(feature = "internal")]
     fn node_hlc(&self) -> Option<NodeHlc> {
-        None
+        NodeHlc::over_coop(self.coop())
     }
 
+    /// The engine runs one session and routes for it alone, so the session records the routing
+    /// of what it sends on its own stack, as the tokio engine's single session does.
     #[cfg(feature = "unstable")]
     fn records_routing(&self) -> bool {
         false
     }
 
+    /// No node beside the session records an interception: the session records its own with
+    /// its callback where it has one.
     #[cfg(feature = "unstable")]
     fn install_interception_source(&self, _timestamps: &Arc<TimestampSource>) {}
 
+    /// The engine's node clock as a function, which reaches the engine for each read and keeps
+    /// it standing no longer than its session does: `None` from a node whose role does not stamp
+    /// and once the engine is gone.
     #[cfg(feature = "unstable")]
     fn node_clock(&self) -> Box<dyn Fn() -> Option<uhlc::Timestamp> + Send + Sync> {
-        Box::new(|| None)
+        let clock = self.coop().clock();
+        Box::new(move || clock.timestamp())
     }
 
     #[cfg(any(feature = "unstable", feature = "internal"))]
@@ -2198,7 +2196,7 @@ impl Engine {
     }
 
     fn declare_querier(&self, _querier: QuerierDeclaration<'_>) -> ZResult<Id> {
-        Err(coop_engine::not_carried("a querier"))
+        self.coop().declare_querier()
     }
 
     fn undeclare_querier(&self, _id: Id) {}
@@ -2600,6 +2598,9 @@ mod coop_engine;
 mod port_glue;
 #[cfg(wz_engine)]
 mod query_glue;
+// The recorder the span tests of either engine share: one subscriber for a test binary.
+#[cfg(all(test, wz_engine))]
+mod span_witness;
 
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine {
@@ -2612,8 +2613,6 @@ mod tokio_engine {
     pub(super) use wz_capi_core::drive::{FaceDrive, NodeRole};
     pub(super) use wz_capi_core::runtime::declare::LivelinessSample;
     pub(super) use wz_capi_core::runtime::session::LocalDeliveryDrain;
-    #[cfg(feature = "unstable")]
-    use wz_capi_core::runtime::Reliability as EngineReliability;
     use wz_capi_core::{
         drive::OpenError, open_plan::SessionReach, runtime::session_glue::WhatAmI as EngineWhatAmI,
         session_defaults::PromotedMessages,
@@ -2621,13 +2620,8 @@ mod tokio_engine {
     // A build with shared memory gives every session a reader.
     #[cfg(not(feature = "shared-memory"))]
     pub(super) use wz_capi_core::faces::no_shm_clients;
-    #[cfg(feature = "unstable")]
-    use wz_capi_core::runtime::locality::Locality as EngineLocality;
+    use wz_capi_core::runtime::reply_sink::ReplyRef;
     pub(super) use wz_capi_core::runtime::sink::SampleRef;
-    use wz_capi_core::runtime::{
-        qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
-        reply_sink::ReplyRef,
-    };
     use zenoh_protocol::core::WhatAmI;
     use zenoh_result::ZResult;
 
@@ -2723,59 +2717,6 @@ mod tokio_engine {
             PromotedMessages::NONE
         },
     };
-
-    /// What the configuration gives a publication (the engine's one reading of `qos/publication`,
-    /// `wz_capi_core::session_defaults::PublicationDefaults`), in the form this crate's builders
-    /// write over what the application states (`PublisherBuilder::apply_qos_overwrites`).
-    pub(super) fn publisher_qos_of(
-        defaults: &wz_capi_core::session_defaults::PublicationDefaults,
-    ) -> zenoh_config::qos::PublisherQoSConfig {
-        use zenoh_config::qos::{CongestionControlConf, PriorityConf};
-        // A function rather than a closure: with `unstable` every policy has a configuration
-        // word and without it one has none, so the mapping is total in one build and partial in
-        // the other, and one body serves both.
-        fn congestion_conf(congestion: EngineCongestion) -> Option<CongestionControlConf> {
-            match congestion {
-                EngineCongestion::Drop => Some(CongestionControlConf::Drop),
-                EngineCongestion::Block => Some(CongestionControlConf::Block),
-                #[cfg(feature = "unstable")]
-                EngineCongestion::BlockFirst => Some(CongestionControlConf::BlockFirst),
-                // Without `unstable` the configuration of this crate cannot state it.
-                #[cfg(not(feature = "unstable"))]
-                EngineCongestion::BlockFirst => None,
-            }
-        }
-        zenoh_config::qos::PublisherQoSConfig {
-            congestion_control: defaults.congestion_control.and_then(congestion_conf),
-            priority: defaults.priority.and_then(|priority| match priority {
-                // The configuration names no control band.
-                EnginePriority::Control => None,
-                EnginePriority::RealTime => Some(PriorityConf::RealTime),
-                EnginePriority::InteractiveHigh => Some(PriorityConf::InteractiveHigh),
-                EnginePriority::InteractiveLow => Some(PriorityConf::InteractiveLow),
-                EnginePriority::DataHigh => Some(PriorityConf::DataHigh),
-                EnginePriority::Data => Some(PriorityConf::Data),
-                EnginePriority::DataLow => Some(PriorityConf::DataLow),
-                EnginePriority::Background => Some(PriorityConf::Background),
-            }),
-            express: defaults.express,
-            #[cfg(feature = "unstable")]
-            reliability: defaults.reliability.map(|reliability| match reliability {
-                EngineReliability::BestEffort => zenoh_config::qos::ReliabilityConf::BestEffort,
-                EngineReliability::Reliable => zenoh_config::qos::ReliabilityConf::Reliable,
-            }),
-            #[cfg(feature = "unstable")]
-            allowed_destination: defaults.allowed_destination.map(
-                |destination| match destination {
-                    EngineLocality::Any => zenoh_config::qos::PublisherLocalityConf::Any,
-                    EngineLocality::SessionLocal => {
-                        zenoh_config::qos::PublisherLocalityConf::SessionLocal
-                    }
-                    EngineLocality::Remote => zenoh_config::qos::PublisherLocalityConf::Remote,
-                },
-            ),
-        }
-    }
 
     /// Put or delete `publication` on a router node, which publishes a payload (a put) with a
     /// priority and the express flag and nothing else yet: each setting it cannot carry refuses
@@ -4407,8 +4348,34 @@ impl EngineClock for wz_capi_core::runtime::node_clock::NodeHlc {
     }
 }
 
+#[cfg(all(feature = "internal", wz_engine_coop))]
+impl EngineClock for coop_engine::CoopClock {
+    fn stamp_word(&self) -> u64 {
+        // The lent clock is made only over a node that holds a clock (`NodeHlc::over_coop`); a
+        // read once the engine is gone reads the word of no time.
+        self.next_word().unwrap_or_default()
+    }
+
+    fn absorb(&self, remote: u64) -> bool {
+        self.absorb_word(remote).unwrap_or(false)
+    }
+}
+
 #[cfg(feature = "internal")]
 impl NodeHlc {
+    /// The lent clock over the cooperative engine's, which the engine keeps in its own place and
+    /// the lent clock reaches for each use (`coop_engine::CoopClock`), or `None` for a node
+    /// whose role does not stamp, as upstream's runtime holds `None` for it.
+    #[cfg(wz_engine_coop)]
+    fn over_coop(session: &coop_engine::CoopSession) -> Option<Self> {
+        let (clock, id, delta) = session.lent_clock()?;
+        Some(Self {
+            clock: Box::new(clock),
+            id,
+            delta,
+        })
+    }
+
     /// The lent clock over the engine's, or `None` for a node that holds none, as upstream's runtime
     /// holds `None` for a role that does not timestamp.
     #[cfg(feature = "engine-tokio")]
@@ -5837,12 +5804,10 @@ impl Closee for WeakSession {
         // runtime with the caller's span carried (`zenoh/src/api/builders/close.rs` @
         // `ZRuntime::Net.block_in_place(self.into_future())`): the thread the close is moved to
         // here enters that span again, so the engine's close happens in it as upstream's does.
-        #[cfg(feature = "engine-tokio")]
-        let close = {
-            let caller = wz_capi_core::caller_span::CallerSpan::current();
-            move || caller.in_scope(close)
-        };
-        let _ = ZRuntime::Net.spawn_blocking(close).await;
+        let caller = wz_platform::caller_span::CallerSpan::current();
+        let _ = ZRuntime::Net
+            .spawn_blocking(move || caller.in_scope(close))
+            .await;
     }
 }
 
@@ -5903,8 +5868,18 @@ pub(crate) fn start_scout(
     tokio_engine::start_scout(what, config, callback)
 }
 
+/// Start a scout on the cooperative engine, as [`start_scout`] does on the tokio one.
+#[cfg(wz_engine_coop)]
+pub(crate) fn start_scout(
+    what: zenoh_protocol::core::WhatAmIMatcher,
+    config: &crate::api::config::Config,
+    callback: Callback<zenoh_config::wrappers::Hello>,
+) -> ZResult<Box<dyn Send>> {
+    coop_engine::start_scout(what, config, callback)
+}
+
 /// A build that selects no engine has none to scout with, and says so as its open does.
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(not(wz_engine))]
 pub(crate) fn start_scout(
     _what: zenoh_protocol::core::WhatAmIMatcher,
     _config: &crate::api::config::Config,
@@ -7574,131 +7549,6 @@ mod tests {
         assert_eq!(dialler.info().peers_zid().wait().count(), 0);
     }
 
-    /// One thing the engine recorded for a node of the span test: an upstream `demux` span it
-    /// opened or the `close session` event, the node's `zid`, and the names of the spans it was
-    /// opened or emitted in, innermost first.
-    struct Seen {
-        what: &'static str,
-        zid: String,
-        within: Vec<&'static str>,
-    }
-
-    type Recorded = std::sync::Arc<std::sync::Mutex<Vec<Seen>>>;
-
-    /// The ids of the nodes the span test opens start with this; the recorder keeps what those
-    /// nodes record alone, so the other tests of the process, which open spans of their own once a
-    /// subscriber is installed, neither grow it nor read into it.
-    const SPAN_TEST_IDS: &str = "5ba7c";
-
-    /// What `close session` is recorded as.
-    const CLOSE_SESSION: &str = "close session";
-
-    /// Records the `demux` spans and the `close session` events of the span test's nodes.
-    struct Recorder(Recorded);
-
-    impl Recorder {
-        fn keep(&self, what: &'static str, fields: Fields, within: Vec<&'static str>) {
-            if fields.zid.starts_with(SPAN_TEST_IDS) {
-                self.0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(Seen {
-                        what,
-                        zid: fields.zid,
-                        within,
-                    });
-            }
-        }
-    }
-
-    impl<S> tracing_subscriber::layer::Layer<S> for Recorder
-    where
-        S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
-    {
-        fn on_new_span(
-            &self,
-            attrs: &tracing::span::Attributes<'_>,
-            id: &tracing::span::Id,
-            ctx: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            if attrs.metadata().name() != "demux" {
-                return;
-            }
-            let mut fields = Fields::default();
-            attrs.record(&mut fields);
-            let within = ctx
-                .span(id)
-                .map(|span| span.scope().skip(1).map(|outer| outer.name()).collect())
-                .unwrap_or_default();
-            self.keep("demux", fields, within);
-        }
-
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            ctx: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            let mut fields = Fields::default();
-            event.record(&mut fields);
-            if fields.message != CLOSE_SESSION {
-                return;
-            }
-            let within = ctx
-                .event_scope(event)
-                .map(|scope| scope.map(|span| span.name()).collect())
-                .unwrap_or_default();
-            self.keep(CLOSE_SESSION, fields, within);
-        }
-    }
-
-    /// The `zid` and the message of a span or an event, as they print.
-    #[derive(Default)]
-    struct Fields {
-        zid: String,
-        message: String,
-    }
-
-    impl tracing::field::Visit for Fields {
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            match field.name() {
-                "zid" => self.zid = format!("{value:?}"),
-                "message" => self.message = format!("{value:?}"),
-                _ => {}
-            }
-        }
-    }
-
-    /// The recorder, installed for the process the first time it is asked for: the spans are
-    /// opened on the engine's threads, which a subscriber set on the test's own thread would not
-    /// reach. A process whose global subscriber is someone else's cannot answer.
-    fn installed_recorder() -> Recorded {
-        use tracing_subscriber::layer::SubscriberExt;
-
-        static RECORDED: std::sync::OnceLock<Recorded> = std::sync::OnceLock::new();
-        RECORDED
-            .get_or_init(|| {
-                let recorded = Recorded::default();
-                tracing::subscriber::set_global_default(
-                    tracing_subscriber::registry().with(Recorder(recorded.clone())),
-                )
-                .expect("no other global subscriber in this test binary");
-                recorded
-            })
-            .clone()
-    }
-
-    /// For each thing `what` the node `zid` recorded, whether a span named `span` was among those
-    /// it was recorded in.
-    fn recorded_within(recorded: &Recorded, what: &str, zid: &str, span: &str) -> Vec<bool> {
-        recorded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|seen| seen.what == what && seen.zid == zid)
-            .map(|seen| seen.within.contains(&span))
-            .collect()
-    }
-
     /// `tracing-instrument` carries the span an open is called in onto everything the session
     /// then does on the network: the threads of its drive and its faces, and the tasks those
     /// spawn. A peer opened inside `opener` dials a peer that holds a subscriber, and is told of
@@ -7712,6 +7562,10 @@ mod tests {
     /// feature is on.
     #[test]
     fn the_faces_of_a_session_opened_in_a_span_run_in_it_exactly_when_the_feature_is_on() {
+        use super::span_witness::{
+            installed_recorder, recorded_nodes, recorded_within, CLOSE_SESSION,
+        };
+
         let recorded = installed_recorder();
         let port = unautoselected_port();
         let listener = open(
@@ -7752,12 +7606,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
-        let nodes: Vec<String> = recorded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .map(|seen| seen.zid.clone())
-            .collect();
+        let nodes = recorded_nodes(&recorded);
         assert!(
             !of_dialler.is_empty(),
             "the dialler's node opened no `demux` span; nodes seen: {nodes:?}"

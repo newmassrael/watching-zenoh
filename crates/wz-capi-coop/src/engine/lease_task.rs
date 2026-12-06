@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use wz_capi_port::EngineCallbacks;
+use wz_platform::caller_span::CallerSpan;
 use wz_runtime_coop::ClockSource;
 
 use super::{CoopDrive, CoopEngine, CoopLinks, EngineHold};
@@ -38,21 +39,26 @@ impl LeaseTask {
     {
         let stop = Arc::new((Mutex::new(false), Condvar::new()));
         let told = Arc::clone(&stop);
+        // In the span current where the turns are started, as upstream's transmit task runs in
+        // the span of the open that spawned it.
+        let caller = CallerSpan::current();
         let thread = std::thread::Builder::new()
             .name("wz-lease".to_owned())
             .spawn(move || {
-                let (stopped, woken) = &*told;
-                // A refused turn is a closed session, which owes no keep-alive any more.
-                while let Ok(turn) = engine.lease_turn() {
-                    let wait = Duration::from_millis(turn.next_in_ms.max(1));
-                    let held = stopped.lock().unwrap_or_else(PoisonError::into_inner);
-                    let (held, _) = woken
-                        .wait_timeout_while(held, wait, |stopped| !*stopped)
-                        .unwrap_or_else(PoisonError::into_inner);
-                    if *held {
-                        break;
+                caller.in_scope(|| {
+                    let (stopped, woken) = &*told;
+                    // A refused turn is a closed session, which owes no keep-alive any more.
+                    while let Ok(turn) = engine.lease_turn() {
+                        let wait = Duration::from_millis(turn.next_in_ms.max(1));
+                        let held = stopped.lock().unwrap_or_else(PoisonError::into_inner);
+                        let (held, _) = woken
+                            .wait_timeout_while(held, wait, |stopped| !*stopped)
+                            .unwrap_or_else(PoisonError::into_inner);
+                        if *held {
+                            break;
+                        }
                     }
-                }
+                })
             })
             .ok()?;
         Some(Self {
