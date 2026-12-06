@@ -129,8 +129,8 @@ transport_udp = ["wz-capi-core?/link-udp", "wz-capi-coop?/udp-listen"]
 # `connect` endpoints of those protocols, and the certificates of `transport/link/tls` they take.
 # The cooperative engine's are the host's secure channel by rustls and its QUIC connections, both
 # made of that one block, as zenoh feeds it to both links.
-transport_tls = ["wz-capi-core?/transport_tls", "wz-capi-coop?/tls-rustls"]
-transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic"]
+transport_tls = ["wz-capi-core?/transport_tls", "wz-capi-coop?/tls-rustls", "wz-open-plan?/transport-link-tls"]
+transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic", "wz-open-plan?/transport-link-quic"]
 internal =["zenoh-config/internal", "zenoh-keyexpr/internal", "zenoh-protocol/internal"]
 # Upstream's marker for the plugin interface: with it the configuration's notifier can be
 # subscribed to (`Notifier::subscribe`).
