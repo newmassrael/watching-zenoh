@@ -115,7 +115,6 @@ impl SessionGossip {
     }
 
     /// The graph this session holds, as the text an admin space answers a `linkstate` query with.
-    #[cfg(test)]
     pub(super) fn graph_text(&self) -> String {
         self.core.graph_text()
     }

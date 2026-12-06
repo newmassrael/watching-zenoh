@@ -390,10 +390,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         direct: &direct::DirectRows<L, C, Abi>,
     ) -> Vec<FaceSnapshot> {
+        self.standing_faces_with(direct, |_| ())
+            .map(|(face, _)| face)
+            .collect()
+    }
+
+    /// [`Self::standing_faces`], each face of a link beside what `read` reads off the facts its
+    /// link came up with, and each member of a group beside `None`, which came up by no link.
+    pub(super) fn standing_faces_with<'a, X>(
+        &'a self,
+        direct: &'a direct::DirectRows<L, C, Abi>,
+        read: impl Fn(&UpFacts) -> X + 'a,
+    ) -> impl Iterator<Item = (FaceSnapshot, Option<X>)> + 'a {
         #[cfg(feature = "group")]
         let groups: &dyn group::GroupEndpoints = &self.engine.groups;
         let rows = &self.session.faces;
-        let faces = rows.placed().filter_map(|(index, place)| {
+        let faces = rows.placed().filter_map(move |(index, place)| {
             let face = place.face;
             // What the link says beyond its row is read off it here, with the snapshot that
             // takes the heap anyway: kept in the facts, its names would take the heap when
@@ -409,15 +421,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 groups,
             };
-            let snapshot = face.facts(place.row)?.snapshot(&link, &texts)?;
+            let facts = face.facts(place.row)?;
+            let snapshot = facts.snapshot(&link, &texts)?;
             #[cfg(wz_face_joins)]
             let snapshot = with_joined_links(direct, index, snapshot);
             #[cfg(not(wz_face_joins))]
             let _ = (index, direct);
-            Some(snapshot)
+            Some((snapshot, Some(read(facts))))
         });
         #[cfg(feature = "group")]
-        let faces = faces.chain(self.engine.groups.placed().flat_map(|(place, group)| {
+        let faces = faces.chain(self.engine.groups.placed().flat_map(move |(place, group)| {
             let texts = FaceTexts {
                 names: None,
                 #[cfg(feature = "group")]
@@ -427,10 +440,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let row = self.member_row(group.row(), facts);
                 let mut face = FaceSnapshot::of_face_row(&row);
                 face.links.extend(LinkSnapshot::of_row(&row, &texts));
-                face
+                (face, None)
             })
         }));
-        faces.collect()
+        faces
     }
 
     /// Whether the table is full for `max_faces` only by the places taken faces keep for their

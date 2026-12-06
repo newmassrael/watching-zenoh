@@ -6279,8 +6279,8 @@ struct UpFacts {
     /// The role the link's peer announced, as the wire numbers it.
     whatami: Option<u8>,
     /// The region bound the link's peer announced on its Open, which places it for the gossip of
-    /// the session (`gossip`).
-    #[cfg(feature = "gossip")]
+    /// the session (`gossip`) and in the region the admin space reports it in (`admin-space`).
+    #[cfg(any(feature = "gossip", feature = "admin-space"))]
     remote_bound: Option<wz_session_core::extbound::Bound>,
     /// Whether the link's peer and this session meet as the peer hat's two north-bound peers
     /// (`SessionLinkActions::meets_remote_as_peer_hat`), `None` for a peer whose role never
@@ -6338,7 +6338,7 @@ impl UpFacts {
         Self {
             peer: peer.zid,
             whatami: peer.whatami,
-            #[cfg(feature = "gossip")]
+            #[cfg(any(feature = "gossip", feature = "admin-space"))]
             remote_bound: peer.remote_bound,
             #[cfg(any(wz_initial_final, feature = "link-facts"))]
             peer_hat: actions.meets_as_peer_hat(&peer),
@@ -12468,6 +12468,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .links
                 .listening()
                 .map(|at| at.to_string())
+                .collect()
+        })
+    }
+
+    /// The faces the session stands on (`wz_capi_port::SessionApi::face_snapshots`), each face of
+    /// a link beside the region this node places its peer in, as upstream's admin space reports
+    /// it (`wz_session_core::extbound::admin_region`): read off this node's role, the peer's and
+    /// the bound the peer announced as its link came up. A member of a group is beside `None`.
+    #[cfg(feature = "admin-space")]
+    pub fn admin_faces(&self) -> Vec<(FaceSnapshot, Option<String>)> {
+        self.live().map_or_else(Vec::new, |core| {
+            let mode = core.0.engine.config.whatami;
+            core.0
+                .standing_faces_with(&self.direct, move |facts| {
+                    wz_session_core::extbound::admin_region(
+                        mode,
+                        facts.whatami.and_then(wz_session_core::WhatAmI::from_wire),
+                        facts.remote_bound,
+                    )
+                })
                 .collect()
         })
     }
@@ -19887,6 +19907,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map_or_else(Vec::new, |core| core.0.standing_faces(&self.direct))
     }
 
+    // The graph a peer holds is its gossip's, the one region a session of this engine is in.
+    #[cfg(feature = "gossip")]
+    fn linkstate_regions(&self) -> Vec<(String, String)> {
+        self.live()
+            .and_then(|core| {
+                core.0
+                    .engine
+                    .gossip
+                    .as_ref()
+                    .map(|gossip| vec![(String::from("north"), gossip.graph_text())])
+            })
+            .unwrap_or_default()
+    }
+
+    // Read as a Hello names them to a node beside this host, upstream's one list for both.
+    #[cfg(all(feature = "admin-space", feature = "listen"))]
+    fn listen_locators(&self) -> Vec<String> {
+        self.live().map_or_else(Vec::new, |core| {
+            crate::advertised::Advertised::of(core.0.engine.transport.links.listening()).remote
+        })
+    }
+
     #[cfg(feature = "connectivity")]
     fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         self.live()
@@ -20936,7 +20978,7 @@ mod up_facts_tests {
         let facts = UpFacts {
             peer: None,
             whatami: None,
-            #[cfg(feature = "gossip")]
+            #[cfg(any(feature = "gossip", feature = "admin-space"))]
             remote_bound: None,
             #[cfg(any(wz_initial_final, feature = "link-facts"))]
             peer_hat: None,

@@ -253,8 +253,10 @@ interest-future = [
 ]
 # `z_get` and the querier, the requesting end of a query.
 query = ["wz-capi-core?/query", "wz-capi-coop?/query"]
-# `z_declare_queryable` and the replies, the answering end of a query.
-queryable = ["wz-capi-core?/queryable", "wz-capi-coop?/queryable"]
+# `z_declare_queryable` and the replies, the answering end of a query. The cooperative engine's
+# runtime admin space is a queryable, so the session answers it where it answers queries, as
+# zenoh's runtime holds one in every build and starts it when `adminspace/enabled` says so.
+queryable = ["wz-capi-core?/queryable", "wz-capi-coop?/queryable", "wz-capi-coop?/admin-space"]
 # The liveliness token and subscriber, which both engines declare through the port, so it selects
 # neither. zenoh's session tells its own subscribers its own tokens, which the cooperative engine
 # carries as `liveliness-to-self`.

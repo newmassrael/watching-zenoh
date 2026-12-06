@@ -801,6 +801,9 @@ enum NotOpened {
     ShmClients,
     /// The thread that sends the session's keep-alives beside its read did not start.
     LeaseTask,
+    /// The session refused the admin space's queryable.
+    #[cfg(feature = "queryable")]
+    AdminSpace,
 }
 
 impl NotOpened {
@@ -831,6 +834,10 @@ impl NotOpened {
             )
             | Self::ReadTask
             | Self::LeaseTask => Z_ENETWORK,
+            // A session with no room for the admin space's queryable is one the host did not
+            // give what it runs on.
+            #[cfg(feature = "queryable")]
+            Self::AdminSpace => Z_ENETWORK,
             #[cfg(feature = "scout")]
             Self::NoneFound => Z_ENETWORK,
             #[cfg(all(
@@ -843,6 +850,43 @@ impl NotOpened {
             Self::Engine(_) => Z_EINVAL,
         }
     }
+}
+
+/// Declare `space` on the session `engine` holds: its queryable, incomplete as upstream's
+/// runtime declares it, answering each query with what the session stands on as it is asked. The
+/// session is held weakly, as the queryable lives in it: a strong hold would keep it standing
+/// through its own declaration.
+#[cfg(feature = "queryable")]
+fn declare_admin_space(
+    engine: &EngineHold,
+    space: wz_capi_coop::admin_space::AdminSpace,
+) -> Result<(), NotOpened> {
+    use wz_capi_port::{EngineHolder, EntityOrder, QueryRow, QueryableSink, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::query_sink::QueryRef;
+
+    let key = space.queryable_key();
+    let session = <EngineHold as EngineHolder>::downgrade(engine);
+    let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
+        // A session that is gone answers nothing.
+        if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
+            let _ = space.answer(&*engine, query, row);
+        }
+    });
+    engine
+        .declare_entity_on_wire(
+            &key,
+            WireKey::literal(),
+            None,
+            EntityOrder::Queryable {
+                history: false,
+                complete: wz_capi_coop::admin_space::COMPLETE,
+                allowed_origin: Locality::Any,
+                sink,
+            },
+        )
+        .map(|_| ())
+        .map_err(|_| NotOpened::AdminSpace)
 }
 
 /// Open the session `cfg` states: everything the document decides, and every refusal, before
@@ -946,7 +990,14 @@ fn open_planned(
         config,
         policy,
         session: defaults,
+        admin_space,
     } = PlannedOpen::of(plan, choices).map_err(NotOpened::Planned)?;
+    // The admin space is declared as the session the open made: its role is the config's.
+    #[cfg(feature = "queryable")]
+    let whatami = config.whatami;
+    // A build without the queryable refused a plan that enables one.
+    #[cfg(not(feature = "queryable"))]
+    let _ = admin_space;
     #[cfg(feature = "time-base")]
     let clock = SessionClock::of(time_base.as_ref(), host::clock());
     #[cfg(not(feature = "time-base"))]
@@ -1053,6 +1104,18 @@ fn open_planned(
     let lease = lease
         .map(|_| LeaseTask::start(drive.engine_hold().clone()).ok_or(NotOpened::LeaseTask))
         .transpose()?;
+    #[cfg(feature = "queryable")]
+    if let Some(statement) = admin_space {
+        let space = wz_capi_coop::admin_space::AdminSpace::new(
+            drive.zid(),
+            whatami,
+            env!("CARGO_PKG_VERSION"),
+            statement.read,
+            statement.metadata_json,
+            statement.config_json,
+        );
+        declare_admin_space(drive.engine_hold(), space)?;
+    }
     Ok(SessionHandle {
         lease,
         drive,
@@ -3638,6 +3701,272 @@ mod tests {
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
+    }
+
+    /// What the replies of a get carried, as text, and how many of its gets ended.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[derive(Default)]
+    struct Texts {
+        texts: std::sync::Mutex<Vec<String>>,
+        ended: std::sync::atomic::AtomicUsize,
+    }
+
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    unsafe extern "C" fn take_text(
+        reply: *mut crate::abi::z_loaned_reply_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        // SAFETY: the context is a leaked `Texts` of the test's; the reply is the door's, live for
+        // this call, and the string a local handed on by move.
+        unsafe {
+            let texts = &*(context as *const Texts);
+            if !crate::get::z_reply_is_ok(reply) {
+                return;
+            }
+            let payload = crate::sample::z_sample_payload(crate::get::z_reply_ok(reply));
+            let mut text: crate::abi::z_owned_string_t = std::mem::zeroed();
+            if crate::bytes::z_bytes_to_string(payload, &mut text) != Z_OK {
+                return;
+            }
+            let loaned = crate::string::z_string_loan(&text);
+            let bytes = std::slice::from_raw_parts(
+                crate::string::z_string_data(loaned).cast::<u8>(),
+                crate::string::z_string_len(loaned),
+            );
+            texts
+                .texts
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(bytes).into_owned());
+            crate::string::z_string_drop(
+                (&mut text as *mut crate::abi::z_owned_string_t)
+                    .cast::<crate::abi::z_moved_string_t>(),
+            );
+        }
+    }
+
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    unsafe extern "C" fn end_texts(context: *mut std::ffi::c_void) {
+        // SAFETY: the context is a leaked `Texts` of the test's.
+        unsafe { &*(context as *const Texts) }
+            .ended
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The texts the replies to one get of `key` on `session` carried, once the get ended.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    unsafe fn texts_of_get(session: &z_owned_session_t, key: &str) -> Vec<String> {
+        use crate::abi::{z_moved_closure_reply_t, z_owned_closure_reply_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let texts: &'static Texts = Box::leak(Box::default());
+        let key = CString::new(key).unwrap();
+        // SAFETY: the closure, the options and the view are locals handed on; the context is
+        // 'static.
+        unsafe {
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut closure: z_owned_closure_reply_t = std::mem::zeroed();
+            crate::get::z_closure_reply(
+                &mut closure,
+                Some(take_text),
+                Some(end_texts),
+                (texts as *const Texts).cast_mut().cast(),
+            );
+            let mut options: crate::get::z_get_options_t = std::mem::zeroed();
+            crate::get::z_get_options_default(&mut options);
+            options.timeout_ms = GET_TIMEOUT_MS;
+            assert_eq!(
+                crate::get::z_get(
+                    z_session_loan(session),
+                    z_view_keyexpr_loan(&view),
+                    std::ptr::null(),
+                    (&mut closure as *mut z_owned_closure_reply_t)
+                        .cast::<z_moved_closure_reply_t>(),
+                    &mut options,
+                ),
+                Z_OK
+            );
+        }
+        let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while texts.ended.load(SeqCst) == 0 && std::time::Instant::now() < stall {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(texts.ended.load(SeqCst), 1, "the get ended");
+        let answered = texts.texts.lock().unwrap().clone();
+        answered
+    }
+
+    /// The zid of `session` as zenoh prints it, which its admin space's keys carry.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn zid_text(session: &z_owned_session_t) -> String {
+        // SAFETY: the session is the test's, live for the call.
+        let zid = unsafe { crate::zid::z_info_zid(z_session_loan(session)) };
+        wz_session_core::zid_hex::zid_to_zenoh_hex(&zid.id)
+    }
+
+    /// A peer whose config enables the admin space answers a client's get of its root with
+    /// upstream's document, listing the client among its sessions and the endpoint it listens on
+    /// among its locators, and a get of its `linkstate` with a graph. Turned red by an open that
+    /// declares no admin space, a root that lists no face, or a peer answered as a client.
+    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
+    #[test]
+    fn a_peers_admin_space_lists_the_sessions_it_stands_on() {
+        use crate::abi::z_moved_session_t;
+
+        let locator = format!(
+            "tcp/127.0.0.1:{}",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let endpoint = format!("[\"{locator}\"]");
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+                ("adminspace/enabled", "true".to_owned()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens with its admin space");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let root = format!("@/{}/peer", zid_text(&peer));
+            let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let mut answered = texts_of_get(&client, &root);
+            while answered.is_empty() && std::time::Instant::now() < stall {
+                answered = texts_of_get(&client, &root);
+            }
+            assert_eq!(answered.len(), 1, "one document at the root: {answered:?}");
+            let document = &answered[0];
+            assert!(
+                document.contains(&format!("\"peer\":\"{}\"", zid_text(&client))),
+                "{document}"
+            );
+            assert!(document.contains("\"whatami\":\"client\""), "{document}");
+            assert!(document.contains(&format!("\"{locator}\"")), "{document}");
+            assert!(
+                document.contains(&format!("\"zid\":\"{}\"", zid_text(&peer))),
+                "{document}"
+            );
+            let graphs = texts_of_get(&client, &format!("{root}/linkstate/**"));
+            assert_eq!(graphs.len(), 1, "{graphs:?}");
+            assert!(graphs[0].starts_with("graph {"), "{graphs:?}");
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A peer whose admin space may not be read answers its root with nothing, and so does one
+    /// whose config leaves it off, while an ordinary queryable of each answers the same client.
+    /// Turned red by a space that answers past its permission, or one declared when not enabled.
+    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
+    #[test]
+    fn an_admin_space_not_read_or_not_enabled_answers_nothing() {
+        use crate::abi::{
+            z_moved_closure_reply_t, z_moved_queryable_t, z_moved_session_t,
+            z_owned_closure_reply_t, z_owned_queryable_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        static ANSWERS: usize = 3;
+        let refused = [
+            ("adminspace/enabled", "true".to_owned()),
+            ("adminspace/permissions/read", "false".to_owned()),
+        ];
+        for stated in [&refused[..], &[]] {
+            let endpoint = format!(
+                "[\"tcp/127.0.0.1:{}\"]",
+                wz_runtime_tokio_test_support::free_port()
+            );
+            let answered: &'static Answered = Box::leak(Box::default());
+            // SAFETY: every handle is a local of the test's, used on this thread and dropped by
+            // move.
+            unsafe {
+                let mut entries = stated.to_vec();
+                entries.push(("mode", "\"peer\"".to_owned()));
+                entries.push(("listen/endpoints", endpoint.clone()));
+                let (code, mut peer) = open_stating(&entries);
+                assert_eq!(code, Z_OK, "the peer listens: {stated:?}");
+                let (code, mut client) = open_stating(&[
+                    ("mode", "\"client\"".to_owned()),
+                    ("connect/endpoints", endpoint),
+                ]);
+                assert_eq!(code, Z_OK, "the client reaches the peer");
+                // The control: the peer answers this client's gets.
+                let key = CString::new("wz/coop/admin/control").unwrap();
+                let mut view: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+                let mut at_peer = answer_on(&peer, z_view_keyexpr_loan(&view), &ANSWERS);
+                assert!(
+                    ask_until_answered(answered, || {
+                        let mut closure = reply_closure(answered);
+                        let mut options: crate::get::z_get_options_t = std::mem::zeroed();
+                        crate::get::z_get_options_default(&mut options);
+                        options.timeout_ms = GET_TIMEOUT_MS;
+                        crate::get::z_get(
+                            z_session_loan(&client),
+                            z_view_keyexpr_loan(&view),
+                            std::ptr::null(),
+                            (&mut closure as *mut z_owned_closure_reply_t)
+                                .cast::<z_moved_closure_reply_t>(),
+                            &mut options,
+                        )
+                    }),
+                    "the peer answers the client: {stated:?}"
+                );
+                let root = format!("@/{}/peer/**", zid_text(&peer));
+                assert_eq!(
+                    texts_of_get(&client, &root),
+                    Vec::<String>::new(),
+                    "{stated:?}"
+                );
+                assert_eq!(
+                    crate::query::z_undeclare_queryable(
+                        (&mut at_peer as *mut z_owned_queryable_t).cast::<z_moved_queryable_t>()
+                    ),
+                    Z_OK
+                );
+                z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+                z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            }
+        }
+    }
+
+    /// A build without the queryable refuses a config that enables the admin space, as a setting
+    /// it cannot honour, and opens one that leaves it off. Turned red by an open that runs without
+    /// the admin space it was asked for.
+    #[cfg(not(feature = "queryable"))]
+    #[test]
+    fn a_build_without_the_queryable_refuses_an_enabled_admin_space() {
+        let client = |stated: &[(&str, String)]| {
+            let mut entries = stated.to_vec();
+            entries.push(("mode", "\"client\"".to_owned()));
+            entries.push((
+                "connect/endpoints",
+                format!("[\"tcp/127.0.0.1:{}\"]", refused_port()),
+            ));
+            // SAFETY: the session is a local handed on by move.
+            unsafe {
+                let (code, mut session) = open_stating(&entries);
+                z_session_drop(
+                    (&mut session as *mut z_owned_session_t)
+                        .cast::<crate::abi::z_moved_session_t>(),
+                );
+                code
+            }
+        };
+        assert_eq!(
+            client(&[("adminspace/enabled", "true".to_owned())]),
+            Z_EINVAL
+        );
+        // The control: the same client, its admin space off, is refused only by its endpoint.
+        assert_eq!(
+            client(&[("adminspace/enabled", "false".to_owned())]),
+            Z_ENETWORK
+        );
     }
 
     /// A key declared on the client is published by its id and reaches the peer's subscriber,
