@@ -16,8 +16,8 @@ use std::sync::Arc;
 use super::declaration_ids::DeclarationIds;
 use super::egress::Queues;
 use super::Zid;
-use wz_router_core::face_io::FaceIo;
-use wz_router_core::router_engine::RouterEngine;
+use crate::face_io::FaceIo;
+use crate::router_engine::RouterEngine;
 
 /// The state of one face that the data path writes, shared by every version of the tables that
 /// holds the face.
@@ -29,7 +29,7 @@ pub(super) struct FaceRuntime<F: FaceIo, L: RouterEngine> {
     /// nothing (see [`egress`](super::egress)).
     pub(super) held: Queues<L>,
     /// What this face, as a SOURCE, waits on while it is gated
-    /// ([`FaceForwarder::read_gate`](wz_router_core::router_inbound::RouterInbound::read_gate)): the pass that
+    /// ([`RouterInbound::read_gate`](crate::router_inbound::RouterInbound::read_gate)): the pass that
     /// takes its last gate away wakes it, once, with a stored permit, and no other face's release
     /// or link's room does.
     pub(super) gate_wake: Arc<L::Wake>,

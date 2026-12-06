@@ -3895,7 +3895,6 @@ dependencies = [
  "sce-forge-runtime",
  "sce-rust-runtime",
  "wz-codecs",
- "wz-runtime-tokio",
  "wz-session-core",
  "wz-switchboard-schema",
 ]
@@ -3983,6 +3982,7 @@ dependencies = [
  "wz-open-plan",
  "wz-platform",
  "wz-router-core",
+ "wz-routing-graph",
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-runtime-posix",
@@ -4536,17 +4536,23 @@ dependencies = [
 name = "wz-router-core"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "foldhash 0.1.5",
+ "getrandom 0.2.17",
  "hashbrown 0.15.5",
  "log",
+ "parking_lot",
  "sce-forge-runtime",
  "siphasher",
+ "tracing",
  "wz-access-control",
  "wz-admin",
  "wz-codecs",
+ "wz-node-time",
  "wz-routing-graph",
  "wz-runtime-core",
  "wz-session-core",
+ "wz-shm-host",
 ]
 
 [[package]]
@@ -4607,7 +4613,6 @@ name = "wz-runtime-tokio"
 version = "0.1.0"
 dependencies = [
  "allocator-api2",
- "arc-swap",
  "base64",
  "bytes",
  "dunce",
@@ -4966,8 +4971,11 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uhlc",
+ "wz-capi-coop",
  "wz-capi-core",
  "wz-capi-port",
+ "wz-open-plan",
+ "wz-runtime-posix",
  "wz-runtime-tokio",
  "wz-runtime-tokio-test-support",
  "wz-session-core",

@@ -118,8 +118,11 @@ portable-atomic = { version = "1", default-features = false, features = ["fallba
 # The queues of the delivery lane (`lane::SharedLane`), generated from their SCE document into
 # `out/wz-capi-coop/`, name the runtime's queue and codec types.
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false }
-# The gossip of a peer, sans-I/O (`gossip`): the same core the tokio engine runs.
+# The gossip of a peer, sans-I/O (`gossip`): the same core the tokio engine runs; and the router
+# itself, on the host's engine family (`router`).
 wz-router-core = { path = "../wz-router-core", optional = true }
+# The node id the router is made with (`router`).
+wz-routing-graph = { path = "../wz-routing-graph", optional = true }
 # The session shell's action bundle, its group session and the application layer's dispatch.
 wz-session-mcu = { path = "../wz-session-mcu", default-features = false, features = [
     "alloc",
@@ -390,6 +393,24 @@ gossip = [
     "dep:wz-router-core",
     "wz-router-core/gossip",
     "wz-session-core/codec-linkstate",
+]
+# `router`: the router role (docs/design/t5-router-on-coop.md, R6): `wz-router-core`'s router,
+# owned by the engine, over the session's faces, each reached through its own send place, on the
+# host's engine family (`wz-router-core`'s `host_router`). A host's, as the router is: it takes
+# `std`, the faces beside the dial role's (`listen`) and a read task beside the program's calls
+# (`threads`). An item of the face or of its engine that the router core has under one of its
+# own features is written where the core states it built that item (`build.rs`), whichever crate
+# of the graph turned the feature on. The router reads a face's Put and Del for the session's
+# subscribers it hosts, as this crate's session reads both in every build.
+router = [
+    "std",
+    "threads",
+    "listen",
+    "dep:wz-router-core",
+    "dep:wz-routing-graph",
+    "wz-router-core/router",
+    "wz-router-core/pubsub-put",
+    "wz-router-core/pubsub-delete",
 ]
 # `link-admission`: one link to a remote node when both dial, or one dials twice. Each link is
 # given its place in the session's admission (the session core's `LinkRegistry`, laid out in the
@@ -840,10 +861,11 @@ transport-stats = ["wz-session-core/transport-stats", "wz-session-mcu/transport-
 # session's links and the sessions of its groups counted, those up and those let go of, as one
 # reading that only grows. Off, which
 # is pico's build (pico has no snapshot), no link counts and the engine answers `None`, as the
-# port's provided answer does.
+# port's provided answer does. With `router`, the router's reading of its faces too.
 resource-snapshot = [
     "wz-session-core/resource-snapshot",
     "wz-runtime-coop/resource-snapshot",
+    "wz-router-core?/resource-snapshot",
 ]
 # The declaration watch (`wz_capi_port::SessionApi::declare_decl_watch`): what the peers of the session's links
 # declare and retract, told to a watch with the session's other deliveries, outside its lock. The

@@ -81,29 +81,9 @@ wz_session_core::heap_session_profile!("wz-runtime-tokio";);
 // multicast transport drive loop (`multicast_glue`) is independent of this
 // module (it dispatches into the shared `ApplicationLayerObserver` directly,
 // not through the unicast `SessionLinkActions`).
-/// One observation of what a router tells its faces about declarations, target `wz::routing`: a
-/// tracing event where `tracing-spans` is built, a `log` record elsewhere. The tracing event is a
-/// ROOT event (`parent: None`): upstream's test of its regions counts every event that has its
-/// `register_subscriber` span as an ancestor, and a declaration is sent to a face from inside
-/// that span, so an event that took the current span as its parent would be counted as one more
-/// registration. The message names the node, as the root event carries no `demux{zid}` scope.
-#[allow(unused_macros)] // a build without a router feature has no call
-macro_rules! route_event {
-    ($fmt:literal $(, $arg:expr)* $(,)?) => {{
-        #[cfg(feature = "tracing-spans")]
-        tracing::debug!(
-            target: "wz::routing",
-            parent: Option::<tracing::Id>::None,
-            $fmt
-            $(, $arg)*
-        );
-        #[cfg(not(feature = "tracing-spans"))]
-        log::debug!(target: "wz::routing", $fmt $(, $arg)*);
-    }};
-}
-
 /// One line of what a PEER tells its faces, written by the face registry of the C ABI core
-/// (`wz-capi-core`), which has no logger of its own: the same observation as `route_event!`
+/// (`wz-capi-core`), which has no logger of its own: the same observation as the router's
+/// `route_event!`
 /// (target `wz::routing`, a root tracing event where `tracing-spans` is built, a `log` record
 /// elsewhere), so the sender of a declaration reads in the run log of upstream's regions tests
 /// beside the router's lines. A peer keeps no other trace of the declarations it sends, and a
@@ -111,7 +91,15 @@ macro_rules! route_event {
 /// receiver without it. The caller formats lazily (`format_args!`), so a run that does not log at
 /// debug level pays a level check.
 pub fn route_trace(line: core::fmt::Arguments<'_>) {
-    route_event!("{}", line);
+    #[cfg(feature = "tracing-spans")]
+    tracing::debug!(
+        target: "wz::routing",
+        parent: Option::<tracing::Id>::None,
+        "{}",
+        line
+    );
+    #[cfg(not(feature = "tracing-spans"))]
+    log::debug!(target: "wz::routing", "{}", line);
 }
 
 /// Whether a `wz::routing` line ([`route_trace`]) is written now: what a caller asks before it
@@ -127,26 +115,9 @@ pub fn route_tracing() -> bool {
     }
 }
 
-/// A data message's timestamp as a `wz::routing` line names it: the NTP64 time in hex and the
-/// stamping node's zid as zenoh prints it (`<time>/<zid>`), or `none`. Upstream's regions tests
-/// judge a duplicate delivery by this pair (`unique_timestamps`), so the router's egress lines,
-/// its boundary decisions and a peer's receptions name one message by it. Formatted only when a
-/// line is written.
-pub struct TimestampText<'a>(pub Option<&'a wz_session_core::sample::TimestampHint>);
-
-impl core::fmt::Display for TimestampText<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self.0 {
-            Some(ts) => write!(
-                f,
-                "{:016x}/{}",
-                ts.time,
-                wz_session_core::zid_hex::zid_to_zenoh_hex(&ts.zid)
-            ),
-            None => f.write_str("none"),
-        }
-    }
-}
+/// A data message's timestamp as a `wz::routing` line names it, at the path the C ABI core reads
+/// it by.
+pub use wz_session_core::sample::TimestampText;
 
 // R311y453 — live NIC-name resolution for the §5.16 `interfaces` subject axis.
 // Gated on `link-interfaces`, which owns the `libc` dependency the `getifaddrs`
@@ -2643,20 +2614,6 @@ pub(crate) fn interceptor_now() -> core::time::Duration {
 // Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
 pub use wz_router_core::linkstate_interest;
 
-// The client faces' declarations on one plane (subscribers, queryables, liveliness tokens), indexed
-// by key and changed only through methods that record the key they moved, so
-// [`route_cache::RouteCache::bring_to_retiring`] can leave out a route and not the whole cache.
-// Gated on `routing-router-hat`, with the forwarder that holds it.
-#[cfg(feature = "routing-router-hat")]
-// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
-pub(crate) use wz_router_core::client_store;
-// A persistent hash map (a hash array mapped trie with path copying), so that a copy of the
-// router's tables shares its stores and a write copies only the path it changes
-// (`docs/router-table-snapshots.md`, phase 6). Gated on `routing-router-hat`, with the forwarder
-// whose tables hold it.
-#[cfg(feature = "routing-router-hat")]
-// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
-pub(crate) use wz_router_core::persistent_map;
 // R2908 — `route_cache::RouteCache`: the per-(source, keyexpr) route both
 // mesh forwarders compute once and reuse until a table it was read from
 // changes, upstream's `Routes<T>` on the routing `Resource`. Gated on
@@ -2669,20 +2626,10 @@ pub mod route_cache {
 
     pub use wz_router_core::route_cache::RouteInputs;
 
-    #[cfg(test)]
-    pub(crate) use wz_router_core::route_cache::TEST_KEYS;
-
     /// The route memo of a version of the router's tables, its locks this engine's.
     pub type RouteCache<T, S = wz_routing_graph::Zid> =
         wz_router_core::route_cache::RouteCache<T, S, crate::sync::PlainLocks>;
 }
-
-// The router's witnesses: counts that rise and are read from any thread, each an atomic with
-// `Relaxed` ordering (`docs/router-task-per-face.md`, phase 1). Gated on `routing-router-hat`,
-// with the forwarder whose work it counts.
-#[cfg(feature = "routing-router-hat")]
-// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
-use wz_router_core::counter;
 
 // FUTURE-mode subscriber-interest store (R311y146) —
 // `future_interest::FutureInterestStore`: which CLIENT faces declared a FUTURE

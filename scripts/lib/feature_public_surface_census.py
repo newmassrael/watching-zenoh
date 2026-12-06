@@ -1351,8 +1351,13 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "behind its `session-extauth`. `transport-stats` gates the form of "
         "`linkstate_routes::charge_interceptor_drop` that also counts the drop on the face's "
         "statistics, at the path its twin without the feature has, which the tokio engine "
-        "re-exports behind its `transport-stats`. Held to `AXIS_REACHABLE` below "
-        "rather than to this sentence",
+        "re-exports behind its `transport-stats`. `router` gates the crate-root `pub mod "
+        "router_forward`, the router itself, which the tokio engine re-exports at the path it had "
+        "there behind its `routing-router-hat`, and the engine's features of the same names "
+        "forward the rest of that module's gated items here. `std` gates the crate-root `pub mod "
+        "host_router` behind `all(std, routing-peer)`, the host's locks, wake and dial queue as a "
+        "router's engine, which a host engine (the cooperative one's `router`) runs the router "
+        "over. Held to `AXIS_REACHABLE` below rather than to this sentence",
         frozenset(
             {
                 "routing-peer",
@@ -1369,6 +1374,21 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "session-extauth",
                 "transport-shm",
                 "transport-stats",
+                "router",
+                "std",
+                "adminspace-core",
+                "adminspace-introspection-handlers",
+                "adminspace-router-linkstate",
+                "pubsub-delete",
+                "pubsub-ts-stack",
+                "resource-snapshot",
+                "router-connect-reconcile",
+                "router-multicast-faces",
+                "routing-accept",
+                "routing-interceptor-hotreload",
+                "routing-namespace",
+                "routing-token-tables",
+                "transport-fragmentation",
             }
         ),
     ),
@@ -2127,7 +2147,8 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # gates the crate-root `pub mod shm_relay` behind `all(routing-peer, transport-shm)`, a
     # compound, `session-extauth` an item inside the public `session_auth`, nested, and
     # `transport-stats` a function inside the public `linkstate_routes` behind
-    # `all(interceptors, transport-stats)`, a compound.
+    # `all(interceptors, transport-stats)`, a compound; `std` the crate-root `pub mod host_router`
+    # behind `all(std, routing-peer)`, a compound.
     "wz-router-core": frozenset(
         {
             "routing-peer",
@@ -2144,6 +2165,21 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "session-extauth",
             "transport-shm",
             "transport-stats",
+            "router",
+            "std",
+            "adminspace-core",
+            "adminspace-introspection-handlers",
+            "adminspace-router-linkstate",
+            "pubsub-delete",
+            "pubsub-ts-stack",
+            "resource-snapshot",
+            "router-connect-reconcile",
+            "router-multicast-faces",
+            "routing-accept",
+            "routing-interceptor-hotreload",
+            "routing-namespace",
+            "routing-token-tables",
+            "transport-fragmentation",
         }
     ),
     "wz-runtime-zephyr": frozenset({"session-slot"}),

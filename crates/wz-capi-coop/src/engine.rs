@@ -404,6 +404,18 @@ mod faces_added;
 // A peer's gossip: the session's core under its lock, and what its answers are carried out by.
 #[cfg(feature = "gossip")]
 mod gossip;
+// The router role: the router core's router over the session's faces, owned by the engine.
+#[cfg(feature = "router")]
+mod router_role;
+// The router writes the legs of a face's records through the other faces' send places with
+// nothing of the session held (section 2.4 of docs/design/t5-router-on-coop.md); the one-lock
+// form keeps every place under the session's lock, which its read holds across a step. No
+// feature takes that form beside `router` (`build.rs`): only a target without the faces' locks,
+// or the environment withholding them, does.
+#[cfg(all(feature = "router", wz_one_lock))]
+compile_error!(
+    "the `router` role needs the faces' own locks: a unix or windows host, with WZ_COOP_VALUE_LOCKS unset"
+);
 
 mod transport;
 use transport::TransportState;
@@ -413,6 +425,11 @@ use transport::TransportState;
 mod lease_turn;
 #[cfg(feature = "lease-beside-read")]
 pub use lease_turn::{LeaseTurn, LeaseTurnRefused};
+// The thread an ABI runs those turns on, where the host has `std`'s threads.
+#[cfg(all(feature = "lease-beside-read", feature = "std"))]
+mod lease_task;
+#[cfg(all(feature = "lease-beside-read", feature = "std"))]
+pub use lease_task::LeaseTask;
 
 /// The engine's hold of the place of the column that owns a periodic job ([`Tick::owner`]), kept in
 /// the job's row and let go of with the row, after the job's last run: a build without columns
@@ -754,7 +771,8 @@ pub struct CoopConfig<E = Vec<String>> {
     /// `transport/unicast/max_links`), `None` for one, upstream's default: each link the session
     /// dials or takes then runs the multilink extension, presenting a key the open makes for the
     /// session and learning its peer's. A host that gives the open no entropy for the key refuses
-    /// it (`OpenError::MultiLinkKey`). Always `None` in a build without `transport-multilink`,
+    /// it (`OpenError::MultiLinkKey`), and a build with the router role refuses any
+    /// (`OpenError::RouterMultiLink`). Always `None` in a build without `transport-multilink`,
     /// whose [`SessionMaxLinks`] has no value.
     pub max_links: Option<SessionMaxLinks>,
     /// The traffic policy of the session's faces (zenoh's `access_control`, `downsampling`,
@@ -1410,6 +1428,11 @@ pub enum OpenError {
     /// gave no entropy for the key the multilink extension presents.
     #[cfg(feature = "transport-multilink")]
     MultiLinkKey,
+    /// The config asks for more than one link to a peer ([`CoopConfig::max_links`]) of a build
+    /// with the router role, whose faces each hold one link: a second link joins its face under
+    /// the session's one lock, which the router's writes of a face's legs are not made under.
+    #[cfg(all(feature = "router", feature = "transport-multilink"))]
+    RouterMultiLink,
     /// The config asks for shared memory ([`CoopConfig::shared_memory`]) and the host could not
     /// make the auth segment its links prove their reach through.
     #[cfg(feature = "transport-shm")]
@@ -2421,6 +2444,13 @@ pub struct CoopEngine<
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks = wz_capi_port::PortCallbacks,
 > {
+    /// The router over the session's faces and what drives it (`router`, `Self::route_faces`),
+    /// empty until it is made. Before `direct`: each face the router holds is a handle on a row of
+    /// `direct` (`router_role::CoopFace`), so the router, and every handle with it, is dropped
+    /// before the rows; and before `core`, whose wait the role's waker of the reader names
+    /// (`router_role::RouterRole`).
+    #[cfg(feature = "router")]
+    router: std::sync::OnceLock<router_role::RouterRole<L, C, Abi>>,
     /// The session's faces as the read steps them, apart from the session's state, so that a
     /// callback a link's records reach takes the state while the link lends them
     /// (`direct`). Before `core`: dropped first, as a link's session holds handles of the
@@ -5817,7 +5847,7 @@ struct VerdictInputs {
 /// part that changes, a count that moves at every change of it (the ledger's, the faces' table's,
 /// the faces' declaration tables', the periodic jobs', the lost tokens' retractions'), and where
 /// the part is read as cheaply as a count would be, the part itself (whether a port is to be
-/// asked). The rest of what the due is read off (the session's wake, a clock the program moves,
+/// asked, when the router's next tick is due). The rest of what the due is read off (the session's wake, a clock the program moves,
 /// the epoch) is fixed at the open. Equal at two holds, the due read at the first is the due at the
 /// second (`Core::left_due_ms`).
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -5831,6 +5861,8 @@ struct DueInputs {
     tickers: u32,
     #[cfg(feature = "liveliness")]
     retractions: u32,
+    #[cfg(feature = "router")]
+    router_tick_us: u64,
 }
 
 /// The session's own due as a hold leaves it (`Core::left_dues`): the word every hold writes as
@@ -6009,6 +6041,12 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// `None` for a session that does not gossip.
     #[cfg(feature = "gossip")]
     gossip: Option<gossip::SessionGossip>,
+    /// When the engine's router next ticks, on the session's clock in microseconds: a due of the
+    /// session's own entry (`Core::quiet_dues`), `u64::MAX` until a router is made, zero once it
+    /// is, and moved a period on by the bookkeeping that takes each tick
+    /// (`CoopEngine::router_turn`).
+    #[cfg(feature = "router")]
+    router_tick_us: u64,
     /// The sockets the session answers Scouts by (`scout_answer`), read by the session's read
     /// beside its links: `None` for a session that answers none.
     #[cfg(feature = "scout-answer")]
@@ -9095,6 +9133,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !remote {
             return None;
         }
+        // The router asks the faces for the session (`EngineHalf::speaks_on_faces`).
+        #[cfg(feature = "router")]
+        if !self.engine.speaks_on_faces() {
+            return None;
+        }
         self.session
             .faces
             .placed()
@@ -9918,6 +9961,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .links
             .ports_again_us()
             .map_or(timers_us, |at_us| timers_us.min(at_us));
+        // The router's tick, taken where the session's own entry is served.
+        #[cfg(feature = "router")]
+        let timers_us = timers_us.min(self.engine.router_tick_us);
         LeftDue {
             word_ms: self.quiet_due_ms(timers_us),
             timers_us,
@@ -9978,6 +10024,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             tickers: self.engine.tickers.moves(),
             #[cfg(feature = "liveliness")]
             retractions: self.session.departed.retractions_moved(),
+            #[cfg(feature = "router")]
+            router_tick_us: self.engine.router_tick_us,
         }
     }
 
@@ -11185,6 +11233,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
         #[cfg(not(feature = "shared-key-ids"))]
         key_ids.admit(&policy)?;
+        #[cfg(all(feature = "router", feature = "transport-multilink"))]
+        if config.max_links.is_some() {
+            return Err(OpenError::RouterMultiLink);
+        }
         // The session's multilink key, made after every refusal that costs nothing, as it costs a
         // key's generation.
         #[cfg(feature = "transport-multilink")]
@@ -11644,6 +11696,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ));
             #[cfg(feature = "gossip")]
             addr_of_mut!((*at).engine.gossip).write(session_gossip);
+            #[cfg(feature = "router")]
+            addr_of_mut!((*at).engine.router_tick_us).write(u64::MAX);
             #[cfg(feature = "scout-answer")]
             addr_of_mut!((*at).engine.scout_answer).write(scout_answer);
             addr_of_mut!((*at).engine.config).write(config);
@@ -11810,6 +11864,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             face_chains: _,
                         #[cfg(feature = "gossip")]
                             gossip: _,
+                        #[cfg(feature = "router")]
+                            router_tick_us: _,
                         #[cfg(feature = "scout-answer")]
                             scout_answer: _,
                     },
@@ -11987,6 +12043,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`SharedClaim::value`), so each field is too; each field but the state, which the open
         // wrote, is written once, below, and the locks are made where they stay.
         unsafe {
+            #[cfg(feature = "router")]
+            addr_of_mut!((*at).router).write(std::sync::OnceLock::new());
             direct::init_face_rows(
                 NonNull::new_unchecked(addr_of_mut!((*at).direct)),
                 #[cfg(all(
@@ -12103,6 +12161,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`lend_session`): a field added to the engine and not in one of them fails this pattern.
         let _every_field_is_written = |engine: &Self| {
             let Self {
+                #[cfg(feature = "router")]
+                    router: _,
                 direct: _,
                 #[cfg(any(feature = "listen", feature = "group"))]
                     epoch_us: _,
@@ -13854,6 +13914,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: the doors' three entries send through this one body.
     #[inline(never)]
     fn put_on_links(&self, put: &PutOn<'_>) -> FilteredPut {
+        // The router sends the session's puts to its faces from the options it is handed
+        // (`Self::route_own_put`), so a plain put is sent the general way, as the router node of
+        // the tokio engine answers one.
+        #[cfg(feature = "router")]
+        if matches!(put.by, PutBy::Plain { .. }) && self.router().is_some() {
+            return FilteredPut::NotPlain;
+        }
         // This engine reserves no frame, offers one without waiting only where the build and the
         // arm carry a retry out and the session's policy admits one, and honours a set of links
         // only where the build keeps sets and the session's policy admits one, so a publish that
@@ -13928,6 +13995,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(sent) => sent,
             Err(error) => return FilteredPut::Sent(Err(error)),
         };
+        // The faces' leg of a put the router speaks for the session on, which no face's leg above
+        // sent (`Self::put_on_faces`).
+        #[cfg(feature = "router")]
+        if let (true, Answer::Through(keyexpr), PutBy::Options(opts)) = (remote, answer, put.by) {
+            if let Err(error) = self.route_own_put(keyexpr, put.payload, opts) {
+                return FilteredPut::Sent(Err(error));
+            }
+        }
         // The session's own subscribers after the link, and nothing local when the link refused
         // it; a plain put one of them wants was answered `NotPlain` for the general publish. A put
         // addressed to one node is that node's alone, and no subscriber of the session's.
@@ -14563,6 +14638,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session's groups are rows the take reaches whatever its faces' state.
         #[cfg(not(all(feature = "group", not(feature = "multicast-beside-unicast"))))]
         let faces_awake = self.direct.any_awake();
+        // The router sends the put to the faces once it speaks for the session on them
+        // (`Self::route_own_put`): no face's leg is built here.
+        #[cfg(feature = "router")]
+        let faces_awake = faces_awake && self.router().is_none();
         #[cfg(feature = "group")]
         let reaches_rows = faces_awake || self.joins_groups;
         #[cfg(not(feature = "group"))]
@@ -15672,6 +15751,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // once the declaration stands, where the ABI tells them (`Self::hand_own_token`).
         #[cfg(feature = "liveliness-to-self")]
         let mut own_token: Option<u64> = None;
+        // A subscriber's origin, which the router hosts it by once it stands (`Self::host_in_router`).
+        #[cfg(feature = "router")]
+        let hosted = match unmade.as_ref() {
+            Some(RowOrder::Subscriber { origin, .. }) => Some(*origin),
+            _ => None,
+        };
         let declared = self.planned_whole(|core, legs| {
             // Taken once: the declaration runs once.
             let Some(order) = unmade.take() else {
@@ -15853,6 +15938,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.undeclare_row(row);
             return Err(Declined::ExceedsCapacity);
         }
+        #[cfg(feature = "router")]
+        if let (Some(origin), Some(row)) = (hosted, made) {
+            self.host_in_router(row, keyexpr, origin);
+        }
         #[cfg(feature = "liveliness-to-self")]
         if let Some(token_id) = own_token {
             self.hand_own_token(LivelinessSample {
@@ -15933,6 +16022,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: the port's undeclarations of every kind are this one call.
     #[inline(never)]
     fn undeclare_row(&self, row: DeclaredRow) -> wz_capi_port::Retraction {
+        // The router hands the row nothing more once it no longer hosts it.
+        #[cfg(feature = "router")]
+        self.unhost_in_router(row);
         let joins = self.joins();
         // Whether the undeclaration moved a matching listener's verdict, told once the lock is let
         // go.
@@ -17830,6 +17922,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session held reads with nothing taken (`Self::dropped_filter`). A filter the session does
     /// not hold holds nothing back.
     fn holds_back_in(core: &Core<L, C, Abi>, published: Published<'_>, id: FilterId) -> bool {
+        // What the faces' peers declare reaches the router and not the session once the router
+        // speaks for it (`EngineHalf::speaks_on_faces`): the router routes each write by its own
+        // tables, and the filter holds nothing back.
+        #[cfg(feature = "router")]
+        if !core.engine.speaks_on_faces() {
+            return false;
+        }
         core.publish_verdicts(published);
         row_of(id)
             .and_then(|filter| published.verdicts.holds_back(filter))

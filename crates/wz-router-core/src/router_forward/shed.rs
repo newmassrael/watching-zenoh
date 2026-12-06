@@ -10,7 +10,7 @@
 //! the loaded host serves, and without this their keepalives fall further behind each interval
 //! until the leases of all of them, the older ones included, run out.
 //!
-//! [`crate::capacity_control`] closes the loop on the lateness of the keepalive timers
+//! The tokio engine's `capacity_control` closes the loop on the lateness of the keepalive timers
 //! ([`wz_session_core::capacity::AdmissionControl`]) and asks this registry to keep fewer. The
 //! registry is not the forwarder's face table: that is the loop's, behind an `Rc`, and a router
 //! that is short of CPU is exactly the one whose loop is not running when it is needed. The
@@ -29,9 +29,9 @@
 
 use std::collections::BTreeMap;
 
-use wz_router_core::face::FaceId;
-use wz_router_core::face_io::FaceIo;
-use wz_router_core::router_engine::RouterEngine;
+use crate::face::FaceId;
+use crate::face_io::FaceIo;
+use crate::router_engine::RouterEngine;
 
 /// One session of the registry: how to ask it to close, and whether that was done.
 struct Held<F: FaceIo> {
@@ -40,7 +40,7 @@ struct Held<F: FaceIo> {
 }
 
 /// The sessions a router holds, as far as shedding needs them.
-pub struct ShedRegistry<F: FaceIo, L: RouterEngine = crate::sync::PlainLocks> {
+pub struct ShedRegistry<F: FaceIo, L: RouterEngine> {
     held: L::Lock<BTreeMap<FaceId, Held<F>>>,
     shed: std::sync::atomic::AtomicUsize,
 }
