@@ -3897,6 +3897,7 @@ dependencies = [
  "wz-codecs",
  "wz-session-core",
  "wz-switchboard-schema",
+ "zenoh",
 ]
 
 [[package]]
@@ -3947,6 +3948,7 @@ dependencies = [
  "wz-codegen-build",
  "wz-conformance-build",
  "wz-ext-pubsub",
+ "wz-host-sync",
  "wz-node-time",
  "wz-open-plan",
  "wz-router-core",
@@ -3970,6 +3972,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "sce-forge-runtime",
+ "wz-admin",
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",

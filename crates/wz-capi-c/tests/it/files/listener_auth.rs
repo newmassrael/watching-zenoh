@@ -27,15 +27,16 @@
 
 #![cfg(feature = "peer")]
 
+use crate::opened::Opened;
 use std::ffi::CString;
 use std::io::Write as _;
 use std::time::{Duration, Instant};
 
 use wz_auth::usrpwd::UsrPwdMethod;
-use wz_capi_c::abi::{z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t};
+use wz_capi_c::abi::{z_moved_config_t, z_owned_config_t, z_owned_session_t};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::result::{Z_EINVAL, Z_OK};
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan_mut};
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_open::{
     connect_and_open_session, connect_and_open_session_with_auth, DialConfig, OpenError,
@@ -50,7 +51,7 @@ const PASSWORD: &str = "s3cret";
 /// The iteration cap the open loops of the runtime's own tests use.
 const OPEN_ITERATIONS: usize = 64;
 
-unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
+unsafe fn open_with(entries: &[(&str, String)]) -> (i8, Opened) {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in entries {
@@ -67,12 +68,12 @@ unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
         (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
         std::ptr::null(),
     );
-    (rc, session)
+    (rc, Opened::new(session))
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 /// A dictionary file with one user, in the `user:password` form upstream reads.
@@ -574,6 +575,7 @@ fn access_control_entries(port: u16, policies: &str) -> Vec<(&'static str, Strin
 /// the alternative is a node its operator believes protected and that is not. Whether a policy
 /// that DOES compile is enforced is `tests/interceptors.rs`'s claim; the control here is that it
 /// opens at all, so the refusal is the policy and not every config that mentions the key.
+#[cfg(feature = "interceptors")]
 #[test]
 fn an_access_control_policy_that_cannot_be_compiled_fails_the_open() {
     let port = free_port();
@@ -600,5 +602,22 @@ fn an_access_control_policy_that_cannot_be_compiled_fails_the_open() {
     assert_eq!(
         rc, Z_EINVAL,
         "a policy naming a rule that does not exist opened a node that cannot enforce it"
+    );
+}
+
+/// A build without the interceptors that enforce access control refuses a config that enables it
+/// by its key, even one whose policy is empty, rather than start a node its operator believes
+/// protected. Turned red by an open that drops the setting.
+#[cfg(not(feature = "interceptors"))]
+#[test]
+fn access_control_is_refused_by_a_build_without_it() {
+    let port = free_port();
+    // SAFETY: a fresh config and session.
+    let (rc, session) = unsafe { open_with(&access_control_entries(port, "[]")) };
+    // SAFETY: a gravestone drops as a no-op, a live session closes.
+    unsafe { close_session(session) };
+    assert_eq!(
+        rc, Z_EINVAL,
+        "access control was enabled in a build that cannot enforce it"
     );
 }

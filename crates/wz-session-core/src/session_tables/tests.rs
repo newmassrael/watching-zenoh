@@ -6369,6 +6369,64 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
     }
 }
 
+/// A linked peer's Interest in subscribers that asks the CURRENT ones alone is answered and kept by
+/// no row, so the admin space lists no publisher of it, as upstream's: zenoh refuses such an
+/// Interest outright (`zenoh/src/net/routing/dispatcher/interests.rs:230-235`) and so never
+/// registers it among a face's remote interests (`zenoh/src/net/routing/hat/peer/interests.rs:681`),
+/// which are what its admin space lists. It is still answered: a zenoh-pico peer that reaches no
+/// router asks its write filter's subscribers by one (`vendor/zenoh-pico/src/net/filtering.c:231`),
+/// and a zenoh-pico peer answers it. One that asks the FUTURE too is listed by its key. Turned red
+/// by a row kept of a CURRENT-only Interest, or a CURRENT-only one left unanswered.
+#[cfg(all(
+    feature = "alloc",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "interest-answer",
+    feature = "declare-undeclare"
+))]
+#[test]
+fn a_links_current_only_interest_is_answered_and_listed_by_no_key() {
+    let keys = crate::bounded::InlineKeys::default();
+    use crate::interest_build::InterestKinds;
+    use crate::pubsub::SubscriberPeer;
+    use crate::table_view::TableView;
+    use sce_forge_runtime::codec::SceCursor;
+    let mut tables = SessionTables::<Sinks>::new();
+    tables
+        .declare_subscriber("a/b", Locality::Any, KeyForm::default(), Counted::default())
+        .unwrap();
+    let mut peer: SubscriberPeer = SubscriberPeer::default();
+    let mut read = |peer: &mut SubscriberPeer, wire: &[u8]| {
+        let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(wire))
+            .expect("it decodes");
+        let mut answered = 0usize;
+        peer.take_link_interest(&keys, &mut tables, &view, 0, true, &mut |_, _| {
+            answered += 1;
+            false
+        });
+        answered
+    };
+    let current = lent_interest(7, InterestKinds::SUBSCRIBERS, (true, false, false), "a/*");
+    assert_eq!(
+        read(&mut peer, &current),
+        1,
+        "the CURRENT-only Interest is answered"
+    );
+    assert_eq!(
+        TableView::new(&peer, &keys).interest_keys().count(),
+        0,
+        "and listed by no key"
+    );
+    let both = lent_interest(8, InterestKinds::SUBSCRIBERS, (true, true, false), "a/**");
+    assert_eq!(
+        read(&mut peer, &both),
+        1,
+        "CONTROL: one asking the FUTURE too is answered"
+    );
+    let listed: Vec<&str> = TableView::new(&peer, &keys).interest_keys().collect();
+    assert_eq!(listed, ["a/**"], "CONTROL: and listed by its key");
+}
+
 /// The FUTURE Interests a peer's side keeps ask for a subscriber as zenoh's peer tells a
 /// south-bound face: a plain one by the subscriber's own declaration and retraction, an aggregated
 /// one by its declaration under its own key once, at the first subscriber that meets it, and its
@@ -6975,6 +7033,31 @@ fn a_listener_on_a_key_opens_an_interest_of_its_own() {
         Some(filters.id)
     );
     assert_eq!(held_interests(&tables), 0);
+}
+
+/// A publisher's filter is an entity's and the filter a listener on a key owns is not, though both
+/// ask an Interest. Turned red by a listener's filter read as a publisher's or a publisher's read
+/// as a listener's.
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_listeners_own_filter_is_no_entitys() {
+    let mut tables = Tables::new();
+    let listener = tables
+        .declare_matching_listener_on(Plane::Subscribers, "m", true, 6)
+        .unwrap();
+    let own = tables
+        .matching_listeners()
+        .get(listener.handle)
+        .unwrap()
+        .filter();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "m", false)
+        .unwrap();
+    let listeners = tables.write_filters().get(own).unwrap();
+    assert!(listeners.interest().is_some());
+    assert!(!listeners.is_entitys());
+    let publishers = tables.write_filters().get(filter.handle).unwrap();
+    assert!(publishers.is_entitys());
 }
 
 /// A matching listener declared on a key judges through a filter of its own, held to the key

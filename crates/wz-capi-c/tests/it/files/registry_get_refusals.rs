@@ -10,13 +10,14 @@
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
-    z_loaned_reply_t, z_moved_closure_reply_t, z_moved_config_t, z_moved_session_t,
-    z_owned_closure_reply_t, z_owned_config_t, z_owned_session_t, z_view_keyexpr_t,
+    z_loaned_reply_t, z_moved_closure_reply_t, z_moved_config_t, z_owned_closure_reply_t,
+    z_owned_config_t, z_owned_session_t, z_view_keyexpr_t,
 };
 use wz_capi_c::cancellation::{
     z_cancellation_token_cancel, z_cancellation_token_loan_mut, z_cancellation_token_new,
@@ -26,7 +27,7 @@ use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_js
 use wz_capi_c::get::{z_closure_reply, z_get, z_get_options_default, z_get_options_t};
 use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 use wz_capi_c::result::{ZResult, Z_EGENERIC, Z_ESESSION_CLOSED, Z_OK};
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 
 /// How many times each get's closure was let go of.
 static OVER: AtomicUsize = AtomicUsize::new(0);
@@ -38,7 +39,7 @@ unsafe extern "C" fn on_over(_ctx: *mut c_void) {
 }
 
 /// A peer that dials nothing and scouts nothing, opened alone.
-unsafe fn open_alone() -> z_owned_session_t {
+unsafe fn open_alone() -> Opened {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in [
@@ -59,7 +60,7 @@ unsafe fn open_alone() -> z_owned_session_t {
         std::ptr::null(),
     );
     assert_eq!(rc, Z_OK, "a peer with no endpoint opens");
-    session
+    Opened::new(session)
 }
 
 /// A get on `session` with `options`, its closure counted by [`OVER`].
@@ -124,7 +125,7 @@ fn a_registry_get_the_engine_refuses_answers_its_cause_and_lets_its_closure_go()
         );
 
         assert_eq!(
-            z_close(z_session_loan_mut(&mut session), std::ptr::null_mut()),
+            z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut()),
             Z_OK
         );
         let before = OVER.load(Ordering::SeqCst);
@@ -138,7 +139,7 @@ fn a_registry_get_the_engine_refuses_answers_its_cause_and_lets_its_closure_go()
             before + 1,
             "let go of in the call"
         );
-        z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        drop(session);
     }
 }
 
@@ -225,7 +226,7 @@ fn a_liveliness_get_the_engine_refuses_answers_its_cause_and_lets_its_closure_go
         );
 
         assert_eq!(
-            z_close(z_session_loan_mut(&mut session), std::ptr::null_mut()),
+            z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut()),
             Z_OK
         );
         assert_eq!(
@@ -238,6 +239,6 @@ fn a_liveliness_get_the_engine_refuses_answers_its_cause_and_lets_its_closure_go
             3,
             "let go of in the call"
         );
-        z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        drop(session);
     }
 }

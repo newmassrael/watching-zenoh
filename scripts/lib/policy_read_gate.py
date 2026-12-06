@@ -105,7 +105,7 @@ ALLOWED: tuple[tuple[str, str, str], ...] = (
     # Outside session-core: every site that still reads the build.
     ("crates/wz-ap-demo/src/args.rs", "resolve_policy", "creator: the snapshot of a node no --config file describes and of a sessions document; main hands a file's snapshot down"),
     ("crates/wz-capi-coop/src/engine.rs", "resolve_policy", "creator: resolves the snapshot (build defaults until a run-time document is read)"),
-    ("crates/wz-capi-core/src/open_plan.rs", "resolve_snapshot", "creator: the snapshots the document's zext member resolved, else the build defaults"),
+    ("crates/wz-open-plan/src/open_plan.rs", "resolve_snapshot", "creator: the snapshots the document's zext member resolved, else the build defaults"),
     ("crates/wz-capi-pico/src/config_policy.rs", "resolve", "creator: the process runtime's limits the runtime document's rows state, resolved over the build defaults before any session exists; the document may state no policy"),
     ("crates/wz-capi-pico/src/session.rs", "opening_policy", "creator: the policies a session opens under before its config states any, read once for the base a config's doors compose over and the regions the build lays out when it is compiled; no document reaches a build, so they are the build's"),
     ("crates/wz-capi-pico/src/stream_supervision.rs", "resolve_policy", "creator: a reception supervisor the program makes with no session resolves its snapshot (build defaults until a run-time document is read)"),

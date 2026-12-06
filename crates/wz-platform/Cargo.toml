@@ -48,6 +48,9 @@ os-sys = []
 # as an image's do. Only a dev-dependency names it: an image links its kernel's, and beside `std`
 # or `os-sys` it adds nothing.
 image-stand-in = ["critical-section/std"]
+# A zenoh preset's build: the host's pool of threads at the preset's size (`wz-host-sync`'s
+# `limits-zenoh`), which the session core's `limits-zenoh` forwards here.
+limits-zenoh = ["wz-host-sync/limits-zenoh"]
 
 [dependencies]
 # The lock of a build of neither host form (src/sync.rs): the image links the implementation, as it
