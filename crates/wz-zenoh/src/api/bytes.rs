@@ -258,7 +258,7 @@ impl ZBytes {
 }
 /// What the engine's transport of shared memory needs of a payload (`api::shm::transport`), in the
 /// build that has it.
-#[cfg(all(feature = "shared-memory", feature = "engine-tokio"))]
+#[cfg(all(feature = "shared-memory", wz_engine))]
 impl ZBytes {
     /// The slice of shared memory this payload is, when it is exactly one.
     pub(crate) fn single_shm_slice(&self) -> Option<&ZSlice> {

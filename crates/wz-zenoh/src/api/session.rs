@@ -152,11 +152,7 @@ pub(crate) struct Publication<'a> {
     pub(crate) wire_ts_stack: Option<zenoh_protocol::network::timestamp_stack::TimestampStack>,
     /// What copies a large payload into shared memory for a peer that could read it, when the
     /// configuration asks for the optimisation.
-    #[cfg(all(
-        feature = "unstable",
-        feature = "shared-memory",
-        feature = "engine-tokio"
-    ))]
+    #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
     pub(crate) shm_promoter: Option<&'a crate::api::shm::transport::Promoter>,
 }
 
@@ -238,11 +234,7 @@ pub(crate) struct QueryableDeclaration<'a> {
     pub(crate) timestamps: Arc<TimestampSource>,
     /// What copies a large reply into shared memory for a peer that could read it, when the
     /// configuration asks for the optimisation. Held for as long as the queryable is.
-    #[cfg(all(
-        feature = "unstable",
-        feature = "shared-memory",
-        feature = "engine-tokio"
-    ))]
+    #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
     pub(crate) shm_promoter: Option<Arc<crate::api::shm::transport::Promoter>>,
 }
 
@@ -296,11 +288,7 @@ pub(crate) struct QueryRequest<'a> {
     pub(crate) querier_notifier: Option<SyncGroupNotifier>,
     /// What copies a large value into shared memory for a peer that could read it, when the
     /// configuration asks for the optimisation.
-    #[cfg(all(
-        feature = "unstable",
-        feature = "shared-memory",
-        feature = "engine-tokio"
-    ))]
+    #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
     pub(crate) shm_promoter: Option<&'a crate::api::shm::transport::Promoter>,
 }
 
@@ -2063,12 +2051,23 @@ impl Engine {
     fn open(
         config: &Config,
         snapshot: wz_session_core::policy_document::Resolved,
-        #[cfg(feature = "shared-memory")] _shm_clients: Option<
+        #[cfg(feature = "shared-memory")] shm_clients: Option<
             Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
         >,
     ) -> ZResult<(Engine, ZenohId)> {
-        let (session, zid) = coop_engine::CoopSession::open(config, snapshot)?;
+        let (session, zid) = coop_engine::CoopSession::open(
+            config,
+            snapshot,
+            #[cfg(feature = "shared-memory")]
+            shm_clients,
+        )?;
         Ok((Engine::Coop(Box::new(session)), zid))
+    }
+
+    /// Which large payloads the session copies into its provider, as the open compiled it.
+    #[cfg(all(feature = "unstable", feature = "shared-memory"))]
+    fn shm_promotion(&self) -> wz_open_plan::session_defaults::ShmPromotion {
+        self.coop().shm_promotion()
     }
 
     /// The session the engine is: the one variant a build that selects this engine alone has.
@@ -3532,11 +3531,7 @@ pub(crate) struct SessionInner {
     shm_provider: Option<Arc<crate::api::shm::LazyShmProvider>>,
     /// What copies a large put, query value or reply into the provider for a peer that could read
     /// it, when the configuration asks for the optimisation (`transport_optimization`).
-    #[cfg(all(
-        feature = "unstable",
-        feature = "shared-memory",
-        feature = "engine-tokio"
-    ))]
+    #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
     shm_promoter: Option<Arc<crate::api::shm::transport::Promoter>>,
     /// The clients of shared memory segments the application opened the session with
     /// ([`OpenBuilder::with_shm_clients`](crate::session::OpenBuilder::with_shm_clients)). The
@@ -4125,11 +4120,7 @@ impl SessionInner {
             eid,
             #[cfg(feature = "unstable")]
             timestamps: Arc::clone(&self.timestamps),
-            #[cfg(all(
-                feature = "unstable",
-                feature = "shared-memory",
-                feature = "engine-tokio"
-            ))]
+            #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter: self.shm_promoter.clone(),
         })?;
         self.queryables().push((eid, engine_id));
@@ -4263,11 +4254,7 @@ impl SessionInner {
             ts_stack,
             #[cfg(feature = "unstable")]
             wire_ts_stack,
-            #[cfg(all(
-                feature = "unstable",
-                feature = "shared-memory",
-                feature = "engine-tokio"
-            ))]
+            #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter: self.shm_promoter.as_deref(),
         })
     }
@@ -4377,11 +4364,7 @@ impl SessionInner {
             cancellation_token,
             owner,
             querier_notifier,
-            #[cfg(all(
-                feature = "unstable",
-                feature = "shared-memory",
-                feature = "engine-tokio"
-            ))]
+            #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter: self.shm_promoter.as_deref(),
         });
         // A close or an undeclaration that ran while the query was being asked may have looked
@@ -4536,11 +4519,7 @@ impl Session {
             timestamps: core.timestamps,
             #[cfg(feature = "internal")]
             hlc,
-            #[cfg(all(
-                feature = "unstable",
-                feature = "shared-memory",
-                feature = "engine-tokio"
-            ))]
+            #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter: core.shm_promoter,
             #[cfg(all(feature = "unstable", feature = "shared-memory"))]
             shm_provider: core.shm_provider,
@@ -4583,11 +4562,7 @@ pub(crate) struct RuntimeCore {
     timestamps: Arc<TimestampSource>,
     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
     shm_provider: Option<Arc<crate::api::shm::LazyShmProvider>>,
-    #[cfg(all(
-        feature = "unstable",
-        feature = "shared-memory",
-        feature = "engine-tokio"
-    ))]
+    #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
     shm_promoter: Option<Arc<crate::api::shm::transport::Promoter>>,
     #[cfg(feature = "shared-memory")]
     shm_clients: Option<Arc<zenoh_shm::api::client_storage::ShmClientStorage>>,
@@ -4671,11 +4646,7 @@ impl RuntimeCore {
         engine.install_interception_source(&timestamps);
         // The copy of a large message decides by what the engine's open compiled, the decision the
         // C ABI takes as well, and copies into this crate's provider.
-        #[cfg(all(
-            feature = "unstable",
-            feature = "shared-memory",
-            feature = "engine-tokio"
-        ))]
+        #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
         let shm_promoter = crate::api::shm::transport::Promoter::new(
             engine.shm_promotion(),
             shm_provider.as_ref(),
@@ -4691,11 +4662,7 @@ impl RuntimeCore {
             config: crate::api::config::Notifier::new(config.0.clone().expanded()),
             #[cfg(feature = "unstable")]
             timestamps,
-            #[cfg(all(
-                feature = "unstable",
-                feature = "shared-memory",
-                feature = "engine-tokio"
-            ))]
+            #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter,
             #[cfg(all(feature = "unstable", feature = "shared-memory"))]
             shm_provider,
@@ -8237,11 +8204,7 @@ mod tests {
             ts_stack: None,
             #[cfg(feature = "unstable")]
             wire_ts_stack: None,
-            #[cfg(all(
-                feature = "unstable",
-                feature = "shared-memory",
-                feature = "engine-tokio"
-            ))]
+            #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter: None,
         }
     }

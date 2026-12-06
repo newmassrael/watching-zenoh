@@ -275,7 +275,7 @@ pub(super) fn subscriber_sink(
 /// reader of this crate made it (`crate::api::shm::transport`), the bytes copied out of the
 /// frame otherwise.
 pub(super) fn payload_of_sample(sample: &SampleRef<'_>) -> ZBytes {
-    #[cfg(all(feature = "shared-memory", feature = "engine-tokio"))]
+    #[cfg(all(feature = "shared-memory", wz_engine))]
     if let Some(shared) = sample
         .payload_shared
         .and_then(crate::api::shm::transport::payload_of)
