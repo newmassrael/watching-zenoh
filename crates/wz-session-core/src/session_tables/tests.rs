@@ -7405,7 +7405,19 @@ fn a_rows_word_names_its_handle_in_its_own_table_alone() {
     assert_eq!(read.handle::<kind::Subscriber>(), None);
     assert_eq!(DeclaredRow::from_bits(0), None, "no handle's bits");
     assert_eq!(
-        DeclaredRow::from_bits((6 << 32) | u64::from(DeclaredRow::of(subscriber).row.get())),
+        DeclaredRow::from_bits(
+            (u64::from(DeclaredTable::MatchingListeners as u8) << 32)
+                | u64::from(DeclaredRow::of(subscriber).row.get())
+        )
+        .map(|read| read.table),
+        Some(DeclaredTable::MatchingListeners),
+        "CONTROL: the last table's code names it"
+    );
+    assert_eq!(
+        DeclaredRow::from_bits(
+            ((u64::from(DeclaredTable::MatchingListeners as u8) + 1) << 32)
+                | u64::from(DeclaredRow::of(subscriber).row.get())
+        ),
         None,
         "a code past the last table's"
     );
@@ -8792,12 +8804,15 @@ fn a_retracted_declarations_hold_spares_its_rows_next_declaration_below_65536_re
 
 /// A declaration's row keeps its key's length in the integer of its table's policy: on a bounded
 /// policy the narrowest the build's bound on a key's length fits, so the row's head is as small as
-/// its fields allow, and on the growable one `u32`, which takes every key the wire can name.
+/// its fields allow, and on the growable one `u32`, which takes every key the wire can name. The
+/// head's fields are the facts a holder reads (the count, the id, the links), then the length in
+/// the first bytes they leave, then the tables' address.
 ///
 /// # Control
 ///
 /// A `KeyLen` chosen apart from the bound reds the width assertion; a bounded policy that keeps
-/// the growable one's integer reds the size of its head.
+/// the growable one's integer, or facts kept as one field of the head, which pads them to their
+/// alignment, reds the size of its head on a build that keeps no links.
 #[test]
 fn a_bounded_rows_key_length_is_as_wide_as_the_builds_bound() {
     let width = if caps::MAX_KEYEXPR_BYTES <= usize::from(u16::MAX) {
@@ -8806,11 +8821,14 @@ fn a_bounded_rows_key_length_is_as_wide_as_the_builds_bound() {
         4
     };
     assert_eq!(core::mem::size_of::<caps::KeyLen>(), width);
+    let links = crate::link_restriction::RowLinks::ANY;
+    let facts_end = (4_usize + 2).next_multiple_of(core::mem::align_of_val(&links))
+        + core::mem::size_of_val(&links);
     assert_eq!(
         core::mem::size_of::<KeyexprHead<<Static as Storage>::KeyLen>>(),
-        (4 + 2 + width).next_multiple_of(core::mem::size_of::<usize>())
+        (facts_end.next_multiple_of(width) + width).next_multiple_of(core::mem::size_of::<usize>())
             + core::mem::size_of::<usize>(),
-        "the count, the id and the length share the word before the tables' address"
+        "the length takes the first bytes the facts leave, before the tables' address"
     );
 }
 
