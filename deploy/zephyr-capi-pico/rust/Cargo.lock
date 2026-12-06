@@ -719,6 +719,7 @@ dependencies = [
  "wz-capi-port",
  "wz-host-sync",
  "wz-platform",
+ "wz-router-core",
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-session-core",
@@ -817,6 +818,10 @@ dependencies = [
  "critical-section",
  "wz-host-sync",
 ]
+
+[[package]]
+name = "wz-router-core"
+version = "0.1.0"
 
 [[package]]
 name = "wz-runtime-coop"

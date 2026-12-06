@@ -5,29 +5,42 @@
 //! from the configuration through the engine's factory of the open plan, as the tokio engine's is
 //! through its own, over the host's sockets and clock, and driven by a read task and a keep-alive
 //! thread beside it (the driver thread of 2.3). What the engine does not carry for this crate is
-//! refused by name ([`not_carried`]), never taken and left undone.
+//! refused by name, never taken and left undone.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError, OpenKeyIds};
+#[cfg(any(feature = "internal", feature = "unstable"))]
+use wz_capi_coop::{EngineHandle, EngineHold};
 
 use wz_capi_port::{EntityRow, KeyHolds, SessionApi};
 use wz_open_plan::open_plan::{EngineBuild, OpenPlan, SessionReach, StatedEndpoints};
-use wz_open_plan::session_defaults::PromotedMessages;
+use wz_open_plan::session_defaults::{PromotedMessages, PublicationQos};
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::policy_document::Resolved;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::session_init_params::TxQueueConf;
+use zenoh_config::qos::PublisherQoSConfig;
 use zenoh_config::wrappers::ZenohId;
 use zenoh_protocol::core::WhatAmI;
 use zenoh_result::ZResult;
 
 use super::{
-    open_document, port_glue, query_glue, GetsOwner, Publication, QueryRequest,
-    QueryableDeclaration, Subscription,
+    open_document, port_glue, query_glue, GetsOwner, LivelinessRequest, LivelinessSubscription,
+    Publication, PublisherDeclaration, QueryRequest, QueryableDeclaration, Subscription,
 };
-use crate::api::{config::Config, key_expr::PrefixHold, Id};
+#[cfg(feature = "unstable")]
+use crate::api::info::FaceSink;
+use crate::api::{
+    cancellation::SyncGroupNotifier,
+    config::Config,
+    handlers::Callback,
+    key_expr::PrefixHold,
+    matching::{MatchingStatus, MatchingStatusType},
+    sample::{Links, Locality},
+    Id,
+};
 
 /// What the host gives the engine: its sockets as the session's links, `tcp/` ones and, where the
 /// build carries them (`transport_udp`), `udp/` ones; the clock that times them; and the random
@@ -47,6 +60,8 @@ mod host {
     type Counted = wz_runtime_posix::links::PosixStreamLinks<wz_capi_coop::LinkCount>;
     pub(super) type Links = <Counted as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::PosixClock;
+    /// The host's datagram socket a scout asks and listens on.
+    pub(super) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
 
     /// Links bound on every IPv4 interface of the host; a dial to an IPv6 locator binds the
     /// unspecified IPv6 address, so both families are reached.
@@ -84,6 +99,8 @@ mod host {
     type Counted = wz_runtime_posix::windows::links::WindowsStreamLinks<wz_capi_coop::LinkCount>;
     pub(super) type Links = <Counted as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::windows::WindowsClock;
+    /// The host's datagram socket a scout asks and listens on.
+    pub(super) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
 
     /// See the POSIX host's.
     pub(super) fn links() -> Links {
@@ -111,11 +128,12 @@ mod host {
 const READ_WAIT_MS: u32 = 100;
 
 /// What a session of this crate applies itself of the keys only a session applies, on this
-/// engine: none yet. A document that states one of them otherwise than its default is refused by
-/// the key (`open_document::refuse_unmapped`); a shared-memory key is acted on by nothing in a
-/// build without shared memory, as upstream's built so ignores it.
+/// engine: the QoS `qos/publication` gives its publications
+/// ([`CoopSession::publisher_qos_overwrite`]). A document that states one of the others otherwise
+/// than its default is refused by the key (`open_document::refuse_unmapped`); a shared-memory key
+/// is acted on by nothing in a build without shared memory, as upstream's built so ignores it.
 const SESSION_REACH: SessionReach = SessionReach {
-    publication_qos: false,
+    publication_qos: true,
     shared_memory: cfg!(feature = "shared-memory"),
     promotion: PromotedMessages::NONE,
 };
@@ -129,6 +147,8 @@ pub(super) struct CoopSession {
     drive: CoopDrive<host::Links, host::Clock>,
     /// The policies the session runs under, as its open resolved them and the engine holds them.
     policy: SessionPolicy,
+    /// The rules of `qos/publication`, as the open compiled them (`PlannedOpen::session`).
+    publication_qos: PublicationQos,
     /// The row of each entity the session declared, by the id the API names it by: the engine
     /// names an entity by its row and the wire by its id ([`SessionApi::entity_id_of`]), and an
     /// undeclaration is handed the id.
@@ -183,24 +203,38 @@ impl CoopSession {
             // Upstream's peer ends what it sends a new peer with the initial interest's Final.
             initial_interest: true,
             reply_keys: ReplyKeyDialect::Zenoh,
-            liveliness_to_self: None,
+            // Upstream's session tells its own tokens to its own liveliness subscribers and answers
+            // its own liveliness gets with them, as the tokio engine's does.
+            liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
             clock_moves: None,
             // Upstream sends the keep-alives from each link's transmit task, apart from the task
             // that calls the callbacks, so a callback that blocks does not starve the lease.
             lease_beside_read: Some(LeaseBesideRead),
         };
-        let PlannedOpen { config, policy, .. } =
-            PlannedOpen::of(plan, choices).map_err(|refused| match refused {
-                PlanNotOpened::Refused(refusal) => open_document::refusal_error(refusal),
-                other => zerror!("this configuration cannot be opened: {other:?}").into(),
-            })?;
+        // The key ids the configuration's `zext/key-ids` states, which a link names keys by where
+        // its form says so. The plan's document is zenoh's configuration alone, so they are read
+        // off the member. A build without the capability hands none, and the engine refuses any
+        // form but `declared` rather than open a session that names its keys otherwise.
+        #[cfg(feature = "shared-key-ids")]
+        let key_ids = OpenKeyIds::new(config.resolve_key_ids()?);
+        #[cfg(not(feature = "shared-key-ids"))]
+        let key_ids = OpenKeyIds::none();
+        let PlannedOpen {
+            config,
+            policy,
+            session,
+            ..
+        } = PlannedOpen::of(plan, choices).map_err(|refused| match refused {
+            PlanNotOpened::Refused(refusal) => open_document::refusal_error(refusal),
+            other => zerror!("this configuration cannot be opened: {other:?}").into(),
+        })?;
         let engine = CoopEngine::open_with_key_ids(
             host::links(),
             host::clock(),
             host::entropy(),
             config,
             policy,
-            OpenKeyIds::none(),
+            key_ids,
         )
         .map_err(|error| open_error(error, dialled))?;
         let drive = CoopEngine::into_drive(engine);
@@ -219,6 +253,7 @@ impl CoopSession {
                 lease,
                 drive,
                 policy,
+                publication_qos: session.publication_qos,
                 rows: Mutex::new(HashMap::new()),
             },
             zid,
@@ -238,6 +273,15 @@ impl CoopSession {
 
     pub(super) fn policy(&self) -> &SessionPolicy {
         &self.policy
+    }
+
+    /// The quality of service `qos/publication` sets for a publication on `key_expr`, from the
+    /// rules the open compiled ([`port_glue::publisher_qos_overwrite`]): what a put, a delete and
+    /// a publisher's declaration write over what the application states, as upstream's builders
+    /// do (`zenoh/src/api/builders/publisher.rs` @
+    /// `pub(crate) fn apply_qos_overwrites(self) -> Self {`).
+    pub(super) fn publisher_qos_overwrite(&self, key_expr: &str) -> PublisherQoSConfig {
+        port_glue::publisher_qos_overwrite(&self.publication_qos, key_expr)
     }
 
     /// The next entity id, or `None` once the engine has handed out every `u32` one.
@@ -335,6 +379,96 @@ impl CoopSession {
         self.keep_row(declared.id, "subscriber")
     }
 
+    /// Declare the publisher `publisher` says: the engine keeps a filter of the subscribers
+    /// matching its key, the session's own counted unless the publisher writes to its peers alone,
+    /// and asks the peers behind its links for theirs as upstream's declaration does, unless the
+    /// publisher writes to the session itself. Its data goes by the put path, each put stating its
+    /// own links, retry and form. The id is released by [`Self::undeclare_publisher`].
+    pub(super) fn declare_publisher(&self, publisher: PublisherDeclaration<'_>) -> ZResult<Id> {
+        let PublisherDeclaration {
+            key,
+            scope,
+            suffix,
+            destination,
+            links,
+            retry: _,
+            atomic: _,
+        } = publisher;
+        let wire = port_glue::wire_key_of(scope, suffix.clone());
+        let declared = SessionApi::declare_write_filter_on_link_set(
+            self.drive.engine_ref(),
+            wz_capi_port::FilterOrder {
+                plane: wz_capi_port::FilterPlane::Subscribers,
+                keyexpr: key,
+                wire: &wire,
+                ask: port_glue::interest_ask(scope, suffix.as_deref(), destination),
+                count_local: destination != Locality::Remote,
+                schema: None,
+            },
+            links,
+        )
+        .map_err(|refused| zerror!("the engine refused a publisher: {refused}"))?;
+        // A filter's id is the 32 bits an `Id` holds.
+        Ok(declared.id)
+    }
+
+    /// Let go of the publisher `id`: the engine retracts its interest once no other publisher on
+    /// the key holds it.
+    pub(super) fn undeclare_publisher(&self, id: Id) {
+        SessionApi::undeclare_write_filter(self.drive.engine_ref(), id);
+    }
+
+    /// Tell `callback` whether anything `kind` counts matches `key` among the declarations
+    /// `destination` admits, now if it does and each time that changes, until
+    /// [`Self::undeclare_matching_listener`] is called with the id returned. `notifier` is let go
+    /// with the callback.
+    pub(super) fn declare_matching_listener(
+        &self,
+        kind: MatchingStatusType,
+        key: &str,
+        destination: Locality,
+        callback: Callback<MatchingStatus>,
+        notifier: Option<SyncGroupNotifier>,
+    ) -> ZResult<Id> {
+        let id = SessionApi::declare_matching_listener_in(
+            self.drive.engine_ref(),
+            port_glue::plane_of(kind),
+            key,
+            port_glue::matching_sink(callback, notifier),
+            port_glue::engine_locality(destination),
+        )
+        .map_err(|refused| zerror!("the engine refused a matching listener: {refused}"))?;
+        match Id::try_from(id) {
+            Ok(id) => Ok(id),
+            Err(_) => {
+                SessionApi::undeclare_matching_listener(self.drive.engine_ref(), id);
+                bail!("the engine numbered a matching listener {id}, more than an id holds")
+            }
+        }
+    }
+
+    /// Stop the matching listener `id` and let go of its callback.
+    pub(super) fn undeclare_matching_listener(&self, id: Id) {
+        SessionApi::undeclare_matching_listener(self.drive.engine_ref(), u64::from(id));
+    }
+
+    /// Whether anything `kind` counts matches `key` among the declarations `destination`
+    /// admits, read now.
+    pub(super) fn matching_status(
+        &self,
+        kind: MatchingStatusType,
+        key: &str,
+        destination: Locality,
+    ) -> ZResult<bool> {
+        SessionApi::matching_status(
+            self.drive.engine_ref(),
+            port_glue::plane_of(kind),
+            key,
+            port_glue::engine_locality(destination),
+        )
+        .ok_or_else(|| zerror!("the engine has no matching status for {kind:?}").into())
+    }
+
     /// Answer the queries for what `queryable` says through the engine, until
     /// [`Self::undeclare_queryable`] is called with the id returned: the queries of the session
     /// itself and of its peers, as the origin allows. A query is kept past its callback through a
@@ -396,9 +530,138 @@ impl CoopSession {
         query_glue::ask(self.drive.engine_ref(), request)
     }
 
+    /// The id of a querier, which the engine holds nothing for: each get of it is asked as the
+    /// session's own is ([`Self::query`]), with the querier's destination, links and target, and
+    /// its undeclaration ends its gets by their owner ([`Self::cancel_gets_of`]).
+    ///
+    /// Upstream's declaration also asks its peers for their queryables on the key
+    /// (`zenoh/src/api/session.rs` @ `options: InterestOptions::KEYEXPRS +
+    /// InterestOptions::QUERYABLES,`), which only the querier's matching reads. Here a matching
+    /// listener and a matching status read what the peers declared to the session themselves
+    /// ([`Self::matching_status`]), and each get is routed as the session's own is.
+    pub(super) fn declare_querier(&self) -> ZResult<Id> {
+        self.next_entity_id()
+            .ok_or_else(|| zerror!("the engine has no entity id left for a querier").into())
+    }
+
     /// End every get `owner` asked that is still under way, without waiting for their callbacks.
     pub(super) fn cancel_gets_of(&self, owner: GetsOwner) {
         SessionApi::cancel_gets_of(self.drive.engine_ref(), owner, false);
+    }
+
+    /// Announce a liveliness token on `key` to every peer, now and later, through the port's one
+    /// entry, until [`Self::undeclare_liveliness_token`] is called with the id returned. The
+    /// retraction names the token by its id alone, as upstream's does.
+    pub(super) fn declare_liveliness_token(
+        &self,
+        key: &str,
+        scope: zenoh_protocol::core::ExprId,
+        suffix: Option<String>,
+        links: Links,
+    ) -> ZResult<Id> {
+        let declared = SessionApi::declare_entity_on_link_set(
+            self.drive.engine_ref(),
+            key,
+            port_glue::wire_key_of(scope, suffix),
+            links,
+            None,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .map_err(|refused| zerror!("the engine refused a liveliness token: {refused}"))?;
+        self.keep_row(declared.id, "liveliness token")
+    }
+
+    /// Retract the liveliness token `id`, which tells the peers it is gone; returns at once.
+    pub(super) fn undeclare_liveliness_token(&self, id: Id) {
+        if let Some(row) = self.take_row(id) {
+            SessionApi::undeclare_entity_detached(self.drive.engine_ref(), row);
+        }
+    }
+
+    /// Take the changes of the liveliness tokens for what `subscription` says, the tokens already
+    /// alive first where it asks for its history, until [`Self::undeclare_subscriber`] is called
+    /// with the id returned, as the API undeclares every subscriber. A key is told once however
+    /// many faces hold a token on it (`port_glue::liveliness_legs`).
+    pub(super) fn declare_liveliness_subscriber(
+        &self,
+        subscription: LivelinessSubscription<'_>,
+    ) -> ZResult<Id> {
+        let LivelinessSubscription {
+            key,
+            scope,
+            suffix,
+            history,
+            links,
+            callback,
+            notifier,
+            keeps,
+        } = subscription;
+        let wire =
+            port_glue::wire_key_of(scope, suffix).keeping(wz_capi_port::lodge::Kept::shared(keeps));
+        let declared = SessionApi::declare_entity_on_link_set(
+            self.drive.engine_ref(),
+            key,
+            wire,
+            links,
+            None,
+            wz_capi_port::EntityOrder::LivelinessSubscriber {
+                history,
+                sink: wz_capi_port::LivelinessSink::per_leg(port_glue::liveliness_legs(
+                    callback, notifier,
+                )),
+            },
+        )
+        .map_err(|refused| zerror!("the engine refused a liveliness subscriber: {refused}"))?;
+        self.keep_row(declared.id, "liveliness subscriber")
+    }
+
+    /// Ask which liveliness tokens are alive, as `request` says, of the peers on its links and of
+    /// the session's own tokens: the engine's get of a snapshot, on the set of links it states.
+    pub(super) fn liveliness_query(&self, request: LivelinessRequest<'_>) -> ZResult<()> {
+        let (engine, links) = (self.drive.engine_ref(), request.links);
+        query_glue::ask_liveliness(
+            request,
+            Box::new(move |key, wire, timeout_ms, token, reply| {
+                SessionApi::get_on_link_set(
+                    engine,
+                    wz_capi_port::GetAsk {
+                        keyexpr: key,
+                        wire,
+                        of: wz_capi_port::GetOf::Tokens {
+                            timeout_ms,
+                            told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                        },
+                    },
+                    links,
+                    token,
+                    reply,
+                )
+            }),
+        )
+    }
+
+    /// Tell `sink` each time a face comes up or goes down, from now on, until
+    /// [`Self::unwatch_faces`] is called with the id returned.
+    #[cfg(feature = "unstable")]
+    pub(super) fn watch_faces(&self, sink: FaceSink) -> ZResult<u64> {
+        SessionApi::watch_faces(self.drive.engine_ref(), port_glue::face_sink(sink))
+            .map_err(|refused| zerror!("the engine refused a face watch: {refused}").into())
+    }
+
+    /// The transport of every established peer with the links under it, as the engine's
+    /// connectivity lists them.
+    #[cfg(feature = "unstable")]
+    pub(super) fn faces(&self) -> Vec<crate::api::info::Face> {
+        SessionApi::face_snapshots(self.drive.engine_ref())
+            .iter()
+            .filter_map(port_glue::face_of)
+            .collect()
+    }
+
+    /// Stop the face watch `id` and let go of its sink.
+    #[cfg(feature = "unstable")]
+    pub(super) fn unwatch_faces(&self, id: u64) {
+        SessionApi::unwatch_faces(self.drive.engine_ref(), id);
     }
 
     /// Keep `row`, the entity of `kind` just declared, under the id the wire names it by, which
@@ -439,6 +702,23 @@ impl CoopSession {
             .and_then(port_glue::timestamp_from)
     }
 
+    /// The node's clock, reached without keeping the engine standing ([`CoopClock`]).
+    #[cfg(any(feature = "internal", feature = "unstable"))]
+    pub(super) fn clock(&self) -> CoopClock {
+        CoopClock(EngineHold::downgrade(self.drive.engine_hold()))
+    }
+
+    /// The node's clock as the session lends it (`Session::hlc`): the reach of it, the identity
+    /// its stamps carry and how far ahead of it a timestamp it is updated with may be; `None` for
+    /// a node whose role does not stamp (`timestamping/enabled`), whose engine holds no clock.
+    #[cfg(feature = "internal")]
+    pub(super) fn lent_clock(&self) -> Option<(CoopClock, uhlc::ID, uhlc::NTP64)> {
+        let view = self.drive.engine_ref().node_clock().view();
+        let id = uhlc::ID::try_from(view.stamp_zid()?).ok()?;
+        let delta = uhlc::NTP64(view.max_delta_word()?);
+        Some((self.clock(), id, delta))
+    }
+
     /// The locators the session listens on, as the engine lists them.
     #[cfg(any(feature = "unstable", feature = "internal"))]
     pub(super) fn listen_locators(&self) -> Vec<String> {
@@ -446,10 +726,168 @@ impl CoopSession {
     }
 }
 
-/// The refusal of what the session's engine does not carry for this crate, named by `what`: a
-/// call that would otherwise be taken and do nothing.
-pub(super) fn not_carried(what: &str) -> zenoh_result::Error {
-    zerror!("the cooperative engine does not carry {what} for this session").into()
+/// The node's clock of a session of this engine, which the engine keeps in its own place and lends
+/// by a borrow of the engine: a reach of the engine that does not keep it standing, so a clock this
+/// crate hands out (`NodeHlc`, the timestamp source's) reads it for the length of each use and
+/// reads nothing once the engine is gone.
+#[cfg(any(feature = "internal", feature = "unstable"))]
+#[derive(Clone)]
+pub(super) struct CoopClock(EngineHandle<CoopEngine<host::Links, host::Clock>>);
+
+#[cfg(any(feature = "internal", feature = "unstable"))]
+impl CoopClock {
+    /// The next timestamp of the node's clock, with no stamping policy applied, as upstream's
+    /// `Session::new_timestamp` reads its runtime's: `None` for a node whose role does not stamp
+    /// and once the engine is gone.
+    #[cfg(feature = "unstable")]
+    pub(super) fn timestamp(&self) -> Option<uhlc::Timestamp> {
+        let engine = self.0.upgrade()?;
+        SessionApi::node_timestamp(&*engine)
+            .as_ref()
+            .and_then(port_glue::timestamp_from)
+    }
+
+    /// The next time word of the node's clock: `uhlc::HLC::new_timestamp`'s time.
+    #[cfg(feature = "internal")]
+    pub(super) fn next_word(&self) -> Option<u64> {
+        self.0.upgrade()?.node_clock().view().next_word()
+    }
+
+    /// Update the node's clock with `remote`, a time word another clock made: `Some(false)` for
+    /// one too far ahead of it, as `uhlc::HLC::update_with_timestamp` refuses it.
+    #[cfg(feature = "internal")]
+    pub(super) fn absorb_word(&self, remote: u64) -> Option<bool> {
+        self.0.upgrade()?.node_clock().view().absorb_word(remote)
+    }
+}
+
+/// Start a scout for the roles `what` names, on the group, the interfaces and the hop limit the
+/// configuration states and nothing else of it, handing each Hello to `callback` as it arrives,
+/// until what this returns is dropped: upstream's scout, which asks again in windows that double
+/// and hands every answer on (`zenoh/src/api/scouting.rs` @
+/// `let scout = Runtime::scout(&sockets, what, &addr, move |hello| {`), run on a thread of its own
+/// where upstream runs a task. A Hello that names no role or an id of no length is left out, and so
+/// is a locator that does not parse, as the tokio engine's scout leaves them out.
+pub(super) fn start_scout(
+    what: zenoh_protocol::core::WhatAmIMatcher,
+    config: &Config,
+    callback: crate::api::handlers::Callback<zenoh_config::wrappers::Hello>,
+) -> ZResult<Box<dyn Send>> {
+    use wz_open_plan::scouting_plan::ScoutingPlan;
+    use wz_open_plan::zenoh_config::ZenohNodeConfig;
+
+    let expanded = config.0.clone().expanded();
+    // Upstream's scout asks nothing of the node it would be, so the document is read as a peer's,
+    // which changes nothing the scout reads.
+    let document = open_document::document_of(
+        &expanded,
+        open_document::role_of(WhatAmI::Peer),
+        &expanded.id(),
+    )?;
+    let node = ZenohNodeConfig::from_json5(&document.to_string())
+        .map_err(|error| zerror!("the configuration cannot be scouted with: {error:?}"))?
+        .config;
+    let asked = [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client]
+        .into_iter()
+        .filter(|role| what.matches(*role))
+        .fold(0u8, |bits, role| bits | role as u8);
+    let plan = ScoutingPlan::for_scout(&node, asked)
+        .map_err(|error| zerror!("the configuration cannot be scouted with: {error:?}"))?;
+    // The scout's snapshot, resolved from its configuration as an open resolves one.
+    let policy = config.resolve_policies()?.policy;
+    // A scout runs until it is dropped: its budget never passes.
+    let ask = wz_capi_port::ScoutAsk::under(
+        (plan.group, plan.port),
+        plan.what(),
+        None,
+        u64::MAX,
+        &policy,
+    );
+    let loopback = policy.multicast_loopback();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = std::sync::Arc::clone(&stop);
+    // In the span of the code that asked for the scout, as upstream's scout task is spawned in it.
+    let caller = wz_platform::caller_span::CallerSpan::current();
+    let thread = std::thread::Builder::new()
+        .name("wz-scout".to_owned())
+        .spawn(move || {
+            caller.in_scope(|| {
+                let sockets = wz_capi_coop::scout::AskSockets {
+                    interface: plan.interface.as_deref(),
+                    ttl: plan.ttl,
+                    loopback,
+                };
+                let mut buffer = vec![0u8; SCOUT_DATAGRAM_BYTES];
+                wz_capi_coop::scout::survey_until::<host::Multicast, _>(
+                    &host::clock(),
+                    ask,
+                    sockets,
+                    &mut buffer,
+                    |hello| {
+                        if let Some(hello) = hello_of(hello) {
+                            callback.call(hello);
+                        }
+                        true
+                    },
+                    &|| stopped.load(std::sync::atomic::Ordering::Acquire),
+                );
+            })
+        })
+        .map_err(|error| zerror!("the scout cannot be started: {error}"))?;
+    Ok(Box::new(ScoutThread {
+        stop,
+        thread: Some(thread),
+    }))
+}
+
+/// The bytes a scout reads each datagram into: the most one UDP datagram carries.
+const SCOUT_DATAGRAM_BYTES: usize = 65_535;
+
+/// A Hello as this crate tells it, or `None` for one that names no role or an id of no length.
+fn hello_of(
+    hello: &wz_session_core::scouting_host::ScoutedHello,
+) -> Option<zenoh_config::wrappers::Hello> {
+    use zenoh_protocol::core::{Locator, ZenohIdProto};
+    use zenoh_protocol::scouting::HelloProto;
+
+    let whatami = match hello.whatami.map(|role| role.to_api()) {
+        Some(1) => WhatAmI::Router,
+        Some(2) => WhatAmI::Peer,
+        Some(4) => WhatAmI::Client,
+        _ => return None,
+    };
+    let zid = ZenohIdProto::try_from(hello.zid.as_slice()).ok()?;
+    let locators = hello
+        .locators
+        .iter()
+        .filter_map(|text| Locator::try_from(text.as_str()).ok())
+        .collect();
+    Some(
+        HelloProto {
+            version: hello.version,
+            whatami,
+            zid,
+            locators,
+        }
+        .into(),
+    )
+}
+
+/// A scout's thread, stopped and waited for as it is dropped, so nothing reaches the callback
+/// after: upstream's scout ends its task as it is dropped.
+struct ScoutThread {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for ScoutThread {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            // A callback that panicked ended the thread already; there is nothing more to stop.
+            let _ = thread.join();
+        }
+    }
 }
 
 /// An open that was carried out and failed: in upstream's words where the session was only to
@@ -496,6 +934,53 @@ mod tests {
         .expect("a configuration zenoh reads")
     }
 
+    /// The open's own statement of a policy wins over the document's `zext` member, the profile it
+    /// names is the layer below the member, and the engine runs under the snapshot the session
+    /// says it resolved. Turned red by an open on this engine that drops the open's layer, or an
+    /// engine handed another snapshot than the one the session reports.
+    #[cfg(feature = "open-policies")]
+    #[test]
+    fn the_opens_own_layer_of_policies_reaches_the_engine() {
+        use crate::config::Origin;
+        use wz_session_core::policy::{SessionPolicy, POLICIES};
+
+        let entry = POLICIES
+            .iter()
+            .find(|entry| entry.id() == "subscriber-overload")
+            .expect("`subscriber-overload` is a policy of the build");
+        let default = entry.value_in(&SessionPolicy::defaults());
+        let other = entry
+            .values()
+            .iter()
+            .find(|value| *value != default && entry.domain().contains(value))
+            .expect("a hosted build allows a second value of `subscriber-overload`");
+        let mut config = Config::from_json5(&format!(
+            r#"{{ mode: "peer",
+                  listen: {{ endpoints: ["tcp/127.0.0.1:0"] }},
+                  scouting: {{ multicast: {{ enabled: false }} }},
+                  zext: {{ policies: {{ "subscriber-overload": "{other}" }} }} }}"#
+        ))
+        .expect("the member is held beside zenoh's configuration");
+        config
+            .state_policy("subscriber-overload", default)
+            .expect("the build's own value");
+        config
+            .state_profile("standard")
+            .expect("a hosted build allows every value the `standard` profile states");
+        let session = crate::open(config).wait().expect("opens");
+        let resolved = session.resolved_policies();
+        assert_eq!(resolved.policy.subscriber_overload().id(), default);
+        assert_eq!(
+            resolved.provenance.origin("subscriber-overload"),
+            Some(Origin::Api)
+        );
+        assert_eq!(
+            resolved.provenance.origin("key-set"),
+            Some(Origin::Profile("standard"))
+        );
+        assert_eq!(resolved.policy, *session.0.engine.session_policy());
+    }
+
     /// The ids `session` sees as peers, once it sees one or after five seconds.
     fn peers_of(session: &crate::Session) -> Vec<String> {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -533,10 +1018,9 @@ mod tests {
         assert!(dialler.is_closed() && listener.is_closed());
     }
 
-    /// What the engine does not run is refused by name and opens nothing: the router role, and a
-    /// namespace, which a build of the engine without its decorator reads and does not apply.
+    /// What the engine does not run is refused by name and opens nothing: the router role.
     #[test]
-    fn a_role_or_a_key_the_engine_does_not_carry_is_refused_by_name() {
+    fn a_role_the_engine_does_not_carry_is_refused_by_name() {
         let router = Config::from_json5(
             r#"{ mode: "router", listen: { endpoints: ["tcp/127.0.0.1:0"] },
                  scouting: { multicast: { enabled: false } } }"#,
@@ -549,32 +1033,180 @@ mod tests {
             refused.to_string().contains("`mode` = \"router\""),
             "{refused}"
         );
-        let namespaced = Config::from_json5(
-            r#"{ mode: "peer", namespace: "lab", listen: { endpoints: ["tcp/127.0.0.1:0"] },
-                 scouting: { multicast: { enabled: false } } }"#,
-        )
-        .expect("a configuration zenoh reads");
-        let Err(refused) = crate::open(namespaced).wait() else {
-            panic!("a namespace is refused");
-        };
-        assert!(refused.to_string().contains("namespace"), "{refused}");
     }
 
-    /// An entity the engine does not carry for this crate yet is refused by its kind, on a session
-    /// that is open, and not declared to do nothing.
+    /// A session with a namespace sends what it puts under it and hears what arrives under it with
+    /// the namespace taken off, its program's keys bare, as upstream's session does through the
+    /// decorator its runtime sets on each face (`zenoh/src/net/runtime/mod.rs` @
+    /// `(face.state.id, Arc::new(Namespace::new(ns.clone(), face)))`). Turned red by a build
+    /// without the decorator (the open is refused) or one that sends the program's key as it is.
     #[test]
-    fn an_entity_the_engine_does_not_carry_is_refused_by_its_kind() {
-        let session = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
+    fn a_namespace_prefixes_what_the_session_sends_and_strips_what_it_hears() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let plain = crate::open(peer(&endpoint, ""))
             .wait()
-            .expect("a peer opens alone");
-        let Err(refused) = session.declare_querier("lab/a").wait() else {
-            panic!("a querier is refused");
+            .expect("the listening peer opens");
+        let namespaced = crate::open(
+            Config::from_json5(&format!(
+                r#"{{ mode: "peer", namespace: "lab",
+                      connect: {{ endpoints: [{endpoint}] }},
+                      scouting: {{ multicast: {{ enabled: false }} }} }}"#
+            ))
+            .expect("a configuration zenoh reads"),
+        )
+        .wait()
+        .expect("a session with a namespace opens");
+        let (callback, received) = heard();
+        let _outside = plain
+            .declare_subscriber("lab/coop/ns")
+            .callback(callback)
+            .wait()
+            .expect("declares");
+        assert_eq!(
+            put_until_heard(&namespaced, "coop/ns", "in", &received).as_deref(),
+            Some("lab/coop/ns Put in")
+        );
+        let (callback, received) = heard();
+        let _inside = namespaced
+            .declare_subscriber("coop/back")
+            .callback(callback)
+            .wait()
+            .expect("declares");
+        assert_eq!(
+            put_until_heard(&plain, "lab/coop/back", "out", &received).as_deref(),
+            Some("coop/back Put out")
+        );
+    }
+
+    /// A publisher's put and delete reach the other session's subscriber, a put of a publisher
+    /// that writes to its own session alone reaches that session's subscriber and not the peer's,
+    /// and an undeclared publisher is one the session no longer holds. Turned red by a publisher
+    /// the engine does not declare, or a publisher's put that does not keep its destination.
+    #[test]
+    fn a_publishers_data_reaches_the_subscribers_its_destination_names() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let key = "lab/coop/published";
+        let (callback, received) = heard();
+        let _subscriber = listener
+            .declare_subscriber(key)
+            .callback(callback)
+            .wait()
+            .expect("declares");
+        let publisher = dialler.declare_publisher(key).wait().expect("declares");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut first = None;
+        while first.is_none() && Instant::now() < deadline {
+            publisher.put("one").wait().expect("puts");
+            first = received.recv_timeout(Duration::from_millis(100)).ok();
+        }
+        assert_eq!(first.as_deref(), Some(format!("{key} Put one").as_str()));
+        publisher.delete().wait().expect("deletes");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut deleted = false;
+        while !deleted && Instant::now() < deadline {
+            if let Ok(heard) = received.recv_timeout(Duration::from_millis(100)) {
+                deleted = heard == format!("{key} Delete ");
+            }
+        }
+        assert!(deleted, "the publisher's delete reached the subscriber");
+
+        let own = "lab/coop/own";
+        let (own_callback, own_received) = heard();
+        let _own = dialler
+            .declare_subscriber(own)
+            .callback(own_callback)
+            .wait()
+            .expect("declares");
+        let (peer_callback, peer_received) = heard();
+        let _peer = listener
+            .declare_subscriber(own)
+            .callback(peer_callback)
+            .wait()
+            .expect("declares");
+        let local = dialler
+            .declare_publisher(own)
+            .allowed_destination(crate::sample::Locality::SessionLocal)
+            .wait()
+            .expect("declares");
+        local.put("here").wait().expect("puts");
+        assert_eq!(
+            next_heard(&own_received).as_deref(),
+            Some(format!("{own} Put here").as_str())
+        );
+        assert_eq!(
+            peer_received.recv_timeout(Duration::from_millis(500)).ok(),
+            None,
+            "a session-local publisher's put reached a peer"
+        );
+        publisher.undeclare().wait().expect("undeclares");
+        local.undeclare().wait().expect("undeclares");
+    }
+
+    /// A publisher's matching listener is told when a peer's subscriber on its key comes and when
+    /// it goes, and its matching status reads the same; a publisher that writes to its peers alone
+    /// does not count its own session's subscriber. Turned red by a matching listener or status the
+    /// engine does not carry, a destination not handed to the engine, or a peer's subscriber not
+    /// counted.
+    #[test]
+    fn a_publishers_matching_follows_the_subscribers_its_destination_counts() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let key = "lab/coop/matched";
+        let publisher = dialler.declare_publisher(key).wait().expect("declares");
+        let matching = |publisher: &crate::pubsub::Publisher<'_>| {
+            publisher
+                .matching_status()
+                .wait()
+                .expect("a matching status")
+                .matching()
         };
-        assert!(refused.to_string().contains("a querier"), "{refused}");
-        let Err(refused) = session.declare_publisher("lab/a").wait() else {
-            panic!("a publisher is refused");
-        };
-        assert!(refused.to_string().contains("a publisher"), "{refused}");
+        assert!(!matching(&publisher), "nothing subscribes yet");
+        let (sender, told) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let _listening = publisher
+            .matching_listener()
+            .callback(move |status: crate::matching::MatchingStatus| {
+                let _ = sender.lock().unwrap().send(status.matching());
+            })
+            .wait()
+            .expect("a matching listener");
+        let subscriber = listener
+            .declare_subscriber(key)
+            .callback(|_| {})
+            .wait()
+            .expect("declares");
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)).ok(), Some(true));
+        assert!(matching(&publisher), "a peer's subscriber matches");
+        subscriber.undeclare().wait().expect("undeclares");
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)).ok(), Some(false));
+        assert!(!matching(&publisher), "the peer's subscriber is gone");
+
+        let remote_only = dialler
+            .declare_publisher(key)
+            .allowed_destination(crate::sample::Locality::Remote)
+            .wait()
+            .expect("declares");
+        let _own = dialler
+            .declare_subscriber(key)
+            .callback(|_| {})
+            .wait()
+            .expect("declares");
+        assert!(matching(&publisher), "the session's own subscriber counts");
+        assert!(
+            !matching(&remote_only),
+            "a publisher to the peers alone counts no subscriber of its own session"
+        );
     }
 
     /// What a subscriber's callback is handed, as `key kind payload`, and the receiver it is sent
@@ -597,6 +1229,173 @@ mod tests {
             },
             received,
         )
+    }
+
+    /// What `received` hears next, waiting up to five seconds.
+    fn next_heard(received: &std::sync::mpsc::Receiver<String>) -> Option<String> {
+        received.recv_timeout(Duration::from_secs(5)).ok()
+    }
+
+    /// The keys of the tokens a liveliness get of `key` from `session` is answered with, sorted.
+    fn tokens_alive(session: &crate::Session, key: &str) -> Vec<String> {
+        let replies = session
+            .liveliness()
+            .get(key)
+            .timeout(Duration::from_secs(1))
+            .wait()
+            .expect("the liveliness get is asked");
+        let mut keys: Vec<String> = replies
+            .iter()
+            .filter_map(|reply| reply.result().ok().map(|s| s.key_expr().to_string()))
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    /// A token one session declares is told to the other session's liveliness subscriber, to one
+    /// declared after it with its history, and answers the other's liveliness get; its
+    /// undeclaration is told as a delete and leaves the get unanswered. Turned red by an engine
+    /// that refuses the token, the subscriber or the get, by a subscriber declared with its
+    /// history that is not told of a token already alive, or by a retraction that is not told.
+    #[test]
+    fn a_token_reaches_the_other_sessions_liveliness_subscribers_and_get() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let (live, told) = heard();
+        let _subscriber = listener
+            .liveliness()
+            .declare_subscriber("lab/live/**")
+            .callback(live)
+            .wait()
+            .expect("a liveliness subscriber is declared");
+        let token = dialler
+            .liveliness()
+            .declare_token("lab/live/a")
+            .wait()
+            .expect("a token is declared");
+        assert_eq!(next_heard(&told).as_deref(), Some("lab/live/a Put "));
+
+        let (late, told_late) = heard();
+        let _late = listener
+            .liveliness()
+            .declare_subscriber("lab/live/**")
+            .history(true)
+            .callback(late)
+            .wait()
+            .expect("a liveliness subscriber with its history is declared");
+        assert_eq!(next_heard(&told_late).as_deref(), Some("lab/live/a Put "));
+        assert_eq!(tokens_alive(&listener, "lab/live/**"), ["lab/live/a"]);
+
+        token.undeclare().wait().expect("the token is undeclared");
+        assert_eq!(next_heard(&told).as_deref(), Some("lab/live/a Delete "));
+        assert_eq!(
+            next_heard(&told_late).as_deref(),
+            Some("lab/live/a Delete ")
+        );
+        assert!(tokens_alive(&listener, "lab/live/**").is_empty());
+    }
+
+    /// A session's own token is told to its own liveliness subscriber and answers its own
+    /// liveliness get, as upstream's session tells and answers it. Turned red by a session opened
+    /// with its tokens told to its peers alone (`liveliness_to_self`).
+    #[test]
+    fn a_sessions_own_token_reaches_its_own_liveliness_subscriber_and_get() {
+        let session = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
+            .wait()
+            .expect("a peer opens alone");
+        let (live, told) = heard();
+        let _subscriber = session
+            .liveliness()
+            .declare_subscriber("lab/own/**")
+            .callback(live)
+            .wait()
+            .expect("a liveliness subscriber is declared");
+        let token = session
+            .liveliness()
+            .declare_token("lab/own/a")
+            .wait()
+            .expect("a token is declared");
+        assert_eq!(next_heard(&told).as_deref(), Some("lab/own/a Put "));
+        assert_eq!(tokens_alive(&session, "lab/own/**"), ["lab/own/a"]);
+        token.undeclare().wait().expect("the token is undeclared");
+        assert_eq!(next_heard(&told).as_deref(), Some("lab/own/a Delete "));
+    }
+
+    /// A port named 0 is reported by the port the stack chose, where a peer then dials the
+    /// session, and the peer is listed among the session's transports. Turned red by an engine
+    /// that reports no locator (the provided empty answer), a locator still naming port 0, or
+    /// transports listed as none while a peer is up.
+    #[cfg(feature = "unstable")]
+    #[test]
+    fn a_port_named_0_is_reported_as_bound_and_dialled_there() {
+        let listener = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let locators: Vec<String> = listener
+            .info()
+            .locators()
+            .wait()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let [bound] = locators.as_slice() else {
+            panic!("one port, one locator: {locators:?}");
+        };
+        assert!(
+            bound.starts_with("tcp/127.0.0.1:") && !bound.ends_with(":0"),
+            "{bound}"
+        );
+        let dialler = crate::open(peer("", &format!(r#""{bound}""#)))
+            .wait()
+            .expect("the peer dials the reported locator");
+        assert_eq!(peers_of(&dialler), vec![listener.zid().to_string()]);
+        let zids: Vec<String> = listener
+            .info()
+            .transports()
+            .wait()
+            .into_iter()
+            .map(|transport| transport.zid().to_string())
+            .collect();
+        assert_eq!(zids, vec![dialler.zid().to_string()]);
+    }
+
+    /// A face that comes up is told to a watch of the session's transports as a put of its peer's
+    /// zid, and its going down as a delete. Turned red by a watch the engine refuses, or one told
+    /// nothing as the peer dials and closes.
+    #[cfg(feature = "unstable")]
+    #[test]
+    fn a_face_that_comes_and_goes_is_told_to_a_transport_events_listener() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let (sender, events) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let _watch = listener
+            .info()
+            .transport_events_listener()
+            .history(false)
+            .callback(move |event| {
+                let _ = sender.lock().unwrap().send(format!(
+                    "{} {:?}",
+                    event.transport().zid(),
+                    event.kind()
+                ));
+            })
+            .wait()
+            .expect("a watch of the transports is declared");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let zid = dialler.zid().to_string();
+        assert_eq!(next_heard(&events), Some(format!("{zid} Put")));
+        dialler.close().wait().expect("closes");
+        assert_eq!(next_heard(&events), Some(format!("{zid} Delete")));
     }
 
     /// Put `payload` on `key` from `from` until `received` hears something or five seconds pass:
@@ -753,6 +1552,117 @@ mod tests {
         }
     }
 
+    /// A querier of one session is answered by the other's queryable, as a get of the session is,
+    /// and its undeclaration ends a get of it that is still under way, long before the get's own
+    /// timeout. Turned red by a querier the engine refuses, or an undeclaration that does not end
+    /// the gets the querier owns.
+    #[test]
+    fn a_querier_asks_as_a_get_does_and_its_undeclaration_ends_its_gets() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let _queryable = answering(&listener, "lab/coop/querier", "answer");
+        // A queryable that keeps each query and answers none, so a get of it stays under way
+        // until its timeout or its end. Declared before the answer below is sent, so the
+        // dialler holds it once it has read that answer, which comes after it on the link.
+        let (keep, held) = std::sync::mpsc::channel();
+        let keep = std::sync::Mutex::new(keep);
+        let _holding = listener
+            .declare_queryable("lab/coop/held")
+            .callback(move |query| {
+                let _ = keep.lock().unwrap().send(query);
+            })
+            .wait()
+            .expect("declares");
+        let querier = dialler
+            .declare_querier("lab/coop/querier")
+            .timeout(Duration::from_secs(2))
+            .wait()
+            .expect("declares a querier");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut got = Vec::new();
+        while got.is_empty() && Instant::now() < deadline {
+            got = querier
+                .get()
+                .wait()
+                .expect("asks")
+                .iter()
+                .map(|reply| {
+                    let sample = reply.result().expect("a sample");
+                    String::from_utf8_lossy(&sample.payload().to_bytes()).into_owned()
+                })
+                .collect();
+        }
+        assert_eq!(got, ["answer"], "the get of the querier across the link");
+
+        let querier = dialler
+            .declare_querier("lab/coop/held")
+            .timeout(Duration::from_secs(30))
+            .wait()
+            .expect("declares a querier");
+        let replies = querier.get().wait().expect("asks");
+        let _query = held
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the get of the querier reached the holding queryable");
+        assert!(
+            matches!(replies.recv_timeout(Duration::from_millis(200)), Ok(None)),
+            "the get of the querier is under way before its undeclaration"
+        );
+        querier.undeclare().wait().expect("undeclares");
+        let ended = replies.recv_timeout(Duration::from_secs(5));
+        assert!(
+            ended.is_err(),
+            "the get of an undeclared querier is under way: {ended:?}"
+        );
+    }
+
+    /// A querier's matching listener is told when a peer's queryable on its key comes and when it
+    /// goes, and its matching status reads the same, as a publisher's follow a peer's subscriber.
+    /// Turned red by a querier the engine refuses, or a matching of queryables that does not count
+    /// what the peers declared.
+    #[test]
+    fn a_queriers_matching_follows_a_peers_queryable() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let key = "lab/coop/querier-matched";
+        let querier = dialler
+            .declare_querier(key)
+            .wait()
+            .expect("declares a querier");
+        let matching = |querier: &crate::query::Querier<'_>| {
+            querier
+                .matching_status()
+                .wait()
+                .expect("a matching status")
+                .matching()
+        };
+        assert!(!matching(&querier), "nothing answers yet");
+        let (sender, told) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let _listening = querier
+            .matching_listener()
+            .callback(move |status: crate::matching::MatchingStatus| {
+                let _ = sender.lock().unwrap().send(status.matching());
+            })
+            .wait()
+            .expect("a matching listener");
+        let queryable = answering(&listener, key, "answer");
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)).ok(), Some(true));
+        assert!(matching(&querier), "a peer's queryable matches");
+        queryable.undeclare().wait().expect("undeclares");
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)).ok(), Some(false));
+        assert!(!matching(&querier), "the peer's queryable is gone");
+    }
+
     /// The message of a panic the closure `step` ends with, or `None` when it returns.
     fn panicked<R>(step: impl FnOnce() -> R) -> Option<String> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(step))
@@ -819,6 +1729,246 @@ mod tests {
         subscriber.undeclare().wait().expect("undeclares");
     }
 
+    /// The answer to a call that stated what the policy `policy` governs: taken when the build's
+    /// policy is on, and refused in the policy's own words when it is off.
+    #[cfg(any(
+        feature = "link-restriction",
+        feature = "admission-retry",
+        feature = "targeted-query",
+        feature = "atomic-publish"
+    ))]
+    fn assert_policy_decides<T>(
+        on: bool,
+        policy: &str,
+        what: &str,
+        result: zenoh_result::ZResult<T>,
+    ) {
+        match result {
+            Ok(_) => assert!(on, "{what}: a build without {policy} took what it states"),
+            Err(error) => {
+                assert!(!on, "{what}: refused with {policy} on: {error}");
+                let text = error.to_string();
+                assert!(
+                    text.contains(&format!("policy {policy} is off")),
+                    "{what}: {text}"
+                );
+            }
+        }
+    }
+
+    /// A set of links stated on each entity and operation the engine carries is taken where the
+    /// build's `entity-link-restriction` is on and refused in the policy's words where it is off,
+    /// as on the tokio engine. Turned red, where the policy is on, by an engine built without its
+    /// link sets, which refuses every set; and where it is off, by a set that reaches the engine
+    /// unjudged, which the engine refuses in its own words.
+    #[cfg(feature = "link-restriction")]
+    #[test]
+    fn a_set_of_links_is_decided_by_the_policy_on_the_engine() {
+        let on = wz_session_core::policy::SessionPolicy::from_build().entity_link_restriction();
+        let decides = |what: &str, result: zenoh_result::ZResult<()>| {
+            assert_policy_decides(on, "entity-link-restriction", what, result)
+        };
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let session = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("a peer opens alone");
+        let links = crate::sample::LinkRestriction::only([1, 3]).expect("two slots");
+        decides(
+            "subscriber",
+            session
+                .declare_subscriber("lab/links")
+                .allowed_links(links)
+                .callback(|_| {})
+                .wait()
+                .map(drop),
+        );
+        decides(
+            "queryable",
+            session
+                .declare_queryable("lab/links")
+                .allowed_links(links)
+                .callback(|_| {})
+                .wait()
+                .map(drop),
+        );
+        decides(
+            "put",
+            session.put("lab/links", "v").allowed_links(links).wait(),
+        );
+        decides(
+            "get",
+            session
+                .get("lab/links")
+                .allowed_links(links)
+                .callback(|_| {})
+                .wait(),
+        );
+    }
+
+    /// A retry stated on a put and on a delete is taken where the build's
+    /// `publisher-admission-retry` is on and refused in the policy's words where it is off, as on
+    /// the tokio engine. Turned red, where the policy is on, by an engine built without its
+    /// retry, which refuses every one; and where it is off, by a retry that reaches the engine
+    /// unjudged, which the engine refuses in its own words.
+    #[cfg(feature = "admission-retry")]
+    #[test]
+    fn a_retry_is_decided_by_the_policy_on_the_engine() {
+        let on = wz_session_core::policy::SessionPolicy::from_build().publisher_admission_retry();
+        let decides = |what: &str, result: zenoh_result::ZResult<()>| {
+            assert_policy_decides(on, "publisher-admission-retry", what, result)
+        };
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let session = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("a peer opens alone");
+        let retry = crate::sample::AdmissionRetry::new(2, 5).expect("a retry");
+        decides(
+            "put",
+            session.put("lab/retry", "v").admission_retry(retry).wait(),
+        );
+        decides(
+            "delete",
+            session.delete("lab/retry").admission_retry(retry).wait(),
+        );
+    }
+
+    /// The all-or-none form stated on a put and on a delete is taken where the build's
+    /// `multi-route-atomic-tx` is on and refused in the policy's words where it is off, as on the
+    /// tokio engine. Turned red, where the policy is on, by an engine built without its
+    /// `atomic-tx`, which refuses the form; and where it is off, by a form that reaches the engine
+    /// unjudged, which the engine refuses in its own words.
+    #[cfg(feature = "atomic-publish")]
+    #[test]
+    fn the_all_or_none_form_is_decided_by_the_policy_on_the_engine() {
+        let on = wz_session_core::policy::SessionPolicy::from_build().multi_route_atomic_tx();
+        let decides = |what: &str, result: zenoh_result::ZResult<()>| {
+            assert_policy_decides(on, "multi-route-atomic-tx", what, result)
+        };
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let session = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("a peer opens alone");
+        decides(
+            "put",
+            session.put("lab/atomic", "v").all_links_or_none().wait(),
+        );
+        decides(
+            "delete",
+            session.delete("lab/atomic").all_links_or_none().wait(),
+        );
+    }
+
+    /// A get addressed to one node is taken where the build's `targeted-query` is on and refused
+    /// in the policy's words where it is off, as on the tokio engine. Turned red, where the policy
+    /// is on, by an engine built without its gets to a peer, which refuses every one; and where it
+    /// is off, by a node that reaches the engine unjudged, which the engine refuses in its own
+    /// words.
+    #[cfg(feature = "targeted-query")]
+    #[test]
+    fn a_named_node_is_decided_by_the_policy_on_the_engine() {
+        let on = wz_session_core::policy::SessionPolicy::from_build().targeted_query();
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let session = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("a peer opens alone");
+        let zid: zenoh_config::wrappers::ZenohId = "c7d1a1".parse().expect("an id");
+        assert_policy_decides(
+            on,
+            "targeted-query",
+            "get",
+            session
+                .get("lab/target")
+                .target_peer(zid)
+                .callback(|_| {})
+                .wait(),
+        );
+    }
+
+    /// What a listener that holds no dictionary hears of a dialler's puts on `lab/rig/alpha`,
+    /// `lab/rig/gamma` and `lab/mark`, in that order, when the dialler holds a dictionary that
+    /// covers the first two and states `form` for the endpoint between them. Read once the last
+    /// key is heard, which the link carries after the two put before it.
+    #[cfg(feature = "shared-key-ids")]
+    fn heard_under(form: &str) -> std::collections::BTreeSet<String> {
+        const KEYS: [&str; 3] = ["lab/rig/alpha", "lab/rig/gamma", "lab/mark"];
+        let endpoint = format!("tcp/127.0.0.1:{}", free_port());
+        let quoted = format!(r#""{endpoint}""#);
+        let listener = crate::open(peer(&quoted, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
+        let (told, marked) = std::sync::mpsc::channel();
+        let told = std::sync::Mutex::new(told);
+        let keeping = heard.clone();
+        let subscriber = listener
+            .declare_subscriber("lab/**")
+            .callback(move |sample| {
+                let key = sample.key_expr().as_str().to_owned();
+                let last = key == KEYS[2];
+                keeping.lock().unwrap().insert(key);
+                if last {
+                    let _ = told.lock().unwrap().send(());
+                }
+            })
+            .wait()
+            .expect("declares");
+        let mut config = peer("", &quoted);
+        config
+            .insert_json5(
+                "zext/key-ids",
+                &format!(
+                    r#"{{ dictionary: [ {{ id: 40, key: "lab/rig" }}, {{ id: 41, key: "lab/rig/alpha" }} ],
+                          links: [ {{ locator: "{endpoint}", form: "{form}" }} ] }}"#
+                ),
+            )
+            .expect("the member takes an object");
+        let dialler = crate::open(config).wait().expect("the dialling peer opens");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            for key in KEYS {
+                dialler.put(key, "x").wait().expect("puts");
+            }
+            if marked.recv_timeout(Duration::from_millis(100)).is_ok() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{} never heard under {form}",
+                KEYS[2]
+            );
+        }
+        subscriber.undeclare().wait().expect("undeclares");
+        let heard = heard.lock().unwrap().clone();
+        heard
+    }
+
+    /// Under `shared` the dialler names the two keys the dictionary covers by their ids, which the
+    /// listener has no dictionary to read, and the uncovered one by its text: the listener hears
+    /// that one alone. Turned red by an open that does not hand the engine the document's key ids,
+    /// whose links then name every key by its declaration.
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn a_put_names_a_covered_key_by_its_id_on_a_shared_link() {
+        assert_eq!(
+            heard_under("shared"),
+            std::collections::BTreeSet::from(["lab/mark".to_owned()]),
+            "the covered keys went by their ids"
+        );
+    }
+
+    /// CONTROL: under `literal` every key goes as its text and the listener hears all three, so
+    /// the silence above is the form's and not a harness that delivers nothing.
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn a_put_names_every_key_by_its_text_on_a_literal_link() {
+        assert_eq!(
+            heard_under("literal"),
+            ["lab/mark", "lab/rig/alpha", "lab/rig/gamma"]
+                .map(str::to_owned)
+                .into(),
+        );
+    }
+
     /// A session's own put reaches its own subscriber, as upstream's does, and one that takes
     /// samples from other sessions only is not handed it.
     #[test]
@@ -861,5 +2011,216 @@ mod tests {
             None,
             "a subscriber of remote samples was handed the session's own"
         );
+    }
+
+    /// `qos/publication` on this engine: every case the surfaces of the key are held to (the C ABI
+    /// and the tokio engine run the same ones), through what a put writes over its own QoS before
+    /// it is handed to the engine. A setting the case leaves unset is the builder's own. Turned
+    /// red by a session that gives a put nothing (`CoopSession::publisher_qos_overwrite`
+    /// answering the default), or by an open that refuses the key.
+    #[test]
+    fn a_put_is_given_what_its_key_is_configured_with() {
+        use crate::qos::{CongestionControl, Priority};
+        use wz_open_plan::session_defaults::PUBLICATION_QOS_CASES;
+        use wz_session_core::qos::CongestionControl as Wire;
+
+        let congestion = |wire: Wire| match wire {
+            Wire::Drop => CongestionControl::Drop,
+            Wire::Block => CongestionControl::Block,
+            #[cfg(feature = "unstable")]
+            Wire::BlockFirst => CongestionControl::BlockFirst,
+            #[cfg(not(feature = "unstable"))]
+            Wire::BlockFirst => unreachable!("no case states it"),
+        };
+        for case in PUBLICATION_QOS_CASES {
+            if case.unstable && !cfg!(feature = "unstable") {
+                continue;
+            }
+            let label = format!("{} on {}", case.rules, case.key);
+            let mut config = peer(r#""tcp/127.0.0.1:0""#, "");
+            config
+                .insert_json5("qos/publication", case.rules)
+                .expect("a key zenoh reads");
+            let session = crate::open(config)
+                .wait()
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            let given = session.put(case.key, "x").publisher.apply_qos_overwrites();
+            let expected = &case.expected;
+            assert_eq!(
+                given.priority as u8,
+                expected
+                    .priority
+                    .map_or(Priority::DEFAULT as u8, |band| band as u8),
+                "{label}"
+            );
+            assert_eq!(
+                given.congestion_control,
+                expected
+                    .congestion_control
+                    .map_or(CongestionControl::DEFAULT, congestion),
+                "{label}"
+            );
+            assert_eq!(
+                given.is_express,
+                expected.express.unwrap_or(false),
+                "{label}"
+            );
+            #[cfg(feature = "unstable")]
+            {
+                use crate::qos::Reliability;
+                use crate::sample::Locality;
+                use wz_session_core::locality::Locality as Reach;
+                use wz_session_core::reliability::Reliability as Kind;
+                assert_eq!(
+                    given.reliability,
+                    match expected.reliability {
+                        Some(Kind::BestEffort) => Reliability::BestEffort,
+                        Some(Kind::Reliable) | None => Reliability::Reliable,
+                    },
+                    "{label}"
+                );
+                assert_eq!(
+                    given.destination,
+                    match expected.allowed_destination {
+                        Some(Reach::SessionLocal) => Locality::SessionLocal,
+                        Some(Reach::Remote) => Locality::Remote,
+                        Some(Reach::Any) | None => Locality::Any,
+                    },
+                    "{label}"
+                );
+            }
+            session.close().wait().expect("closes");
+        }
+    }
+
+    /// A put on a key a `qos/publication` rule names reaches the session's own subscriber with
+    /// what the rule gives it, and one on a key no rule names with its own: the engine is handed
+    /// the QoS the builder wrote. Turned red by a put the session gives nothing, or a delivery that
+    /// drops the QoS the engine was handed.
+    #[test]
+    fn a_put_reaches_a_subscriber_with_the_qos_its_key_is_configured_with() {
+        use crate::qos::{CongestionControl, Priority};
+
+        let mut config = peer(r#""tcp/127.0.0.1:0""#, "");
+        config
+            .insert_json5(
+                "qos/publication",
+                r#"[{ key_exprs: ["lab/qos/**"], config: { congestion_control: "block", priority: "real_time", express: true } }]"#,
+            )
+            .expect("a key zenoh reads");
+        let session = crate::open(config)
+            .wait()
+            .expect("a peer opens with the rule");
+        let (sender, received) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let _subscriber = session
+            .declare_subscriber("lab/**")
+            .callback(move |sample: crate::sample::Sample| {
+                let _ = sender.lock().unwrap().send((
+                    sample.key_expr().to_string(),
+                    sample.priority(),
+                    sample.congestion_control(),
+                    sample.express(),
+                ));
+            })
+            .wait()
+            .expect("declares");
+        session.put("lab/qos/a", "ruled").wait().expect("puts");
+        session.put("lab/free", "own").wait().expect("puts");
+        // The session's own puts are delivered in the order they were put.
+        let heard: Vec<_> = (0..2)
+            .map(|_| {
+                received
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("a sample")
+            })
+            .collect();
+        assert_eq!(
+            heard,
+            [
+                (
+                    "lab/qos/a".to_owned(),
+                    Priority::RealTime,
+                    CongestionControl::Block,
+                    true
+                ),
+                (
+                    "lab/free".to_owned(),
+                    Priority::DEFAULT,
+                    CongestionControl::DEFAULT,
+                    false
+                ),
+            ]
+        );
+    }
+
+    /// A peer whose role stamps (`timestamping/enabled`), opened on this engine.
+    #[cfg(any(feature = "internal", feature = "unstable"))]
+    fn stamping_peer() -> crate::Session {
+        let mut config = peer(r#""tcp/127.0.0.1:0""#, "");
+        config
+            .insert_json5("timestamping/enabled", "{ peer: true }")
+            .expect("a key zenoh reads");
+        crate::open(config)
+            .wait()
+            .expect("a peer that stamps opens")
+    }
+
+    /// The node's clock of a session whose role stamps is lent as the session's (`Session::hlc`):
+    /// its identity is the session's, each timestamp is above the one before and above one it was
+    /// updated with, the session's own timestamps come from it, and one too far ahead is refused
+    /// with the clock unchanged. A session whose role does not stamp lends none, as upstream's
+    /// runtime holds none. Turned red by a session of this engine that lends no clock
+    /// (`NodeHlc::over_coop`), or a lent clock that is not the one the engine stamps with.
+    #[cfg(feature = "internal")]
+    #[test]
+    fn a_session_whose_role_stamps_lends_the_engines_clock() {
+        let plain = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
+            .wait()
+            .expect("a peer opens");
+        assert!(
+            plain.hlc().is_none(),
+            "a peer whose role does not stamp lends no clock"
+        );
+        let session = stamping_peer();
+        let hlc = session.hlc().expect("the session lends its node's clock");
+        let id: uhlc::ID = session.zid().into();
+        assert_eq!(*hlc.get_id(), id);
+        let first = hlc.new_timestamp();
+        let second = hlc.new_timestamp();
+        assert!(second > first, "{second} after {first}");
+        let own = session.new_timestamp();
+        assert!(own > second, "the session's own {own} after {second}");
+        assert_eq!(*own.get_id(), id);
+        let delta = hlc.get_delta().as_u64();
+        let other = uhlc::ID::try_from([7u8; 16].as_slice()).expect("an id");
+        let ahead = uhlc::Timestamp::new(uhlc::NTP64(own.get_time().as_u64() + delta / 2), other);
+        hlc.update_with_timestamp(&ahead)
+            .expect("a time within the bound is taken");
+        let after = hlc.new_timestamp();
+        assert!(after > ahead, "{after} after the time taken, {ahead}");
+        let far = uhlc::Timestamp::new(uhlc::NTP64(after.get_time().as_u64() + delta * 4), other);
+        assert!(hlc.update_with_timestamp(&far).is_err());
+        assert!(hlc.new_timestamp() < far, "a refused time moved the clock");
+    }
+
+    /// The clock a session's timestamp source reads (`Engine::node_clock`) is the engine's for a
+    /// session whose role stamps, each read above the one before and carrying the session's id,
+    /// and gives nothing for one whose role does not stamp. Turned red by a session of this engine
+    /// whose source reads no clock.
+    #[cfg(feature = "unstable")]
+    #[test]
+    fn the_clock_a_session_stamps_with_is_the_engines() {
+        let plain = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
+            .wait()
+            .expect("a peer opens");
+        assert_eq!((plain.0.engine.node_clock())(), None);
+        let session = stamping_peer();
+        let clock = session.0.engine.node_clock();
+        let first = clock().expect("a stamping node's clock reads");
+        let second = clock().expect("a stamping node's clock reads");
+        assert!(second > first, "{second} after {first}");
+        let id: uhlc::ID = session.zid().into();
+        assert_eq!(*second.get_id(), id);
     }
 }

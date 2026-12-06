@@ -129,6 +129,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_one_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
+    println!("cargo:rustc-check-cfg=cfg(wz_atomic_tx)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
@@ -199,6 +200,17 @@ fn main() {
         } else {
             println!("cargo:rustc-cfg=wz_one_send_place");
         }
+    }
+    // A publish to all of its faces or none promises each face's room under that face's own place,
+    // so only a build whose faces' places are apart carries it, on a session that takes faces on
+    // its ports; a link's egress gate judges a send that the promise does not pass through, so a
+    // build with one carries none.
+    if set("CARGO_FEATURE_ATOMIC_TX")
+        && face_places
+        && set("CARGO_FEATURE_LISTEN")
+        && !set("CARGO_FEATURE_INTERCEPTORS")
+    {
+        println!("cargo:rustc-cfg=wz_atomic_tx");
     }
     // One form of an operation's writes for each form of the locks. Where a writer can stand behind
     // the session's lock (another thread, each face's place a lock of its own), an operation

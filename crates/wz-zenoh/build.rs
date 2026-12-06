@@ -70,6 +70,30 @@ fn describe(dir: &Path) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
+/// The features that open a door of an engine, which either engine carries and which select
+/// neither: a build that names one and no engine has nowhere to open it.
+const ENGINE_DOORS: &[&str] = &[
+    "admission-retry",
+    "atomic-publish",
+    "link-restriction",
+    "open-policies",
+    "shared-key-ids",
+    "targeted-query",
+];
+
+/// Refuse a build of no engine that names a door of one, by the door, rather than compile the
+/// door against an engine that is not there.
+fn refuse_doors_without_an_engine() {
+    for door in ENGINE_DOORS {
+        let feature = format!("CARGO_FEATURE_{}", door.to_uppercase().replace('-', "_"));
+        assert!(
+            env::var_os(&feature).is_none(),
+            "the feature `{door}` is a door of an engine, and this build has none: turn on \
+             `engine-tokio` or `engine-coop` with it"
+        );
+    }
+}
+
 /// The engine the build runs its sessions on, one a build (docs/zenoh-api-on-the-engine.md, D5):
 /// `wz_engine` where it selects either, and `wz_engine_coop` where the cooperative engine is the
 /// one. A build that selects both runs the tokio engine, the default, so the cooperative arm is
@@ -82,6 +106,8 @@ fn select_engine() {
     let coop = env::var_os("CARGO_FEATURE_ENGINE_COOP").is_some();
     if tokio || coop {
         println!("cargo:rustc-cfg=wz_engine");
+    } else {
+        refuse_doors_without_an_engine();
     }
     if coop && !tokio {
         println!("cargo:rustc-cfg=wz_engine_coop");

@@ -101,8 +101,8 @@ feature-sets = [
 [dependencies]
 wz-runtime-tokio = { path = "../wz-runtime-tokio", optional = true, default-features = false }
 # §5.26 REST -> zenoh HTTP/1.1 bridge (rest-http-bridge). AP-only; pulled only
-# by the rest-http-bridge feature. It carries its own wz-runtime-tokio feature
-# set; the facade also forwards them below so wz::runtime_tokio composes.
+# by the rest-http-bridge feature. It serves a session of the Rust API that the
+# program opens, and names no engine for it.
 wz-rest = { path = "../wz-rest", optional = true }
 # §5.27 api-compat-pico — the zenoh-pico-compatible C ABI (cdylib+rlib), on its own
 # cooperative engine (`os-host`) and not on the facade, which only re-exports it as

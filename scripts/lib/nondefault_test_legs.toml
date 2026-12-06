@@ -629,6 +629,10 @@
 "wz-capi-coop:admin_space:8f0f002b listen" = ""
 "wz-capi-coop:admin_space:8f0f002b open-plan" = ""
 
+# Where the session's ports are reached, read off the host (`host-locators`).
+"wz-capi-coop:advertised:::7142bed0" = "wz-capi-coop|hook|advertised::|"
+"wz-capi-coop:advertised:::7142bed0 host-locators" = ""
+
 # The arena's own claim of that ring's span, as the table it was lent from lent it, in the same
 # build (`arena::tests::`, compiled with `advanced-cache`).
 "wz-capi-coop:arena::tests::the_caches_span_is_claimed_as_its_table_lent_it:8ddc8707" = "wz-capi-coop|hook|arena::tests::the_caches_span_is_claimed_as_its_table_lent_it|"
@@ -639,6 +643,14 @@
 # wait on links and makes none where there was none.
 "wz-capi-coop:clock_moves_tests:::0a17fd74" = "wz-capi-coop|hook|clock_moves_tests::|"
 "wz-capi-coop:clock_moves_tests:::0a17fd74 time-base" = ""
+
+# A publish to all of its faces or none (`atomic-tx`), carried out on a build that listens: the
+# passes of its two phases (`engine::atomic::`), the refusals of a publish's statements that read
+# it (`engine::link_sets::publish_refusals::`) and a session that admits it beside one that does
+# not (`tests::atomic_tx::`), three legs of one build.
+"wz-capi-coop:engine::atomic:::dcea87c0" = "wz-capi-coop|hook|engine::atomic::|"
+"wz-capi-coop:engine::atomic:::dcea87c0 atomic-tx" = ""
+"wz-capi-coop:engine::atomic:::dcea87c0 listen" = ""
 
 # The same tables on use beside the planes no on-use row above names: the ring of the advanced
 # publishers' caches, taken zeroed at its first use (`engine::cache_ring::`, `advanced`), a
@@ -713,6 +725,12 @@
 "wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0" = "wz-capi-coop|hook|engine::link_sets::publish_refusals::|"
 "wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0 admission-retry" = ""
 "wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0 listen" = ""
+
+# The refusals of a publish's statements that read `atomic-tx`, in the build of
+# `engine::atomic::`.
+"wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0" = "wz-capi-coop|hook|engine::link_sets::publish_refusals::|"
+"wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0 atomic-tx" = ""
+"wz-capi-coop:engine::link_sets::publish_refusals:::dcea87c0 listen" = ""
 "wz-capi-coop:engine::link_sets::target_tests:::d050a176" = "wz-capi-coop|hook|engine::link_sets::target_tests::|"
 "wz-capi-coop:engine::link_sets::target_tests:::d050a176 publish-target" = ""
 
@@ -1006,6 +1024,12 @@
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:65bc6508" = "wz-capi-coop|hook|tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each|"
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:65bc6508 app-transport" = ""
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:65bc6508 group" = ""
+
+# A session that admits a publish to all of its faces or none (`atomic-tx`) beside one that
+# does not, in the build of `engine::atomic::`.
+"wz-capi-coop:tests::atomic_tx:::dcea87c0" = "wz-capi-coop|hook|tests::atomic_tx::|"
+"wz-capi-coop:tests::atomic_tx:::dcea87c0 atomic-tx" = ""
+"wz-capi-coop:tests::atomic_tx:::dcea87c0 listen" = ""
 
 # The batch compression (`transport-compression`): a link both ends of which offered it writes
 # each batch behind its header, and one whose ends did not both offer it runs bare.
@@ -1640,15 +1664,6 @@
 "wz-capi-core:*:1119f98e access-extauth-usrpwd" = ""
 "wz-capi-core:*:1119f98e interceptors" = ""
 
-# The span of the code that opens a session, carried onto the engine's tasks and threads
-# (`caller_span`, built with `tracing-instrument`), and the copy a session promotes a large
-# payload into (`session_defaults`, whose copy test is built with `transport-shm`). No leg
-# named either feature, so the census named one test of each unclaimed. The two rows share
-# one feature set so they share one build; each filter is its module path.
-"wz-capi-core:caller_span:::9834b8ee" = "wz-capi-core|hook|caller_span::|"
-"wz-capi-core:caller_span:::9834b8ee tracing-instrument" = ""
-"wz-capi-core:caller_span:::9834b8ee transport-shm" = ""
-
 # The router node's own face (`drive::router_node::local_face`): what a program is told of the
 # liveliness tokens of the faces a router node holds, and where its own are counted. The module
 # is built only with `router-node`, which no leg named, so its six tests were compiled by
@@ -1690,7 +1705,6 @@
 # A put of an shm chunk nobody in the node hears lets the chunk go without waiting on the local
 # plane (`faces::shm_owner_release_tests::`, built with `transport-shm` on Linux). Same build.
 "wz-capi-core:faces::shm_owner_release_tests:::9834b8ee" = "wz-capi-core|hook|faces::shm_owner_release_tests::|"
-"wz-capi-core:faces::shm_owner_release_tests:::9834b8ee tracing-instrument" = ""
 "wz-capi-core:faces::shm_owner_release_tests:::9834b8ee transport-shm" = ""
 
 # The node that refuses a time base the program supplies by name (`open_plan::`, its test built
@@ -1716,8 +1730,11 @@
 "wz-capi-core:open_plan:::e5734ccf router-node" = ""
 "wz-capi-core:open_plan:::e5734ccf scout" = ""
 "wz-capi-core:open_plan:::e5734ccf shared-key-ids" = ""
+
+# The copy a session promotes a large payload into (`session_defaults`, whose copy test is
+# built with `transport-shm`). No leg named the feature, so the census named its test unclaimed;
+# the filter is the module path.
 "wz-capi-core:session_defaults:::9834b8ee" = "wz-capi-core|hook|session_defaults::|"
-"wz-capi-core:session_defaults:::9834b8ee tracing-instrument" = ""
 "wz-capi-core:session_defaults:::9834b8ee transport-shm" = ""
 
 # The replay cache driven from C (`zext_replay_publisher_*`, `zext_replay_subscriber_*`):
@@ -3076,6 +3093,12 @@
 "wz-open-plan:zenoh_config::wz_member_tests:::19dc3af3 zenoh-config" = ""
 "wz-packet-socket:*:7ff5b2fa" = "wz-packet-socket|hook||"
 "wz-packet-socket:*:7ff5b2fa tap" = ""
+
+# The span of the code that opens or closes a session, carried across the threads and onto the
+# tasks either engine does that work on (`caller_span::`, built with `tracing-instrument`): a
+# task polled and a closure run on another thread after the span was left both find it current.
+"wz-platform:caller_span:::95a1ff24" = "wz-platform|hook|caller_span::|"
+"wz-platform:caller_span:::95a1ff24 tracing-instrument" = ""
 
 # The platform's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host
 # library without `std` runs its read task and holds its locks on: a test build with `std`
@@ -5916,7 +5939,86 @@
 "zenoh:*:bd4b4d4f open-policies" = ""
 "zenoh:*:bd4b4d4f targeted-query" = ""
 
+# The span witness on the tokio engine with `tracing-instrument` on, where its test and the
+# faces' (`tests::`) both name `_opened_in_a_span_`. The default build runs the tokio engine's
+# control.
+"zenoh:_opened_in_a_span_:95a1ff24" = "zenoh|hook|_opened_in_a_span_|"
+"zenoh:_opened_in_a_span_:95a1ff24 tracing-instrument" = ""
+
 # The configuration's `zext/key-ids`, which an open hands its session (`shared-key-ids`, no item
 # of the surface): the one test of the reader behind it.
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718" = "zenoh|hook|api::config::tests::the_members_key_ids_are_read_as_a_documents|"
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 shared-key-ids" = ""
+
+# The crate's sessions on the cooperative engine (`engine-coop`), which a build that also names
+# `engine-tokio` does not run, so the leg builds without the default features: the open, the
+# entities the engine carries, the refusals of what it does not, a blocking wait inside its
+# callback, and the four wz-only doors it carries. Without the default features no other leg
+# and no `--all-features` build compiles the module, so the census never counts it; the filter
+# is the module, so a test added there is run.
+"zenoh:api::session::coop_engine:::72f83dc3" = "zenoh|hook|api::session::coop_engine::|"
+"zenoh:api::session::coop_engine:::72f83dc3 -default" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 admission-retry" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 atomic-publish" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 engine-coop" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 link-restriction" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 open-policies" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 shared-key-ids" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 targeted-query" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 transport_tcp" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 transport_udp" = ""
+
+# The same module where the build's defaults turn on the four policies those doors state (the
+# `@env` tokens), so a statement each refuses in the leg without them is taken, and carried to
+# the engine, here.
+"zenoh:api::session::coop_engine:::c7d90385" = "zenoh|hook|api::session::coop_engine::|"
+"zenoh:api::session::coop_engine:::c7d90385 -default" = ""
+"zenoh:api::session::coop_engine:::c7d90385 @env:WZ_POLICY_ENTITY_LINK_RESTRICTION=on" = ""
+"zenoh:api::session::coop_engine:::c7d90385 @env:WZ_POLICY_MULTI_ROUTE_ATOMIC_TX=on" = ""
+"zenoh:api::session::coop_engine:::c7d90385 @env:WZ_POLICY_PUBLISHER_ADMISSION_RETRY=on" = ""
+"zenoh:api::session::coop_engine:::c7d90385 @env:WZ_POLICY_TARGETED_QUERY=on" = ""
+"zenoh:api::session::coop_engine:::c7d90385 admission-retry" = ""
+"zenoh:api::session::coop_engine:::c7d90385 atomic-publish" = ""
+"zenoh:api::session::coop_engine:::c7d90385 engine-coop" = ""
+"zenoh:api::session::coop_engine:::c7d90385 link-restriction" = ""
+"zenoh:api::session::coop_engine:::c7d90385 targeted-query" = ""
+"zenoh:api::session::coop_engine:::c7d90385 transport_tcp" = ""
+"zenoh:api::session::coop_engine:::c7d90385 transport_udp" = ""
+
+# A watch of the faces on the cooperative engine, a door of `unstable`.
+"zenoh:api::session::coop_engine::tests::a_face_:be04c196" = "zenoh|hook|api::session::coop_engine::tests::a_face_|"
+"zenoh:api::session::coop_engine::tests::a_face_:be04c196 -default" = ""
+"zenoh:api::session::coop_engine::tests::a_face_:be04c196 engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::a_face_:be04c196 transport_tcp" = ""
+"zenoh:api::session::coop_engine::tests::a_face_:be04c196 unstable" = ""
+
+# Where the session's ports are reached, a port named 0 among them, and its transports.
+"zenoh:api::session::coop_engine::tests::a_port_:be04c196" = "zenoh|hook|api::session::coop_engine::tests::a_port_|"
+"zenoh:api::session::coop_engine::tests::a_port_:be04c196 -default" = ""
+"zenoh:api::session::coop_engine::tests::a_port_:be04c196 engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::a_port_:be04c196 transport_tcp" = ""
+"zenoh:api::session::coop_engine::tests::a_port_:be04c196 unstable" = ""
+
+# The span an open and a close are called in, carried onto the engine's threads and the
+# facade's close exactly when `tracing-instrument` is on (`span_witness::`): on the cooperative
+# engine without the feature, the control, in the build of the `a_face_` and `a_port_` legs, and
+# with it in the leg beside this one.
+"zenoh:api::session::span_witness:::be04c196" = "zenoh|hook|api::session::span_witness::|"
+"zenoh:api::session::span_witness:::be04c196 -default" = ""
+"zenoh:api::session::span_witness:::be04c196 engine-coop" = ""
+"zenoh:api::session::span_witness:::be04c196 transport_tcp" = ""
+"zenoh:api::session::span_witness:::be04c196 unstable" = ""
+
+# The span witness on the cooperative engine with `tracing-instrument` on.
+"zenoh:api::session::span_witness:::e90a09c9" = "zenoh|hook|api::session::span_witness::|"
+"zenoh:api::session::span_witness:::e90a09c9 -default" = ""
+"zenoh:api::session::span_witness:::e90a09c9 engine-coop" = ""
+"zenoh:api::session::span_witness:::e90a09c9 tracing-instrument" = ""
+"zenoh:api::session::span_witness:::e90a09c9 transport_tcp" = ""
+"zenoh:api::session::span_witness:::e90a09c9 unstable" = ""
+
+# The tests of the tokio engine's session that the configuration's `zext/key-ids` are handed to
+# (`shared-key-ids`): a shared link, its literal control, a node's refusal, whose names all begin
+# `the_members_`.
+"zenoh:api::session::tests::the_members_:821ad718" = "zenoh|hook|api::session::tests::the_members_|"
+"zenoh:api::session::tests::the_members_:821ad718 shared-key-ids" = ""
