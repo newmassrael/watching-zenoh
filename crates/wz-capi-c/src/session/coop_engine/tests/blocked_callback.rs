@@ -97,7 +97,8 @@ fn peers(session: &z_owned_session_t) -> usize {
 }
 
 /// A listener of `endpoint` whose keep-alives go where `lease` says, opened as `z_open` opens
-/// one, with the lease it advertises stated.
+/// one, with the lease it advertises stated, scouting nothing so that no other test's peer finds
+/// it and holds a link to it.
 fn listener(endpoint: &str, lease: Option<LeaseBesideRead>) -> z_owned_session_t {
     let batch = wz_session_core::limits::SessionLimits::defaults()
         .pico_unicast_batch_bytes()
@@ -106,6 +107,7 @@ fn listener(endpoint: &str, lease: Option<LeaseBesideRead>) -> z_owned_session_t
     let cfg = stating(&[
         ("mode", "\"peer\""),
         ("listen/endpoints", endpoint),
+        ("scouting/multicast/enabled", "false"),
         ("transport/link/tx/batch_size", batch.as_str()),
         ("transport/link/tx/lease", lease_ms.as_str()),
     ]);

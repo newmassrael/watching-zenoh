@@ -2082,7 +2082,9 @@ mod tests {
         unsafe { open_config_by(config_stating(entries), open) }
     }
 
-    /// A config stating `entries`, with the batch this build's links hold.
+    /// A config stating `entries`, with the batch this build's links hold, scouting nothing
+    /// unless an entry says otherwise: the tests of this binary run at once, and a peer that
+    /// scouted and answered on the default group would find another test's and connect to it.
     unsafe fn config_stating(entries: &[(&str, String)]) -> z_owned_config_t {
         let batch = wz_session_core::limits::SessionLimits::defaults()
             .pico_unicast_batch_bytes()
@@ -2091,7 +2093,8 @@ mod tests {
         unsafe {
             let mut cfg: z_owned_config_t = std::mem::zeroed();
             assert_eq!(z_config_default(&mut cfg), Z_OK);
-            let mut stated = entries.to_vec();
+            let mut stated = vec![("scouting/multicast/enabled", "false".to_owned())];
+            stated.extend_from_slice(entries);
             stated.push(("transport/link/tx/batch_size", batch));
             for (key, value) in &stated {
                 let key = CString::new(*key).unwrap();
