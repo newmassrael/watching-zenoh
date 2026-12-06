@@ -753,12 +753,20 @@ mod tests {
         }
     }
 
-    /// A blocking receive of a get's replies inside a callback of the engine is refused by name,
-    /// as it would wait for the thread that runs the callback; the same get received on another
-    /// thread is answered. Turned red by a callback the engine runs outside the guard, or a
-    /// receive that does not ask it.
+    /// The message of a panic the closure `step` ends with, or `None` when it returns.
+    fn panicked<R>(step: impl FnOnce() -> R) -> Option<String> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(step))
+            .err()
+            .map(|panic| panic.downcast_ref::<String>().cloned().unwrap_or_default())
+    }
+
+    /// A wait for a get's replies inside a callback of the engine, which would wait for the thread
+    /// that runs the callback, is refused by name: a receive with its error, and a step of an
+    /// iteration, which cannot return one, with a panic that says it; the same get received on
+    /// another thread is answered. Turned red by a callback the engine runs outside the guard, or
+    /// a receive or a step that does not ask it, which waits until the deadline below.
     #[test]
-    fn a_blocking_receive_inside_a_callback_is_refused_by_name() {
+    fn a_blocking_wait_inside_a_callback_is_refused_by_name() {
         let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
         let listener = crate::open(peer(&endpoint, ""))
             .wait()
@@ -778,28 +786,36 @@ mod tests {
         let subscriber = listener
             .declare_subscriber("lab/d4/put")
             .callback(move |_| {
-                let replies = asking.get("lab/d4/ask").wait().expect("asks");
-                let received = replies
-                    .recv()
-                    .map(|_| ())
-                    .map_err(|error| error.to_string());
-                let _ = told.lock().unwrap().send(received);
+                let ask = || asking.get("lab/d4/ask").wait().expect("asks");
+                let received = ask().recv().err().map(|error| error.to_string());
+                let replies = ask();
+                let iterated = panicked(|| replies.iter().count());
+                let owned = panicked(|| ask().into_iter().count());
+                let _ = told.lock().unwrap().send([received, iterated, owned]);
             })
             .wait()
             .expect("declares");
         let deadline = Instant::now() + Duration::from_secs(5);
-        let mut received = None;
-        while received.is_none() && Instant::now() < deadline {
+        let mut refusals = None;
+        while refusals.is_none() && Instant::now() < deadline {
             dialler.put("lab/d4/put", "go").wait().expect("puts");
-            received = heard.recv_timeout(Duration::from_millis(100)).ok();
+            refusals = heard.recv_timeout(Duration::from_millis(100)).ok();
         }
-        let Some(Err(refused)) = received else {
-            panic!("a blocking receive inside the callback was refused: {received:?}");
+        let Some(refusals) = refusals else {
+            panic!("the callback that waits returned no verdict before the deadline");
         };
-        assert!(
-            refused.contains("inside a callback of the cooperative engine"),
-            "{refused}"
-        );
+        for (wait, refused) in ["a receive", "an iteration", "an owned iteration"]
+            .into_iter()
+            .zip(refusals)
+        {
+            let Some(refused) = refused else {
+                panic!("{wait} inside the callback was not refused");
+            };
+            assert!(
+                refused.contains("inside a callback of the cooperative engine"),
+                "{wait}: {refused}"
+            );
+        }
         subscriber.undeclare().wait().expect("undeclares");
     }
 

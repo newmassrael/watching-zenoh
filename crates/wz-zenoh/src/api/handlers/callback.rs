@@ -273,8 +273,8 @@ mod blocking {
         if DEPTH.with(std::cell::Cell::get) > 0 {
             bail!(
                 "{what} inside a callback of the cooperative engine would wait for the thread \
-                 that runs the callback, which reads the session: receive with `try_recv`, or on \
-                 another thread"
+                 that runs the callback, which reads the session: take what has arrived with \
+                 `try_recv` or `try_iter`, or wait on another thread"
             );
         }
         Ok(())
