@@ -1742,31 +1742,39 @@ fn refused_for_room(plan: &Plan, entries: u16, left: u16) -> Option<LegRefused> 
     })
 }
 
+/// What a droppable publish read of a face's looks before it tried the face's send place
+/// (`CoopEngine::behind_held_place`): nothing where no thread looks at a link with its place held.
+#[cfg(all(feature = "lease-beside-read", wz_plans))]
+type LooksSeen = super::place_looks::LooksSeen;
+/// See the form with looks: nothing to read.
+#[cfg(all(
+    not(all(feature = "lease-beside-read", wz_plans)),
+    not(any(wz_one_send_place, wz_one_lock))
+))]
+#[derive(Clone, Copy)]
+struct LooksSeen;
+
 /// An operation's own message as a plan's write tells it a face: whether that face's link took it,
 /// for the operation to be told once the leg is written (`SendTo::told`).
 #[cfg(wz_plans)]
 struct Noted<'a, C: ClockSource + 'static, D: ?Sized + DynSink> {
     own: &'a dyn SendTo<C, D>,
     took: core::cell::Cell<bool>,
-    /// The mark of the face whose place the write holds, raised while the message looks at the
-    /// face's link before it writes (`SendTo::owed_on`).
+    /// The look at the link of the face whose place the write holds, made before the message
+    /// writes (`SendTo::owed_on`).
     #[cfg(feature = "lease-beside-read")]
-    looked_at: &'a AtomicBool,
+    look: &'a super::place_looks::HolderLook<'a>,
 }
 
 #[cfg(wz_plans)]
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for Noted<'_, C, D> {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
-        // A look that owes no write stays marked until the place is let go of
+        // A look that owes no write is left begun until the place is let go of
         // (`CoopEngine::write_leg`): the holder sends nothing on it from here on.
         #[cfg(feature = "lease-beside-read")]
-        {
-            self.looked_at.store(true, Ordering::Release);
-            if !self.own.owed_on(actions) {
-                self.took.set(true);
-                return true;
-            }
-            self.looked_at.store(false, Ordering::Release);
+        if !self.look.look(|| self.own.owed_on(actions)) {
+            self.took.set(true);
+            return true;
         }
         let took = self.own.send_to(actions);
         self.took.set(took);
@@ -3817,16 +3825,13 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// row's alignment leaves.
     #[cfg(feature = "threads")]
     places_first: AtomicBool,
-    /// Whether the thread that sends the session's keep-alives holds the face's send place to
-    /// look at its link, not to send on it (`SendTo::owed_on`): what a droppable publish that
-    /// finds the place held reads, and tries the place again (`CoopEngine::behind_held_place`), as
-    /// zenoh-pico's put finds no transmit lock taken while its keep-alive task looks at whether the
-    /// transport transmitted (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
-    /// `if (!ztu->_common._transmitted) {`). Raised by the place's holder alone, lowered before it
-    /// writes, or once it let go of the place where it looked and wrote nothing. Beside
-    /// `places_first`, in room the row's alignment leaves.
+    /// The looks the thread that sends the session's keep-alives makes at the face's link with its
+    /// send place held, not to send on it (`SendTo::owed_on`): what a droppable publish that finds
+    /// the place held reads, and tries the place again where it met one
+    /// (`CoopEngine::behind_held_place`). Beside `places_first`, in room the row's alignment
+    /// leaves.
     #[cfg(all(feature = "lease-beside-read", wz_plans))]
-    looked_at: AtomicBool,
+    looks: super::place_looks::PlaceLooks,
     /// Whether the engine's router holds the row's link (`CoopEngine::hold_in_router`): read and
     /// written only by the holder of the face's read slot, whose looks hand the router each link
     /// that comes up and take back each that goes, and whose walk hands the router the records of
@@ -4341,7 +4346,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "threads")]
             addr_of_mut!((*at).places_first).write(AtomicBool::new(false));
             #[cfg(all(feature = "lease-beside-read", wz_plans))]
-            addr_of_mut!((*at).looked_at).write(AtomicBool::new(false));
+            addr_of_mut!((*at).looks).write(super::place_looks::PlaceLooks::new());
             #[cfg(feature = "router")]
             addr_of_mut!((*at).routed).write(AtomicBool::new(false));
             #[cfg(feature = "router")]
@@ -4383,6 +4388,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ));
             }
         }
+    }
+
+    /// The face's looks as a droppable publish reads them before it tries the face's send place
+    /// (`CoopEngine::behind_held_place`).
+    #[cfg(all(feature = "lease-beside-read", wz_plans))]
+    #[inline(always)]
+    fn looks_seen(&self) -> LooksSeen {
+        self.looks.seen()
+    }
+
+    /// See the form with looks: nothing to read.
+    #[cfg(all(
+        not(all(feature = "lease-beside-read", wz_plans)),
+        not(any(wz_one_send_place, wz_one_lock))
+    ))]
+    #[inline(always)]
+    fn looks_seen(&self) -> LooksSeen {
+        LooksSeen
     }
 
     /// Whether the take of a publish numbered `take`, or one after it, found the face's link up
@@ -10305,13 +10328,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Lend::Empty => None,
             Lend::Lent(send) => Some(send),
         };
-        let tx = send.as_mut().and_then(|send| send.tx());
-        let stopped = self.write_leg_on(face, at, slot, tx.as_deref(), own, spent);
-        drop(send);
-        // Lowered once the place is let go of: a put that finds it held by the next holder
-        // meanwhile tries again, and finds that holder's own.
         #[cfg(feature = "lease-beside-read")]
-        face.looked_at.store(false, Ordering::Release);
+        let look = super::place_looks::HolderLook::new(&face.looks);
+        let tx = send.as_mut().and_then(|send| send.tx());
+        let stopped = self.write_leg_on(
+            face,
+            at,
+            slot,
+            tx.as_deref(),
+            own,
+            spent,
+            #[cfg(feature = "lease-beside-read")]
+            &look,
+        );
+        drop(send);
+        // A look that owed nothing ends once the place is let go of, not before: a put that found
+        // the place held for it is not met by a holder that looks no more and holds it still.
+        #[cfg(feature = "lease-beside-read")]
+        drop(look);
         // A leg written, or one that stepped aside for want of room, passed the face's turn on.
         self.plans.ring();
         LegWrite::of(stopped)
@@ -10341,6 +10375,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tx: Option<&RowTx<L, C>>,
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
         spent: bool,
+        #[cfg(feature = "lease-beside-read")] look: &super::place_looks::HolderLook<'_>,
     ) -> bool {
         #[cfg(feature = "group")]
         if let Some(group) = tx.and_then(RowTx::group) {
@@ -10359,7 +10394,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             own,
             took: core::cell::Cell::new(false),
             #[cfg(feature = "lease-beside-read")]
-            looked_at: &face.looked_at,
+            look,
         });
         let noted = own.as_ref().map(|own| own as &dyn SendTo<C, SinkOf<L>>);
         // The entries of the leg this write leaves for want of room, and those the session's reader
@@ -10762,6 +10797,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         leg: &mut impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
     ) -> Option<Result<usize, FanoutError>> {
         loop {
+            let seen = face.looks_seen();
             let lent = face.site.try_lend(|parts| {
                 // Read with the place held, as `Self::wait_leg` reads it.
                 if !face.up_since(take) {
@@ -10789,7 +10825,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Lend::Empty => return None,
                 Lend::Held => {}
             }
-            match self.behind_held_place(at) {
+            match self.behind_held_place(at, seen) {
                 Behind::TryAgain => core::hint::spin_loop(),
                 Behind::WaitForSession => return Self::wait_leg(face, at, take, leg),
                 Behind::Dropped { told, .. } => return Some(self.dropped_on_face(told)),
@@ -10877,6 +10913,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A place another thread holds is held only where there are other threads.
         if droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
             loop {
+                let seen = row.looks_seen();
                 let lent = row.site.try_lend(|parts| {
                     // SAFETY: as below: a shared borrow of the lend, which ends before it.
                     let group = unsafe { parts.parts_mut() }.tx().group()?;
@@ -10887,7 +10924,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Lend::Empty => return None,
                     Lend::Held => {}
                 }
-                match self.behind_held_place(at) {
+                match self.behind_held_place(at, seen) {
                     Behind::TryAgain => core::hint::spin_loop(),
                     Behind::WaitForSession => break,
                     Behind::Dropped { told, .. } => return Some(self.dropped_on_face(told)),
@@ -11145,6 +11182,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             loop {
+                let seen = face.looks_seen();
                 let lent = face.site.try_lend(|parts| {
                     let mark = face.site.facts().write_mark();
                     let sent = {
@@ -11164,7 +11202,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A look at the link lends nothing of the place, as `Self::try_leg` reads it: a
                 // place found held is a transmit lock found taken. The dial role's face is at the
                 // first place.
-                match self.behind_held_place(0) {
+                match self.behind_held_place(0, seen) {
                     Behind::TryAgain => core::hint::spin_loop(),
                     Behind::WaitForSession => break,
                     // Dropped before anything of the session was taken: the caller answers it, as
@@ -11333,18 +11371,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// drops the publish on the face, untold, when it took none. A face that names no wait for its
     /// room is waited for. A build without the held-conduit wait (`tx-held-wait`) answers either
     /// profile as pico's. Where the faces share one send place no publish finds a face's held.
-    /// A place the keep-alives' turn holds to look at the link (`DirectFace::looked_at`) holds no
-    /// send, and is tried again under either profile.
+    /// A place the keep-alives' turn holds to look at the link holds no send: a publish that read
+    /// the face's looks as `seen` before its try and met one since (`DirectFace::looks`) tries
+    /// the place again under either profile.
     #[cfg(not(any(wz_one_send_place, wz_one_lock)))]
-    fn behind_held_place(&self, at: usize) -> Behind<DroppedOn> {
+    fn behind_held_place(&self, at: usize, seen: LooksSeen) -> Behind<DroppedOn> {
         #[cfg(all(feature = "lease-beside-read", wz_plans))]
         if self
             .direct
             .get(at)
-            .is_some_and(|face| face.looked_at.load(Ordering::Acquire))
+            .is_some_and(|face| face.looks.met_since(seen))
         {
             return Behind::TryAgain;
         }
+        #[cfg(not(all(feature = "lease-beside-read", wz_plans)))]
+        let _ = seen;
         self.rooms
             .for_held_place(self.held_drop, at, self.wait_before_drop_us)
             .behind()

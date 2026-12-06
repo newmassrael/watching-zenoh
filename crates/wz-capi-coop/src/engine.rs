@@ -429,6 +429,9 @@ use transport::TransportState;
 // The keep-alives of a session whose config sends them beside the read.
 #[cfg(feature = "lease-beside-read")]
 mod lease_turn;
+// What a droppable publish that finds a face's send place held reads of the turn's looks.
+#[cfg(all(feature = "lease-beside-read", wz_plans))]
+mod place_looks;
 #[cfg(all(test, feature = "lease-beside-read", feature = "std"))]
 pub(crate) use lease_turn::beside_next_look;
 #[cfg(feature = "lease-beside-read")]
