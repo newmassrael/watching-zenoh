@@ -127,3 +127,9 @@ pub mod storage_replication;
 // `storage-aligner` (implies `storage-replication`).
 #[cfg(feature = "storage-aligner")]
 pub mod storage_aligner;
+
+// What the replicas of a storage say to each other, over any session: the digest a replica
+// publishes and the reading of a peer's, and (with `storage-aligner`) the alignment exchange.
+// Each host's driver is the timer, the declarations and the queries of its session around these.
+#[cfg(feature = "storage-replication")]
+pub mod replica_exchange;

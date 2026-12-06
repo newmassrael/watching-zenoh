@@ -11,7 +11,7 @@
 //! [`DigestPublisher`] spawns a task that, every `config.interval_ms`, builds
 //! the storage's current [`Digest`](wz_storage::storage_replication::Digest)
 //! ([`StorageState::replication_digest`](wz_storage::storage_state::StorageState::replication_digest)),
-//! encodes it ([`wire::encode`]),
+//! encodes it ([`wire::encode`](wz_storage::storage_replication::wire::encode)),
 //! and publishes it on the digest keyexpr. It shares the live
 //! [`crate::storage_service::StorageService`] state (via
 //! [`StorageService::shared_state`](crate::storage_service::StorageService::shared_state)),
@@ -62,10 +62,11 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
-use wz_storage::storage_backend::StorageBackend;
-use wz_storage::storage_replication::{
-    wire, zid_to_zenoh_hex, DigestDiff, JitterSequence, ReplicationConfig,
+use wz_storage::replica_exchange::{
+    digest_frame, digest_keyexpr_zid_hex, digest_subscribe_keyexpr, peer_divergence,
 };
+use wz_storage::storage_backend::StorageBackend;
+use wz_storage::storage_replication::{DigestDiff, JitterSequence, ReplicationConfig};
 use wz_storage::storage_service::SharedState;
 
 use crate::session::{
@@ -73,88 +74,6 @@ use crate::session::{
 };
 use crate::session_glue::SessionLinkActions;
 use crate::timestamp_source::{wall_clock_ntp64, wall_clock_unix_ms};
-
-/// The keyexpr a replica publishes its Digest on:
-/// `@-digest/<zid-hex>/<config-fp>`. zenoh `digest_key_expr_formatter`
-/// `@-digest/${zid:*}/${hash_configuration:*}`
-/// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
-/// @ `pub digest_key_expr_formatter:`), filled with the replica zid and the configuration
-/// fingerprint (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
-/// @ `zid = replication.zenoh_session.zid(),`).
-///
-/// Both components go through zenoh's `keformat` `set<S: Display>` (key_expr
-/// `format/mod.rs:487-493`), i.e. each is rendered via its `Display`: the zid
-/// as zenoh's `ZenohId` Display (the
-/// [`zid_to_zenoh_hex`]
-/// SSOT — LE id read as a `u128`, big-endian hex, one leading zero stripped,
-/// NOT a naive per-byte hex) and the fingerprint as the `u64`'s decimal
-/// `Display` (`Fingerprint` `Deref`s to `u64`). Using the shared SSOT keeps
-/// this byte-identical to a real zenoh's keyexpr and consistent with the
-/// aligner's `AlignmentReply::Discovery` zid encoding.
-pub fn digest_keyexpr(config: &ReplicationConfig, local_zid: &[u8]) -> String {
-    format!(
-        "@-digest/{}/{}",
-        zid_to_zenoh_hex(local_zid),
-        config.fingerprint().value()
-    )
-}
-
-/// Extract the `<zid-hex>` component from a digest keyexpr
-/// `@-digest/<zid-hex>/<config-fp>` — the inverse of [`digest_keyexpr`]'s zid
-/// slot. The subscriber identifies the diverging peer from this (the Digest
-/// payload carries no zid; only the keyexpr does), so the aligner can target
-/// that peer's aligner queryable. Returns `None` for a keyexpr that is not a
-/// well-formed digest keyexpr (wrong prefix, missing/empty component, or a
-/// trailing segment). zenoh `digest_key_expr_formatter::parse`
-/// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
-/// @ `digest_key_expr_formatter::parse(sample.key_expr())`); wz's keyexprs are plain `/`-delimited,
-/// so a split suffices.
-pub fn digest_keyexpr_zid_hex(keyexpr: &str) -> Option<&str> {
-    let (zid_hex, fp) = keyexpr.strip_prefix("@-digest/")?.split_once('/')?;
-    // The zid chunk must be canonical lowercase hex -- exactly what
-    // [`zid_to_zenoh_hex`] always emits, so a legit peer never fails this -- and
-    // the fp a single non-empty chunk. Rejecting a non-hex zid is
-    // defense-in-depth: a crafted/non-conformant peer keyexpr like
-    // `@-digest/a$*/<fp>` would otherwise splice a keyexpr WILDCARD into the
-    // aligner query keyexpr [`aligner_keyexpr_for_hex`], fanning a targeted
-    // `Diff` pull (and this replica's DigestDiff) out to many replicas instead
-    // of the one diverging peer.
-    if fp.is_empty()
-        || fp.contains('/')
-        || zid_hex.is_empty()
-        || !zid_hex.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        return None;
-    }
-    Some(zid_hex)
-}
-
-/// Builds the `(keyexpr, encoded-digest-bytes)` a publication carries, given
-/// the wall-clock NTP64 `now` (injected so the build is deterministically
-/// testable). The Hot-era upper bound is the current interval,
-/// `config.classify(now).0` (zenoh `last_elapsed_interval`,
-/// configuration.rs:116-126). Pure over the shared state: no Session, no
-/// clock — the testable core of the publication cycle, which
-/// [`DigestPublisher::spawn`] puts on the wire with `PublishOptions::put()`
-/// (`Locality::Any`, so a digest reaches remote replicas; a replica ignores
-/// its own copy via the Remote-only digest subscriber, the R7 atom — zenoh
-/// `zenoh_session.put(digest_key, ..)`,
-/// `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
-/// @ `Ok(_) => tracing::trace!("Published Digest: {digest:?}"),`).
-fn digest_frame<B: StorageBackend>(
-    state: &SharedState<B>,
-    config: &ReplicationConfig,
-    local_zid: &[u8],
-    now: u64,
-) -> (String, Vec<u8>) {
-    let hot_upper = config.classify(now).0;
-    let digest = {
-        // `&mut` since R2354: the digest is read off the storage's maintained
-        // replication log, and the first call under a configuration seeds it.
-        state.with(|st| st.replication_digest(config, hot_upper))
-    };
-    (digest_keyexpr(config, local_zid), wire::encode(&digest))
-}
 
 /// A running digest publisher bound to a [`Session`]: a spawned task that
 /// republishes this storage's Digest every `config.interval_ms`. Dropping it
@@ -350,48 +269,6 @@ impl DigestPublisher {
     }
 }
 
-/// The keyexpr a replica subscribes to for peer Digests:
-/// `@-digest/*/<config-fp>` — any source zid (`*`) but this replica's OWN
-/// configuration fingerprint, so only compatibly-configured replicas' digests
-/// are received. zenoh digest subscriber keyexpr
-/// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs` @ `zid = "*",`).
-pub fn digest_subscribe_keyexpr(config: &ReplicationConfig) -> String {
-    format!("@-digest/*/{}", config.fingerprint().value())
-}
-
-/// Process one received peer Digest: decode it, build the local digest at
-/// `now`, diff them, and hand any divergence to `on_diff` along with the peer's
-/// zid hex (`peer_zid_hex`, parsed from the digest keyexpr) so the aligner can
-/// target that peer. zenoh's `spawn_digest_subscriber` per-sample body
-/// (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
-/// @ `if let Ok(sample) = subscriber.recv_async().await {`) up to the point it queries the aligner
-/// — wz produces the [`DigestDiff`] + peer identity (the typed aligner handoff). A payload that
-/// fails to decode, or a peer on an incompatible configuration
-/// ([`Digest::diff`](wz_storage::storage_replication::Digest::diff) returns
-/// `None` on a config-fingerprint mismatch), is ignored — never fatal. Pure
-/// over the shared state: the deterministically tested core of the subscriber.
-fn handle_peer_digest<B: StorageBackend>(
-    state: &SharedState<B>,
-    config: &ReplicationConfig,
-    peer_zid_hex: &str,
-    peer_bytes: &[u8],
-    now: u64,
-    on_diff: &mut dyn FnMut(&str, DigestDiff),
-) {
-    let peer = match wire::decode(peer_bytes) {
-        Ok(peer) => peer,
-        Err(_) => return,
-    };
-    let hot_upper = config.classify(now).0;
-    let local = {
-        // `&mut` since R2354 — see `digest_frame`.
-        state.with(|st| st.replication_digest(config, hot_upper))
-    };
-    if let Some(diff) = local.diff(peer) {
-        on_diff(peer_zid_hex, diff);
-    }
-}
-
 /// A live peer-digest subscriber bound to a [`Session`]: receives peer Digests
 /// on `@-digest/*/<config-fp>` and, for each, hands a [`DigestDiff`] (plus the
 /// diverging peer's zid hex, parsed from the digest keyexpr) to the caller's
@@ -434,15 +311,13 @@ impl<R: SessionRuntime> DigestSubscriber<R> {
                 // The peer zid is the digest keyexpr's <zid-hex> component (the
                 // Digest payload carries no zid); skip a sample whose keyexpr
                 // does not parse as a digest keyexpr.
-                if let Some(peer_zid_hex) = digest_keyexpr_zid_hex(view.keyexpr) {
-                    handle_peer_digest(
-                        &state,
-                        &config,
-                        peer_zid_hex,
-                        view.payload,
-                        wall_clock_ntp64(),
-                        &mut on_diff,
-                    );
+                let Some(peer_zid_hex) = digest_keyexpr_zid_hex(view.keyexpr) else {
+                    return;
+                };
+                if let Some(diff) =
+                    peer_divergence(&state, &config, view.payload, wall_clock_ntp64())
+                {
+                    on_diff(peer_zid_hex, diff);
                 }
             },
         )?;
@@ -455,7 +330,10 @@ impl<R: SessionRuntime> DigestSubscriber<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(feature = "declare-subscriber", feature = "pubsub-allow-loop"))]
+    use wz_storage::replica_exchange::digest_keyexpr;
     use wz_storage::storage_backend::MemoryStorage;
+    #[cfg(all(feature = "declare-subscriber", feature = "pubsub-allow-loop"))]
     use wz_storage::storage_replication::wire;
     use wz_storage::storage_service::Lock;
     use wz_storage::storage_state::StorageState;
@@ -479,125 +357,13 @@ mod tests {
         Arc::new(Lock::new(st))
     }
 
-    fn state_with(keys: &[&str], now: u64) -> StorageState<MemoryStorage> {
-        use wz_session_core::sample::TimestampHint;
-        let mut st = StorageState::new(MemoryStorage::new()).unwrap();
-        for (i, key) in keys.iter().enumerate() {
-            st.process_put(
-                Some(key),
-                vec![i as u8],
-                None,
-                TimestampHint::new(now, &[0x01]).unwrap(),
-            )
-            .unwrap();
-        }
-        st
-    }
-
-    #[test]
-    fn digest_subscribe_keyexpr_is_zenoh_formatted() {
-        let config = cfg();
-        assert_eq!(
-            digest_subscribe_keyexpr(&config),
-            format!("@-digest/*/{}", config.fingerprint().value())
-        );
-    }
-
-    #[test]
-    fn handle_peer_digest_reports_a_divergent_peer() {
-        let now = wall_clock_ntp64();
-        let config = cfg();
-        let hot_upper = config.classify(now).0;
-        let mut local = state_with(&["demo/a"], now);
-        // The peer holds an extra key -> the local replica diverges from it.
-        let mut peer = state_with(&["demo/a", "demo/b"], now);
-        let peer_bytes = wire::encode(&peer.replication_digest(&config, hot_upper));
-
-        let expected = local
-            .replication_digest(&config, hot_upper)
-            .diff(peer.replication_digest(&config, hot_upper));
-        assert!(expected.is_some(), "peer has an extra key -> a diff exists");
-
-        let arc = Arc::new(Lock::new(local));
-        let mut got = None;
-        let mut got_zid = String::new();
-        handle_peer_digest(&arc, &config, "ab01", &peer_bytes, now, &mut |zid, d| {
-            got_zid = zid.to_string();
-            got = Some(d);
-        });
-        assert_eq!(got, expected);
-        assert_eq!(
-            got_zid, "ab01",
-            "the peer zid hex threads through to on_diff"
-        );
-    }
-
-    #[test]
-    fn handle_peer_digest_ignores_an_identical_peer() {
-        let now = wall_clock_ntp64();
-        let config = cfg();
-        let hot_upper = config.classify(now).0;
-        let mut local = state_with(&["demo/a"], now);
-        let peer_bytes = wire::encode(&local.replication_digest(&config, hot_upper));
-
-        let arc = Arc::new(Lock::new(local));
-        let mut called = false;
-        handle_peer_digest(&arc, &config, "ab01", &peer_bytes, now, &mut |_zid, _| {
-            called = true
-        });
-        assert!(!called, "an identical peer produces no diff");
-    }
-
-    #[test]
-    fn handle_peer_digest_ignores_a_corrupt_payload() {
-        let config = cfg();
-        let arc = Arc::new(Lock::new(state_with(&["demo/a"], wall_clock_ntp64())));
-        let mut called = false;
-        handle_peer_digest(
-            &arc,
-            &config,
-            "ab01",
-            &[0xff, 0x00, 0x01],
-            wall_clock_ntp64(),
-            &mut |_zid, _| called = true,
-        );
-        assert!(!called, "a corrupt digest payload is ignored, not fatal");
-    }
-
-    #[test]
-    fn handle_peer_digest_ignores_an_incompatible_config_peer() {
-        let now = wall_clock_ntp64();
-        let local_config = cfg();
-        // A peer on a different key_expr -> a different config fingerprint, so
-        // Digest::diff short-circuits to None and the peer is ignored.
-        let peer_config = ReplicationConfig::new("other/**", None, 20, 5, 6, 30, 250);
-        let hot_upper = peer_config.classify(now).0;
-        let peer_bytes =
-            wire::encode(&state_with(&["x/y"], now).replication_digest(&peer_config, hot_upper));
-
-        let arc = Arc::new(Lock::new(state_with(&["demo/a"], now)));
-        let mut called = false;
-        handle_peer_digest(
-            &arc,
-            &local_config,
-            "ab01",
-            &peer_bytes,
-            now,
-            &mut |_zid, _| called = true,
-        );
-        assert!(
-            !called,
-            "a peer on an incompatible configuration is ignored (config-fp mismatch)"
-        );
-    }
-
     // A live-session test that the peer-digest subscriber declares against a
     // real session on the @-digest/*/<fp> keyexpr (Remote-only). The
     // cross-session firing (a remote peer's digest -> diff -> on_diff) needs a
     // TWO-INSTANCE e2e: the subscriber is Remote-only, so a single-session
     // loopback (which is SessionLocal-origin) cannot exercise it by
-    // construction. Here the decode/diff/observer core is covered by the
-    // handle_peer_digest unit tests above; the live two-replica exchange rides
+    // construction. Here the decode/diff core is covered by the
+    // `wz_storage::replica_exchange` tests; the live two-replica exchange rides
     // the storage-aligner track's e2e (it also needs the aligner to converge).
     #[cfg(feature = "declare-subscriber")]
     #[test]
@@ -625,80 +391,6 @@ mod tests {
         assert!(
             sub.is_ok(),
             "the peer-digest subscriber declares on @-digest/*/<fp>"
-        );
-    }
-
-    #[test]
-    fn digest_keyexpr_zid_hex_extracts_the_peer_zid() {
-        let config = cfg();
-        // Round-trip: a published digest keyexpr parses back to the same zid hex
-        // (the zid renders via ZenohId Display: [0x01, 0xab] -> "ab01").
-        let ke = digest_keyexpr(&config, &[0x01, 0xab]);
-        assert_eq!(digest_keyexpr_zid_hex(&ke), Some("ab01"));
-        // Malformed keyexprs are rejected.
-        assert_eq!(digest_keyexpr_zid_hex("@-digest/ab01"), None, "missing fp");
-        assert_eq!(digest_keyexpr_zid_hex("foo/ab01/9"), None, "wrong prefix");
-        assert_eq!(digest_keyexpr_zid_hex("@-digest//9"), None, "empty zid");
-        assert_eq!(
-            digest_keyexpr_zid_hex("@-digest/ab01/9/x"),
-            None,
-            "trailing segment"
-        );
-        // Defense-in-depth: a non-hex zid chunk (a crafted/non-conformant peer
-        // splicing a keyexpr wildcard) is rejected so it cannot become a
-        // wildcard aligner query keyexpr.
-        assert_eq!(
-            digest_keyexpr_zid_hex("@-digest/a$*/9"),
-            None,
-            "wildcard zid chunk rejected"
-        );
-        assert_eq!(
-            digest_keyexpr_zid_hex("@-digest/**/9"),
-            None,
-            "wildcard zid chunk rejected"
-        );
-        assert_eq!(
-            digest_keyexpr_zid_hex("@-digest/ZZ/9"),
-            None,
-            "non-hex zid rejected"
-        );
-    }
-
-    #[test]
-    fn digest_keyexpr_is_zenoh_formatted() {
-        let config = cfg();
-        // The zid renders via zenoh's ZenohId Display (LE -> u128 -> big-endian
-        // hex), so [0x01, 0xab] -> u128 0xab01 -> "ab01" -- NOT a per-byte
-        // "01ab". This is what a real zenoh keformat produces.
-        let ke = digest_keyexpr(&config, &[0x01, 0xab]);
-        assert_eq!(
-            ke,
-            format!("@-digest/ab01/{}", config.fingerprint().value())
-        );
-    }
-
-    #[test]
-    fn digest_frame_carries_the_current_digest_and_keyexpr() {
-        let config = cfg();
-        let zid = wz_session_core::session_zid::SessionZid::from([0x01]);
-        let now = wall_clock_ntp64();
-        let state = put_state(now);
-
-        let (keyexpr, bytes) = digest_frame(&state, &config, &zid, now);
-
-        assert_eq!(keyexpr, digest_keyexpr(&config, &zid));
-        // The bytes decode to exactly the state's digest at this hot bound.
-        let hot_upper = config.classify(now).0;
-        let expected = state.with(|st| st.replication_digest(&config, hot_upper));
-        assert_eq!(wire::decode(&bytes), Ok(expected));
-        // The put landed, so the digest is non-empty.
-        let decoded = wire::decode(&bytes).unwrap();
-        assert_eq!(decoded.configuration_fingerprint(), config.fingerprint());
-        assert!(
-            !decoded.hot_era_fingerprints().is_empty()
-                || decoded.cold_era_fingerprint() != Default::default()
-                || !decoded.warm_era_fingerprints().is_empty(),
-            "a stored key produces a non-empty digest"
         );
     }
 
