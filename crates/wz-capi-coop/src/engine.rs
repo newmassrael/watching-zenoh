@@ -2520,6 +2520,12 @@ pub struct CoopEngine<
     /// it not once; written before the step reads which faces are up, under that lock, so a link
     /// either is among them or is brought up after the write and reads it.
     batching: AtomicBool,
+    /// The wake of the thread that writes what the session's paced sends hold, while it paces
+    /// them (`CoopEngine::pace_all`): a link the read brings up while it is set is paced with it,
+    /// as one brought up in the program's batch window opens its window. Written before the faces
+    /// that are up are read, for the reason `batching` is.
+    #[cfg(feature = "tx-paced-batching")]
+    pace: std::sync::Mutex<Option<core::task::Waker>>,
     /// The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, held here
     /// off the session's lock: a thread that causes the session work off that lock (a group's send
     /// that left the group due, `CoopEngine::group_sent`) rings it once it wrote the due, and so
@@ -7441,6 +7447,17 @@ fn counts_own(plane: FilterPlane, count_local: bool, policy: &SessionPolicy) -> 
     delivers_locally && count_local
 }
 
+/// Pace the sends of the link of `actions` with the thread `wake` wakes, or stop pacing them:
+/// whether they are paced now. Out of line, for the reason [`batch_link`] is.
+#[cfg(feature = "tx-paced-batching")]
+#[inline(never)]
+fn pace_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    wake: Option<&core::task::Waker>,
+) -> bool {
+    actions.pace_batching(wake.cloned())
+}
+
 /// Whether the batch window of the link of `actions` took `step`. Out of line, so the walk over
 /// the links that asks each is one loop: with the step's match inlined in it, the compiler writes
 /// the walk out once per step.
@@ -12247,6 +12264,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             addr_of_mut!((*at).groups_rest_owed).write(AtomicBool::new(false));
             addr_of_mut!((*at).batching).write(AtomicBool::new(false));
+            #[cfg(feature = "tx-paced-batching")]
+            addr_of_mut!((*at).pace).write(std::sync::Mutex::new(None));
             addr_of_mut!((*at).rooms).write(rooms);
             addr_of_mut!((*at).wait_before_drop_us).write(wait_before_drop_us);
             addr_of_mut!((*at).held_drop).write(held_drop);
@@ -12358,6 +12377,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                     groups_rest_owed: _,
                 batching: _,
+                #[cfg(feature = "tx-paced-batching")]
+                    pace: _,
                 core: _,
                 rooms: _,
                 wait_before_drop_us: _,
@@ -19528,6 +19549,75 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "group"))]
             let groups = 0;
             links.saturating_add(groups)
+        }
+    }
+
+    /// Pace the sends of every face that is up, and of each the read brings up after, with the
+    /// thread `wake` wakes (`Some`), or stop pacing them (`None`), each face writing what it
+    /// held (`SessionLinkActions::pace_batching`): how many faces are paced now. What the thread
+    /// that sends the session's keep-alives beside its read calls as it starts its turns and as it
+    /// ends them ([`LeaseTask`]), so a face is paced only while a thread writes what it holds. A
+    /// session whose queue does not batch paces none.
+    #[cfg(feature = "tx-paced-batching")]
+    pub fn pace_all(&self, wake: Option<core::task::Waker>) -> usize {
+        // Before the faces that are up are read, as `Self::batch_all` writes its window.
+        *self
+            .pace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = wake.clone();
+        let wake = wake.as_ref();
+        #[cfg(wz_face_places)]
+        {
+            let mut paced = 0usize;
+            if self.direct.any_awake() {
+                let Some(core) = self.live() else {
+                    return 0;
+                };
+                let take = self.mark_faces_up(&core.0, Reach::every());
+                drop(core);
+                let _ = self.on_face_legs(
+                    false,
+                    take,
+                    None,
+                    &mut |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
+                        if tx
+                            .alone_wire()
+                            .is_some_and(|wire| pace_link::<C, SinkOf<L>>(&wire.actions, wake))
+                        {
+                            paced = paced.saturating_add(1);
+                        }
+                        Ok(0)
+                    },
+                );
+            }
+            paced
+        }
+        #[cfg(not(wz_face_places))]
+        {
+            self.live_on_link(|core, tx| {
+                core.up_wires_at()
+                    .filter(|(_, wire)| {
+                        send_through(wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                            pace_link(actions, wake)
+                        }) == Some(true)
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+        }
+    }
+
+    /// Pace the sends of a link the read brings up as the faces that are up are paced
+    /// ([`Self::pace_all`]), if they are.
+    #[cfg(feature = "tx-paced-batching")]
+    fn pace_brought_up<D: ?Sized + DynSink>(&self, actions: &LinkActions<C, D>) {
+        let wake = self
+            .pace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if wake.is_some() {
+            pace_link(actions, wake.as_ref());
         }
     }
 

@@ -1355,6 +1355,13 @@
 "wz-capi-coop:tests::lease_turn:::9baef017 lease-beside-read" = ""
 "wz-capi-coop:tests::lease_turn:::9baef017 open-plan" = ""
 
+# Paced sends of the cooperative engine (`tx-paced-batching`, which brings `lease-beside-read`):
+# a burst held in one frame and written by the keep-alive turn, and a put after the peer spoke
+# written at once. `open-plan` as the lease turn's leg above.
+"wz-capi-coop:tests::lease_turn::paced:::fbad08ae" = "wz-capi-coop|hook|tests::lease_turn::paced::|"
+"wz-capi-coop:tests::lease_turn::paced:::fbad08ae open-plan" = ""
+"wz-capi-coop:tests::lease_turn::paced:::fbad08ae tx-paced-batching" = ""
+
 # What a connectivity reader is told of one link (`link-facts`): two ends over loopback, each
 # stepped by its read task (`tests::link_facts::`, which the listening end needs `listen` for).
 "wz-capi-coop:tests::link_facts:::dd3f2373" = "wz-capi-coop|hook|tests::link_facts::|"

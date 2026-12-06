@@ -214,6 +214,14 @@ threads = []
 # as upstream zenoh's transmit task sends them apart from the task that calls the callbacks. Off,
 # which is zenoh-pico's one executor, the read sends them and the type the config holds has no value.
 lease-beside-read = ["threads"]
+# `tx-paced-batching`: while the thread of `lease-beside-read` runs (`LeaseTask`), a session's sends
+# are paced (`CoopEngine::pace_all`, `wz-session-core`'s feature of the same name): a stream of
+# puts fills one frame per face while its link wrote within a quiet floor and leaves in one send,
+# and the thread writes the last of a burst at the batching time limit, as upstream's pipeline
+# batches what its producers stage while its writer is busy. A put after a quiet line, or after
+# the peer spoke, leaves at once. Off, which is zenoh-pico's one executor, each put is written as
+# it is made.
+tx-paced-batching = ["lease-beside-read", "std", "wz-session-core/tx-paced-batching"]
 # `concurrent-reads`: reads of one session from several threads at once (a program's read beside the
 # read task, or several program threads), which lead and follow each other on the reader's seat
 # (`src/engine/leader_seat.rs`): the read in the seat waits on every face no other read steps,

@@ -3,7 +3,8 @@
 
 //! The keep-alives of a session sent beside its read (`CoopEngine::lease_turn`): a turn with no
 //! read at all sends the KeepAlive of each tick the line was silent in, once, and a session whose
-//! config leaves its keep-alives to the read, or that is closed, refuses the turn.
+//! config leaves its keep-alives to the read, or that is closed, refuses the turn. Where the sends
+//! are paced (`tx-paced-batching`), the turn writes what a face held at the batching time limit.
 
 use wz_capi_port::SessionDrive;
 
@@ -73,4 +74,189 @@ fn a_session_whose_read_sends_its_keep_alives_refuses_a_lease_turn() {
         assert_eq!(engine.lease_turn(), Err(LeaseTurnRefused::InRead));
         assert_eq!(sim.addressed_to(STAND_IN_AT), before, "nothing was sent");
     });
+}
+
+/// Paced sends (`CoopEngine::pace_all`) on a client of a datagram stand-in, the session's clock
+/// standing still between the puts of a burst, so every put after the first is inside the quiet
+/// floor. The datagrams the session addresses to the stand-in are its writes.
+#[cfg(feature = "tx-paced-batching")]
+mod paced {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::Arc;
+    use std::task::{Wake, Waker};
+
+    use wz_capi_port::WireKey;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+
+    use super::super::sim::{each_seed, Sim, SimEngine, STAND_IN_AT};
+    use super::super::CatchAll;
+    use super::LEASE_MS;
+    use crate::{CoopConfig, EngineHold, LeaseBesideRead};
+
+    /// The key every put of these tests is on.
+    const KEY: &str = "demo/paced";
+
+    /// The wakes of the thread beside the read, counted.
+    struct Wakes(AtomicUsize);
+
+    impl Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, SeqCst);
+        }
+    }
+
+    /// A client that sends its keep-alives beside its read, brought up with the stand-in, and the
+    /// batching time limit of its queue.
+    fn open(sim: &Sim) -> (EngineHold<SimEngine>, u64) {
+        let config = CoopConfig {
+            lease_ms: LEASE_MS,
+            lease_beside_read: Some(LeaseBesideRead),
+            ..sim.config()
+        };
+        let limit_us = config.tx_queue.batching_time_limit_us;
+        let engine = sim.open(config);
+        sim.rest(&engine);
+        (engine, limit_us)
+    }
+
+    /// Pace `engine`'s sends, woken through a new count of wakes: the count.
+    fn pace(engine: &EngineHold<SimEngine>) -> Arc<Wakes> {
+        let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
+        assert_eq!(
+            engine.pace_all(Some(Waker::from(wakes.clone()))),
+            1,
+            "the one face is paced"
+        );
+        wakes
+    }
+
+    /// The payload of the `n`th put.
+    fn payload(n: usize) -> Vec<u8> {
+        format!("paced {n}").into_bytes()
+    }
+
+    /// The `n`th put on [`KEY`], which the session sends.
+    fn put(engine: &EngineHold<SimEngine>, n: usize) {
+        let remote = PublishOptions::put().with_locality(Locality::Remote);
+        engine
+            .publish_on_wire_all(KEY, &WireKey::literal(), &payload(n), &remote)
+            .expect("the put is sent");
+    }
+
+    /// CONTROL first: before the session is paced, each put of a burst made at one instant is a
+    /// datagram of its own. Paced, the first put of the next burst leaves at once and the rest
+    /// stay in its frame, the thread beside the read woken once; a turn before the batching time
+    /// limit writes none of them and owes the next turn within it, the turn past it writes them
+    /// in one datagram, and the stand-in receives every put once, in order. Stopping the pacing
+    /// leaves each put a datagram again. Turned red by a paced put written inside the floor, by a
+    /// face the pacing does not reach, by a turn that leaves the held tail, or by a put lost or
+    /// reordered in the hold.
+    #[test]
+    fn a_paced_burst_leaves_in_two_writes_and_arrives_whole() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::Held);
+            let (engine, limit_us) = open(&sim);
+            let before = sim.addressed_to(STAND_IN_AT);
+            for n in 0..3 {
+                put(&engine, n);
+            }
+            assert_eq!(
+                sim.addressed_to(STAND_IN_AT) - before,
+                3,
+                "CONTROL: a datagram a put"
+            );
+            let wakes = pace(&engine);
+            sim.advance_ms(1);
+            let before = sim.addressed_to(STAND_IN_AT);
+            for n in 3..8 {
+                put(&engine, n);
+            }
+            assert_eq!(
+                sim.addressed_to(STAND_IN_AT) - before,
+                1,
+                "the first put of the burst leaves, the four after it are held"
+            );
+            assert_eq!(wakes.0.load(SeqCst), 1, "woken once, where the hold began");
+            let turn = engine.lease_turn().expect("the session is open");
+            let mut keep_alives = turn.sent;
+            assert!(
+                (1..=limit_us).contains(&turn.next_in_us),
+                "the next turn is owed within the limit: {}",
+                turn.next_in_us
+            );
+            assert_eq!(
+                sim.addressed_to(STAND_IN_AT) - before - keep_alives,
+                1,
+                "nothing is written before the limit"
+            );
+            sim.advance_ms(limit_us.div_ceil(1_000));
+            let turn = engine.lease_turn().expect("the session is open");
+            keep_alives += turn.sent;
+            assert_eq!(
+                sim.addressed_to(STAND_IN_AT) - before - keep_alives,
+                2,
+                "the turn past the limit wrote the four in one datagram"
+            );
+            sim.rest(&engine);
+            let received: Vec<Vec<u8>> = router.seen(|seen| {
+                seen.samples
+                    .iter()
+                    .filter(|(key, _)| key == KEY)
+                    .map(|(_, value)| value.clone())
+                    .collect()
+            });
+            assert_eq!(received, (0..8).map(payload).collect::<Vec<_>>());
+            assert_eq!(engine.pace_all(None), 0, "no face is paced");
+            let before = sim.addressed_to(STAND_IN_AT);
+            put(&engine, 8);
+            put(&engine, 9);
+            assert_eq!(
+                sim.addressed_to(STAND_IN_AT) - before,
+                2,
+                "unpaced again: a datagram a put"
+            );
+        });
+    }
+
+    /// A put after the peer spoke leaves at once, inside the quiet floor, with what was held: a
+    /// turn of a conversation, which pacing never holds back, so a round trip is not slowed by
+    /// it. CONTROL: the put before the peer spoke is held. Turned red by a pacing that reads the
+    /// floor alone.
+    #[test]
+    fn a_paced_put_after_the_peer_spoke_leaves_at_once() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::Held);
+            let (engine, _) = open(&sim);
+            let _wakes = pace(&engine);
+            sim.advance_ms(1);
+            let before = sim.addressed_to(STAND_IN_AT);
+            put(&engine, 0);
+            put(&engine, 1);
+            assert_eq!(
+                sim.addressed_to(STAND_IN_AT) - before,
+                1,
+                "CONTROL: nothing heard, the second put is held"
+            );
+            router.push("demo/answer", b"answer");
+            sim.rest(&engine);
+            let before = sim.addressed_to(STAND_IN_AT);
+            put(&engine, 2);
+            assert_eq!(
+                sim.addressed_to(STAND_IN_AT) - before,
+                1,
+                "heard since the write: the held put and this one leave at once"
+            );
+            sim.rest(&engine);
+            let received =
+                router.seen(|seen| seen.samples.iter().filter(|(key, _)| key == KEY).count());
+            assert_eq!(received, 3, "every put arrived");
+        });
+    }
 }

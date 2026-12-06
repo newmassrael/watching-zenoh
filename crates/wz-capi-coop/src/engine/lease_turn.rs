@@ -18,6 +18,10 @@
 //! tick ends once whichever of the two reaches it first, so a keep-alive is sent once for a silent
 //! tick, and none for a tick the line spoke in. The peers' lease is judged by the read alone: what a
 //! peer sent while a callback blocked waits in the link until the read reads it.
+//!
+//! Where the session's sends are paced (`tx-paced-batching`, `CoopEngine::pace_all`), the turn
+//! also writes what each face held for the batching time limit, through the same send place, and
+//! owes the next turn by the soonest hold it left.
 
 use core::cell::Cell;
 
@@ -38,6 +42,10 @@ pub struct LeaseTurn {
     /// is owed. With no face up, one tick of the session's own lease, so a link that comes up
     /// meanwhile is reached by the turn before its first tick ends.
     pub next_in_ms: u64,
+    /// How long until the next turn is owed, in microseconds: [`Self::next_in_ms`], at least one
+    /// millisecond, or sooner where a face's paced sends hold a frame this turn did not write yet
+    /// (`tx-paced-batching`), which a turn writes at the batching time limit.
+    pub next_in_us: u64,
 }
 
 /// Why a turn of the keep-alives was not made.
@@ -52,11 +60,14 @@ pub enum LeaseTurnRefused {
 }
 
 /// The judge of each face's keep-alive at one reading of the session's clock, as the operation's
-/// own message: the faces it sent on and the earliest tick it read.
+/// own message: the faces it sent on and the earliest tick it read, and the soonest a face's paced
+/// sends owe the next turn.
 struct OnLease {
     now_ms: Cell<u64>,
     sent: Cell<usize>,
     due_ms: Cell<u64>,
+    #[cfg(feature = "tx-paced-batching")]
+    paced_in_us: Cell<u64>,
 }
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OnLease {
@@ -72,6 +83,12 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OnLease {
         // answer, and a turn owed at it would come round at once.
         if let Some(at) = keepalive_wake_deadline(actions).filter(|&at| at > now_ms) {
             self.due_ms.set(self.due_ms.get().min(at));
+        }
+        // What the face's paced sends held for the batching time limit leaves on this thread, as
+        // upstream's transmit task writes a batch held past it.
+        #[cfg(feature = "tx-paced-batching")]
+        if let Some(in_us) = actions.flush_paced() {
+            self.paced_in_us.set(self.paced_in_us.get().min(in_us));
         }
         true
     }
@@ -90,6 +107,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             now_ms: Cell::new(0),
             sent: Cell::new(0),
             due_ms: Cell::new(u64::MAX),
+            #[cfg(feature = "tx-paced-batching")]
+            paced_in_us: Cell::new(u64::MAX),
         };
         let decided = self
             .planned_with(Some(&lease), |core, legs| {
@@ -114,9 +133,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             u64::MAX => tick_ms,
             due_ms => due_ms.saturating_sub(now_ms).min(tick_ms),
         };
+        let next_in_us = next_in_ms.max(1).saturating_mul(1_000);
+        #[cfg(feature = "tx-paced-batching")]
+        let next_in_us = next_in_us.min(lease.paced_in_us.get().max(1));
         Ok(LeaseTurn {
             sent: lease.sent.get(),
             next_in_ms,
+            next_in_us,
         })
     }
 }

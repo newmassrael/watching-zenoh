@@ -68,6 +68,8 @@ engine-coop = [
     "wz-capi-coop/open-plan",
     "wz-capi-coop/runtime-plan",
     "wz-capi-coop/lease-beside-read",
+    # Its sends are paced while the keep-alive thread runs, as zenoh's pipeline batches a stream.
+    "wz-capi-coop/tx-paced-batching",
     "wz-capi-coop/listen",
     # zenoh's routing namespace: what the session sends goes out under it, what a node sends
     # outside it is dropped, and the program's keys stay bare, as upstream's face decorator does

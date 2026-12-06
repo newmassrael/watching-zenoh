@@ -4946,6 +4946,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if self.engine.batching.load(Ordering::SeqCst) {
                 super::batch_link(&*records.actions, BatchStep::Start);
             }
+            // So are its sends paced while the faces that are up are.
+            #[cfg(feature = "tx-paced-batching")]
+            self.engine.pace_brought_up(&*records.actions);
             self.half
                 .bring_up_with(state, at, now_us, records.up_facts());
         }
