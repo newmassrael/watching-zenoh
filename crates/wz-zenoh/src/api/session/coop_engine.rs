@@ -47,6 +47,8 @@ mod host {
     type Counted = wz_runtime_posix::links::PosixStreamLinks<wz_capi_coop::LinkCount>;
     pub(super) type Links = <Counted as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::PosixClock;
+    /// The host's datagram socket a scout asks and listens on.
+    pub(super) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
 
     /// Links bound on every IPv4 interface of the host; a dial to an IPv6 locator binds the
     /// unspecified IPv6 address, so both families are reached.
@@ -84,6 +86,8 @@ mod host {
     type Counted = wz_runtime_posix::windows::links::WindowsStreamLinks<wz_capi_coop::LinkCount>;
     pub(super) type Links = <Counted as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::windows::WindowsClock;
+    /// The host's datagram socket a scout asks and listens on.
+    pub(super) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
 
     /// See the POSIX host's.
     pub(super) fn links() -> Links {
@@ -452,6 +456,131 @@ pub(super) fn not_carried(what: &str) -> zenoh_result::Error {
     zerror!("the cooperative engine does not carry {what} for this session").into()
 }
 
+/// Start a scout for the roles `what` names, on the group, the interfaces and the hop limit the
+/// configuration states and nothing else of it, handing each Hello to `callback` as it arrives,
+/// until what this returns is dropped: upstream's scout, which asks again in windows that double
+/// and hands every answer on (`zenoh/src/api/scouting.rs` @
+/// `let scout = Runtime::scout(&sockets, what, &addr, move |hello| {`), run on a thread of its own
+/// where upstream runs a task. A Hello that names no role or an id of no length is left out, and so
+/// is a locator that does not parse, as the tokio engine's scout leaves them out.
+pub(super) fn start_scout(
+    what: zenoh_protocol::core::WhatAmIMatcher,
+    config: &Config,
+    callback: crate::api::handlers::Callback<zenoh_config::wrappers::Hello>,
+) -> ZResult<Box<dyn Send>> {
+    use wz_open_plan::scouting_plan::ScoutingPlan;
+    use wz_open_plan::zenoh_config::ZenohNodeConfig;
+
+    let expanded = config.0.clone().expanded();
+    // Upstream's scout asks nothing of the node it would be, so the document is read as a peer's,
+    // which changes nothing the scout reads.
+    let document = open_document::document_of(
+        &expanded,
+        open_document::role_of(WhatAmI::Peer),
+        &expanded.id(),
+    )?;
+    let node = ZenohNodeConfig::from_json5(&document.to_string())
+        .map_err(|error| zerror!("the configuration cannot be scouted with: {error:?}"))?
+        .config;
+    let asked = [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client]
+        .into_iter()
+        .filter(|role| what.matches(*role))
+        .fold(0u8, |bits, role| bits | role as u8);
+    let plan = ScoutingPlan::for_scout(&node, asked)
+        .map_err(|error| zerror!("the configuration cannot be scouted with: {error:?}"))?;
+    // The scout's snapshot, resolved from its configuration as an open resolves one.
+    let policy = config.resolve_policies()?.policy;
+    // A scout runs until it is dropped: its budget never passes.
+    let ask = wz_capi_port::ScoutAsk::under(
+        (plan.group, plan.port),
+        plan.what(),
+        None,
+        u64::MAX,
+        &policy,
+    );
+    let loopback = policy.multicast_loopback();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = std::sync::Arc::clone(&stop);
+    let thread = std::thread::Builder::new()
+        .name("wz-scout".to_owned())
+        .spawn(move || {
+            let sockets = wz_capi_coop::scout::AskSockets {
+                interface: plan.interface.as_deref(),
+                ttl: plan.ttl,
+                loopback,
+            };
+            let mut buffer = vec![0u8; SCOUT_DATAGRAM_BYTES];
+            wz_capi_coop::scout::survey_until::<host::Multicast, _>(
+                &host::clock(),
+                ask,
+                sockets,
+                &mut buffer,
+                |hello| {
+                    if let Some(hello) = hello_of(hello) {
+                        callback.call(hello);
+                    }
+                    true
+                },
+                &|| stopped.load(std::sync::atomic::Ordering::Acquire),
+            );
+        })
+        .map_err(|error| zerror!("the scout cannot be started: {error}"))?;
+    Ok(Box::new(ScoutThread {
+        stop,
+        thread: Some(thread),
+    }))
+}
+
+/// The bytes a scout reads each datagram into: the most one UDP datagram carries.
+const SCOUT_DATAGRAM_BYTES: usize = 65_535;
+
+/// A Hello as this crate tells it, or `None` for one that names no role or an id of no length.
+fn hello_of(
+    hello: &wz_session_core::scouting_host::ScoutedHello,
+) -> Option<zenoh_config::wrappers::Hello> {
+    use zenoh_protocol::core::{Locator, ZenohIdProto};
+    use zenoh_protocol::scouting::HelloProto;
+
+    let whatami = match hello.whatami.map(|role| role.to_api()) {
+        Some(1) => WhatAmI::Router,
+        Some(2) => WhatAmI::Peer,
+        Some(4) => WhatAmI::Client,
+        _ => return None,
+    };
+    let zid = ZenohIdProto::try_from(hello.zid.as_slice()).ok()?;
+    let locators = hello
+        .locators
+        .iter()
+        .filter_map(|text| Locator::try_from(text.as_str()).ok())
+        .collect();
+    Some(
+        HelloProto {
+            version: hello.version,
+            whatami,
+            zid,
+            locators,
+        }
+        .into(),
+    )
+}
+
+/// A scout's thread, stopped and waited for as it is dropped, so nothing reaches the callback
+/// after: upstream's scout ends its task as it is dropped.
+struct ScoutThread {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for ScoutThread {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            // A callback that panicked ended the thread already; there is nothing more to stop.
+            let _ = thread.join();
+        }
+    }
+}
+
 /// An open that was carried out and failed: in upstream's words where the session was only to
 /// dial and reached none of its endpoints, and by the engine's refusal otherwise.
 fn open_error(error: OpenError, dialled: Option<String>) -> zenoh_result::Error {
@@ -533,10 +662,9 @@ mod tests {
         assert!(dialler.is_closed() && listener.is_closed());
     }
 
-    /// What the engine does not run is refused by name and opens nothing: the router role, and a
-    /// namespace, which a build of the engine without its decorator reads and does not apply.
+    /// What the engine does not run is refused by name and opens nothing: the router role.
     #[test]
-    fn a_role_or_a_key_the_engine_does_not_carry_is_refused_by_name() {
+    fn a_role_the_engine_does_not_carry_is_refused_by_name() {
         let router = Config::from_json5(
             r#"{ mode: "router", listen: { endpoints: ["tcp/127.0.0.1:0"] },
                  scouting: { multicast: { enabled: false } } }"#,
@@ -549,15 +677,49 @@ mod tests {
             refused.to_string().contains("`mode` = \"router\""),
             "{refused}"
         );
-        let namespaced = Config::from_json5(
-            r#"{ mode: "peer", namespace: "lab", listen: { endpoints: ["tcp/127.0.0.1:0"] },
-                 scouting: { multicast: { enabled: false } } }"#,
+    }
+
+    /// A session with a namespace sends what it puts under it and hears what arrives under it with
+    /// the namespace taken off, its program's keys bare, as upstream's session does through the
+    /// decorator its runtime sets on each face (`zenoh/src/net/runtime/mod.rs` @
+    /// `(face.state.id, Arc::new(Namespace::new(ns.clone(), face)))`). Turned red by a build
+    /// without the decorator (the open is refused) or one that sends the program's key as it is.
+    #[test]
+    fn a_namespace_prefixes_what_the_session_sends_and_strips_what_it_hears() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let plain = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let namespaced = crate::open(
+            Config::from_json5(&format!(
+                r#"{{ mode: "peer", namespace: "lab",
+                      connect: {{ endpoints: [{endpoint}] }},
+                      scouting: {{ multicast: {{ enabled: false }} }} }}"#
+            ))
+            .expect("a configuration zenoh reads"),
         )
-        .expect("a configuration zenoh reads");
-        let Err(refused) = crate::open(namespaced).wait() else {
-            panic!("a namespace is refused");
-        };
-        assert!(refused.to_string().contains("namespace"), "{refused}");
+        .wait()
+        .expect("a session with a namespace opens");
+        let (callback, received) = heard();
+        let _outside = plain
+            .declare_subscriber("lab/coop/ns")
+            .callback(callback)
+            .wait()
+            .expect("declares");
+        assert_eq!(
+            put_until_heard(&namespaced, "coop/ns", "in", &received).as_deref(),
+            Some("lab/coop/ns Put in")
+        );
+        let (callback, received) = heard();
+        let _inside = namespaced
+            .declare_subscriber("coop/back")
+            .callback(callback)
+            .wait()
+            .expect("declares");
+        assert_eq!(
+            put_until_heard(&plain, "lab/coop/back", "out", &received).as_deref(),
+            Some("coop/back Put out")
+        );
     }
 
     /// An entity the engine does not carry for this crate yet is refused by its kind, on a session

@@ -8,7 +8,7 @@
 //! recorded, never from a while of the wall clock.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -689,6 +689,7 @@ fn a_survey_asks_each_window_and_lends_each_hello_as_it_arrives() {
             lent.push((hello.zid[0], PosixClock.now_us()));
             true
         },
+        None,
     );
     let after = PosixClock.now_us();
 
@@ -729,6 +730,7 @@ fn a_survey_with_no_socket_waits_out_its_budget() {
             lent += 1;
             true
         },
+        None,
     );
     let after = PosixClock.now_us();
 
@@ -764,10 +766,51 @@ fn a_survey_ends_when_its_hand_off_declines() {
             lent.push(hello.zid[0]);
             false
         },
+        None,
     );
 
     assert_eq!(lent, [0x11], "nothing is lent after the decline");
     assert_eq!(responder.scouts(), 1, "no Scout after the decline");
+}
+
+/// A survey stopped from outside ends at the stop and hands nothing on after it: stopped as the
+/// first Hello is handed on, it asks no second Scout and its budget, far past the first window,
+/// never runs out. Turned red by a survey that does not read its stop (it runs its whole budget,
+/// asking each window, and hands each answer on) or reads it only once a window ends.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn a_survey_ends_once_it_is_stopped_and_hands_nothing_on_after() {
+    // An IPv6 group named by the loopback's address, which stands in for the group, as the survey
+    // of an IPv6 group below asks.
+    let responder = Responder::start_at(
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+        vec![
+            hello_datagram(1, &[0x44; 4], &["tcp/[::1]:7447"]),
+            hello_datagram(1, &[0x45; 4], &["tcp/[::1]:7448"]),
+        ],
+    );
+    let sockets = AskSockets {
+        interface: Some("::1"),
+        ttl: None,
+        loopback: MulticastLoopback::OsDefault,
+    };
+    let stop = AtomicBool::new(false);
+    let mut lent = Vec::new();
+    survey_until::<PosixUdpSocket, _>(
+        &PosixClock,
+        ask(responder.at, None, 5_000),
+        sockets,
+        &mut vec![0u8; 65_507],
+        |hello| {
+            lent.push(hello.zid[0]);
+            stop.store(true, Ordering::Relaxed);
+            true
+        },
+        &|| stop.load(Ordering::Relaxed),
+    );
+
+    assert_eq!(lent, [0x44], "nothing is handed on after the stop");
+    assert_eq!(responder.scouts(), 1, "no Scout after the stop");
 }
 
 /// A survey asks by the interfaces it found of its group's family and, where it found none, by
@@ -872,6 +915,7 @@ fn a_survey_asks_an_ipv6_group_by_the_interface_named_by_its_address() {
             lent.push(hello.zid[0]);
             true
         },
+        None,
     );
     assert_eq!(lent, [0x66]);
     assert_eq!(responder.scouts(), 1);

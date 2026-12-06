@@ -6257,8 +6257,18 @@ pub(crate) fn start_scout(
     tokio_engine::start_scout(what, config, callback)
 }
 
+/// Start a scout on the cooperative engine, as [`start_scout`] does on the tokio one.
+#[cfg(wz_engine_coop)]
+pub(crate) fn start_scout(
+    what: zenoh_protocol::core::WhatAmIMatcher,
+    config: &crate::api::config::Config,
+    callback: Callback<zenoh_config::wrappers::Hello>,
+) -> ZResult<Box<dyn Send>> {
+    coop_engine::start_scout(what, config, callback)
+}
+
 /// A build that selects no engine has none to scout with, and says so as its open does.
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(not(wz_engine))]
 pub(crate) fn start_scout(
     _what: zenoh_protocol::core::WhatAmIMatcher,
     _config: &crate::api::config::Config,

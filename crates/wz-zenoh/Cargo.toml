@@ -60,8 +60,8 @@ engine-tokio = ["dep:wz-capi-core", "dep:wz-capi-port", "dep:wz-open-plan", "dep
 # The cooperative engine (`wz-capi-coop`) over the host's sockets and clock (`wz-runtime-posix`),
 # driven by a read task and a keep-alive thread of its own. It opens from the configuration through
 # the engine's factory of the open plan, as a peer that listens or a client or a peer that dials; what
-# it does not carry yet (the router role, a namespace, shared memory, the entities of later slices) is
-# refused by name when it is asked for. Its limits are zenoh's where the document states them
+# it does not carry yet (the router role, shared memory, the entities of later slices) is refused by
+# name when it is asked for. Its limits are zenoh's where the document states them
 # (`wz-session-core/limits-zenoh`), so the default document's batch opens.
 engine-coop = [
     "dep:wz-capi-coop",
@@ -69,6 +69,13 @@ engine-coop = [
     "wz-capi-coop/runtime-plan",
     "wz-capi-coop/lease-beside-read",
     "wz-capi-coop/listen",
+    # zenoh's routing namespace: what the session sends goes out under it, what a node sends
+    # outside it is dropped, and the program's keys stay bare, as upstream's face decorator does
+    # (`zenoh/src/net/routing/namespace.rs`).
+    "wz-capi-coop/routing-namespace",
+    # `zenoh::scout` (`scout-survey`, which this implies), and a peer's answer to the Scouts of
+    # its group, as upstream's node answers under `scouting/multicast/listen`.
+    "wz-capi-coop/scout-answer",
     # A session's own publications reach its own subscribers, as upstream's do, and a peer answers
     # the subscriber Interest a client of it asks, as upstream's peer does.
     "wz-capi-coop/local-subscriber",
