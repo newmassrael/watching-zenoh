@@ -98,6 +98,15 @@ engine-coop = [
     # The node's clock the roles `timestamping/enabled` names stamp with, built by the open as
     # upstream's runtime builds its HLC and lent as the session's (`Session::hlc`).
     "wz-capi-coop/timestamping",
+    # A listen locator the open need not wait for tried once and listened on again behind the
+    # open, a peer that states nothing to open starting alone, and a connection that arrives past
+    # `accept_pending` handshakes closed at once, as upstream's runtime does: the session's
+    # `listen-in-background` and `accept-pending-close` policies, which the zenoh original turns
+    # on (`deploy/wz-config.toml`).
+    "wz-capi-coop/listen-in-background",
+    "wz-session-core/carries-listen-in-background",
+    "wz-capi-coop/accept-pending-close",
+    "wz-session-core/carries-accept-pending-close",
     "dep:wz-capi-port",
     "dep:wz-open-plan",
     "dep:wz-runtime-posix",
