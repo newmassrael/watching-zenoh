@@ -1482,7 +1482,9 @@ impl<E: Copy> FirstError<E> {
         }
     }
 
-    /// Keep `error`, unless a failure is kept already.
+    /// Keep `error`, unless a failure is kept already. Out of line: every way a link ends comes
+    /// here, one body for all of them.
+    #[inline(never)]
     fn set(&self, error: E) {
         if self
             .state
@@ -2075,14 +2077,13 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             #[cfg(not(feature = "quic"))]
             let written = self.socket.write(rest);
             match written {
-                Ok(taken) if taken < want => {
+                Ok(taken) => {
                     tx.took(taken);
-                    front.from = front.from.saturating_add(taken);
-                    tx.owed().set(Some(front));
-                    return false;
-                }
-                Ok(_) => {
-                    tx.took(want);
+                    if taken < want {
+                        front.from = front.from.saturating_add(taken);
+                        tx.owed().set(Some(front));
+                        return false;
+                    }
                     tx.owed().set(None);
                     tx.region().release(front.slot);
                 }
@@ -2099,11 +2100,11 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     #[inline(never)]
     fn drop_owed(&self, tx: &TxHold<'_, C>) {
         tx.last().set(None);
-        for owed in [tx.owed().take(), tx.waiting().take()]
-            .into_iter()
-            .flatten()
-        {
+        if let Some(owed) = tx.owed().take() {
             tx.region().release(owed.slot);
+        }
+        if let Some(waiting) = tx.waiting().take() {
+            tx.region().release(waiting.slot);
         }
     }
 
@@ -2112,28 +2113,6 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.error.set(error);
         self.end(error.cause());
         self.drop_owed(tx);
-    }
-
-    /// Write the frame `from .. end` of `slot`, which the session handed over, prefix included,
-    /// as far as the stream takes it now, with nothing owed before it (`Self::tx_offer`). The
-    /// frame is owed before a byte of it is written and written as what is owed is
-    /// (`Self::write_owed`): taken whole, the slot goes back; taken in part or not at all, the
-    /// rest is owed in the slot for the next step that finds the stream room. Nothing waits here.
-    fn send(
-        &self,
-        tx: &TxHold<'_, C>,
-        slot: TxSlot,
-        from: usize,
-        end: usize,
-        lane: Priority,
-    ) -> LinkSendOutcome {
-        tx.owed().set(Some(Owed::new(slot, from, end, lane)));
-        self.write_owed(tx);
-        if self.lost.get().is_some() {
-            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
-        } else {
-            LinkSendOutcome::Sent
-        }
     }
 
     // The question never waits: it is asked under the session's lock of the conduit, which the
@@ -2381,7 +2360,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// The frame `start .. start + len` of `slot` sealed where it lies by the framing
-    /// ([`Self::seal`]): the bytes from its head to its end, or `None` where the framing refuses it.
+    /// ([`Self::seal`]) and owed at `lane` from its head to its end, or `None` where the framing
+    /// refuses it, the slot given back.
     // Out of line: a frame and the Close kept last are sealed by one body, which masks a frame of a
     // framing that masks.
     #[inline(never)]
@@ -2391,9 +2371,15 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         slot: TxSlot,
         start: usize,
         len: usize,
-    ) -> Option<(usize, usize)> {
-        tx.region()
-            .seal(slot, start, len, |bytes, at, end| self.seal(bytes, at, end))
+        lane: Priority,
+    ) -> Option<Owed> {
+        let sealed = tx
+            .region()
+            .seal(slot, start, len, |bytes, at, end| self.seal(bytes, at, end));
+        if sealed.is_none() {
+            tx.region().release(slot);
+        }
+        sealed.map(|(from, end)| Owed::new(slot, from, end, lane))
     }
 
     /// Begin `close`, the Close kept as the link's last write, in a slot the link lends, owed from
@@ -2417,12 +2403,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         unsafe {
             core::ptr::copy_nonoverlapping(close.as_ptr(), lent.base.add(start), CLOSE_BYTES);
         }
-        match self.seal_in(tx, slot, start, CLOSE_BYTES) {
-            Some((from, end)) => tx
-                .owed()
-                .set(Some(Owed::new(slot, from, end, Priority::Control))),
-            None => tx.region().release(slot),
-        }
+        tx.owed()
+            .set(self.seal_in(tx, slot, start, CLOSE_BYTES, Priority::Control));
         true
     }
 
@@ -2483,9 +2465,10 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         let mut stalled_us = 0u64;
         while wait && !clear && tx.waiting().get().is_some() {
             if stalled_us >= lease_us {
+                // What the link owes is given back by the write that finds it gone.
                 self.end(LostCause::Timeout);
-                self.drop_owed(&tx);
-                break;
+                clear = self.write_owed(&tx);
+                continue;
             }
             let before = tx.taken();
             drop(tx);
@@ -2498,10 +2481,6 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 0
             };
         }
-        if self.lost.get().is_some() {
-            tx.region().release(slot);
-            return Some(LinkSendOutcome::Dropped(LinkDropCause::WriterGone));
-        }
         if !(clear || wait && tx.waiting().get().is_none()) {
             // Only an offer comes here: a frame handed over to wait waited above until the cell
             // was free. A sender that keeps what is refused offers it again: the Close waits for it.
@@ -2511,17 +2490,23 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         }
         // The framing seals the batch in the slot: its head written into the headroom and, for a
         // framing that masks, the batch masked where it lies.
-        match self.seal_in(&tx, slot, start, len) {
-            Some((from, end)) if clear => Some(self.send(&tx, slot, from, end, priority)),
-            Some((from, end)) => {
-                tx.waiting().set(Some(Owed::new(slot, from, end, priority)));
-                Some(LinkSendOutcome::Sent)
-            }
-            None => {
-                tx.region().release(slot);
-                Some(LinkSendOutcome::Dropped(LinkDropCause::Oversize))
-            }
+        let Some(frame) = self.seal_in(&tx, slot, start, len, priority) else {
+            return Some(LinkSendOutcome::Dropped(LinkDropCause::Oversize));
+        };
+        if clear {
+            // Owed before a byte of it is written, and written as what is owed is: taken whole,
+            // the slot goes back; taken in part or not at all, the rest is owed for the next step
+            // that finds the stream room. A link that has ended gives the slot back here.
+            tx.owed().set(Some(frame));
+            self.write_owed(&tx);
+        } else {
+            tx.waiting().set(Some(frame));
         }
+        Some(if self.lost.get().is_some() {
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        } else {
+            LinkSendOutcome::Sent
+        })
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
