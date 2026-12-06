@@ -1403,6 +1403,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let reply = inbound.record();
+        // The router recorded its routing as it handed the reply to the session's face, as
+        // upstream's dispatcher does (`zenoh/src/net/routing/dispatcher/queries.rs` @
+        // `interception_point::ROUTE,`), so the session's arrival records its receive alone, as
+        // upstream's session does on the response its dispatcher handed it.
+        #[cfg(feature = "pubsub-ts-stack")]
+        let reply = ReplyRef {
+            routed: false,
+            ..reply
+        };
+        #[cfg(feature = "pubsub-ts-stack")]
+        let arrived = held.0.hand().arrived_stack(&reply);
+        #[cfg(feature = "pubsub-ts-stack")]
+        let reply = ReplyRef {
+            ts_stack: arrived.as_ref().or(reply.ts_stack),
+            ..reply
+        };
         let call = held.0.hand().admit_routed_reply(&mut receive, &reply);
         drop(receive);
         drop(held);

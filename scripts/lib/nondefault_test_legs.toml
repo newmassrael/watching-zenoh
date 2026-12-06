@@ -1536,8 +1536,13 @@
 
 # The router role (`router`, which brings `listen` and `threads`): the engine's router over the
 # two faces two clients dial a hub on in the simulated world, routing a put one face reads to
-# the face that declared its key (`tests::router_role::`, 1).
+# the face that declared its key (`tests::router_role::`, 1). With `query` and `queryable` the
+# routing session's gets and queryables go through the router (`tests::router_role::routed_queries::`),
+# and with `pubsub-ts-stack` the router records its routing on the stack of what it routes.
 "wz-capi-coop:tests::router_role:::240be29a" = "wz-capi-coop|hook|tests::router_role::|"
+"wz-capi-coop:tests::router_role:::240be29a pubsub-ts-stack" = ""
+"wz-capi-coop:tests::router_role:::240be29a query" = ""
+"wz-capi-coop:tests::router_role:::240be29a queryable" = ""
 "wz-capi-coop:tests::router_role:::240be29a router" = ""
 
 # Links that run the RSA identity (`auth-pubkey`), alone and beside a password (`auth-usrpwd`).

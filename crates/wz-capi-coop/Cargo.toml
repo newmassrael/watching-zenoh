@@ -521,9 +521,10 @@ link-peer = ["wz-session-core/link-peer"]
 # `pubsub-ts-stack`). A get whose options state a hook for its replies' arrival
 # (`QueryOptions::with_reply_arrival`) has each reply's stack completed by it as the reply is
 # admitted, ahead of the consolidation that may hold it until the get ends, as upstream's node
-# records a reply's receive. Without it no stack is read or written, as the zenoh-pico preset
-# builds it.
-pubsub-ts-stack = ["wz-session-core/pubsub-ts-stack"]
+# records a reply's receive. The router role records its routing on what it routes, as upstream's
+# dispatcher does (`wz-router-core`'s `pubsub-ts-stack`). Without it no stack is read or
+# written, as the zenoh-pico preset builds it.
+pubsub-ts-stack = ["wz-session-core/pubsub-ts-stack", "wz-router-core?/pubsub-ts-stack"]
 # The answering end of a peer's Interest on a link (`wz-session-core`'s `interest-answer`): what
 # the application registers after a peer asked is staged for that peer's face before each drain.
 # Neither `listen` nor `group` turns it on, as zenoh-pico's unicast session answers none

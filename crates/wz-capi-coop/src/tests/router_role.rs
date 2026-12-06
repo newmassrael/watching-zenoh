@@ -1099,6 +1099,115 @@ mod routed_queries {
         });
     }
 
+    /// The flags of the stack of each reply a get of `session` on [`ASKED`] made with `opts` was
+    /// handed, once it ended: `None` for a reply that carries no stack.
+    #[cfg(feature = "pubsub-ts-stack")]
+    fn stacks_asked(sim: &Sim, session: &IpEngine, opts: &QueryOptions) -> Vec<Option<Vec<u8>>> {
+        let stacks = Arc::new(Mutex::new(Vec::<Option<Vec<u8>>>::new()));
+        let into = stacks.clone();
+        let ended = Arc::new(Mutex::new(false));
+        struct End(Arc<Mutex<bool>>);
+        impl Drop for End {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() = true;
+            }
+        }
+        let end = End(ended.clone());
+        session
+            .get(
+                wz_capi_port::GetAsk {
+                    keyexpr: ASKED,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(opts),
+                },
+                None,
+                ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    let _held = &end;
+                    into.lock().unwrap().push(
+                        reply
+                            .ts_stack
+                            .map(|stack| stack.stack.iter().map(|record| record.flags).collect()),
+                    );
+                }),
+            )
+            .expect("the engine asks a get");
+        sim.turns_until("the get to end", || *ended.lock().unwrap());
+        let handed = stacks.lock().unwrap();
+        handed.clone()
+    }
+
+    /// The router of the routing session records its routing on the stack of the get it sends a
+    /// face and on the reply it routes back to the session, as upstream's dispatcher does for each
+    /// face it hands a Request or a Response to (`zenoh/src/net/routing/dispatcher/queries.rs` @
+    /// `interception_point::ROUTE,`); the session's arrival hook then records its receive alone,
+    /// told the reply was not routed to it over a link, as upstream's session records only
+    /// `RECEIVE` on what its dispatcher handed it. The CONTROL is the same get with no arrival
+    /// hook: the reply carries the get's send, the router's two routings and B's send, and nothing
+    /// the session added. Turned red by a router that records no routing (`wz-router-core`'s
+    /// `pubsub-ts-stack` not turned on by this crate's), by a routed reply handed to the hook as
+    /// routed (`routed: false` in `CoopEngine::hand_routed_reply`: a second routing), or by a
+    /// hook not applied there (no receive).
+    #[cfg(feature = "pubsub-ts-stack")]
+    #[test]
+    fn the_router_records_its_routing_and_the_session_its_receive_on_a_routed_reply() {
+        use wz_session_core::reply_sink::ReplyArrival;
+        use wz_session_core::ts_stack::{point, TsStack};
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+            b.declare_entity_on_wire(
+                ASKED,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    history: false,
+                    allowed_origin: Locality::Any,
+                    sink: crate::tests::answering(b.holder(), |query, out| {
+                        let mut stack = query
+                            .ts_stack
+                            .cloned()
+                            .expect("the get leaves with its stack");
+                        assert!(stack.record(point::SEND, vec![0xb2], false));
+                        out.with_ts_stack(&stack);
+                        out.send(AnswerParts::keyed("demo/asked/b", b"b"))
+                            .expect("a reply under the query's key");
+                    }),
+                },
+            )
+            .expect("the engine has queryables in this build");
+            sim.turns_to_rest();
+            let mut sent = TsStack::new(point::SEND | point::ROUTE | point::RECEIVE);
+            assert!(sent.record(point::SEND, vec![0xa1], false));
+            let opts = QueryOptions::get()
+                .with_timeout_ms(60_000)
+                .with_consolidation(ConsolidationMode::None)
+                .with_ts_stack(Some(sent), None);
+            let routed = [point::SEND, point::ROUTE, point::SEND, point::ROUTE];
+            assert_eq!(
+                stacks_asked(&sim, &hub, &opts),
+                [Some(routed.to_vec())],
+                "CONTROL: the router recorded its routing both ways, and the session nothing"
+            );
+            let arriving = opts.with_reply_arrival(ReplyArrival::new(|stack, routed| {
+                if routed {
+                    let _ = stack.record(point::ROUTE, vec![0xee], false);
+                }
+                let _ = stack.record(point::RECEIVE, vec![0xa1], false);
+            }));
+            let mut received = routed.to_vec();
+            received.push(point::RECEIVE);
+            assert_eq!(
+                stacks_asked(&sim, &hub, &arriving),
+                [Some(received)],
+                "the session records its receive alone"
+            );
+        });
+    }
+
     /// A get of the routing session that asks its own queryables alone holds no leg on the
     /// router and asks no face: it ends with nothing though B and C answer its key. Turned red by
     /// a router leg held whatever the get's destination (`remote` in `CoopEngine::ask_legs`).
