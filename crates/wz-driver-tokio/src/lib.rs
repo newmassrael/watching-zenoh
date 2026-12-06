@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A session's read made by tasks of a tokio runtime (driver form C,
+//! docs/design/tokio-engine-exit.md sections 2.3 and 2.5), in place of a read task of the engine's.
+//!
+//! [`read_turns`] is the read: it calls the session's turn ([`DrivenSession::turn`]), which steps
+//! the session with no wait and names the handles its read would wait on next, waits until one of
+//! them is ready by the reactor's readiness ([`AsyncFd`]) or the turn's bound has passed, and turns
+//! again, until a turn says the run is over. [`lease_turns`] sends the keep-alives of a session that
+//! sends them beside its read, each turn at the time the last named. Neither holds a rule of the
+//! protocol nor wakes a future of the API's: the session core's wakers do.
+//!
+//! The run is ended ([`DrivenSession::end`]) once, whether the read ran to its end or its future
+//! was dropped, polled or not, since a stop or a close of the session waits for that end.
+//!
+//! The runtime the futures run on has its IO and its time enabled (`enable_io`, `enable_time`),
+//! as the reactor's readiness and the bounds need them. Each wait registers the descriptors it
+//! waits on with the reactor and deregisters them when it ends, before the next turn: a session
+//! holds each descriptor a turn named open until its next turn or the run's end, while the
+//! turns are its only read ([`DrivenSession::turn`]), so a descriptor waited on is never one
+//! closed, or one whose number names another file by then.
+
+#![cfg(unix)]
+
+use std::future::{poll_fn, Future};
+use std::os::fd::{AsRawFd, RawFd};
+use std::task::Poll;
+use std::time::Duration;
+
+use tokio::io::unix::AsyncFd;
+use tokio::io::Interest;
+use wz_capi_port::{DriveHandle, DrivenRun, DrivenSession, DrivenTurn};
+
+/// The milliseconds a wait beside a handle the reactor cannot wait on is bounded at, after which
+/// the driver turns and looks again: the engine's own bound of a wait beside one.
+const LOOK_AGAIN_MS: u32 = 1;
+
+/// The read of `session`'s run `run`, armed by the engine for a driver: its turns, each bounded
+/// at `most_ms` milliseconds, until one says the run is over. The run is ended when the future
+/// completes or is dropped, whichever comes first, polled or not.
+pub fn read_turns<S: DrivenSession>(
+    session: S,
+    run: DrivenRun,
+    most_ms: u32,
+) -> impl Future<Output = ()> + Send + 'static {
+    // Made before the future, so a future dropped before its first poll still ends the run.
+    let reader = RunEnd { session, run };
+    async move { reader.turns(most_ms).await }
+}
+
+/// The keep-alives' turns of `session`, each made at the time the one before named, until the
+/// session answers none (one that sends them in its read, or is closed).
+pub fn lease_turns<S: DrivenSession>(session: S) -> impl Future<Output = ()> + Send + 'static {
+    async move {
+        while let Some(next_ms) = session.lease_turn() {
+            tokio::time::sleep(Duration::from_millis(next_ms.max(1))).await;
+        }
+    }
+}
+
+/// A run of a driven read, ended once when this is dropped.
+struct RunEnd<S: DrivenSession> {
+    session: S,
+    run: DrivenRun,
+}
+
+impl<S: DrivenSession> RunEnd<S> {
+    /// Turn until a turn says the run is over; the run is ended as `self` goes.
+    async fn turns(self, most_ms: u32) {
+        let mut waits = Vec::new();
+        while let DrivenTurn::Wait { ms } = self.session.turn(self.run, most_ms, &mut waits) {
+            if ms == 0 {
+                // Input is held already: the next turn reads it, after the runtime's other tasks.
+                tokio::task::yield_now().await;
+            } else {
+                wait_any(&waits, ms).await;
+            }
+        }
+    }
+}
+
+impl<S: DrivenSession> Drop for RunEnd<S> {
+    fn drop(&mut self) {
+        self.session.end(self.run);
+    }
+}
+
+/// A descriptor the session holds, named to the reactor for one wait: registered and deregistered
+/// by the wait, never closed by it.
+struct Borrowed(RawFd);
+
+impl AsRawFd for Borrowed {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0
+    }
+}
+
+/// What a wait asks of each descriptor of `waits`, one entry a descriptor whatever the number of
+/// times the turn named it (the reactor takes a descriptor once), and the bound `ms` lowered to
+/// [`LOOK_AGAIN_MS`] where a handle is one the reactor cannot name.
+fn asked_of(waits: &[DriveHandle], ms: u32) -> (Vec<(RawFd, Interest)>, u32) {
+    let mut bound = ms;
+    let mut asked: Vec<(RawFd, Interest)> = Vec::with_capacity(waits.len());
+    for wait in waits {
+        let (handle, interest) = match *wait {
+            DriveHandle::Socket {
+                handle,
+                room: false,
+            }
+            | DriveHandle::Wake { handle } => (handle, Interest::READABLE),
+            DriveHandle::Socket { handle, room: true } => {
+                (handle, Interest::READABLE.add(Interest::WRITABLE))
+            }
+            DriveHandle::Unnamed => {
+                bound = bound.min(LOOK_AGAIN_MS);
+                continue;
+            }
+        };
+        let Ok(fd) = RawFd::try_from(handle) else {
+            bound = bound.min(LOOK_AGAIN_MS);
+            continue;
+        };
+        match asked.iter_mut().find(|(at, _)| *at == fd) {
+            Some((_, both)) => *both = both.add(interest),
+            None => asked.push((fd, interest)),
+        }
+    }
+    (asked, bound)
+}
+
+/// Wait until one of `waits` is ready or `ms` milliseconds have passed. A descriptor the reactor
+/// refuses (one that is no socket, pipe or other pollable file) bounds the wait at
+/// [`LOOK_AGAIN_MS`], as a handle it cannot name does, so the session is looked at again soon
+/// rather than waited for past its input.
+async fn wait_any(waits: &[DriveHandle], ms: u32) {
+    let (asked, mut bound) = asked_of(waits, ms);
+    let mut watched = Vec::with_capacity(asked.len());
+    for (fd, interest) in asked {
+        // SAFETY: the descriptor is one a turn of the run named, which the session holds open and
+        // naming the same file until its next turn or the run's end, its turns being its only read
+        // (`DrivenSession::turn`); the registration is dropped at the end of this wait, before
+        // either.
+        match unsafe { AsyncFd::register_with_interest(Borrowed(fd), interest) } {
+            Ok(watch) => watched.push((watch, interest)),
+            Err(_) => bound = bound.min(LOOK_AGAIN_MS),
+        }
+    }
+    let ready = poll_fn(|cx| {
+        for (watch, interest) in &watched {
+            if interest.is_readable() && watch.poll_read_ready(cx).is_ready() {
+                return Poll::Ready(());
+            }
+            if interest.is_writable() && watch.poll_write_ready(cx).is_ready() {
+                return Poll::Ready(());
+            }
+        }
+        Poll::Pending
+    });
+    // Past the bound the turn is owed whatever was ready: the session's time has come.
+    let _ = tokio::time::timeout(Duration::from_millis(u64::from(bound)), ready).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    /// How long a test waits for a driver before calling the run stalled: a guard against a hang,
+    /// never a verdict.
+    const STALL: Duration = Duration::from_secs(5);
+
+    /// A wait's bound far past [`STALL`]: a turn that comes before the stall came by readiness.
+    const LONG_MS: u32 = 60_000;
+
+    /// A session that leaves its driver `waits` for at most `ms` at each turn, until its
+    /// `stop_after` turns are made or the test says it wrote what the wait is for; and that answers
+    /// the keep-alives' turns from `leases`.
+    struct Fake {
+        waits: Vec<DriveHandle>,
+        ms: u32,
+        stop_after: usize,
+        written: AtomicBool,
+        /// The turns that left a wait.
+        waited: AtomicUsize,
+        ended: Mutex<Vec<DrivenRun>>,
+        leases: Mutex<VecDeque<u64>>,
+        lease_calls: AtomicUsize,
+    }
+
+    #[derive(Clone)]
+    struct Session(Arc<Fake>);
+
+    impl DrivenSession for Session {
+        fn turn(&self, _run: DrivenRun, most_ms: u32, waits: &mut Vec<DriveHandle>) -> DrivenTurn {
+            waits.clear();
+            let fake = &self.0;
+            if fake.written.load(Ordering::SeqCst)
+                || fake.waited.load(Ordering::SeqCst) >= fake.stop_after
+            {
+                return DrivenTurn::Stopped;
+            }
+            fake.waited.fetch_add(1, Ordering::SeqCst);
+            waits.extend_from_slice(&fake.waits);
+            DrivenTurn::Wait {
+                ms: fake.ms.min(most_ms),
+            }
+        }
+
+        fn lease_turn(&self) -> Option<u64> {
+            self.0.lease_calls.fetch_add(1, Ordering::SeqCst);
+            self.0.leases.lock().expect("unpoisoned").pop_front()
+        }
+
+        fn end(&self, run: DrivenRun) {
+            self.0.ended.lock().expect("unpoisoned").push(run);
+        }
+    }
+
+    fn session(waits: Vec<DriveHandle>, ms: u32, stop_after: usize) -> Session {
+        Session(Arc::new(Fake {
+            waits,
+            ms,
+            stop_after,
+            written: AtomicBool::new(false),
+            waited: AtomicUsize::new(0),
+            ended: Mutex::new(Vec::new()),
+            leases: Mutex::new(VecDeque::new()),
+            lease_calls: AtomicUsize::new(0),
+        }))
+    }
+
+    const RUN: DrivenRun = DrivenRun::of(3);
+
+    fn on_tokio<F: Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime")
+            .block_on(future)
+    }
+
+    fn handle(stream: &UnixStream) -> usize {
+        usize::try_from(stream.as_raw_fd()).expect("a descriptor")
+    }
+
+    /// Drive `session` until it stops, past [`STALL`] the run stalled.
+    async fn drive_to_end(session: &Session) {
+        let driving = tokio::spawn(read_turns(session.clone(), RUN, LONG_MS));
+        tokio::time::timeout(STALL, driving)
+            .await
+            .expect("STALL: the driver did not end")
+            .expect("the driver ran to its end");
+    }
+
+    /// Drive `session` while the test writes on `peer` once the first wait is under way: the turn
+    /// after it comes by the readiness the write makes, before the long bound, and no turn came
+    /// before the write but the first.
+    fn wait_ends_by_a_write(session: Session, mut peer: UnixStream) {
+        on_tokio(async {
+            let driving = tokio::spawn(read_turns(session.clone(), RUN, LONG_MS));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(
+                session.0.waited.load(Ordering::SeqCst),
+                1,
+                "a turn came with nothing ready"
+            );
+            session.0.written.store(true, Ordering::SeqCst);
+            peer.write_all(b"x").expect("a write on the pair");
+            tokio::time::timeout(STALL, driving)
+                .await
+                .expect("STALL: the write did not end the wait")
+                .expect("the driver ran to its end");
+        });
+        assert_eq!(*session.0.ended.lock().expect("unpoisoned"), vec![RUN]);
+    }
+
+    /// A wait on a socket ends once the socket holds input, long before its bound, and not
+    /// before. Turned red by a socket not registered with the reactor (`wait_any`), or registered
+    /// for room alone.
+    #[test]
+    fn a_wait_ends_once_its_socket_holds_input() {
+        let (mine, peer) = UnixStream::pair().expect("a pair");
+        let waits = vec![DriveHandle::Socket {
+            handle: handle(&mine),
+            room: false,
+        }];
+        wait_ends_by_a_write(session(waits, LONG_MS, usize::MAX), peer);
+    }
+
+    /// The session's wake ends a wait as a socket's input does. Turned red by a wake left out of
+    /// what a wait registers (`asked_of`).
+    #[test]
+    fn a_wait_ends_once_the_wake_is_made_ready() {
+        let (mine, peer) = UnixStream::pair().expect("a pair");
+        let waits = vec![DriveHandle::Wake {
+            handle: handle(&mine),
+        }];
+        wait_ends_by_a_write(session(waits, LONG_MS, usize::MAX), peer);
+    }
+
+    /// A descriptor named twice by one turn, as its input and as the wake, is waited on once and
+    /// the wait still lasts until its input: no second registration is refused into a look every
+    /// millisecond. Turned red by a wait that registers each entry (`asked_of`'s merge).
+    #[test]
+    fn a_descriptor_named_twice_is_waited_on_once() {
+        let (mine, peer) = UnixStream::pair().expect("a pair");
+        let waits = vec![
+            DriveHandle::Socket {
+                handle: handle(&mine),
+                room: false,
+            },
+            DriveHandle::Wake {
+                handle: handle(&mine),
+            },
+        ];
+        wait_ends_by_a_write(session(waits, LONG_MS, usize::MAX), peer);
+    }
+
+    /// Room on a socket ends a wait that asks for room, at once on a socket with room. Turned red
+    /// by a wait that asks the reactor for input alone.
+    #[test]
+    fn room_on_a_socket_ends_a_wait_that_asks_for_it() {
+        let (mine, _peer) = UnixStream::pair().expect("a pair");
+        let fake = session(
+            vec![DriveHandle::Socket {
+                handle: handle(&mine),
+                room: true,
+            }],
+            LONG_MS,
+            3,
+        );
+        on_tokio(drive_to_end(&fake));
+        assert_eq!(fake.0.waited.load(Ordering::SeqCst), 3);
+        assert_eq!(*fake.0.ended.lock().expect("unpoisoned"), vec![RUN]);
+    }
+
+    /// A handle the reactor cannot wait on (one the host names no readiness of, a number no
+    /// descriptor has, a regular file the reactor refuses) bounds the wait at a millisecond, so
+    /// the session is turned again soon. Turned red by a wait that keeps the turn's bound beside
+    /// one (`LOOK_AGAIN_MS` in `asked_of` or `wait_any`).
+    #[test]
+    fn a_handle_the_reactor_cannot_wait_on_is_looked_at_again_after_a_millisecond() {
+        let file = std::fs::File::open(std::env::current_exe().expect("the test's path"))
+            .expect("the test's executable opens");
+        let regular = usize::try_from(file.as_raw_fd()).expect("a descriptor");
+        for unwaitable in [
+            DriveHandle::Unnamed,
+            DriveHandle::Socket {
+                handle: usize::MAX,
+                room: false,
+            },
+            DriveHandle::Socket {
+                handle: regular,
+                room: false,
+            },
+        ] {
+            let fake = session(vec![unwaitable], LONG_MS, 3);
+            on_tokio(drive_to_end(&fake));
+            assert_eq!(fake.0.waited.load(Ordering::SeqCst), 3, "{unwaitable:?}");
+        }
+    }
+
+    /// With nothing ready the next turn comes at the turn's bound, not before; a bound of nothing
+    /// turns again at once. Turned red by a wait that ends before its bound with nothing ready, or
+    /// one that waits on a turn of no bound.
+    #[test]
+    fn a_turn_comes_at_its_bound_when_nothing_is_ready() {
+        const BOUND_MS: u32 = 20;
+        let (mine, _peer) = UnixStream::pair().expect("a pair");
+        let fake = session(
+            vec![DriveHandle::Socket {
+                handle: handle(&mine),
+                room: false,
+            }],
+            BOUND_MS,
+            2,
+        );
+        let began = Instant::now();
+        on_tokio(drive_to_end(&fake));
+        assert!(
+            began.elapsed() >= Duration::from_millis(u64::from(2 * BOUND_MS)),
+            "two waits of {BOUND_MS} ms took {:?}",
+            began.elapsed()
+        );
+        let at_once = session(Vec::new(), 0, 3);
+        on_tokio(drive_to_end(&at_once));
+        assert_eq!(at_once.0.waited.load(Ordering::SeqCst), 3);
+    }
+
+    /// The run is ended once whether its read ran to its end or its future was dropped before its
+    /// first poll, since a stop of the session waits for that end. Turned red by an end made in the
+    /// future's body alone, or made twice.
+    #[test]
+    fn the_run_is_ended_once_whether_the_read_ended_or_was_dropped() {
+        let dropped = session(Vec::new(), 0, usize::MAX);
+        drop(read_turns(dropped.clone(), RUN, LONG_MS));
+        assert_eq!(*dropped.0.ended.lock().expect("unpoisoned"), vec![RUN]);
+        let ended = session(Vec::new(), 0, 1);
+        on_tokio(drive_to_end(&ended));
+        assert_eq!(*ended.0.ended.lock().expect("unpoisoned"), vec![RUN]);
+    }
+
+    /// The keep-alives' turns come one after another while the session names the next, and end at
+    /// the first it does not. Turned red by turns that end before the session says so, or go on
+    /// past it.
+    #[test]
+    fn the_keep_alives_turn_until_the_session_names_no_next() {
+        let fake = session(Vec::new(), 0, 0);
+        fake.0.leases.lock().expect("unpoisoned").extend([1, 0, 2]);
+        on_tokio(async {
+            tokio::time::timeout(STALL, lease_turns(fake.clone()))
+                .await
+                .expect("STALL: the keep-alives' turns did not end");
+        });
+        assert_eq!(fake.0.lease_calls.load(Ordering::SeqCst), 4);
+    }
+}

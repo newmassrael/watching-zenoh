@@ -535,6 +535,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-dgram-dest/src/lib.rs` | S9 | |
 | `crates/wz-dgram-dest/src/posix.rs` | S9 | |
 | `crates/wz-dgram-dest/src/windows.rs` | S9 | |
+| `crates/wz-driver-tokio/src/lib.rs` | S7 | |
 | `crates/wz-eth-lan865x/src/an1760.rs` | S9 | |
 | `crates/wz-eth-lan865x/src/config.rs` | S9 | |
 | `crates/wz-eth-lan865x/src/identity.rs` | S9 | |

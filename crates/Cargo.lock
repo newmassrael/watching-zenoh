@@ -4167,6 +4167,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-driver-tokio"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "wz-capi-port",
+]
+
+[[package]]
 name = "wz-e2e-admin-probe"
 version = "0.1.0"
 dependencies = [
