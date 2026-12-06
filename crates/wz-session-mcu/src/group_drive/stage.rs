@@ -360,6 +360,10 @@ impl<T: GroupTransport> GroupTransport for GroupLink<T> {
     fn frame_budget(&self) -> Option<u16> {
         self.cell().transport.borrow().frame_budget()
     }
+
+    fn joined_group(&self) -> Option<SocketAddr> {
+        self.cell().transport.borrow().joined_group()
+    }
 }
 
 #[cfg(test)]

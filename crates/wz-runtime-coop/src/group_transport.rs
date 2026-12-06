@@ -205,6 +205,15 @@ pub trait GroupTransport {
     fn frame_budget(&self) -> Option<u16> {
         None
     }
+
+    /// The group and port the host joined, a group named on port 0 with the port its join was
+    /// given: what the session lists the group by among its locators, as upstream lists the
+    /// locator of each multicast transport (`io/zenoh-transport/src/multicast/manager.rs` @
+    /// `pub async fn get_locators_multicast`). `None`, the provided answer, for a transport whose
+    /// group no `udp/` locator names (a raw Ethernet group, a program's).
+    fn joined_group(&self) -> Option<SocketAddr> {
+        None
+    }
 }
 
 /// A group's transport whose half that receives can be taken out of it, of a type the transport
@@ -721,6 +730,10 @@ impl<T: GroupTransport + ?Sized> GroupTransport for alloc::boxed::Box<T> {
     fn frame_budget(&self) -> Option<u16> {
         (**self).frame_budget()
     }
+
+    fn joined_group(&self) -> Option<SocketAddr> {
+        (**self).joined_group()
+    }
 }
 
 /// The transport of a stack that joins no group (`SessionLinks::Group`): no value of it can be
@@ -847,6 +860,10 @@ impl<A: GroupTransport, B: GroupTransport> GroupTransport for EitherGroup<A, B> 
 
     fn frame_budget(&self) -> Option<u16> {
         on_group!(self, group => group.frame_budget())
+    }
+
+    fn joined_group(&self) -> Option<SocketAddr> {
+        on_group!(self, group => group.joined_group())
     }
 }
 
@@ -1729,7 +1746,8 @@ mod tests {
     }
 
     /// A transport that answers each call as the side it was made for: `Left` is up, takes a
-    /// datagram whole and lends one, `Right` is down, full, and frames to 64 bytes.
+    /// datagram whole, lends one and names the group it joined, `Right` is down, full, frames to
+    /// 64 bytes and names none.
     struct Sided {
         left: bool,
         sent: usize,
@@ -1771,13 +1789,17 @@ mod tests {
         fn frame_budget(&self) -> Option<u16> {
             (!self.left).then_some(64)
         }
+
+        fn joined_group(&self) -> Option<SocketAddr> {
+            self.left.then(|| SocketAddr::from(([239, 1, 2, 3], 7447)))
+        }
     }
 
     /// A group of either kind answers each call as the transport it holds: the side that is up
     /// opens, sends and lends, the side that is down refuses all three and frames to its budget.
     /// Turned red by an arm of `on_group` that answers for the other side, or by a call the enum
     /// leaves to the trait's provided answer (a full socket read as `Sent`, a budget read as
-    /// none).
+    /// none, a group read as joined by none).
     #[test]
     fn a_group_of_either_kind_answers_as_the_transport_it_holds() {
         let mut left: EitherGroup<Sided, Sided> = EitherGroup::Left(Sided {
@@ -1798,6 +1820,23 @@ mod tests {
         assert!(!right.recv_with(&mut |_, _| panic!("the side that is down lends nothing")));
         assert_eq!(left.frame_budget(), None);
         assert_eq!(right.frame_budget(), Some(64));
+        assert_eq!(
+            left.joined_group(),
+            Some(SocketAddr::from(([239, 1, 2, 3], 7447)))
+        );
+        assert_eq!(right.joined_group(), None);
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        {
+            let boxed = alloc::boxed::Box::new(Sided {
+                left: true,
+                sent: 0,
+            });
+            assert_eq!(
+                GroupTransport::joined_group(&boxed),
+                Some(SocketAddr::from(([239, 1, 2, 3], 7447))),
+                "a boxed group names what the group it boxes joined"
+            );
+        }
         match (left, right) {
             (EitherGroup::Left(l), EitherGroup::Right(r)) => {
                 assert_eq!(l.sent, 1, "the left side took its datagram");

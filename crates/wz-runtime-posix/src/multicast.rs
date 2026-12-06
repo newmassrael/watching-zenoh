@@ -1625,6 +1625,10 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
         self.receive.as_mut()?.rx.give_back()
     }
 
+    fn joined_group(&self) -> Option<SocketAddr> {
+        Some(self.group)
+    }
+
     fn open(&mut self) -> bool {
         self.write.is_some()
             && self
@@ -2056,6 +2060,19 @@ mod tests {
             "the member's datagram, past the two its own sender sent"
         );
         assert!(!group.recv_with(&mut |_, _| panic!("its own datagrams were dropped")));
+    }
+
+    /// A host's group names the group and port it sends to as the one it joined. Turned red by a
+    /// transport that answers the trait's provided `None`, whose session lists no group among its
+    /// locators.
+    #[test]
+    fn a_group_names_the_group_and_port_it_joined() {
+        let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
+        let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
+        let to = read.local();
+        let group = HostGroupTransport::new(read, write, to, None);
+        assert_eq!(group.joined_group(), Some(to));
     }
 
     /// The rule of a receive's timeout: armed where none was, again for a wait longer than the armed

@@ -20728,12 +20728,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "host-locators",
         all(feature = "admin-space", feature = "listen")
     ))]
+    // The groups the session joined list after its ports, as upstream's `get_locators` lists
+    // its multicast transports after its unicast listeners.
     fn listen_locators(&self) -> Vec<String> {
-        let listening: Vec<wz_runtime_coop::session_drive::Locator> =
-            self.live().map_or_else(Vec::new, |core| {
-                core.0.engine.transport.links.listening().collect()
-            });
-        crate::advertised::Advertised::of(listening.into_iter()).remote
+        self.live().map_or_else(Vec::new, |core| {
+            let engine = &core.0.engine;
+            let locators = crate::advertised::Advertised::of(engine.transport.links.listening())
+                .remote
+                .into_iter();
+            #[cfg(feature = "group")]
+            let locators =
+                locators.chain(engine.groups.joined().map(|group| format!("udp/{group}")));
+            locators.collect()
+        })
     }
 
     #[cfg(feature = "connectivity")]
