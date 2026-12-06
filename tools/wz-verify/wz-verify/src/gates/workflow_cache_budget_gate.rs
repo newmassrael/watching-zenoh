@@ -65,9 +65,9 @@ const KINDS: [&str; 2] = ["actions-cache", "rust-cache"];
 const CHURN: [&str; 3] = ["pinned", "manifest", "run"];
 const TARGET_FRACTION: f64 = 0.85;
 const EVICT_JOB: &str = "evict-superseded";
-const EVICTING_WORKFLOWS: [&str; 2] = ["ci.yml", "platform.yml"];
+const EVICTING_WORKFLOWS: [&str; 3] = ["ci.yml", "nightly.yml", "platform.yml"];
 /// The events whose run on the default branch the eviction job may take: a push, or a workflow's
-/// schedule (platform.yml runs on a schedule alone). Neither reaches a pull request.
+/// schedule (nightly.yml and platform.yml run on a schedule alone). Neither reaches a pull request.
 const MAIN_EVENTS: [&str; 2] = ["push", "schedule"];
 const SPEC_OUTPUT: &str = "${{ steps.cache-series.outputs.spec }}";
 
@@ -1774,6 +1774,10 @@ fn evict_docs() -> Docs {
             workflow("j", "ci.yml"),
         ),
         (
+            ".github/workflows/nightly.yml".to_string(),
+            workflow("n", "nightly.yml"),
+        ),
+        (
             ".github/workflows/platform.yml".to_string(),
             workflow("leg", "platform.yml"),
         ),
@@ -1791,7 +1795,7 @@ fn evict_job<'d>(d: &'d mut Docs, file: &str) -> &'d mut Y {
 }
 
 fn evict_cases() -> Vec<(&'static str, EvictMutation, Option<&'static str>)> {
-    let cases: [(&'static str, EvictMutation, Option<&'static str>); 10] = [
+    let cases: [(&'static str, EvictMutation, Option<&'static str>); 11] = [
         (
             "an eviction job that waits for exactly the savers stays clean",
             |_| {},
@@ -1895,6 +1899,13 @@ fn evict_cases() -> Vec<(&'static str, EvictMutation, Option<&'static str>)> {
                 )
             },
             Some("no `evict-superseded` job"),
+        ),
+        (
+            "an evicting workflow that is not read",
+            |d| {
+                d.remove(".github/workflows/nightly.yml");
+            },
+            Some("nightly.yml: not read"),
         ),
     ];
     cases.to_vec()

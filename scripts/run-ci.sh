@@ -1678,14 +1678,14 @@ layer_0_preflight_lints() {
     #
     # This closes it in the only way that keeps the check surface: the pinned
     # binary is now installable (`scripts/install-shellcheck.sh`, which reads
-    # the version out of ci.yml), the SC2317 directive is GONE -- measured at
+    # the version out of nightly.yml), the SC2317 directive is GONE -- measured at
     # the pin, it suppressed exactly zero findings -- and a developer running
     # some other version is TOLD SO, here, instead of being left to infer it
     # from noise and write it down in a private note.
     if [[ $have_shellcheck -eq 1 ]]; then
         local pinned_sc have_sc
         pinned_sc="$(grep -oE '^[[:space:]]*SHELLCHECK_VERSION:[[:space:]]*"[^"]+"' \
-            "$repo_root/.github/workflows/ci.yml" 2>/dev/null |
+            "$repo_root/.github/workflows/nightly.yml" 2>/dev/null |
             head -1 | grep -oE '"[^"]+"' | tr -d '"')"
         have_sc="$(shellcheck --version 2>/dev/null | awk '/^version:/ {print $2}')"
         if [[ -n "$pinned_sc" && -n "$have_sc" && "$pinned_sc" != "$have_sc" ]]; then
@@ -1758,7 +1758,7 @@ layer_0_preflight_lints() {
         # ci.yml argues that an unpinned linter is a spontaneous-red hazard;
         # telling a developer to fetch @latest here would hand them a
         # different finding set than the gate grades against.
-        echo "  actionlint SKIP (not installed; install the ci pin — see the \"Install actionlint\" step in .github/workflows/ci.yml)"
+        echo "  actionlint SKIP (not installed; install the ci pin — see the \"Install actionlint\" step in .github/workflows/nightly.yml)"
         return 0
     fi
     # R311y417 — NO path argument. y416 passed `.github/workflows/*.yml`,
@@ -2964,6 +2964,10 @@ layer_c0_test_discipline() {
     # fails at its checkout on every run. A text read of the workflow files.
     _runci_leg windows_longpaths_gate.selftest -- python3 scripts/lib/windows_longpaths_gate.py --selftest
     _runci_leg windows_longpaths_gate --after windows_longpaths_gate.selftest -- python3 scripts/lib/windows_longpaths_gate.py --check
+    # No workflow file grows toward the 500 KB at which GitHub starts no run of it: past it a push
+    # makes a run with no jobs, so every lane of the file loses its hosted verdict, quietly.
+    _runci_leg workflow_size_gate.selftest -- python3 scripts/lib/workflow_size_gate.py --selftest
+    _runci_leg workflow_size_gate --after workflow_size_gate.selftest -- python3 scripts/lib/workflow_size_gate.py --check
     # R4268 — the planner of bx.toml's `[checks.ci]`, which hands this table to
     # the fleet as one unit per lane (docs/verdicts-in-the-fleet.md).
     _runci_leg runci_plan.selftest -- python3 scripts/lib/runci_plan.py --selftest

@@ -524,9 +524,9 @@ def check_prune(doc: dict | None) -> list[str]:
 
 
 EVICT_JOB = "evict-superseded"
-EVICTING_WORKFLOWS = ("ci.yml", "platform.yml")
+EVICTING_WORKFLOWS = ("ci.yml", "nightly.yml", "platform.yml")
 #: The events whose run on the default branch the eviction job may take: a push, or a workflow's
-#: schedule (platform.yml runs on a schedule alone). Neither reaches a pull request.
+#: schedule (nightly.yml and platform.yml run on a schedule alone). Neither reaches a pull request.
 MAIN_EVENTS = ("push", "schedule")
 SPEC_OUTPUT = "${{ steps.cache-series.outputs.spec }}"
 
@@ -897,7 +897,7 @@ def selftest() -> int:
         bad += 1
     else:
         print("  ok   an empty population is seen as zero (main() FAILs on it)")
-    # Rule 8 over two workflows that each carry the eviction job.
+    # Rule 8 over the workflows that each carry the eviction job.
     def evict_docs() -> dict[str, dict]:
         def saver(base: str) -> dict:
             return {
@@ -925,6 +925,7 @@ def selftest() -> int:
 
         return {
             ".github/workflows/ci.yml": {"jobs": {"j": saver("ci.yml"), EVICT_JOB: evict(["j"])}},
+            ".github/workflows/nightly.yml": {"jobs": {"n": saver("nightly.yml"), EVICT_JOB: evict(["n"])}},
             ".github/workflows/platform.yml": {
                 "jobs": {"leg": saver("platform.yml"), EVICT_JOB: evict(["leg"])}
             },
@@ -988,6 +989,11 @@ def selftest() -> int:
             "a workflow with savers and no eviction job",
             lambda d: d[".github/workflows/platform.yml"]["jobs"].pop(EVICT_JOB),
             "no `evict-superseded` job",
+        ),
+        (
+            "an evicting workflow that is not read",
+            lambda d: d.pop(".github/workflows/nightly.yml"),
+            "nightly.yml: not read",
         ),
     ]
     for label, mutate, want in evict_cases:
