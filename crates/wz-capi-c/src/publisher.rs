@@ -26,7 +26,7 @@
 //!
 //! wz's registry has no publisher entity: a publisher is a keyexpr plus publish
 //! options, and [`z_publisher_put`] fans out through the same
-//! [`publish_all`](wz_capi_core::faces::SharedSession::publish_all) that
+//! `wz_capi_core::faces::SharedSession::publish_all` that
 //! [`z_put`](crate::put::z_put) uses. That is deliberate rather than a shortcut —
 //! one publish path means a declared publisher and a session put cannot diverge
 //! on the wire, and the aliasing optimisation a real declaration would enable is
@@ -55,7 +55,7 @@ use crate::session::session_handle;
 #[cfg(feature = "router-node")]
 use crate::session::SessionHandle;
 use crate::statement::PublishStatement;
-// The cooperative engine is its own type and answers the port's calls by the trait; the tokio
+// The cooperative engine is its own type and answers the port's calls by the traits; the tokio
 // engine is reached as the trait's object, whose calls need no import.
 #[cfg(feature = "os-host")]
 use wz_capi_port::SessionApi;
@@ -623,6 +623,8 @@ impl PublisherHandle {
                 plane: wz_capi_port::FilterPlane::Subscribers,
                 key: &state.keyexpr.keyexpr,
                 locality: state.destination(),
+                #[cfg(feature = "os-host")]
+                filter: state.interest,
             },
             #[cfg(feature = "router-node")]
             Self::Node(node) => crate::matching::MatchSubject {

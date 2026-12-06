@@ -680,7 +680,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .face_mut(&mut self.session.faces, at)
         {
             if let Some(wire) = face.link.wire() {
-                exclude_refusing(&mut face.up.replay, wire);
+                exclude_refusing(&mut face.up.replay, &wire);
             }
         }
         #[cfg(not(feature = "declaration-refusal-excludes"))]
@@ -699,7 +699,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .places_mut(&mut self.session.faces)
             .placed_mut()
             .filter(|(_, held)| {
-                held.row.life.phase() == LinkPhase::Up && held.face.link.wire().is_some()
+                held.row.life.phase() == LinkPhase::Up && held.face.link.placed().is_some()
             })
             .map(|(_, held)| held.face.up.replay.cursor.total())
             .collect();
@@ -833,9 +833,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         return Ok(faces
             .placed()
             .filter(|(at, held)| {
-                held.face.up(held.row).is_some_and(|wire| {
+                held.face.up_wire(held.row).is_some_and(|wire| {
                     emits_now(held.face, held.row, place, links)
-                        && legs.tell(*at, wire, Some(declared), &value, &mut entry) == Some(true)
+                        && legs.tell(*at, &wire, Some(declared), &value, &mut entry) == Some(true)
                 })
             })
             .count());
@@ -847,7 +847,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .map(|(at, held)| {
                     let Some(wire) = held
                         .face
-                        .up(held.row)
+                        .up_wire(held.row)
                         .filter(|_| emits_now(held.face, held.row, place, links))
                     else {
                         return false;
@@ -856,7 +856,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     tell_face(
                         legs,
                         at,
-                        wire,
+                        &wire,
                         Some(declared),
                         &value,
                         &mut entry,
@@ -1879,7 +1879,7 @@ enum Place {
 /// declaration's links are asked to admit, and, where a peer is told only what its kept Interests
 /// ask, what it `asked`.
 struct TransferTo<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> {
-    wire: Option<&'a super::FaceLink<C, L, Abi>>,
+    wire: Option<super::FaceLink<'a, C, L, Abi>>,
     at: usize,
     link: FaceLink,
     #[cfg(feature = "interest-answer")]
@@ -1953,7 +1953,7 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
             let took = tell_face(
                 legs,
                 at,
-                wire,
+                &wire,
                 row,
                 delta,
                 &mut None,
@@ -1961,7 +1961,7 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
             )
             .took();
             #[cfg(not(feature = "interest-answer"))]
-            let took = legs.tell(at, wire, row, delta, &mut None);
+            let took = legs.tell(at, &wire, row, delta, &mut None);
             match took {
                 Some(true) => told = true,
                 taken => {
@@ -2054,7 +2054,7 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallback
         let took = tell_face(
             legs,
             at,
-            wire,
+            &wire,
             row,
             delta,
             entry,
@@ -2064,12 +2064,12 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallback
         )
         .took();
         #[cfg(not(feature = "interest-answer"))]
-        let took = legs.tell(at, wire, row, delta, entry);
+        let took = legs.tell(at, &wire, row, delta, entry);
         if took == Some(false) {
             refused = true;
             #[cfg(feature = "declaration-refusal-excludes")]
             if !refusal_fails_whole {
-                exclude_refusing(&mut face.up.replay, wire);
+                exclude_refusing(&mut face.up.replay, &wire);
             }
         }
         if let Some(made) = made.filter(|_| ReplayPacing::REACHABLE && took != Some(true)) {
@@ -2126,7 +2126,7 @@ impl Telling {
 fn tell_face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     legs: &mut Legs<'_, C, L, Abi>,
     at: usize,
-    wire: &super::FaceLink<C, L, Abi>,
+    wire: &super::FaceLink<'_, C, L, Abi>,
     row: Option<DeclaredRow>,
     delta: &Delta<'_>,
     entry: &mut EntryAt,
@@ -2293,7 +2293,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     pub(super) fn own(
         &mut self,
         at: usize,
-        wire: &super::FaceLink<C, L, Abi>,
+        wire: &super::FaceLink<'_, C, L, Abi>,
         entry: &mut EntryAt,
     ) -> Option<bool> {
         #[cfg(wz_plans)]
@@ -2418,7 +2418,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     fn tell(
         &mut self,
         at: usize,
-        wire: &super::FaceLink<C, L, Abi>,
+        wire: &super::FaceLink<'_, C, L, Abi>,
         row: Option<DeclaredRow>,
         delta: &Delta<'_>,
         entry: &mut EntryAt,

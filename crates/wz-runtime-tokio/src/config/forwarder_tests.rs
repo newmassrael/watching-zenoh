@@ -576,6 +576,94 @@ fn a_downsampling_document_at_a_slow_rate_delivers_only_the_first_put() {
     assert_eq!(dropped, 0);
 }
 
+/// A router with a publisher face (the peer, face 0), a second publisher (a client, face 3)
+/// and two client subscribers of `demo/data` (faces 1 and 4), with `document` installed after
+/// every face is up; the sinks of the two subscribers, empty.
+#[cfg(all(feature = "zenoh-config", feature = "access-downsampling"))]
+fn rate_topology(
+    document: &str,
+) -> (
+    RouterForwarder,
+    Arc<RecordingLinkDriver>,
+    Arc<RecordingLinkDriver>,
+) {
+    let fwd = RouterForwarder::new(zid(0x01));
+    let (publisher, _sink_publisher) = face(zid(0xAA), WIRE_PEER);
+    let (second, _sink_second) = face(zid(0xBB), WIRE_CLIENT);
+    let (first_sub, sink_first) = face(zid(0xCC), WIRE_CLIENT);
+    let (second_sub, sink_second) = face(zid(0xEE), WIRE_CLIENT);
+    fwd.register(FaceId(0), &publisher);
+    fwd.register(FaceId(1), &first_sub);
+    fwd.register(FaceId(3), &second);
+    fwd.register(FaceId(4), &second_sub);
+    advertise_link_back(&fwd, FaceId(0), 0x01, 0xAA, 5);
+    fwd.tick();
+    forward_one(&fwd, FaceId(1), declare_sub("demo/data"));
+    forward_one(&fwd, FaceId(4), declare_sub("demo/data"));
+    assert_eq!(
+        install_document(&fwd, document),
+        vec!["downsampling"],
+        "the key landed"
+    );
+    sink_first.reset();
+    sink_second.reset();
+    (fwd, sink_first, sink_second)
+}
+
+/// One Put on `demo/data` from the face `id`.
+#[cfg(all(feature = "zenoh-config", feature = "access-downsampling"))]
+fn put_from(fwd: &RouterForwarder, id: FaceId) {
+    let push = wz_session_core::push_build::build_push_literal("demo/data", b"payload")
+        .expect("build push");
+    forward_one(fwd, id, NetworkMessage::Push(Box::new(push)));
+}
+
+/// A rate limit on the way in is each publishing face's own, as upstream's downsampler is a
+/// transport's: two Puts from each of two faces inside the interval deliver the first of
+/// each. The CONTROL is each face's second Put, dropped. Turned red by one downsampler for
+/// every face (`RouterForwarder::face_rates`), under which the second face's first Put is
+/// dropped too.
+#[cfg(all(feature = "zenoh-config", feature = "access-downsampling"))]
+#[test]
+fn each_face_is_rate_limited_on_its_own_on_the_way_in() {
+    let (fwd, sink_first, _sink_second) = rate_topology(&downsampling_document("0.001"));
+    for id in [FaceId(0), FaceId(0), FaceId(3), FaceId(3)] {
+        put_from(&fwd, id);
+    }
+    assert_eq!(
+        sink_first.frame_count(),
+        2,
+        "the first Put of each publishing face"
+    );
+    assert_eq!(
+        fwd.interceptor_dropped(),
+        2,
+        "CONTROL: each face's second Put, inside its interval"
+    );
+}
+
+/// A rate limit on the way out is each destination face's own: two Puts inside the interval
+/// reach each subscriber's face once. The CONTROL is the second Put, dropped for each face.
+/// Turned red by one downsampler for every face, under which the first Put reaches one face
+/// and is dropped for the other.
+#[cfg(all(feature = "zenoh-config", feature = "access-downsampling"))]
+#[test]
+fn each_face_is_rate_limited_on_its_own_on_the_way_out() {
+    let (fwd, sink_first, sink_second) = rate_topology(
+        r#"{ downsampling: [ { id: "ds1", messages: ["put"], flows: ["egress"],
+             rules: [ { key_expr: "demo/**", freq: 0.001 } ] } ] }"#,
+    );
+    put_from(&fwd, FaceId(0));
+    put_from(&fwd, FaceId(0));
+    assert_eq!(sink_first.frame_count(), 1, "the first subscriber's face");
+    assert_eq!(sink_second.frame_count(), 1, "the second subscriber's face");
+    assert_eq!(
+        fwd.interceptor_dropped(),
+        2,
+        "CONTROL: the second Put, for each face"
+    );
+}
+
 /// An item that leaves `flows` out governs BOTH directions, as upstream's `None`
 /// does. Every other document in this module names `flows`, which is how a
 /// compile that read the omission as "no flow" stayed hidden: the reader kept

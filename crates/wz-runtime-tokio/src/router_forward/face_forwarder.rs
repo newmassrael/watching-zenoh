@@ -65,7 +65,7 @@ impl FaceForwarder for RouterForwarder {
     }
 
     /// `true`: both meshes key the self-edge on the peer zid (a
-    /// [`LinkstateNetwork`](crate::linkstate_routes::LinkstateNetwork) property), so the router
+    /// [`LinkstateNetwork`](wz_routing_graph::LinkstateNetwork) property), so the router
     /// must hold AT MOST ONE face per zid: two faces to one peer would give a net two links for
     /// one zid, and either teardown's `remove_link` (keyed on zid) would prune the still-live
     /// peer. The loop enforces it by dropping a redundant second face at establishment (zenoh's

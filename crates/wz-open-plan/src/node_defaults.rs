@@ -8,7 +8,7 @@
 
 /// R2758 — zenoh's shipped `transport/unicast/max_sessions`.
 ///
-/// ONE literal for the whole tree: the same number is needed by [`WzConfig`]'s
+/// ONE literal for the whole tree: the same number is needed by the tokio runtime's `WzConfig`'s
 /// default, by the zenoh-config ingest's default, and by `accept_loop`'s
 /// accept-only entry, and a value reached by three paths drifts (this repo's
 /// own R311y589 lesson). Read off a running zenohd's resolved config —

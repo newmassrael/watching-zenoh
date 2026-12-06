@@ -216,13 +216,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let up = core.session.faces.placed().find_map(|(at, place)| {
                     place
                         .face
-                        .up(place.row)
+                        .up_wire(place.row)
                         .filter(|_| place.row.id == face)
                         .map(|wire| (at, wire))
                 });
                 if let Some((at, wire)) = up {
                     let mut entry = None;
-                    let _ = legs.own(at, wire, &mut entry);
+                    let _ = legs.own(at, &wire, &mut entry);
                 }
             });
         }

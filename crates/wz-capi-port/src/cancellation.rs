@@ -511,7 +511,7 @@ impl TokenLink {
     /// drop: what the holder of a link registered where it lay does before it moves the link, as a
     /// table moves a row it retired out of its slot to let it go. The token reaches a listed link
     /// by where it lies, so a later cancel reaches nothing of the moved one, and still waits for
-    /// its drop. A link a running cancel is telling hands it its over ([`Self::hand_over`]). A
+    /// its drop. A link a running cancel is telling hands it its over (`Self::hand_over`). A
     /// link not listed (registered on no token, or taken off already) is left as it is. Called
     /// where nothing writes the link's token, which is written only by [`Self::register`], before
     /// the link is shared, and by its drop.

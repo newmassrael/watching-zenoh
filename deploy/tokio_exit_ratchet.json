@@ -51,9 +51,6 @@
     },
     "wz-capi-c": {
       "activate": [
-        "advanced",
-        "advanced-periodic-at-declare",
-        "auth_pubkey",
         "default",
         "engine-tokio",
         "gossip",
@@ -63,19 +60,19 @@
         "multicast-transport",
         "peer",
         "router-node",
-        "scout",
-        "scout-wildcard-ask",
         "transport_multilink",
         "transport_quic",
         "transport_quic_datagram",
         "transport_serial",
         "transport_tls",
         "transport_unixpipe",
-        "transport_unixsock-stream",
         "transport_vsock",
         "transport_ws"
       ],
       "forward": [
+        "advanced",
+        "advanced-periodic-at-declare",
+        "auth_pubkey",
         "auth_usrpwd",
         "clock-source",
         "config-verdict",
@@ -94,6 +91,8 @@
         "queryable",
         "resource-snapshot",
         "rx-callback-offload",
+        "scout",
+        "scout-wildcard-ask",
         "segment-sender",
         "shared-key-ids",
         "stats",
@@ -102,6 +101,7 @@
         "time-base",
         "timestamping",
         "transport_compression",
+        "transport_unixsock-stream",
         "zenoh-c-shared-memory"
       ]
     },
