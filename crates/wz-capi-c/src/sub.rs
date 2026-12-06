@@ -7,7 +7,7 @@
 //! ## One C subscription is N wz subscribers
 //!
 //! A zenoh-c session is "one session, many peers"; a wz unicast `Session` is
-//! exactly one peer. [`wz_capi_core`] resolves that with a face
+//! exactly one peer. `wz_capi_core` resolves that with a face
 //! registry and a declaration SSOT replayed onto each face as it comes up, so a
 //! `z_declare_subscriber` before any peer is connected still records the
 //! subscription and every FUTURE face gets it. That is upstream's
