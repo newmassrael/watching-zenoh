@@ -655,6 +655,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
 
 [[package]]
+name = "sce-contract-observer"
+version = "0.1.0"
+
+[[package]]
 name = "sce-decimal"
 version = "0.1.0"
 
@@ -688,6 +692,7 @@ dependencies = [
  "heapless",
  "log",
  "portable-atomic",
+ "sce-contract-observer",
  "sce-json-text",
  "sce-portable-bytes",
  "thiserror",
@@ -1087,6 +1092,7 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "lwip-sys",
+ "sce-portable-bytes",
  "wz-runtime-core",
 ]
 
@@ -1149,6 +1155,7 @@ dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
+ "sce-portable-bytes",
  "wz-heap",
  "wz-host-sync",
  "wz-runtime-core",
@@ -1171,6 +1178,7 @@ dependencies = [
  "parking_lot",
  "portable-atomic",
  "sce-forge-runtime",
+ "sce-portable-bytes",
  "sce-rust-runtime",
  "socket2",
  "tokio",

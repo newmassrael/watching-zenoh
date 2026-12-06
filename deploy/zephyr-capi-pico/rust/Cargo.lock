@@ -12,12 +12,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "allocator-api2"
-version = "0.2.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
-
-[[package]]
 name = "bindgen"
 version = "0.71.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -57,12 +51,6 @@ name = "byteorder"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
-
-[[package]]
-name = "bytes"
-version = "1.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "cc"
@@ -143,12 +131,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
-name = "equivalent"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -217,8 +199,6 @@ version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
- "allocator-api2",
- "equivalent",
  "foldhash",
 ]
 
@@ -288,15 +268,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
-name = "lock_api"
-version = "0.4.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
-dependencies = [
- "scopeguard",
-]
-
-[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -345,17 +316,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
-name = "mio"
-version = "1.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1788edb87fdc09c7e26304471e2f5be8cdefb1b6930d6e3985fc02ff53bf86ee"
-dependencies = [
- "libc",
- "wasi",
- "windows-sys",
-]
-
-[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -379,29 +339,6 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-
-[[package]]
-name = "parking_lot"
-version = "0.12.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
-dependencies = [
- "lock_api",
- "parking_lot_core",
-]
-
-[[package]]
-name = "parking_lot_core"
-version = "0.9.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
-dependencies = [
- "cfg-if",
- "libc",
- "redox_syscall",
- "smallvec",
- "windows-link",
-]
 
 [[package]]
 name = "pin-project-lite"
@@ -456,15 +393,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "redox_syscall"
-version = "0.5.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
-dependencies = [
- "bitflags",
-]
-
-[[package]]
 name = "regex"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -506,6 +434,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "sce-contract-observer"
+version = "0.1.0"
+
+[[package]]
 name = "sce-decimal"
 version = "0.1.0"
 
@@ -537,9 +469,8 @@ version = "0.1.0"
 dependencies = [
  "getrandom",
  "heapless",
- "log",
  "portable-atomic",
- "sce-json-text",
+ "sce-contract-observer",
  "sce-portable-bytes",
  "thiserror",
 ]
@@ -549,12 +480,6 @@ name = "scoped-tls"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294"
-
-[[package]]
-name = "scopeguard"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "sha2"
@@ -593,16 +518,6 @@ name = "smallvec"
 version = "1.16.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
-
-[[package]]
-name = "socket2"
-version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
-dependencies = [
- "libc",
- "windows-sys",
-]
 
 [[package]]
 name = "stable_deref_trait"
@@ -665,32 +580,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
-]
-
-[[package]]
-name = "tokio"
-version = "1.54.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
-dependencies = [
- "bytes",
- "libc",
- "mio",
- "pin-project-lite",
- "socket2",
- "tokio-macros",
- "windows-sys",
-]
-
-[[package]]
-name = "tokio-macros"
-version = "2.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
 ]
 
 [[package]]
@@ -837,21 +726,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wz-capi-core"
-version = "0.1.0"
-dependencies = [
- "getrandom",
- "tokio",
- "wz-capi-port",
- "wz-codecs",
- "wz-open-plan",
- "wz-platform",
- "wz-runtime-core",
- "wz-runtime-tokio",
- "wz-session-core",
-]
-
-[[package]]
 name = "wz-capi-pico"
 version = "0.1.0"
 dependencies = [
@@ -860,7 +734,6 @@ dependencies = [
  "windows-sys",
  "wz-abi-stamp",
  "wz-capi-coop",
- "wz-capi-core",
  "wz-capi-port",
  "wz-codecs",
  "wz-conformance-build",
@@ -901,30 +774,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "wz-ext-pubsub"
-version = "0.1.0"
-dependencies = [
- "wz-capi-port",
- "wz-host-sync",
- "wz-node-time",
- "wz-session-core",
-]
-
-[[package]]
 name = "wz-heap"
 version = "0.1.0"
 dependencies = [
  "wz-runtime-core",
-]
-
-[[package]]
-name = "wz-host-net"
-version = "0.1.0"
-dependencies = [
- "libc",
- "log",
- "socket2",
- "windows-sys",
 ]
 
 [[package]]
@@ -949,31 +802,13 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "lwip-sys",
+ "sce-portable-bytes",
  "wz-runtime-core",
 ]
 
 [[package]]
 name = "wz-msvc-runtime"
 version = "0.1.0"
-
-[[package]]
-name = "wz-node-time"
-version = "0.1.0"
-dependencies = [
- "wz-codecs",
- "wz-host-sync",
- "wz-session-core",
-]
-
-[[package]]
-name = "wz-open-plan"
-version = "0.1.0"
-dependencies = [
- "wz-codecs",
- "wz-node-time",
- "wz-router-core",
- "wz-session-core",
-]
 
 [[package]]
 name = "wz-platform"
@@ -984,20 +819,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "wz-router-core"
-version = "0.1.0"
-dependencies = [
- "wz-node-time",
- "wz-session-core",
-]
-
-[[package]]
 name = "wz-runtime-coop"
 version = "0.1.0"
 dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
+ "sce-portable-bytes",
  "wz-heap",
  "wz-host-sync",
  "wz-runtime-core",
@@ -1007,34 +835,6 @@ dependencies = [
 [[package]]
 name = "wz-runtime-core"
 version = "0.1.0"
-
-[[package]]
-name = "wz-runtime-tokio"
-version = "0.1.0"
-dependencies = [
- "allocator-api2",
- "getrandom",
- "hashbrown",
- "libc",
- "log",
- "parking_lot",
- "portable-atomic",
- "sce-forge-runtime",
- "sce-rust-runtime",
- "socket2",
- "tokio",
- "windows-sys",
- "wz-codecs",
- "wz-ext-pubsub",
- "wz-host-net",
- "wz-link-cause",
- "wz-node-time",
- "wz-open-plan",
- "wz-router-core",
- "wz-runtime-core",
- "wz-session-core",
- "zeroize",
-]
 
 [[package]]
 name = "wz-runtime-zephyr"
@@ -1053,7 +853,6 @@ dependencies = [
  "heapless",
  "hmac",
  "keccak",
- "log",
  "portable-atomic",
  "sce-forge-runtime",
  "sce-portable-bytes",
@@ -1107,17 +906,3 @@ name = "zeroize"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
-dependencies = [
- "zeroize_derive",
-]
-
-[[package]]
-name = "zeroize_derive"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
