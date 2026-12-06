@@ -6396,8 +6396,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && own
                 .kept
                 .steady(pass.as_ref().map(|pass| pass.now_us), wait.as_ref())
-            && !self.faces_gated()
             && !self.closed.load(Ordering::Acquire);
+        // While the router holds back a face's read no set of waits is kept, so the wait after it
+        // lets the face go is gathered anew, its input in it.
+        #[cfg(feature = "router")]
+        let steady = steady && !self.router_gates_any();
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let again = task && steady && self.goes_on(&own.kept);
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
@@ -6501,9 +6504,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         self.settle_pass(Some(pass.now_us));
-        let steady = kept.steady(Some(pass.now_us), wait.as_ref())
-            && !self.faces_gated()
-            && !self.closed.load(Ordering::Acquire);
+        let steady =
+            kept.steady(Some(pass.now_us), wait.as_ref()) && !self.closed.load(Ordering::Acquire);
+        // As the read's own pass keeps none while the router holds back a face's read.
+        #[cfg(feature = "router")]
+        let steady = steady && !self.router_gates_any();
         let again = task && steady && self.goes_on(kept);
         if steady {
             kept.set = wait.take();
@@ -6565,7 +6570,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the engine's router holds back the read of any face now (`CoopEngine::gate_face`):
     /// a pass keeps no set of waits then, so the wait after the router lets a face go is gathered
     /// anew, its input in it.
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     #[inline(always)]
     fn faces_gated(&self) -> bool {
         #[cfg(feature = "router")]
