@@ -25,7 +25,6 @@
 use super::*;
 use wz_capi_port::EngineCallbacks;
 
-#[cfg(feature = "liveliness")]
 use wz_session_core::bounded::PinRoom;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_subscriber::TokenNews;
@@ -288,7 +287,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Pin under `held` every subscriber `walk`'s fan reaches, a call begun on each, let the lock
     /// go and make the calls in the table's order with what `walk` hands
     /// ([`Self::call_pinned`]): how many subscribers were handed a sample.
-    fn pin_and_call(
+    pub(super) fn pin_and_call(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
         mut walk: Walk<'_, '_>,
@@ -320,6 +319,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Walk::Token(_, None) => true,
             #[cfg(feature = "queryable")]
             Walk::Query(query, from) => self.pin_queryables(held, query, from.generation, calls),
+            // One listener a pin, so each call is told the verdict its pin found; the walk ends
+            // once none is owed.
+            Walk::Verdict(matching) => {
+                match tables(&held.0.session.app).take_owed_matching(&mut 0) {
+                    Some((_, now, call)) => {
+                        *matching = now;
+                        let kept = calls.put(ListenerCall::Matching(call)).is_ok();
+                        debug_assert!(kept, "every pin of a verdict finds its room emptied");
+                        false
+                    }
+                    None => true,
+                }
+            }
         }
     }
 
@@ -426,12 +438,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         }
                         #[cfg(not(feature = "queryable"))]
                         ListenerCall::Queries(call) => match call {},
-                        // A fan reaches no listener's row either.
-                        ListenerCall::Matching(call) => {
+                        // Only a verdict's walk pins a matching listener's row.
+                        ListenerCall::Matching(call) => match walk {
+                            Walk::Verdict(matching) => call.tell(matching),
                             // SAFETY: the call was begun on its row by the pin and is ended once,
                             // with no lock held.
-                            unsafe { call.finish() }
-                        }
+                            _ => unsafe { call.finish() },
+                        },
                     };
                     // A row undeclared while this call ran is let go of as its last call ends.
                     self.entity_call_ended(end);
@@ -483,6 +496,9 @@ pub(super) enum Walk<'w, 'r> {
     /// A peer's query, for the queryables it reaches.
     #[cfg(feature = "queryable")]
     Query(&'w mut PinnedQuery<'r>, QueryFrom),
+    /// The verdict a matching listener is owed, for the one listener each pin finds owed one: the
+    /// pin writes the verdict here as it begins the listener's call.
+    Verdict(bool),
 }
 
 /// What a query's walk reads of the face the query came over, read with the query: the

@@ -13392,30 +13392,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.deliveries.within(|_| self.hand_out_ended_gets());
     }
 
-    /// Each listener owed its verdict, one at a time: a call of its callback is begun on its row
-    /// under the session's lock and made after it. A row whose call runs begins none, so two
-    /// calls of one never overlap, and the walk after a call ends finds the verdict owed since. A
-    /// listener undeclared since its verdict changed is handed nothing. Whether any was called.
-    fn hand_matching(&self) -> bool {
-        let mut handed = false;
-        while let Some((matching, call)) = self.owed_matching() {
-            handed = true;
-            self.entity_call_ended(call.tell(matching));
-        }
-        handed
-    }
-
     /// Hand out, with no lock held, the verdicts the producer's hold left owed (`owed`): a read of
     /// the listeners that found a change (`Self::read_matching`), or a listener's declaration,
     /// which is owed its first verdict whether or not a filter's status changed. Called by the
     /// producer on its own thread once it let go of that hold, as zenoh-pico calls each callback
     /// where the filter's state changed (`vendor/zenoh-pico/src/net/filtering.c` @
-    /// `_z_write_filter_ctx_update_state`).
+    /// `_z_write_filter_ctx_update_state`). Each listener owed its verdict is told one at a time,
+    /// by the one hand-out every sample, token and query takes (`Self::call_pinned`): a call of
+    /// its callback is begun on its row under the session's lock and made after it. A row whose
+    /// call runs begins none, so two calls of one never overlap, and the pin after a call ends
+    /// finds the verdict owed since. A listener undeclared since its verdict changed is handed
+    /// nothing.
     #[inline(never)]
     fn tell_matching(&self, owed: bool) {
-        if owed {
-            self.deliveries.within(|_| self.hand_matching());
+        if !owed {
+            return;
         }
+        let Some(held) = self.live() else {
+            return;
+        };
+        self.pin_and_call(held, pinned::Walk::Verdict(false), false);
     }
 
     /// Tell the faces' watchers the changes a hold of this thread made (a link a look brought up
@@ -13459,15 +13455,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.take_face_change()
             }
         })
-    }
-
-    /// The next listener owed its verdict whose call runs none, under the session's lock: a call
-    /// begun on its row, and the verdict it is owed.
-    fn owed_matching(&self) -> Option<(bool, RowCall<Abi::Matching, (), ()>)> {
-        let core = self.live()?;
-        tables(&core.0.session.app)
-            .take_owed_matching(&mut 0)
-            .map(|(_, matching, call)| (matching, call))
     }
 
     /// Undeclare the declaration watch `id`, then return once its sink is let go of, as an
