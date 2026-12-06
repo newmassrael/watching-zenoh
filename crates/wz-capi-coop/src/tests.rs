@@ -3961,8 +3961,9 @@ fn a_start_given_no_thread_is_refused_and_a_later_start_runs_the_task() {
 /// and leaves no thread of the team running: the thread made already is stopped and joined, the
 /// session stays open, and a start once the system gives every thread runs the team. CONTROL: the
 /// start asked a second thread. Turned red by a team kept short, or a refusal that leaves the
-/// thread made already stepping the session.
-#[cfg(feature = "read-team")]
+/// thread made already stepping the session. Where the faces go to the pool's owners the task is
+/// its seat alone, and the pool's own refusal is the owners' tests' (`owners`).
+#[cfg(all(feature = "read-team", not(wz_owners)))]
 #[test]
 fn a_team_the_system_gives_too_few_threads_is_stopped_whole_and_refused() {
     use std::sync::atomic::{AtomicBool, Ordering};

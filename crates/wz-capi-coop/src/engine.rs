@@ -300,7 +300,7 @@ mod room_wait;
 mod leader_seat;
 // The faces a read team's threads own, each waited on in its owner's own readiness set.
 #[cfg(wz_owners)]
-mod owners;
+pub(crate) mod owners;
 // An operation's sends decided under the session's lock and written after it.
 #[cfg(wz_plans)]
 mod plan;
@@ -2593,10 +2593,12 @@ pub struct CoopEngine<
     /// reads last read them, where reads run beside each other (`leader_seat`).
     #[cfg(wz_leaders)]
     returned: leader_seat::ReturnedRows,
-    /// Which thread of the read team owns each face (`owners`); the owners' sets are the read
-    /// task's (`ReadTask::Own`).
+    /// Which owner of the pool owns each face, and in which run of read tasks (`owners`).
     #[cfg(wz_owners)]
     owners: owners::Owners,
+    /// The pool a test gave the session (`CoopEngine::use_pool`), null for the process's.
+    #[cfg(all(test, wz_owners))]
+    test_pool: core::sync::atomic::AtomicPtr<owners::OwnerPool>,
     /// A clone of the session's clock, which shares its source: what a read that leads while the
     /// dial role's row is lent reads its wait's end on with nothing of the session held
     /// (`leader_seat`), where no due of the session's holds a clock to read.
@@ -2773,6 +2775,10 @@ pub(crate) struct Takes {
     /// The reads whose wait was a wait on the input of the session's links and ports, which
     /// the step's read follows.
     pub(crate) polls: core::sync::atomic::AtomicUsize,
+    /// The session's own turns at the end of a read's pass (`CoopEngine::session_turn`), each
+    /// under a take of the session's lock.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(crate) session_turns: core::sync::atomic::AtomicUsize,
     /// The sends on a face marked as the session's holder's while they were made (`SendingOn`):
     /// read by the host's tests alone (`tests::plain_put`, `std`).
     #[cfg(feature = "std")]
@@ -3420,6 +3426,10 @@ struct CoreLock<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     ways: FilterWays,
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     due: direct::SessionDue<L, C, Abi>,
+    /// The takes of the lock by the reader's seat (`seat::SeatMonitor::hold`), which no take
+    /// through [`CoopEngine::live`] counts: read by a test of what a message costs the session.
+    #[cfg(test)]
+    seat_holds: core::sync::atomic::AtomicUsize,
 }
 
 /// A value reached through a hold of the lock beside it ([`CoreLock`]).
@@ -3473,6 +3483,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
             addr_of_mut!((*at.as_ptr()).verdicts).write(FilterVerdicts::new());
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at.as_ptr()).ways).write(FilterWays::new());
+            #[cfg(test)]
+            addr_of_mut!((*at.as_ptr()).seat_holds).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(feature = "threads")]
             os::monitor::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).changed)));
             <SessionMutex<()>>::init_lock_at(NonNull::new_unchecked(addr_of_mut!(
@@ -3607,6 +3619,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> sea
         Self: 'a;
 
     fn hold(&self) -> SeatHeld<'_, L, C, Abi> {
+        #[cfg(test)]
+        self.seat_holds.fetch_add(1, Ordering::Relaxed);
         SeatHeld(self.lock_called())
     }
 
@@ -5763,24 +5777,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
 #[cfg(feature = "read-team")]
 pub(crate) const READ_TEAM: usize = 2;
 
-/// The places of the threads of the library's read task past its first (`read-team`): where
-/// threads own faces (`owners`), one for each owner the team may have; elsewhere the rest of a
-/// team of [`READ_TEAM`] reads that lead and follow each other.
-#[cfg(all(feature = "read-team", not(wz_owners)))]
+/// The places of the threads of the library's read task past its first (`read-team`): the rest
+/// of a team of [`READ_TEAM`] reads that lead and follow each other, where the faces do not go to
+/// the pool's owners (`owners`).
+#[cfg(feature = "read-team")]
 const TEAM_PLACES: usize = READ_TEAM - 1;
-#[cfg(wz_owners)]
-const TEAM_PLACES: usize = owners::MOST_OWNERS;
 
 /// The threads of the library's read task past its first (`read-team`), each the identity of a
 /// thread made by the start and joined by the stop, none where the system gave none.
 #[cfg(feature = "read-team")]
 type Team = [Option<(JoinHandle, ThreadId)>; TEAM_PLACES];
-
-/// The readiness sets of the read team's threads that own faces (`owners`), the first ones
-/// made, one each, in the order of the threads past the team's first: `None` past the last.
-#[cfg(wz_owners)]
-type OwnerSets =
-    [Option<alloc::sync::Arc<dyn wz_runtime_coop::session_drive::ReadySet>>; owners::MOST_OWNERS];
 
 /// The read task: a thread that steps the session until it is told to stop, the library's own or
 /// one the program made ([`CoopEngine::arm_program_reader`]).
@@ -5792,10 +5798,6 @@ enum ReadTask {
         id: ThreadId,
         #[cfg(feature = "read-team")]
         team: Team,
-        /// The sets of the threads of the team that own faces, which a face is given under this
-        /// task's lock.
-        #[cfg(wz_owners)]
-        sets: OwnerSets,
     },
     /// The program's to run on a thread it makes, in the run of read tasks current when it was
     /// armed: a stop waits until it is withdrawn or its run returns.
@@ -5877,10 +5879,6 @@ pub(crate) struct ReaderBody<
 > {
     engine: EngineHold<CoopEngine<L, C, Abi>>,
     run: usize,
-    /// The thread's place in the read team: past the first, the owner of faces it is, where the
-    /// team's threads own faces (`owners`).
-    #[cfg(wz_owners)]
-    member: usize,
 }
 
 #[cfg(feature = "threads")]
@@ -5895,15 +5893,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // sitting for each pass it leads and stepping what it claimed after it stood up. The wait
         // for the seat is given up once the run is over: the stop tells it
         // (`CoopEngine::stop_reader`).
-        // A thread of the team past its first that has a readiness set owns faces, and waits on
-        // them alone until its run is over (`owners`).
-        #[cfg(wz_owners)]
-        if let Some(member) = self.member.checked_sub(1) {
-            if let Some(set) = self.engine.owner_set(member, self.run) {
-                self.engine.own_faces(member, &*set, self.run);
-                return;
-            }
-        }
         let running = || self.engine.reader_run.load(Ordering::Acquire) == self.run;
         #[cfg(not(wz_leaders))]
         let Some(mut seat) = self.engine.seat.sit_while(&self.engine.core, running) else {
@@ -5924,6 +5913,52 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
     }
+}
+
+/// A session as the pool of owners reaches it (`owners`): its engine, held while one of its faces
+/// is owned.
+#[cfg(wz_owners)]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    owners::PooledSession for EngineHold<CoopEngine<L, C, Abi>>
+{
+    fn owners(&self) -> &owners::Owners {
+        &self.owners
+    }
+
+    fn own_pass(
+        &self,
+        member: usize,
+        run: usize,
+        base: usize,
+        mine: &mut owners::OwnedRun,
+        came: &[usize],
+        set: &dyn wz_runtime_coop::session_drive::ReadySet,
+    ) -> owners::Pass {
+        CoopEngine::own_pass(&**self, member, run, base, mine, came, set)
+    }
+
+    fn hand(&self, at: usize, from: usize, to: usize, run: usize) -> bool {
+        self.hand_owned(at, from, to, run)
+    }
+
+    fn give_back(&self, rows: leader_seat::LentSet) {
+        self.back_owned(rows);
+    }
+
+    fn ready_set(&self) -> Option<alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>> {
+        wz_runtime_coop::session_drive::LinkWaits::ready_set(self.rooms.waits())
+    }
+}
+
+/// Name how many threads own faces in the process from here on, `None` to leave it to the CPUs
+/// the process may run on: what a configuration that names a worker count asks, as upstream's
+/// `ZENOH_RUNTIME` names its runtime's for the process
+/// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`). The owners are the
+/// process's, shared by every session (`owners`), so the count is the process's and not a
+/// session's; owners made already past a narrower count are given no face more.
+#[cfg(wz_owners)]
+pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) {
+    owners::PROCESS.name(owners);
 }
 
 /// What the write filters' verdicts are read off, as one hold leaves it (`Core::publish_verdicts`):
@@ -12296,6 +12331,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).returned).write(leader_seat::ReturnedRows::new());
             #[cfg(wz_owners)]
             addr_of_mut!((*at).owners).write(owners::Owners::new());
+            #[cfg(all(test, wz_owners))]
+            addr_of_mut!((*at).test_pool)
+                .write(core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()));
             #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
             addr_of_mut!((*at).lead_clock).write(lead_clock);
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -12407,6 +12445,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     returned: _,
                 #[cfg(wz_owners)]
                     owners: _,
+                #[cfg(all(test, wz_owners))]
+                    test_pool: _,
                 #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
                     lead_clock: _,
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -18399,9 +18439,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// is answered (`NoThread`), and the task is left not running, so a later start tries again:
     /// zenoh-pico's start answers its task creation's error the same way, and a panic here would
     /// leave the C caller nothing to read on a build that aborts on one. With `read-team` the
-    /// task is [`READ_TEAM`] threads, each made by `spawn`, and where its threads own faces one
-    /// more that owns none: a team the system gives fewer threads is stopped whole and answered
-    /// `NoThread` as well.
+    /// task is [`READ_TEAM`] threads, each made by `spawn`, or, where the stack makes readiness
+    /// sets, its first alone, the faces going to the process's owners (`owners`): a team the
+    /// system gives fewer threads is stopped whole and answered `NoThread` as well. A start from a
+    /// callback the pool's owner runs in a turn of this session is refused as one from the task's
+    /// thread is.
     #[cfg(feature = "threads")]
     pub(crate) fn start_reader(
         &self,
@@ -18421,6 +18463,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if task.team_runs_here() {
                 return Err(ReadTaskStartRefused::CalledFromReadTask);
             }
+            #[cfg(wz_owners)]
+            if self.owner_turns_here() {
+                return Err(ReadTaskStartRefused::CalledFromReadTask);
+            }
             return Ok(());
         }
         let Some(engine) = self.hold() else {
@@ -18428,38 +18474,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Read under the reader's lock, which every stop moves the run under too.
         let run = self.reader_run.load(Ordering::Acquire);
-        let (thread, id) = spawn(ReaderBody {
-            engine,
-            run,
-            #[cfg(wz_owners)]
-            member: 0,
-        })
-        .ok_or(ReadTaskStartRefused::NoThread)?;
-        // Where the stack makes readiness sets, a thread past the first for each set made, each
-        // owning faces, the first left the ports and the session's own entry; elsewhere the rest
-        // of a team of reads that lead and follow each other.
+        let (thread, id) =
+            spawn(ReaderBody { engine, run }).ok_or(ReadTaskStartRefused::NoThread)?;
+        // Where the stack makes readiness sets the faces go to the process's owners as each link
+        // is up, and the task is the seat alone, which serves the ports and the session's own entry
+        // (`owners`); elsewhere the rest of a team of reads that lead and follow each other.
         #[cfg(wz_owners)]
-        let sets = self.owner_sets();
-        #[cfg(wz_owners)]
-        let members = match sets.iter().take_while(|set| set.is_some()).count() {
-            0 => READ_TEAM - 1,
-            owners => owners,
-        };
+        let members =
+            if wz_runtime_coop::session_drive::LinkWaits::makes_ready_sets(self.rooms.waits()) {
+                0
+            } else {
+                READ_TEAM - 1
+            };
         #[cfg(all(feature = "read-team", not(wz_owners)))]
         let members = READ_TEAM - 1;
         #[cfg(feature = "read-team")]
         let (team, short) = {
             let mut team: Team = [const { None }; TEAM_PLACES];
             let mut short = false;
-            for (_place, member) in (1usize..).zip(team.iter_mut().take(members)) {
-                *member = self.hold().and_then(|engine| {
-                    spawn(ReaderBody {
-                        engine,
-                        run,
-                        #[cfg(wz_owners)]
-                        member: _place,
-                    })
-                });
+            for member in team.iter_mut().take(members) {
+                *member = self
+                    .hold()
+                    .and_then(|engine| spawn(ReaderBody { engine, run }));
                 if member.is_none() {
                     short = true;
                     break;
@@ -18472,8 +18508,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             id,
             #[cfg(feature = "read-team")]
             team,
-            #[cfg(wz_owners)]
-            sets,
         });
         // The threads made already are stopped by the run they were made in, as any stop ends it.
         #[cfg(feature = "read-team")]
@@ -18491,8 +18525,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn stop_reader(&self) -> Result<(), CalledFromReadTask> {
         #[cfg(feature = "read-team")]
         let mut team: Team = [const { None }; TEAM_PLACES];
-        #[cfg(wz_owners)]
-        let mut sets: OwnerSets = [const { None }; owners::MOST_OWNERS];
         let (own, stopped) = {
             let mut reader = lock(&self.reader);
             match reader.as_ref() {
@@ -18502,6 +18534,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 #[cfg(feature = "read-team")]
                 Some(task) if task.team_runs_here() => return Err(CalledFromReadTask),
+                #[cfg(wz_owners)]
+                Some(_) if self.owner_turns_here() => return Err(CalledFromReadTask),
                 Some(_) => {
                     // The task's run is over: it ends after the step it is in, and a run of the
                     // program's that has not begun begins over.
@@ -18511,17 +18545,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             thread,
                             #[cfg(feature = "read-team")]
                                 team: members,
-                            #[cfg(wz_owners)]
-                                sets: owned,
                             ..
                         }) => {
                             #[cfg(feature = "read-team")]
                             {
                                 team = members;
-                            }
-                            #[cfg(wz_owners)]
-                            {
-                                sets = owned;
                             }
                             (Some(thread), stopped)
                         }
@@ -18541,11 +18569,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(waker) = &self.reader_wake {
             waker.wake_by_ref();
         }
-        // A thread that owns faces waits on its own set, not the session's wake.
+        // The faces the run gave to the pool's owners come back first: each owner lets go of them
+        // after the turn it is in, so none is turned past the stop (`owners`).
         #[cfg(wz_owners)]
-        for set in sets.iter().flatten() {
-            set.wake();
-        }
+        self.reclaim_owned(Some(stopped));
         // Each thread of a team past the first ends at its next sit, which reads the run over
         // (`CoopEngine::lead_read`): the seat's sitter is ended by the wake, and the threads that
         // wait for the seat sit in turn as each stands up.
@@ -18562,7 +18589,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
-        // A face given to a thread that ended before it took it goes back to the seat.
+        // A row the run still marks owned went to no owner that took it: the seat's again.
         #[cfg(wz_owners)]
         self.back_unowned(stopped);
         Ok(())
@@ -18631,13 +18658,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let ran = match self.hold() {
             Some(engine) if self.reader_run.load(Ordering::Acquire) == run => {
-                ReaderBody {
-                    engine,
-                    run,
-                    #[cfg(wz_owners)]
-                    member: 0,
-                }
-                .run();
+                ReaderBody { engine, run }.run();
                 Ok(())
             }
             _ => Err(ProgramTaskRefused::Stopped),
@@ -19807,10 +19828,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         let _ = self.stop_reader();
         self.closed.store(true, Ordering::Release);
-        // A close from a thread of the team stops nothing: a thread that owns faces reads the
-        // close once its own wait ends.
+        // Every face the pool's owners hold goes back before the links go, so no set waits on a
+        // descriptor the close frees for another socket: a close the stop refused (from a callback
+        // in a turn of this session) waits for the other owners' turns, and lets go of its own
+        // owner's faces itself.
         #[cfg(wz_owners)]
-        self.wake_owners();
+        self.reclaim_owned(None);
         // Each group's session leaves from its row before the groups' faces go with the links,
         // its row's send place held before the session's lock, as every send on the row takes
         // them.
@@ -19926,6 +19949,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(not(feature = "threads"))]
     pub fn read_task_is_running(&self) -> bool {
         false
+    }
+
+    /// The takes of the session's lock by the reader's seat, which no take through [`Self::live`]
+    /// counts.
+    #[cfg(all(
+        test,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn seat_holds(&self) -> usize {
+        self.core.seat_holds.load(Ordering::SeqCst)
+    }
+
+    /// How many threads the session's read task holds of its own: its first and the rest of its
+    /// team; none where no task of the library's runs.
+    #[cfg(all(test, feature = "read-team"))]
+    pub(crate) fn read_task_threads(&self) -> usize {
+        match lock(&self.reader).as_ref() {
+            Some(ReadTask::Own { team, .. }) => 1 + team.iter().flatten().count(),
+            _ => 0,
+        }
     }
 
     /// The session's [`SessionDrive::read`].

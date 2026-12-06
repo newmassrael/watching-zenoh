@@ -533,6 +533,13 @@ pub trait LinkWaits: Send + Sync {
     fn ready_set(&self) -> Option<Box<dyn ReadySet>> {
         None
     }
+
+    /// Whether [`Self::ready_set`] makes a set, told without making one: what decides, at a start
+    /// of a session's read task, whether its links go to threads that own them. The provided form
+    /// makes one to tell.
+    fn makes_ready_sets(&self) -> bool {
+        self.ready_set().is_some()
+    }
 }
 
 /// A readiness set: the links one thread owns, each held once under a key of the owner's

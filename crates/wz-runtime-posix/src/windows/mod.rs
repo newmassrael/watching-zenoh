@@ -964,6 +964,13 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
                 as alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>
         })
     }
+
+    // Every set of events is made; one the system refuses answers no set then, and the link stays
+    // with the seat.
+    #[cfg(feature = "alloc")]
+    fn makes_ready_sets(&self) -> bool {
+        true
+    }
 }
 
 /// A session's wake: an event of its own, set by a waker from any thread and reset by the wait

@@ -734,8 +734,9 @@
 "wz-capi-coop:engine::link_sets::target_tests:::d050a176" = "wz-capi-coop|hook|engine::link_sets::target_tests::|"
 "wz-capi-coop:engine::link_sets::target_tests:::d050a176 publish-target" = ""
 
-# The record of which faces each thread of a read team owns (`engine::owners`), in the form
-# the team ships in: `read-team` on a listening session that answers queries.
+# The process's pool of the threads that own faces, and each session's record of which owner
+# holds its faces (`engine::owners`), in the form the team ships in: `read-team` on a listening
+# session that answers queries.
 "wz-capi-coop:engine::owners:::0eda59a7" = "wz-capi-coop|hook|engine::owners::|"
 "wz-capi-coop:engine::owners:::0eda59a7 listen" = ""
 "wz-capi-coop:engine::owners:::0eda59a7 query" = ""
@@ -1384,9 +1385,10 @@
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e queryable" = ""
 
 # The whole of `tests::listen_host` in the team's form, as it ships in the zenoh-c preset: the
-# team's threads own the faces, so a round trip costs each side one wait of the face's owner, an
-# owned face keeps its KeepAlives' due, and the stop and the close give every face back. The
-# owners' own record of who owns what is `engine::owners`.
+# process's pool of owners holds the faces, so a round trip costs each side one wait of the
+# face's owner, an owned face keeps its KeepAlives' due, the stop and the close give every face
+# back, and many sessions run on their seats and the pool's width. The pool itself is
+# `engine::owners`.
 "wz-capi-coop:tests::listen_host:::0eda59a7" = "wz-capi-coop|hook|tests::listen_host::|"
 "wz-capi-coop:tests::listen_host:::0eda59a7 listen" = ""
 "wz-capi-coop:tests::listen_host:::0eda59a7 query" = ""

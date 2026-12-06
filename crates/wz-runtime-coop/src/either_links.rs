@@ -564,6 +564,15 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for EitherWaits<V, W> {
         }
     }
 
+    fn makes_ready_sets(&self) -> bool {
+        match self {
+            EitherWaits::Left(waits) => waits.makes_ready_sets(),
+            EitherWaits::Right(waits) => waits.makes_ready_sets(),
+            #[cfg(feature = "link-settings")]
+            EitherWaits::Both(_) => false,
+        }
+    }
+
     type Wake = EitherWake<V::Wake, W::Wake>;
 
     fn wake(&self) -> Option<Self::Wake> {

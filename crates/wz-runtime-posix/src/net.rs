@@ -284,6 +284,16 @@ impl LinkWaits for PosixWaits {
                 as alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>
         })
     }
+
+    // The kernel's set is made wherever it registers a socket once; a make the kernel refuses
+    // (out of descriptors) answers no set then, and the link stays with the seat.
+    #[cfg(all(
+        feature = "alloc",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    fn makes_ready_sets(&self) -> bool {
+        true
+    }
 }
 
 /// Read what `fd`, a wake's read end, holds until it holds nothing: the wake is quiet again.

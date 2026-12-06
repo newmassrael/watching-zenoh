@@ -404,6 +404,9 @@ pub use engine::ClockMoves;
 /// A time base the program supplies as a session's clock and the word its reads wait on.
 #[cfg(feature = "time-base")]
 pub mod time_base;
+/// How many threads own faces in the process, the pool every session's faces go to.
+#[cfg(wz_owners)]
+pub use engine::name_read_team;
 /// Why the share of the rows kept for history caches a session states was refused.
 #[cfg(feature = "queryable")]
 pub use engine::HistoryShareRefused;

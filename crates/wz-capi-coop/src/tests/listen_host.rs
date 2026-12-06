@@ -1357,7 +1357,7 @@ fn each_hold_leaves_the_sessions_next_due_for_the_read_task() {
     until("the read task waiting", || in_quiet_wait(&listener));
     #[cfg(wz_owners)]
     until("the face's owner waiting", || {
-        owning(&listener) && owners_waiting(&listener) == listener.owners_now()
+        owning(&listener) && owners_waiting(&listener) == listener.owners_holding()
     });
     assert_ne!(
         listener.quiet_due_word(),
@@ -1746,60 +1746,134 @@ fn two_faces_are_processed_in_parallel() {
     );
 }
 
-/// A start of the read task makes as many threads that own faces as the program named, held to
-/// one a place of the face table, and with none named one for each CPU the starting thread may run
-/// on. CONTROL: unnamed, the team has an owner and no more than the CPUs the host tells. Turned
-/// red by a start that reads no named count (`CoopEngine::owner_sets`), a team wider than its
-/// face table's places, or one that a name let go of keeps.
+/// A pool of owners of the test's own, as wide as `width`: the process's is shared by every test,
+/// so a test that counts an owner's work alone, or the owners themselves, gives its sessions one
+/// of these.
 #[cfg(wz_owners)]
-#[test]
-fn a_read_team_is_as_wide_as_named_or_as_its_cpus() {
-    let (listener, _endpoint) = listening(|config| {
-        config.max_faces = 3;
-        config.lease_ms = 60_000;
-    });
-    let restart = |named: Option<core::num::NonZeroUsize>| {
-        SessionDrive::stop_read_task(&*listener).expect("the read task stops");
-        listener.name_read_team(named);
-        SessionDrive::start_read_task(&*listener).expect("the read task starts");
-        listener.owners_now()
-    };
-    let unnamed = listener.owners_now();
-    assert!(unnamed >= 1, "CONTROL: an owner");
-    if let Some(cpus) = wz_platform::os::cpus() {
-        assert!(unnamed <= cpus, "CONTROL: {unnamed} owners on {cpus} CPUs");
-    }
-    assert_eq!(
-        restart(core::num::NonZeroUsize::new(1)),
-        1,
-        "one owner named"
-    );
-    assert_eq!(
-        restart(core::num::NonZeroUsize::new(2)),
-        2,
-        "two owners named"
-    );
-    let wide = restart(core::num::NonZeroUsize::new(64));
-    assert!(
-        (3..=4).contains(&wide),
-        "{wide} owners for the dial role's place and three faces"
-    );
-    assert_eq!(
-        restart(None),
-        unnamed,
-        "the CPUs' width once the name is let go"
-    );
+fn pool_of(width: usize) -> &'static crate::engine::owners::OwnerPool {
+    let pool = std::boxed::Box::leak(std::boxed::Box::new(crate::engine::owners::OwnerPool::new()));
+    pool.name(core::num::NonZeroUsize::new(width));
+    pool
 }
 
-/// The read task of `session` started again with two threads that own faces, where the team's
-/// threads own them (`owners`): two faces are then stepped at once however few CPUs the host
-/// lets the team run on, as the team of two that leads and follows steps them elsewhere.
+/// `session` gives its faces to `pool` from here on, its read task started again.
+#[cfg(wz_owners)]
+fn in_pool(session: &Engine, pool: &'static crate::engine::owners::OwnerPool) {
+    SessionDrive::stop_read_task(session).expect("the read task stops");
+    session.use_pool(pool);
+    SessionDrive::start_read_task(session).expect("the read task starts");
+}
+
+/// The threads that own faces are one pool of the process, whatever the sessions: sessions that
+/// each take the faces of several clients run their callbacks on their seats and the pool's
+/// owners alone, the pool making an owner as a face comes and none past its width. So N sessions
+/// run on N seats and at most the pool's width of owners, where a team for each session made
+/// each its own owners, as many as its CPUs. CONTROL: every client's put heard, on more faces than
+/// the pool is wide, the owners holding them. Turned red by owners made for each session or for
+/// each face past the width (`OwnerPool::choose`), or a read task that makes threads of its own
+/// beside its seat (`CoopEngine::start_reader`).
+#[cfg(wz_owners)]
+#[test]
+fn the_threads_of_many_sessions_are_their_seats_and_the_pools_width() {
+    const LISTENERS: u8 = 3;
+    const CLIENTS: u8 = 3;
+    const WIDTH: usize = 2;
+    let pool = pool_of(WIDTH);
+    let threads = Arc::new(std::sync::Mutex::new(
+        std::collections::BTreeSet::<usize>::new(),
+    ));
+    let mut listeners = Vec::new();
+    let mut clients = Vec::new();
+    for n in 0..LISTENERS {
+        let (listener, endpoint) = listening(|config| {
+            config.zid = config_zid(0xa1 + n);
+            config.lease_ms = 60_000;
+        });
+        in_pool(&listener, pool);
+        let heard = Arc::new(AtomicUsize::new(0));
+        let (count, into) = (heard.clone(), threads.clone());
+        listener
+            .declare_entity_on_wire(
+                QUIET,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        into.lock().unwrap().insert(wz_platform::os::current_word());
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }),
+                },
+            )
+            .expect("the listener declares the subscriber");
+        for k in 0..CLIENTS {
+            let peer = client(&endpoint, 0xc0 + n * CLIENTS + k);
+            in_pool(&peer, pool);
+            until_known(&peer);
+            clients.push((peer, heard.clone()));
+        }
+        listeners.push(listener);
+    }
+    let held = || {
+        listeners
+            .iter()
+            .map(|listener| listener.owners_holding())
+            .sum::<usize>()
+    };
+    let stalled = Instant::now() + STALL;
+    loop {
+        for (peer, heard) in &clients {
+            let before = heard.load(Ordering::SeqCst);
+            put(peer);
+            until("the put heard", || heard.load(Ordering::SeqCst) > before);
+        }
+        assert!(
+            pool.owners_now() <= WIDTH,
+            "{} owners in a pool {WIDTH} wide",
+            pool.owners_now()
+        );
+        if held() >= WIDTH && listeners.iter().all(|listener| owning(listener)) {
+            break;
+        }
+        assert!(
+            Instant::now() < stalled,
+            "STALL: the listeners' faces owned"
+        );
+    }
+    let faces: usize = listeners.iter().map(|listener| listener.faces_up()).sum();
+    assert!(
+        faces > WIDTH,
+        "CONTROL: {faces} faces, more than the pool's width"
+    );
+    let sessions = listeners.len() + clients.len();
+    let seats: usize = listeners
+        .iter()
+        .map(|listener| listener.read_task_threads())
+        .chain(clients.iter().map(|(peer, _)| peer.read_task_threads()))
+        .sum();
+    assert_eq!(
+        seats, sessions,
+        "each session's read task is its seat alone"
+    );
+    assert!(
+        seats + pool.owners_now() <= sessions + WIDTH,
+        "{seats} seats and {} owners for {sessions} sessions",
+        pool.owners_now()
+    );
+    let ran = threads.lock().unwrap().len();
+    assert!(
+        ran <= listeners.len() + WIDTH,
+        "the callbacks ran on {ran} threads, past the seats and the pool's width"
+    );
+    drop(clients);
+}
+
+/// `session`'s faces go to a pool of its own two owners wide (`owners`): two faces are then
+/// stepped at once however few CPUs the host lets the process run on, as the team of two that
+/// leads and follows steps them elsewhere.
 #[cfg(wz_owners)]
 fn two_owners(session: &Engine) {
-    SessionDrive::stop_read_task(session).expect("the read task stops");
-    session.name_read_team(core::num::NonZeroUsize::new(2));
-    SessionDrive::start_read_task(session).expect("the read task starts");
-    assert_eq!(session.owners_now(), 2, "CONTROL: two owners");
+    in_pool(session, pool_of(2));
 }
 
 /// With `read-team` the read task is threads that read the faces at once, so the callbacks of two
@@ -1807,7 +1881,7 @@ fn two_owners(session: &Engine) {
 /// begin, and the two puts are sent back to back. Where the team's threads own the faces
 /// (`owners`) the two faces go to two owners; elsewhere two threads lead and follow each other.
 /// CONTROL: both puts heard. Turned red by a team of one thread, a share that gives both faces to
-/// one owner (`Owners::least_held`), or a pass that claims both faces while the other thread
+/// one owner (`OwnerPool::choose`), or a pass that claims both faces while the other thread
 /// waits for the seat: one thread then steps the two faces in turn, each callback waiting out its
 /// bound.
 #[cfg(all(wz_leaders, feature = "read-team"))]
@@ -1865,14 +1939,38 @@ fn a_read_teams_threads_run_two_peers_callbacks_at_once() {
     );
 }
 
-/// A measurement, not a verdict: how many puts a second a listener hears from two peers that
-/// each put `PUTS` at once on threads of their own, from the first put to the last heard, printed
-/// for a run to compare one build of the read path with another on the same host. CONTROL: every
-/// put heard once.
-#[test]
-#[ignore = "a measurement, run by name with --ignored --nocapture"]
-fn two_peers_puts_heard_a_second() {
-    const PUTS: u32 = 20_000;
+/// What a listener's floods from two peers cost it: from the first put to the last heard, the
+/// time and the takes of the session's lock by each site that takes it on the read's side.
+struct Flood {
+    took: Duration,
+    /// The reader's seat (`CoopEngine::seat_holds`).
+    seat: usize,
+    /// The session's own turn at the end of a read's pass (`Takes::session_turns`).
+    turns: usize,
+    /// The waits gathered on the input of the session's links (`Takes::polls`).
+    polls: usize,
+    /// Every take through `CoopEngine::live` (`Takes::core`), the session's turns among them.
+    core: usize,
+    /// The takes of each site above from the listener's open to the first put.
+    #[cfg(wz_owners)]
+    opened: [usize; 4],
+}
+
+impl Flood {
+    fn sites(engine: &Engine) -> [usize; 4] {
+        let takes = &engine.takes;
+        [
+            engine.seat_holds(),
+            takes.session_turns.load(Ordering::SeqCst),
+            takes.polls.load(Ordering::SeqCst),
+            takes.core.load(Ordering::SeqCst),
+        ]
+    }
+}
+
+/// Two peers each put `puts` at once on threads of their own to a listener whose subscriber counts
+/// them, each put blocking for room on its link. CONTROL: every put heard once.
+fn two_peers_flood(puts: u32) -> Flood {
     let (listener, endpoint) = listening(|config| {
         config.max_faces = 2;
         config.lease_ms = 60_000;
@@ -1899,13 +1997,14 @@ fn two_peers_puts_heard_a_second() {
         until_known(peer);
     }
     let opts = remote().with_congestion_control(CongestionControl::Block);
-    let expected = usize::try_from(PUTS).expect("a count") * 2;
+    let expected = usize::try_from(puts).expect("a count") * 2;
+    let before = Flood::sites(&listener);
     let started = Instant::now();
     std::thread::scope(|scope| {
         for peer in &peers {
             let opts = &opts;
             scope.spawn(move || {
-                for n in 0..PUTS {
+                for n in 0..puts {
                     peer.publish_on_wire_all(QUIET, &WireKey::literal(), &n.to_be_bytes(), opts)
                         .expect("a put the link carries");
                 }
@@ -1916,28 +2015,94 @@ fn two_peers_puts_heard_a_second() {
         heard.load(Ordering::Relaxed) >= expected
     });
     let took = started.elapsed();
+    let after = Flood::sites(&listener);
     drop(peers);
     assert_eq!(
         heard.load(Ordering::SeqCst),
         expected,
         "CONTROL: each put heard once"
     );
-    let rate = f64::from(PUTS) * 2.0 / took.as_secs_f64();
-    println!("two peers: {expected} puts heard in {took:?}, {rate:.0} msgs/s");
+    let [seat, turns, polls, core] =
+        core::array::from_fn(|site| after[site].saturating_sub(before[site]));
+    Flood {
+        took,
+        seat,
+        turns,
+        polls,
+        core,
+        #[cfg(wz_owners)]
+        opened: before,
+    }
+}
+
+/// A measurement, not a verdict: how many puts a second a listener hears from two peers that
+/// each put `PUTS` at once on threads of their own, from the first put to the last heard, and the
+/// takes of the session's lock by each site meanwhile, printed for a run to compare one build of
+/// the read path with another on the same host. CONTROL: every put heard once.
+#[test]
+#[ignore = "a measurement, run by name with --ignored --nocapture"]
+fn two_peers_puts_heard_a_second() {
+    const PUTS: u32 = 20_000;
+    let flood = two_peers_flood(PUTS);
+    let rate = f64::from(PUTS) * 2.0 / flood.took.as_secs_f64();
+    println!(
+        "two peers: {} puts heard in {:?}, {rate:.0} msgs/s; session lock takes: seat {}, \
+         session turns {}, gathered waits {}, live {}",
+        PUTS * 2,
+        flood.took,
+        flood.seat,
+        flood.turns,
+        flood.polls,
+        flood.core
+    );
+}
+
+/// Where the faces go to the pool's owners (`owners`), the puts two peers flood a listener with
+/// are read with no take of the session's lock once a put at any site: the reader's seat waits on
+/// the session's own entries alone, an owner's pass ends in no turn of the session's, and its
+/// wait is its own set's, gathered by no read of the session's. Each site takes the lock at most
+/// once in `PER` puts, a bound a site that takes it once a put, or once a pass of a face that
+/// read one put, passes by far. CONTROL: every put heard once, and the seat's takes and the takes
+/// through `live` counted as the listener took its two faces, before the flood. Turned red by an owner's pass
+/// that tells the seat what it read (`CoopEngine::own_pass`), or ends in the session's turn
+/// (`CoopEngine::end_pass`), or by a face the pool never takes, so a read of the seat's steps it.
+#[cfg(wz_owners)]
+#[test]
+fn two_peers_puts_take_the_session_at_no_site_once_a_put() {
+    const PUTS: u32 = 4_000;
+    const PER: usize = 16;
+    let flood = two_peers_flood(PUTS);
+    let most = usize::try_from(PUTS).expect("a count") * 2 / PER;
+    let [seat, _, _, live] = flood.opened;
+    assert!(seat > 0, "CONTROL: the seat's takes are counted");
+    assert!(live > 0, "CONTROL: the takes through live are counted");
+    let sites = [
+        ("the reader's seat", flood.seat),
+        ("the session's turn", flood.turns),
+        ("a gathered wait", flood.polls),
+        ("a take through live", flood.core),
+    ];
+    for (site, takes) in sites {
+        assert!(
+            takes <= most,
+            "{site} took the session's lock {takes} times for {} puts (at most {most})",
+            PUTS * 2
+        );
+    }
 }
 
 /// The callbacks of two peers whose puts lie in the listener's links before the team starts run
 /// at once with `read-team` even when the team's threads past the first come only after the
 /// first of them: where reads lead and follow each other, a pass that claimed one face leaves the
 /// next to whichever read leads the next pass, the thread that comes late held at its start by a
-/// gate the first callback opens; where the team's threads own the faces (`owners`), a face given
-/// to an owner before its thread began is taken by that thread as it begins, the gate opened by
-/// the test once the team started. CONTROL: both puts heard, a team of two threads that lead and
-/// follow or of one thread in the seat and two owners named, and in
+/// gate the first callback opens; where the faces go to the pool's owners (`owners`), the task is
+/// its seat alone and the two faces go to two owners the pool makes as they come, the gate opened
+/// by the test once the task started. CONTROL: both puts heard, a team of two threads that lead
+/// and follow or a task of its seat alone, and in
 /// a build of one read thread (no `read-team`) the two faces stepped in turn, the first callback
 /// waiting out its bound before the second begins. Turned red by a pass that claims both faces
-/// when no read waits for the seat yet, or an owner that looks for no face given before it began
-/// (`CoopEngine::take_owned`).
+/// when no read waits for the seat yet, or a pool that gives both faces to one owner
+/// (`OwnerPool::choose`).
 #[cfg(wz_leaders)]
 #[test]
 fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
@@ -1979,7 +2144,7 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
     }
     SessionDrive::stop_read_task(&*listener).expect("the read task stops");
     #[cfg(wz_owners)]
-    listener.name_read_team(core::num::NonZeroUsize::new(2));
+    listener.use_pool(pool_of(2));
     put(&peers[0]);
     put(&peers[1]);
     let mut members = 0usize;
@@ -2007,8 +2172,8 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
     assert_eq!(heard.load(Ordering::SeqCst), 2, "CONTROL: both puts heard");
     #[cfg(wz_owners)]
     assert_eq!(
-        members, 3,
-        "CONTROL: the team is a thread in the seat and the two owners named"
+        members, 1,
+        "CONTROL: the task is its seat alone, the faces the pool's two owners'"
     );
     #[cfg(all(feature = "read-team", not(wz_owners)))]
     assert_eq!(members, 2, "CONTROL: the team is two threads");
@@ -2323,6 +2488,10 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         lease_ms: 60_000,
         ..client_config()
     }));
+    // An owner a face of each side, shared with no other test: an owner's waits are its faces'.
+    let pool = pool_of(2);
+    in_pool(&pong, pool);
+    in_pool(&ping, pool);
     // Each side's takes of the session's lock as its callback returned.
     let (ping_after, pong_after) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let unanswered = Arc::new(AtomicUsize::new(0));
@@ -2373,7 +2542,7 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         pong.faces_up() == 1 && ping.faces_up() == 1
     });
     until_known_on(&ping, PING);
-    let at_rest = |side: &Engine| owning(side) && owners_waiting(side) == side.owners_now();
+    let at_rest = |side: &Engine| owning(side) && owners_waiting(side) == side.owners_holding();
     let trip = || {
         let (asked, answered) = (OwnedWork::of(&ping), OwnedWork::of(&pong));
         let answers = heard.load(Ordering::SeqCst);
@@ -2546,7 +2715,7 @@ fn a_connection_arriving_while_the_faces_are_owned_is_taken_at_once() {
     until_known(&first);
     until_owned(&listener, &first, &heard);
     until("CONTROL: every owner waiting", || {
-        owners_waiting(&listener) == listener.owners_now()
+        owners_waiting(&listener) == listener.owners_holding()
     });
     let dialled = Instant::now();
     let second = client(&endpoint, 0xc2);
@@ -3372,7 +3541,7 @@ fn a_reach_of_a_faces_slot_beside_the_read_task_is_not_held_by_its_wait() {
     // Where the team's threads own the faces, the face's owner waits on its set instead.
     #[cfg(wz_owners)]
     until("the face's owner waiting", || {
-        owning(&listener) && owners_waiting(&listener) == listener.owners_now()
+        owning(&listener) && owners_waiting(&listener) == listener.owners_holding()
     });
     let started = Instant::now();
     let found = (0..listener.direct_faces().0).any(|row| listener.face_rx_paths(row).is_some());
