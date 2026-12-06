@@ -47,33 +47,33 @@
           "unit": "messages/s",
           "better": "higher",
           "source": "scripts/pico-compare.sh parity c-engines (arm P engine-tokio, arm W os-host): parity.py step fanin_4p_0us_8B (--fan-in 4:0), metric throughput_fanin_4p_0us_8B, the median of the boots",
-          "tokio": null,
-          "coop": null,
-          "run": null
+          "tokio": 744664,
+          "coop": 146374,
+          "run": "host-c-engines-20261206T130358-26 (pc4, tree 97896ce297, 24 boots each, alternating)"
         },
         "sub-mt-4-publishers-8B-1us-callback-work": {
           "unit": "messages/s",
           "better": "higher",
           "source": "scripts/pico-compare.sh parity c-engines (arm P engine-tokio, arm W os-host): parity.py step fanin_4p_1us_8B (--fan-in 4:1), metric throughput_fanin_4p_1us_8B, the median of the boots",
-          "tokio": null,
-          "coop": null,
-          "run": null
+          "tokio": 229408,
+          "coop": 186718,
+          "run": "host-c-engines-20261206T130358-26 (pc4, tree 97896ce297, 24 boots each, alternating)"
         },
         "sub-mt-1-publisher-8B": {
           "unit": "messages/s",
           "better": "higher",
           "source": "scripts/pico-compare.sh parity c-engines (arm P engine-tokio, arm W os-host): parity.py step fanin_1p_0us_8B (--fan-in 1:0), metric throughput_fanin_1p_0us_8B, the median of the boots",
-          "tokio": null,
-          "coop": null,
-          "run": null
+          "tokio": 740125,
+          "coop": 141316,
+          "run": "host-c-engines-20261206T130358-26 (pc4, tree 97896ce297, 24 boots each, alternating)"
         },
         "ping-pong-8B-median": {
           "unit": "us",
           "better": "lower",
           "source": "scripts/pico-compare.sh parity c-engines (arm P engine-tokio, arm W os-host): parity.py step rtt, metric rtt_us (the median round trip of a boot), the median of the boots",
-          "tokio": null,
-          "coop": null,
-          "run": null
+          "tokio": 72.5,
+          "coop": 64,
+          "run": "host-c-engines-20261206T130358-26 (pc4, tree 97896ce297, 24 boots each, alternating)"
         }
       }
     },
