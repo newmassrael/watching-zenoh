@@ -18074,7 +18074,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 plane_of(plane),
                 keyexpr,
                 counts_own(plane, true, &core.engine.policy),
-                MatchingCall { sink: Some(sink) },
+                ListenerRow::listening(sink),
             )
         })
     }
