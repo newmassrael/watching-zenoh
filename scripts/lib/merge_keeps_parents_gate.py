@@ -58,6 +58,7 @@ from __future__ import annotations
 import re
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -265,8 +266,8 @@ def _bringers(root: Path, parents: list[str], bases: list[str], path: str, lines
     return out
 
 
-def judge(root: Path, merge: str) -> Verdict:
-    started = time.monotonic()
+def judge(root: Path, merge: str, clock: Callable[[], float] = time.monotonic) -> Verdict:
+    started = clock()
     parents = _out(root, "rev-list", "--parents", "-n", "1", merge).split()[1:]
     verdict = Verdict(merge, parents)
     if len(parents) != 2:
@@ -303,7 +304,7 @@ def judge(root: Path, merge: str) -> Verdict:
         if finding.dropped:
             finding.commits = _bringers(root, parents, bases, path, set(finding.dropped))
         verdict.findings.append(finding)
-    verdict.seconds = time.monotonic() - started
+    verdict.seconds = clock() - started
     return verdict
 
 
@@ -337,10 +338,10 @@ def refusal_lines(v: Verdict) -> list[str]:
     return out
 
 
-def run_range(root: Path, rev_range: str) -> int:
-    started = time.monotonic()
+def run_range(root: Path, rev_range: str, clock: Callable[[], float] = time.monotonic) -> int:
+    started = clock()
     try:
-        verdicts = [judge(root, m) for m in merges(root, rev_range)]
+        verdicts = [judge(root, m, clock) for m in merges(root, rev_range)]
     except GitError as err:
         print(f"merge gate: {err}", file=sys.stderr)
         return EXIT_USAGE
@@ -350,7 +351,7 @@ def run_range(root: Path, rev_range: str) -> int:
             print(f"  merge gate: {v.merge[:12]} not judged: {v.unjudged}", file=sys.stderr)
         for line in refusal_lines(v):
             print(f"  {line}", file=sys.stderr)
-    took = time.monotonic() - started
+    took = clock() - started
     if refused:
         print(f"merge gate FAIL: {len(refused)} of {len(verdicts)} merge(s) of {rev_range} carry a change "
               f"outside their conflict resolution ({took:.1f} s). {POLICY}", file=sys.stderr)
@@ -389,6 +390,11 @@ def selftest() -> int:
         if not ok:
             failures.append(name)
 
+    # The judge times each merge it re-runs; the selftest hands it a clock that stands still, so
+    # what it reads of the host is git alone.
+    def still() -> float:
+        return 0.0
+
     body = "".join(f"line {n}\n" for n in range(1, 21))
 
     def edit(text: str, n: int, new: str) -> str:
@@ -419,12 +425,12 @@ def selftest() -> int:
         clean_tree = fx.commit({"b.txt": edit(body, 2, "item"), "c.txt": both_c,
                                 "e.txt": edit(body, 9, "item"), "f.txt": None})
         clean = merge_of(clean_tree, mine, item)
-        v = judge(root, clean)
+        v = judge(root, clean, still)
         expect("a merge that is git's own, a rename and a removal resolved, is clean",
                v.findings == [] and v.unjudged is None, refusal_lines(v))
 
         # Red when a side's change git merged cleanly is dropped and not refused, in either direction.
-        v = judge(root, merge_of(item, mine, item))
+        v = judge(root, merge_of(item, mine, item), still)
         got = sorted(f.path for f in v.findings)
         expect("taking the item's tree drops the first parent's changes", "a.txt" in got and "c.txt" in got, got)
         lines = refusal_lines(v)
@@ -435,13 +441,13 @@ def selftest() -> int:
                any(ln.strip().startswith(f"git switch -c <branch> {mine[:12]} && git merge {item[:12]}")
                    for ln in lines)
                and any(ln.strip().startswith("git checkout ") and "a.txt" in ln for ln in lines), lines)
-        v = judge(root, merge_of(mine, mine, item))
+        v = judge(root, merge_of(mine, mine, item), still)
         expect("taking the first parent's tree drops the item's changes",
                {"b.txt", "c.txt"} <= {f.path for f in v.findings}, refusal_lines(v))
 
         # Red when a merge that carries a change of its own passes.
         at(clean_tree)
-        v = judge(root, merge_of(fx.commit({"b.txt": edit(edit(body, 2, "item"), 7, "a fix")}), mine, item))
+        v = judge(root, merge_of(fx.commit({"b.txt": edit(edit(body, 2, "item"), 7, "a fix")}), mine, item), still)
         expect("a change of the merge's own in a clean file is refused",
                [(f.path, f.kind, f.added) for f in v.findings] == [("b.txt", "clean", ["a fix"])],
                refusal_lines(v))
@@ -453,11 +459,11 @@ def selftest() -> int:
         i2 = fx.commit({"c.txt": edit(edit(body, 3, "item"), 18, "item too")})
         at(p2)
         resolved = fx.commit({"c.txt": edit(edit(body, 3, "main and item"), 18, "item too")})
-        v = judge(root, merge_of(resolved, p2, i2))
+        v = judge(root, merge_of(resolved, p2, i2), still)
         expect("a true conflict resolved by hand passes", v.findings == [], refusal_lines(v))
         at(p2)
         lossy = fx.commit({"c.txt": edit(body, 3, "main and item")})
-        v = judge(root, merge_of(lossy, p2, i2))
+        v = judge(root, merge_of(lossy, p2, i2), still)
         expect("a resolution that also drops a clean hunk of the same file is refused",
                [(f.path, f.kind, f.dropped) for f in v.findings] == [("c.txt", "conflicted", ["item too"])],
                refusal_lines(v))
@@ -468,17 +474,17 @@ def selftest() -> int:
         at(base)
         i3 = fx.commit({"a.txt": None})
         for kept in (p3, i3):
-            v = judge(root, merge_of(kept, p3, i3))
+            v = judge(root, merge_of(kept, p3, i3), still)
             expect(f"a modify/remove conflict resolved by {'keeping' if kept == p3 else 'removing'} passes",
                    v.findings == [], refusal_lines(v))
 
         # Red when a range is not read for its merges, or a clean range is refused.
-        rc = run_range(root, f"{mine}..{merge_of(item, mine, item)}")
+        rc = run_range(root, f"{mine}..{merge_of(item, mine, item)}", still)
         expect("a range holding a dropping merge is refused", rc == EXIT_FAIL, rc)
-        expect("a range of clean merges passes", run_range(root, f"{mine}..{clean}") == EXIT_OK)
-        expect("a range without merges passes", run_range(root, f"{base}..{mine}") == EXIT_OK)
-        expect("a range git cannot read is usage", run_range(root, "nosuch..alsonot") == EXIT_USAGE)
-        v = judge(root, mine)
+        expect("a range of clean merges passes", run_range(root, f"{mine}..{clean}", still) == EXIT_OK)
+        expect("a range without merges passes", run_range(root, f"{base}..{mine}", still) == EXIT_OK)
+        expect("a range git cannot read is usage", run_range(root, "nosuch..alsonot", still) == EXIT_USAGE)
+        v = judge(root, mine, still)
         expect("a commit that is no merge is not judged", v.unjudged == "not a merge" and v.findings == [])
 
     # The repository's own history, where this clone holds it: the merge the gate was written for,
@@ -492,9 +498,9 @@ def selftest() -> int:
         except GitError:
             print(f"  selftest -- {rev[:10]} is not in this clone; its case is not judged here")
             continue
-        v = judge(REPO_ROOT, rev)
+        v = judge(REPO_ROOT, rev, still)
         got = "refused" if v.findings else "ok"
-        detail = f"{got} in {v.seconds:.1f} s"
+        detail = got
         if want == "carried":
             expect(f"{rev[:10]}, a resolution that carries a fix outside its conflicts, is refused "
                    f"({detail})", got == "refused" and all(f.added for f in v.findings),
