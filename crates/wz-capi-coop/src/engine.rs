@@ -1201,12 +1201,6 @@ fn admit_carrier(config: &CoopConfig<Counted>) -> Result<(), OpenError> {
     Ok(())
 }
 
-/// The port of the UDP group `plan` read, `None` for a group of another kind.
-#[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-fn udp_port(plan: &wz_runtime_coop::transport::GroupPlan) -> Option<u16> {
-    plan.locator().udp().map(|group| group.group().port())
-}
-
 /// The session limits a session `CoopEngine::open` opens from `config` holds its tables to: the
 /// snapshot the ABI resolved and states in the config ([`CoopConfig::limits`]), as it is, read
 /// where the config holds it: only a value that owns limits of its own (a link's parameters, a
@@ -8702,23 +8696,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(join) = config.groups.get_mut(at) else {
             return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
         };
-        let refused = |why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(at), why));
-        let plan = transport.plan_group(&join.endpoint).map_err(refused)?;
+        let planned = transport
+            .plan_group(&join.endpoint)
+            .map(|plan| groups.set_plan(at, plan));
         // Two groups on one port are told apart only by where each datagram was sent: over links
         // that do not read it, the host hands each group's link the other's datagrams, so the later
-        // group is refused. The port is the one the plan read, compared with the earlier plans',
-        // so no endpoint is read again; port 0 asks the host for a port of its own.
+        // group is refused. The port is the one its plan read, kept in its row, which a refused
+        // open lets go of with the table; the config's text stays, as the refusal names it.
         #[cfg(feature = "multicast-beside-unicast")]
-        if !transport.links.links().tells_groups_apart() {
-            let shared = udp_port(&plan).filter(|port| *port != 0).and_then(|port| {
-                (0..at).find(|&row| groups.plan(row).and_then(udp_port) == Some(port))
-            });
-            if let Some(with) = shared {
-                return Err(refused(Refusal::GroupsNotToldApart { with }));
+        let planned = planned.and_then(|()| {
+            if transport.links.links().tells_groups_apart() {
+                return Ok(());
             }
-        }
+            groups
+                .shares_port(at)
+                .map_or(Ok(()), |with| Err(Refusal::GroupsNotToldApart { with }))
+        });
+        planned
+            .map_err(|why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(at), why)))?;
         join.endpoint = String::new();
-        groups.set_plan(at, plan);
         Ok(())
     }
 

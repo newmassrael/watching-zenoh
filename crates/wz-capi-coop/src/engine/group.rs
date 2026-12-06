@@ -490,6 +490,22 @@ impl<
         }
     }
 
+    /// The earlier row whose group's UDP port the plan of the group of `row` states again: two
+    /// groups on one port, which links that do not read where each datagram was sent cannot tell
+    /// apart. Port 0 asks the host for a port of its own, so it is shared with no row. Out of the
+    /// open's body, which asks it once a group.
+    #[cfg(feature = "multicast-beside-unicast")]
+    #[inline(never)]
+    pub(super) fn shares_port(&self, row: usize) -> Option<usize> {
+        let port = |at| {
+            self.plan(at)
+                .and_then(|plan| plan.locator().udp())
+                .map(|group| group.group().port())
+        };
+        let stated = port(row).filter(|port| *port != 0)?;
+        (0..row).find(|&at| port(at) == Some(stated))
+    }
+
     /// The handle on the row of the config's group `row`; `None` past the table.
     pub(super) fn slot(&self, row: usize) -> Option<SlotRef<K, C, G, Abi>> {
         self.row(row)
