@@ -62,11 +62,8 @@
         "transport_multilink",
         "transport_quic",
         "transport_quic_datagram",
-        "transport_serial",
         "transport_tls",
-        "transport_unixpipe",
-        "transport_vsock",
-        "transport_ws"
+        "transport_vsock"
       ],
       "forward": [
         "accept-pending-close",
@@ -103,7 +100,10 @@
         "time-base",
         "timestamping",
         "transport_compression",
+        "transport_serial",
+        "transport_unixpipe",
         "transport_unixsock-stream",
+        "transport_ws",
         "zenoh-c-shared-memory"
       ]
     },

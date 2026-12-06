@@ -443,8 +443,9 @@ switch-doors = [
 transport_quic = ["engine-tokio", "wz-runtime-tokio/transport-link-quic", "wz-capi-core/transport_quic"]
 # The `quic-datagram/` link, on the `quic/` link's connection.
 transport_quic_datagram = ["engine-tokio", "transport_quic", "wz-capi-core/transport_quic_datagram"]
-# The `ws/` link, dial and accept.
-transport_ws = ["engine-tokio", "wz-capi-core/transport_ws"]
+# The `ws/` link, dial and accept. Both engines carry it, the cooperative one over the host's TCP
+# (`wz-runtime-posix`'s `ws`, on a POSIX host and on Windows), so it selects neither.
+transport_ws = ["wz-capi-core?/transport_ws", "wz-runtime-posix?/ws"]
 # The `unixsock-stream/` link, dial and accept, on a Unix target. Both engines carry it, the
 # cooperative one over the host's Unix-domain stream sockets (`wz-runtime-posix`'s
 # `unixsock-stream`), so it selects neither.
@@ -462,9 +463,11 @@ transport_multilink = ["engine-tokio", "wz-capi-core/transport_multilink"]
 # refuses a config that states any of the four keys.
 auth_pubkey = ["engine-tokio", "wz-runtime-tokio/access-extauth-pubkey", "wz-capi-core/auth_pubkey"]
 # The links zenoh-c leaves out of its default set, and so does this crate: `serial/`, the
-# `unixpipe/` named pipe (Unix), and `vsock/` (Linux).
-transport_serial = ["engine-tokio", "wz-capi-core/transport-link-serial"]
-transport_unixpipe = ["engine-tokio", "wz-capi-core/transport-link-unixpipe"]
+# `unixpipe/` named pipe (Unix), and `vsock/` (Linux). Both engines carry the first two, the
+# cooperative one over the host's ttys (`wz-capi-coop`'s `serial-host`) and its named FIFOs
+# (`wz-runtime-posix`'s `unixpipe`), each on Linux and Android, so they select neither.
+transport_serial = ["wz-capi-core?/transport-link-serial", "wz-capi-coop?/serial-host"]
+transport_unixpipe = ["wz-capi-core?/transport-link-unixpipe", "wz-runtime-posix?/unixpipe"]
 transport_vsock = ["engine-tokio", "wz-capi-core/transport-link-vsock"]
 # The per-link transport counters, off by default as zenoh-c's are. The counts are kept on each
 # session's link state (`SessionLinkActions::stats_report` in the runtime) and no door of this
