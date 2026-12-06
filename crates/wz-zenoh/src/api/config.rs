@@ -1213,7 +1213,7 @@ mod tests {
 
     /// A build without the capability refuses `zext/key-ids` with the policies of the member, by
     /// name, and opens nothing on it.
-    #[cfg(all(feature = "engine-tokio", not(feature = "shared-key-ids")))]
+    #[cfg(all(wz_engine, not(feature = "shared-key-ids")))]
     #[test]
     fn the_members_key_ids_are_refused_without_the_capability() {
         let config = Config::from_json5(

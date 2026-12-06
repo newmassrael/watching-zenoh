@@ -198,7 +198,7 @@ and a key its faces told it alive then is counted and not told again (`RoutedLiv
 The duplication is for a time. What goes when the cooperative node takes `capic-router-node`'s
 place (decision 5): `crates/wz-capi-core/src/drive/router_node.rs`, `router_node/engine.rs`,
 `router_node/local_face.rs`, and the tokio half of `router_node/engine/port_tests.rs`. Of
-`wz-capi-core`'s `column.rs`, `deliveries.rs`, `fan_undo.rs`, `held_job.rs`, `caller_span.rs` and
+`wz-capi-core`'s `column.rs`, `deliveries.rs`, `fan_undo.rs`, `held_job.rs` and
 the sinks of `faces.rs`, what the tokio router node is the last user of goes with it; each is read
 again then against its other users (at this tip `engine_port.rs` and `wz-zenoh`'s session reach some
 of them).

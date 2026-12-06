@@ -30,9 +30,10 @@ path = "src/lib.rs"
 
 [dependencies]
 # The session the bridge drives: wz's Rust API, the crate named `zenoh` in this workspace, as
-# upstream's REST plugin drives a session of upstream's. The engine under it is the API's; the
-# transports are the host's, which names them on its own dependency.
-zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-tokio"] }
+# upstream's REST plugin drives a session of upstream's. The bridge is handed a session and opens
+# none, so it names no engine and no transport: the program that opens the session chooses them on
+# its own dependency, and the bridge serves whatever that session runs on.
+zenoh = { path = "../wz-zenoh", default-features = false }
 # The keyexpr canonicaliser (path -> validated keyexpr, the 400-on-invalid gate), the selector
 # parameter reader and the JSON escaper the admin space shares.
 wz-session-core = { path = "../wz-session-core" }
@@ -61,8 +62,8 @@ adminspace-plugins-handlers = [
 # The tests drive the bridge over a real TCP socket against a second session; they need the
 # multi-thread runtime + macros to run the bridge beside the scenario.
 tokio = { version = "1", features = ["full"] }
-# The two sessions of a test reach each other over tcp.
-zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-tokio", "transport_tcp"] }
+# The sessions a test opens run on the cooperative engine and reach each other over tcp.
+zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-coop", "transport_tcp"] }
 # The admin-space test alone: the tokio engine's admin space is the one host that folds a plugin
 # record into what it answers, and the bridge's record is read back through it. The Rust API's
 # admin space folds no plugin yet; the test moves onto it when it does, and these two go
