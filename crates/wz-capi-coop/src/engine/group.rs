@@ -1101,6 +1101,10 @@ impl<G: GroupTransport, R: GroupReceive> GroupTransport for GroupSide<G, R> {
     fn frame_budget(&self) -> Option<u16> {
         self.link.frame_budget()
     }
+
+    fn group_addr(&self) -> Option<SocketAddr> {
+        self.link.group_addr()
+    }
 }
 
 /// What the group's driver waits with when the group's socket has no room for a frame: a pass of
@@ -4431,6 +4435,49 @@ mod split_tests {
         );
         down.service();
         assert_eq!(down.rx.passes.get(), 1, "the half served its input");
+    }
+
+    /// A send half that reaches its group at the address it holds, where it holds one.
+    struct Addressed(Option<SocketAddr>);
+
+    impl GroupTransport for Addressed {
+        fn open(&mut self) -> bool {
+            true
+        }
+
+        fn close(&mut self) {}
+
+        fn service(&self) {}
+
+        fn carrier_up(&self) -> bool {
+            true
+        }
+
+        fn send_to_group(&mut self, _datagram: &[u8]) {}
+
+        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+            false
+        }
+
+        fn group_addr(&self) -> Option<SocketAddr> {
+            self.0
+        }
+    }
+
+    /// The session's side of a group names the group's address as the half the group's senders
+    /// share names it, through the handle the face shares, and none where that half states none.
+    /// Turned red by a side or a handle that leaves the call to the provided answer (`GroupSide`,
+    /// `GroupLink`).
+    #[test]
+    fn a_sessions_side_names_the_groups_address_as_its_send_half_does() {
+        let at = SocketAddr::from(([224, 0, 0, 1], 40_000));
+        for stated in [Some(at), None] {
+            let cell = Box::new(GroupLinkCell::new(Addressed(stated)));
+            // SAFETY: the cell is boxed, so it does not move, and outlives the handle.
+            let link = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
+            let side = GroupSide::new(link, Half { failed: false });
+            assert_eq!(side.group_addr(), stated);
+        }
     }
 }
 
