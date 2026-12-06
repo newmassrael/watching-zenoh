@@ -1911,21 +1911,14 @@ impl PlaceState {
         )
     ))]
     fn send_stop<I: Io + ?Sized>(&mut self, io: &mut I, stop: FrameHead) {
-        use crate::frame_encode::{write_fragment, FragmentBody, FragmentSpan};
+        use crate::frame_encode::write_stop_fragment;
 
         if !self.claim(io, stop.lane, BatchKind::Fragment) {
             return;
         }
-        let span = FragmentSpan::stop(stop.sn);
         let ext_qos = ext_qos(stop.lane.priority);
         let written = self.write_at(io, 0, |buf| {
-            write_fragment(
-                buf,
-                &span,
-                FragmentBody::Bytes(&[]),
-                stop.lane.reliable,
-                ext_qos,
-            )
+            write_stop_fragment(buf, stop.sn, stop.lane.reliable, ext_qos)
         });
         match written {
             Ok((_, written)) => {

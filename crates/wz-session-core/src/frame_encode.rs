@@ -1379,6 +1379,28 @@ pub fn write_fragment(
     Ok(reached)
 }
 
+/// Write the stop fragment at `sn` ([`FragmentSpan::stop`]) into `buf`: its head alone, as it
+/// carries none of the message, so the bytes [`write_fragment`] writes for that span without
+/// the message's writer.
+#[cfg(feature = "transport-fragmentation")]
+pub fn write_stop_fragment(
+    buf: &mut EncodeBuf<'_>,
+    sn: crate::sn::Sn,
+    reliable: bool,
+    ext_qos: Option<Priority>,
+) -> Result<(), CodecError> {
+    let span = FragmentSpan::stop(sn);
+    write_fragment_head(
+        buf,
+        crate::sn::to_wire(span.sn),
+        reliable,
+        span.more,
+        span.first,
+        span.drop_marker,
+        ext_qos,
+    )
+}
+
 /// A destination that keeps only the bytes of `[start, end)` of what is written
 /// through it and forwards them to `inner`; every other byte is counted and
 /// dropped. What lets one fragment of a message be encoded straight into its
@@ -1603,7 +1625,10 @@ pub fn build_fragment_wire(
 ///
 /// On a fixed buffer a head that does not fit is an
 /// `Err(CodecError::BufferOverflow)`.
+// Out of line: a chain's fragments and its stop fragment write this head, and inlined into each
+// writer it cost more than the call.
 #[cfg(all(feature = "codec-fragment", feature = "reassembly"))]
+#[inline(never)]
 pub fn write_fragment_head(
     buf: &mut EncodeBuf<'_>,
     sn: u64,
@@ -2530,11 +2555,39 @@ mod chain_frames_tests {
 #[cfg(all(test, feature = "transport-fragmentation", feature = "alloc"))]
 mod fragment_tests {
     use super::{
-        build_fragment_drop_wire, build_fragment_wire, fragment_body, fragment_count, FragmentChain,
+        build_fragment_drop_wire, build_fragment_wire, fragment_body, fragment_count,
+        write_fragment, write_stop_fragment, FragmentBody, FragmentChain, FragmentSpan,
     };
     use crate::inbound::{parse_inbound, InboundFrame};
+    use crate::qos::Priority;
     use alloc::vec::Vec;
     use wz_codecs::wire_const;
+
+    /// The stop fragment's writer writes the bytes the fragment writer writes for the stop span,
+    /// on both channels, with and without `ext_qos`, at numbers that take one VLE byte and more.
+    /// Turned red by a stop fragment whose head differs from its span's in any marker or flag.
+    #[test]
+    fn the_stop_fragment_is_the_fragment_of_the_stop_span() {
+        for sn in [0, 1, 0x7f, 0x80, 0x3fff] {
+            for reliable in [false, true] {
+                for ext_qos in [None, Some(Priority::InteractiveHigh)] {
+                    let mut stop = Vec::new();
+                    write_stop_fragment(&mut stop, sn, reliable, ext_qos)
+                        .expect("a stop fragment encodes");
+                    let mut want = Vec::new();
+                    write_fragment(
+                        &mut want,
+                        &FragmentSpan::stop(sn),
+                        FragmentBody::Bytes(&[]),
+                        reliable,
+                        ext_qos,
+                    )
+                    .expect("the stop span encodes");
+                    assert_eq!(stop, want, "sn {sn}, reliable {reliable}, {ext_qos:?}");
+                }
+            }
+        }
+    }
 
     /// `fragment_count` ceils the body over `mtu - FRAG_HEADER_BUDGET`
     /// (1 header byte + the 10-byte max-VLE SN budget = 11), so the count is
