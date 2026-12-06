@@ -2274,6 +2274,9 @@ mod routed_shared_memory {
     enum Sends {
         /// A put.
         Put,
+        /// [`Sends::Put`] addressed to B alone.
+        #[cfg(feature = "publish-target")]
+        PutToB,
         /// A get whose value is the buffer, which a queryable of each client is handed.
         #[cfg(all(feature = "query", feature = "queryable"))]
         Get,
@@ -2287,14 +2290,9 @@ mod routed_shared_memory {
         fn receive(self, client: &HandedSession, kept: &Kept) {
             let into = kept.clone();
             let order = match self {
-                Self::Put => wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        into.lock()
-                            .unwrap()
-                            .push((sample.payload.to_vec(), sample.payload_shared_owned()));
-                    }),
-                },
+                Self::Put => Self::keeping_samples(into),
+                #[cfg(feature = "publish-target")]
+                Self::PutToB => Self::keeping_samples(into),
                 #[cfg(all(feature = "query", feature = "queryable"))]
                 Self::Get => Self::keeping_queries(into),
                 #[cfg(all(feature = "query", feature = "queryable", feature = "get-to-peer"))]
@@ -2303,6 +2301,18 @@ mod routed_shared_memory {
             client
                 .declare_entity_on_wire(KEPT, WireKey::literal(), None, order)
                 .expect("the client declares");
+        }
+
+        /// A subscriber that keeps the payload of each sample it is handed into `into`.
+        fn keeping_samples(into: Kept) -> wz_capi_port::EntityOrder {
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock()
+                        .unwrap()
+                        .push((sample.payload.to_vec(), sample.payload_shared_owned()));
+                }),
+            }
         }
 
         /// A queryable that keeps the value of each query it is handed into `into`.
@@ -2330,6 +2340,14 @@ mod routed_shared_memory {
                     let remote = PublishOptions::put().with_locality(Locality::Remote);
                     from.publish_shm_on_wire_all(SENT, &WireKey::literal(), buffer, &remote)
                         .expect("the node puts the buffer");
+                }
+                #[cfg(feature = "publish-target")]
+                Self::PutToB => {
+                    let to_b = PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_target_peer(wz_session_core::session_zid::SessionZid::from([B; 4]));
+                    from.publish_shm_on_wire_all(SENT, &WireKey::literal(), buffer, &to_b)
+                        .expect("the node puts the buffer to B");
                 }
                 #[cfg(all(feature = "query", feature = "queryable"))]
                 Self::Get => Self::ask(from, QueryOptions::get(), buffer),
@@ -2522,6 +2540,28 @@ mod routed_shared_memory {
             assert_eq!(
                 route_buffer(seed, true, Sends::Put),
                 Routed::handed(true, false)
+            );
+        });
+    }
+
+    /// The routing session's put of a buffer of shared memory, addressed to B alone, reaches B as
+    /// the buffer's descriptor, B's face having negotiated shared memory, and C not at all. The
+    /// CONTROL, run first, is the same put while B offers none, which B is handed as the bytes.
+    /// Turned red by an addressed buffer put routed as its bytes (`FaceRouter::publish_shm_to`
+    /// not taken in `CoopEngine::route_own_put`: the owner holds the buffer alone), or routed by
+    /// its key (C is handed it too).
+    #[cfg(feature = "publish-target")]
+    #[test]
+    fn the_routing_sessions_buffer_put_addressed_to_one_node_goes_as_its_face_negotiated() {
+        assert_eq!(
+            route_buffer(SEEDS[0], false, Sends::PutToB),
+            Routed::handed(false, true),
+            "CONTROL: B offers no shared memory"
+        );
+        each_seed(|seed| {
+            assert_eq!(
+                route_buffer(seed, true, Sends::PutToB),
+                Routed::handed(false, false)
             );
         });
     }
