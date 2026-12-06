@@ -439,9 +439,9 @@ alone_starve_cycles = 4
 # loopback on: they mean something only on a machine whose joined socket gets that datagram back, which
 # a route does not decide (a firewall's input rules dropped it on a workstation with the route), so each
 # names bx's capability `multicast-loopback` (bx RFC 0009, 4.12) and is placed only where its probe
-# hears its own datagram: `bx --command host-group`, `bx --command e18-group`. Neither says `network =
-# "deny"`: an empty network namespace has no route to a group, and the capability is probed outside it,
-# so the pair would place the run on a capable machine and fail it there. Serial, for the group space,
+# hears its own datagram: `bx --command host-group`, `bx --command e18-group`, `bx --command
+# coop-group`. None says `network = "deny"`: an empty network namespace has no route to a group, and
+# the capability is probed outside it, so each would place the run on a capable machine and fail it there. Serial, for the group space,
 # as Layer M runs the same tests.
 #
 # host-group: the cooperative engine's groups on the host's sockets (`tests::host_group`, its
@@ -455,6 +455,13 @@ capabilities = ["multicast-loopback"]
 # shared-memory segments need raised as the lane raises it.
 [commands.e18-group]
 run = "bash -c '. scripts/lib/uring-memlock.sh && uring_raise_memlock $((64 * 1024 * 1024)); cd crates && cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml --test zenoh_transport_shm -- --include-ignored --test-threads=1'"
+capabilities = ["multicast-loopback"]
+
+# coop-group: Layer E18's group scenarios of the top crate on the cooperative engine
+# (`conformance/differential-coop`), two members' puts and a silent member's lease, each held to
+# what upstream's members do.
+[commands.coop-group]
+run = "cd crates && cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml --test zenoh_group -- --test-threads=1"
 capabilities = ["multicast-loopback"]
 
 # UPSTREAM TRACES: the pinned zenohd's transport behaviours recorded for the transport chart's judge
@@ -734,6 +741,7 @@ paths  = [
     "configs/zenoh-c_defconfig",
     "configs/zenoh-pico_defconfig",
     "configs/zenoh_defconfig",
+    "conformance/differential-coop/Cargo.lock",
     "conformance/differential-shm/Cargo.lock",
     "conformance/differential/Cargo.lock",
     "conformance/patch-control/Cargo.lock",
