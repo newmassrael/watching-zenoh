@@ -394,7 +394,7 @@ mod tests {
     fn a_querys_pin_takes_every_queryable_it_reaches_in_one_hold() {
         use crate::bounded::{BoundedVec, Static};
         use crate::locality::Locality;
-        use crate::session_tables::{KeyForm, SessionTables};
+        use crate::session_tables::{KeyForm, PinReach, SessionTables};
         let (request, peer, _) = fixture();
         let mut own = HashMap::new();
         own.insert(7, String::from("q/a"));
@@ -416,7 +416,9 @@ mod tests {
             .expect("an M=0 alias resolves in our space");
         let mut first = BoundedVec::<u32, 2, Static>::new_static();
         assert!(
-            !tables.pin_queryables(&mut query, &mut first, |row| Some(row.0)),
+            !tables.pin(PinReach::Query(&mut query), &mut first, |callback| {
+                callback.queries().map(|row| row.0)
+            }),
             "room for two calls of three"
         );
         assert_eq!(
@@ -428,14 +430,22 @@ mod tests {
             .declare_queryable("q/a", Locality::Any, false, KeyForm::default(), Numbered(5))
             .is_ok());
         let mut rest = BoundedVec::<u32, 4, Static>::new_static();
-        assert!(tables.pin_queryables(&mut query, &mut rest, |row| Some(row.0)));
+        assert!(
+            tables.pin(PinReach::Query(&mut query), &mut rest, |callback| {
+                callback.queries().map(|row| row.0)
+            })
+        );
         assert_eq!(
             rest.iter().copied().collect::<alloc::vec::Vec<_>>(),
             [4, 5],
             "the next pin begins with the row the first had no room for"
         );
         let mut none = BoundedVec::<u32, 4, Static>::new_static();
-        assert!(tables.pin_queryables(&mut query, &mut none, |row| Some(row.0)));
+        assert!(
+            tables.pin(PinReach::Query(&mut query), &mut none, |callback| {
+                callback.queries().map(|row| row.0)
+            })
+        );
         assert!(none.is_empty(), "a walk that ended stays ended");
         let mut again = QueryPeer::default()
             .pin_request(
@@ -447,13 +457,66 @@ mod tests {
             .expect("the same Request pins again");
         let mut unwritten = crate::bounded::PinnedCalls::<u32, 2>::new();
         assert!(
-            !tables.pin_queryables(&mut again, &mut unwritten, |row| Some(row.0)),
+            !tables.pin(PinReach::Query(&mut again), &mut unwritten, |callback| {
+                callback.queries().map(|row| row.0)
+            }),
             "room for two calls of four"
         );
         assert_eq!(
             (unwritten.take(), unwritten.take(), unwritten.take()),
             (Some(1), Some(3), None),
             "the first two rows on the key, in the table's order"
+        );
+    }
+
+    /// A query's pin takes the queryables of the one table of entities and passes a subscriber's
+    /// row on the key between them, though its pattern meets the key. The CONTROL is the
+    /// subscriber's row standing in the table. Turned red by a pin that matches a row by its
+    /// pattern alone (`KindFacts::record` unread in `SessionTables::pin`).
+    #[test]
+    fn a_querys_pin_passes_a_subscribers_row_on_its_key() {
+        use crate::bounded::{BoundedVec, Static};
+        use crate::locality::Locality;
+        use crate::row_callback::ListenerKind;
+        use crate::session_tables::{KeyForm, PinReach, SessionTables};
+        let (request, peer, _) = fixture();
+        let mut own = HashMap::new();
+        own.insert(7, String::from("q/a"));
+        let mut tables = SessionTables::<NumberedRows>::new();
+        assert!(tables
+            .declare_queryable("q/a", Locality::Any, false, KeyForm::default(), Numbered(1))
+            .is_ok());
+        assert!(tables
+            .declare_subscriber("q/a", Locality::Any, KeyForm::default(), ())
+            .is_ok());
+        assert!(tables
+            .declare_queryable("q/a", Locality::Any, false, KeyForm::default(), Numbered(3))
+            .is_ok());
+        assert_eq!(
+            tables.entity_rows().count(),
+            3,
+            "CONTROL: the subscriber's row stands between the queryables"
+        );
+        let mut room = QueryRoom::default();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+        let mut query = QueryPeer::default()
+            .pin_request(
+                &request,
+                MappingSpaces::with_own(&peer, &own),
+                &mut room,
+                &mut finals.of_link(1, 0),
+            )
+            .expect("an M=0 alias resolves in our space");
+        let mut calls = BoundedVec::<ListenerKind, 4, Static>::new_static();
+        assert!(
+            tables.pin(PinReach::Query(&mut query), &mut calls, |callback| {
+                Some(callback.kind())
+            })
+        );
+        assert_eq!(
+            calls.iter().copied().collect::<alloc::vec::Vec<_>>(),
+            [ListenerKind::Queries, ListenerKind::Queries],
+            "the two queryables alone"
         );
     }
 

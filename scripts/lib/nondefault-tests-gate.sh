@@ -994,6 +994,11 @@ session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states
 session::coop_engine::tests::a_peer_that_dials_twice_holds_one_transport_over_two_links"
     "wz-capi-c|hook|-default,os-host|\
 session::coop_engine::tests::a_build_without_multilink_refuses_a_config_that_asks_for_more_links"
+    # The answer to a peer's Interest on the cooperative engine: a client's liveliness get is
+    # answered by its peer's token under the session's `interest-answer` policy and by none with
+    # the policy off.
+    "wz-capi-c|hook|-default,os-host,interest-answer,liveliness-get|\
+session::coop_engine::tests::a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy"
     # Shared memory on the cooperative engine: a large put copied into the client's provider
     # reaches a peer opened over a client storage as shared memory.
     "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"
