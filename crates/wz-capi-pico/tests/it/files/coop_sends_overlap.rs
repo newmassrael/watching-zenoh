@@ -692,10 +692,11 @@ fn putter(run: &Run, node: usize, putter: usize) -> Putted {
             }
         };
         if block {
-            longest = longest.max(called.elapsed());
+            let took = called.elapsed();
+            longest = longest.max(took);
             assert_eq!(
                 rc, Z_OK,
-                "node {node} putter {putter}: the put {blocked} that blocks ({call:?})"
+                "node {node} putter {putter}: the put {blocked} that blocks ({call:?}), answered after {took:?}"
             );
             blocked += 1;
         } else {
@@ -848,18 +849,14 @@ fn sends_that_overlap_on_a_sessions_faces_each_reach_their_peer() {
         getters.push(thread);
     }
     watch(&run);
-    let mut blocked = [[0u64; PUTTERS]; NODES];
-    let mut longest = [[Duration::ZERO; PUTTERS]; NODES];
-    for (node, at, thread) in putters {
-        let putted = match thread.join() {
-            Ok(putted) => putted,
-            Err(panic) => std::panic::resume_unwind(panic),
-        };
-        blocked[node][at] = putted.blocked;
-        longest[node][at] = putted.longest;
-    }
+    // Every putter is joined before any panic of one is raised again, so the measures below are
+    // printed whatever the outcome: a host's log of the run is its measure.
+    let joined: Vec<_> = putters
+        .into_iter()
+        .map(|(node, at, thread)| (node, at, thread.join()))
+        .collect();
     // What each session went without from each of its senders, and how long each put that
-    // blocks waited, whatever the outcome: a host's log of the run is its measure.
+    // blocks waited.
     let silences: Vec<Vec<u64>> = run
         .nodes
         .iter()
@@ -872,7 +869,22 @@ fn sends_that_overlap_on_a_sessions_faces_each_reach_their_peer() {
         })
         .collect();
     eprintln!("each node's longest silence of each sender while the threads put, ms: {silences:?}");
+    let mut blocked = [[0u64; PUTTERS]; NODES];
+    let mut longest = [[Duration::ZERO; PUTTERS]; NODES];
+    let mut panicked = None;
+    for (node, at, outcome) in joined {
+        match outcome {
+            Ok(putted) => {
+                blocked[node][at] = putted.blocked;
+                longest[node][at] = putted.longest;
+            }
+            Err(panic) => panicked = panicked.or(Some(panic)),
+        }
+    }
     eprintln!("each node's putters' longest put that blocks: {longest:?}");
+    if let Some(panic) = panicked {
+        std::panic::resume_unwind(panic);
+    }
     // Every link of the listener is read in its turn: no dialler goes unheard for long while the
     // diallers put, whatever the listener's other links hold.
     for (dialler, &silence) in silences[0].iter().enumerate().skip(1) {
