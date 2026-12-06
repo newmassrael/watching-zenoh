@@ -96,6 +96,7 @@ itself ends 0 or 1, never 2. The landing queue's integrator installs the driver 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import difflib
 import importlib
 import json
@@ -269,6 +270,76 @@ def legs(table: Table) -> list[Leg]:
             raise Malformed(f"the leg {name!r} is not named `{package}:<filter or *>:<word>`")
         out.append(Leg(name, package, scope, (), filt, handoff))
     return out
+
+
+def _cksum_table() -> tuple[int, ...]:
+    out = []
+    for byte in range(256):
+        crc = byte << 24
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x04C11DB7 if crc & 0x80000000 else crc << 1) & 0xFFFFFFFF
+        out.append(crc)
+    return tuple(out)
+
+
+_CKSUM = _cksum_table()
+
+
+def cksum(data: bytes) -> int:
+    """POSIX `cksum`'s CRC of `data`, the word the gate's `leg_keys` named its legs by; zlib's
+    crc32 is another CRC (reflected, with no length appended) and gives another word."""
+    tail = []
+    length = len(data)
+    while length:
+        tail.append(length & 0xFF)
+        length >>= 8
+    crc = 0
+    for byte in (*data, *tail):
+        crc = ((crc << 8) & 0xFFFFFFFF) ^ _CKSUM[(crc >> 24) ^ byte]
+    return crc ^ 0xFFFFFFFF
+
+
+def leg_name(leg: Leg) -> str:
+    """The name a leg takes when it first appears: its package, its filter or `*`, and the
+    `cksum` of its feature field, its tokens joined by commas in table order."""
+    return f"{leg.package}:{leg.filter or '*'}:{cksum(','.join(leg.tokens).encode('utf-8')):08x}"
+
+
+def new_leg_findings(base_names: set[str], listed: list[Leg], base: str) -> list[str]:
+    """A leg whose name `base`'s table does not hold carries the name its rows give it
+    (`leg_name`), or that name and `~<n>` where another leg holds it. A name the base holds is
+    kept when the leg's rows change, so the weight measured under it stays the leg's; two
+    branches that each add one leg so name it alike, and `repeated_runs` refuses the rest."""
+    out: list[str] = []
+    for leg in listed:
+        if leg.name in base_names:
+            continue
+        want = leg_name(leg)
+        if re.fullmatch(re.escape(want) + r"(?:~[1-9][0-9]*)?", leg.name) is None:
+            out.append(f"the leg {leg.name!r}, which {base}'s table does not hold, is not named by "
+                       f"its rows: {want!r} (the package, the filter or `*`, and the cksum of its "
+                       "tokens joined by commas in table order)")
+    return out
+
+
+def base_leg_names(root: pathlib.Path) -> tuple[set[str] | None, str]:
+    """The leg names of the table at the merge base of HEAD with origin/main, and what that base
+    is; `None` where there is no base or its tree holds no table, which is said."""
+    done = subprocess.run(["git", "-C", str(root), "merge-base", "HEAD", "origin/main"],
+                          capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        return None, "no merge base with origin/main: the names of new legs are not judged"
+    base = done.stdout.strip()
+    shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{LEGS_TABLE}"],
+                           capture_output=True, text=True, encoding="utf-8", check=False)
+    if shown.returncode != 0:
+        return None, (f"the merge base {base[:10]} holds no {LEGS_TABLE}: the names it brings are "
+                      "the gate's keys of the legs it moves, and are not judged")
+    try:
+        names = {leg.name for leg in legs(parse(shown.stdout))}
+    except Malformed as err:
+        return None, f"the merge base {base[:10]}'s {LEGS_TABLE} does not read ({err}): not judged"
+    return names, f"the merge base {base[:10]}"
 
 
 def repeated_runs(listed: list[Leg]) -> list[str]:
@@ -465,14 +536,21 @@ def replay(cases: list[dict]) -> Replayed:
 # --- the check ------------------------------------------------------------------------------------
 
 
-def check(root: pathlib.Path = ROOT) -> list[str]:
+def check(root: pathlib.Path = ROOT, base: tuple[set[str] | None, str] = (None, "")) -> list[str]:
+    """The findings of every table; `base` is the names of the legs the base's table holds and
+    what the base is (`base_leg_names`), and with no names a new leg's name is not judged."""
+    base_names, base_what = base
     findings: list[str] = []
     for path in TABLES:
         try:
             text = (root / path).read_text(encoding="utf-8")
             table = parse(text)
             if path == LEGS_TABLE:
-                findings.extend(f"{path}: {line}" for line in repeated_runs(legs(table)))
+                listed = legs(table)
+                findings.extend(f"{path}: {line}" for line in repeated_runs(listed))
+                if base_names is not None:
+                    findings.extend(f"{path}: {line}"
+                                    for line in new_leg_findings(base_names, listed, base_what))
             else:
                 for prefix in ("off_axis", "axis_reachable"):
                     grouped(table, prefix)
@@ -559,6 +637,20 @@ def selftest() -> int:
     expect("a second leg of one run is refused by both names", repeated_runs(twice) == [
         "the legs 'wz-a:mod:::0' and 'wz-a:mod:::1' are one test run (package wz-a, filter mod::, "
         "features f1,f2, hand-off none); keep one"], repeated_runs(twice))
+    # Red if the word is zlib's crc32 (bc47754b for this field) or the field is not joined as the
+    # gate joins it.
+    expect("cksum is the gate's", cksum(b"-default,os-host,gossip") == 0xB759C326, hex(cksum(b"-default,os-host,gossip")))
+    kept = Leg("wz-a:mod:::00000000", "wz-a", "hook", ("f1", "f2"), "mod::", "")
+    fresh = Leg("", "wz-a", "hook", ("-default", "f1"), "t", "")
+    want = leg_name(fresh)
+    named = [kept, dataclasses.replace(fresh, name=want), dataclasses.replace(fresh, name=want + "~1"),
+             dataclasses.replace(fresh, name="wz-a:t:bc47754b")]
+    got = new_leg_findings({"wz-a:mod:::00000000"}, named, "the base")
+    # Red if a name the base holds is judged by its rows, or a new name that is not the rows' passes.
+    expect("only a new name is held to its rows", want == f"wz-a:t:{cksum(b'-default,f1'):08x}" and got == [
+        f"the leg 'wz-a:t:bc47754b', which the base's table does not hold, is not named by its rows: "
+        f"{want!r} (the package, the filter or `*`, and the cksum of its tokens joined by commas in "
+        "table order)"], got)
     for name, bad, word in (
         ("a token of no leg", '# h\n\n"a:*:0 f" = ""\n', "no token"),
         ("a token with a value", '# h\n\n"a:*:0" = "a|hook||"\n"a:*:0 f" = "x"\n', "holds a value"),
@@ -687,7 +779,10 @@ def main(argv: list[str]) -> int:
         for leg in listed:
             print(f"{leg.name}\t{leg.row}")
         return 0
-    findings = check()
+    base = base_leg_names(ROOT)
+    if base[0] is None:
+        print(f"row_table: {base[1]}")
+    findings = check(ROOT, base)
     for line in findings:
         print(f"row_table: FAIL {line}")
     if findings:
