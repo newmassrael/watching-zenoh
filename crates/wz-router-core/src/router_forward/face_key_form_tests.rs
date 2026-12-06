@@ -787,3 +787,74 @@ fn an_interests_answer_to_a_face_under_declared_names_its_keys_whole() {
         [whole("lab/rig/alpha")]
     );
 }
+
+/// The keys of the declarations a peer face whose link names keys under `form` with the
+/// dictionary is replayed as it comes up late to a peer node that already holds A's subscriber on
+/// `lab/rig/alpha`, queryable on `lab/rig` and, with the token tables, token on
+/// `lab/rig/gamma`: what the node tells a new peer face unasked
+/// (`FaceRouter::replay_declarations_to_new_face`).
+fn replayed_to_a_late_peer_under(form: KeyWireForm) -> Vec<Wire> {
+    const WIRE_PEER: u8 = 0b01;
+    let ids = dictionary();
+    let (a, _) = face(0xAA, false);
+    let fwd = RouterForwarder::peer(zid(0x01));
+    fwd.register(FaceId(0), &a);
+    fwd.tick();
+    bring(
+        &fwd,
+        FaceId(0),
+        declare(build_declare_subscriber(1, 0, Some("lab/rig/alpha"))),
+    );
+    bring(
+        &fwd,
+        FaceId(0),
+        declare(build_declare_queryable(2, 0, Some("lab/rig"))),
+    );
+    #[cfg(feature = "routing-token-tables")]
+    bring(
+        &fwd,
+        FaceId(0),
+        declare(wz_session_core::declare_build::build_declare_token(
+            3,
+            0,
+            Some("lab/rig/gamma"),
+        )),
+    );
+    let (late, sink_late) = keyed_face(0xBB, &ids, form);
+    late.fact_peer_whatami(|s| *s = Some(WIRE_PEER));
+    sink_late.reset();
+    fwd.register(FaceId(1), &late);
+    wire_keys(&sink_late, is_declare)
+}
+
+/// A new peer face under `shared` is replayed the declarations the node held in its own form:
+/// each key by the dictionary's id, or by an id and the rest. The face's form is read as it
+/// registers, before the replay. Turned red by a replay sent with no naming (a declaration
+/// building that leaves `FaceRouter::egress_through`), or a face whose form is set after the
+/// replay runs (`FaceRuntime::new`).
+#[test]
+fn a_late_peer_face_under_shared_is_replayed_the_declarations_by_the_dictionary() {
+    let expected = [
+        vec![(41, None, true), (40, None, true)],
+        #[cfg(feature = "routing-token-tables")]
+        vec![(40, Some("/gamma".to_owned()), true)],
+    ]
+    .concat();
+    assert_eq!(replayed_to_a_late_peer_under(KeyWireForm::Shared), expected);
+}
+
+/// The CONTROL of the test above: a new peer face under the literal form is replayed every key
+/// whole.
+#[test]
+fn a_late_peer_face_under_literal_is_replayed_the_declarations_whole() {
+    let expected = [
+        vec![whole("lab/rig/alpha"), whole("lab/rig")],
+        #[cfg(feature = "routing-token-tables")]
+        vec![whole("lab/rig/gamma")],
+    ]
+    .concat();
+    assert_eq!(
+        replayed_to_a_late_peer_under(KeyWireForm::Literal),
+        expected
+    );
+}
