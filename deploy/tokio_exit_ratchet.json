@@ -25,7 +25,7 @@
         "dev"
       ],
       "wz-rest": [
-        "normal"
+        "dev"
       ],
       "wz-runtime-tokio-multicast-tests": [
         "dev"

@@ -1242,34 +1242,19 @@ ext-pubsub-sample-miss-detection = ["wz-runtime-tokio?/ext-pubsub-sample-miss-de
 ext-pubsub-serde-codec = ["wz-runtime-tokio?/ext-pubsub-serde-codec"]
 
 # ----- §5.26 rest (rest-http-bridge active; rest-sse-subscribe reserved) -----
-# The REST -> zenoh HTTP/1.1 bridge. Pulls the wz-rest crate + the exact
-# wz-runtime-tokio feature set the bridge calls through (query-get,
-# codec-response-final so a GET completes, codec-push so PUT/DELETE emit,
-# query-timeout so a silent-queryable GET terminates, pubsub-encoding for the
-# Content-Type mapping, query-consolidation + query-selector-parameters for the
-# ?-selector). runtime-tokio makes wz::runtime_tokio available to construct the
-# session passed to wz::rest::serve.
+# The REST -> zenoh HTTP/1.1 bridge. Pulls the wz-rest crate and the Rust API
+# whose session it serves (`api-compat-rust`, so the session handed to
+# wz::rest::serve is opened through wz::zenoh_family::zenoh). The marker has the
+# tokio engine's plugin registry report `rest` as `Loaded` in a build that
+# also carries that engine; the bridge no longer runs on it, so the build that
+# composes both is where the fact lives.
 rest-http-bridge = [
     "dep:wz-rest",
-    "runtime-tokio",
-    # NOTE — the marker that makes wz-runtime-tokio's plugin registry report
-    # `rest` as `Loaded` is NOT forwarded here. `wz-rest` declares it on its own
-    # wz-runtime-tokio dependency, so it arrives with `dep:wz-rest` above and
-    # cannot be switched off independently of the crate it describes. Forwarding
-    # it here as well would be a second spelling of a fact that is already
-    # structural.
-    "wz-runtime-tokio?/transport-unicast",
-    "wz-runtime-tokio?/query-get",
-    "wz-runtime-tokio?/codec-response-final",
-    "wz-runtime-tokio?/codec-push",
-    "wz-runtime-tokio?/query-timeout",
-    "wz-runtime-tokio?/pubsub-encoding",
-    "wz-runtime-tokio?/query-consolidation",
-    "wz-runtime-tokio?/query-selector-parameters",
+    "api-compat-rust",
+    "wz-runtime-tokio?/rest-http-bridge",
 ]
 # The SSE streaming subscribe half (Accept: text/event-stream). Composes the
-# request/response bridge + turns on wz-rest's SSE feature (which pulls the
-# subscriber + Put/Del receive features it calls through).
+# request/response bridge + turns on wz-rest's SSE feature.
 rest-sse-subscribe = ["rest-http-bridge", "wz-rest?/rest-sse-subscribe"]
 
 # ----- §5.27 api-compat (3 atomic: 3 active) -----

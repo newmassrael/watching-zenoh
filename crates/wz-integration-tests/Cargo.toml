@@ -228,14 +228,9 @@ wz-session-core = { path = "../wz-session-core", features = [
 # `rest-sse-subscribe` is the second atom under test and pulls `rest-http-bridge`
 # transitively; both are named so neither can be dropped silently.
 #
-# CLOSURE IMPACT, MEASURED (`scripts/lib/feature_closure.py wz-integration-tests`,
-# with and without this line): distinct wz features 92 -> 95, and the three added
-# are exactly `rest-http-bridge`, `rest-sse-subscribe`, `runtime-tokio`. NOTHING
-# is removed and nothing else is added — the umbrella enables no default of its
-# own here, and every wz-runtime-tokio feature wz-rest pins was already pinned
-# below. So the `cargo test --workspace` unification this table warns about
-# elsewhere is bounded to those three names, all of which are the subject of the
-# leg rather than incidental.
+# The bridge serves a session of wz's Rust API, which the leg opens through
+# `wz::zenoh_family::zenoh`: `rest-http-bridge` composes `api-compat-rust` for
+# that, so the leg's closure gains the API's features with the bridge's.
 wz = { path = "../wz", features = ["rest-http-bridge", "rest-sse-subscribe"] }
 zenoh-pico-sys = { path = "../zenoh-pico-sys" }
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime" }

@@ -69,7 +69,6 @@
 //! `--ignored`.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -80,18 +79,8 @@ use wz_integration_tests::common::{
     PortReservation,
 };
 
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::TokioSession;
-use wz_runtime_tokio::session_glue::drive_session_until_terminal;
-use wz_runtime_tokio::session_open::{
-    connect_and_open_session, DialConfig, OpenedSession, DEFAULT_OPEN_TICK_MS,
-};
-use wz_runtime_tokio_test_support::zenohd_interop_session_init_params;
-use wz_session_core::locator::parse_any_locator;
-use wz_session_core::session_timeouts::SessionTimeouts;
+use wz::zenoh_family::zenoh;
 
-const ITER_CAP: usize = 256;
 /// Budget for "both SSE streams delivered the sample": 200 publish rounds of
 /// ~4x50ms of reading. Generous over a loopback round trip; the assertion is
 /// still "the foreign process actually delivered it", never a sleep.
@@ -249,22 +238,20 @@ fn spawn_zenohd_with_rest(rest_port: u16) -> (ChildGuard, u16) {
 }
 
 /// Bring a wz client session up against zenohd on `port`.
-async fn connect_to_zenohd(port: u16) -> OpenedSession {
-    let locator = parse_any_locator(&format!("tcp/127.0.0.1:{port}")).expect("parse locator");
+async fn connect_to_zenohd(port: u16) -> zenoh::Session {
+    let mut config = zenoh::Config::default();
+    for (key, value) in [
+        ("mode", "\"client\"".to_string()),
+        ("scouting/multicast/enabled", "false".to_string()),
+        ("connect/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")),
+    ] {
+        config.insert_json5(key, &value).expect("a client's key");
+    }
     for attempt in 1..=20 {
-        match connect_and_open_session(
-            locator.clone(),
-            zenohd_interop_session_init_params(),
-            &DialConfig::default(),
-            TokioTime::new(),
-            Some(ITER_CAP),
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-        {
-            Ok(opened) => return opened,
+        match zenoh::open(config.clone()).await {
+            Ok(session) => return session,
             Err(_) if attempt < 20 => tokio::time::sleep(Duration::from_millis(100)).await,
-            Err(e) => panic!("wz never reached Established against zenohd: {e:?}"),
+            Err(e) => panic!("wz never opened a session to zenohd: {e}"),
         }
     }
     unreachable!("the loop returns or panics")
@@ -339,32 +326,14 @@ async fn http_put(
     (status, raw[split + 4..].to_vec())
 }
 
-/// Everything one leg needs: a live zenohd with its REST plugin, a wz session
-/// driven by a background task, and wz's bridge serving on a known address.
+/// Everything one leg needs: a live zenohd with its REST plugin, a session of
+/// wz's Rust API dialled to it, and wz's bridge serving on a known address.
 struct Fixture {
     _zenohd: ChildGuard,
     zenohd_rest: std::net::SocketAddr,
     wz_rest: std::net::SocketAddr,
     _serve: tokio::task::JoinHandle<()>,
-    _drive: tokio::task::JoinHandle<()>,
 }
-
-// R2423 (open-debt item 688) — this fixture used to carry a `_writer` field: the
-// drive task below names `opened.inbound` / `.actions` / `.engine` / `.clock`,
-// so Rust 2021's disjoint capture moved exactly those four fields into it and
-// left `opened.writer_handle` to be dropped when `fixture()` returned. That drop
-// SEALS the writer (`WriterHandle`'s `Drop`, R2367): the socket closed ~0.5 ms
-// after Established, zenohd logged `RX task failed: … early eof`, and the two
-// legs failed in the two ways a sealed queue produces — `publish` rejecting
-// typed once the FSM had run (`500`), and, in the window BEFORE it did, a
-// `declare_subscriber` that returned `Ok` for a `Declare` which vanished, so the
-// SSE leg served `200 OK` and streamed nothing but keepalives.
-//
-// R2455 — the field is GONE because the hoist it implemented is no longer a
-// thing a caller has to remember: `OpenedSession` implements `Drop`, so the task
-// below captures the WHOLE session and the handle rides in with it. Holding the
-// token by hand was the right repair for one caller; two more had the same shape
-// and nobody had looked (open-debt item 695).
 
 async fn fixture() -> Fixture {
     // Reserve the two HTTP ports together so neither can collide with the other
@@ -374,42 +343,17 @@ async fn fixture() -> Fixture {
     let (zenohd, tcp_port) = spawn_zenohd_with_rest(zenohd_rest_port);
     drop(rest_res);
 
-    let mut opened = connect_to_zenohd(tcp_port).await;
-    // The bridge's zid is used ONLY to resolve the `@/local` admin alias to
-    // `@/<zid-hex>`; no leg here exercises that path. Read it off the SAME
-    // builder the session opened with, rather than restating the literal, so
-    // the two can never drift apart.
-    let zid = zenohd_interop_session_init_params().zid.to_vec();
-    let observer = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-        ApplicationLayerObserver::new(),
-    ));
-    let session = TokioSession::new(opened.actions.clone(), observer, Arc::new(opened.clock));
+    let session = connect_to_zenohd(tcp_port).await;
 
     // Bind wz's bridge on an ephemeral port and read the concrete address back.
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind wz REST listener");
     let wz_rest = listener.local_addr().expect("wz REST local addr");
-    let serve_session = session.clone();
     let serve = tokio::spawn(async move {
         // Through the umbrella re-export, so this call site sits BEHIND the
         // `rest-http-bridge` cfg gate the atom is defined by.
-        let _ = wz::rest::serve_on(listener, serve_session, zid).await;
-    });
-
-    let timeouts = SessionTimeouts::spec_defaults();
-    let drive_session = session.clone();
-    let drive = tokio::spawn(async move {
-        drive_session_until_terminal(
-            &mut opened.inbound,
-            &opened.actions,
-            &mut opened.engine,
-            None,
-            &opened.clock,
-            &timeouts,
-            move |event| drive_session.dispatch_iteration_event(event),
-        )
-        .await;
+        let _ = wz::rest::serve_on(listener, session).await;
     });
 
     Fixture {
@@ -417,7 +361,6 @@ async fn fixture() -> Fixture {
         zenohd_rest: format!("127.0.0.1:{zenohd_rest_port}").parse().unwrap(),
         wz_rest,
         _serve: serve,
-        _drive: drive,
     }
 }
 

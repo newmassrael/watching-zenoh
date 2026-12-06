@@ -4526,6 +4526,7 @@ dependencies = [
  "wz-runtime-tokio",
  "wz-runtime-tokio-test-support",
  "wz-session-core",
+ "zenoh",
 ]
 
 [[package]]
