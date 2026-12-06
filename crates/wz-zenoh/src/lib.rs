@@ -71,6 +71,25 @@ pub use crate::{
 /// for a tree that has changes (or `release` where the build has no history to ask).
 pub const GIT_VERSION: &str = env!("WZ_ZENOH_GIT_VERSION");
 
+/// The features this build was compiled with, each as ` zenoh/<feature>`, as upstream's constant
+/// lists them (`zenoh/src/lib.rs` @ `pub const FEATURES`): upstream's that this crate declares, and
+/// the engine its sessions run on (`engine-tokio`, `engine-coop`; `build.rs` runs the tokio one
+/// where both are on).
+pub const FEATURES: &str = zenoh_util::concat_enabled_features!(
+    prefix = "zenoh",
+    features = [
+        "shared-memory",
+        "transport_quic",
+        "transport_tcp",
+        "transport_tls",
+        "transport_udp",
+        "unstable",
+        "engine-tokio",
+        "engine-coop",
+        "default"
+    ]
+);
+
 /// # Payload primitives and encoding
 ///
 /// The [`ZBytes`](crate::bytes::ZBytes) type is Zenoh's representation of raw byte data.

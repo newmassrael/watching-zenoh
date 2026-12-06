@@ -4155,6 +4155,9 @@ wz-session-core/query-reply-err|"
     "wz-session-core|hook|codec-push,link-loss-count,link-settings,session-unicast|link_settings::"
     "wz-session-core|hook|codec-push,link-loss-count,link-settings,session-unicast|session_actions::bundle_tests::facts_lock::"
     "wz-session-core|hook|codec-push,link-loss-count,link-settings,session-unicast|session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it"
+    # The application machine on a session's subscribers (`session`): the session's own puts and a
+    # peer's drive it through the switchboard, on loopback sessions of the cooperative engine.
+    "wz-ap-demo-app|hook|session|--test=switchboard_on_session"
 )
 
 # package|test-path|reason

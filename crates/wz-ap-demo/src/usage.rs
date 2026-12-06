@@ -180,6 +180,10 @@ pub(crate) fn print_usage() {
     eprintln!("                             A comma-separated list is dialled in order and the");
     eprintln!("                             FIRST endpoint that opens wins, as zenoh's client");
     eprintln!("                             does with connect/endpoints");
+    eprintln!("    --coop-engine            run the --listen / --connect session on the zenoh");
+    eprintln!("                             API over the cooperative engine, not the tokio one;");
+    eprintln!("                             a flag that run does not carry is refused by name.");
+    eprintln!("                             Requires the `engine-coop` build feature");
     eprintln!("    --qos                    offer the QoS transport on --connect (UNIT ext 0x1;");
     eprintln!("                             per-(priority, reliability) SN conduits). Mutually");
     eprintln!("                             exclusive with --lowlatency, as upstream");
