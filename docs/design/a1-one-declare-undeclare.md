@@ -74,15 +74,31 @@ a step that reads more is folded into the next.
 | A1a | `KindFacts` and `KindRecord`; `DeclaredTable::of_listener` reads the facts | the kind-to-table match as its own arms | about 0 |
 | A1b | read `declare_row` by line (section 2.1) | none: the reading the next steps are cut by | 0 |
 | A1c' | the ask of every kind with a callback one variant, `EntityAsk::Listener`, made as the row keeps it by `EntityAsk::subscriber` and its kin: `declare_entity_on` moves it to the write as it came | the ask taken apart and made again per kind | -800 to -1,400 |
-| A1c | the listener's put one body (`put_listener` out of line), the one write of a row of the one table, which `declare_row` and `declare_matching_listener` each inline | the second copy | -300 to -700 |
-| A1d | the port's declaration (`SessionApi::declare_entity`) one call of `declare_row`: the order made once, its kinds data | two of the three inlined calls and their order's drops | -500 to -1,200 |
+| A1c | the listener's row written by one body out of line (`write_listener`), handed the admitted place whole and the id `EntityPlace::number` gave it, so no caller builds the row's fields again | the second copy | read with A1c' (section 4.1) |
+| A1d | the port's declaration (`SessionApi::declare_entity`) one call of `declare_row`: the order made once, its kinds data | two of the three inlined calls and their order's drops | withdrawn: read +733 B api and +648 B pdef over A1c (`declare_row` +1,484 against `declare_entity` -495) |
 | A1e | `CoopEngine::undeclare_row`'s two paths one: the tables' undeclaration and the owned filter's release one body under either hold | the step-ended path's own copy | -200 to -500; replaced by A1e' (section 5.5) |
-| A1f | the kind's room and the queryables' share read off one walk of the table (`held_of_kind`); a count kept as rows come and go would have to follow a retired row until its last call ends, at more risk than its gain | the second walk (`queryables_held`'s own) | -50 to -200 |
+| A1f | the kind's room and the queryables' share read off one walk of the table (`held_of_kind`) | the second walk (`queryables_held`'s own) | withdrawn: `admit_listener` read +148 B on the client, -292 and -297 on pdef and the twin |
 | A1g | the write filter a kind of the one relation | `put_filter` and the second table's insert and undeclaration | not built (section 5): its ceiling, 1.0 to 1.5 KB, is below what D9.2 added for the same move |
 | E2 | the groups' asks and retractions through the one tell over face rows (`l3-parity.md` E2) | `ask_filter`, `retract_from_group`, `end_liveliness_ask` | -1,546 to -1,846 (`l3-parity.md`) |
 
-Sum: -3,400 to -5,800 on the twin (estimate), A1g not built (section 5). Section 2.1 puts A1c'
-first, then A1c, A1d, A1f and A1e'; each step's range is read again by line before it is written.
+Sum: read per step in section 4.1; A1d and A1f withdrawn, A1g not built (section 5). Section 2.1
+puts A1c' first, then A1c and A1e'; each step's range is read again by line before it is written.
+
+### 4.1 What the steps read
+
+Against `44fa25e8d2`, by `nm -S` of the three images (client, pdef, twin):
+
+| tip | client | pdef | twin |
+|---|---:|---:|---:|
+| A1c' `51a190f815` | +549 | -826 | -689 |
+| A1c `00233b382f` | +443 | -1,000 | -862 |
+| A1d `a35e72bb98` | +429 | -352 | -129 |
+| A1f `7254478621` | +577 | -644 | -426 |
+| A1c landed, `42926bfb70` | -60 | -1,728 | -1,537 |
+
+On the client, whose one table holds one kind with a callback, A1c' merges nothing and only moves
+the ask. Its line table (`00233b382f`) put 425 B on the two calls of `write_listener`, which
+built the numbered row's fields again as a value of their own; the place is now handed whole.
 
 ## 5. A1g read against D9.2, and what A1 takes instead
 
