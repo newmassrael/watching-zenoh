@@ -581,7 +581,11 @@ pub fn parse_heartbeat_source(
 // does not link (`AdvancedContract::linked`) and the cost gate reads by name.
 #[inline(never)]
 fn parse_pico_adv_key(keyexpr: &str) -> Option<AdvPublisherSource> {
-    let mut chunks = keyexpr.rsplit('/');
+    // Cut by bytes from the end: a char's reverse split links its searcher and `memrchr` for this
+    // key alone.
+    const CHUNK_SEPARATOR: wz_session_core::ascii_split::AsciiSep<1> =
+        wz_session_core::ascii_split::AsciiSep::of_char('/');
+    let mut chunks = wz_session_core::ascii_split::rsplit(keyexpr, CHUNK_SEPARATOR);
     let _meta = chunks.next()?;
     let discriminator = chunks.next()?;
     let zid = chunks.next()?;
