@@ -213,8 +213,10 @@ impl<
     }
 
     /// The UDP port the row's plan states; 0, which no group shares, where the row holds no plan
-    /// or its group is of another kind.
+    /// or its group is of another kind. One body for the row asked of and each earlier row
+    /// (`GroupTable::shares_port`), which inlined would be two.
     #[cfg(feature = "multicast-beside-unicast")]
+    #[inline(never)]
     fn udp_port(&self) -> u16 {
         // SAFETY: as in `GroupTable::plan`: the plan is written only with the table borrowed
         // unique.
