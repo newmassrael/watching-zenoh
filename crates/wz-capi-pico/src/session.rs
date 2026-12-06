@@ -3060,7 +3060,10 @@ fn stated_dials<'v, 'a>(
 /// locators a scout found passes over one it cannot open, and when every one is so the open fails
 /// with the code of the last (`vendor/zenoh-pico/src/net/session.c` @
 /// `return last_non_retryable_ret;`).
+// Out of line: inlined into the open, whose array of the scout's locators has a length the
+// compiler knows, the walk was unrolled into one judgement of each locator the array holds.
 #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+#[inline(never)]
 fn dialled_found<'v, 'a>(
     views: &'v mut [&'a str],
     written: usize,
