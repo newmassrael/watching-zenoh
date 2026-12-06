@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The host a session lends `zenoh-ext`: refused for a closed session and for a router's, its
+//! clock stamping as the configuration says, and the readings of this crate's QoS in the engine's.
+
+use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::qos::{CongestionControl as EngineCongestion, Priority as EnginePriority};
+use zenoh_protocol::core::CongestionControl;
+
+use super::{engine_congestion, engine_priority, stamps_of, SessionHost};
+use crate::{api::publisher::Priority, open, Config, Wait};
+
+fn session(mode: &str, stamping: bool) -> crate::Session {
+    let config = Config::from_json5(&format!(
+        r#"{{ mode: "{mode}", listen: {{ endpoints: ["tcp/127.0.0.1:0"] }},
+              scouting: {{ multicast: {{ enabled: false }} }},
+              timestamping: {{ enabled: {stamping} }} }}"#
+    ))
+    .expect("a configuration zenoh reads");
+    open(config).wait().expect("opens")
+}
+
+#[test]
+fn a_peer_lends_its_engine_and_a_clock_that_stamps_as_its_role_says() {
+    let stamping = session("peer", true);
+    let host = SessionHost::of(&stamping).expect("a peer is hosted");
+    assert!(host.clock().is_stamping());
+    let plain = session("peer", false);
+    let host = SessionHost::of(&plain).expect("a peer is hosted");
+    assert!(!host.clock().is_stamping());
+}
+
+#[test]
+fn a_closed_session_is_refused() {
+    let closed = session("peer", true);
+    closed.close().wait().expect("closes");
+    assert!(SessionHost::of(&closed).is_err());
+}
+
+#[cfg(feature = "engine-tokio")]
+#[test]
+fn a_router_session_is_refused_by_its_mode() {
+    let router = session("router", true);
+    let error = SessionHost::of(&router)
+        .err()
+        .expect("a router session is refused");
+    assert!(
+        error.to_string().starts_with("`mode` = \"router\""),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_publication_with_no_stamps_hands_none() {
+    let (timestamp, source_info) = stamps_of(&PublishOptions::put());
+    assert!(timestamp.is_none());
+    assert!(source_info.is_none());
+}
+
+#[test]
+fn the_qos_of_this_crate_reads_as_the_engines() {
+    assert_eq!(
+        engine_priority(Priority::RealTime),
+        EnginePriority::RealTime
+    );
+    assert_eq!(engine_priority(Priority::Data), EnginePriority::Data);
+    assert_eq!(
+        engine_priority(Priority::Background),
+        EnginePriority::Background
+    );
+    assert_eq!(
+        engine_congestion(CongestionControl::Drop),
+        EngineCongestion::Drop
+    );
+    assert_eq!(
+        engine_congestion(CongestionControl::Block),
+        EngineCongestion::Block
+    );
+}

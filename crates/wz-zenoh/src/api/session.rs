@@ -2595,6 +2595,10 @@ mod coop_engine;
 // What either engine is handed and hands back through the port.
 #[cfg(wz_engine)]
 mod port_glue;
+// The engine and the readings zenoh-ext hosts its advanced entities through
+// (`zenoh::internal::advanced_host`).
+#[cfg(feature = "advanced-host")]
+pub(crate) mod advanced_host;
 #[cfg(wz_engine)]
 mod query_glue;
 // The recorder the span tests of either engine share: one subscriber for a test binary.

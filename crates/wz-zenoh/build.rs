@@ -74,6 +74,7 @@ fn describe(dir: &Path) -> Option<String> {
 /// neither: a build that names one and no engine has nowhere to open it.
 const ENGINE_DOORS: &[&str] = &[
     "admission-retry",
+    "advanced-host",
     "atomic-publish",
     "link-restriction",
     "open-policies",

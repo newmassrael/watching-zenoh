@@ -149,6 +149,10 @@ const SESSION_REACH: SessionReach = SessionReach {
     },
 };
 
+/// What holds this engine, as a host of zenoh-ext's entities keeps it (`advanced_host`).
+#[cfg(feature = "advanced-host")]
+pub(super) type Hold = EngineHold<CoopEngine<links::Links, host::Clock>>;
+
 /// A session on the cooperative engine: the drive that closes it when it is dropped, and the
 /// thread that sends its keep-alives beside its read.
 pub(super) struct CoopSession {
@@ -839,6 +843,13 @@ impl CoopSession {
         SessionApi::node_timestamp(self.drive.engine_ref())
             .as_ref()
             .and_then(port_glue::timestamp_from)
+    }
+
+    /// What holds the engine, which a host of zenoh-ext's entities declares them on
+    /// (`advanced_host`).
+    #[cfg(feature = "advanced-host")]
+    pub(super) fn engine_hold(&self) -> &Hold {
+        self.drive.engine_hold()
     }
 
     /// The node's clock, reached without keeping the engine standing ([`CoopClock`]).
