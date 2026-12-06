@@ -8,11 +8,25 @@
 # shipped builds give them.
 #
 #   bash scripts/verify.sh coverage                 the units' tests instrumented; the merged export
-#   bash scripts/verify.sh tsan tests|programs      the units' tests, or the C programs, under ThreadSanitizer
-#   bash scripts/verify.sh asan tests|programs      the same under AddressSanitizer; each C program
-#                                                   then again under UndefinedBehaviorSanitizer
-#   bash scripts/verify.sh miri [UNIT...]           the interpreter's units, or the ones named
+#   bash scripts/verify.sh tsan tests [UNIT...] [-- TEST...]
+#                                                   the units' tests under ThreadSanitizer
+#   bash scripts/verify.sh tsan programs            the C programs under ThreadSanitizer
+#   bash scripts/verify.sh asan tests [UNIT...] [-- TEST...]
+#                                                   the units' tests under AddressSanitizer
+#   bash scripts/verify.sh asan programs            the C programs under AddressSanitizer, each then
+#                                                   again under UndefinedBehaviorSanitizer
+#   bash scripts/verify.sh miri [UNIT...] [-- TEST...]
+#                                                   the interpreter's units
 #   bash scripts/verify.sh units LANE               print the lane's units as they resolve
+#
+# A UNIT is a unit's id, which names every crate of that id (`library`), or ID/CRATE, which names
+# one (`library/wz-capi-pico`); none names every unit of the lane. A TEST after `--` is a test
+# filter, as libtest reads it, that takes the place of the unit's own filters, so one test of one
+# unit runs alone under the lane's build:
+#
+#   bash scripts/verify.sh asan tests library/wz-capi-pico -- files::coop_sends_overlap::
+#
+# A unit whose filters match no test fails, as any unit that runs none does.
 #
 # Layers Vcov, Vtsan, Vasan and Vmiri of scripts/run-ci.sh run these; Vcov then holds the export to
 # deploy/coverage_floor.json (scripts/lib/coverage_floor_gate.py).
@@ -49,9 +63,12 @@ plan_py="$repo_root/scripts/lib/verify_plan.py"
 channel=""
 host=""
 unit_lines=()
+# The units a run names and the tests it names after `--` (`select_args`).
+named=()
+picked=()
 
 usage() {
-    sed -n '/^#   bash/p' "${BASH_SOURCE[0]}" | sed 's/^# *//' >&2
+    sed -n '/^#   bash/,/^#$/{/^#$/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# //' >&2
     exit 2
 }
 
@@ -67,6 +84,22 @@ toolchain() {
     fi
     host="$(rustc "+$channel" -vV | sed -n 's/^host: //p')"
     [[ -n "$host" ]] || { echo "verify.sh: rustc +$channel names no host target" >&2; exit 2; }
+}
+
+# The units and tests a run names, from its arguments past the lane's: UNIT... before `--` into
+# named, TEST... after it into picked.
+select_args() {
+    named=()
+    picked=()
+    while (($#)); do
+        if [[ "$1" == -- ]]; then
+            shift
+            picked=("$@")
+            break
+        fi
+        named+=("$1")
+        shift
+    done
 }
 
 # The lane's units, resolved, into unit_lines. A lane with a unit of the C library or of a kit
@@ -95,7 +128,10 @@ read_units() {
         for name in "${named[@]}"; do
             local found=0
             for line in "${unit_lines[@]}"; do
-                if [[ "${line%%|*}" == "$name" ]]; then
+                # ID names every crate of the id, ID/CRATE the one.
+                local id_crate="${line%%|*}/${line#*|}"
+                id_crate="${id_crate%%|*}"
+                if [[ "${line%%|*}" == "$name" || "$id_crate" == "$name" ]]; then
                     kept+=("$line")
                     found=1
                 fi
@@ -166,6 +202,10 @@ test_lane() {
     mkdir -p "$out_home/$lane"
     for line in "${unit_lines[@]}"; do
         IFS='|' read -r id crate cargo_args test_args unit_env <<<"$line"
+        # The tests named take the place of the unit's own filters.
+        if ((${#picked[@]})); then
+            test_args="${picked[*]}"
+        fi
         # What the unit's build is run with besides its arguments (`Unit.env`), none for most.
         read -r -a ue <<<"$unit_env"
         if run_unit "$out_home/$lane/$id-$crate.log" "$lane $id $crate" "$crate" "$cargo_args" "$test_args" \
@@ -295,19 +335,22 @@ programs() {
 
 sanitized() {
     local lane="$1" part="$2" sanitizer
+    shift 2
     case "$lane" in
         tsan) sanitizer=thread ;;
         *) sanitizer=address ;;
     esac
     case "$part" in
-        tests | programs) ;;
+        tests) select_args "$@" ;;
+        # The C programs are one run of each; nothing of them is named.
+        programs) (($# == 0)) || usage ;;
         *) usage ;;
     esac
     toolchain rust-src
     # The units are resolved before the sanitizer's flags are set: they are the build's, not the
     # resolution's.
     if [[ "$part" == tests ]]; then
-        read_units "$lane" provision
+        read_units "$lane" provision "${named[@]}"
     fi
     local -x RUSTFLAGS="-Zsanitizer=$sanitizer -Cforce-frame-pointers=yes"
     local -x TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1"
@@ -321,7 +364,8 @@ sanitized() {
 
 interpret() {
     toolchain miri rust-src
-    read_units miri none "$@"
+    select_args "$@"
+    read_units miri none "${named[@]}"
     local -x MIRIFLAGS="-Zmiri-ignore-leaks"
     # The interpreter's standard library, built once into a directory of this lane's own and handed
     # to every unit. Left to each `cargo miri test`, each unit checks the shared default one, and
@@ -340,8 +384,8 @@ interpret() {
 case "${1:-}" in
     coverage) coverage ;;
     tsan | asan)
-        (($# == 2)) || usage
-        sanitized "$1" "$2"
+        (($# >= 2)) || usage
+        sanitized "$@"
         ;;
     miri)
         shift
