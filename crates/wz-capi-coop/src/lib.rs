@@ -317,6 +317,9 @@ pub mod scout;
 // A node that is found: the Scouts of the session's scouting group answered by its read.
 #[cfg(feature = "scout-answer")]
 pub mod scout_answer;
+// Where the session's ports are reached, as a node beside the host dials them.
+#[cfg(feature = "host-locators")]
+mod host_locators;
 #[cfg(feature = "scout-datagram")]
 pub mod scout_datagram;
 #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]

@@ -1200,6 +1200,8 @@ session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_hist
     "wz-capi-coop|hook|atomic-tx,listen|engine::atomic::"
     "wz-capi-coop|hook|atomic-tx,listen|engine::link_sets::publish_refusals::"
     "wz-capi-coop|hook|atomic-tx,listen|tests::atomic_tx::"
+    # Where the session's ports are reached, read off the host (`host-locators`).
+    "wz-capi-coop|hook|host-locators|host_locators::"
     # The router role (`router`, which brings `listen` and `threads`): the engine's router over the
     # two faces two clients dial a hub on in the simulated world, routing a put one face reads to
     # the face that declared its key (`tests::router_role::`, 1).
@@ -4118,6 +4120,8 @@ wz-session-core/query-reply-err|"
         @env:WZ_POLICY_MULTI_ROUTE_ATOMIC_TX=on|api::session::coop_engine::"
     # A watch of the faces on the cooperative engine, a door of `unstable`.
     "zenoh|hook|-default,engine-coop,transport_tcp,unstable|api::session::coop_engine::tests::a_face_"
+    # Where the session's ports are reached, a port named 0 among them, and its transports.
+    "zenoh|hook|-default,engine-coop,transport_tcp,unstable|api::session::coop_engine::tests::a_port_"
     # ── a router's relayed Push, written once from the bytes it came as ──
     #
     # `wz-session-core`'s `encoded_push` is `codec-push`'s, which is not a default feature, so the

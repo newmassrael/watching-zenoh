@@ -20082,6 +20082,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(asked)
     }
 
+    // Where a node beside the host dials the session: its ports as bound, a port named 0 by the
+    // one the stack chose and an unspecified one by the host's addresses, without the loopback
+    // ones, read off the ports before the host's addresses are, with the session's lock let go.
+    #[cfg(feature = "host-locators")]
+    fn listen_locators(&self) -> Vec<String> {
+        let listening: Vec<wz_runtime_coop::session_drive::Locator> =
+            self.live().map_or_else(Vec::new, |core| {
+                core.0.engine.transport.links.listening().collect()
+            });
+        crate::host_locators::reachable(&listening)
+    }
+
     #[cfg(feature = "connectivity")]
     fn face_snapshots(&self) -> Vec<FaceSnapshot> {
         self.live()

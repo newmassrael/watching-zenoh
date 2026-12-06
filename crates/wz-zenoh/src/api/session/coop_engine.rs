@@ -512,6 +512,16 @@ impl CoopSession {
             .map_err(|refused| zerror!("the engine refused a face watch: {refused}").into())
     }
 
+    /// The transport of every established peer with the links under it, as the engine's
+    /// connectivity lists them.
+    #[cfg(feature = "unstable")]
+    pub(super) fn faces(&self) -> Vec<crate::api::info::Face> {
+        SessionApi::face_snapshots(self.drive.engine_ref())
+            .iter()
+            .filter_map(port_glue::face_of)
+            .collect()
+    }
+
     /// Stop the face watch `id` and let go of its sink.
     #[cfg(feature = "unstable")]
     pub(super) fn unwatch_faces(&self, id: u64) {
@@ -856,6 +866,44 @@ mod tests {
         assert_eq!(tokens_alive(&session, "lab/own/**"), ["lab/own/a"]);
         token.undeclare().wait().expect("the token is undeclared");
         assert_eq!(next_heard(&told).as_deref(), Some("lab/own/a Delete "));
+    }
+
+    /// A port named 0 is reported by the port the stack chose, where a peer then dials the
+    /// session, and the peer is listed among the session's transports. Turned red by an engine
+    /// that reports no locator (the provided empty answer), a locator still naming port 0, or
+    /// transports listed as none while a peer is up.
+    #[cfg(feature = "unstable")]
+    #[test]
+    fn a_port_named_0_is_reported_as_bound_and_dialled_there() {
+        let listener = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let locators: Vec<String> = listener
+            .info()
+            .locators()
+            .wait()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let [bound] = locators.as_slice() else {
+            panic!("one port, one locator: {locators:?}");
+        };
+        assert!(
+            bound.starts_with("tcp/127.0.0.1:") && !bound.ends_with(":0"),
+            "{bound}"
+        );
+        let dialler = crate::open(peer("", &format!(r#""{bound}""#)))
+            .wait()
+            .expect("the peer dials the reported locator");
+        assert_eq!(peers_of(&dialler), vec![listener.zid().to_string()]);
+        let zids: Vec<String> = listener
+            .info()
+            .transports()
+            .wait()
+            .into_iter()
+            .map(|transport| transport.zid().to_string())
+            .collect();
+        assert_eq!(zids, vec![dialler.zid().to_string()]);
     }
 
     /// A face that comes up is told to a watch of the session's transports as a put of its peer's

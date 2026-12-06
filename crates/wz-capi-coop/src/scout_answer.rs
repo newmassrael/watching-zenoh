@@ -18,7 +18,7 @@
 //! (`zenoh/src/net/runtime/orchestrator.rs` @ `fn get_best_match<'a>(`), one for each interface
 //! the group is heard on, or by the group's socket where none was bound.
 
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -31,6 +31,8 @@ use wz_session_core::scout_responder::{
     answer_scout_from, best_reply_source, ResponderIdentity, ScoutDecision,
 };
 use wz_session_core::WhatAmI;
+
+use crate::host_locators;
 
 /// The host's datagram socket, which the group is heard on and a Hello leaves by.
 #[cfg(unix)]
@@ -205,8 +207,8 @@ impl ScoutAnswer {
 /// upstream reads its listeners' at each Hello, so a port bound since is named. A port bound to
 /// the unspecified address stands for the host's addresses, listed with the loopback ones for an
 /// asker on this host and without them for one beside it, as upstream lists them
-/// ([`wz_host_net::link_interfaces::expand_unspecified`]); when the host's addresses cannot be
-/// read it stands for none. A locator two ports expand to is listed once. `None` for a zid no
+/// ([`host_locators::advertised_on`]); when the host's addresses cannot be read it stands for
+/// none. A locator two ports expand to is listed once. `None` for a zid no
 /// Hello carries, which a session's wire form never is.
 pub(crate) fn identity(
     whatami: WhatAmI,
@@ -214,64 +216,12 @@ pub(crate) fn identity(
     listening: impl Iterator<Item = Locator>,
 ) -> Option<ResponderIdentity> {
     let listening: Vec<Locator> = listening.collect();
-    let local = if listening
-        .iter()
-        .any(|locator| end_of(*locator).is_some_and(|at| at.ip().is_unspecified()))
-    {
-        wz_host_net::link_interfaces::local_addresses().unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let advertised = |exclude_loopback: bool| {
-        let mut texts: Vec<String> = Vec::new();
-        for locator in &listening {
-            for text in expanded(*locator, &local, exclude_loopback) {
-                if !texts.contains(&text) {
-                    texts.push(text);
-                }
-            }
-        }
-        texts
-    };
+    let local = host_locators::host_addresses_for(&listening);
+    let advertised =
+        |exclude_loopback: bool| host_locators::advertised_on(&listening, &local, exclude_loopback);
     ResponderIdentity::try_new(whatami, zid.to_vec(), advertised(false))
         .ok()
         .map(|identity| identity.with_noloopback_locators(advertised(true)))
-}
-
-/// The socket address a locator of an IP end reaches, `None` for one of another kind.
-fn end_of(locator: Locator) -> Option<SocketAddr> {
-    if let Some(ip) = locator.as_ip() {
-        return Some(ip.at);
-    }
-    #[cfg(feature = "quic")]
-    if let Some(quic) = locator.as_quic() {
-        return Some(quic.at);
-    }
-    None
-}
-
-/// The texts `locator` is reached at from a host whose addresses are `local`: one for each
-/// address an unspecified end stands for, and the locator's own text otherwise.
-fn expanded(locator: Locator, local: &[IpAddr], exclude_loopback: bool) -> Vec<String> {
-    let Some(at) = end_of(locator).filter(|at| at.ip().is_unspecified()) else {
-        return vec![locator.to_string()];
-    };
-    wz_host_net::link_interfaces::expand_unspecified(at, local, exclude_loopback)
-        .into_iter()
-        .map(|end| with_end(locator, end).to_string())
-        .collect()
-}
-
-/// `locator` reaching `end` in place of its own end.
-fn with_end(locator: Locator, end: SocketAddr) -> Locator {
-    if let Some(ip) = locator.as_ip() {
-        return Locator::Ip(wz_runtime_coop::session_drive::IpLocator { at: end, ..ip });
-    }
-    #[cfg(feature = "quic")]
-    if let Some(quic) = locator.as_quic() {
-        return Locator::Quic(wz_runtime_coop::session_drive::QuicLocator { at: end, ..quic });
-    }
-    locator
 }
 
 #[cfg(test)]

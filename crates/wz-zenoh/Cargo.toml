@@ -85,6 +85,9 @@ engine-coop = [
     "wz-capi-coop/liveliness",
     "wz-capi-coop/liveliness-get",
     "wz-capi-coop/liveliness-to-self",
+    # Where the session's listeners are reached once bound, a port named 0 by the one the stack
+    # chose, as upstream's runtime lists them after binding.
+    "wz-capi-coop/host-locators",
     "dep:wz-capi-port",
     "dep:wz-open-plan",
     "dep:wz-runtime-posix",

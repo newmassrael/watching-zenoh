@@ -288,7 +288,11 @@ scout-survey = ["scout", "std"]
 # role is what a Hello names (`listen`); an unspecified listener stands for the host's own
 # addresses, read where the host's other runtime reads them (`wz-host-net`). zenoh-pico's peer
 # answers no Scout, so the pico ABI leaves it off.
-scout-answer = ["scout-survey", "listen", "dep:wz-host-net"]
+scout-answer = ["scout-survey", "host-locators"]
+# Where the session's ports are reached, read off the host (`host_locators`): each port as bound,
+# and an unspecified one by the host's own addresses (`wz-host-net`), which a Hello names and
+# `SessionApi::listen_locators` answers. A host's alone; the pico ABI leaves it off.
+host-locators = ["listen", "dep:wz-host-net"]
 # A host window's socket joined to the scouting group beside its ask sockets
 # (`wz-runtime-posix`'s `scout-group-socket`), which zenoh-pico's scout does not open. Weak: a
 # build that does not scout on a host has no window to add it to.

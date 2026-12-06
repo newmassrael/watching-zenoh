@@ -2117,11 +2117,11 @@ impl Engine {
         self.coop().peer_identities()
     }
 
-    /// The faces are listed through the engine's connectivity, which this build of it does not
-    /// hold; a watch of them is refused by name.
+    /// The transport of every established peer with the links under it, through the engine's
+    /// connectivity, as the tokio engine lists them.
     #[cfg(feature = "unstable")]
     fn faces(&self) -> Vec<Face> {
-        Vec::new()
+        self.coop().faces()
     }
 
     fn node_timestamp(&self) -> Option<uhlc::Timestamp> {
