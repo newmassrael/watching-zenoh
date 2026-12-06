@@ -1776,6 +1776,67 @@ fn a_read_teams_threads_run_two_peers_callbacks_at_once() {
     );
 }
 
+/// A measurement, not a verdict: how many puts a second a listener hears from two peers that
+/// each put `PUTS` at once on threads of their own, from the first put to the last heard, printed
+/// for a run to compare one build of the read path with another on the same host. CONTROL: every
+/// put heard once.
+#[test]
+#[ignore = "a measurement, run by name with --ignored --nocapture"]
+fn two_peers_puts_heard_a_second() {
+    const PUTS: u32 = 20_000;
+    let (listener, endpoint) = listening(|config| {
+        config.max_faces = 2;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        count.fetch_add(1, Ordering::Relaxed);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    for peer in &peers {
+        until_known(peer);
+    }
+    let opts = remote().with_congestion_control(CongestionControl::Block);
+    let expected = usize::try_from(PUTS).expect("a count") * 2;
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        for peer in &peers {
+            let opts = &opts;
+            scope.spawn(move || {
+                for n in 0..PUTS {
+                    peer.publish_on_wire_all(QUIET, &WireKey::literal(), &n.to_be_bytes(), opts)
+                        .expect("a put the link carries");
+                }
+            });
+        }
+    });
+    until_reporting("every put heard", &[("listener", &*listener)], || {
+        heard.load(Ordering::Relaxed) >= expected
+    });
+    let took = started.elapsed();
+    drop(peers);
+    assert_eq!(
+        heard.load(Ordering::SeqCst),
+        expected,
+        "CONTROL: each put heard once"
+    );
+    let rate = f64::from(PUTS) * 2.0 / took.as_secs_f64();
+    println!("two peers: {expected} puts heard in {took:?}, {rate:.0} msgs/s");
+}
+
 /// The callbacks of two peers whose puts the first pass finds both ready run at once with
 /// `read-team` even when the team's second thread comes to the seat only after the first callback
 /// began: a pass that claimed one face leaves the next to whichever read leads the next pass, so
