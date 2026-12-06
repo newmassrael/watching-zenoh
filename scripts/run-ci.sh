@@ -1678,14 +1678,14 @@ layer_0_preflight_lints() {
     #
     # This closes it in the only way that keeps the check surface: the pinned
     # binary is now installable (`scripts/install-shellcheck.sh`, which reads
-    # the version out of ci.yml), the SC2317 directive is GONE -- measured at
+    # the version out of nightly.yml), the SC2317 directive is GONE -- measured at
     # the pin, it suppressed exactly zero findings -- and a developer running
     # some other version is TOLD SO, here, instead of being left to infer it
     # from noise and write it down in a private note.
     if [[ $have_shellcheck -eq 1 ]]; then
         local pinned_sc have_sc
         pinned_sc="$(grep -oE '^[[:space:]]*SHELLCHECK_VERSION:[[:space:]]*"[^"]+"' \
-            "$repo_root/.github/workflows/ci.yml" 2>/dev/null |
+            "$repo_root/.github/workflows/nightly.yml" 2>/dev/null |
             head -1 | grep -oE '"[^"]+"' | tr -d '"')"
         have_sc="$(shellcheck --version 2>/dev/null | awk '/^version:/ {print $2}')"
         if [[ -n "$pinned_sc" && -n "$have_sc" && "$pinned_sc" != "$have_sc" ]]; then
@@ -1758,7 +1758,7 @@ layer_0_preflight_lints() {
         # ci.yml argues that an unpinned linter is a spontaneous-red hazard;
         # telling a developer to fetch @latest here would hand them a
         # different finding set than the gate grades against.
-        echo "  actionlint SKIP (not installed; install the ci pin — see the \"Install actionlint\" step in .github/workflows/ci.yml)"
+        echo "  actionlint SKIP (not installed; install the ci pin — see the \"Install actionlint\" step in .github/workflows/nightly.yml)"
         return 0
     fi
     # R311y417 — NO path argument. y416 passed `.github/workflows/*.yml`,
@@ -2625,7 +2625,11 @@ layer_c0_test_discipline() {
     # only shrink. MEASURED three ways: an undeclared new gate reds by name, a
     # baselined gate that gains its citation reds asking for the baseline to
     # shrink, and a stale baseline entry reds — each revert returns OK.
-    _runci_leg gate_provenance_lint -- python3 scripts/lib/gate_provenance_lint.py >/dev/null
+    # Its selftest holds the placeholder a gate cites before its landing: the filing numbers it,
+    # leaves a numbered header and a mention in prose alone, and the commit for main is refused
+    # while one is left (pre-push gate 1d).
+    _runci_leg gate_provenance_lint.selftest -- python3 scripts/lib/gate_provenance_lint.py --selftest
+    _runci_leg gate_provenance_lint --after gate_provenance_lint.selftest -- python3 scripts/lib/gate_provenance_lint.py >/dev/null
     # R2642 (no register item) — the RUNTIME-MUTABLE config surface. wz carries
     # two config surfaces, honoured-at-startup and mutable-at-runtime, and the
     # second had no declaration: its size lived as an English ordinal inside
@@ -2956,7 +2960,9 @@ layer_c0_test_discipline() {
     # becomes a gate, the red streak it may show, an expiry), and `--check` holds
     # sites and entries to each other and each entry to its date, so this leg can
     # turn red on the calendar alone. The hosted half reads the runs
-    # (`--hosted-last`, docs/agent-reference.md).
+    # (`--hosted-last`, docs/agent-reference.md). `--check` also holds each
+    # workflow file under the 500 KB past which GitHub starts no run of it
+    # (OVERSIZE): every verdict of the file would be lost at once.
     _runci_leg soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --selftest
     _runci_leg soft_job_gate --after soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --check
     # Every hosted job that may run on Windows lets git write paths past 260 characters before it
@@ -28230,8 +28236,7 @@ layer_c1cc_api_compat_c() {
     # with one of a different layout (84 entries against 98 on an oracle without
     # the unstable API).
     # On the cooperative engine (docs/design/tokio-engine-exit.md, T6): every leg from here reads
-    # the library a Kconfig-derived zenoh-c build is, but the legs of the roles only the tokio
-    # engine runs, which the end of the lane runs on that engine's build.
+    # the library a Kconfig-derived zenoh-c build is, a router's and gossip's roles among them.
     _runci_build_capi_c_for_oracle C1cc coop || return 1
     local c_e2e_bin c_e2e_out
     c_e2e_bin="$(mktemp -d)/c_e2e_sender_consumer"
@@ -28865,6 +28870,20 @@ layer_c1cc_api_compat_c() {
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
             --exact "${WZ_TEST_PREFIX}$leg" || return 1
     done
+    # The zenoh-ext families (`ze_publication_cache`, `ze_querying_subscriber`) on the
+    # cooperative engine. Layer C1ce runs the same three legs on the tokio build of the
+    # `unstable` arm; this lane's oracle declares `Z_FEATURE_UNSTABLE_API` too, so here they
+    # measure the library a Kconfig-derived zenoh-c build is against the published archive.
+    for leg in \
+        the_zenoh_ext_families_behave_identically_on_wz_and_libzenohc \
+        the_publication_cache_filters_by_the_querys_time_range_identically_on_wz_and_libzenohc \
+        a_querying_subscriber_merges_replies_and_live_samples_identically_on_wz_and_libzenohc; do
+        wz_test_args wz-integration-tests zenoh_c_ext_families_twice_and_diff
+        _runci_guarded_test "C1cc $leg" 1 \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+    done
     # REPORTED, never enforced — see the script's own header for why a ratchet
     # needs a committed baseline and is a separate decision.
     python3 scripts/lib/capi_c_coverage.py || return 1
@@ -28887,10 +28906,6 @@ layer_c1cc_api_compat_c() {
         # read of them: the moving-type population is derived from all four.
         python3 scripts/lib/capi_c_abi_provenance.py || return 1
     fi
-    # The legs of the roles only the tokio engine runs (crates/wz-capi-c/src/lib.rs, `tokio_only!`:
-    # a router, gossip), on the drop-in built on that engine for the same arm. They are the lane's
-    # last, so the library the lanes after this one read is the tokio build they read before.
-    _runci_build_capi_c_for_oracle C1cc || return 1
     # R3067 -- the ROLES of a session: what `z_open` makes of the endpoints a config states. A
     # peer or router with none opens alone (wz answered -1), a client with none, or with only a
     # listener, fails with -4 (wz answered -1 and opened the listener), a node that listens and
@@ -29233,6 +29248,9 @@ layer_c1cc_api_compat_c() {
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_nodes_clock_follows_its_role_and_its_config_on_wz_and_libzenohc" \
         || return 1
+    # The manifest's default build back in place of the cooperative one: the lanes after this
+    # one read the library at the same path and were judged on that build.
+    _runci_build_capi_c_for_oracle "C1cc restore" || return 1
 }
 
 # ─── Layer C1ce — §5.27 api-compat-c against the UNSTABLE oracle ────────

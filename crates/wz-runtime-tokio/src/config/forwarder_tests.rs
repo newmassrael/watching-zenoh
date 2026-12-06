@@ -22,7 +22,7 @@ use wz_session_core::transport_profile::owned::{LinkstateListOwned, LinkstateOwn
 use crate::accept_loop::{FaceForwarder, FaceId};
 #[cfg(feature = "access-acl")]
 use crate::interceptor::InterceptorConfig;
-use crate::router_forward::RouterForwarder;
+use crate::router_forward::TokioRouter;
 use crate::session_glue::SessionLinkActions;
 use crate::test_fixtures::{recording_actions, RecordingLinkDriver};
 #[cfg(feature = "access-acl")]
@@ -32,8 +32,8 @@ use wz_routing_graph::Zid;
 /// The forwarder of a peer node, with zenoh's own policies, the shipped `timestamping.enabled`
 /// map and the build's limits.
 #[cfg(feature = "access-acl")]
-fn peer_node(self_zid: Zid) -> RouterForwarder {
-    RouterForwarder::for_node(
+fn peer_node(self_zid: Zid) -> TokioRouter {
+    TokioRouter::for_node(
         WhatAmI::Peer,
         self_zid,
         wz_node_time::node_clock::TimestampingEnabled::default(),
@@ -131,7 +131,7 @@ fn deny_put_policy(keyexpr: &str, flow: AclFlow) -> AclPolicy {
 
 /// Route `message` as one reliable frame `face` received, lent through the face's read
 /// as the accept loop lends a frame's records.
-fn forward_one(fwd: &RouterForwarder, face: FaceId, message: NetworkMessage) {
+fn forward_one(fwd: &TokioRouter, face: FaceId, message: NetworkMessage) {
     let batch = message
         .encode_to_vec()
         .expect("a message a test writes encodes");
@@ -153,7 +153,7 @@ fn forward_one(fwd: &RouterForwarder, face: FaceId, message: NetworkMessage) {
 /// mutual graph edge. Fed through the face's read; the caller `tick()`s to flush
 /// the coalesced recompute. The tests here watch only the subscribers' faces, so the
 /// neighbour asks for nothing.
-fn advertise_link_back(fwd: &RouterForwarder, face: FaceId, self_z: u8, neighbour: u8, sn: u64) {
+fn advertise_link_back(fwd: &TokioRouter, face: FaceId, self_z: u8, neighbour: u8, sn: u64) {
     let oam = build_linkstate_oam_owned(&list(vec![
         entry(0, 1, self_z, &[]),      // self mapping (stale-gated)
         entry(1, sn, neighbour, &[0]), // neighbour -> self
@@ -170,7 +170,7 @@ fn advertise_link_back(fwd: &RouterForwarder, face: FaceId, self_z: u8, neighbou
 /// A peer node `S`, a peer publisher on face 0 and a client subscriber on face 1 holding
 /// `demo/data`, with the sink of the client emptied.
 #[cfg(feature = "access-acl")]
-fn typed_config_topology() -> (RouterForwarder, Arc<RecordingLinkDriver>) {
+fn typed_config_topology() -> (TokioRouter, Arc<RecordingLinkDriver>) {
     let fwd = peer_node(zid(0x05));
     let (publisher, _sink_publisher) = face(zid(0x0A), WIRE_PEER);
     let (subscriber, sink) = face(zid(0x0B), WIRE_CLIENT);
@@ -185,7 +185,7 @@ fn typed_config_topology() -> (RouterForwarder, Arc<RecordingLinkDriver>) {
 
 /// One Put on `demo/data` from the publisher.
 #[cfg(feature = "access-acl")]
-fn put_on_demo_data(fwd: &RouterForwarder) {
+fn put_on_demo_data(fwd: &TokioRouter) {
     let push =
         wz_session_core::push_build::build_push_literal("demo/data", b"x").expect("build push");
     forward_one(fwd, FaceId(0), NetworkMessage::Push(Box::new(push)));
@@ -450,11 +450,11 @@ fn wzconfig_reconfigure_is_inert_without_config_mutate_runtime() {
     )
 ))]
 fn document_topology() -> (
-    RouterForwarder,
+    TokioRouter,
     Arc<RecordingLinkDriver>,
     Arc<RecordingLinkDriver>,
 ) {
-    let fwd = RouterForwarder::new(zid(0x01));
+    let fwd = TokioRouter::new(zid(0x01));
     let (publisher, _sink_publisher) = face(zid(0xAA), WIRE_PEER);
     let (demo, sink_demo) = face(zid(0xCC), WIRE_CLIENT);
     let (other, sink_other) = face(zid(0xDD), WIRE_CLIENT);
@@ -482,7 +482,7 @@ fn document_topology() -> (
         feature = "access-quota"
     )
 ))]
-fn install_document(fwd: &RouterForwarder, document: &str) -> Vec<&'static str> {
+fn install_document(fwd: &TokioRouter, document: &str) -> Vec<&'static str> {
     let ingest = crate::zenoh_config::ZenohNodeConfig::from_json5(document)
         .expect("a real zenohd starts on this document");
     let mut cfg = crate::config::WzConfig::new();
@@ -500,7 +500,7 @@ fn install_document(fwd: &RouterForwarder, document: &str) -> Vec<&'static str> 
         feature = "access-quota"
     )
 ))]
-fn forward_put(fwd: &RouterForwarder, keyexpr: &str, payload: &[u8]) {
+fn forward_put(fwd: &TokioRouter, keyexpr: &str, payload: &[u8]) {
     let push =
         wz_session_core::push_build::build_push_literal(keyexpr, payload).expect("build push");
     forward_one(fwd, FaceId(0), NetworkMessage::Push(Box::new(push)));
@@ -583,11 +583,11 @@ fn a_downsampling_document_at_a_slow_rate_delivers_only_the_first_put() {
 fn rate_topology(
     document: &str,
 ) -> (
-    RouterForwarder,
+    TokioRouter,
     Arc<RecordingLinkDriver>,
     Arc<RecordingLinkDriver>,
 ) {
-    let fwd = RouterForwarder::new(zid(0x01));
+    let fwd = TokioRouter::new(zid(0x01));
     let (publisher, _sink_publisher) = face(zid(0xAA), WIRE_PEER);
     let (second, _sink_second) = face(zid(0xBB), WIRE_CLIENT);
     let (first_sub, sink_first) = face(zid(0xCC), WIRE_CLIENT);
@@ -612,7 +612,7 @@ fn rate_topology(
 
 /// One Put on `demo/data` from the face `id`.
 #[cfg(all(feature = "zenoh-config", feature = "access-downsampling"))]
-fn put_from(fwd: &RouterForwarder, id: FaceId) {
+fn put_from(fwd: &TokioRouter, id: FaceId) {
     let push = wz_session_core::push_build::build_push_literal("demo/data", b"payload")
         .expect("build push");
     forward_one(fwd, id, NetworkMessage::Push(Box::new(push)));

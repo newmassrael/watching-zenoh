@@ -62,9 +62,22 @@ expiry by at most MAX_TERM_DAYS from the day it was made, with a reason).
               name, an observe-only key that is not an instance of the job
   READERS     the text scan and the YAML parse disagree on the soft sites
   EMPTY       no workflow was read
+  OVERSIZE    a workflow file larger than WORKFLOW_SIZE_CEILING bytes
 
 The expiry makes the check depend on the calendar on purpose: a soft site that
 nobody revisits turns Layer C0 red on its own date.
+
+A workflow file too large loses every verdict of its jobs at once, more quietly
+than a soft site does. GitHub starts no run of a workflow file larger than 500 KB:
+"Each workflow file in the .github/workflows directory must be 500 KB or smaller
+to trigger a run" (https://docs.github.com/en/actions/reference/limits, "Workflow
+file size"). A push then makes a run with no job whose only word is "workflow file
+issue", and so does every push after it. ci.yml reached the limit one job at a
+time: a run of it at 510,000 bytes started and one at 517,361 bytes did not, so the
+500 KB is WORKFLOW_SIZE_LIMIT, 512,000 bytes. OVERSIZE fails a file at
+WORKFLOW_SIZE_CEILING, a few jobs short of the limit, so the file is split (into a
+second workflow, a reusable workflow or a composite action, as GitHub advises)
+while each of its runs still starts. The size is the file's on disk.
 
 ## Hosted (--hosted <run-id>... | --hosted-last [N])
 
@@ -116,6 +129,10 @@ WORKFLOWS_DIR = ".github/workflows"
 DECLARATIONS = "deploy/soft_jobs.json"
 
 MAX_TERM_DAYS = 90
+#: GitHub's 500 KB per workflow file, in the bytes a run of ci.yml measured it at.
+WORKFLOW_SIZE_LIMIT = 512_000
+#: The largest workflow file OVERSIZE passes: about 30 KB, a few jobs, under the limit.
+WORKFLOW_SIZE_CEILING = 480_000
 SOON_DAYS = 14
 MIN_PROSE = 20
 GH_TIMEOUT_S = 120
@@ -645,12 +662,42 @@ def check(texts: dict, doc, today: date):
     return problems, scan, decls
 
 
-def read_tree():
+def oversize(sizes: dict) -> list:
+    """The OVERSIZE problems of workflow files, given each file's size in bytes by its path."""
+    problems = []
+    for rel in sorted(sizes):
+        size = sizes[rel]
+        if size <= WORKFLOW_SIZE_CEILING:
+            continue
+        if size > WORKFLOW_SIZE_LIMIT:
+            past = f"past GitHub's limit of {WORKFLOW_SIZE_LIMIT:,}, so no run of it starts"
+        else:
+            past = (
+                f"{WORKFLOW_SIZE_LIMIT - size:,} bytes under GitHub's limit of "
+                f"{WORKFLOW_SIZE_LIMIT:,}"
+            )
+        problems.append(
+            f"OVERSIZE {rel}: {size:,} bytes, over the ceiling of {WORKFLOW_SIZE_CEILING:,} "
+            f"({past}); move jobs to another workflow, a reusable workflow or a composite action"
+        )
+    return problems
+
+
+def _workflow_files() -> list:
     wf_dir = ROOT / WORKFLOWS_DIR
+    if not wf_dir.is_dir():
+        return []
+    return sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml")))
+
+
+def workflow_sizes() -> dict:
+    return {f"{WORKFLOWS_DIR}/{p.name}": p.stat().st_size for p in _workflow_files()}
+
+
+def read_tree():
     texts = {}
-    if wf_dir.is_dir():
-        for p in sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml"))):
-            texts[f"{WORKFLOWS_DIR}/{p.name}"] = p.read_text(encoding="utf-8")
+    for p in _workflow_files():
+        texts[f"{WORKFLOWS_DIR}/{p.name}"] = p.read_text(encoding="utf-8")
     path = ROOT / DECLARATIONS
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -671,6 +718,7 @@ def run_check(today: date) -> int:
         print(f"soft-job gate FAIL: {DECLARATIONS} is missing", file=sys.stderr)
         return EXIT_FAIL
     problems, scan, decls = check(texts, doc, today)
+    problems += oversize(workflow_sizes())
     if problems:
         print(f"soft-job gate FAIL: {len(problems)} problem(s)", file=sys.stderr)
         for p in problems:
@@ -1229,6 +1277,32 @@ def _selftest_static(say) -> None:
 
     got = run(_fixture_decls(), texts={})
     say("EMPTY: no workflow read", has(got, "EMPTY"), got)
+
+    ci = f"{WORKFLOWS_DIR}/ci.yml"
+    got = oversize({ci: 431_179, f"{WORKFLOWS_DIR}/nightly.yml": 93_582})
+    say("control: workflow files under the size ceiling", not got, got)
+    got = oversize({ci: WORKFLOW_SIZE_CEILING})
+    say("control: a workflow file at the size ceiling exactly", not got, got)
+    got = oversize({ci: WORKFLOW_SIZE_CEILING + 1, FX: 10_000})
+    say(
+        "OVERSIZE: a workflow file one byte over the ceiling, and only it",
+        len(got) == 1 and got[0].startswith(f"OVERSIZE {ci}: 480,001 bytes")
+        and "31,999 bytes under GitHub's limit" in got[0],
+        got,
+    )
+    got = oversize({ci: 517_361})
+    say(
+        "OVERSIZE: a workflow file past GitHub's limit says no run starts",
+        len(got) == 1 and "517,361 bytes" in got[0] and "no run of it starts" in got[0],
+        got,
+    )
+    got = oversize({f"{WORKFLOWS_DIR}/b.yaml": 500_000, f"{WORKFLOWS_DIR}/a.yml": 490_000})
+    say(
+        "OVERSIZE: each workflow file over the ceiling is named, in path order",
+        [p.split(":")[0] for p in got]
+        == [f"OVERSIZE {WORKFLOWS_DIR}/a.yml", f"OVERSIZE {WORKFLOWS_DIR}/b.yaml"],
+        got,
+    )
 
 
 def _api_job(jid, name, conclusion, steps=(), started=True):

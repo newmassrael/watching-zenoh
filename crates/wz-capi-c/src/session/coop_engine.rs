@@ -10,7 +10,7 @@
 //! the host's sockets and clock, and its read task starts with the open, as zenoh-c's runtime
 //! drives a session from its open.
 
-use wz_capi_coop::arena::ArenaRefused;
+use wz_capi_coop::arena::{ArenaRefused, HostPages};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError};
 use wz_open_plan::open_plan::{OpenPlan, OpenRefusal};
@@ -873,8 +873,13 @@ impl NotOpened {
                 refusal_code(*refusal)
             }
             // A capability the document asks of the links and this build does not carry is a
-            // setting the open cannot honour, refused before anything is dialled.
-            Self::Planned(PlanNotOpened::Arena(_) | PlanNotOpened::NotInBuild(_)) => Z_EINVAL,
+            // setting the open cannot honour, refused before anything is dialled, as is one the
+            // node asks of the router that it does not carry yet, as the tokio node refuses it.
+            Self::Planned(
+                PlanNotOpened::Arena(_)
+                | PlanNotOpened::NotInBuild(_)
+                | PlanNotOpened::NotOnNode(_),
+            ) => Z_EINVAL,
             Self::Engine(
                 OpenError::NoEndpoint
                 | OpenError::Listen(_)
@@ -1402,9 +1407,19 @@ fn open_planned(
             .map_err(|_| NotOpened::Read(OpenRefusal::TlsMaterial))?,
     )
     .waited_by_owner();
-    let engine =
-        CoopEngine::open_with_key_ids(links, clock, host::entropy(), config, policy, key_ids)
-            .map_err(NotOpened::Engine)?;
+    // The arena in the system's fresh pages: reserved whole here, its bounds and its address space,
+    // and resident only as the session writes it, so the tables a peer's bounds lay out for links
+    // and faces it never holds cost no memory (docs/design/coop-open-memory.md).
+    let engine = CoopEngine::open_in(
+        links,
+        clock,
+        host::entropy(),
+        config,
+        policy,
+        key_ids,
+        &HostPages,
+    )
+    .map_err(NotOpened::Engine)?;
     let drive = CoopEngine::into_drive(engine);
     // zenoh-c's runtime drives a session from its open: a session whose read task cannot start
     // is one that could not be established, and is closed as the drive drops.

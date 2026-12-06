@@ -3691,7 +3691,8 @@ static PRESET_OPEN: PresetOpen = PresetOpen {
 /// it does not use and a page no row uses is never resident; the process pools' region is
 /// reserved from the same memory (`crate::process_pool`).
 #[cfg(all(feature = "os-host", any(unix, windows)))]
-pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &crate::os::HostPages;
+pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
+    &wz_capi_coop::arena::HostPages;
 
 /// An image's session arena is its heap's, written where a row must read empty, and so is its
 /// process pools' region.
@@ -4533,6 +4534,8 @@ unsafe fn open_on_coop(
                 // zenoh-pico has no gossip: its peers are introduced by scouting alone.
                 #[cfg(not(feature = "gossip"))]
                 gossip: None,
+                // zenoh-pico's sessions forward between none of their faces.
+                node: None,
                 // zenoh-pico's unicast transport is the universal one: it offers neither QoS nor the
                 // lean transport.
                 transport_mode: None,
