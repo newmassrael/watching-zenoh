@@ -417,6 +417,15 @@ alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
+[commands.pico-parity-c-engines]
+run = "bash scripts/pico-compare.sh parity c-engines 24"
+alone = true
+alone_uncovered = { wait_s = 900 }
+alone_quiet_within = "15m"
+alone_on_starve = "retry"
+alone_starve_backoff = "15m"
+alone_starve_cycles = 4
+
 [commands.pico-parity-rust]
 run = "bash scripts/pico-compare.sh parity rust 24"
 alone = true
