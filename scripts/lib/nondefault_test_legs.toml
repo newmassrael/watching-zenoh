@@ -485,6 +485,7 @@
 "wz-capi-coop:*:7ceb4a1c scout" = ""
 "wz-capi-coop:*:7ceb4a1c ticker" = ""
 "wz-capi-coop:*:7ceb4a1c tls-mbedtls" = ""
+"wz-capi-coop:*:7ceb4a1c transport-closed-whole" = ""
 "wz-capi-coop:*:7ceb4a1c transport-stats" = ""
 "wz-capi-coop:*:7ceb4a1c udp-listen" = ""
 
@@ -4046,6 +4047,7 @@
 "wz-session-core:*:742376dd session-unicast" = ""
 "wz-session-core:*:742376dd session-unicast-accept" = ""
 "wz-session-core:*:742376dd session-unicast-open" = ""
+"wz-session-core:*:742376dd transport-closed-whole" = ""
 "wz-session-core:*:742376dd transport-keepalive" = ""
 "wz-session-core:*:742376dd tx-lend-only" = ""
 
