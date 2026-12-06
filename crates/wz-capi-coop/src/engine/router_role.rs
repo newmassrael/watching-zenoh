@@ -519,7 +519,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(role) = self.router.get() else {
             return RouterTurn::default();
         };
-        let woken = role.owed.woken.swap(false, Ordering::AcqRel);
+        // Read, not taken: the ring is taken by the turn's carrying out (`Self::carry_router`), so
+        // a bookkeeping whose caller carries nothing of the router leaves it for the next turn.
+        let woken = role.owed.woken.load(Ordering::Acquire);
         let ticks = now_us >= *tick_us;
         if ticks {
             *tick_us = now_us.saturating_add(role.period_us);
@@ -535,14 +537,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(role) = self.router.get() else {
             return;
         };
-        if turn.woken {
-            // The router's own flag of the wake is taken with it, so a wait on it finds none left.
+        // Taken here, with the router's own flag of the wake, so a ring after the reading is
+        // offered at the next turn and a wait on the router's wake finds none left.
+        let woken = turn.woken && role.owed.woken.swap(false, Ordering::AcqRel);
+        if woken {
             role.loop_wake.take(Duration::ZERO);
         }
         if turn.ticks {
             RouterInbound::tick(&role.router);
         }
-        if turn.woken || turn.ticks {
+        if woken || turn.ticks {
             RouterInbound::woken(&role.router);
         }
     }

@@ -4926,6 +4926,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(served) = served {
                 self.end_gets(served.gets_ended);
                 self.tell_matching(served.matching);
+                #[cfg(feature = "router")]
+                self.carry_router(served.router);
             }
         }
         #[cfg(feature = "listen")]
@@ -5459,6 +5461,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.end_gets(served.gets_ended);
         self.tell_matching(served.matching);
+        #[cfg(feature = "router")]
+        self.carry_router(served.router);
         if let Some(started_ms) = served.jobs_due_ms {
             self.run_due_tickers(started_ms);
         }
