@@ -228,7 +228,9 @@ sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", def
 wz-node-time = { path = "../wz-node-time", optional = true }
 # The keys of the router's tables, from the OS's entropy (`router`).
 getrandom = { version = "0.2", optional = true }
-# The snapshot of the tables a reader holds (`router`).
+# The published version of the router's tables under the `snapshot` value of the
+# `routing-table-sharing` policy (`router`, `docs/router-table-snapshots.md`, section 2): a
+# pointer a reader loads without a lock and a writer replaces with one store.
 arc-swap = { version = "1.7", optional = true }
 # The router's routing lines as tracing events (`tracing-spans`).
 tracing = { version = "0.1.41", optional = true }
