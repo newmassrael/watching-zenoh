@@ -754,6 +754,18 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
+            },
+            "tls-material-at-link": {
+              "description": "When the certificate files of the tls/ and quic/ links are read.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
             }
           },
           "additionalProperties": false

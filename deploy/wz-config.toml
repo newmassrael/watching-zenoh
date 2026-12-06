@@ -8091,6 +8091,36 @@ made, and so is a key a zenoh-pico peer's canonizer aborts on, before anything
 is declared. A build without the outbound-key-canon capability has only off.
 '''
 
+[[policy]]
+id = "tls-material-at-link"
+kind = "bool"
+kconfig = "WZ_POLICY_TLS_MATERIAL_AT_LINK"
+# Off is the behaviour the zenoh-c and zenoh-pico ABIs were made with, which no original has: each
+# reads a link's certificate files as it makes the link. Turning it on for those ABIs changes what
+# their open answers, which waits on the owner's approval; the zenoh preset turns it on below.
+default = "off"
+upstream = "zenoh reads a TLS link's files as it makes the link: a listener's as it is added, failing the open where the listener must be added (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `let tls_server_config = TlsServerConfig::new(&epconf)`), a dial's as it dials, failing that dial alone (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `let client_config = TlsClientConfig::new(&epconf)`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: it decides when the open reads the files and what it answers, not the bytes sent.
+wire = "none"
+since = 2
+help = '''
+When the certificate files of the tls/ and quic/ links are read. Off, the open
+reads every file the config names, and a file it cannot read fails the open,
+whichever link would have used it. On, as zenoh, a file is read where its link
+is made: a listener's files fail the open where the listener is required to be
+added, in zenoh's words, and a dial's files fail that dial alone, so a peer
+whose roots cannot be read opens and its tls/ dials are refused. A file that is
+read and holds what no channel can be made of fails the open either way.
+'''
+
+[policy.original_default]
+# zenoh reads a TLS link's files as it makes the link
+# (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `.map_err(|e| zerror!("Invalid TLS private key file: {}", e))?)`).
+zenoh = "on"
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and
@@ -8174,6 +8204,7 @@ link-admission = "off"
 handshake-regions = "off"
 ext-body-rules = "off"
 outbound-key-canon = "off"
+tls-material-at-link = "off"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
 # and send no declarations needs, each argued in docs/design/fixed-keys-profile.md.
@@ -8250,6 +8281,7 @@ link-admission = "off"
 handshake-regions = "off"
 ext-body-rules = "off"
 outbound-key-canon = "off"
+tls-material-at-link = "off"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
 # on wz's own behaviours in one line. A build that leaves out one of those capabilities refuses the
@@ -8323,6 +8355,7 @@ link-admission = "on"
 handshake-regions = "on"
 ext-body-rules = "on"
 outbound-key-canon = "on"
+tls-material-at-link = "off"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────
 #

@@ -606,6 +606,20 @@ mod tests {
             None
         );
         assert_eq!(
+            original_default("tls-material-at-link", Original::Zenoh),
+            Some("on")
+        );
+        // zenoh-c's own reads at the link as zenoh's does; its ABI keeps the open's read until
+        // the change of what its open answers is approved.
+        assert_eq!(
+            original_default("tls-material-at-link", Original::ZenohC),
+            None
+        );
+        assert_eq!(
+            original_default("tls-material-at-link", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
             original_default("no-such-policy", Original::ZenohPico),
             None
         );
@@ -671,6 +685,9 @@ mod tests {
             build
                 .select_accept_pending_close(own_or_build(original, AcceptPendingClose::STATED))
                 .expect("inside the domain");
+            build
+                .select_tls_material_at_link(own_or_build(original, TlsMaterialAtLink::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -692,6 +709,7 @@ mod tests {
                     "interest-answer",
                     "listen-in-background",
                     "accept-pending-close",
+                    "tls-material-at-link",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",

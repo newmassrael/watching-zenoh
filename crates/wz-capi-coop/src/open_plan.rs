@@ -56,6 +56,9 @@ impl EngineBuild for CoopBuild {
         // The certificate material the plan reads makes the secure channel an ABI lays its
         // `tls/` links over (`tls::HostTls`), with either channel the build has.
         tls: cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls")),
+        // An ABI's links take the material whole from the plan (`tls::HostTls::from_config`): an
+        // ABI whose links read it where each is made states so of its own reading.
+        tls_at_link: false,
         // The traffic policy the document states becomes the config's (`PlannedOpen::of`), whose
         // rules the session's faces judge in both directions: the access control, and the rate and
         // size limits and the QoS overwrite where the build runs them; a kind it does not run is

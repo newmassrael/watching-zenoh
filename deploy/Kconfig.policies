@@ -2337,4 +2337,38 @@ config WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_TLS_MATERIAL_AT_LINK
+	bool "tls-material-at-link"
+	default n
+	help
+	  When the certificate files of the tls/ and quic/ links are read. Off, the open
+	  reads every file the config names, and a file it cannot read fails the open,
+	  whichever link would have used it. On, as zenoh, a file is read where its link
+	  is made: a listener's files fail the open where the listener is required to be
+	  added, in zenoh's words, and a dial's files fail that dial alone, so a peer
+	  whose roots cannot be read opens and its tls/ dials are refused. A file that is
+	  read and holds what no channel can be made of fails the open either way.
+	  Upstream: zenoh reads a TLS link's files as it makes the link: a listener's as
+	  it is added, failing the open where the listener must be added
+	  (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+	  `let tls_server_config = TlsServerConfig::new(&epconf)`), a dial's as it
+	  dials, failing that dial alone (`io/zenoh-links/zenoh-link-tls/src/unicast.rs`
+	  @ `let client_config = TlsClientConfig::new(&epconf)`).
+
+config WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_OFF
+	bool "tls-material-at-link allows off" if WZ_POLICY_TLS_MATERIAL_AT_LINK
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON
+	bool "tls-material-at-link allows on" if !WZ_POLICY_TLS_MATERIAL_AT_LINK
+	default y
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 endmenu
