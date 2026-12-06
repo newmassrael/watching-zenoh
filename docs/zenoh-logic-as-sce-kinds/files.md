@@ -673,6 +673,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/router_forward/declaration_ids.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/egress.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/egress_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/face_rates.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/face_runtime.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/face_table.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/face_watch_tests.rs` | excluded: test | Test-only file by its name. |
@@ -875,7 +876,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/retry_period.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/router_forward/engine_face.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/router_forward/face_forwarder.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/router_forward/face_rates.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/router_forward/fanout_io_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/router_forward/joined_link_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/router_forward/mod.rs` | S4 | |
