@@ -1052,7 +1052,7 @@ fn an_undeclaration_after_the_close_waits_for_the_rows_call_and_answers_closed()
 /// the callback still held, and that call lets the callback go as it returns, once: a subscriber's
 /// callback holds the read task until it is released, and this thread undeclares the subscriber
 /// meanwhile. CONTROL: the callback is held while its call runs. Turned red by a detached
-/// undeclaration that joins the row's calls (`undeclare_entity_joining` given `self.joins()`),
+/// undeclaration that joins the row's calls (`undeclare_entity_as` not `DETACHED`),
 /// which returns only once the call timed out of its wait, or by a callback never let go of.
 #[cfg(feature = "threads")]
 #[test]

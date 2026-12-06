@@ -202,12 +202,7 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
     };
     let refused = crate::OpenError::Group(crate::EndpointRefusal::new(
         crate::EndpointAt::Group(0),
-        crate::Refusal::GroupCapBeyondTable(
-            wz_session_core::transport_refusal::MaxSessionsBeyondTable {
-                stated: 1_000,
-                rows: wz_session_core::caps::MAX_GROUP_MEMBERS,
-            },
-        ),
+        crate::Refusal::GroupCapBeyondTable,
     ));
     assert_eq!(
         open(capped, GroupDeclarations::Entities),

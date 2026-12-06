@@ -1320,7 +1320,7 @@ impl PeerDeclarations for Peers<'_> {
         if let Some(routed) = self.routed {
             return routed.declares(plane, key);
         }
-        faces_declare(self.faces, plane, key, false)
+        faces_declare::<false>(self.faces, plane, key)
     }
 
     // The router answers by its own tables, which count a queryable as zenoh's router does.
@@ -1331,7 +1331,7 @@ impl PeerDeclarations for Peers<'_> {
         if let Some(routed) = self.routed {
             return routed.declares(plane, key);
         }
-        faces_declare(self.faces, plane, key, true)
+        faces_declare::<true>(self.faces, plane, key)
     }
 
     fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool {
@@ -1346,7 +1346,7 @@ impl PeerDeclarations for Peers<'_> {
             let mut declared = false;
             self.faces.each(&mut |id, face| {
                 declared =
-                    declared || (nodes.names(id, node) && face_declares(face, plane, key, false));
+                    declared || (nodes.names(id, node) && face_declares::<false>(face, plane, key));
             });
             return declared;
         }
@@ -1362,34 +1362,39 @@ impl PeerDeclarations for Peers<'_> {
 
 /// Whether any face `faces` holds has a peer that declared what `plane` counts on `keyexpr`: a
 /// subscriber, or a queryable (a complete one where the plane requires it), one whose key includes
-/// `keyexpr` alone where `including` says so. Asked from the borrowed key: a poll builds no
-/// criterion.
-fn faces_declare(faces: &dyn FaceSets, plane: Plane, keyexpr: &str, including: bool) -> bool {
+/// `keyexpr` alone where `INCLUDING`. Asked from the borrowed key: a poll builds no criterion.
+// The rule is a constant and not an argument: a build that never asks by inclusion (no
+// `key-matching-listener`) holds the reach's read alone, with no test of inclusion compiled.
+fn faces_declare<const INCLUDING: bool>(faces: &dyn FaceSets, plane: Plane, keyexpr: &str) -> bool {
     let mut declared = false;
     faces.each(&mut |_, face| {
-        declared = declared || face_declares(face, plane, keyexpr, including);
+        declared = declared || face_declares::<INCLUDING>(face, plane, keyexpr);
     });
     declared
 }
 
 /// Whether the peer of the face whose row is `face` declared what `plane` counts on `keyexpr`,
 /// as [`faces_declare`] asks each face.
-fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str, including: bool) -> bool {
+fn face_declares<const INCLUDING: bool>(face: &FaceRow, plane: Plane, keyexpr: &str) -> bool {
     match plane {
         Plane::Subscribers => face.peer.remote_subscribers().has_matching(keyexpr),
         #[cfg(any(feature = "query", feature = "queryable"))]
-        Plane::Queryables { complete_required } => face.peer.remote_queryables().has_matching_at(
-            keyexpr,
-            wz_session_core::locality::Locality::Remote,
-            complete_required,
-            including,
-        ),
+        Plane::Queryables { complete_required } if INCLUDING => {
+            face.peer.remote_queryables().has_matching_at(
+                keyexpr,
+                wz_session_core::locality::Locality::Remote,
+                complete_required,
+                true,
+            )
+        }
+        #[cfg(any(feature = "query", feature = "queryable"))]
+        Plane::Queryables { complete_required } => face
+            .peer
+            .remote_queryables()
+            .answers_query(keyexpr, complete_required),
         // A build without a querier or a queryable holds no queryable a peer declared.
         #[cfg(not(any(feature = "query", feature = "queryable")))]
-        Plane::Queryables { .. } => {
-            let _ = including;
-            false
-        }
+        Plane::Queryables { .. } => false,
     }
 }
 

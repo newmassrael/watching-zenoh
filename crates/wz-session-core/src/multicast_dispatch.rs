@@ -306,9 +306,28 @@ impl MulticastConfig {
     }
 }
 
-// The refusal is a value of the transport's refusals, which a session's open reports where no
-// group is joined; the dispatcher's readers name it here as before.
-pub use crate::transport_refusal::MaxSessionsBeyondTable;
+/// A cap on a group's members that a table which does not grow cannot hold: the configuration
+/// asks for more members than the build gave the table rows
+/// ([`MulticastDispatcher::stated_cap_fits`]). Holding fewer than the configuration states would
+/// be a cap nobody set, so the group is not opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaxSessionsBeyondTable {
+    /// The members the configuration's `transport/multicast/max_sessions` asks the table to hold.
+    pub stated: usize,
+    /// The rows the table has.
+    pub rows: usize,
+}
+
+impl core::fmt::Display for MaxSessionsBeyondTable {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "transport/multicast/max_sessions: {} members asked of a group table of {} rows, \
+             which this build does not grow",
+            self.stated, self.rows
+        )
+    }
+}
 
 /// Why the Router refused a Join before admitting a peer (the Join is
 /// dropped; no per-peer FSM is allocated).

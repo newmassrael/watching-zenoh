@@ -1380,10 +1380,10 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
         let members_config = MulticastConfig::of_group(&params, true);
         members_config
             .cap_fits::<crate::PeerGrowth>(GROUP_MEMBERS)
-            .map_err(|why| {
+            .map_err(|_| {
                 OpenError::Group(EndpointRefusal::new(
                     EndpointAt::Group(row),
-                    Refusal::GroupCapBeyondTable(why),
+                    Refusal::GroupCapBeyondTable,
                 ))
             })?;
         let halves =
