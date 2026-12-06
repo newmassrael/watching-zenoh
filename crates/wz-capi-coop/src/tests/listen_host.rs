@@ -1878,6 +1878,11 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
 fn puts_from_two_links_are_each_heard_once_apart_from_the_lock_while_subscribers_churn() {
     for readers in [1, 2] {
         let run = puts_heard_while_a_subscriber_churns(readers);
+        println!(
+            "{readers} reader(s): {} of {} Pushes handed under the session's lock",
+            run.pushes - run.apart,
+            run.pushes
+        );
         assert!(
             run.declared > 0 && run.churned_calls > 0,
             "CONTROL ({readers} reader(s)): the churned subscribers were declared and handed samples"
