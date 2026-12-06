@@ -438,6 +438,13 @@ where
             None
         }
     }
+
+    // With no handshake under way, the port's work is the next connection on the listener's
+    // queue, which the wait above finds; a handshake is stepped by each accept, at every step,
+    // so its request and its deadline are read on time.
+    fn asked_when_ready(&self) -> bool {
+        self.idle() && self.has_room() && self.listener.asked_when_ready()
+    }
 }
 
 /// The links of the stack `S` and WebSocket links beside them, over the connections `O` opens: a

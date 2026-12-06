@@ -5615,6 +5615,9 @@ mod host_quic;
     feature = "threads"
 ))]
 mod host_tls;
+// Two sessions over a `ws/` link of the host's loopback, the listener's read stepped by its task.
+#[cfg(all(unix, feature = "listen", feature = "threads"))]
+mod host_ws;
 // Two sessions over a serial wire of two pty pairs, the line's links composed as every ABI's are.
 #[cfg(all(feature = "serial-host", feature = "listen", target_os = "linux"))]
 mod host_serial;
