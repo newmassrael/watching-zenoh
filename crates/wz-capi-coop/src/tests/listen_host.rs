@@ -45,6 +45,15 @@ impl Stepped {
     }
 }
 
+/// Sets its flag as it is let go of, an unwind among the ways.
+struct Ending<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 impl Deref for Stepped {
     type Target = Engine;
 
@@ -3219,6 +3228,9 @@ fn the_programs_steps_keep_the_wait_set_across_reads() {
         .expect("the listener declares the subscriber");
     let stop = std::sync::atomic::AtomicBool::new(false);
     let (kept, gathers) = std::thread::scope(|scope| {
+        // The steps end with the test's thread however it leaves the scope: a failed wait below
+        // fails the test instead of leaving the scope waiting for them.
+        let _ending = Ending(&stop);
         let stepping = scope.spawn(|| {
             while !stop.load(Ordering::SeqCst) {
                 let _ = SessionDrive::step_once(&*listener, 50);
