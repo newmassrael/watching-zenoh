@@ -5782,8 +5782,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// sits in the seat (`watch`): wait on that entry and the thread's own wake alone, and step
     /// the face's pump each time its input comes, as a pass on the kept set steps it
     /// (`Self::kept_turn`), its read slot taken by a try for the step. The watch ends, and the
-    /// face goes back to the reads in the seat, where the seat is found free, a read that stood up
-    /// recalls it, the run is over or the session closed, the face owes its stack a write, waits
+    /// face goes back to the reads in the seat, where the seat is found free as it begins, a read
+    /// that stood up recalls it, the run is over or the session closed, the face owes its stack a write, waits
     /// for a buffer, is no longer established or ending, its due came (a look, a keep-alive, a
     /// lease), its slot is held by another taker, or a step left its life to be looked at.
     #[cfg(wz_watches)]
@@ -5800,15 +5800,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         watch.begin();
+        // A seat found free once the watch began, behind its fence, was left by a read that stood
+        // up with faces to step before it could see this watch to recall it: the face goes back,
+        // and this read takes the seat. Once a read sits, each that stands up after it either
+        // recalls the watch or sits again, as the team's threads do between their passes.
+        if !self.seat.occupied() {
+            watch.end();
+            self.back_watched(face);
+            return;
+        }
         #[cfg(test)]
         self.takes.faces_watched.fetch_add(1, Ordering::Relaxed);
         let due = &self.core.due;
         loop {
-            if !self.seat.occupied()
-                || watch.recalled()
-                || self.run_over(Some(run))
-                || self.closed.load(Ordering::Acquire)
-            {
+            if watch.recalled() || self.run_over(Some(run)) || self.closed.load(Ordering::Acquire) {
                 break;
             }
             let facts = face.site.facts();
