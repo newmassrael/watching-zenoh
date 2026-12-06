@@ -3152,7 +3152,6 @@
 "wz-router-core:*:b9786d2c routing-interest-pending-gc" = ""
 "wz-router-core:*:b9786d2c routing-namespace" = ""
 "wz-router-core:*:b9786d2c routing-token-tables" = ""
-"wz-router-core:*:b9786d2c session-close-ingress" = ""
 "wz-router-core:*:b9786d2c session-extauth" = ""
 "wz-router-core:*:b9786d2c session-extshm" = ""
 "wz-router-core:*:b9786d2c time-hlc" = ""
@@ -5824,6 +5823,14 @@
 "wz-shm-host:shm_auth_segment:::64318d31 session-extshm" = ""
 "wz-shm-host:shm_reader::tests:::64318d31" = "wz-shm-host|hook|shm_reader::tests::|"
 "wz-shm-host:shm_reader::tests:::64318d31 session-extshm" = ""
+
+# The drivers of a storage hosted on a session of the Rust API (`wz-storage-host`): the sweep of
+# its wildcard updates, the digest it publishes and reads, and the alignment it answers and pulls,
+# each behind the wz-storage feature of its name, which this crate forwards. No filter, so the
+# crate's default tests run beside them and a test added later is claimed without touching the row.
+"wz-storage-host:*:8338adeb" = "wz-storage-host|hook||"
+"wz-storage-host:*:8338adeb storage-aligner" = ""
+"wz-storage-host:*:8338adeb storage-mgr-garbage-collection" = ""
 
 # The storage plane is the wz-storage crate's (server-layer split, steps 2-4), and its
 # gated tests went with it: the plugins document reader's (step 3) and the history,

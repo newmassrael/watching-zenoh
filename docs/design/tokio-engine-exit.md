@@ -976,6 +976,20 @@ once they are read as writes of that document, which `wz-zenoh` cannot decode th
 without the storage crate's cycle back to it. The plugins manager, the report of a plugin and its
 part of the admin space are (b)'s.
 
+`wz-mesh-client` opens its own session, so its manifest names the cooperative engine, and so does
+`wz-integration-tests`' line for the zenoh crate that Layer E7m and the zenohd REST leg open their
+sessions from. The zenoh crate runs the tokio engine where a build turns both on, so E7m holds what
+its build resolved (`zenoh::FEATURES`), not what the manifests say.
+
+Where item 3 stands: `StorageService` is `wz-storage`'s (`storage_service`), `no_std` with `alloc`,
+written once over a seam any session implements (`StorageHost`: the capture's and the answer's
+declarations, which of the session's refusals reached no wire, and the stamp of a sample that
+carries none), and its data is shared under the platform's lock (`wz_platform::sync::Lock`), so it
+names no engine. The binding's home is therefore `wz-storage`, which answers the open question of
+T1. The tokio `Session` is one host (`wz-runtime-tokio/src/storage_service.rs`), and its digest
+publisher, aligner and garbage collector take the same shared state. The Rust API's session is the
+next host, in a crate of its own above `wz-zenoh` and `wz-storage`.
+
 ### 3.8 T7, what `wz-zenoh`'s cooperative arm does not carry yet
 
 This is read off the cooperative `SessionApi` arm (`crates/wz-zenoh/src/api/session.rs`, `impl` for

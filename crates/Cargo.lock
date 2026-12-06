@@ -4677,6 +4677,7 @@ dependencies = [
  "wz-node-time",
  "wz-open-plan",
  "wz-packet-socket",
+ "wz-platform",
  "wz-plugin-abi",
  "wz-router-core",
  "wz-routing-graph",
@@ -4837,8 +4838,23 @@ dependencies = [
  "bincode",
  "log",
  "serde",
+ "wz-platform",
  "wz-session-core",
  "xxhash-rust",
+]
+
+[[package]]
+name = "wz-storage-host"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "wz-node-time",
+ "wz-platform",
+ "wz-session-core",
+ "wz-storage",
+ "zenoh",
+ "zenoh-buffers",
+ "zenoh-protocol",
 ]
 
 [[package]]

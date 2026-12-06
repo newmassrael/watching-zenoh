@@ -104,6 +104,7 @@ EXEMPT: dict[str, str] = {
     "wz-routing-graph": "the link-state graph of the tokio runtime's router",
     "wz-runtime-tokio": "the tokio runtime, whose hosts install a logger",
     "wz-storage": "the storage plane of the tokio runtime's router",
+    "wz-storage-host": "the drivers of a storage hosted by a program on the Rust API",
 }
 
 _ROOT = r"(?<![\w:])(?:::\s*)?" + FACADE

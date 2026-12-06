@@ -249,6 +249,10 @@ members = [
     # (Session) + wz-session-core (keyexpr canon + encoding). No MCU build
     # pulls it.
     "wz-rest",
+    # A storage hosted on a session of the Rust API, over wz-storage's `StorageHost` seam. At the
+    # layer of wz-rest, above both: wz-storage cannot name the API (zenoh -> wz-capi-coop -> wz-admin
+    # -> wz-storage would close a cycle) and the API carries nothing wz-only (C10).
+    "wz-storage-host",
     "wz-runtime-tokio",
     "wz-runtime-tokio-test-support",
     # R311mo (Level B) — isolated multicast-only test crate for the tokio

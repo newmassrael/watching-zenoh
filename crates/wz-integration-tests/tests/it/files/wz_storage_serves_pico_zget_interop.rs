@@ -169,16 +169,14 @@ async fn wz_storage_serves_a_stored_value_to_a_pico_zget() {
         [0x01].into(),
     )
     .expect("declare the wz storage on demo/**");
-    let _ = storage
-        .shared_state()
-        .lock()
-        .expect("seed lock")
-        .process_put(
+    let _ = storage.shared_state().with(|st| {
+        st.process_put(
             Some(QUERY_KEY),
             STORED_VALUE.as_bytes().to_vec(),
             None,
             TimestampHint::new(1, &[0x02]).unwrap(),
-        );
+        )
+    });
 
     let timeouts = SessionTimeouts::spec_defaults();
     let session_for_dispatch = session.clone();
