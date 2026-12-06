@@ -37,15 +37,15 @@
 # simple shape this axis names.
 "axis_reachable wz-ap-demo-app" = ""
 "axis_reachable wz-ap-demo-app session" = ""
+"axis_reachable wz-app-schema" = ""
 
 # `proto-text` gates three crate-root `pub mod`s under a simple cfg, the shape the derivation
 # probes, so the row is excused only while the axis could take it for free.
-"axis_reachable wz-app-schema" = ""
 "axis_reachable wz-app-schema proto-text" = ""
+"axis_reachable wz-link-cause" = ""
 
 # `std` gates one site, `LinkCause::of_io_error`, a method inside `impl LinkCause`: nested,
 # which the second clause reads off the site, as `wz-runtime-core`'s `alloc` method is.
-"axis_reachable wz-link-cause" = ""
 "axis_reachable wz-link-cause std" = ""
 
 # R2298 — the last three, and they failed R2297's first clause on ONE
@@ -75,17 +75,6 @@
 # `all(feature = .., lwip_real_build)`, a compound the derivation reads.
 "axis_reachable wz-mcu-session-acceptor" = ""
 "axis_reachable wz-mcu-session-acceptor fixed-memory" = ""
-
-# `routing-peer`, `routing-regions`, `gossip`, `interceptors` and `interceptor-rules` gate
-# crate-root `pub mod`s under a simple cfg, the shape the derivation probes, and each `access-*`
-# gates modules and items inside those public modules, which the submodule walk reads, so the
-# row is excused only while the axis could take it for free; `route-instruments` gates methods
-# inside the public `route_cache`, nested, as the `access-*` items are. `transport-shm`
-# gates the crate-root `pub mod shm_relay` behind `all(routing-peer, transport-shm)`, a
-# compound, `session-extauth` an item inside the public `session_auth`, nested, and
-# `transport-stats` a function inside the public `linkstate_routes` behind
-# `all(interceptors, transport-stats)`, a compound; `std` the crate-root `pub mod host_router`
-# behind `all(std, routing-peer)`, a compound.
 "axis_reachable wz-router-core" = ""
 "axis_reachable wz-router-core access-acl" = ""
 "axis_reachable wz-router-core access-acl-multicast" = ""
@@ -108,6 +97,17 @@
 "axis_reachable wz-router-core routing-accept" = ""
 "axis_reachable wz-router-core routing-interceptor-hotreload" = ""
 "axis_reachable wz-router-core routing-namespace" = ""
+
+# `routing-peer`, `routing-regions`, `gossip`, `interceptors` and `interceptor-rules` gate
+# crate-root `pub mod`s under a simple cfg, the shape the derivation probes, and each `access-*`
+# gates modules and items inside those public modules, which the submodule walk reads, so the
+# row is excused only while the axis could take it for free; `route-instruments` gates methods
+# inside the public `route_cache`, nested, as the `access-*` items are. `transport-shm`
+# gates the crate-root `pub mod shm_relay` behind `all(routing-peer, transport-shm)`, a
+# compound, `session-extauth` an item inside the public `session_auth`, nested, and
+# `transport-stats` a function inside the public `linkstate_routes` behind
+# `all(interceptors, transport-stats)`, a compound; `std` the crate-root `pub mod host_router`
+# behind `all(std, routing-peer)`, a compound.
 "axis_reachable wz-router-core routing-peer" = ""
 "axis_reachable wz-router-core routing-regions" = ""
 "axis_reachable wz-router-core routing-token-tables" = ""
@@ -122,51 +122,54 @@
 # crate root, which is the simple crate-root shape this axis names. It goes
 # in the same commit as the OFF_AXIS row above, so the row never states a
 # reach the axis does not have.
+"axis_reachable wz-runtime-coop" = ""
+"axis_reachable wz-runtime-coop alloc" = ""
+
 # `app-link` joins with its OFF_AXIS row: its one site, `pub mod app_link`, is at the crate
 # root behind `all(app-link, alloc, not(session-slot))`, a compound the crate-root derivation
 # cannot name, which is the second clause's subject.
-# `udp-listen` joins with its OFF_AXIS row: its sites (`UdpPort`, `PortPeer`, `PortPeerError`,
-# `PORT_PEER_BACKLOG`) sit inside `pub mod udp_link` behind `all(udp-listen,
-# not(session-slot))`, compound and nested, which the second clause reads off the sites.
-# `serial` joins with its OFF_AXIS row: its sites sit inside `pub mod session_drive`, nested,
-# which the second clause reads off the sites. `ws`, `unixpipe`, `unixsock-stream`, `vsock` and
-# `quic` join the same way;
-# `quic`'s `pub mod quic_link` sits at the crate root behind `all(quic, not(session-slot))`,
-# the compound `raweth`'s site has.
-# `raweth` joins with its OFF_AXIS row: its one site, `pub mod raweth_group`, is at the crate
-# root behind `all(raweth, not(session-slot))`, the compound `app-link`'s site has.
+"axis_reachable wz-runtime-coop app-link" = ""
+"axis_reachable wz-runtime-coop auth-pubkey" = ""
+
+# `auth-usrpwd` and `auth-pubkey` join with their OFF_AXIS row: their site is the crate-root
+# `pub mod auth`, gated on either, which the second clause reads. `transport-multilink` joins
+# the same way: its site is the crate-root `pub mod peer_links`, gated by the feature alone.
+"axis_reachable wz-runtime-coop auth-usrpwd" = ""
+"axis_reachable wz-runtime-coop group" = ""
+"axis_reachable wz-runtime-coop held-sessions" = ""
+"axis_reachable wz-runtime-coop link-loss-count" = ""
+
+# `link-settings` joins with its OFF_AXIS row: its module-level sites (`BothStacks`,
+# `BothWaits`) are in `pub mod either_links`, which the derivation probes, as `listen`'s in
+# `pub mod faces`; the rest are methods. `link-loss-count` joins the same way: both of its
+# sites are behind an `any(..)` with `resource-snapshot`, which the second clause reads.
+"axis_reachable wz-runtime-coop link-settings" = ""
+
 # `listen` and `resource-snapshot` join with their OFF_AXIS row: each has module-level sites
 # in `pub mod faces` (`Accepted`, `MessageCount`) that the derivation probes. `group` has one
 # too, `transport::GroupHalves` in `pub mod transport`, defined there and not in the private
 # module whose method returns it, so its path is gated by `group` alone. `query`, `queryable`
 # and `shared-key-ids` join as `group`'s methods do: every site is a method of
 # `TransportState` or `LinkSupervisor`, some behind an `any(..)`, which the second clause reads.
-# `link-settings` joins with its OFF_AXIS row: its module-level sites (`BothStacks`,
-# `BothWaits`) are in `pub mod either_links`, which the derivation probes, as `listen`'s in
-# `pub mod faces`; the rest are methods. `link-loss-count` joins the same way: both of its
-# sites are behind an `any(..)` with `resource-snapshot`, which the second clause reads.
-# `auth-usrpwd` and `auth-pubkey` join with their OFF_AXIS row: their site is the crate-root
-# `pub mod auth`, gated on either, which the second clause reads. `transport-multilink` joins
-# the same way: its site is the crate-root `pub mod peer_links`, gated by the feature alone.
-"axis_reachable wz-runtime-coop" = ""
-"axis_reachable wz-runtime-coop alloc" = ""
-"axis_reachable wz-runtime-coop app-link" = ""
-"axis_reachable wz-runtime-coop auth-pubkey" = ""
-"axis_reachable wz-runtime-coop auth-usrpwd" = ""
-"axis_reachable wz-runtime-coop group" = ""
-"axis_reachable wz-runtime-coop held-sessions" = ""
-"axis_reachable wz-runtime-coop link-loss-count" = ""
-"axis_reachable wz-runtime-coop link-settings" = ""
 "axis_reachable wz-runtime-coop listen" = ""
 "axis_reachable wz-runtime-coop query" = ""
 "axis_reachable wz-runtime-coop queryable" = ""
 "axis_reachable wz-runtime-coop quic" = ""
+
+# `raweth` joins with its OFF_AXIS row: its one site, `pub mod raweth_group`, is at the crate
+# root behind `all(raweth, not(session-slot))`, the compound `app-link`'s site has.
 "axis_reachable wz-runtime-coop raweth" = ""
 "axis_reachable wz-runtime-coop reassembly" = ""
 "axis_reachable wz-runtime-coop reassembly-slots" = ""
 "axis_reachable wz-runtime-coop resource-snapshot" = ""
 "axis_reachable wz-runtime-coop runtime" = ""
 "axis_reachable wz-runtime-coop scouting-static" = ""
+
+# `serial` joins with its OFF_AXIS row: its sites sit inside `pub mod session_drive`, nested,
+# which the second clause reads off the sites. `ws`, `unixpipe`, `unixsock-stream`, `vsock` and
+# `quic` join the same way;
+# `quic`'s `pub mod quic_link` sits at the crate root behind `all(quic, not(session-slot))`,
+# the compound `raweth`'s site has.
 "axis_reachable wz-runtime-coop serial" = ""
 "axis_reachable wz-runtime-coop session-slot" = ""
 "axis_reachable wz-runtime-coop session-unicast" = ""
@@ -174,6 +177,10 @@
 "axis_reachable wz-runtime-coop shared-key-ids" = ""
 "axis_reachable wz-runtime-coop switchboard" = ""
 "axis_reachable wz-runtime-coop transport-multilink" = ""
+
+# `udp-listen` joins with its OFF_AXIS row: its sites (`UdpPort`, `PortPeer`, `PortPeerError`,
+# `PORT_PEER_BACKLOG`) sit inside `pub mod udp_link` behind `all(udp-listen,
+# not(session-slot))`, compound and nested, which the second clause reads off the sites.
 "axis_reachable wz-runtime-coop udp-listen" = ""
 "axis_reachable wz-runtime-coop unixpipe" = ""
 "axis_reachable wz-runtime-coop unixsock-stream" = ""
@@ -186,13 +193,14 @@
 # three crate-root modules, the simple shape the axis names, so the row is excused only while
 # the axis could take it for free. `raweth` gates one crate-root `pub mod raweth` behind
 # `all(raweth, not(session-slot))`, the compound `wz-runtime-coop`'s `app-link` site has.
+"axis_reachable wz-runtime-posix" = ""
+"axis_reachable wz-runtime-posix host-multicast" = ""
+"axis_reachable wz-runtime-posix raweth" = ""
+
 # `scout-group-socket` joins with its OFF_AXIS row: its column-zero site,
 # `multicast::bind_scout_group`, sits in the crate-root `pub mod multicast`, which the
 # submodule derivation names with `host-multicast` as its extra. `vsock` gates one crate-root
 # `pub mod vsock`, the simple shape `unixsock-stream`'s site has.
-"axis_reachable wz-runtime-posix" = ""
-"axis_reachable wz-runtime-posix host-multicast" = ""
-"axis_reachable wz-runtime-posix raweth" = ""
 "axis_reachable wz-runtime-posix scout-group-socket" = ""
 "axis_reachable wz-runtime-posix serial" = ""
 "axis_reachable wz-runtime-posix session-slot" = ""
@@ -281,32 +289,37 @@
 # `supervision` and `snapshot`, whose public items are wz's own `wz_capi_c_*` doors, each
 # `#[no_mangle] extern "C"`, and the types and constants they take, all declared in
 # `wz_capi_c.h`. Off by default as the reference build is; upstream has no name for them.
+"off_axis wz-capi-c clock-source" = ""
+"off_axis wz-capi-c event-ring" = ""
+
 # `identity-make` the same: it gates `pub mod identity`, whose public items are the door
 # `wz_capi_c_identity_make` and the struct it fills, declared in `wz_capi_c.h`; off by
 # default for the size of the certificate writer it links.
+"off_axis wz-capi-c identity-make" = ""
+"off_axis wz-capi-c lifecycle-doors" = ""
+"off_axis wz-capi-c resource-snapshot" = ""
+
+# `rx-callback-offload` the same: it gates `pub mod offload`, whose public items are the
+# three `wz_capi_c_*offload*` doors and the structs and constants they take, declared in
+# `wz_capi_c.h`; off by default, as upstream runs a callback where the sample arrives.
+"off_axis wz-capi-c rx-callback-offload" = ""
+
+# `segment-sender` the same: it gates `pub mod segment_sender`, whose public items are the
+# `wz_capi_c_segment_*` doors and the structs and constants they take, declared in
+# `wz_capi_c.h`; off by default, as upstream has no such doors.
+"off_axis wz-capi-c segment-sender" = ""
+"off_axis wz-capi-c supervision" = ""
+
 # `switch-doors` the same: it gates `pub mod switch_doors`, whose public items are the
 # ten `wz_capi_c_*_ext` doors (the liveliness get's with `liveliness-get` too), the three
 # `_default` functions and the three statement structs, declared in `wz_capi_c.h`; off by
 # default, as upstream has no such statements.
-# `segment-sender` the same: it gates `pub mod segment_sender`, whose public items are the
-# `wz_capi_c_segment_*` doors and the structs and constants they take, declared in
-# `wz_capi_c.h`; off by default, as upstream has no such doors.
-# `rx-callback-offload` the same: it gates `pub mod offload`, whose public items are the
-# three `wz_capi_c_*offload*` doors and the structs and constants they take, declared in
-# `wz_capi_c.h`; off by default, as upstream runs a callback where the sample arrives.
+"off_axis wz-capi-c switch-doors" = ""
+
 # `time-base` the same: it gates `pub mod time_base`, whose public items are the
 # `wz_capi_c_time_base_*` doors, `wz_capi_c_config_time_base` and the structs and function
 # types they take, declared in `wz_capi_c.h`; off by default, as upstream times its sessions
 # by the system's clock alone.
-"off_axis wz-capi-c clock-source" = ""
-"off_axis wz-capi-c event-ring" = ""
-"off_axis wz-capi-c identity-make" = ""
-"off_axis wz-capi-c lifecycle-doors" = ""
-"off_axis wz-capi-c resource-snapshot" = ""
-"off_axis wz-capi-c rx-callback-offload" = ""
-"off_axis wz-capi-c segment-sender" = ""
-"off_axis wz-capi-c supervision" = ""
-"off_axis wz-capi-c switch-doors" = ""
 "off_axis wz-capi-c time-base" = ""
 "off_axis wz-capi-c zenoh-c-no-unstable-api" = ""
 "off_axis wz-capi-c zenoh-c-shared-memory" = ""
@@ -362,147 +375,12 @@
 # of this crate to gate a public item; the others gate private modules or default-on ones.
 "off_axis wz-capi-pico" = "a C ABI crate: its public contract is the SYMBOL SET a C program links against, not a Rust path a consumer names, and that set is measured against upstream's own library. Held to `ABI_CONTRACT` below rather than to this sentence"
 
-# `clock-source` gates `pub mod clock_source`, whose three public items are wz's own
-# doors `zext_clock_source_register`, `zext_clock_source_unregister` and
-# `zext_clock_report`, each `#[no_mangle] extern "C"` and declared in `zext.h`. Like
-# `admin-space` it is off by default; unlike it, upstream has no name for them.
-# `event-ring` gates `pub mod event_log`, whose public items are wz's own doors
-# `zext_event_emit`, `zext_event_read`, `zext_event_advance` and
-# `zext_event_get_dropped`, declared in `zext.h`, off by default as `clock-source` is.
-# `supervision` gates `pub mod supervision`, whose public items are wz's own doors
-# `zext_supervision_set_hook`, `_start`, `_feed`, `_stop`, `_check`, `_get_healthy` and
-# `_get_state`, declared in `zext.h`, off by default as `event-ring` is.
-# `resource-snapshot` gates `pub mod snapshot`, whose public items are wz's own doors
-# `zext_snapshot_set_source`, `_poll`, `_get_size` and `_read`, and the types they take,
-# declared in `zext.h`, off by default as `supervision` is.
-# `segment-sender` gates `pub mod segment_sender`, whose public items are wz's own doors
-# `zext_segment_sender_new`, `_put`, `_split`, `_next`, `_set`, `_loan`, `_move`,
-# `_drop`, `zext_segment_put_options_default` and the two `zext_internal_*` doors,
-# and the types and constants they take, declared in `zext.h`; off by default, as
-# upstream has no such doors.
-# `e2e-sender` gates `pub mod e2e_sender` and `e2e-receiver` gates `pub mod e2e_receiver`,
-# whose public items are wz's own doors `zext_e2e_sender_*` and `zext_e2e_receiver_*`,
-# the types and constants they take, declared in `zext.h` (what both share is the
-# private `mod e2e`); `e2e-sender-demux` gates the receiver's two slot doors
-# `zext_e2e_receiver_get_counts` and `_get_slot_sender` inside it. Off by default in
-# this ABI, as upstream has no such doors.
-# `scout-mcu` gates `pub mod scout` beside the default `scout`: the same module, whose
-# public items are pico's `z_scout`, `z_hello_*` and `z_closure_hello*` doors, each
-# `#[no_mangle] extern "C"`, and the types they take; the feature only changes the window
-# the doors ask through (one datagram socket of the engine's stack, for an image).
-# `remote-declaration-watch` and `declarations-synced-event` each gate `pub mod
-# decl_watch` (either one is enough), whose public items are wz's own doors
-# `zext_declare_declaration_listener` and `zext_undeclare_declaration_listener`, the event
-# struct, the owned listener and the constants they take, declared in `zext.h`, off by
-# default as the observation plane's doors are.
-# `e2e-supervision` gates `pub mod stream_supervision`, whose public items are wz's own
-# doors `zext_stream_supervisor_new`, `_add`, `_received`, `_set_condition`,
-# `_set_sender_present`, `_set_callback`, `_poll`, `_get_stream_errors`,
-# `_get_node_errors`, `_get_phase`, `_get_notify`, `_start_task`, `_stop_task`, `_loan`,
-# `_loan_mut`, `_move`, `_drop` and the two
-# `zext_internal_*` doors, and the types and constants they take, declared in
-# `zext.h`; off by default, as upstream has no such doors.
-# `app-transport` gates `pub mod app_transport`, whose public items are wz's own doors
-# `zext_transport_new`, `_received`, `_event`, `_accepted`, `_loan`, `_move`, `_drop`,
-# `zext_config_set_transport` and the two `zext_internal_transport_*` doors, and the types
-# and constants they take, declared in `zext.h`; off by default, as upstream has no such
-# doors.
-# `link-event-cause` gates, beside `app-transport`, `pub mod link_cause`, and inside it
-# wz's own doors `zext_link_event_get_cause`, `_get_event`, `zext_link_event_with_cause_*`
-# and the owned and moved structs of the event, and in `pub mod connectivity` the door
-# `zext_declare_link_events_listener`, declared in `zext.h`; off by default, as upstream
-# has no such doors.
-# `supervision`, `e2e-supervision`, `replay-cache`, `link-event-cause` and either of
-# `remote-declaration-watch` and `declarations-synced-event` each gate in `pub mod
-# closures` one `zext_closure_family!` call, which expands to the closure doors of its
-# event (`zext_closure_<event>`, `_call`, `_loan`, `_move`, `_drop` and the two
-# `zext_internal_closure_<event>_*` doors) and the event, callback and closure types they
-# take, declared in `zext/handles.h`; `ABI_CONTRACT` reads the macro's definition.
-# `capability-query` gates `pub mod capability`, whose public item is wz's own door
-# `zext_capability_present`, declared in `zext.h`; off by default, as upstream has no such
-# door and an image built for one deployment knows its capabilities when it is compiled.
-# `time-base` gates `pub mod time_base`, whose public items are wz's own doors
-# `zext_time_base_new`, `_advanced`, `_loan`, `_move`, `_drop`,
-# `zext_config_set_time_base` and the two `zext_internal_time_base_*` doors, and the types
-# they take, declared in `zext.h`; off by default, as upstream has no such doors.
-# `shared-key-ids` gates the doors `zext_config_set_key_ids` and
-# `zext_config_set_key_wire_form` of `pub mod key_ids`, declared in `zext.h`; off by
-# default, as upstream has no such doors.
-# `config-document` gates the door `zext_config_apply_document` of `pub mod config_policy`
-# (its two siblings are in every build), declared in `zext.h`; off by default, as
-# zenoh-pico reads no document and the door links a JSON5 reader.
-# `replay-cache` gates `pub mod replay_publisher` and `pub mod replay_subscriber`, whose
-# public items are wz's own doors `zext_replay_publisher_storage_size`, `_new`,
-# `_record`, `_put`, `_serve`, `_get_phase`, `_get_counts`, `_loan`, `_move`, `_drop`,
-# `zext_replay_serve_options_default`, `zext_replay_subscriber_options_default`,
-# `_new`, `_poll`, `_get_phase`, `_get_counts`, `_loan`, `_move`, `_drop` and the four
-# `zext_internal_replay_*` doors, and the types and constants they take, declared in
-# `zext.h`; off by default, as upstream has no such doors.
-# `message-catalog` gates `pub mod message_catalog`, whose public items are wz's own doors
-# `zext_message_catalog_new`, `_len`, `_find`, `_find_id`, `_find_node`, `_get_entry`,
-# `_get_direction`, `_get_supervision_start_delay`, `_loan`, `_move`, `_drop`, the two
-# `zext_internal_message_catalog_*` doors, and, beside `e2e-sender`, `e2e-receiver` and
-# `e2e-supervision`, `zext_e2e_sender_from_catalog`, `zext_e2e_receiver_from_catalog`,
-# `_get_supervision_rows` and `_supervise`, with the types and constants they take,
-# declared in `zext.h`; off by default, as upstream has no such doors.
-# `instance-key` gates `pub mod instance_key`, whose public items are wz's own doors
-# `zext_instance_keyer_from_descriptor_set`, `_get_instances`, `_index`, `_flush`,
-# `_get_counts`, `_get_last`, `_set_last`, `_loan`, `_move`, `_drop`,
-# `zext_instance_keyer_options_default` and the
-# two `zext_internal_instance_keyer_*` doors, and the types and constants they take,
-# declared in `zext.h`; `e2e-receiver` and `e2e-sender` gate its `_judge` and `_protect`
-# doors inside it. Off by default, as upstream has no such doors.
-# `message-payload` gates `pub mod message_payload`, whose public items are wz's own doors
-# `zext_payload_schema_from_descriptor_set`, `_loan`, `_move`, `_drop`, `zext_message_payload_new`,
-# `_options_default`, `_storage_size`, `_get_key_expr`, the six `_set_*` and six `_get_*`
-# doors, `_get_count`, `_clear`, `_reset`, `_encode`, `_decode`, `_refusal`, `_loan`, `_move`, `_drop`, the four `zext_internal_*`
-# doors of the two handles, and the types they take, declared in `zext.h`; off by
-# default, as upstream has no such doors.
-# `proto-text` gates the doors `zext_payload_schema_new` (inside `message-payload`'s
-# module) and `zext_instance_keyer_new` (inside `instance-key`'s), which read a schema
-# from `.proto` text, and, beside either of those two, `pub mod proto_file`, whose one
-# public item is the `zext_proto_file_t` struct both take, declared in `zext.h`; off
-# by default, as upstream has no such doors and a schema is otherwise read from the
-# `FileDescriptorSet` `protoc` compiled.
-# `object-pool` gates `pub mod object_pool`, whose public items are wz's own doors
-# `zext_object_pool_storage_size`, `_reserve`, `_get_class` and `_release`, the
-# `ZEXT_OBJECT_POOL_CLASSES` constant and the two structs they take, declared in
-# `zext.h`; `object-pool-region` gates its `zext_object_pool_place` door inside it. Off
-# by default, as upstream has no such doors.
 # Each of `e2e-sender`, `e2e-receiver`, `e2e-supervision`, `instance-key`,
 # `message-catalog` and `replay-cache` also gates `pub mod ext_interface`, the versioned
 # interface the doors of those capabilities reach the core through, whose public items are
 # wz's own doors `zext_interface_version`, `_session_facts`, `_bytes_view` and
 # `_run_in_callback`, and the types and constants they take, declared in `zext.h`; and
 # `pub mod additional`, whose public item is wz's own door `zext_additional_interface`.
-# `session-memory` gates `pub mod session_memory`, whose public items are wz's own doors
-# `zext_session_get_memory` and `zext_session_get_memory_row` and the two structs they
-# write, declared in `zext.h`; off by default, as upstream has no such doors.
-# `switch-doors` gates `pub mod link_sets`, whose public items are wz's own doors
-# `zext_link_set_from_slots` and the declaring doors with an options struct
-# (`zext_declare_subscriber`, `zext_declare_queryable`, `zext_declare_querier`,
-# `zext_liveliness_declare_token`, `zext_liveliness_declare_subscriber`), their
-# `*_options_default` doors and structs, and the `zext_link_set_t` they take, declared in
-# `zext.h`; off by default, as upstream has no such doors. A door of several members is
-# gated by any capability one of them needs: `switch-doors` gates, beside
-# `publication-options`, the doors of `pub mod publication` that take a set of links
-# (`zext_put`, `zext_declare_publisher`) and, beside `get-options`, those of
-# `pub mod get_end`.
-# `publish-retry` gates, beside `publication-options`, the write doors of
-# `pub mod publication` (`zext_put`, `zext_delete`, `zext_publisher_put`,
-# `zext_publisher_delete`, their `*_options_default` doors) and the `zext_retry_t` they
-# take; `matching-links`, `link-set-reads` and
-# `keyexpr-on-links` each gate `pub mod link_reads`, whose public items are the doors that
-# read a write filter link by link, an entity's set and a key's set, and the structs they
-# write; `entity-link-table` gates `pub mod link_table`, whose public items are
-# `zext_config_set_entity_links` and the row it takes. All declared in `zext.h`; off by
-# default, as upstream has no such doors.
-# `placed-channels` gates `pub mod placed_channel`, whose public items are wz's own doors
-# `zext_channel_options_default`, `zext_channel_storage_held` and, for each of the sample,
-# query and reply kinds, `zext_channel_*_storage_size`, `_new_in`, `_try_recv`, `_recv`,
-# `_get_counts`, `_loan`, `_move`, `_drop` and the two `zext_internal_channel_*` doors, and
-# the types and constants they take, declared in `zext.h`; off by default, as upstream has
-# no such doors.
 # Each of the following gates wz's own doors, declared in `zext.h` and off by default, as
 # upstream has no such doors, and the types and constants they take: `encoding-parts`
 # `pub mod encoding_parts` (`zext_encoding_get_parts`); `key-set-closed` `pub mod key_set`
@@ -526,6 +404,214 @@
 # (`zext_liveliness_token_get_state`); and `testing-doors` `pub mod transmit_hold`
 # (`zext_session_hold_transmit`), a test door of `zext_testing.h` which no release has,
 # where `transmit-hold` is the engine's hold behind it and gates no item of this crate.
+"off_axis wz-capi-pico admin-space" = ""
+
+# `app-transport` gates `pub mod app_transport`, whose public items are wz's own doors
+# `zext_transport_new`, `_received`, `_event`, `_accepted`, `_loan`, `_move`, `_drop`,
+# `zext_config_set_transport` and the two `zext_internal_transport_*` doors, and the types
+# and constants they take, declared in `zext.h`; off by default, as upstream has no such
+# doors.
+"off_axis wz-capi-pico app-transport" = ""
+
+# `capability-query` gates `pub mod capability`, whose public item is wz's own door
+# `zext_capability_present`, declared in `zext.h`; off by default, as upstream has no such
+# door and an image built for one deployment knows its capabilities when it is compiled.
+"off_axis wz-capi-pico capability-query" = ""
+
+# `clock-source` gates `pub mod clock_source`, whose three public items are wz's own
+# doors `zext_clock_source_register`, `zext_clock_source_unregister` and
+# `zext_clock_report`, each `#[no_mangle] extern "C"` and declared in `zext.h`. Like
+# `admin-space` it is off by default; unlike it, upstream has no name for them.
+"off_axis wz-capi-pico clock-source" = ""
+
+# `config-document` gates the door `zext_config_apply_document` of `pub mod config_policy`
+# (its two siblings are in every build), declared in `zext.h`; off by default, as
+# zenoh-pico reads no document and the door links a JSON5 reader.
+"off_axis wz-capi-pico config-document" = ""
+"off_axis wz-capi-pico declarations-synced-event" = ""
+"off_axis wz-capi-pico e2e-receiver" = ""
+
+# `e2e-sender` gates `pub mod e2e_sender` and `e2e-receiver` gates `pub mod e2e_receiver`,
+# whose public items are wz's own doors `zext_e2e_sender_*` and `zext_e2e_receiver_*`,
+# the types and constants they take, declared in `zext.h` (what both share is the
+# private `mod e2e`); `e2e-sender-demux` gates the receiver's two slot doors
+# `zext_e2e_receiver_get_counts` and `_get_slot_sender` inside it. Off by default in
+# this ABI, as upstream has no such doors.
+"off_axis wz-capi-pico e2e-sender" = ""
+"off_axis wz-capi-pico e2e-sender-demux" = ""
+
+# `e2e-supervision` gates `pub mod stream_supervision`, whose public items are wz's own
+# doors `zext_stream_supervisor_new`, `_add`, `_received`, `_set_condition`,
+# `_set_sender_present`, `_set_callback`, `_poll`, `_get_stream_errors`,
+# `_get_node_errors`, `_get_phase`, `_get_notify`, `_start_task`, `_stop_task`, `_loan`,
+# `_loan_mut`, `_move`, `_drop` and the two
+# `zext_internal_*` doors, and the types and constants they take, declared in
+# `zext.h`; off by default, as upstream has no such doors.
+"off_axis wz-capi-pico e2e-supervision" = ""
+"off_axis wz-capi-pico encoding-parts" = ""
+"off_axis wz-capi-pico entity-link-table" = ""
+
+# `event-ring` gates `pub mod event_log`, whose public items are wz's own doors
+# `zext_event_emit`, `zext_event_read`, `zext_event_advance` and
+# `zext_event_get_dropped`, declared in `zext.h`, off by default as `clock-source` is.
+"off_axis wz-capi-pico event-ring" = ""
+"off_axis wz-capi-pico get-options" = ""
+
+# `instance-key` gates `pub mod instance_key`, whose public items are wz's own doors
+# `zext_instance_keyer_from_descriptor_set`, `_get_instances`, `_index`, `_flush`,
+# `_get_counts`, `_get_last`, `_set_last`, `_loan`, `_move`, `_drop`,
+# `zext_instance_keyer_options_default` and the
+# two `zext_internal_instance_keyer_*` doors, and the types and constants they take,
+# declared in `zext.h`; `e2e-receiver` and `e2e-sender` gate its `_judge` and `_protect`
+# doors inside it. Off by default, as upstream has no such doors.
+"off_axis wz-capi-pico instance-key" = ""
+"off_axis wz-capi-pico key-set-closed" = ""
+"off_axis wz-capi-pico keyexpr-on-links" = ""
+
+# `link-event-cause` gates, beside `app-transport`, `pub mod link_cause`, and inside it
+# wz's own doors `zext_link_event_get_cause`, `_get_event`, `zext_link_event_with_cause_*`
+# and the owned and moved structs of the event, and in `pub mod connectivity` the door
+# `zext_declare_link_events_listener`, declared in `zext.h`; off by default, as upstream
+# has no such doors.
+"off_axis wz-capi-pico link-event-cause" = ""
+"off_axis wz-capi-pico link-facts" = ""
+"off_axis wz-capi-pico link-peer" = ""
+"off_axis wz-capi-pico link-set-reads" = ""
+"off_axis wz-capi-pico link-settings" = ""
+"off_axis wz-capi-pico locality-check" = ""
+"off_axis wz-capi-pico matching-links" = ""
+
+# `message-catalog` gates `pub mod message_catalog`, whose public items are wz's own doors
+# `zext_message_catalog_new`, `_len`, `_find`, `_find_id`, `_find_node`, `_get_entry`,
+# `_get_direction`, `_get_supervision_start_delay`, `_loan`, `_move`, `_drop`, the two
+# `zext_internal_message_catalog_*` doors, and, beside `e2e-sender`, `e2e-receiver` and
+# `e2e-supervision`, `zext_e2e_sender_from_catalog`, `zext_e2e_receiver_from_catalog`,
+# `_get_supervision_rows` and `_supervise`, with the types and constants they take,
+# declared in `zext.h`; off by default, as upstream has no such doors.
+"off_axis wz-capi-pico message-catalog" = ""
+
+# `message-payload` gates `pub mod message_payload`, whose public items are wz's own doors
+# `zext_payload_schema_from_descriptor_set`, `_loan`, `_move`, `_drop`, `zext_message_payload_new`,
+# `_options_default`, `_storage_size`, `_get_key_expr`, the six `_set_*` and six `_get_*`
+# doors, `_get_count`, `_clear`, `_reset`, `_encode`, `_decode`, `_refusal`, `_loan`, `_move`, `_drop`, the four `zext_internal_*`
+# doors of the two handles, and the types they take, declared in `zext.h`; off by
+# default, as upstream has no such doors.
+"off_axis wz-capi-pico message-payload" = ""
+
+# `object-pool` gates `pub mod object_pool`, whose public items are wz's own doors
+# `zext_object_pool_storage_size`, `_reserve`, `_get_class` and `_release`, the
+# `ZEXT_OBJECT_POOL_CLASSES` constant and the two structs they take, declared in
+# `zext.h`; `object-pool-region` gates its `zext_object_pool_place` door inside it. Off
+# by default, as upstream has no such doors.
+"off_axis wz-capi-pico object-pool" = ""
+"off_axis wz-capi-pico object-pool-region" = ""
+"off_axis wz-capi-pico open-declared" = ""
+
+# `placed-channels` gates `pub mod placed_channel`, whose public items are wz's own doors
+# `zext_channel_options_default`, `zext_channel_storage_held` and, for each of the sample,
+# query and reply kinds, `zext_channel_*_storage_size`, `_new_in`, `_try_recv`, `_recv`,
+# `_get_counts`, `_loan`, `_move`, `_drop` and the two `zext_internal_channel_*` doors, and
+# the types and constants they take, declared in `zext.h`; off by default, as upstream has
+# no such doors.
+"off_axis wz-capi-pico placed-channels" = ""
+
+# `proto-text` gates the doors `zext_payload_schema_new` (inside `message-payload`'s
+# module) and `zext_instance_keyer_new` (inside `instance-key`'s), which read a schema
+# from `.proto` text, and, beside either of those two, `pub mod proto_file`, whose one
+# public item is the `zext_proto_file_t` struct both take, declared in `zext.h`; off
+# by default, as upstream has no such doors and a schema is otherwise read from the
+# `FileDescriptorSet` `protoc` compiled.
+"off_axis wz-capi-pico proto-text" = ""
+"off_axis wz-capi-pico publication-options" = ""
+
+# `publish-retry` gates, beside `publication-options`, the write doors of
+# `pub mod publication` (`zext_put`, `zext_delete`, `zext_publisher_put`,
+# `zext_publisher_delete`, their `*_options_default` doors) and the `zext_retry_t` they
+# take; `matching-links`, `link-set-reads` and
+# `keyexpr-on-links` each gate `pub mod link_reads`, whose public items are the doors that
+# read a write filter link by link, an entity's set and a key's set, and the structs they
+# write; `entity-link-table` gates `pub mod link_table`, whose public items are
+# `zext_config_set_entity_links` and the row it takes. All declared in `zext.h`; off by
+# default, as upstream has no such doors.
+"off_axis wz-capi-pico publish-retry" = ""
+"off_axis wz-capi-pico publisher-settings" = ""
+
+# `remote-declaration-watch` and `declarations-synced-event` each gate `pub mod
+# decl_watch` (either one is enough), whose public items are wz's own doors
+# `zext_declare_declaration_listener` and `zext_undeclare_declaration_listener`, the event
+# struct, the owned listener and the constants they take, declared in `zext.h`, off by
+# default as the observation plane's doors are.
+"off_axis wz-capi-pico remote-declaration-watch" = ""
+
+# `replay-cache` gates `pub mod replay_publisher` and `pub mod replay_subscriber`, whose
+# public items are wz's own doors `zext_replay_publisher_storage_size`, `_new`,
+# `_record`, `_put`, `_serve`, `_get_phase`, `_get_counts`, `_loan`, `_move`, `_drop`,
+# `zext_replay_serve_options_default`, `zext_replay_subscriber_options_default`,
+# `_new`, `_poll`, `_get_phase`, `_get_counts`, `_loan`, `_move`, `_drop` and the four
+# `zext_internal_replay_*` doors, and the types and constants they take, declared in
+# `zext.h`; off by default, as upstream has no such doors.
+"off_axis wz-capi-pico replay-cache" = ""
+
+# `resource-snapshot` gates `pub mod snapshot`, whose public items are wz's own doors
+# `zext_snapshot_set_source`, `_poll`, `_get_size` and `_read`, and the types they take,
+# declared in `zext.h`, off by default as `supervision` is.
+"off_axis wz-capi-pico resource-snapshot" = ""
+
+# `scout-mcu` gates `pub mod scout` beside the default `scout`: the same module, whose
+# public items are pico's `z_scout`, `z_hello_*` and `z_closure_hello*` doors, each
+# `#[no_mangle] extern "C"`, and the types they take; the feature only changes the window
+# the doors ask through (one datagram socket of the engine's stack, for an image).
+"off_axis wz-capi-pico scout-mcu" = ""
+
+# `segment-sender` gates `pub mod segment_sender`, whose public items are wz's own doors
+# `zext_segment_sender_new`, `_put`, `_split`, `_next`, `_set`, `_loan`, `_move`,
+# `_drop`, `zext_segment_put_options_default` and the two `zext_internal_*` doors,
+# and the types and constants they take, declared in `zext.h`; off by default, as
+# upstream has no such doors.
+"off_axis wz-capi-pico segment-sender" = ""
+
+# `session-memory` gates `pub mod session_memory`, whose public items are wz's own doors
+# `zext_session_get_memory` and `zext_session_get_memory_row` and the two structs they
+# write, declared in `zext.h`; off by default, as upstream has no such doors.
+"off_axis wz-capi-pico session-memory" = ""
+
+# `shared-key-ids` gates the doors `zext_config_set_key_ids` and
+# `zext_config_set_key_wire_form` of `pub mod key_ids`, declared in `zext.h`; off by
+# default, as upstream has no such doors.
+"off_axis wz-capi-pico shared-key-ids" = ""
+
+# `supervision` gates `pub mod supervision`, whose public items are wz's own doors
+# `zext_supervision_set_hook`, `_start`, `_feed`, `_stop`, `_check`, `_get_healthy` and
+# `_get_state`, declared in `zext.h`, off by default as `event-ring` is.
+# `supervision`, `e2e-supervision`, `replay-cache`, `link-event-cause` and either of
+# `remote-declaration-watch` and `declarations-synced-event` each gate in `pub mod
+# closures` one `zext_closure_family!` call, which expands to the closure doors of its
+# event (`zext_closure_<event>`, `_call`, `_loan`, `_move`, `_drop` and the two
+# `zext_internal_closure_<event>_*` doors) and the event, callback and closure types they
+# take, declared in `zext/handles.h`; `ABI_CONTRACT` reads the macro's definition.
+"off_axis wz-capi-pico supervision" = ""
+
+# `switch-doors` gates `pub mod link_sets`, whose public items are wz's own doors
+# `zext_link_set_from_slots` and the declaring doors with an options struct
+# (`zext_declare_subscriber`, `zext_declare_queryable`, `zext_declare_querier`,
+# `zext_liveliness_declare_token`, `zext_liveliness_declare_subscriber`), their
+# `*_options_default` doors and structs, and the `zext_link_set_t` they take, declared in
+# `zext.h`; off by default, as upstream has no such doors. A door of several members is
+# gated by any capability one of them needs: `switch-doors` gates, beside
+# `publication-options`, the doors of `pub mod publication` that take a set of links
+# (`zext_put`, `zext_declare_publisher`) and, beside `get-options`, those of
+# `pub mod get_end`.
+"off_axis wz-capi-pico switch-doors" = ""
+"off_axis wz-capi-pico testing-doors" = ""
+
+# `time-base` gates `pub mod time_base`, whose public items are wz's own doors
+# `zext_time_base_new`, `_advanced`, `_loan`, `_move`, `_drop`,
+# `zext_config_set_time_base` and the two `zext_internal_time_base_*` doors, and the types
+# they take, declared in `zext.h`; off by default, as upstream has no such doors.
+"off_axis wz-capi-pico time-base" = ""
+"off_axis wz-capi-pico tls-mbedtls" = ""
+"off_axis wz-capi-pico token-state" = ""
+
 # `transfer-receiver` gates `pub mod transfer_receiver`, whose public items are wz's own
 # doors `zext_transfer_receiver_storage_size`, `_options_default`, `_new_in`, `_receive`,
 # `_poll`, `_reset`, `_get_phase`, `_get_counts`, `_loan`, `_loan_mut`, `_move`, `_drop`
@@ -536,53 +622,6 @@
 # `_split`, `_get_frame_size`, `_get_next`, `_set_next`, `_loan`, `_loan_mut`, `_move`,
 # `_drop` and the two `zext_internal_transfer_sender_*` doors, and the types and constants
 # they take, declared in `zext.h`; off by default for the same reason.
-"off_axis wz-capi-pico admin-space" = ""
-"off_axis wz-capi-pico app-transport" = ""
-"off_axis wz-capi-pico capability-query" = ""
-"off_axis wz-capi-pico clock-source" = ""
-"off_axis wz-capi-pico config-document" = ""
-"off_axis wz-capi-pico declarations-synced-event" = ""
-"off_axis wz-capi-pico e2e-receiver" = ""
-"off_axis wz-capi-pico e2e-sender" = ""
-"off_axis wz-capi-pico e2e-sender-demux" = ""
-"off_axis wz-capi-pico e2e-supervision" = ""
-"off_axis wz-capi-pico encoding-parts" = ""
-"off_axis wz-capi-pico entity-link-table" = ""
-"off_axis wz-capi-pico event-ring" = ""
-"off_axis wz-capi-pico get-options" = ""
-"off_axis wz-capi-pico instance-key" = ""
-"off_axis wz-capi-pico key-set-closed" = ""
-"off_axis wz-capi-pico keyexpr-on-links" = ""
-"off_axis wz-capi-pico link-event-cause" = ""
-"off_axis wz-capi-pico link-facts" = ""
-"off_axis wz-capi-pico link-peer" = ""
-"off_axis wz-capi-pico link-set-reads" = ""
-"off_axis wz-capi-pico link-settings" = ""
-"off_axis wz-capi-pico locality-check" = ""
-"off_axis wz-capi-pico matching-links" = ""
-"off_axis wz-capi-pico message-catalog" = ""
-"off_axis wz-capi-pico message-payload" = ""
-"off_axis wz-capi-pico object-pool" = ""
-"off_axis wz-capi-pico object-pool-region" = ""
-"off_axis wz-capi-pico open-declared" = ""
-"off_axis wz-capi-pico placed-channels" = ""
-"off_axis wz-capi-pico proto-text" = ""
-"off_axis wz-capi-pico publication-options" = ""
-"off_axis wz-capi-pico publish-retry" = ""
-"off_axis wz-capi-pico publisher-settings" = ""
-"off_axis wz-capi-pico remote-declaration-watch" = ""
-"off_axis wz-capi-pico replay-cache" = ""
-"off_axis wz-capi-pico resource-snapshot" = ""
-"off_axis wz-capi-pico scout-mcu" = ""
-"off_axis wz-capi-pico segment-sender" = ""
-"off_axis wz-capi-pico session-memory" = ""
-"off_axis wz-capi-pico shared-key-ids" = ""
-"off_axis wz-capi-pico supervision" = ""
-"off_axis wz-capi-pico switch-doors" = ""
-"off_axis wz-capi-pico testing-doors" = ""
-"off_axis wz-capi-pico time-base" = ""
-"off_axis wz-capi-pico tls-mbedtls" = ""
-"off_axis wz-capi-pico token-state" = ""
 "off_axis wz-capi-pico transfer-receiver" = ""
 "off_axis wz-capi-pico transfer-sender" = ""
 
@@ -646,10 +685,6 @@
 "off_axis wz-link-cause std" = ""
 "off_axis wz-link-lwip" = "an MCU link crate whose consumers are the deploy probes, not an external caller reaching for a path"
 
-# `tx-pool` gates the transmit pool (`pub mod tx_pool` and its generated
-# emit) at the crate root, a firmware's to install; `mac-rx-pool` the
-# receive pool (`pub mod mac_rx_pool` and its emit) the same way, and
-# `rx-hold` the sockets that hold lent frames (`pub mod rx_hold`).
 # Round 3277 -- `static-link-storage` joins: a SELECTOR for the MCU final
 # binary (it takes the allocating constructors out and puts the pool-taking
 # ones in), gating `pub mod static_slots` and the `*_in` binders. `tcp` gates
@@ -661,6 +696,11 @@
 "off_axis wz-link-lwip static-link-storage" = ""
 "off_axis wz-link-lwip tcp" = ""
 "off_axis wz-link-lwip test-support" = ""
+
+# `tx-pool` gates the transmit pool (`pub mod tx_pool` and its generated
+# emit) at the crate root, a firmware's to install; `mac-rx-pool` the
+# receive pool (`pub mod mac_rx_pool` and its emit) the same way, and
+# `rx-hold` the sockets that hold lent frames (`pub mod rx_hold`).
 "off_axis wz-link-lwip tx-pool" = ""
 
 # The multicast e2e crate has the same shape and the same one feature: `fixed-memory`
@@ -742,11 +782,6 @@
 # of the §5.20 ingress port, the same shape `scouting-static` already
 # has here, and it arrived with the facade forward that made
 # `wz --features runtime-coop,switchboard` activate anything at all.
-# `reassembly-slots` gates the session's own reassembly arena
-# (`reassembly_rx::ReassemblyArena` and its re-exports,
-# `SessionPump::reassembly`). The re-exports in `pub mod reassembly_rx` name one item
-# each under the bare feature, the shape the submodule derivation probes; the rest sit
-# in an `impl` or behind an `all(..)` with `reassembly`.
 # Round 3279 -- `session-slot` joins: the per-session-slot SELECTOR for the
 # MCU final binary, gating `session_runtime::new_session_in_slot` and the
 # slot handle bindings in `pub mod`s (the shape the sites above have).
@@ -754,45 +789,6 @@
 # and the session-drive modules) is present without the heap, so it sits
 # behind its own name and `alloc` adds the heap forms; the sites are `pub
 # mod`s and re-exports, the shape the sites above have.
-# `app-link` joins: the cooperative engine's links over a transport the program supplies
-# (`pub mod app_link`: the stream, datagram and group sockets and `AppLinks`), selected
-# by the pico ABI's `app-transport` through `wz-capi-coop`, which is where a consumer
-# reaches it; a site inside a `pub mod`, the shape `reassembly-slots`'s sites have.
-# `udp-listen` joins: the heap profile's `udp/` listener (`udp_link::UdpPort`,
-# `PortPeer`, `PortPeerError`, `PORT_PEER_BACKLOG` in `pub mod udp_link`), selected by
-# `wz-capi-coop`'s `listen`, which is where a consumer reaches it; sites inside a `pub mod`,
-# the shape `app-link`'s have.
-# `session-unicast-accept` joins: the pooled link storage a listening session's links share
-# (`link_storage::LinkRx`, `LinkTxStore`, `LinkStorage::claim`) and the faces' owed writes
-# (`Faces::write_owed_now`, `owing_waits`), selected by `wz-capi-coop`'s `listen`; sites
-# inside a `pub mod` or an `impl`, the shape `udp-listen`'s have.
-# `serial` joins: the locator of a link over a serial line (`Locator::Serial`,
-# `SerialLocator`, `SerialLine`, `SerialPath`, `SERIAL_PATH_LEN` in `pub mod session_drive`),
-# selected by the pico ABI's `transport-link-serial`; sites inside a `pub mod` or an `impl`,
-# the shape `udp-listen`'s have.
-# `ws` joins the same way: the locator of a WebSocket link (`Locator::Ws`, `WsLocator`,
-# `Locator::ws`, `Locator::as_ws` in `pub mod session_drive`), selected by the pico ABI's
-# `transport-link-ws`.
-# `unixpipe` joins: the locator of a link over a pair of named FIFOs (`Locator::Unixpipe`,
-# `UnixpipeLocator`, `UnixpipePath`, `UNIXPIPE_PATH_LEN` in `pub mod session_drive`), selected
-# by the pico ABI's `transport-link-unixpipe`; the shape `serial`'s have.
-# `unixsock-stream` joins: the locator of a link over a Unix-domain stream socket
-# (`Locator::UnixsockStream`, `UnixsockLocator`, `UnixsockPath`, `UNIXSOCK_PATH_LEN` in
-# `pub mod session_drive`), selected by the C ABI's `transport_unixsock-stream` through
-# `wz-runtime-posix`, and the link over a host's sockets (`pub mod unixsock_link`), the
-# shape `quic`'s sites have.
-# `vsock` joins the same way: the locator of a link over a vsock socket (`Locator::Vsock`,
-# `VsockLocator`, `VSOCK_SCHEME`, `LONGEST_VSOCK_LOCATOR_LEN` in `pub mod session_drive`),
-# selected by the C ABI's `transport_vsock` through `wz-runtime-posix`, and the link over
-# a host's sockets (`pub mod vsock_link`), the shape `unixsock-stream`'s sites have.
-# `quic` joins the same way: the locator of a QUIC link (`Locator::Quic`, `QuicLocator`,
-# `Locator::quic`, `Locator::as_quic`, `quic_ends_fit` and the two lengths in
-# `pub mod session_drive`), selected by the pico ABI's `transport-link-quic`, and the link
-# over a host's connections (`pub mod quic_link`: `QuicOpen`, `QuicLinks`, `QuicDial`,
-# `QuicListener`), the shape `raweth`'s site has.
-# `raweth` joins: the groups over raw Ethernet (`pub mod raweth_group`: `RawEthDevice`,
-# `RawEthOpen`, `RawEthGroup`, `RawethJoiner`), selected by the crate that joins
-# `reth/` groups on this engine; the shape `app-link`'s site has.
 # Six join with the session's faces and transport state held in the runtime (`faces`,
 # `transport::state`), each selected by `wz-capi-coop`'s feature of the same name, which
 # is where a consumer reaches it. `listen` gates `faces::Accepted`, the reassembly's
@@ -816,6 +812,15 @@
 # `TransportState::link_settings_of`), methods of an `impl`. `link-loss-count` gates,
 # beside `resource-snapshot` in an `any(..)`, `faces::MessageCount` and
 # `FaceAt::counted_by`, the count of the frames a link did not write.
+"off_axis wz-runtime-coop alloc" = ""
+
+# `app-link` joins: the cooperative engine's links over a transport the program supplies
+# (`pub mod app_link`: the stream, datagram and group sockets and `AppLinks`), selected
+# by the pico ABI's `app-transport` through `wz-capi-coop`, which is where a consumer
+# reaches it; a site inside a `pub mod`, the shape `reassembly-slots`'s sites have.
+"off_axis wz-runtime-coop app-link" = ""
+"off_axis wz-runtime-coop auth-pubkey" = ""
+
 # `auth-usrpwd` joins: the user-password authentication of a session's links
 # (`pub mod auth`: `UsrPwdAuth`, and `TransportState::usrpwd`), selected by
 # `wz-capi-coop`'s feature of the same name, which is where a consumer reaches it; a
@@ -823,9 +828,6 @@
 # public-key authentication (`auth::PubKeyAuth`, `TransportState::pubkey`), the module
 # now gated on either method. `transport-multilink` joins the same way: the multilink
 # extension of a session's links (`pub mod peer_links`, `TransportState::peer_links`).
-"off_axis wz-runtime-coop alloc" = ""
-"off_axis wz-runtime-coop app-link" = ""
-"off_axis wz-runtime-coop auth-pubkey" = ""
 "off_axis wz-runtime-coop auth-usrpwd" = ""
 "off_axis wz-runtime-coop group" = ""
 "off_axis wz-runtime-coop held-sessions" = ""
@@ -834,24 +836,74 @@
 "off_axis wz-runtime-coop listen" = ""
 "off_axis wz-runtime-coop query" = ""
 "off_axis wz-runtime-coop queryable" = ""
+
+# `quic` joins the same way: the locator of a QUIC link (`Locator::Quic`, `QuicLocator`,
+# `Locator::quic`, `Locator::as_quic`, `quic_ends_fit` and the two lengths in
+# `pub mod session_drive`), selected by the pico ABI's `transport-link-quic`, and the link
+# over a host's connections (`pub mod quic_link`: `QuicOpen`, `QuicLinks`, `QuicDial`,
+# `QuicListener`), the shape `raweth`'s site has.
 "off_axis wz-runtime-coop quic" = ""
+
+# `raweth` joins: the groups over raw Ethernet (`pub mod raweth_group`: `RawEthDevice`,
+# `RawEthOpen`, `RawEthGroup`, `RawethJoiner`), selected by the crate that joins
+# `reth/` groups on this engine; the shape `app-link`'s site has.
 "off_axis wz-runtime-coop raweth" = ""
 "off_axis wz-runtime-coop reassembly" = ""
+
+# `reassembly-slots` gates the session's own reassembly arena
+# (`reassembly_rx::ReassemblyArena` and its re-exports,
+# `SessionPump::reassembly`). The re-exports in `pub mod reassembly_rx` name one item
+# each under the bare feature, the shape the submodule derivation probes; the rest sit
+# in an `impl` or behind an `all(..)` with `reassembly`.
 "off_axis wz-runtime-coop reassembly-slots" = ""
 "off_axis wz-runtime-coop resource-snapshot" = ""
 "off_axis wz-runtime-coop runtime" = ""
 "off_axis wz-runtime-coop scouting-static" = ""
+
+# `serial` joins: the locator of a link over a serial line (`Locator::Serial`,
+# `SerialLocator`, `SerialLine`, `SerialPath`, `SERIAL_PATH_LEN` in `pub mod session_drive`),
+# selected by the pico ABI's `transport-link-serial`; sites inside a `pub mod` or an `impl`,
+# the shape `udp-listen`'s have.
 "off_axis wz-runtime-coop serial" = ""
 "off_axis wz-runtime-coop session-slot" = ""
 "off_axis wz-runtime-coop session-unicast" = ""
+
+# `session-unicast-accept` joins: the pooled link storage a listening session's links share
+# (`link_storage::LinkRx`, `LinkTxStore`, `LinkStorage::claim`) and the faces' owed writes
+# (`Faces::write_owed_now`, `owing_waits`), selected by `wz-capi-coop`'s `listen`; sites
+# inside a `pub mod` or an `impl`, the shape `udp-listen`'s have.
 "off_axis wz-runtime-coop session-unicast-accept" = ""
 "off_axis wz-runtime-coop shared-key-ids" = ""
 "off_axis wz-runtime-coop switchboard" = ""
 "off_axis wz-runtime-coop transport-multilink" = ""
+
+# `udp-listen` joins: the heap profile's `udp/` listener (`udp_link::UdpPort`,
+# `PortPeer`, `PortPeerError`, `PORT_PEER_BACKLOG` in `pub mod udp_link`), selected by
+# `wz-capi-coop`'s `listen`, which is where a consumer reaches it; sites inside a `pub mod`,
+# the shape `app-link`'s have.
 "off_axis wz-runtime-coop udp-listen" = ""
+
+# `unixpipe` joins: the locator of a link over a pair of named FIFOs (`Locator::Unixpipe`,
+# `UnixpipeLocator`, `UnixpipePath`, `UNIXPIPE_PATH_LEN` in `pub mod session_drive`), selected
+# by the pico ABI's `transport-link-unixpipe`; the shape `serial`'s have.
 "off_axis wz-runtime-coop unixpipe" = ""
+
+# `unixsock-stream` joins: the locator of a link over a Unix-domain stream socket
+# (`Locator::UnixsockStream`, `UnixsockLocator`, `UnixsockPath`, `UNIXSOCK_PATH_LEN` in
+# `pub mod session_drive`), selected by the C ABI's `transport_unixsock-stream` through
+# `wz-runtime-posix`, and the link over a host's sockets (`pub mod unixsock_link`), the
+# shape `quic`'s sites have.
 "off_axis wz-runtime-coop unixsock-stream" = ""
+
+# `vsock` joins the same way: the locator of a link over a vsock socket (`Locator::Vsock`,
+# `VsockLocator`, `VSOCK_SCHEME`, `LONGEST_VSOCK_LOCATOR_LEN` in `pub mod session_drive`),
+# selected by the C ABI's `transport_vsock` through `wz-runtime-posix`, and the link over
+# a host's sockets (`pub mod vsock_link`), the shape `unixsock-stream`'s sites have.
 "off_axis wz-runtime-coop vsock" = ""
+
+# `ws` joins the same way: the locator of a WebSocket link (`Locator::Ws`, `WsLocator`,
+# `Locator::ws`, `Locator::as_ws` in `pub mod session_drive`), selected by the pico ABI's
+# `transport-link-ws`.
 "off_axis wz-runtime-coop ws" = ""
 "off_axis wz-runtime-core" = "the trait skeleton; its one non-default feature gates the alloc-only half of that skeleton"
 "off_axis wz-runtime-core alloc" = ""
