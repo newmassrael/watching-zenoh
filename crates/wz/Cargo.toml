@@ -67,16 +67,18 @@ workspace = true
 refused = ["domain-api", "domain-platform"]
 # The per-session slot profile (`session-lwip-fixed`) and the tokio engine refuse each other
 # (`wz-runtime-tokio`'s guards), and `api-compat-rust` reaches that engine through the zenoh
-# crate: the AP sets give up the slot profile, the MCU sets the Rust API.
+# crate: the AP sets give up the slot profile, the MCU sets the Rust API. The zenoh-pico C library
+# runs on its own lend-only engine, which the tokio engine refuses too: its set gives up the tokio
+# runtime and the Rust API, and the MCU sets give the C library up.
 feature-sets = [
     # The AP profile with the zenoh-pico C ABI.
-    { name = "ap-pico", except = ["platform-freertos", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "session-lwip-fixed"] },
+    { name = "ap-pico", except = ["platform-freertos", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "session-lwip-fixed", "runtime-tokio", "api-compat-rust"] },
     # The AP profile with the zenoh-c C ABI.
     { name = "ap-c", except = ["platform-freertos", "platform-zephyr", "platform-zephyr-fixed", "api-compat-pico", "session-lwip-fixed"] },
     # The MCU profile on FreeRTOS.
-    { name = "mcu-freertos", except = ["runtime-tokio", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "api-compat-rust"] },
+    { name = "mcu-freertos", except = ["runtime-tokio", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "api-compat-pico", "api-compat-rust"] },
     # The MCU profile on Zephyr.
-    { name = "mcu-zephyr", except = ["runtime-tokio", "platform-freertos", "api-compat-c", "api-compat-rust"] },
+    { name = "mcu-zephyr", except = ["runtime-tokio", "platform-freertos", "api-compat-c", "api-compat-pico", "api-compat-rust"] },
 ]
 
 # R302b — wz-runtime-tokio enters the facade as an OPTIONAL dependency
