@@ -611,6 +611,82 @@ fn an_undeclare_on_another_thread_waits_for_the_running_call() {
     assert_eq!(dropped.load(Ordering::SeqCst), 1, "let go of once");
 }
 
+/// A detached undeclaration made on another thread while a put's call of the subscriber's callback
+/// runs returns while the call runs, as zenoh's undeclare does unless asked to wait for the
+/// callbacks; the row is out of the tables at once, so a put made meanwhile reaches nothing, and the
+/// call that ends last lets the callback go, once. The CONTROL is the callback, standing when the
+/// undeclaration returned. Turned red by a detached undeclaration that joins the running call, or
+/// leaves the row to be matched, or never lets its callback go.
+#[cfg(feature = "threads")]
+#[test]
+fn a_detached_undeclare_on_another_thread_returns_while_the_call_runs() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    let router = Router::start(CatchAll::Held);
+    let engine = open_delivering(&router);
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let (entered, inside) = channel::<()>();
+    let (release, released) = channel::<()>();
+    let (entered, released) = (Mutex::new(entered), Mutex::new(released));
+    let guard = Dropped(dropped.clone());
+    let id = engine
+        .declare_entity_on_wire(
+            "demo/detached/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    let _held = &guard;
+                    let _ = entered.lock().unwrap().send(());
+                    let _ = released.lock().unwrap().recv();
+                }),
+            },
+        )
+        .expect("declared")
+        .id;
+    let putting = {
+        let engine = engine.clone();
+        std::thread::spawn(move || put_own(&engine, "demo/detached/a", b"v"))
+    };
+    inside
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the put calls the callback");
+    let (returned, undeclared) = channel::<usize>();
+    let undeclaring = {
+        let (engine, dropped) = (engine.clone(), Arc::clone(&dropped));
+        std::thread::spawn(move || {
+            engine.undeclare_entity_detached(id);
+            let _ = returned.send(dropped.load(Ordering::SeqCst));
+        })
+    };
+    assert_eq!(
+        undeclared.recv_timeout(Duration::from_secs(5)),
+        Ok(0),
+        "the undeclaration returned while the call runs, the callback standing"
+    );
+    undeclaring.join().expect("the undeclaration returns");
+    assert_eq!(
+        put_own(&engine, "demo/detached/b", b"v"),
+        Ok(0),
+        "the row is out of the tables"
+    );
+    release
+        .send(())
+        .expect("the callback waits for its release");
+    assert_eq!(
+        putting.join().expect("the put returns"),
+        Ok(1),
+        "the put reached the subscriber once"
+    );
+    assert_eq!(
+        dropped.load(Ordering::SeqCst),
+        1,
+        "the call that ended last let the callback go, once"
+    );
+}
+
 /// An undeclaration waiting on another thread for a running call is woken by the end of that
 /// call, not by a turn of a clock: it returns as soon as the released call has ended. Turned red,
 /// as a wait that never returns, by a joined row's last call that tells no waiter

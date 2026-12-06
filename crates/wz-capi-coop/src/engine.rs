@@ -6827,6 +6827,17 @@ fn through_group<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
 /// place holds one; every other face is reached by a try of its own place.
 type LinkTx<'a, C, D> = direct::FaceTx<'a, C, D>;
 
+/// Whether an undeclaration waits for the calls of its row that run on other threads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Retiring {
+    /// It returns once the row's last call has returned and its row was dropped (P11).
+    Waited,
+    /// It returns at once, and the call that ends last lets the row go, as zenoh's undeclare does
+    /// unless asked to wait for the callbacks (`zenoh/src/api/subscriber.rs` @
+    /// `wait_callbacks: false,`).
+    Detached,
+}
+
 /// The link of a face of a session over `L`, for an engine of callbacks `Abi`, as a read of the
 /// session reaches it: a view of the face's row, which lies apart from the session's state where
 /// the read steps the one link itself (`direct`). Every send of the session on a face lends the
@@ -16538,13 +16549,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A row the close let go of, or is letting go of, is waited for as one undeclared here: the
     /// call returns once the row's last call has returned and its callback was let go of, and
     /// answers [`wz_capi_port::Retraction::Closed`] (at once inside a callback, as above).
+    #[inline(always)]
+    fn undeclare_row(&self, row: DeclaredRow) -> wz_capi_port::Retraction {
+        self.retire_row(row, Retiring::Waited)
+    }
+
+    /// [`Self::undeclare_row`], waiting for the row's calls on other threads, and for a row the
+    /// close took, as `retiring` says: a detached undeclaration returns once the row is out of
+    /// the tables and its retraction told, and the call that ends last lets the row go, as one
+    /// made inside a callback does.
     // Out of line: the port's undeclarations of every kind are this one call.
     #[inline(never)]
-    fn undeclare_row(&self, row: DeclaredRow) -> wz_capi_port::Retraction {
+    fn retire_row(&self, row: DeclaredRow, retiring: Retiring) -> wz_capi_port::Retraction {
         // The router hands the row nothing more once it no longer hosts it.
         #[cfg(feature = "router")]
         self.unhost_in_router(row);
-        let joins = self.joins();
+        let joins = retiring == Retiring::Waited && self.joins();
         // Whether the undeclaration moved a matching listener's verdict, told once the lock is let
         // go.
         let mut matched = false;
@@ -16600,13 +16620,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // reached it, and let go of once its last call ended. Out of its table, the row is
             // dropped by whoever took it, after the lock: settled, no drop is under way.
             None => {
-                self.join(&mut || {
-                    let still_held = {
-                        let guard = self.core.lock_called();
-                        tables(&guard.0.session.app).holds_row(row)
-                    };
-                    still_held || !self.releases().settled()
-                });
+                if retiring == Retiring::Waited {
+                    self.join(&mut || {
+                        let still_held = {
+                            let guard = self.core.lock_called();
+                            tables(&guard.0.session.app).holds_row(row)
+                        };
+                        still_held || !self.releases().settled()
+                    });
+                }
                 wz_capi_port::Retraction::Closed
             }
         };
@@ -19454,10 +19476,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::undeclare_entity`].
+    #[inline(always)]
+    pub fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+        self.retract_entity(row, Retiring::Waited)
+    }
+
+    /// The session's [`SessionApi::undeclare_entity_detached`]: [`Self::undeclare_entity`], which
+    /// returns while a call of the entity runs on another thread, the call that ends last letting
+    /// its row and callback go.
+    pub fn undeclare_entity_detached(&self, row: EntityRow) {
+        let _ = self.retract_entity(row, Retiring::Detached);
+    }
+
+    /// The one body of [`Self::undeclare_entity`] and [`Self::undeclare_entity_detached`].
     // Out of line: the release of every entity of every ABI over the engine, whatever its kind,
     // is this one body, which reads the row's word once.
     #[inline(never)]
-    pub fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+    fn retract_entity(&self, row: EntityRow, retiring: Retiring) -> wz_capi_port::Retraction {
         // A declaration watch is a row of the watches' own table, named by its id.
         #[cfg(any(
             feature = "remote-declaration-watch",
@@ -19475,14 +19510,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return match NonZeroU32::new(word as u32)
                 .and_then(Handle::<kind::MatchingListener>::from_bits)
             {
-                Some(handle) => self.undeclare_row(DeclaredRow::of(handle)),
+                Some(handle) => self.retire_row(DeclaredRow::of(handle), retiring),
                 None => wz_capi_port::Retraction::Unknown,
             };
         }
         // Every other kind is a row of the one table of entities, whose kind `undeclare_row` reads
         // off the row: a write filter's row, or a word no row writes, is let be.
         match DeclaredRow::from_bits(row.bits()) {
-            Some(row) => self.undeclare_row(row),
+            Some(row) => self.retire_row(row, retiring),
             None => wz_capi_port::Retraction::Unknown,
         }
     }
@@ -20316,6 +20351,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
         CoopEngine::undeclare_entity(self, row)
+    }
+
+    #[inline(always)]
+    fn undeclare_entity_detached(&self, row: EntityRow) {
+        CoopEngine::undeclare_entity_detached(self, row)
     }
 
     #[inline(always)]
