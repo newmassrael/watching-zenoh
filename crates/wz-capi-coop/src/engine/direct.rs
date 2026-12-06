@@ -8226,7 +8226,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the session's lock let go of: the tokens
     /// a lost link left to retract and, unless the session ended, the turn of the replay it owes.
     /// Answers whether the link the look brought up stands past that turn.
-    fn carry_look(&self, face: &DirectFace<L, C, Abi>, turn: &LinkTurn) -> bool {
+    fn carry_look(&self, face: &DirectFace<L, C, Abi>, turn: &mut LinkTurn) -> bool {
         // A Final left in its row goes at the face's look too, so one whose link had no room is
         // sent again however quiet the faces' input is.
         #[cfg(wz_finals_kept)]
