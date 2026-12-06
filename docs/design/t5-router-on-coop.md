@@ -160,6 +160,8 @@ made, since the router has one user; it is split off when a second one appears.
 | **R8b** | Queryables and gets. Each queryable of the session that answers other nodes is a queryable the router hosts; what the router hands it is a query the router keeps (`hold_current_query`), copied and handed by the session's own entry to that queryable's row with nothing held, under a generation no link takes (`ROUTED_QUERY`): its replies go through the router's hold, a keep of it is a hold more, and the router's Final follows the callback's return and the last keep's release. The session's get holds a leg on the router (`ROUTER_PLACE` of the get's column, a place only the router build has) and asks the router by `local_get` once the session is let go of; what the router tells the session's local face of it (`attach_local_face`: its replies and its end) is read as a face's reply is and handed to the get's row by the session's own entry |
 | **R8c** | Liveliness and matching: the session's tokens and liveliness subscribers through the router's local tokens, and a write filter's and a matching listener's verdict read off the router's tables |
 | **R8d** | `router_node::engine::port_tests` carried to the cooperative node, the case `capic-router-node-coop` of the C ABI, and the A5 reading of section 3's R8 row |
+| open | A `namespace` on a cooperative node is refused at the open (`PlanNotOpened::NotOnNode`, `Z_EINVAL` through `z_open`): the session's namespace decorates the keys on its links (`wz-session-core`'s `routing-namespace`), and the router sends what it forwards for the other nodes through those same links, so the session's prefix would be written on keys the session does not own. Carrying it needs the namespace on the router's local face alone, the keys of the session's own entities, as the router core's local namespace keeps them for the tokio router node |
+| open | A cooperative node's plan that states a multicast group, `aggregation/*` or a `key-wire-form` other than `declared` is refused by name as the namespace is: the router declares to its faces what its tables hold, under its own numbering, and neither aggregates nor writes another key form for the session's entities, and a group face is T4's |
 | open | A write filter of the routing session addressed to one node (`publish-target`) matches nothing: the router answers what the other nodes declare together (`FaceRouter::matching`), so `Peers::declares_at` answers no face as that node's. Answering it needs the router's matching of one node's face, as `FaceRouter::local_get_to` sends a get to one; until then its verdict holds nothing back (`CoopEngine::holds_back_in`) and its matching listeners are told no match |
 
 What R8a to R8c leave: a token of the routing session reaches its own liveliness subscribers
@@ -179,6 +181,22 @@ whose peer negotiated shared memory the buffer's descriptor and any other face i
 for a get addressed to one node), as the session's own legs send them without the router. A
 build with `router` and `transport-shm` carries the router core's shared memory for it
 (`wz-router-core`'s `session-extshm`); `tests::router_role::routed_shared_memory::` runs it.
+
+R8d's second landing: the C ABI opens a router on the cooperative engine. `router-node` selects
+neither engine; on `os-host` it turns on `wz-capi-coop`'s `router`. The factory of the open plan
+states a node for a plan whose role is one (`OpenPlan::node_role`: a router, or a peer or client
+that keeps its south apart) as `CoopConfig::node` (`NodeAsk`: the south partition, the
+timestamping and the runtime limits the plan read). A session whose config states a node makes
+its router before it opens its links (`route_faces`, from `open_links_until`), built from the plan
+as the tokio node's is (`FaceRouter::for_node_with_clock` over the engine's clock, the session's
+limits, the south partition, and gossip's multi-hop where the build has gossip), so a router opened
+through `z_open` routes from its first link. A node's plan that asks its router for what it does
+not carry yet is refused by name (the two open rows above). The code of the C ABI that reaches the
+tokio engine's node behind a session handle is built under `wz_tokio_node` (`build.rs`:
+`router-node` on `engine-tokio`), and on the cooperative engine those doors reach the session as
+any session. The size case `capic-router-node-coop` stands beside `capic-router-node` in the
+router's swap (`deploy/engine_swap_perf.json`, a build marked `beside`, which the swap's cells do
+not judge), under the tokio node's budget as its ceiling until it is read.
 
 R8c's first landing: the routing session's write filters read what the other nodes declare off
 the router (`FaceRouter::matching`, by the answers `RoutedMatches` keeps per filter key, asked
