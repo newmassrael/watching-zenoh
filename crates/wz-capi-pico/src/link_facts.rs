@@ -445,7 +445,6 @@ mod tests {
 /// dialling it, each reading the link the other's open brought up.
 #[cfg(all(
     test,
-    not(feature = "engine-tokio"),
     feature = "app-transport",
     feature = "peer",
     feature = "session-step",

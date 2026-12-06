@@ -39,9 +39,10 @@
 //! of the C types a program allocates), `capabilities` (`[id, supported]` pairs),
 //! `catalog_version`, `engine` (`tokio` or `coop`), `format`, `format_version`,
 //! `limits` (`[id, value]`), `platform` (`host` or a platform's word) and `policies`
-//! (`[id, value]`), keys sorted, no whitespace. The engine and the platform are read from the
-//! pico crate's features by the rule `wz_config.statement_engine` and `statement_platform`
-//! apply, over the feature lists generated into `items_generated.rs`. Every word
+//! (`[id, value]`), keys sorted, no whitespace. The engine is the ABI's
+//! (`wz_config.statement_engine`), and the platform is read from the pico crate's features by
+//! the rule `statement_platform` applies, over the feature list generated into
+//! `items_generated.rs`. Every word
 //! in it is a declaration word (`wz_config.rust_word`), so no escaping arises; one that would
 //! need it is refused rather than escaped differently from the other side. The fixture test below
 //! and the selftest arm of `wz_config.py` assert the same digest of the same fixture, so the two
@@ -210,8 +211,7 @@ fn policy_value(env_name: &str, stated: Option<&str>, values: &[&str], upstream:
 ///
 /// On an ABI the declaration does not name, on a limit or policy value the code would refuse
 /// to compile with (a policy's value other than upstream's where the build lacks the capability
-/// whose code it turns on among them), and on a pico build that names the tokio engine beside a
-/// cooperative one.
+/// whose code it turns on among them).
 pub fn of_build(
     abi: &'static str,
     has_feature: impl Fn(&str) -> bool,
@@ -223,25 +223,8 @@ pub fn of_build(
             .any(|(_, abis)| abis.contains(&abi)),
         "{abi:?} is not an ABI of the declaration"
     );
-    // The pico crate's own rule: one engine, the cooperative one when a feature selects it and
-    // the tokio engine otherwise; a build that names both is refused, as the crate refuses it.
-    // The other ABIs have only the tokio engine.
-    let coop = abi == "pico"
-        && items::COOP_ENGINE_FEATURES
-            .iter()
-            .any(|&feature| has_feature(feature));
-    if coop && has_feature("engine-tokio") {
-        let named: Vec<&str> = items::COOP_ENGINE_FEATURES
-            .iter()
-            .copied()
-            .filter(|&feature| has_feature(feature))
-            .collect();
-        panic!(
-            "a pico build names one engine: `engine-tokio` beside {named:?} is refused; build \
-             the cooperative library with `--no-default-features`, or the tokio engine's \
-             without the cooperative feature (`tls-mbedtls` names `os-host`)"
-        );
-    }
+    // The pico ABI has one engine, the cooperative one; the other ABIs have only the tokio engine.
+    let coop = abi == "pico";
     let engine = if coop { "coop" } else { "tokio" };
     let platform = if abi == "pico" {
         items::PLATFORM_FEATURES
@@ -252,7 +235,7 @@ pub fn of_build(
         "host"
     };
     // A stage after the build selects a policy in every build on the tokio engine, whose runtime
-    // resolves a document's policies, and in a cooperative one with a selecting feature.
+    // resolves a document's policies, and in a pico build with a selecting feature.
     let selects = !coop
         || items::POLICY_SELECTION_FEATURES
             .iter()
@@ -297,20 +280,10 @@ pub fn of_build(
         policies: items::POLICIES
             .iter()
             .map(|(id, env_name, values, upstream)| {
-                let runs = engine_fixed(env_name, abi, engine);
-                let unstated = runs.unwrap_or_else(|| {
-                    original_value(abi, env_name, defaults_only, &has_feature, &stated)
-                        .unwrap_or(upstream)
-                });
+                let unstated = original_value(abi, env_name, defaults_only, &has_feature, &stated)
+                    .unwrap_or(upstream);
                 let value = policy_value(env_name, stated(env_name).as_deref(), values, unstated);
-                match runs {
-                    Some(runs) => assert!(
-                        value == runs,
-                        "{env_name}={value}: the {engine} engine runs policy {id} {runs} whatever \
-                         is stated"
-                    ),
-                    None => refuse_uncarried(env_name, &value, values, &has_feature),
-                }
+                refuse_uncarried(env_name, &value, values, &has_feature);
                 (*id, value)
             })
             .collect(),
@@ -386,18 +359,6 @@ fn allows_name(env_name: &str, value: &str) -> String {
         "{env_name}_ALLOWS_{}",
         value.to_ascii_uppercase().replace('-', "_")
     )
-}
-
-/// The value a build of `abi` on `engine` runs the policy stated by `env_name` at whatever is
-/// stated (`items::ENGINE_FIXED`), or `None` where it follows the policy. Such a build states this
-/// value, and a statement of another is refused, as the session core's build refuses it: there
-/// the policy's domain is this value alone, and a carried capability's absence is no matter, since
-/// the engine runs the behaviour whatever the build's features say.
-fn engine_fixed(env_name: &str, abi: &str, engine: &str) -> Option<&'static str> {
-    items::ENGINE_FIXED
-        .iter()
-        .find(|&&(name, of, on, _)| name == env_name && of == abi && on == engine)
-        .map(|&(_, _, _, runs)| runs)
 }
 
 /// A value other than upstream's of a policy that turns on what a capability's code carries
@@ -537,26 +498,20 @@ mod tests {
     }
 
     #[test]
-    fn the_engine_and_the_platform_are_read_from_the_pico_crate_s_features() {
-        let tokio = of_build("pico", |id| id == "engine-tokio", |_| None);
-        assert_eq!((tokio.engine, tokio.platform), ("tokio", "host"));
-        let coop = of_build("pico", |id| id == "os-host", |_| None);
-        assert_eq!((coop.engine, coop.platform), ("coop", "host"));
-        assert_ne!(
-            coop.digest(),
-            tokio.digest(),
-            "the engine alone moves the digest"
-        );
-        // The host's one cooperative form is `os-host`: a name the crate no longer has selects no
-        // engine, so a stale list of cooperative features cannot state a build as cooperative.
-        for gone in ["engine-coop", "os-posix", "os-windows"] {
-            let stale = of_build("pico", |id| id == gone, |_| None);
-            assert_eq!(
-                (stale.engine, stale.platform),
-                ("tokio", "host"),
-                "`{gone}` is no feature of the pico crate"
-            );
+    fn the_engine_is_the_abis_and_the_platform_is_read_from_the_pico_crate_s_features() {
+        // The pico ABI has one engine whatever its build names, a name the crate no longer has
+        // included; the platform is read from its features.
+        for named in [
+            "os-host",
+            "engine-tokio",
+            "engine-coop",
+            "os-posix",
+            "os-windows",
+        ] {
+            let host = of_build("pico", |id| id == named, |_| None);
+            assert_eq!((host.engine, host.platform), ("coop", "host"), "{named}");
         }
+        let coop = of_build("pico", |id| id == "os-host", |_| None);
         let zephyr = of_build("pico", |id| id == "os-zephyr", |_| None);
         assert_eq!((zephyr.engine, zephyr.platform), ("coop", "zephyr"));
         assert_ne!(
@@ -566,18 +521,6 @@ mod tests {
         );
         let c = of_build("c", |id| id == "os-host" || id == "os-zephyr", |_| None);
         assert_eq!((c.engine, c.platform), ("tokio", "host"));
-    }
-
-    /// A pico build names one engine: the tokio engine beside a cooperative one is refused, and no
-    /// statement is made for it.
-    #[test]
-    #[should_panic(expected = "a pico build names one engine")]
-    fn a_pico_build_that_names_both_engines_is_refused() {
-        let _ = of_build(
-            "pico",
-            |id| id == "engine-tokio" || id == "os-host",
-            |_| None,
-        );
     }
 
     /// Every build `wz_config.py --emit statement-vectors` states has, read the way a build script
@@ -665,12 +608,6 @@ mod tests {
         );
     }
 
-    /// Every name a build can turn on at once: each but the tokio engine, which a pico build
-    /// names only without a cooperative one.
-    fn every_name_one_engine_has(id: &str) -> bool {
-        id != "engine-tokio"
-    }
-
     #[test]
     fn the_zenoh_c_abi_states_its_layout_arm_and_the_pico_abi_has_none() {
         let c = of_build("c", |_| false, |_| None);
@@ -679,15 +616,11 @@ mod tests {
         let arm_on = of_build("c", |id| c.arm.iter().any(|(a, _)| *a == id), |_| None);
         assert!(arm_on.arm.iter().all(|(_, on)| *on));
         assert_ne!(arm_on.digest(), c.digest());
-        assert!(of_build("pico", every_name_one_engine_has, |_| None)
-            .arm
-            .is_empty());
+        assert!(of_build("pico", |_| true, |_| None).arm.is_empty());
     }
 
     #[test]
     fn a_build_that_states_nothing_has_every_default_and_upstreams_policies() {
-        // On the cooperative engine, which follows every policy: the tokio engine states the
-        // values it runs whatever is stated, which another test holds.
         let s = of_build("pico", |id| id == "os-host", |_| None);
         assert!(s
             .limits
@@ -733,9 +666,7 @@ mod tests {
             .find(|(of, _, _, _)| *of == id)
             .map(|(_, _, _, upstream)| *upstream)
             .expect("declared");
-        let tokio = |name: &str| name == "engine-tokio";
         let selecting = |name: &str| name == "os-host" || name == "config-policy";
-        assert_eq!(policy_of(&of_build("pico", tokio, |_| None), id), own);
         assert_eq!(policy_of(&of_build("pico", selecting, |_| None), id), own);
         assert_eq!(policy_of(&of_build("c", |_| false, |_| None), id), declared);
         let host = |name: &str| name == "os-host";
@@ -744,20 +675,29 @@ mod tests {
         assert_eq!(policy_of(&of_build("pico", zephyr, |_| None), id), declared);
         let defaults =
             |name: &str| (name == items::POLICY_DOMAINS_ENV).then(|| String::from("defaults"));
-        assert_eq!(policy_of(&of_build("pico", tokio, defaults), id), declared);
+        assert_eq!(
+            policy_of(&of_build("pico", selecting, defaults), id),
+            declared
+        );
         let full = |name: &str| (name == items::POLICY_DOMAINS_ENV).then(|| String::from("full"));
         assert_eq!(policy_of(&of_build("pico", host, full), id), own);
         let allows = allows_name(env_name, own);
         let left_out = |name: &str| (name == allows).then(|| String::from("off"));
-        assert_eq!(policy_of(&of_build("pico", tokio, left_out), id), declared);
+        assert_eq!(
+            policy_of(&of_build("pico", selecting, left_out), id),
+            declared
+        );
         let stated = |name: &str| (name == env_name).then(|| declared.to_owned());
-        assert_eq!(policy_of(&of_build("pico", tokio, stated), id), declared);
+        assert_eq!(
+            policy_of(&of_build("pico", selecting, stated), id),
+            declared
+        );
     }
 
     #[test]
     fn a_statement_lists_the_capabilities_of_its_abi_only() {
         for abi in ["core", "pico", "c"] {
-            let s = of_build(abi, every_name_one_engine_has, |_| None);
+            let s = of_build(abi, |_| true, |_| None);
             let want: Vec<&str> = items::CAPABILITIES
                 .iter()
                 .filter(|(_, abis)| abis.contains(&abi))
@@ -867,68 +807,14 @@ mod tests {
     /// has the capability, and refused there where it has not.
     #[test]
     fn a_carried_policy_turned_on_without_its_capability_is_refused() {
-        // A build that names no feature runs on the tokio engine, so the policy is one that engine
-        // follows (`engine_fixed`).
         let &(env_name, capability) = items::CARRIED
-            .iter()
-            .find(|&&(name, _)| engine_fixed(name, "pico", "tokio").is_none())
+            .first()
             .expect("the declaration has a policy a capability carries");
         let on = |name: &str| (name == env_name).then(|| "on".to_owned());
         let with = of_build("pico", |id| id == capability, on);
         assert!(with.policies.iter().any(|(_, value)| value == "on"));
         let without = std::panic::catch_unwind(|| of_build("pico", |_| false, on));
         assert!(without.is_err());
-    }
-
-    /// The first policy an engine runs one way at a value other than upstream's: its id, its
-    /// environment name and that value.
-    fn an_engine_fixed_policy() -> (&'static str, &'static str, &'static str) {
-        items::ENGINE_FIXED
-            .iter()
-            .find_map(|&(env_name, abi, engine, runs)| {
-                let &(id, _, _, upstream) = items::POLICIES
-                    .iter()
-                    .find(|&&(_, name, _, _)| name == env_name)?;
-                (abi == "pico" && engine == "tokio" && runs != upstream)
-                    .then_some((id, env_name, runs))
-            })
-            .expect("the declaration has a policy the tokio engine runs other than upstream")
-    }
-
-    /// A build of the engine states the value the engine runs whatever is stated, with or without
-    /// the capability, and the cooperative engine states upstream's: the session core's domain
-    /// is that value alone in the one and the policy's in the other. Red on a build script that
-    /// reads the engine's policies as the cooperative engine's.
-    #[test]
-    fn a_policy_an_engine_runs_one_way_is_stated_at_that_value() {
-        let (id, _, runs) = an_engine_fixed_policy();
-        let value = |statement: &Statement<'_>| {
-            statement
-                .policies
-                .iter()
-                .find(|(policy, _)| *policy == id)
-                .map(|(_, value)| value.clone())
-        };
-        let tokio = of_build("pico", |feature| feature == "engine-tokio", |_| None);
-        assert_eq!(value(&tokio).as_deref(), Some(runs));
-        let coop = of_build("pico", |feature| feature == "os-host", |_| None);
-        assert_ne!(value(&coop).as_deref(), Some(runs));
-        // The zenoh-c ABI on the same engine carries none of those capabilities and follows the
-        // policy, upstream's value alone.
-        let c = of_build("c", |_| false, |_| None);
-        assert_ne!(value(&c).as_deref(), Some(runs));
-    }
-
-    #[test]
-    #[should_panic(expected = "engine runs policy")]
-    fn a_statement_of_another_value_than_the_engine_runs_is_refused() {
-        let (_, env_name, runs) = an_engine_fixed_policy();
-        let other = if runs == "on" { "off" } else { "on" };
-        of_build(
-            "pico",
-            |feature| feature == "engine-tokio",
-            |name| (name == env_name).then(|| other.to_owned()),
-        );
     }
 
     #[test]

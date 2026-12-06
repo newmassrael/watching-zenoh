@@ -82,8 +82,8 @@ program links every library of its package; the split package's name says `split
 The C library has no `std` form (docs/win-budget/std-heap.md, S1): the DLL is the cooperative
 engine over the system's own calls (`os-host`), built with the `capi-nostd` profile and
 configuration and, for the debug build, the dev profile with `panic = "abort"`, as a release ships
-it (owner, 2026-11-23: docs/c-abi-engine-and-memory.md, E7). A profile on the tokio engine, which
-links `std`, is refused by name. Every package's name and its manifest's `stdlib` say `nostd`; a
+it (owner, 2026-11-23: docs/c-abi-engine-and-memory.md, E7). A profile that turns on the
+library with `std` (`host-std`) is refused by name. Every package's name and its manifest's `stdlib` say `nostd`; a
 manifest that states another is refused. The split form's additional library is built by the same
 profile and configuration, and a release carries the one library alone. Each DLL's sizes are
 printed as it is packaged.
@@ -316,8 +316,9 @@ RELEASE_STDLIBS = STDLIBS
 # The forms a release carries: the one library (owner, 2026-11-23).
 RELEASE_FORMS = ("single",)
 ENGINE_FEATURE = wz_config.BASE_ENGINE_FEATURE
-# The feature of the tokio engine, which links `std` and so builds no library of a package.
-TOKIO_FEATURE = "engine-tokio"
+# The feature of the host's library with `std` (`host-std`), which links `std` and so builds no
+# library of a package.
+STD_FEATURE = "host-std"
 # How a library without `std` is built (crates/Cargo.toml, crates/.cargo/capi-nostd.toml): the
 # release build with the `capi-nostd` profile (abort, fat LTO) and its configuration, and the debug
 # build with the dev profile told to abort, since nothing without `std` unwinds.
@@ -723,19 +724,18 @@ def library_features(features: list[str], table: dict[str, list[str]]) -> list[s
     """A profile's feature list as the C library is built with it, which is the cooperative engine
     on the host (`ENGINE_FEATURE`): the list as it is. `table` is the ABI crate's feature table,
     read for what each feature turns on. A list that names no `ENGINE_FEATURE`, a feature that
-    turns the tokio engine on, which links `std` and which the crate refuses beside the
-    cooperative one (`src/lib.rs`), and a feature the crate does not have are refused by name,
-    before a build."""
+    turns the library with `std` on (`STD_FEATURE`), and a feature the crate does not have are
+    refused by name, before a build."""
     if ENGINE_FEATURE not in features:
         raise Refusal(f"the C library is the cooperative engine on the host, and the profile's list "
                       f"names no `{ENGINE_FEATURE}`")
     try:
-        tokio = [f for f in features if TOKIO_FEATURE in wz_config.enabled_features(table, [f])]
+        with_std = [f for f in features if STD_FEATURE in wz_config.enabled_features(table, [f])]
     except KeyError as err:
         raise Refusal(f"the feature list names what the crate does not have: {err}") from err
-    if tokio:
-        raise Refusal(f"{', '.join(tokio)} turn(s) the tokio engine on, which links `std`, so no C "
-                      "library carries this profile")
+    if with_std:
+        raise Refusal(f"{', '.join(with_std)} turn(s) on the library with `std`, so no C library "
+                      "carries this profile")
     return list(features)
 
 
@@ -4224,7 +4224,7 @@ def selftest() -> int:
         except Refusal:
             pass
     expect("the additional library takes the features it declares, in the list's order",
-           ext_features(["std", "engine-tokio", "replay-cache", "unstable-api", "e2e-sender"],
+           ext_features(["std", "host-std", "replay-cache", "unstable-api", "e2e-sender"],
                         {"e2e-sender", "replay-cache", "std", "unstable-api"})
            == ["std", "replay-cache", "unstable-api", "e2e-sender"])
     expect("no option builds every width in every form",
@@ -4348,12 +4348,13 @@ def selftest() -> int:
     expect("the core apart takes its cfg through the Windows target's flags, which reach the ABI crate",
            APART_CONFIG == "target.'cfg(windows)'.rustflags = ['--cfg', 'wz_additional_apart']")
 
-    table = {"engine-tokio": [], "os-host": ["dep:x"], "link-udp": ["x?/link-udp"], "peer": ["link-udp"],
-             "gossip": ["engine-tokio"], "timed": ["gossip"]}
+    table = {"host-std": ["os-host"], "os-host": ["dep:x"], "link-udp": ["x?/link-udp"],
+             "peer": ["link-udp"], "quic": ["host-std"], "timed": ["quic"]}
     expect("the C library's list is the profile's list on the cooperative engine, as it is",
            library_features(["os-host", "peer", "link-udp"], table) == ["os-host", "peer", "link-udp"]
            and ENGINE_FEATURE == "os-host")
-    for features, word in ((["engine-tokio", "peer"], "os-host"),
+    for features, word in ((["peer"], "os-host"),
+                           (["os-host", "host-std"], "host-std"),
                            (["os-host", "timed"], "timed"),
                            (["os-host", "absent"], "absent")):
         try:

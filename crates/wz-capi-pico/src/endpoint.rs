@@ -6,7 +6,6 @@
 //! session of the cooperative engine dials or listens on, and the text pico reports a group's
 //! link by, each put into its sink ([`PieceSink`]).
 
-#[cfg(not(feature = "engine-tokio"))]
 use wz_session_core::endpoint::{read_endpoint, Scheme};
 use wz_session_core::text_out::PieceOut;
 
@@ -14,7 +13,6 @@ use wz_session_core::text_out::PieceOut;
 pub(crate) enum PieceSink<'s, 't> {
     /// Into the locator text a session is handed, which takes no piece once one did not fit:
     /// `fits` is whether every piece so far did.
-    #[cfg(not(feature = "engine-tokio"))]
     Kept {
         kept: &'s mut wz_session_core::locator_directory::LocatorText,
         fits: bool,
@@ -27,7 +25,7 @@ pub(crate) enum PieceSink<'s, 't> {
     #[allow(dead_code)]
     Never(core::convert::Infallible, core::marker::PhantomData<&'t ()>),
     /// Into nothing, its bytes counted.
-    #[cfg(all(test, not(feature = "engine-tokio")))]
+    #[cfg(test)]
     Counted(usize),
 }
 
@@ -37,13 +35,12 @@ impl PieceOut for PieceSink<'_, '_> {
     #[inline(never)]
     fn put(&mut self, piece: &str) {
         match self {
-            #[cfg(not(feature = "engine-tokio"))]
             Self::Kept { kept, fits } => *fits = *fits && keep_piece(kept, piece),
             #[cfg(feature = "connectivity")]
             Self::Lent(out) => wz_session_core::text_out::TextOut::push_str(*out, piece),
             #[cfg(not(feature = "connectivity"))]
             Self::Never(never, _) => match *never {},
-            #[cfg(all(test, not(feature = "engine-tokio")))]
+            #[cfg(test)]
             Self::Counted(len) => *len = len.saturating_add(piece.len()),
         }
     }
@@ -61,7 +58,6 @@ impl PieceOut for PieceSink<'_, '_> {
 /// locator text of the stack that is let go of here.
 // Out of line: an open judges each endpoint it was handed through it, and each judgement
 // inlined carried the reading of the scheme and the locator text of its own.
-#[cfg(not(feature = "engine-tokio"))]
 #[inline(never)]
 pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZResult> {
     let scheme = read_endpoint(endpoint).scheme;
@@ -87,7 +83,6 @@ pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZRes
 /// (`transport-link-unixpipe`, on Linux and Android; inert on a host with none), `ws/` with WebSocket links over the host's TCP
 /// (`transport-link-ws`), and `quic/`, which pico has no link for either, with the host's QUIC
 /// connections (`transport-link-quic`). A group is no unicast endpoint and is not judged here.
-#[cfg(not(feature = "engine-tokio"))]
 fn link_built(scheme: Scheme) -> bool {
     match scheme {
         Scheme::Tcp => true,
@@ -119,7 +114,6 @@ fn link_built(scheme: Scheme) -> bool {
 /// hands the engine, which reads each endpoint by it as it writes the endpoint's row
 /// (`wz_capi_coop::open_source::EndpointReading`), and the one `zext_config_get_device_requires`
 /// reads an endpoint by.
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) fn engine_text<'t>(
     endpoint: &'t str,
     kept: &'t mut wz_session_core::locator_directory::LocatorText,
@@ -132,7 +126,6 @@ pub(crate) fn engine_text<'t>(
 /// a kept text past `kept`'s room being one past `MAX_LOCATOR_LEN`. The one reading of an
 /// endpoint the check before the open and the text the engine is handed both make: out of line and
 /// generic over nothing, so they cannot read an endpoint differently and the code is one copy.
-#[cfg(not(feature = "engine-tokio"))]
 #[inline(never)]
 fn kept_text<'a>(
     endpoint: &'a str,
@@ -184,13 +177,12 @@ fn kept_text<'a>(
 /// `piece` appended to `kept` with one copy; `false`, and `kept` as it was, when it has no room
 /// for it. Out of line: the text is written a piece at a time, and each piece of each pair would
 /// carry the copy of its own.
-#[cfg(not(feature = "engine-tokio"))]
 #[inline(never)]
 fn keep_piece(kept: &mut wz_session_core::locator_directory::LocatorText, piece: &str) -> bool {
     wz_session_core::bounded::push_text(kept, piece).is_ok()
 }
 
-#[cfg(all(test, not(feature = "engine-tokio")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::prelude::*;
