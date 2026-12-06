@@ -344,7 +344,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-core/src/drive.rs` | S7 | |
 | `crates/wz-capi-core/src/drive/router_node.rs` | S7 | |
 | `crates/wz-capi-core/src/drive/router_node/engine.rs` | S7 | |
-| `crates/wz-capi-core/src/drive/router_node/engine/port_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-core/src/drive/router_node/local_face.rs` | S7 | |
 | `crates/wz-capi-core/src/encoding_ids.rs` | S7 | |
 | `crates/wz-capi-core/src/engine_port.rs` | S7 | |
@@ -916,6 +915,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/router_forward/engine_face.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/router_forward/face_forwarder.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/router_forward/fanout_io_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-runtime-tokio/src/router_forward/forwarder.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/router_forward/joined_link_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/router_forward/mod.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/router_forward/router_engine.rs` | S4 | |

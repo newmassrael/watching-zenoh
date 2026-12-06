@@ -941,7 +941,7 @@ enum GroupHost {
         shared: Arc<SharedSession>,
         id: GroupId,
     },
-    #[cfg(feature = "router-node")]
+    #[cfg(wz_tokio_node)]
     #[allow(dead_code)] // held for its drop, which leaves the group
     Node(wz_capi_core::group::NodeGroup),
     #[cfg(feature = "os-host")]
@@ -956,7 +956,7 @@ impl Drop for GroupHandleState {
     fn drop(&mut self) {
         match &self.host {
             GroupHost::Registry { shared, id } => shared.leave_group(*id),
-            #[cfg(feature = "router-node")]
+            #[cfg(wz_tokio_node)]
             GroupHost::Node(_) => {}
         }
     }
@@ -1058,14 +1058,11 @@ fn join_on(
     priority: Priority,
 ) -> Result<GroupHandleState, ZResult> {
     // A build without `router-node` holds the registry alone, and the match has the one arm.
-    #[cfg_attr(
-        not(feature = "router-node"),
-        allow(clippy::infallible_destructuring_match)
-    )]
+    #[cfg_attr(not(wz_tokio_node), allow(clippy::infallible_destructuring_match))]
     let state = match held {
         SessionHandle::Registry(state) => state,
         // A node holds one copy of the group over its data plane.
-        #[cfg(feature = "router-node")]
+        #[cfg(wz_tokio_node)]
         SessionHandle::Node(node) => {
             let joined =
                 wz_capi_core::group::NodeGroup::join(node, gid.to_owned(), member, priority)
@@ -1115,7 +1112,7 @@ fn join_on(
 
 /// What a group joined over an engine's port answers its refusal with: an id upstream refuses as
 /// a key expression is `Z_EINVAL`, a declaration the engine refused `Z_EGENERIC`.
-#[cfg(any(feature = "router-node", feature = "os-host"))]
+#[cfg(any(wz_tokio_node, feature = "os-host"))]
 fn hosted_refusal(refused: wz_ext_pubsub::group::HostedGroupError) -> ZResult {
     match refused {
         wz_ext_pubsub::group::HostedGroupError::Id(_) => Z_EINVAL,

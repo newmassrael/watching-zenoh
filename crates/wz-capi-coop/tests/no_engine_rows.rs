@@ -87,6 +87,7 @@ fn config() -> CoopConfig {
         liveliness_to_self: None,
         namespace: None,
         gossip: None,
+        node: None,
         transport_mode: None,
         compression: None,
         usrpwd: None,

@@ -734,6 +734,14 @@ pub struct CoopConfig<E = Vec<String>> {
     /// gossips with nobody whatever this says. Always `None` in a build without `gossip`,
     /// whose [`GossipAsk`] has no value.
     pub gossip: Option<GossipAsk>,
+    /// The node the session is (`router`): a session that holds one routes between its faces as
+    /// a node of its role (`whatami`), its router made by the open before anything is bound,
+    /// joined or dialled, so that the router speaks for the session on every face it ever holds
+    /// (`CoopEngine::route_faces`). A session handed key ids every node shares, or a key-wire form
+    /// other than `declared`, is refused one (`OpenError::NodeKeyIds`). `None` for a session
+    /// that routes between none of its faces, and always in a build without `router`, whose
+    /// [`NodeAsk`] has no value.
+    pub node: Option<NodeAsk>,
     /// The unicast transport every link of the session offers in its handshake, `None` for the
     /// universal one: the QoS transport (zenoh's `transport/unicast/qos/enabled`, a conduit for
     /// each priority) or the lean one (`transport/unicast/lowlatency`), one choice, as upstream
@@ -807,6 +815,21 @@ pub struct CoopConfig<E = Vec<String>> {
     pub scout_answer: Option<ScoutAnswerAsk>,
 }
 
+impl<E> CoopConfig<E> {
+    /// The policy a link of the session judges its own sends by (`egress::gate`): none on a node,
+    /// whose router judges what it sends on each face by the same policy's egress rules, as it
+    /// judges what each face reads by its ingress rules (`FaceRouter::set_interceptors`), so a
+    /// message leaving a node is judged once.
+    #[cfg(feature = "interceptors")]
+    pub(crate) fn link_traffic_policy(&self) -> Option<&SessionTrafficPolicy> {
+        #[cfg(feature = "router")]
+        if self.node.is_some() {
+            return None;
+        }
+        self.traffic_policy.as_ref()
+    }
+}
+
 impl CoopConfig {
     /// The config in a source's form, its lists counted, and the lists, the host's texts.
     pub(crate) fn counted(self) -> (CoopConfig<Counted>, Vec<String>, Vec<String>) {
@@ -839,6 +862,7 @@ impl CoopConfig {
             liveliness_to_self,
             namespace,
             gossip,
+            node,
             transport_mode,
             compression,
             usrpwd,
@@ -878,6 +902,7 @@ impl CoopConfig {
             liveliness_to_self,
             namespace,
             gossip,
+            node,
             transport_mode,
             compression,
             usrpwd,
@@ -1027,6 +1052,27 @@ pub struct NodeClockAsk {
 #[cfg(not(feature = "node-clock"))]
 #[derive(Debug, Clone, Copy)]
 pub enum NodeClockAsk {}
+
+/// What [`CoopConfig::node`] holds: what the session's router is made of beside the session's
+/// own role, zid, clock, policies and limits (`router`), as a config document states it.
+#[cfg(feature = "router")]
+#[derive(Debug, Clone)]
+pub struct NodeAsk {
+    /// How the node keeps its south apart (`gateway/south`): the subregions a remote is placed
+    /// in, or the preset that places a remote by its role alone.
+    pub south: wz_session_core::region_partition::SouthPartition,
+    /// Which roles of the node the router's clock stamps (`timestamping/enabled`).
+    pub timestamping: wz_node_time::node_clock::TimestampingEnabled,
+    /// The runtime limits the router's machines run under.
+    pub runtime_limits: wz_session_core::limits::RuntimeLimits,
+}
+
+/// What [`CoopConfig::node`] holds in a build without `router`: the session routes between none
+/// of its faces, so the type has no value and the field is `None`, as [`NodeClockAsk`] is
+/// without `node-clock`.
+#[cfg(not(feature = "router"))]
+#[derive(Debug, Clone)]
+pub enum NodeAsk {}
 
 /// What [`CoopConfig::liveliness_to_self`] holds: the session's own tokens are told to its own
 /// liveliness subscribers and answer its own liveliness gets (`liveliness-to-self`).
@@ -1489,6 +1535,14 @@ pub enum OpenError {
     /// a peer's id of the dictionary for a key inside it.
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
     NamespaceKeyIds,
+    /// A session that states a node ([`CoopConfig::node`]) handed key ids every node of the
+    /// deployment shares or a key-wire form other than `declared` ([`OpenKeyIds`], the policy's
+    /// `key-wire-form`). A node's faces are read and written by its router, which resolves a key
+    /// in the spaces its faces declared and names a key as upstream does: an id of the dictionary
+    /// a peer sent would be routed nowhere, and a form the session asked for would not be the
+    /// one its faces send. The tokio engine's node refuses the same.
+    #[cfg(all(feature = "router", feature = "shared-key-ids"))]
+    NodeKeyIds,
     /// The config's transport mode ([`CoopConfig::transport_mode`]) is one this build of the
     /// engine does not carry, named with the feature that would carry it.
     #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
@@ -1633,6 +1687,12 @@ impl OpenKeyIds {
     #[cfg(all(feature = "shared-key-ids", feature = "routing-namespace"))]
     fn holds_dictionary(&self) -> bool {
         self.at_open.ids.is_some()
+    }
+
+    /// Whether the open states anything of the key ids, a dictionary or an endpoint's own form.
+    #[cfg(all(feature = "shared-key-ids", feature = "router"))]
+    fn states_any(&self) -> bool {
+        self.at_open != KeyIdsAtOpen::default()
     }
 
     /// Whether a session may open under `policy`'s key-wire form: only `declared`, which names a
@@ -11497,6 +11557,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if until == OpenUntil::DialBegun {
             self.unlinked_writes.refused.store(true, Ordering::Relaxed);
         }
+        // A node's router is made before its first face comes up, so that no face is told
+        // anything by the session itself.
+        #[cfg(feature = "router")]
+        if self
+            .live()
+            .is_some_and(|held| held.0.engine.config.node.is_some())
+        {
+            self.route_faces();
+        }
         self.open_links(until)?;
         #[cfg(feature = "scout-answer")]
         self.begin_answering();
@@ -11588,6 +11657,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         admit_carrier(&config)?;
+        #[cfg(all(feature = "router", feature = "shared-key-ids"))]
+        if config.node.is_some()
+            && (key_ids.states_any() || policy.key_wire_form() != KeyWireForm::Declared)
+        {
+            return Err(OpenError::NodeKeyIds);
+        }
         #[cfg(feature = "shared-key-ids")]
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
         #[cfg(not(feature = "shared-key-ids"))]
@@ -14410,7 +14485,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // sent (`Self::put_on_faces`).
         #[cfg(feature = "router")]
         if let (true, Answer::Through(keyexpr), PutBy::Options(opts)) = (remote, answer, put.by) {
-            if let Err(error) = self.route_own_put(keyexpr, put.payload, opts) {
+            if let Err(error) = self.route_own_put(keyexpr, put.payload, put.shm, opts) {
                 return FilteredPut::Sent(Err(error));
             }
         }
@@ -17407,7 +17482,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")]
         if let Some((rid, get)) = routed.get() {
             let asked = match asked_for.opts {
-                Some(opts) => self.route_get(rid, keyexpr, opts, ended),
+                Some(opts) => self.route_get(
+                    rid,
+                    keyexpr,
+                    opts,
+                    #[cfg(feature = "transport-shm")]
+                    asked_for.shm,
+                    ended,
+                ),
                 #[cfg(feature = "liveliness-get")]
                 None => self.route_snapshot(get, keyexpr, ended),
                 #[cfg(not(feature = "liveliness-get"))]
