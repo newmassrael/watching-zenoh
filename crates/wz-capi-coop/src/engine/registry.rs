@@ -2248,6 +2248,31 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         )
     }
 
+    /// Admit `reply`, a token alive the router told the session's liveliness get `get` names of,
+    /// to that get's row on its leg on the router, as [`Self::admit_token`] admits a face's.
+    #[cfg(all(feature = "router", feature = "liveliness-get"))]
+    pub(super) fn admit_routed_token(
+        &mut self,
+        get: PendingGetHandle,
+        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+    ) -> Option<GetCall<Abi::Reply>> {
+        admit_to(
+            &mut self.state.app.tables,
+            get,
+            Answering::Token,
+            ROUTER_PLACE,
+            reply,
+        )
+    }
+
+    /// The router owes the liveliness get `get` names no more tokens: its leg there ends, and with
+    /// it the get, where that leg was its last.
+    #[cfg(all(feature = "router", feature = "liveliness-get"))]
+    pub(super) fn end_routed_snapshot(&mut self, get: PendingGetHandle) {
+        // A get already ended or retired has no leg left to end there: nothing to say.
+        let _ = self.state.app.tables.answer_leg(get, ROUTER_PLACE);
+    }
+
     /// The router owes the leg `rid` names no more: it ends, and with it that leg of its get's
     /// row, the last ending the get answered.
     #[cfg(all(feature = "query", feature = "router"))]

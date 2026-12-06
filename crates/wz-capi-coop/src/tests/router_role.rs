@@ -1178,3 +1178,172 @@ mod routed_queries {
         });
     }
 }
+
+/// The routing session's tokens and liveliness subscribers are the router's: a token of B reaches
+/// the hub's liveliness subscriber and its retraction does, the hub's own token reaches C's
+/// subscriber, and a subscriber declared after a token is alive is told it only where it asked
+/// for history. Turned red by a liveliness subscriber the router is not asked for
+/// (`HostAs::Liveliness` in `CoopEngine::host_in_router`: the hub hears nothing), a token
+/// the router does not hold (`HostAs::Token`: C hears nothing), or the tokens the router told
+/// not counted per subscriber (`RoutedTokens::up`: the subscriber with no history is told B's).
+#[cfg(feature = "liveliness")]
+mod routed_tokens {
+    use super::*;
+    use wz_capi_port::LivelinessSink;
+    use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+
+    /// What a liveliness subscriber was told, each as its kind and key, in order.
+    type Told = Arc<Mutex<Vec<String>>>;
+
+    /// `session`'s token on `key`.
+    fn token(session: &IpEngine, key: &str) -> EntityRow {
+        session
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Token,
+            )
+            .expect("the session declares the token")
+            .id
+    }
+
+    /// What a liveliness subscriber of `session` on `pattern` is told.
+    fn living(session: &IpEngine, pattern: &str, history: bool) -> Told {
+        let told = Told::default();
+        let into = told.clone();
+        session
+            .declare_entity_on_wire(
+                pattern,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::LivelinessSubscriber {
+                    history,
+                    sink: LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                        let kind = match sample.kind {
+                            LivelinessSampleKind::Put => "Put",
+                            LivelinessSampleKind::Delete => "Delete",
+                        };
+                        into.lock()
+                            .unwrap()
+                            .push(format!("{kind} {}", sample.keyexpr));
+                    }),
+                },
+            )
+            .expect("the session declares the liveliness subscriber");
+        told
+    }
+
+    fn told(told: &Told) -> Vec<String> {
+        told.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn the_routing_sessions_liveliness_is_the_routers() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            let at_hub = living(&hub, "demo/live/**", false);
+            sim.turns_to_rest();
+            let of_b = token(&b, "demo/live/b");
+            sim.turns_until("the hub to be told B's token", || !told(&at_hub).is_empty());
+            assert_eq!(told(&at_hub), ["Put demo/live/b"]);
+            assert_eq!(
+                b.undeclare_entity(of_b),
+                wz_capi_port::Retraction::Retracted
+            );
+            sim.turns_until("the hub to be told it went", || told(&at_hub).len() == 2);
+            assert_eq!(told(&at_hub), ["Put demo/live/b", "Delete demo/live/b"]);
+
+            let at_c = living(&c, "demo/live/**", false);
+            sim.turns_to_rest();
+            token(&hub, "demo/live/hub");
+            sim.turns_until("C to be told the hub's token", || {
+                told(&at_c).iter().any(|got| got == "Put demo/live/hub")
+            });
+
+            token(&b, "demo/live/b2");
+            sim.turns_until("the hub to be told B's second token", || {
+                told(&at_hub).iter().any(|got| got == "Put demo/live/b2")
+            });
+            let with_history = living(&hub, "demo/live/**", true);
+            let without = living(&hub, "demo/live/**", false);
+            sim.turns_until("the history to be told", || {
+                told(&with_history)
+                    .iter()
+                    .any(|got| got == "Put demo/live/b2")
+            });
+            sim.turns_to_rest();
+            assert!(
+                !told(&without)
+                    .iter()
+                    .any(|got| got.ends_with("demo/live/b2")),
+                "a subscriber that asked no history is not told a token alive before it"
+            );
+        });
+    }
+
+    /// The routing session's liveliness get is answered by the router with the tokens of the
+    /// other nodes its tables hold, and ends; one no token meets ends with nothing. Turned red
+    /// by a liveliness get that holds no leg on the router (`CoopEngine::ask_legs`: nothing
+    /// answers), or one the router's tables are not read for (`CoopEngine::route_snapshot`).
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn the_routing_sessions_liveliness_get_is_answered_by_the_router() {
+        use wz_capi_port::ReplyCallback;
+        use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            let watch = living(&hub, "demo/live/**", false);
+            token(&b, "demo/live/b");
+            token(&c, "demo/live/c");
+            sim.turns_until("the router to hold both tokens", || told(&watch).len() == 2);
+            let alive = |pattern: &str| {
+                struct End(Arc<Mutex<bool>>);
+                impl Drop for End {
+                    fn drop(&mut self) {
+                        *self.0.lock().unwrap() = true;
+                    }
+                }
+                let keys = Arc::new(Mutex::new(Vec::<String>::new()));
+                let ended = Arc::new(Mutex::new(false));
+                let end = End(ended.clone());
+                let into = keys.clone();
+                hub.get(
+                    wz_capi_port::GetAsk {
+                        keyexpr: pattern,
+                        wire: &WireKey::literal(),
+                        of: wz_capi_port::GetOf::Tokens {
+                            timeout_ms: 60_000,
+                            told: DeadlineTold::Reply,
+                        },
+                    },
+                    None,
+                    ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                        let _held = &end;
+                        into.lock().unwrap().push(reply.keyexpr.to_owned());
+                    }),
+                )
+                .expect("the engine asks a liveliness get");
+                sim.turns_until("the liveliness get to end", || *ended.lock().unwrap());
+                let mut keys = keys.lock().unwrap().clone();
+                keys.sort();
+                keys
+            };
+            assert_eq!(alive("demo/live/**"), ["demo/live/b", "demo/live/c"]);
+            assert!(
+                alive("demo/none/**").is_empty(),
+                "a get no token meets ends with nothing"
+            );
+        });
+    }
+}

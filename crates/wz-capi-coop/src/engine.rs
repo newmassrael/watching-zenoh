@@ -15785,6 +15785,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     complete: *complete,
                 },
             )),
+            // A token and a liveliness subscriber take no origin: the router holds each.
+            #[cfg(feature = "liveliness")]
+            Some(RowOrder::Token { .. }) => Some((Locality::Any, router_role::HostAs::Token)),
+            #[cfg(feature = "liveliness")]
+            Some(RowOrder::LivelinessSubscriber { history, .. }) => Some((
+                Locality::Any,
+                router_role::HostAs::Liveliness { history: *history },
+            )),
             _ => None,
         };
         let declared = self.planned_whole(|core, legs| {
@@ -16700,7 +16708,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // own queryables' leg was held first, and keeps the get standing until its Final.
             let links_last = !asks_groups;
             #[cfg(feature = "router")]
-            if remote && asked_for.opts.is_some() && self.router().is_some() {
+            if remote && self.router().is_some() {
+                // A query's leg carries the get's own request id, a snapshot's the Interest id its
+                // row names, as a face's do.
+                let rid = match asked_for.opts {
+                    Some(_) => LegRid::OfGet,
+                    #[cfg(feature = "liveliness-get")]
+                    None => LegRid::Snapshot,
+                    // A build that asks for no snapshot has options for every get.
+                    #[cfg(not(feature = "liveliness-get"))]
+                    None => LegRid::OfGet,
+                };
                 // The faces' legs are none in the router role: this leg is the get's last where
                 // no group is asked after it.
                 match self.hold_leg(
@@ -16709,12 +16727,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     &mut ask,
                     LegEntry {
                         face: registry::ROUTER_FACE,
-                        rid: LegRid::OfGet,
+                        rid,
                         owes: wz_session_core::get_legs::LegOwes::Final,
                         last: links_last,
                     },
                 ) {
-                    LegHeld::Held { rid, .. } => routed.set(Some(rid)),
+                    LegHeld::Held { rid, get, .. } => routed.set(Some((rid, get))),
                     LegHeld::Refused { table_full, row } => {
                         unheld = unheld.saturating_add(usize::from(table_full));
                         unbegun = Some(row);
@@ -16848,8 +16866,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return issued_so_far(issued);
         }
         #[cfg(feature = "router")]
-        if let (Some(rid), Some(opts)) = (routed.get(), asked_for.opts) {
-            if self.route_get(rid, keyexpr, opts, ended) {
+        if let Some((rid, get)) = routed.get() {
+            let asked = match asked_for.opts {
+                Some(opts) => self.route_get(rid, keyexpr, opts, ended),
+                #[cfg(feature = "liveliness-get")]
+                None => self.route_snapshot(get, keyexpr, ended),
+                #[cfg(not(feature = "liveliness-get"))]
+                None => false,
+            };
+            #[cfg(not(feature = "liveliness-get"))]
+            let _ = get;
+            if asked {
                 issued = issued.saturating_add(1);
             }
         }
