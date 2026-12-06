@@ -223,16 +223,14 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
     SessionDrive::close(&*first);
 }
 
-/// Test 3 of the session-groups design over the host's sockets: a session in two groups on ONE
-/// port, beside a member of each, exchanges with each and carries nothing between them, each of
-/// its links keeping its own group's datagrams by the address they were sent to. The open admits
-/// the two groups because these links tell them apart (`HostGroups::tells_groups_apart`). Red
-/// when a link reads the other group's datagrams, which the host hands it (Linux), or when the open
-/// refuses links that tell groups apart.
+/// What one session's subscriber on `demo/same-port/**` heard.
 #[cfg(feature = "threads")]
-#[test]
-#[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
-fn a_session_in_two_groups_on_one_port_reads_each_groups_datagrams_alone() {
+type Heard = Arc<Mutex<Vec<Vec<u8>>>>;
+
+/// Two groups on one port no other group of this host is on, on the interface the host's tests
+/// name (`WZ_TEST_GROUP_IFACE`), the host's choice otherwise.
+#[cfg(feature = "threads")]
+fn groups_on_one_port() -> (String, String) {
     let port = UdpSocket::bind("0.0.0.0:0")
         .and_then(|probe| probe.local_addr())
         .expect("a free port")
@@ -240,16 +238,82 @@ fn a_session_in_two_groups_on_one_port_reads_each_groups_datagrams_alone() {
     let iface = std::env::var("WZ_TEST_GROUP_IFACE")
         .map(|iface| format!("#iface={iface}"))
         .unwrap_or_default();
-    let (first, second) = (
+    (
         format!("udp/239.255.77.51:{port}{iface}"),
         format!("udp/239.255.77.52:{port}{iface}"),
-    );
+    )
+}
+
+/// The members `engine` lists, in order.
+#[cfg(feature = "threads")]
+fn sorted_members(engine: &Engine) -> Vec<Vec<u8>> {
+    let mut zids = engine.group_member_zids();
+    zids.sort();
+    zids
+}
+
+/// A subscriber of `engine` on `demo/same-port/**`, and what it hears.
+#[cfg(feature = "threads")]
+fn subscribe_same_port(engine: &Engine) -> Heard {
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let into = Arc::clone(&heard);
+    engine
+        .declare_entity_on_wire(
+            "demo/same-port/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
+                }),
+            },
+        )
+        .expect("a session with ids left declares");
+    heard
+}
+
+/// A put of `engine` on `key`, made once a member's subscriber opened its filter, the event that
+/// makes it valid: a put the filter lets out goes to every group the session is in.
+#[cfg(feature = "threads")]
+fn put_same_port(engine: &Engine, key: &str, payload: &[u8]) {
+    let filter = subscriber_filter(engine, key);
+    eventually("a member's subscriber to open the put's filter", || {
+        !engine.write_filter_active(filter)
+    });
+    engine
+        .publish_on_wire_all(
+            key,
+            &WireKey::literal(),
+            payload,
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+        .expect("a put the groups carry");
+    engine.undeclare_write_filter(filter);
+}
+
+/// Whether `heard` holds `payload`.
+#[cfg(feature = "threads")]
+fn holds(heard: &Heard, payload: &[u8]) -> bool {
+    heard.lock().unwrap().iter().any(|p| p == payload)
+}
+
+/// Test 3 of the session-groups design over the host's sockets: a session in two groups on ONE
+/// port, beside a member of each, exchanges with each and carries nothing between them, each of
+/// its links keeping its own group's datagrams by the address they were sent to. The open admits
+/// the two groups because these links tell them apart (`HostGroups::tells_groups_apart`). Red
+/// when a link reads the other group's datagrams, which the host hands it (Linux), or when the open
+/// refuses links that tell groups apart. Its CONTROL is the next test.
+#[cfg(feature = "threads")]
+#[test]
+#[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+fn a_session_in_two_groups_on_one_port_reads_each_groups_datagrams_alone() {
+    let (first, second) = groups_on_one_port();
     let mut policy = SessionPolicy::defaults();
     let _ = policy.select_multicast_loopback(MulticastLoopback::On);
     let both = open_member_with(1, &first, policy, |config| {
         let mut second_join = config.groups[0].clone();
         second_join.endpoint = second.clone();
-        second_join.slot = wz_session_core::link_restriction::LinkSlot::group(1);
         config.groups.push(second_join);
     });
     let in_first = open_member(2, &first, policy);
@@ -257,55 +321,19 @@ fn a_session_in_two_groups_on_one_port_reads_each_groups_datagrams_alone() {
     for engine in [&both, &in_first, &in_second] {
         SessionDrive::start_read_task(&**engine).expect("the read task starts");
     }
-    let sorted = |engine: &Engine| {
-        let mut zids = engine.group_member_zids();
-        zids.sort();
-        zids
-    };
     eventually("each session to list the members of its groups", || {
-        sorted(&both) == [vec![2u8; 4], vec![3u8; 4]]
-            && sorted(&in_first) == [vec![1u8; 4]]
-            && sorted(&in_second) == [vec![1u8; 4]]
+        sorted_members(&both) == [vec![2u8; 4], vec![3u8; 4]]
+            && sorted_members(&in_first) == [vec![1u8; 4]]
+            && sorted_members(&in_second) == [vec![1u8; 4]]
     });
-    let subscribe = |engine: &Engine| {
-        let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
-        let into = Arc::clone(&heard);
-        engine
-            .declare_entity_on_wire(
-                "demo/same-port/**",
-                WireKey::literal(),
-                None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        into.lock().unwrap().push(sample.payload().to_vec());
-                    }),
-                },
-            )
-            .expect("a session with ids left declares");
-        heard
-    };
-    let put = |engine: &Engine, key: &str, payload: &[u8]| {
-        engine
-            .publish_on_wire_all(
-                key,
-                &WireKey::literal(),
-                payload,
-                &PublishOptions::put().with_locality(Locality::Remote),
-            )
-            .expect("a put the groups carry");
-    };
-    let holds = |heard: &Arc<Mutex<Vec<Vec<u8>>>>, payload: &[u8]| {
-        heard.lock().unwrap().iter().any(|p| p == payload)
-    };
     let (at_both, at_first, at_second) = (
-        subscribe(&both),
-        subscribe(&in_first),
-        subscribe(&in_second),
+        subscribe_same_port(&both),
+        subscribe_same_port(&in_first),
+        subscribe_same_port(&in_second),
     );
-    put(&both, "demo/same-port/both", b"from-both");
-    put(&in_first, "demo/same-port/first", b"from-first");
-    put(&in_second, "demo/same-port/second", b"from-second");
+    put_same_port(&both, "demo/same-port/both", b"from-both");
+    put_same_port(&in_first, "demo/same-port/first", b"from-first");
+    put_same_port(&in_second, "demo/same-port/second", b"from-second");
     eventually("each put to reach the members of its group", || {
         holds(&at_first, b"from-both")
             && holds(&at_second, b"from-both")
@@ -321,16 +349,52 @@ fn a_session_in_two_groups_on_one_port_reads_each_groups_datagrams_alone() {
         "the second group's member read the first's"
     );
     assert_eq!(
-        sorted(&in_first),
+        sorted_members(&in_first),
         [vec![1u8; 4]],
         "the first lists no member of the second"
     );
     assert_eq!(
-        sorted(&in_second),
+        sorted_members(&in_second),
         [vec![1u8; 4]],
         "the second lists no member of the first"
     );
     for engine in [&in_second, &in_first, &both] {
+        SessionDrive::close(&**engine);
+    }
+}
+
+/// The CONTROL of the test above: the same port, groups and members, with the session in the first
+/// group alone. It and the first group's member learn each other and a put crosses both ways, so
+/// this host carries a group on that port and the harness reaches a verdict; it asserts nothing of
+/// the second group. Turned red by a host or harness that carries no group, which would leave a
+/// red of the test above saying nothing of the split by destination.
+#[cfg(feature = "threads")]
+#[test]
+#[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+fn control_a_session_in_one_group_on_the_shared_port_exchanges_with_its_member() {
+    let (first, second) = groups_on_one_port();
+    let mut policy = SessionPolicy::defaults();
+    let _ = policy.select_multicast_loopback(MulticastLoopback::On);
+    let alone = open_member(1, &first, policy);
+    let in_first = open_member(2, &first, policy);
+    let in_second = open_member(3, &second, policy);
+    for engine in [&alone, &in_first, &in_second] {
+        SessionDrive::start_read_task(&**engine).expect("the read task starts");
+    }
+    eventually(
+        "the session and the first group's member to list each other",
+        || {
+            sorted_members(&alone).contains(&vec![2u8; 4])
+                && sorted_members(&in_first).contains(&vec![1u8; 4])
+        },
+    );
+    let (at_alone, at_first) = (subscribe_same_port(&alone), subscribe_same_port(&in_first));
+    put_same_port(&alone, "demo/same-port/alone", b"from-alone");
+    put_same_port(&in_first, "demo/same-port/first", b"from-first");
+    eventually("each put to reach the other", || {
+        holds(&at_first, b"from-alone") && holds(&at_alone, b"from-first")
+    });
+    for engine in [&in_second, &in_first, &alone] {
         SessionDrive::close(&**engine);
     }
 }
