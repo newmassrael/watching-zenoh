@@ -19,8 +19,7 @@ use wz_session_core::link::LinkRoom;
 #[cfg(feature = "alloc")]
 use wz_session_core::link::LinkSubject;
 use wz_session_core::link::{
-    BoxedLinkDriver, LinkEnds, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxSlot,
-    TxSlotGrant,
+    BoxedLinkDriver, LinkEnds, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent, TxSlot,
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
@@ -254,7 +253,7 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
         class: Reliability,
         priority: Priority,
         wait: RoomWait,
-    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+    ) -> (RoomAnswer, Option<TxLent>) {
         match self {
             #[cfg(feature = "session-unicast-accept")]
             LinkBody::Datagram(flow) => flow.wait_for_room_lent(class, priority, wait),
@@ -267,14 +266,11 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
         }
     }
 
+    // The slot and its memory in one answer of the variant's region: the parts the trait derives
+    // it from by default are not asked of the body.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
-        on_flow!(self, flow => flow.tx_slot_acquire(want, priority))
-    }
-
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        on_flow!(self, flow => flow.tx_slot_storage(slot))
+    fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
+        on_flow!(self, flow => flow.tx_lend(want, priority))
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]

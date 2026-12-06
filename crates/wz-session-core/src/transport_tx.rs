@@ -1920,7 +1920,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     }
 
     /// The lease of the slot a frame written on `link` takes, through `driver`, the link's held
-    /// driver: the slot the link lent with the frame's room (`grant`, `RoomLent::take_on`), or one
+    /// driver: the slot the link lent with the frame's room (`lent`, `RoomLent::take_on`), or one
     /// of `want` bytes asked for now on the conduit of `priority` (`Self::lease_on`).
     // Out of line: a frame's write and each fragment's write of a chain lease their slot through
     // this one body.
@@ -1944,12 +1944,15 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         &self,
         link: &LinkTx<R>,
         driver: &'l R::Driver,
-        grant: Option<crate::link::TxSlotGrant>,
+        lent: Option<crate::link::TxLent>,
         want: usize,
         priority: crate::qos::Priority,
     ) -> Option<crate::tx_lease::TxLease<'l, R::Driver>> {
-        match grant {
-            Some(grant) => crate::tx_lease::TxLease::lent(driver, grant),
+        match lent {
+            // SAFETY: `driver` is the held driver of `link`, which lent the slot with its room
+            // (`RoomLent::take_on` hands over only a slot `link` lent), and the slot was neither
+            // sent nor aborted since: it was held for this frame alone.
+            Some(lent) => Some(unsafe { crate::tx_lease::TxLease::lent(driver, lent) }),
             None => self.lease_on(link, driver, want, priority),
         }
     }
@@ -3836,7 +3839,7 @@ impl<R: SessionRuntime> LentOn<'_, R> {
 ))]
 pub(crate) struct RoomLent<'a, R: SessionRuntime> {
     on: Option<LentOn<'a, R>>,
-    grant: Option<crate::link::TxSlotGrant>,
+    lent: Option<crate::link::TxLent>,
 }
 
 #[cfg(all(
@@ -3859,16 +3862,16 @@ impl<R: SessionRuntime> RoomLent<'_, R> {
     pub(crate) fn none() -> Self {
         Self {
             on: None,
-            grant: None,
+            lent: None,
         }
     }
 
     /// The slot held for a frame written on `link`, when `link` lent it with the room. A slot
     /// another link lent (the routing moved between the ask and the write) goes back first, so
     /// the frame's own acquire finds the pool as the room left it.
-    fn take_on(&mut self, link: &LinkTx<R>) -> Option<crate::link::TxSlotGrant> {
+    fn take_on(&mut self, link: &LinkTx<R>) -> Option<crate::link::TxLent> {
         if self.lent_by(link) {
-            return self.grant.take();
+            return self.lent.take();
         }
         self.give_back();
         None
@@ -3883,9 +3886,9 @@ impl<R: SessionRuntime> RoomLent<'_, R> {
     /// Give the held slot back unsent, on the link that lent it. A link retired since gave back
     /// what it lent as it went.
     fn give_back(&mut self) {
-        if let (Some(on), Some(grant)) = (self.on.as_ref(), self.grant.take()) {
+        if let (Some(on), Some(lent)) = (self.on.as_ref(), self.lent.take()) {
             if let Some(driver) = on.tx().hold() {
-                crate::link::BoxedLinkDriver::tx_slot_abort(&*driver, grant.slot);
+                crate::link::BoxedLinkDriver::tx_slot_abort(&*driver, lent.grant.slot);
             }
         }
     }

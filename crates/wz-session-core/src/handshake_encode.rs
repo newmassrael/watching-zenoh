@@ -296,7 +296,7 @@ fn write_init(
 /// `BatchSize::MAX` ([`crate::session_init_params::RX_BUFFER_SIZE`]): the Init body's own codec
 /// bound (`InitBody::MAX_ENCODED_BYTES`, a cookie of a u16 length) is past it, and an Open body
 /// has no bound of its own. A link lends up to this much
-/// ([`crate::link::BoxedLinkDriver::tx_slot_acquire`]); a message longer than the slot it lent is
+/// ([`crate::link::BoxedLinkDriver::tx_lend`]); a message longer than the slot it lent is
 /// refused by the write.
 #[cfg(feature = "tx-lend-only")]
 pub const HANDSHAKE_LEND_WANT: usize = crate::session_init_params::RX_BUFFER_SIZE;
