@@ -263,4 +263,66 @@ mod tests {
             "3"
         );
     }
+    /// A plugin started on a node a runtime opened checks each write of its configuration that
+    /// comes by the admin space, as one on a node `open` made does: the runtime starts the space
+    /// for its node on a session of its own, and the write of another session of the node reaches
+    /// it. Turned red by a runtime that starts no admin space for its node.
+    #[cfg(wz_engine)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_started_plugin_of_a_runtime_checks_the_writes_of_its_admin_space() {
+        use std::time::{Duration, Instant};
+
+        use zenoh_core::Wait;
+
+        use crate::api::runtime::{init, RuntimeBuilder};
+
+        let config: zenoh_config::Config = crate::config::Config::from_json5(
+            r#"{ mode: "peer",
+                 listen: { endpoints: ["tcp/127.0.0.1:0"] },
+                 scouting: { multicast: { enabled: false } },
+                 adminspace: { enabled: true, permissions: { read: true, write: true } } }"#,
+        )
+        .expect("a configuration zenoh reads")
+        .into();
+        let mut runtime = RuntimeBuilder::new(config).build().await.expect("builds");
+        runtime.start().await.expect("starts");
+        let session = init(runtime.clone().into()).await.expect("a session");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        session.start_plugin(
+            "volumes",
+            Box::new(Checker {
+                asked: asked.clone(),
+                answer: |_| Ok(None),
+            }),
+        );
+        let zid = session.zid();
+        session
+            .put(
+                format!("@/{zid}/peer/config/plugins/volumes/volume"),
+                r#""mem""#,
+            )
+            .wait()
+            .expect("puts");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while asked.lock().unwrap().is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        {
+            let asked = asked.lock().unwrap();
+            let [(path, current, new)] = asked.as_slice() else {
+                panic!("the plugin is asked once: {asked:?}");
+            };
+            assert_eq!(path, "volume");
+            assert_eq!(current, &serde_json::json!({}));
+            assert_eq!(new, &serde_json::json!({ "volume": "mem" }));
+        }
+        assert_eq!(
+            session
+                .config()
+                .get("plugins/volumes/volume")
+                .expect("the write landed"),
+            r#""mem""#
+        );
+        runtime.close().await.expect("closes");
+    }
 }

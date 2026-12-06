@@ -4079,14 +4079,31 @@ impl Session {
             shm_clients,
         )?;
         let session = Session::on(core, true)?;
-        // The runtime's admin space first, as upstream's runtime starts it before the session's
-        // own is declared (`zenoh/src/net/runtime/mod.rs` @
-        // `let start_admin_space = *config.adminspace.enabled();`).
-        #[cfg(wz_engine)]
-        crate::api::runtime_admin::start(&session.downgrade());
-        #[cfg(feature = "unstable")]
-        crate::api::admin::init(session.downgrade());
+        // The session owns the node it made, so it stands for the node: the node's own space first,
+        // as upstream's runtime starts it before the session's own is declared.
+        session.start_node();
+        session.start_own_admin();
         Ok(session)
+    }
+
+    /// Start what a node runs for itself once it is open, on `self`, a session that stands for the
+    /// node for as long as the node lives: the runtime's admin space, when the configuration
+    /// enables it, and with it the check a started plugin makes of a change of its configuration
+    /// (`zenoh/src/net/runtime/mod.rs` @ `let start_admin_space = *config.adminspace.enabled();`).
+    /// Both ways a node is opened come here once: [`Session::open`], whose session owns the node,
+    /// and `Runtime::start`, which keeps a session of its own for it, as upstream's runtime
+    /// declares its admin space on a face of its own.
+    pub(crate) fn start_node(&self) {
+        #[cfg(wz_engine)]
+        crate::api::runtime_admin::start(&self.downgrade());
+    }
+
+    /// Start the session's own part of the admin space, which every session the application is
+    /// handed declares, whether `open` made its node or it was made on a runtime
+    /// (`zenoh/src/api/session.rs` @ `admin::init(session.downgrade());`).
+    pub(crate) fn start_own_admin(&self) {
+        #[cfg(feature = "unstable")]
+        crate::api::admin::init(self.downgrade());
     }
 
     /// A session on the node `core` holds. One that `owns_engine` closes the node when it closes.
