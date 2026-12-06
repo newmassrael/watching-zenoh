@@ -916,6 +916,31 @@ The order:
 - (c) once T5 and the storage binding stand, the storage host and the hot reload
   (`adminspace-config-hotreload`, `config-mutate-runtime`) move, and `wz-ap-demo` with them.
 
+### 3.8 T7, what `wz-zenoh`'s cooperative arm does not carry yet
+
+This is read off the cooperative `SessionApi` arm (`crates/wz-zenoh/src/api/session.rs`, `impl` for
+`Engine::Coop`) and off the features that still reach `wz-capi-core`. `ENGINE_DOORS` in
+`crates/wz-zenoh/build.rs` holds no door that only the tokio engine carries. The default moves to
+`engine-coop` when every row but the router's is done. Rows are listed largest first. Each row
+lands alone.
+
+| # | what | on the cooperative arm today | owner | state |
+|---|---|---|---|---|
+| 9 | where the listeners are reached (`info().locators()`) and the transports (`info().transports()`, `links()`) | an empty list, so a port named 0 could not be told | this lane | done: `host-locators` lists each port as bound, a port named 0 by the port the stack chose and an unspecified address by the host's addresses without loopback, as upstream lists them after binding (`zenoh/src/net/runtime/orchestrator.rs` @ `fn print_locators(&self) {`); the faces come from the connectivity snapshots |
+| 1 | `declare_publisher` | refused as not carried | this lane | the put path's engine door is reused |
+| 2 | TLS and QUIC links | `transport_tls` and `transport_quic` reach `wz-capi-core` alone | the QUIC lane | after its QUIC step |
+| 3 | shared memory | refused at the open; promoter, transport and bytes are tokio-only | the shared-memory lane | |
+| 4 | `declare_querier` | refused as not carried | this lane | |
+| 5 | matching listener and status | refused as not carried | this lane | follows 1 and 4 |
+| 6 | admin space (`runtime_admin`) | tokio-only | this lane, split with the admin bridge lane where they overlap | |
+| 7 | `zenoh::scout` | refused: no engine to scout with | the scouting lane | |
+| 8 | the node's clock and the interception source (`unstable`) | no clock, no routing record, interception a no-op | this lane | |
+| 10 | namespace | refused at the open | the scouting lane | |
+| 11 | a publisher's QoS overwrite (`qos/publication`) | refused by key | this lane | |
+| 12 | the `tracing-instrument` spans of the runtime and its close | tokio-only | this lane | |
+| 13 | the tests: `session.rs`'s tests module, four of `config.rs`, the scouting tests | built with `engine-tokio` alone | this lane | cooperative variants before the default moves |
+| 14 | `mode` = `"router"` | refused | R8 | depends on R8, not part of this table's close |
+
 ## 4. Interlocks: rows of other lanes that close by deletion
 
 | lane, row | the work left there | closes at |
