@@ -162,8 +162,11 @@ made, since the router has one user; it is split off when a second one appears.
 | **R8d** | `router_node::engine::port_tests` carried to the cooperative node, the case `capic-router-node-coop` of the C ABI, and the A5 reading of section 3's R8 row |
 | open | A write filter of the routing session addressed to one node (`publish-target`) matches nothing: the router answers what the other nodes declare together (`FaceRouter::matching`), so `Peers::declares_at` answers no face as that node's. Answering it needs the router's matching of one node's face, as `FaceRouter::local_get_to` sends a get to one; until then its verdict holds nothing back (`CoopEngine::holds_back_in`) and its matching listeners are told no match |
 
-What R8a to R8c leave, each to the step named: the routing session's tokens, liveliness
-subscribers and liveliness gets are not the router's (R8c, its second landing); a write filter of
+What R8a to R8c leave: a token of the routing session reaches its own liveliness subscribers
+as without the router (`liveliness-to-self`), apart from the router's count of the other nodes'
+tokens on the same key; a liveliness subscriber declared before the router was made is not told
+again the tokens alive then, and a token a face's peer told the session before stays in that
+face's tables; a write filter of
 the routing session holds nothing back, as the tokio router node's does, the router routing each
 write by its own tables, and one addressed to one node matches nothing, the router answering for
 the other nodes together; a put, and a get's value, that lie in shared memory are handed to the
@@ -179,6 +182,16 @@ status asks the router; a get addressed to one node is sent by the router to tha
 alone (`FaceRouter::local_get_to`), a node no face reaches asked nothing. Upstream has no query
 addressed to a node: every Query is routed by its key over each region's queryables
 (`zenoh/src/net/routing/dispatcher/queries.rs` @ `pub fn route_query(&self, msg: &mut Request) {`).
+
+R8c's second landing: each token of the routing session is a token the router holds as its own
+(`FaceRouter::host_token`), and each liveliness subscriber an interest of the router's local face
+(`FaceRouter::ask_local_tokens`, asked for the tokens alive whatever its history says, so it knows
+which keys were alive when it asked); what the router tells of the other nodes' tokens is counted
+per subscriber by key (`RoutedTokens`, as the tokio router node's local face counts them) and
+handed to that subscriber's row by the session's own entry with nothing held. A liveliness get
+holds a leg on the router: the tokens its tables hold are handed at once
+(`FaceRouter::local_tokens_alive`), and a router above is asked for the rest
+(`FaceRouter::ask_routers_current_tokens`), whose end ends the leg.
 
 The duplication is for a time. What goes when the cooperative node takes `capic-router-node`'s
 place (decision 5): `crates/wz-capi-core/src/drive/router_node.rs`, `router_node/engine.rs`,

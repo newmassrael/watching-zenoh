@@ -1179,13 +1179,7 @@ mod routed_queries {
     }
 }
 
-/// The routing session's tokens and liveliness subscribers are the router's: a token of B reaches
-/// the hub's liveliness subscriber and its retraction does, the hub's own token reaches C's
-/// subscriber, and a subscriber declared after a token is alive is told it only where it asked
-/// for history. Turned red by a liveliness subscriber the router is not asked for
-/// (`HostAs::Liveliness` in `CoopEngine::host_in_router`: the hub hears nothing), a token
-/// the router does not hold (`HostAs::Token`: C hears nothing), or the tokens the router told
-/// not counted per subscriber (`RoutedTokens::up`: the subscriber with no history is told B's).
+/// The routing session's tokens, liveliness subscribers and liveliness gets, through its router.
 #[cfg(feature = "liveliness")]
 mod routed_tokens {
     use super::*;
@@ -1238,6 +1232,13 @@ mod routed_tokens {
         told.lock().unwrap().clone()
     }
 
+    /// The routing session's tokens and liveliness subscribers are the router's: a token of B
+    /// reaches the hub's liveliness subscriber and its retraction does, the hub's own token reaches
+    /// C's subscriber, and a subscriber declared after a token is alive is told it only where it
+    /// asked for history. Turned red by a liveliness subscriber the router is not asked for
+    /// (`HostAs::Liveliness` in `CoopEngine::host_in_router`: the hub hears nothing), a token the
+    /// router does not hold (`HostAs::Token`: C hears nothing), or the tokens the router told not
+    /// counted per subscriber (`RoutedTokens::up`: the subscriber with no history is told B's).
     #[test]
     fn the_routing_sessions_liveliness_is_the_routers() {
         each_seed(|seed| {

@@ -276,11 +276,11 @@ pub(super) enum HostAs {
     },
 }
 
-/// What the session knows of the tokens of other nodes the router told it (`LocalFaceEvent::TokenUp`
-/// and `LocalFaceEvent::TokenDown`), for its liveliness subscribers and liveliness gets, as the
-/// tokio router node's local face counts them (`router_node::local_face`): a subscriber is told a
-/// key when the first token it counts on it comes alive and when the last goes, under the id it was
-/// told the key under, as a session's table of remote tokens tells it.
+/// What the session knows of the tokens of other nodes the router told it
+/// (`LocalFaceEvent::TokenUp` and `LocalFaceEvent::TokenDown`), for its liveliness subscribers and
+/// liveliness gets, as the tokio router node's local face counts them (`router_node::local_face`):
+/// a subscriber is told a key when the first token it counts on it comes alive and when the last
+/// goes, under the id it was told the key under, as a session's table of remote tokens tells it.
 #[cfg(feature = "liveliness")]
 #[derive(Default)]
 struct RoutedTokens {
@@ -1302,13 +1302,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(router.matching(match_plane(plane), keyexpr, Locality::Remote))
     }
 
-    /// Ask the session's get `rid` names, on `keyexpr` with `opts`, of the router, whose leg of
-    /// it the issue held (`registry::ROUTER_FACE`): the router asks the faces it holds, as it asks
-    /// for its own session, or the face of the one node a get addressed to one names
-    /// (`FaceRouter::local_get_to`), and tells the replies and the end it routes back to the session, which
-    /// hands them to the get's row (`Self::hand_routed`). A query the wire cannot carry asks
-    /// nothing, and its leg ends here, which `ended` notes for the caller to hand out. Whether
-    /// the router was asked.
+    /// Ask the session's get `rid` names, on `keyexpr` with `opts`, of the router, whose leg of it
+    /// the issue held (`registry::ROUTER_FACE`): the router asks the faces it holds, as it asks for
+    /// its own session, or the face of the one node a get addressed to one names
+    /// (`FaceRouter::local_get_to`), and tells the replies and the end it routes back to the
+    /// session, which hands them to the get's row (`Self::hand_routed`). A query the wire cannot
+    /// carry asks nothing, and its leg ends here, which `ended` notes for the caller to hand out.
+    /// Whether the router was asked.
     #[cfg(feature = "query")]
     pub(super) fn route_get(
         &self,
@@ -1375,7 +1375,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The router told token `id` alive on `keyexpr`, pushed or as the answer to `interest`: the
     /// answer of a liveliness get of the session's is that get's alone, handed to its row once per
-    /// key; any other is counted by the liveliness subscribers it reaches and told as they count it.
+    /// key; any other is counted by the liveliness subscribers it reaches and told as they count
+    /// it.
     #[cfg(feature = "liveliness")]
     fn hand_routed_token_up(
         &self,
@@ -1489,8 +1490,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
-    /// Hand the liveliness get `get` names the token alive on `keyexpr` the router told it: admitted
-    /// to its row on its leg on the router under the session's lock, the call made after it.
+    /// Hand the liveliness get `get` names the token alive on `keyexpr` the router told it:
+    /// admitted to its row on its leg on the router under the session's lock, the call made after
+    /// it.
     #[cfg(feature = "liveliness-get")]
     fn hand_routed_token_reply(
         &self,
