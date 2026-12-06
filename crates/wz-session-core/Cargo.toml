@@ -1616,6 +1616,12 @@ multicast-locator-keys = []
 # and the keepalive reads no clock and asks the driver nothing. On by default.
 link-wire-reports = []
 
+# `link-quic-datagram`: `quic-datagram/`, wz's own name of the link of QUIC datagrams alone, is a
+# scheme of the endpoint grammar (`Scheme::QuicDatagram`), turned on by the runtime that carries
+# that link. Without it the name is no link's, and a build that carries no QUIC holds no row for it.
+# Said to direct dependents as `DEP_WZ_SESSION_CORE_QUIC_DATAGRAM`, for their matches of the tag.
+link-quic-datagram = []
+
 # `link-loss-count`: a count, on each link's transmit half, of the frames the session handed the
 # link that it did not write (`transport_tx::LinkTx::lost_frames`): each write its driver answered
 # dropped, whatever the cause, and each frame a lend-only send gave up after it was encoded for the

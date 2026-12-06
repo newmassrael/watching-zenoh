@@ -927,6 +927,9 @@ files::decl_watch_doors::"
     # which the tokio engine names): a stop that waits for a run in flight on another thread and
     # not for one it is inside of (`held_tick::tests::`).
     "wz-session-core|hook|held-tick|held_tick::tests::"
+    # The scheme of the link of QUIC datagrams alone (`link-quic-datagram`): `quic-datagram/` read
+    # to its tag and written back by its name, which a build without it reads as no link's.
+    "wz-session-core|hook|link-quic-datagram|endpoint::tests::a_scheme_is_read_to_its_tag"
     # The platform's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host
     # library without `std` runs its read task and holds its locks on: a test build with `std`
     # compiles the module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's
@@ -1176,6 +1179,10 @@ session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states
     # The `quic/` link on a host (`quic`, which takes `tls-rustls`): a config's material makes a
     # dial and a listener that meet, and a role it gives no material for is refused.
     "wz-capi-coop|hook|quic|quic::tests::"
+    # Two sessions over the host's QUIC connections (`tests::host_quic`): over a link of datagrams
+    # alone (`quic-datagram`, `rel=0`) puts cross both ways, one in fragments, and over the
+    # streamed link, the CONTROL, the same.
+    "wz-capi-coop|hook|quic-datagram,listen|tests::host_quic::"
     # The unicast transport a session's links offer (`tests::transport_mode`): the QoS one alone,
     # the lean one alone, and the two with the batch compression, each over the world's streams;
     # the modes a build does not carry are refused at the open in each.
@@ -2048,6 +2055,13 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     "wz-runtime-coop|hook|quic|session_drive::locator_kind_tests::"
     "wz-runtime-coop|hook|quic|stream_link::tests::"
     "wz-runtime-coop|hook|quic|quic_link::"
+    # The link of QUIC datagrams alone (`quic-datagram`): `rel=0` and `quic-datagram/` read as it
+    # and written back with `rel=0`, and a link over a connection of datagrams carrying every frame
+    # apart; the streamed rows above as well, one row per module as above.
+    "wz-runtime-coop|hook|quic-datagram|locator_text::tests::"
+    "wz-runtime-coop|hook|quic-datagram|session_drive::locator_kind_tests::"
+    "wz-runtime-coop|hook|quic-datagram|stream_link::tests::"
+    "wz-runtime-coop|hook|quic-datagram|quic_link::"
     # The lean transport's stream framing (`transport-lowlatency`): once lean, a link frames and
     # reads each batch behind a length of four bytes, and a length past its buffer ends it.
     "wz-runtime-coop|hook|alloc,session-unicast,transport-lowlatency|stream_link::tests::"

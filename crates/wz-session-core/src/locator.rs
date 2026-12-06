@@ -1338,6 +1338,51 @@ impl Default for QuicStreams {
     }
 }
 
+/// How a QUIC link carries the session's frames: on the streams its keys choose, or on the
+/// connection's datagrams alone, one frame to each, as upstream's link of QUIC datagrams does
+/// (`io/zenoh-links/zenoh-link-quic_datagram/src/unicast.rs` @
+/// `.send_datagram(Bytes::copy_from_slice(buffer))?;`). A `quic/` locator whose `rel` reads `0`
+/// names the second, as upstream's `TryFrom<&Locator> for LinkKind` reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuicCarriage {
+    /// The streams the link's `multistream` and `mixed_rel` keys choose.
+    Streams(QuicStreams),
+    /// The datagrams of the connection alone: no stream is opened.
+    Datagrams,
+}
+
+impl QuicCarriage {
+    /// The protocols the link offers by ALPN, in order of preference: the streams' offer, or the
+    /// legacy protocol alone for datagrams, as upstream's link of datagrams offers it
+    /// (`io/zenoh-link-commons/src/quic/unicast.rs` @
+    /// `client_crypto.client_config.alpn_protocols = vec![PROTOCOL_LEGACY.into()];`).
+    pub fn offer(self) -> Vec<QuicAlpn> {
+        match self {
+            QuicCarriage::Streams(streams) => streams.offer(),
+            QuicCarriage::Datagrams => alloc::vec![QuicAlpn::Legacy],
+        }
+    }
+
+    /// The streams of a streamed link; `None` for one of datagrams.
+    pub const fn streams(self) -> Option<QuicStreams> {
+        match self {
+            QuicCarriage::Streams(streams) => Some(streams),
+            QuicCarriage::Datagrams => None,
+        }
+    }
+
+    /// Whether the link carries its frames on the connection's datagrams alone.
+    pub const fn is_datagrams(self) -> bool {
+        matches!(self, QuicCarriage::Datagrams)
+    }
+}
+
+impl From<QuicStreams> for QuicCarriage {
+    fn from(streams: QuicStreams) -> Self {
+        QuicCarriage::Streams(streams)
+    }
+}
+
 /// The application protocols a streamed QUIC link negotiates by ALPN
 /// (`io/zenoh-link-commons/src/quic/utils.rs` @ `pub const PROTOCOL_LEGACY: &[u8] = b"hq-29";`
 /// and the four constants after it).
@@ -3781,6 +3826,30 @@ mod tests {
             );
         }
         assert_eq!(QuicStreams::default(), QuicStreams::DEFAULT);
+    }
+
+    /// A link of QUIC datagrams offers the legacy protocol alone, and a streamed link the offer
+    /// of its streams. Turned red by a carriage of datagrams that offers a streamed protocol, which
+    /// a streamed listener would take.
+    #[test]
+    fn a_link_of_quic_datagrams_offers_the_legacy_protocol_alone() {
+        let offered = |carriage: QuicCarriage| -> Vec<&[u8]> {
+            carriage.offer().into_iter().map(QuicAlpn::token).collect()
+        };
+        assert_eq!(
+            offered(QuicCarriage::Datagrams),
+            alloc::vec![b"hq-29".as_slice()]
+        );
+        assert_eq!(QuicCarriage::Datagrams.streams(), None);
+        assert!(QuicCarriage::Datagrams.is_datagrams());
+        let streamed = QuicCarriage::from(QuicStreams::DEFAULT);
+        assert_eq!(
+            offered(streamed),
+            alloc::vec![b"zenoh-ms".as_slice(), b"zenoh", b"hq-29"],
+            "CONTROL: the streams' offer"
+        );
+        assert_eq!(streamed.streams(), Some(QuicStreams::DEFAULT));
+        assert!(!streamed.is_datagrams());
     }
 
     /// `multistream=1` is served, so it is accepted on both streamed links.

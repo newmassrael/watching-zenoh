@@ -94,6 +94,11 @@ struct Conn {
     multistream: bool,
     /// Whether the handshake negotiated the datagram companion.
     mixed_rel: bool,
+    /// Whether the connection carries its frames on its datagrams alone, with no stream.
+    datagrams: bool,
+    /// The largest datagram a connection of datagrams alone carries, read once its handshake is
+    /// done.
+    datagram_mtu: Option<usize>,
     /// The datagram being read, taken from quinn's queue as the read reaches it, so what the peer
     /// sends apart is held no longer than quinn holds it.
     apart_in: Option<Bytes>,
@@ -117,12 +122,14 @@ struct Conn {
 }
 
 impl Conn {
-    fn new(conn: Connection, held: bool) -> Self {
+    fn new(conn: Connection, held: bool, datagrams: bool) -> Self {
         Self {
             conn,
             state: State::Handshaking,
             multistream: false,
             mixed_rel: false,
+            datagrams,
+            datagram_mtu: None,
             apart_in: None,
             apart_sent: None,
             bi: None,
@@ -138,8 +145,21 @@ impl Conn {
     /// The handshake is done: the streams the negotiated protocol carries are opened, the dialer's
     /// bidirectional one, and one per priority above `Control`, each written ahead of the
     /// priorities below it, as upstream sets them (quic's lower numbers go first, zenoh's higher).
-    fn opened(&mut self) {
+    /// A connection of datagrams alone opens none and reads the largest datagram it carries once,
+    /// as upstream's link of datagrams caches it
+    /// (`io/zenoh-links/zenoh-link-quic_datagram/src/unicast.rs` @ `.max_datagram_size()`); one
+    /// whose peer takes no datagram could carry no frame, and is closed.
+    fn opened(&mut self, now: Instant) {
         self.state = State::Open;
+        if self.datagrams {
+            self.datagram_mtu = self.conn.datagrams().max_size();
+            if self.datagram_mtu.is_none() {
+                self.conn
+                    .close(now, VarInt::from_u32(0), Bytes::from_static(&[0]));
+                self.state = State::Ended(QuicError::Failed);
+            }
+            return;
+        }
         let protocol = self
             .conn
             .crypto_session()
@@ -330,14 +350,25 @@ impl Conn {
         }
     }
 
+    /// The longest frame the connection carries on a datagram of its own: every frame's bound on
+    /// a connection of datagrams alone, the companion's on one that agreed on it, `None` otherwise.
+    fn apart_mtu(&self) -> Option<usize> {
+        if self.datagrams {
+            self.datagram_mtu
+        } else {
+            self.mixed_rel.then_some(MIXED_RELIABILITY_MTU)
+        }
+    }
+
     /// Send `frame` on a datagram of its own: whether the connection took it. quinn queues it
     /// without waiting and lets the oldest go when its queue is full, as upstream's companion
-    /// sends it (`drop`), which is all a best-effort batch is promised.
+    /// and its link of datagrams send it (`drop`), which is all a frame of a link that is not
+    /// reliable is promised.
     fn send_apart(&mut self, frame: &[u8], now: Instant) -> Result<bool, QuicError> {
         if let State::Ended(error) = self.state {
             return Err(error);
         }
-        if !self.mixed_rel || frame.len() > MIXED_RELIABILITY_MTU {
+        if self.apart_mtu().is_none_or(|mtu| frame.len() > mtu) {
             return Ok(false);
         }
         match self
@@ -350,7 +381,7 @@ impl Conn {
                 Ok(true)
             }
             Err(SendDatagramError::TooLarge | SendDatagramError::Blocked(_)) => Ok(false),
-            // A peer that agreed on the companion takes no datagrams: none will leave.
+            // A peer that agreed on datagrams takes none: none will leave.
             Err(SendDatagramError::UnsupportedByPeer | SendDatagramError::Disabled) => {
                 Err(QuicError::Failed)
             }
@@ -387,6 +418,8 @@ struct Wire {
     accepted: VecDeque<ConnectionHandle>,
     /// Whether a listener takes the connections peers make: a dial's endpoint takes none.
     listening: bool,
+    /// Whether its connections carry their frames on their datagrams alone.
+    datagrams: bool,
     rx: Vec<u8>,
     tx: Vec<u8>,
 }
@@ -402,12 +435,13 @@ fn send<U: DatagramSocket>(socket: &U, buf: &[u8], transmit: &Transmit) {
 }
 
 impl Wire {
-    fn new(endpoint: Endpoint, listening: bool) -> Self {
+    fn new(endpoint: Endpoint, listening: bool, datagrams: bool) -> Self {
         Self {
             endpoint,
             conns: HashMap::new(),
             accepted: VecDeque::new(),
             listening,
+            datagrams,
             rx: vec![0; DATAGRAM_BYTES],
             tx: Vec::new(),
         }
@@ -449,7 +483,8 @@ impl Wire {
             Some(DatagramEvent::NewConnection(incoming)) if self.listening => {
                 match self.endpoint.accept(incoming, now, &mut self.tx, None) {
                     Ok((handle, conn)) => {
-                        self.conns.insert(handle, Conn::new(conn, false));
+                        self.conns
+                            .insert(handle, Conn::new(conn, false, self.datagrams));
                     }
                     Err(refused) => {
                         if let Some(transmit) = refused.response {
@@ -484,7 +519,7 @@ impl Wire {
         while let Some(event) = conn.conn.poll() {
             match event {
                 Event::Connected => {
-                    conn.opened();
+                    conn.opened(now);
                     if self.listening && conn.conn.side() == Side::Server {
                         self.accepted.push_back(handle);
                     }
@@ -563,16 +598,19 @@ pub struct QuicConnection<U: DatagramSocket> {
     handle: ConnectionHandle,
     local: SocketAddr,
     peer: SocketAddr,
+    /// Whether it carries its frames on its datagrams alone.
+    datagrams: bool,
 }
 
 impl<U: DatagramSocket> QuicConnection<U> {
-    /// Begin a connection to `at` over `socket`, its server checked by `name`: the first
-    /// datagram of the handshake sent.
+    /// Begin a connection to `at` over `socket`, its server checked by `name`, of datagrams
+    /// alone when `datagrams` says so: the first datagram of the handshake sent.
     pub(crate) fn dial(
         socket: U,
         config: ClientConfig,
         at: SocketAddr,
         name: &str,
+        datagrams: bool,
     ) -> Result<Self, LinkOpenError> {
         let now = Instant::now();
         let mut endpoint = Endpoint::new(Arc::new(EndpointConfig::default()), None, false, None);
@@ -585,8 +623,8 @@ impl<U: DatagramSocket> QuicConnection<U> {
                     | ConnectError::UnsupportedVersion => LinkOpenError::Unsupported,
                     _ => LinkOpenError::Exhausted,
                 })?;
-        let mut wire = Wire::new(endpoint, false);
-        wire.conns.insert(handle, Conn::new(conn, true));
+        let mut wire = Wire::new(endpoint, false, datagrams);
+        wire.conns.insert(handle, Conn::new(conn, true, datagrams));
         wire.drive(&socket, now);
         let local = socket.local_toward(at);
         Ok(Self {
@@ -597,6 +635,7 @@ impl<U: DatagramSocket> QuicConnection<U> {
             handle,
             local,
             peer: at,
+            datagrams,
         })
     }
 
@@ -632,6 +671,7 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
         StreamEnds::Quic {
             local: self.local,
             peer: self.peer,
+            datagrams: self.datagrams,
         }
     }
 
@@ -645,8 +685,11 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
     }
 
     fn apart_mtu(&self) -> Option<usize> {
-        self.peek(|conn| conn.mixed_rel.then_some(MIXED_RELIABILITY_MTU))
-            .flatten()
+        self.peek(Conn::apart_mtu).flatten()
+    }
+
+    fn apart_only(&self) -> bool {
+        self.datagrams
     }
 
     fn send_apart(&self, frame: &[u8]) -> Result<bool, QuicError> {
@@ -760,7 +803,9 @@ pub struct QuicListener<U: DatagramSocket> {
 }
 
 impl<U: DatagramSocket> QuicListener<U> {
-    pub(crate) fn new(socket: U, config: Arc<ServerConfig>) -> Self {
+    /// The listener over `socket` that takes the connections `config` makes, of datagrams alone
+    /// when `datagrams` says so.
+    pub(crate) fn new(socket: U, config: Arc<ServerConfig>, datagrams: bool) -> Self {
         let endpoint = Endpoint::new(
             Arc::new(EndpointConfig::default()),
             Some(config),
@@ -770,7 +815,7 @@ impl<U: DatagramSocket> QuicListener<U> {
         Self {
             shared: Arc::new(Shared {
                 socket,
-                wire: Mutex::new(Wire::new(endpoint, true)),
+                wire: Mutex::new(Wire::new(endpoint, true, datagrams)),
             }),
         }
     }
@@ -815,11 +860,13 @@ impl<U: DatagramSocket> StreamListen for QuicListener<U> {
             }
             conn.held = true;
             let peer = conn.conn.remote_address();
+            let datagrams = conn.datagrams;
             return Ok(Some(QuicConnection {
                 shared: Arc::clone(&self.shared),
                 handle,
                 local: self.shared.socket.local_toward(peer),
                 peer,
+                datagrams,
             }));
         }
         Ok(None)
