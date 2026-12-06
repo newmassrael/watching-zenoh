@@ -918,8 +918,12 @@ cooperative engine (`wz_config.py --default-on-engine c coop`). What still waits
 - `capic-router-node`, `capic-default` and `statement-capic-shm-arm` hold `router-node`: they
   move at the router's swap. `capic-router-node-coop`, the same capability on `os-host`, stands
   beside `capic-router-node` until then (a build marked `beside` in the router's swap).
-- `capic-default-lean` names `engine-tokio` itself, as every size case of the zenoh-c ABI on the
-  tokio engine does now that no capability turns it on: it moves at the client and peer swap.
+- `capic-client`, `capic-client-small`, `capic-scout`, `capic-peer` and `capic-default-lean`
+  name `engine-tokio` themselves, as every size case of the zenoh-c ABI on the tokio engine does
+  now that no capability turns it on. Each has its cooperative twin (`capic-client-coop`, ...,
+  `capic-default-lean-coop`, the same capabilities on `os-host`), marked `beside` it in the
+  client and peer swap: the size of each is read before that swap's cells are, and the tokio cases
+  move only when the cells do (`engine_swap_perf_gate.py` holds decision 5 to each build).
 - The zenoh-ext families (`crates/wz-capi-c/src/zenoh_ext.rs`, `fetching.rs`) build on either
   engine. C1cc runs their three legs on the cooperative build against the published archive
   (`unstable-shm`); C1ce runs them on the tokio build of the `unstable` arm until its build

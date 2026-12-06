@@ -697,6 +697,13 @@ ROUTER_NODE = r"drive::router_node::"
 # cooperative build without the feature does not instantiate. The witness names the cooperative
 # face as its first argument, so the tokio engine's router, the same type over its own face, is not.
 COOP_ROUTER = r"\bwz_router_core::router_forward::FaceRouter<wz_capi_coop::engine::router_role::CoopFace<"
+# The sans-I/O gossip core both engines run (`wz-router-core`'s `gossip`), which a build with
+# `gossip` holds and one without it does not link.
+GOSSIP_CORE = r"wz_router_core::gossip::GossipCore\b"
+# The cooperative engine's groups joined on the host's sockets (`wz-capi-coop`'s `group-host`),
+# named wherever a group's drive is instantiated over them: what a cooperative build with
+# `multicast-transport` has and the tokio engine's `MULTICAST` is not.
+COOP_GROUP = r"wz_capi_coop::host_group::Host(Groups|GroupTransport)<"
 # The acceptor half of the unicast handshake (`session-unicast-accept`): the cookie an InitAck
 # carries, which only a session that takes another's Init writes. A build that listens has it; a
 # client opens and never accepts, so the half is a plane it leaves out like the accept loop.
@@ -2131,6 +2138,43 @@ CASES: tuple[Case, ...] = (
          forbid=(ROUTER_NODE,),
          require=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, ADVANCED, MULTICAST),
          note="the default of the C ABI without the router node"),
+    # The cooperative twins of the zenoh-c ABI's cases without the router node
+    # (docs/design/tokio-engine-exit.md, 3.6): each the same capabilities on `os-host`, beside its
+    # partner in the client and peer swap (`deploy/engine_swap_perf.json`) until the swap's cells
+    # move the default. Each budget is its partner's, as a ceiling and not a reading, until the
+    # first reading sets it.
+    Case("capic-client-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 3_021_848,
+         forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, CONFIG_VERDICT, *COOP_REMOVED),
+         require=(COOP_ENGINE,),
+         note="the client of the C ABI on the cooperative engine, its budget "
+              "capic-client's until read"),
+    Case("capic-client-small-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 2_009_228,
+         forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, CONFIG_VERDICT, *COOP_REMOVED),
+         require=(COOP_ENGINE,),
+         profile="capi-small",
+         note="the capic-client-small build on the cooperative engine, its budget "
+              "capic-client-small's until read"),
+    Case("capic-scout-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,scout", 3_309_288,
+         forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, *COOP_REMOVED),
+         require=(COOP_ENGINE, COOP_SCOUT),
+         note="the scouting client of the C ABI on the cooperative engine, its budget "
+              "capic-scout's until read"),
+    Case("capic-peer-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,peer", 4_061_504,
+         forbid=(TOKIO_ENGINE, ROUTER_NODE, ADVANCED, GOSSIP_CORE, COOP_GROUP, *COOP_REMOVED),
+         require=(COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, UDP),
+         note="the peer of the C ABI on the cooperative engine, its budget "
+              "capic-peer's until read"),
+    Case("capic-default-lean-coop", "wz-capi-c", "libwz_capi_c.so",
+         "os-host,link-udp,timestamping,peer,scout,query,queryable,liveliness,liveliness-get,advanced,"
+         "group,gossip,transport_tls,transport_quic,transport_quic_datagram,transport_ws,"
+         "transport_unixsock-stream,transport_multilink,auth_pubkey,e2e-sender,config-verdict,"
+         "transport_compression,auth_usrpwd,interceptors,multicast-transport",
+         9_513_500,
+         forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_ROUTER, *COOP_REMOVED),
+         require=(COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, GOSSIP_CORE, COOP_GROUP, UDP, CLOCK,
+                  ADVANCED),
+         note="the default of the C ABI without the router node on the cooperative engine, its "
+              "budget capic-default-lean's until read"),
 )
 
 
@@ -4317,6 +4361,9 @@ def cmd_selftest() -> int:
         (COOP_ROUTER, "<wz_router_core::router_forward::FaceRouter<wz_capi_coop::engine::"
                       "router_role::CoopFace<L, C, A>, wz_router_core::host_router::HostRouter<"
                       "wz_capi_coop::engine::router_role::CoopHost<L, C>>>>::publish_shm_with"),
+        (GOSSIP_CORE, "<wz_router_core::gossip::GossipCore>::graph_text"),
+        (COOP_GROUP, "<wz_capi_coop::host_group::HostGroups<S> as "
+                     "wz_runtime_coop::group_transport::GroupJoiner>::join"),
         (ACCEPT_HANDSHAKE, "wz_session_core::accept_cookie::encode_accept_cookie"),
         (COOKIE_MAC, "wz_session_core::signing_key::compute_hmac_sha256_full"),
         (COOKIE_MAC, "sha2::sha256::compress256"),

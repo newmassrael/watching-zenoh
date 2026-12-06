@@ -7,7 +7,15 @@
       "engine_bytes": null,
       "code_bytes": null
     },
+    "capic-client-coop": {
+      "engine_bytes": null,
+      "code_bytes": null
+    },
     "capic-client-small": {
+      "engine_bytes": null,
+      "code_bytes": null
+    },
+    "capic-client-small-coop": {
       "engine_bytes": null,
       "code_bytes": null
     },
@@ -19,7 +27,15 @@
       "engine_bytes": null,
       "code_bytes": null
     },
+    "capic-default-lean-coop": {
+      "engine_bytes": null,
+      "code_bytes": null
+    },
     "capic-peer": {
+      "engine_bytes": null,
+      "code_bytes": null
+    },
+    "capic-peer-coop": {
       "engine_bytes": null,
       "code_bytes": null
     },
@@ -32,6 +48,10 @@
       "code_bytes": null
     },
     "capic-scout": {
+      "engine_bytes": null,
+      "code_bytes": null
+    },
+    "capic-scout-coop": {
       "engine_bytes": null,
       "code_bytes": null
     }

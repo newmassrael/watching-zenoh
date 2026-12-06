@@ -20,6 +20,26 @@
         },
         {
           "case": "capic-default-lean"
+        },
+        {
+          "case": "capic-client-coop",
+          "beside": "capic-client"
+        },
+        {
+          "case": "capic-client-small-coop",
+          "beside": "capic-client-small"
+        },
+        {
+          "case": "capic-scout-coop",
+          "beside": "capic-scout"
+        },
+        {
+          "case": "capic-peer-coop",
+          "beside": "capic-peer"
+        },
+        {
+          "case": "capic-default-lean-coop",
+          "beside": "capic-default-lean"
         }
       ],
       "cells": {
