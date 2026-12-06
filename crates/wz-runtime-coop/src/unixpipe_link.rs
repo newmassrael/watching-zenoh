@@ -807,6 +807,10 @@ where
     fn open_group(&self, endpoint: &str, group: &GroupLocator) -> Result<S::Group, LinkOpenError> {
         self.links.open_group(endpoint, group)
     }
+
+    fn tells_groups_apart(&self) -> bool {
+        self.links.tells_groups_apart()
+    }
 }
 
 /// The stream links a stack wrapping these makes are placed by the stack these wrap, as these

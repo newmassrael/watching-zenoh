@@ -32,7 +32,10 @@ use wz_workload::pacing::{Pacing, Schedule, Timing, TimingSource};
 use wz_workload::payload::parse_hex;
 
 use crate::sessions::{as_str, field, key_set};
-use crate::sessions_driver::{integer, Args, Ctx, KeyDef, KeyKind, Play, RoleDef, Structure};
+use crate::sessions_driver::port::both_engines;
+use crate::sessions_driver::{
+    integer, Args, Ctx, DriverSession, KeyDef, KeyKind, RoleDef, Structure,
+};
 
 /// The timings a replay is paced by.
 const TIMINGS: &[&str] = &["declared", "capture"];
@@ -46,7 +49,7 @@ static SAMPLES: Structure = Structure {
     judge,
 };
 
-pub(crate) static ROLE: RoleDef = RoleDef::played(
+pub(crate) static ROLE: RoleDef = RoleDef::played_by(
     "replay",
     &[
         KeyDef::required("samples", KeyKind::Structured(&SAMPLES)),
@@ -62,7 +65,7 @@ pub(crate) static ROLE: RoleDef = RoleDef::played(
             MAX_EXTEND_TOTAL_BYTES,
         ),
     ],
-    play,
+    both_engines!(run),
 )
 .checked(check);
 
@@ -330,11 +333,7 @@ fn check(args: &Args) -> Vec<(&'static str, String)> {
     plan(args).err().unwrap_or_default()
 }
 
-fn play(ctx: Ctx) -> Play {
-    Box::pin(run(ctx))
-}
-
-async fn run(ctx: Ctx) {
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
     let Ok(emissions) = plan(ctx.args()) else {
         // The rules refused this plan before the session started; a plan that reaches here holds.
         return;

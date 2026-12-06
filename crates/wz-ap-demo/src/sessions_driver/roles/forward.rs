@@ -13,18 +13,18 @@
 
 use wz::runtime_tokio::keyexpr_match::keyexpr_intersects;
 use wz::runtime_tokio::sample::SampleKind;
-use wz::runtime_tokio::session::{PublishOptions, SubscribeOptions};
-use wz::runtime_tokio::Reliability;
 
-use crate::sessions_driver::{Args, Ctx, KeyDef, KeyKind, Play, RoleDef};
+use crate::sessions_driver::port::both_engines;
+use crate::sessions_driver::port::SeenKind;
+use crate::sessions_driver::{Args, Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 
-pub(crate) static ROLE: RoleDef = RoleDef::played(
+pub(crate) static ROLE: RoleDef = RoleDef::played_by(
     "forward",
     &[
         KeyDef::required("key", KeyKind::Keyexpr),
         KeyDef::required("to", KeyKind::Keyexpr),
     ],
-    play,
+    both_engines!(run),
 )
 .checked(check);
 
@@ -44,25 +44,15 @@ fn check(args: &Args) -> Vec<(&'static str, String)> {
     }
 }
 
-fn play(ctx: Ctx) -> Play {
-    Box::pin(run(ctx))
-}
-
-async fn run(ctx: Ctx) {
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
     let key = ctx.text("key");
     let to = ctx.text("to");
     let (staged, mut samples) =
-        tokio::sync::mpsc::unbounded_channel::<(String, SampleKind, Vec<u8>)>();
-    let declared =
-        ctx.session
-            .declare_subscriber(key.clone(), SubscribeOptions::default(), move |sample| {
-                // A send fails only once the role has ended, and then nobody reads it.
-                let _ = staged.send((
-                    sample.keyexpr.to_string(),
-                    sample.kind,
-                    sample.payload.to_vec(),
-                ));
-            });
+        tokio::sync::mpsc::unbounded_channel::<(String, SeenKind, Vec<u8>)>();
+    let declared = ctx.session.subscribe(&key, move |sample| {
+        // A send fails only once the role has ended, and then nobody reads it.
+        let _ = staged.send((sample.key.to_string(), sample.kind, sample.payload.to_vec()));
+    });
     let _held = match declared {
         Ok(held) => held,
         Err(e) => {
@@ -72,10 +62,12 @@ async fn run(ctx: Ctx) {
     };
     ctx.say.line(&format!("declared key={key} to={to}"));
     while let Some((from, kind, payload)) = samples.recv().await {
-        let mut options = PublishOptions::default().with_reliability(Reliability::Reliable);
-        options.kind = kind;
-        match ctx.session.publish(&to, &payload, options) {
-            Ok(_) => ctx.say.line(&format!(
+        let republished = match kind {
+            SeenKind::Del => SampleKind::Del,
+            SeenKind::Put | SeenKind::Err => SampleKind::Put,
+        };
+        match ctx.session.emit(&to, republished, &payload) {
+            Ok(()) => ctx.say.line(&format!(
                 "forwarded from={from} to={to} kind={kind:?} bytes={}",
                 payload.len()
             )),

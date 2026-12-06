@@ -13,8 +13,8 @@
 //! @ `adminspace_getter`). wz keeps that division with a different mechanism —
 //! the subsystem that owns the state owns its rendering, and the host folds the
 //! record into the `&[AdminPlugin]` slice it already rebuilds per GET. This
-//! module is the rest bridge's half of that, exactly as
-//! [`RuntimeStorageManager::admin_status_leaves`] is the storage manager's.
+//! module is the rest bridge's half of that, exactly as the tokio engine's
+//! `RuntimeStorageManager::admin_status_leaves` is the storage manager's.
 //!
 //! ## What binds `Started` to actually serving
 //!
@@ -27,9 +27,6 @@
 //! the host remembers to set. That is the counterpart of the storage host's
 //! `!manager.is_empty()`, which is likewise read from the manager and not from
 //! a bool the caller maintains.
-//!
-//! [`RuntimeStorageManager::admin_status_leaves`]:
-//!     wz_runtime_tokio::storage_manager_service::RuntimeStorageManager::admin_status_leaves
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -56,7 +53,7 @@ pub const PLUGIN_ID: &str = "rest";
 /// they name `AdminPlugin`, which lives in `wz_admin::adminspace`, and
 /// that whole module is `#[cfg(feature = "adminspace-fixed")]`
 /// (`wz-admin/src/lib.rs` @ `pub mod adminspace;`). This crate's feature
-/// composes it through wz-runtime-tokio's and names the admin crate it reads.
+/// composes it through the admin crate's own.
 ///
 /// ⚠ THAT WAS ESTABLISHED BY REMOVING THE GATE AND FAILING TO BUILD, after a
 /// grep for `pub mod adminspace` printed the `pub mod` line and not the `#[cfg]`

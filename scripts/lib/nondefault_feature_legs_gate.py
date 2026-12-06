@@ -94,6 +94,12 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "the answering end of a peer's Interest, the session core's feature of the same name, which "
         "the session core's default turns on; the facade names it beside its accepting role",
     ),
+    ("wz-capi-pico", "group-shared-port"): Exemption(
+        "forward",
+        "two groups of a session on one port, the cooperative engine's feature of the same name, "
+        "named beside the groups beside the unicast links it implies; the engine's leg with it "
+        "runs the host groups' tests",
+    ),
     ("wz-session-mcu", "listen"): Exemption(
         "lane",
         "a node that takes the sessions its clients open is a process: Layer Z packages the "

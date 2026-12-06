@@ -4161,6 +4161,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-dgram-dest"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "wz-e2e-admin-probe"
 version = "0.1.0"
 dependencies = [
@@ -4304,6 +4312,7 @@ dependencies = [
  "log",
  "socket2",
  "windows-sys 0.61.2",
+ "wz-dgram-dest",
 ]
 
 [[package]]
@@ -4347,6 +4356,7 @@ dependencies = [
  "wz-session-wire-fixtures",
  "wz-shm-host",
  "wz-storage",
+ "zenoh",
  "zenoh-pico-sys",
 ]
 
@@ -4424,9 +4434,7 @@ name = "wz-mesh-client"
 version = "0.1.0"
 dependencies = [
  "sce-rust-mesh",
- "tokio",
- "wz-runtime-tokio",
- "wz-session-core",
+ "zenoh",
 ]
 
 [[package]]
@@ -4532,6 +4540,7 @@ dependencies = [
  "wz-runtime-tokio",
  "wz-runtime-tokio-test-support",
  "wz-session-core",
+ "zenoh",
 ]
 
 [[package]]
@@ -4605,6 +4614,7 @@ dependencies = [
  "critical-section",
  "libc",
  "windows-sys 0.61.2",
+ "wz-dgram-dest",
  "wz-host-sync",
  "wz-runtime-coop",
  "wz-session-core",
