@@ -115,8 +115,8 @@ git runs the program of our side's tree, and a branch made before --merge existe
 argument parser refuses it with status 2 and writes nothing: the second half then gives that
 merge git's text merge, as before, where the plain command would leave a conflict with no
 markers in a file that text merges cleanly. --merge itself ends 0 or 1, never 2. A clone that
-has not registered the driver falls back to git's text merge, as before. The landing queue's integrator
-installs it from `[land.merge.ratchet-table]` of bx.toml.
+has not registered the driver falls back to git's text merge, as before. The landing queue's
+integrator installs the driver from `[land.merge.ratchet-table]` of bx.toml.
 
 ## Modes
 
