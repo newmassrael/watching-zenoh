@@ -489,6 +489,105 @@ fn a_routing_sessions_filtered_write_goes_to_the_router() {
     });
 }
 
+/// The routing session's put addressed to one node, by its options or by its publisher's write
+/// filter, is sent by the router to that node's face alone, where that node declared the key: C
+/// hears it and B, which declared the key too, does not; one addressed to D, which declared
+/// nothing, reaches no one. A filter addressed to C reads C's subscriber off the router, and one
+/// addressed to D matches nothing. The CONTROL is the same put addressed to no node, which B and
+/// C both hear. Turned red by an addressed put the router routes by its key
+/// (`CoopEngine::route_own_put` without `FaceRouter::publish_to`: B hears C's), a publisher's
+/// node the router is not handed (`CoopEngine::row_node`: B hears the filter's write), or a
+/// filter answered for the other nodes together (`RoutedMatches::declares_at`: the filter
+/// addressed to D matches B's and C's subscribers).
+#[cfg(feature = "publish-target")]
+#[test]
+fn the_routing_sessions_put_addressed_to_one_node_reaches_that_nodes_face_alone() {
+    use wz_session_core::session_zid::SessionZid;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        let _d = client(&sim, 5, 0xd4, &hub_at);
+        sim.turns_until("the hub to hold B, C and D", || hub.faces_up() == 3);
+        assert_eq!(hub.route_faces(), 3, "the router holds the three faces");
+        let at_b = hearing(&b, KEY);
+        let at_c = hearing(&c, KEY);
+        sim.turns_to_rest();
+        let node = |id: u8| SessionZid::from([id; 4]);
+        let addressed = |payload: &[u8], id: u8| {
+            hub.publish_on_wire_all(
+                KEY,
+                &WireKey::literal(),
+                payload,
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_target_peer(node(id)),
+            )
+            .expect("a put the router carries");
+        };
+        put(&hub, KEY, b"all");
+        sim.turns_until("B and C to hear the put to every node", || {
+            !heard(&at_b).is_empty() && !heard(&at_c).is_empty()
+        });
+        addressed(b"to-c", 0xc3);
+        addressed(b"to-d", 0xd4);
+        addressed(b"to-b", 0xb2);
+        sim.turns_until("B and C to hear the puts addressed to them", || {
+            heard(&at_b).len() == 2 && heard(&at_c).len() == 2
+        });
+        let filter = |id: u8| {
+            let filter = hub
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    KEY,
+                    &WireKey::literal(),
+                    Some(InterestAsk {
+                        mapping_id: 0,
+                        suffix: Some(KEY),
+                        aggregate: false,
+                    }),
+                    false,
+                    None,
+                )
+                .expect("the hub declares the filter")
+                .id;
+            wz_capi_port::SessionApi::address_write_filter(&*hub, filter, node(id))
+                .expect("the hub addresses the filter");
+            filter
+        };
+        let to_c = filter(0xc3);
+        let to_d = filter(0xd4);
+        sim.turns_until("the filter addressed to C to read C's subscriber", || {
+            !hub.write_filter_active(to_c)
+        });
+        sim.turns_to_rest();
+        assert!(
+            hub.write_filter_active(to_d),
+            "the filter addressed to D matches nothing: D declared nothing"
+        );
+        let options = PublishOptions::put().with_locality(Locality::Remote);
+        for (filter, payload) in [(to_c, b"row-c"), (to_d, b"row-d")] {
+            assert!(
+                matches!(
+                    hub.publish_filtered(filter, payload, FilteredWrite::Options(&options)),
+                    FilteredPut::Sent(Ok(_))
+                ),
+                "the write is handed to the router"
+            );
+        }
+        sim.turns_until("C to hear its publisher's write", || {
+            heard(&at_c).len() == 3
+        });
+        sim.turns_to_rest();
+        assert_eq!(heard(&at_b), [b"all".to_vec(), b"to-b".to_vec()]);
+        assert_eq!(
+            heard(&at_c),
+            [b"all".to_vec(), b"to-c".to_vec(), b"row-c".to_vec()]
+        );
+    });
+}
+
 /// How many puts B sends while the hub's face to C has no room, and the bytes of each: more than
 /// the face's link takes into what it owes its stack, so the router holds the rest for C.
 const PUTS: usize = 96;

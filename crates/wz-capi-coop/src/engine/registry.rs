@@ -1291,8 +1291,8 @@ impl<'a> Peers<'a> {
     }
 
     /// These peers as the router answers for them (`router_role::RoutedMatches`): the faces' peers
-    /// declare to the router once it speaks for the session. No face is then any node's, as the
-    /// router answers for the other nodes together.
+    /// declare to the router once it speaks for the session, and the router answers for the other
+    /// nodes together and for each one node a filter is addressed to.
     #[cfg(feature = "router")]
     pub(super) fn routed(self, routed: &'a super::router_role::RoutedMatches) -> Self {
         Self {
@@ -1326,7 +1326,12 @@ impl PeerDeclarations for Peers<'_> {
     fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool {
         #[cfg(test)]
         self.looks.set(self.looks.get() + 1);
-        #[cfg(feature = "router")]
+        // Once the router speaks for the session it answers for the one node too.
+        #[cfg(all(feature = "router", feature = "publish-target"))]
+        if let Some(routed) = self.routed {
+            return routed.declares_at(plane, key, node);
+        }
+        #[cfg(all(feature = "router", not(feature = "publish-target")))]
         if self.routed.is_some() {
             return false;
         }

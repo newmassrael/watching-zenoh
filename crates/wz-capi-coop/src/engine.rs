@@ -14288,7 +14288,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // sent (`Self::put_on_faces`).
         #[cfg(feature = "router")]
         if let (true, Answer::Through(keyexpr), PutBy::Options(opts)) = (remote, answer, put.by) {
-            if let Err(error) = self.route_own_put(keyexpr, put.payload, put.shm, opts) {
+            // A node the put's options name is the one it goes to; otherwise its publisher's.
+            #[cfg(feature = "publish-target")]
+            let node = opts.target_peer.or_else(|| self.row_node(put.filter()));
+            if let Err(error) = self.route_own_put(
+                keyexpr,
+                put.payload,
+                put.shm,
+                opts,
+                #[cfg(feature = "publish-target")]
+                node,
+            ) {
                 return FilteredPut::Sent(Err(error));
             }
         }
@@ -14591,6 +14601,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             links: row.links(),
             node: row.node(),
         }
+    }
+
+    /// The one node write filter `filter`'s row is addressed to
+    /// (`wz_capi_port::SessionApi::address_write_filter`), read under a take of its own: `None` for
+    /// a put no publisher made, a filter the tables hold no more, and a row addressed to every
+    /// node. What the router sends a put of that publisher by, which the take that decided the put
+    /// does not hand on.
+    #[cfg(all(feature = "router", feature = "publish-target"))]
+    fn row_node(&self, filter: Option<FilterId>) -> Option<SessionZid> {
+        filter?;
+        let held = self.live()?;
+        Self::filter_row(&held.0, filter).and_then(|row| row.node())
     }
 
     /// The row of write filter `filter`: `None` for a put no publisher made, or a filter the
