@@ -2044,6 +2044,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// Whether the router holds a subscriber of another node that meets `keyexpr`; `None` while
+    /// no router is made.
+    #[cfg(test)]
+    pub(crate) fn router_holds_remote_subscriber(&self, keyexpr: &str) -> Option<bool> {
+        self.router().map(|router| {
+            router.matching(
+                MatchPlane::Subscribers,
+                keyexpr,
+                wz_session_core::locality::Locality::Remote,
+            )
+        })
+    }
+
+    /// How many routers the router's graph of the routers holds, itself among them; `None` while
+    /// no router is made.
+    #[cfg(test)]
+    pub(crate) fn router_routers_known(&self) -> Option<usize> {
+        self.router().map(|router| router.routers_net_node_count())
+    }
+
     /// How many of the session's queryables the router hosts (`Self::host_in_router`); `None`
     /// while no router is made.
     #[cfg(all(test, feature = "queryable"))]
