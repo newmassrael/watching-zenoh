@@ -431,11 +431,15 @@ gossip = [
 # (`threads`). An item of the face or of its engine that the router core has under one of its
 # own features is written where the core states it built that item (`build.rs`), whichever crate
 # of the graph turned the feature on. The router reads a face's Put and Del for the session's
-# subscribers it hosts, as this crate's session reads both in every build.
+# subscribers it hosts, as this crate's session reads both in every build. It holds a clock that
+# stamps (`timestamping`): zenoh's default document enables timestamping for a router
+# (`wz-node-time`'s `TimestampingEnabled::default`), so a router without one would refuse the
+# document it is opened with by default.
 router = [
     "std",
     "threads",
     "listen",
+    "timestamping",
     "dep:wz-router-core",
     "dep:wz-routing-graph",
     "dep:wz-node-time",

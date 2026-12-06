@@ -309,6 +309,11 @@ fn a_router_opened_through_the_c_abi_forwards_between_its_clients() {
 #[test]
 fn a_cooperative_router_asked_to_aggregate_is_refused_and_a_peer_is_not() {
     let aggregation = r#"{ subscribers: ["wz/session-roles/**"] }"#;
+    // SAFETY: a fresh config and session.
+    let (rc, session) = unsafe { open_with(&stated("router", Some(free_port()), None)) };
+    assert_eq!(rc, Z_OK, "CONTROL: the same router without the key opens");
+    // SAFETY: a live session this test opened.
+    unsafe { close_session(session) };
     let mut router = stated("router", Some(free_port()), None);
     router.push(("aggregation", aggregation.to_owned()));
     // SAFETY: a fresh config and session.
