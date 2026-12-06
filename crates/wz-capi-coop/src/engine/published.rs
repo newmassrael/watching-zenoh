@@ -15,11 +15,27 @@
 //! that names it, so a row a list names stands while a reader holds that list. A row is read
 //! shared alone, where it lies apart from every `&mut` of the tables
 //! (`SessionTables::publish_rows_to` asserts it), and only through its latch, which is atomic.
+//!
+//! A reader holds a list for one walk of its rows, no lock taken and no call made inside it, so
+//! the writer spins for a while that grows with the rows a walk reads (`SPINS_A_ROW`). A reader
+//! still there past it has been taken off its core, and the writer, which holds the session's
+//! lock, sleeps on the lists' gate until the last reader of the side leaves and wakes it, instead
+//! of spinning for as long as that reader's thread waits for a core. Left-right's writer
+//! (`left-right` 0.11.5, `src/write.rs` @ `if iter != 20 {`) spins 20 rounds and then yields
+//! its core for every round after, the epochs' lock held, and wakes no one; crossbeam's backoff
+//! (`crossbeam-utils` 0.8.23, `src/backoff.rs` @ `pub fn snooze(&self) {`) yields past 2^6
+//! spins and advises a block past 2^10. Arc-swap's writer does not wait for its readers at all:
+//! it pays each reader's debt on the old value with a count of its own
+//! (`arc-swap` 1.9.5, `src/debt/mod.rs` @ `pub(crate) fn pay_all<T, R>(`), which a list of
+//! addresses has no count to pay with. A yield is no call of the port's (`wz_platform::os`),
+//! whose lock and condition every image has, so the writer sleeps on those.
 
 use core::cell::UnsafeCell;
+use core::ptr::addr_of_mut;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use wz_platform::os;
 use wz_session_core::session_tables::RowsPublished;
 
 /// The most rows a list names: the build's bound of subscribers, to which the tables hold their
@@ -27,15 +43,31 @@ use wz_session_core::session_tables::RowsPublished;
 /// then pins under the session's hold instead (`Reading::rows`).
 const ROWS: usize = wz_session_core::caps::MAX_SUBSCRIPTIONS;
 
+/// The spins a writer waits for a reader of the side it turned the readers from, for each row a
+/// reader's walk reads there and once more for a walk of none, before it sleeps on the gate: a
+/// walk reads a row's key and begins a call on its latch, a few loads and one atomic change, so a
+/// reader on its core leaves well inside these spins.
+const SPINS_A_ROW: usize = 64;
+
 /// The subscribers' rows the session's tables told, kept for readers that do not hold the tables.
-/// Made in place, all of zero bytes ([`Self::init_at`]): an empty list on each side, readers
-/// turned to the first, and a gate that asks something of every peer's message until the tables
-/// tell theirs.
+/// Made in place ([`Self::init_at`]): an empty list on each side, readers turned to the first,
+/// and a key gate that asks something of every peer's message until the tables tell theirs.
 pub(crate) struct PublishedRows<Row> {
     /// The side readers are turned to: `0` the first, `1` the second.
     active: AtomicUsize,
     first: Side<Row>,
     second: Side<Row>,
+    /// Whether the writer sleeps on `gate` until the readers of the side it turned them from
+    /// leave: the last of them to leave reads it and wakes it.
+    asleep: AtomicBool,
+    /// What the writer sleeps under and is woken by ([`Self::wait_off`]).
+    gate: os::Mutex<()>,
+    woken: os::Condvar,
+    /// The spins writers waited for readers, and the times one slept on the gate.
+    #[cfg(test)]
+    spins: AtomicUsize,
+    #[cfg(test)]
+    sleeps: AtomicUsize,
 }
 
 /// One of the two lists, and the count of the readers that hold it.
@@ -63,15 +95,25 @@ unsafe impl<Row> Sync for PublishedRows<Row> {}
 unsafe impl<Row> Send for PublishedRows<Row> {}
 
 impl<Row> PublishedRows<Row> {
-    /// Make the lists at `at`, where they stay.
+    /// Make the lists at `at`, where they stay: the gate's lock and condition are made in place,
+    /// as a kernel's objects are not moved once made.
     ///
     /// # Safety
-    /// `at` is valid for writes of a `Self` and aligned for it.
+    /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
+    /// without being dropped. The lists are not moved from `at` until they are dropped there.
     pub(super) unsafe fn init_at(at: NonNull<Self>) {
-        // SAFETY: the caller's; every field is an atomic word, a word, a raw address or a flag, of
-        // which all zero bytes are a value: readers turned to the first side, no reader, no row
-        // and a gate that asks something of every message.
-        unsafe { at.as_ptr().write_bytes(0, 1) };
+        let at = at.as_ptr();
+        // SAFETY: the caller's. Every field but the gate's lock and condition is an atomic word, a
+        // word, a raw address or a flag, of which all zero bytes are a value: readers turned to
+        // the first side, no reader, no row, no writer asleep and a key gate that asks something
+        // of every message; the lock and the condition are then made where they stay.
+        unsafe {
+            at.write_bytes(0, 1);
+            os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).gate)), |gate| {
+                gate.write(())
+            });
+            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).woken)));
+        }
     }
 
     /// The handle the tables tell these lists through, which names them where they stay.
@@ -88,10 +130,45 @@ impl<Row> PublishedRows<Row> {
             // A writer that turned the readers away from this side before the count was taken
             // may be writing it: counted, the reader looks again, and leaves it.
             if self.active.load(Ordering::SeqCst) == at {
-                return Reading { side };
+                return Reading { lists: self, side };
             }
-            side.readers.fetch_sub(1, Ordering::Release);
+            self.leave(side);
         }
+    }
+
+    /// Count a reader off `side`. The last to leave wakes a writer asleep for it: the count and
+    /// the flag are read in the one order of every `SeqCst` access, after the writer set the flag
+    /// and before it reads the count, so either the writer reads no reader left or this reads it
+    /// asleep, and wakes it under the gate it went to sleep under.
+    fn leave(&self, side: &Side<Row>) {
+        if side.readers.fetch_sub(1, Ordering::SeqCst) == 1 && self.asleep.load(Ordering::SeqCst) {
+            let _gate = self.gate.lock();
+            self.woken.notify_all();
+        }
+    }
+
+    /// Return once no reader is counted on `side`: spun for `SPINS_A_ROW` a row of the `rows`
+    /// a reader's walk reads, then asleep on the gate until the last reader leaves
+    /// ([`Self::leave`]).
+    fn wait_off(&self, side: &Side<Row>, rows: usize) {
+        let spins = SPINS_A_ROW.saturating_mul(rows.saturating_add(1));
+        for _ in 0..spins {
+            if side.readers.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            #[cfg(test)]
+            self.spins.fetch_add(1, Ordering::Relaxed);
+            core::hint::spin_loop();
+        }
+        let mut gate = self.gate.lock();
+        self.asleep.store(true, Ordering::SeqCst);
+        while side.readers.load(Ordering::SeqCst) != 0 {
+            #[cfg(test)]
+            self.sleeps.fetch_add(1, Ordering::Relaxed);
+            gate = self.woken.wait(gate);
+        }
+        self.asleep.store(false, Ordering::SeqCst);
+        drop(gate);
     }
 
     fn side(&self, at: usize) -> &Side<Row> {
@@ -111,12 +188,12 @@ impl<Row> PublishedRows<Row> {
         // SAFETY: no reader holds the list the readers are not turned to: the last change waited
         // until none was left on it, and a reader that counted itself on it since finds the
         // readers turned away and leaves it unread.
-        change(unsafe { &mut *self.side(other).list.get() });
+        let written = unsafe { &mut *self.side(other).list.get() };
+        change(written);
+        let rows = written.len;
         self.active.store(other, Ordering::SeqCst);
         let old = self.side(at);
-        while old.readers.load(Ordering::SeqCst) != 0 {
-            core::hint::spin_loop();
-        }
+        self.wait_off(old, rows);
         // SAFETY: the readers are turned to the other side and none is left on this one, so no
         // reader holds it until the next change turns them back.
         change(unsafe { &mut *old.list.get() });
@@ -161,6 +238,7 @@ impl<Row> RowList<Row> {
 /// A hold of the list the readers were turned to as it was taken: the rows it names stand while
 /// it is held.
 pub(super) struct Reading<'a, Row> {
+    lists: &'a PublishedRows<Row>,
     side: &'a Side<Row>,
 }
 
@@ -194,7 +272,7 @@ impl<Row> Reading<'_, Row> {
 
 impl<Row> Drop for Reading<'_, Row> {
     fn drop(&mut self) {
-        self.side.readers.fetch_sub(1, Ordering::Release);
+        self.lists.leave(self.side);
     }
 }
 
@@ -348,5 +426,60 @@ mod tests {
         });
         assert!(withdrawn.load(Ordering::SeqCst));
         assert_eq!(found(&lists), Some(std::vec![]));
+    }
+
+    /// A writer that a reading still holds back past its spins sleeps on the gate: it spins
+    /// `SPINS_A_ROW` for each row of the list it wrote and once more, no further however long the
+    /// reading is held, and goes on once the reading is let go of, whose drop wakes it. The CONTROL
+    /// is a change no reading holds back, which neither spins nor sleeps. Red on a writer that spins
+    /// for as long as a reading is held, or on a drop that does not wake a writer asleep (the
+    /// writer then never returns).
+    #[test]
+    fn a_writer_held_back_by_a_stalled_reading_sleeps_until_it_is_let_go_of() {
+        use std::sync::atomic::AtomicBool;
+        use std::time::{Duration, Instant};
+        let lists = lists();
+        let row = &5u32;
+        lists.told().written(4, NonNull::from(row));
+        let waited = || {
+            (
+                lists.spins.load(Ordering::SeqCst),
+                lists.sleeps.load(Ordering::SeqCst),
+            )
+        };
+        assert_eq!(
+            waited(),
+            (0, 0),
+            "CONTROL: a change no reading holds back waits for nothing"
+        );
+        let reading = lists.read();
+        let written = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let (lists, written) = (&*lists, &written);
+            scope.spawn(move || {
+                lists.told().written(6, NonNull::from(row));
+                written.store(true, Ordering::SeqCst);
+            });
+            let stalled = Instant::now() + Duration::from_secs(10);
+            while waited().1 == 0 && Instant::now() < stalled {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(
+                !written.load(Ordering::SeqCst),
+                "the writer went on while a reading held the list it writes second"
+            );
+            let (spins, sleeps) = waited();
+            assert_eq!(
+                spins,
+                SPINS_A_ROW * 3,
+                "the writer spins for the two rows of its list and once more, then stops"
+            );
+            assert!(sleeps >= 1, "the writer sleeps on the gate");
+            drop(reading);
+        });
+        assert!(written.load(Ordering::SeqCst));
+        assert!(!lists.asleep.load(Ordering::SeqCst));
+        assert_eq!(found(&lists), Some(std::vec![(4, 5), (6, 5)]));
     }
 }
