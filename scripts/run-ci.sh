@@ -29993,6 +29993,13 @@ layer_e18_zenoh_family_conformance() {
     _runci_guarded_test "Layer E18 (differential, the cooperative engine's peer link)" 2 \
         cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
         --test zenoh_unicast || return 1
+    # The same package at the edges of two peers' exchanges: a mebibyte in fragments, a slow
+    # subscriber under Block and under Drop, a get's timeout and its four consolidation modes, and a
+    # get in flight across a close of either session, each held to what two upstream peers do.
+    # 4 = the file's tests.
+    _runci_guarded_test "Layer E18 (differential, the cooperative engine's edges)" 4 \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_edges || return 1
     _runci_guarded_test "Layer E18 (differential, zenoh-buffers)" 5 \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_buffers || return 1
