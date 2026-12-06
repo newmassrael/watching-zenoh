@@ -438,6 +438,39 @@ where
             None
         }
     }
+
+    // With no handshake under way, the port's work is the next connection on the listener's
+    // queue, which the wait above finds; a handshake is stepped by each accept, at every step,
+    // so its request and its deadline are read on time.
+    fn asked_when_ready(&self) -> bool {
+        self.idle() && self.has_room() && stream_asked_when_ready(&*self.listener)
+    }
+
+    // An accept begins the handshake of the connection it took.
+    fn accept_may_start_work(&self) -> bool {
+        true
+    }
+
+    // The listener's wait is the port's while no request is under way (`Self::input_wait`).
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        self.idle() && self.has_room() && self.listener.waits_for_room()
+    }
+}
+
+/// Whether the stream listener under a `ws/` port is asked for a connection once its wait found
+/// it ready (`StreamListen::asked_when_ready`): always, in a build that links no listener with
+/// work of its own (`secure-stream`).
+fn stream_asked_when_ready<L: StreamListen + ?Sized>(listener: &L) -> bool {
+    #[cfg(feature = "secure-stream")]
+    {
+        listener.asked_when_ready()
+    }
+    #[cfg(not(feature = "secure-stream"))]
+    {
+        let _ = listener;
+        true
+    }
 }
 
 /// The links of the stack `S` and WebSocket links beside them, over the connections `O` opens: a
@@ -645,6 +678,11 @@ where
 
     fn lend_groups(&mut self, groups: N::Groups) {
         self.links.lend_groups(groups);
+    }
+
+    #[cfg(feature = "quic")]
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        self.links.wake_on_progress(waker);
     }
 
     fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {

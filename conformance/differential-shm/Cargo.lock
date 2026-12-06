@@ -2247,6 +2247,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sce-contract-observer"
+version = "0.1.0"
+
+[[package]]
 name = "sce-decimal"
 version = "0.1.0"
 
@@ -2280,6 +2284,7 @@ dependencies = [
  "heapless",
  "log",
  "portable-atomic",
+ "sce-contract-observer",
  "sce-json-text",
  "sce-portable-bytes",
  "thiserror",
@@ -3586,9 +3591,28 @@ name = "wz-auth"
 version = "0.1.0"
 dependencies = [
  "hmac",
+ "rand 0.8.8",
+ "rsa",
  "sce-forge-runtime",
  "sha3",
  "wz-session-core",
+]
+
+[[package]]
+name = "wz-capi-coop"
+version = "0.1.0"
+dependencies = [
+ "portable-atomic",
+ "sce-forge-runtime",
+ "wz-capi-port",
+ "wz-host-sync",
+ "wz-node-time",
+ "wz-platform",
+ "wz-runtime-coop",
+ "wz-runtime-core",
+ "wz-session-core",
+ "wz-session-mcu",
+ "wz-shm-host",
 ]
 
 [[package]]
@@ -3600,20 +3624,20 @@ dependencies = [
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
+ "wz-ext-pubsub",
  "wz-open-plan",
  "wz-platform",
  "wz-routing-graph",
  "wz-runtime-core",
  "wz-runtime-tokio",
  "wz-session-core",
+ "wz-shm-host",
 ]
 
 [[package]]
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
- "wz-host-sync",
- "wz-node-time",
  "wz-platform",
  "wz-session-core",
 ]
@@ -3743,13 +3767,21 @@ dependencies = [
 name = "wz-router-core"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "foldhash 0.1.5",
+ "getrandom 0.2.17",
  "hashbrown 0.15.5",
  "log",
+ "parking_lot",
+ "sce-forge-runtime",
  "siphasher",
+ "tracing",
+ "wz-access-control",
  "wz-admin",
  "wz-codecs",
+ "wz-node-time",
  "wz-routing-graph",
+ "wz-runtime-core",
  "wz-session-core",
 ]
 
@@ -3766,6 +3798,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-runtime-coop"
+version = "0.1.0"
+dependencies = [
+ "critical-section",
+ "portable-atomic",
+ "portable-atomic-util",
+ "sce-portable-bytes",
+ "wz-heap",
+ "wz-host-sync",
+ "wz-runtime-core",
+ "wz-session-core",
+ "wz-shm-host",
+]
+
+[[package]]
 name = "wz-runtime-core"
 version = "0.1.0"
 
@@ -3774,7 +3821,6 @@ name = "wz-runtime-tokio"
 version = "0.1.0"
 dependencies = [
  "allocator-api2",
- "arc-swap",
  "bytes",
  "futures-util",
  "getrandom 0.2.17",
@@ -3785,9 +3831,9 @@ dependencies = [
  "portable-atomic",
  "quinn",
  "rand 0.8.8",
- "rsa",
  "rustls-pemfile",
  "sce-forge-runtime",
+ "sce-portable-bytes",
  "sce-rust-runtime",
  "socket2 0.6.5",
  "tokio",
@@ -3809,12 +3855,10 @@ dependencies = [
  "wz-routing-graph",
  "wz-runtime-core",
  "wz-session-core",
+ "wz-shm-host",
  "wz-storage",
  "wz-tls-pem",
  "x509-parser",
- "zenoh-core 1.10.2",
- "zenoh-result 1.10.2",
- "zenoh-shm 1.10.2",
  "zeroize",
 ]
 
@@ -3842,6 +3886,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-session-mcu"
+version = "0.1.0"
+dependencies = [
+ "heapless",
+ "wz-admin",
+ "wz-runtime-coop",
+ "wz-runtime-core",
+ "wz-session-core",
+ "wz-workload",
+]
+
+[[package]]
+name = "wz-shm-host"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "wz-ext-pubsub",
+ "wz-session-core",
+ "zenoh-core 1.10.2",
+ "zenoh-result 1.10.2",
+ "zenoh-shm 1.10.2",
+]
+
+[[package]]
 name = "wz-storage"
 version = "0.1.0"
 dependencies = [
@@ -3854,6 +3922,13 @@ name = "wz-tls-pem"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+]
+
+[[package]]
+name = "wz-workload"
+version = "0.1.0"
+dependencies = [
+ "libm",
 ]
 
 [[package]]
@@ -3899,10 +3974,14 @@ dependencies = [
  "tokio",
  "tracing",
  "uhlc",
+ "wz-capi-coop",
  "wz-capi-core",
  "wz-capi-port",
+ "wz-open-plan",
+ "wz-platform",
  "wz-runtime-tokio",
  "wz-session-core",
+ "wz-shm-host",
  "zenoh-buffers 1.10.2",
  "zenoh-codec 1.10.2",
  "zenoh-collections 1.10.2",

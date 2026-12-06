@@ -101,8 +101,8 @@ feature-sets = [
 [dependencies]
 wz-runtime-tokio = { path = "../wz-runtime-tokio", optional = true, default-features = false }
 # §5.26 REST -> zenoh HTTP/1.1 bridge (rest-http-bridge). AP-only; pulled only
-# by the rest-http-bridge feature. It carries its own wz-runtime-tokio feature
-# set; the facade also forwards them below so wz::runtime_tokio composes.
+# by the rest-http-bridge feature. It serves a session of the Rust API that the
+# program opens, and names no engine for it.
 wz-rest = { path = "../wz-rest", optional = true }
 # §5.27 api-compat-pico — the zenoh-pico-compatible C ABI (cdylib+rlib), on its own
 # cooperative engine (`os-host`) and not on the facade, which only re-exports it as
@@ -1287,6 +1287,9 @@ api-compat-rust = [
 # that turns on `api-compat-rust` too runs the tokio engine, which that feature's `open-policies`
 # door names; a program that must run on the cooperative one reads `zenoh::FEATURES`.
 zenoh-engine-coop = ["dep:zenoh", "zenoh/engine-coop"]
+# Upstream's `unstable` on the zenoh crate `zenoh_family` re-exports, for a program that reads that
+# crate's unstable surface (`info().locators()`); it selects no crate of the family by itself.
+zenoh-unstable = ["zenoh?/unstable"]
 # R311y498 — api-compat-c BUILT (slice 1: upstream's own z_put.c links and runs
 # against the wz cdylib). Pulls the wz-capi-c cdylib and the tokio runtime it
 # wraps, rather than the no-op `= []` facade it was — the

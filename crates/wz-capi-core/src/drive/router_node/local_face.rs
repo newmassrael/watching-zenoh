@@ -37,7 +37,7 @@ use wz_session_core::reply::ReplyRegistry;
 use wz_session_core::reply_acceptance::{ReplyAcceptance, ReplyKeyExpr};
 use wz_session_core::reply_sink::{BoxedReplySink, ConsolidatingSink, ReplyRef};
 
-use crate::caller_span::CallerSpan;
+use wz_platform::caller_span::CallerSpan;
 
 /// What a liveliness subscriber of the face is called with, on the face's thread.
 pub type LivelinessHandler = Box<dyn for<'a> FnMut(LivelinessSample<'a>) + Send + 'static>;
