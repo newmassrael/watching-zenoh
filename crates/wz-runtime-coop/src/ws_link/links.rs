@@ -443,9 +443,22 @@ where
     // queue, which the wait above finds; a handshake is stepped by each accept, at every step,
     // so its request and its deadline are read on time.
     fn asked_when_ready(&self) -> bool {
-        self.idle()
-            && self.has_room()
-            && crate::stream_link::listener_asked_when_ready(&*self.listener)
+        self.idle() && self.has_room() && stream_asked_when_ready(&*self.listener)
+    }
+}
+
+/// Whether the stream listener under a `ws/` port is asked for a connection once its wait found
+/// it ready (`StreamListen::asked_when_ready`): always, in a build that links no listener with
+/// work of its own (`secure-stream`).
+fn stream_asked_when_ready<L: StreamListen + ?Sized>(listener: &L) -> bool {
+    #[cfg(feature = "secure-stream")]
+    {
+        listener.asked_when_ready()
+    }
+    #[cfg(not(feature = "secure-stream"))]
+    {
+        let _ = listener;
+        true
     }
 }
 

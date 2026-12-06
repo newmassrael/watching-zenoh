@@ -494,21 +494,6 @@ pub trait StreamListen {
     }
 }
 
-/// Whether `listener` is asked for a connection once its wait found it ready
-/// ([`StreamListen::asked_when_ready`]): always, in a build that links no listener with work of
-/// its own (`secure-stream`).
-pub(crate) fn listener_asked_when_ready<L: StreamListen + ?Sized>(listener: &L) -> bool {
-    #[cfg(feature = "secure-stream")]
-    {
-        listener.asked_when_ready()
-    }
-    #[cfg(not(feature = "secure-stream"))]
-    {
-        let _ = listener;
-        true
-    }
-}
-
 /// A boxed listener is a listener, so a provider that wraps the one a [`StreamDial::listen`] hands
 /// back (a secure channel's handshake runs between the accept and the link) names it by trait and
 /// not by the platform's own type.
