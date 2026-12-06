@@ -2670,7 +2670,7 @@ pub(super) mod test_faces {
         let delivery = OwnGetDelivery {
             abi: core::marker::PhantomData,
             // SAFETY: the plane's field is after the delivery's, so the delivery is dropped first.
-            #[cfg(feature = "queryable")]
+            #[cfg(feature = "local-queryable")]
             plane: unsafe { plane.share() },
             counts: DispatchCounts::default(),
         };

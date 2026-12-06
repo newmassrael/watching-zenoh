@@ -2092,7 +2092,7 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
         abi: core::marker::PhantomData,
         // SAFETY: the delivery is dropped before the plane wherever both are held: in
         // the session's state, which holds the plane in a field after it.
-        #[cfg(feature = "queryable")]
+        #[cfg(feature = "local-queryable")]
         plane: unsafe { plane.share() },
         #[cfg(test)]
         counts: registry::DispatchCounts::default(),
@@ -7127,13 +7127,13 @@ impl<S: PortSample> SubscriberCall<S> {
 /// What the session's dispatch hands what a row of its tables matched to: the queryables' plane,
 /// where a query of the session's own get notes the call it begins on a queryable's row for the
 /// get to make once the session's lock is let go (`QueryPlane::arrive_own`). The read hands each
-/// record of a link out itself, so this is all a dispatch delivers to, and a build without
-/// queryables keeps nothing in it. The session's state holds it and each dispatch borrows it, so
+/// record of a link out itself, so this is all a dispatch delivers to, and a build whose own gets
+/// ask none of its queryables (no `local-queryable`) keeps nothing in it. The session's state holds it and each dispatch borrows it, so
 /// no row keeps a reference to the plane.
 pub(crate) struct OwnGetDelivery<Abi: EngineCallbacks> {
     /// The callbacks of the engine the plane's queries are handed to.
     abi: core::marker::PhantomData<fn() -> Abi>,
-    #[cfg(feature = "queryable")]
+    #[cfg(feature = "local-queryable")]
     plane: PlacedRef<QueryPlane<Abi>>,
     /// What the tests count of the dispatches that borrow the delivery.
     #[cfg(test)]
@@ -7173,9 +7173,12 @@ impl<Abi: EngineCallbacks>
     ) {
         // A read that steps its one link itself hands each query of the link to the queryables
         // (`queries`), so only the session's own get is asked here, which hands the calls its
-        // queryables begin its own view.
+        // queryables begin its own view; a build whose own gets ask none of them asks none.
+        #[cfg(feature = "local-queryable")]
         cx.plane
             .arrive_own(|| QueryableCall::begin(row.row()), query);
+        #[cfg(not(feature = "local-queryable"))]
+        let _ = (cx, row, query);
     }
 }
 
