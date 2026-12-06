@@ -27621,7 +27621,8 @@ layer_e7s_router_hat_data_plane_scaling() {
 # SCE Mesh's Zenoh binding (SCE_MESH.md section 20) asks its client for four things: subscribe to
 # keys, subscribe to presence, declare presence, put. SCE publishes the kit a client must pass
 # (`sce_rust_mesh::conformance`, behind its `conformance` feature), and `wz-mesh-client` is this
-# repository's client: a session of wz's Rust API behind the `ZenohClient` trait. The
+# repository's client: a session of wz's Rust API on the cooperative engine behind the
+# `ZenohClient` trait. The
 # kit's functions run against a real `--router-hat` router, so the claim that this client does what
 # upstream's does is a test and not a sentence.
 #
@@ -27637,13 +27638,15 @@ layer_e7s_router_hat_data_plane_scaling() {
 # red: presence history switched off fails the four kit tests, and a put sent as `Drop` fails the
 # congestion one. One more holds the session-end notice alone: a client whose router is killed is
 # told, and the put after it is refused for good rather than left to a session dialling again.
+# And one holds the engine: `zenoh::FEATURES` names the cooperative engine and not the tokio one,
+# because a build that turned both on would run the tokio one under every test above.
 #
 # The build is the demo as a router WITH the liveliness plane (`routing-token-tables`), which the
 # binding's readiness rides on. It is not E7s's build: E7s measures a router and must not carry a
 # feature that changes what it measures. Every test fn name carries `wz_router_hat_`, because the
 # default Layer E sweep skips by the TEST name (`--skip wz_router`) and not by the file's, so the
-# `--skip` leaves all fourteen to this lane. The count guard is 14 so that a dropped `#[ignore]`
-# (selecting none) or a renamed test reddens. The last two hold what a client relies on without
+# `--skip` leaves all fifteen to this lane. The count guard is 15 so that a dropped `#[ignore]`
+# (selecting none) or a renamed test reddens. Two more hold what a client relies on without
 # asking: a subscriber that stopped reading does not stop the router serving the faces that have
 # nothing to do with it (`Block` puts, and `Drop` puts as the control). With the router's credit
 # stage switched off the `Block` one fails (the live subscriber waited 10.0 s and received 280
@@ -27651,7 +27654,7 @@ layer_e7s_router_hat_data_plane_scaling() {
 layer_e7m_wz_mesh_client_conformance() {
     (cd crates && cargo build -p wz-ap-demo --no-default-features --features preset-ap-client,router-hat-router,routing-token-tables --quiet) || return 1
     wz_test_args wz-integration-tests wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does
-    _runci_guarded_test "E7m wz mesh client conformance" 14 \
+    _runci_guarded_test "E7m wz mesh client conformance" 15 \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 --quiet || return 1
 }

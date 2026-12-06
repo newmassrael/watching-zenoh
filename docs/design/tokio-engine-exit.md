@@ -961,6 +961,11 @@ folds no plugin record (`crates/wz-zenoh/src/api/runtime_admin.rs` @
 `plugins` keys through `wz-zenoh`'s internal door, the test moves onto the bridge's own session
 and the dev edge goes; that is (b).
 
+`wz-mesh-client` opens its own session, so its manifest names the cooperative engine, and so does
+`wz-integration-tests`' line for the zenoh crate that Layer E7m and the zenohd REST leg open their
+sessions from. The zenoh crate runs the tokio engine where a build turns both on, so E7m holds what
+its build resolved (`zenoh::FEATURES`), not what the manifests say.
+
 ### 3.8 T7, what `wz-zenoh`'s cooperative arm does not carry yet
 
 This is read off the cooperative `SessionApi` arm (`crates/wz-zenoh/src/api/session.rs`, `impl` for
