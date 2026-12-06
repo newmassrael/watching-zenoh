@@ -129,6 +129,24 @@ R1 can start now: `routing_region` names no engine type and no seam. `route_cach
 `linkstate_routes` hold the engine's locks (section 1.2, item 6), so they move with the lock seam, in R2. R2 and R3 can run beside each other; R4 needs
 both; R5 needs R1 to R4. R6 needs only R5's types, so it can be written against R5's branch.
 
+R7's read gate is zenoh's behaviour (parity), read against zenoh 1.10.2. A face whose messages fill
+what the router holds for a destination with no room (`EgressBudget`) is not read until the router
+lets it go (`RouterInbound::read_gate`); on this engine `CoopEngine::gate_face` holds the face back,
+its walk serving the face's own time (`ReadInput::Serve`) and taking none of its input. zenoh holds
+the source back by blocking: a message that may not be dropped waits for the destination's pipeline
+up to `wait_before_close` (`io/zenoh-transport/src/common/pipeline.rs:901`, `:910`; 5 s by
+default, `commons/zenoh-config/src/defaults.rs:298`) on the thread that read it, inside the source
+link's read loop (`io/zenoh-transport/src/unicast/universal/link.rs:519-528`), so the source link is
+not read meanwhile. Its lease is judged apart from the read: a task of its own marks the link timed
+out when no batch was read for a lease (`link.rs:549-570`), and the read loop closes the link once
+it looks again (`:531`). The router core bounds the hold as the blocked send is bounded: a
+destination that took none of its oldest held message within `wait_before_close` is closed at the
+router's tick, and the faces it gated are let go
+(`crates/wz-router-core/src/router_forward/egress.rs:1160-1207`, `sweep_egress`). So under the
+defaults (5 s against a 10 s lease) the source face outlives the hold in both; where
+`wait_before_close` is set past the lease, the source face's lease ends it in both, this engine at
+the face's own time while it is held back, zenoh when its read loop looks again.
+
 ## 4. Open questions
 
 - **Where the inbound trait lives.** The router core is the natural home (the router is its only
