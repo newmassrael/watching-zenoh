@@ -85,7 +85,9 @@
 # PICO_C_PROGRAM_OUT=<path> builds the program to <path> and does not run it, on Linux and
 # macOS: for a caller that runs it itself, with arguments (scripts/app-plane-oracle.sh). The
 # header tree of the library's arm is left beside it, as <dir>/pico-arm-include-<name>, so
-# that caller can compile other programs against the same arm.
+# that caller can compile other programs against the same arm, and so is a copy of the library it
+# links (<dir>/libwz_capi_pico.so, .dylib on macOS): the next build replaces the one in the target
+# directory, and where that directory is stays this script's.
 
 set -u
 
@@ -336,7 +338,15 @@ if [ "$compiled" != PASS ]; then
 fi
 
 if [ -n "$out_exe" ]; then
-    say "pico-program-probe on ${os} (${compiler}): ${what}: built ${exe} against ${lib_dir}"
+    lib_file=libwz_capi_pico.so
+    if [ "$os" = macOS ]; then
+        lib_file=libwz_capi_pico.dylib
+    fi
+    if ! cp "$lib_dir/$lib_file" "$temp/"; then
+        say "pico-program-probe on ${os} (${compiler}): ${what}: the library did not copy beside the program NOT-MEASURED"
+        exit 1
+    fi
+    say "pico-program-probe on ${os} (${compiler}): ${what}: built ${exe} against ${lib_dir}, the library copied beside it"
     exit 0
 fi
 
