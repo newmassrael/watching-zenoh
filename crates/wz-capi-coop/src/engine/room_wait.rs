@@ -32,13 +32,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ends the send as `to_reader` answers it, the session kept whatever its expiry policy.
     ///
     /// Where other threads send, the send waits in the line of each face it waits on
-    /// (`LinkRooms::waiting_on`) from its first wait to its end, and each wait is a look of a tick
-    /// at most (`Self::look_for_room`). A pass passes over a face a wait ahead of the send's own
-    /// stands on (`Self::passes_over`), as one with no room: the room a waiting send is owed is
-    /// not taken by one that came after it. A send passed over on every face it waits on waits a
-    /// tick for the line to move, its wait spent or not, as the generation ahead of it leaves by its
-    /// own sends or expiries; the pass with the wait spent asks only the faces it is served on,
-    /// and the send ends once it is passed over on none.
+    /// (`LinkRooms::waiting_on`) from its first wait until its wait is spent, and each wait is a
+    /// look of a tick at most (`Self::look_for_room`). A pass passes over a face a wait ahead of
+    /// the send's own stands on (`Self::passes_over`), as one with no room: the room a waiting
+    /// send is owed is not taken by one that came after it. A send passed over on every face it
+    /// waits on waits a tick for the line to move, as the generation ahead of it leaves by its own
+    /// sends or expiries. Once its wait is spent the send is counted out of every line at once
+    /// (`WaitingOnSet::leave_every_line`) and its last pass asks each face as a send in no line:
+    /// its expiry is settled at its deadline whether or not the line ahead of it moved.
     pub(super) fn until_room<O>(
         &self,
         mark: u64,
@@ -68,9 +69,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 None => 0,
             };
-            #[cfg(not(wz_behind_waiters))]
-            let behind = 0_usize;
-            if no_room.is_empty() || (spent && behind == 0) {
+            if no_room.is_empty() || spent {
                 return out;
             }
             if self.reads_here() {
@@ -106,10 +105,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .owing_waits(&core.0.session.faces);
             drop(core);
             let left_us = deadline.saturating_sub(now_us);
-            // Passed over on every face it waits on, or with its wait spent on any, the send waits a
-            // tick for the line to move: a look at a link that has room would find it at once.
+            // Passed over on every face it waits on, the send waits a tick for the line to move: a
+            // look at a link that has room would find it at once.
             #[cfg(wz_behind_waiters)]
-            if behind == no_room.len() || (spent && behind > 0) {
+            if behind == no_room.len() {
                 sleep_ms(u32::try_from(ROOM_LOOK_MS).unwrap_or(1));
             } else if left_us > 0 {
                 self.look_for_room(&no_room, &owing, left_us);
@@ -128,6 +127,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .write_owed_now(&core.0.session.faces);
             spent = core.0.now_us() >= deadline;
             drop(core);
+            // A send whose wait is spent is owed no room any more, and holds no send behind it.
+            #[cfg(wz_behind_waiters)]
+            if let Some(waiting) = again.as_mut().filter(|_| spent) {
+                waiting.leave_every_line();
+            }
             #[cfg(not(wz_behind_waiters))]
             {
                 again = Some(Again { faces: no_room });
@@ -141,15 +145,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.rooms.line_of(at)
     }
 
+    /// A send's place in the line of the face at place `at`, as a test stands one there: counted
+    /// in until it is dropped, as the wait of a send whose thread does not move.
+    #[cfg(all(test, wz_behind_waiters))]
+    pub(crate) fn waits_in_line(&self, at: usize) -> WaitingOnSet<'_, L::Waits> {
+        let mut set = DroppedOn::none(0);
+        set.insert(at);
+        self.rooms.waiting_on(&set)
+    }
+
     /// Whether a pass of a send that may not be dropped passes over the face at place `at` for
     /// another send's wait ahead of it there, standing in the faces' lines as `again` says
     /// (`LinkRooms::behind`): the face is then one it found no room on. Where no other thread
-    /// sends, no send waits beside it.
+    /// sends, no send waits beside it. The session's reader is passed over on no face: it waits
+    /// for nothing and stands in no line (`Self::until_room`), and the room its links lack is
+    /// made by reads of peers that may wait for its own.
     #[inline(always)]
     pub(super) fn passes_over(&self, at: usize, again: Option<&Again>) -> bool {
         #[cfg(wz_behind_waiters)]
         {
-            let behind = self.rooms.behind(at, again.map(|again| &again.line));
+            let behind =
+                self.rooms.behind(at, again.map(|again| &again.line)) && !self.reads_here();
             #[cfg(test)]
             if behind {
                 self.takes

@@ -1661,6 +1661,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
+/// One pass of a plan's write (`CoopEngine::write_plan`), as every send that may not be dropped
+/// passes (`CoopEngine::until_room`): what it asks each face's link and where it stands in the
+/// faces' lines.
+#[cfg(wz_plans)]
+#[derive(Clone, Copy)]
+struct PlanPass<'a> {
+    /// Whether the plan's wait for room is spent.
+    spent: bool,
+    /// What the passes before it found, its places in the faces' lines among it; `None` on the
+    /// first.
+    again: Option<&'a Again>,
+}
+
+#[cfg(wz_plans)]
+impl PlanPass<'_> {
+    /// How the pass asks a link for room: once and with no wait, the wait spent or not.
+    const fn room_ask(self) -> RoomAsk {
+        if self.spent {
+            RoomAsk::Spent
+        } else {
+            RoomAsk::Tries
+        }
+    }
+}
+
 /// What a pass over a plan's faces left to write (`CoopEngine::write_pass`).
 #[cfg(wz_plans)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10194,29 +10219,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn write_plan(&self, slot: &PlanSlot<'_>, own: Option<&dyn SendTo<C, SinkOf<L>>>) {
         self.until_room(
             0,
-            |spent, again, no_room| self.write_legs(slot, own, spent, again, no_room),
+            |spent, again, no_room| self.write_legs(slot, own, PlanPass { spent, again }, no_room),
             |()| (),
         );
     }
 
-    /// One pass of `Self::write_plan`: write the plan's legs until each is written or every leg
-    /// left stepped aside for want of room, their faces put in `no_room`, each link asked for
-    /// room as `spent` says and each face judged in its line as `again` says
+    /// One pass of `Self::write_plan`, `pass`: write the plan's legs until each is written or
+    /// every leg left stepped aside for want of room, their faces put in `no_room`
     /// (`Self::write_leg_on`).
     #[cfg(wz_plans)]
     fn write_legs(
         &self,
         slot: &PlanSlot<'_>,
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
-        spent: bool,
-        again: Option<&Again>,
+        pass: PlanPass<'_>,
         no_room: &mut DroppedOn,
     ) {
         loop {
             // The faces of this pass alone: a leg that had no room in a pass before may have been
             // written since.
             let mut aside = DroppedOn::none(0);
-            match self.write_pass(slot, own, spent, again, &mut aside) {
+            match self.write_pass(slot, own, pass, &mut aside) {
                 LegsLeft::None => return,
                 LegsLeft::NoRoom => {
                     *no_room = aside;
@@ -10224,7 +10247,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 LegsLeft::Held(at) => {
                     if let Some(face) = self.direct.get(at) {
-                        let _ = self.write_leg(face, at, slot, own, spent, again, true);
+                        let _ = self.write_leg(face, at, slot, own, pass, true);
                     }
                 }
                 LegsLeft::NotAtTurn => {
@@ -10237,17 +10260,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Write each leg of the plan in `slot` whose face is at its turn and whose send place is free
-    /// now, its link asked for room as `spent` says (`Self::write_leg_on`): what is left, the
-    /// place of each face whose link had no room put in `no_room`. A face whose place another
-    /// sender holds is waited for before one whose link had no room, which is waited for before a
-    /// turn.
+    /// now, by the pass `pass` (`Self::write_leg_on`): what is left, the place of each face whose
+    /// link had no room put in `no_room`. A face whose place another sender holds is waited for
+    /// before one whose link had no room, which is waited for before a turn.
     #[cfg(wz_plans)]
     fn write_pass(
         &self,
         slot: &PlanSlot<'_>,
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
-        spent: bool,
-        again: Option<&Again>,
+        pass: PlanPass<'_>,
         no_room: &mut DroppedOn,
     ) -> LegsLeft {
         let mut left = LegsLeft::None;
@@ -10265,7 +10286,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 continue;
             }
-            match self.write_leg(face, at, slot, own, spent, again, false) {
+            match self.write_leg(face, at, slot, own, pass, false) {
                 LegWrite::Written => {}
                 LegWrite::Held => {
                     if !matches!(left, LegsLeft::Held(_)) {
@@ -10295,21 +10316,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Write the leg of the plan in `slot` to `face`, the face at place `at`, under its send place,
-    /// its link asked for room as `spent` says and the face judged in its line as `again` says
-    /// (`Self::write_leg_on`): the place tried, or waited for only that face's sender where
-    /// `wait`. What it came to: a leg its link had no room for steps aside and is written by the
-    /// plan's next pass.
+    /// by the pass `pass` (`Self::write_leg_on`): the place tried, or waited for only that face's
+    /// sender where `wait`. What it came to: a leg its link had no room for steps aside and is
+    /// written by the plan's next pass.
     #[cfg(wz_plans)]
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn write_leg(
         &self,
         face: &DirectFace<L, C, Abi>,
         at: usize,
         slot: &PlanSlot<'_>,
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
-        spent: bool,
-        again: Option<&Again>,
+        pass: PlanPass<'_>,
         wait: bool,
     ) -> LegWrite {
         // SAFETY: the leg reaches the send part only as the link's actions or the group's send
@@ -10327,7 +10345,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Lend::Lent(send) => Some(send),
         };
         let tx = send.as_mut().and_then(|send| send.tx());
-        let stopped = self.write_leg_on(face, at, slot, tx.as_deref(), own, spent, again);
+        let stopped = self.write_leg_on(face, at, slot, tx.as_deref(), own, pass);
         drop(send);
         // A leg written, or one that stepped aside for want of room, passed the face's turn on.
         self.plans.ring();
@@ -10345,15 +10363,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// being held: a wait under it would hold up the read of the face, which takes the place to
     /// answer its peer. An entry the link has no room for is left in the leg with every later one,
     /// the leg stepping aside (`FaceLegs::step_aside`), and the write answers `true`: the writer
-    /// waits for room with the place let go of and writes the rest (`Self::write_plan`). Once that wait is
-    /// `spent`, the link is asked once more (`RoomAsk::Spent`) and an entry with no room is its
-    /// message's congestion past its wait, which the session's `tx-expiry-keeps-session` policy
-    /// settles. A face another send's wait for its room stands ahead of the plan's on
-    /// (`Self::passes_over`, as `again` says) is a face with no room for the whole leg, which
-    /// steps aside and passes the face's turn on, so no plan behind it in the face's turns waits
-    /// on the line too.
+    /// waits for room with the place let go of and writes the rest (`Self::write_plan`). Once
+    /// that wait is spent (`PlanPass::spent`), the link is asked once more (`RoomAsk::Spent`)
+    /// and an entry with no room is its message's congestion past its wait, which the session's
+    /// `tx-expiry-keeps-session` policy settles. A face another send's wait for its room stands
+    /// ahead of the plan's on (`Self::passes_over`, as `PlanPass::again` says) is a face with no
+    /// room for the whole leg, which steps aside and passes the face's turn on, so no plan behind
+    /// it in the face's turns waits on the line too.
     #[cfg(wz_plans)]
-    #[allow(clippy::too_many_arguments)]
     fn write_leg_on(
         &self,
         face: &DirectFace<L, C, Abi>,
@@ -10361,8 +10378,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         slot: &PlanSlot<'_>,
         tx: Option<&RowTx<L, C>>,
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
-        spent: bool,
-        again: Option<&Again>,
+        pass: PlanPass<'_>,
     ) -> bool {
         #[cfg(feature = "group")]
         if let Some(group) = tx.and_then(RowTx::group) {
@@ -10404,14 +10420,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.takes.refuse_own_at.load(Ordering::Relaxed) == at.wrapping_add(1);
             #[cfg(not(test))]
             let refused_by_test = false;
-            let before = wire.actions.set_room_ask(if spent {
-                RoomAsk::Spent
-            } else {
-                RoomAsk::Tries
-            });
+            let before = wire.actions.set_room_ask(pass.room_ask());
             let (refused, stopped) = if refused_by_test {
                 (None, 0)
-            } else if self.passes_over(at, again) {
+            } else if self.passes_over(at, pass.again) {
                 (None, leg.entries)
             } else {
                 write_entries(slot.plan(), leg.entries, &wire.actions, noted)

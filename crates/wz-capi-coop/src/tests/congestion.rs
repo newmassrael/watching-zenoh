@@ -1741,6 +1741,154 @@ mod stalled_link {
         });
     }
 
+    /// A blocking publish of `publisher` on its stalled link's key.
+    fn blocking_on_stall(
+        publisher: &EngineHold<IpEngine>,
+        payload: &'static [u8],
+    ) -> Result<usize, FanoutError> {
+        publisher.publish_on_wire_all(
+            "demo/stall",
+            &WireKey::literal(),
+            payload,
+            &publish(CongestionControl::Block),
+        )
+    }
+
+    /// Wait, out of the real time up to `bound`, until the send `send` on `publisher` makes
+    /// a pass that stands back from a face past `from` such passes, or ends.
+    fn next_pass_or_end<T>(
+        publisher: &EngineHold<IpEngine>,
+        send: &std::thread::JoinHandle<T>,
+        from: usize,
+        bound: std::time::Instant,
+    ) {
+        while !send.is_finished()
+            && publisher
+                .takes
+                .passed_behind
+                .load(std::sync::atomic::Ordering::SeqCst)
+                <= from
+            && std::time::Instant::now() < bound
+        {
+            std::thread::yield_now();
+        }
+    }
+
+    /// A blocking publish behind a line that does not move, the send ahead of it one whose thread
+    /// never goes on, stands back until its wait is spent and then, its link full, returns as an
+    /// expiry within a tick of the session's clock of its deadline, counted out of the line: the
+    /// line ahead of a send holds it no longer than its own wait. The clock moves a tick for each
+    /// pass it makes from a tick short of its deadline, as a clock of the world moves while it
+    /// sleeps. CONTROL: the link is full (a blocking publish expired on it), and the publish stood
+    /// back. Turned red by a send whose wait is spent waiting on for the line ahead of it to move
+    /// (`CoopEngine::until_room`: it returns only once the line ahead is let go of, ticks past its
+    /// deadline), or one left counted in the line.
+    #[test]
+    fn a_blocking_publish_behind_a_line_that_does_not_move_expires_at_its_deadline() {
+        let tick_us = crate::engine::ROOM_LOOK_MS * 1_000;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let config = CoopConfig {
+                zid: config_zid(0xbe),
+                tx_queue: keeping(zenohs()),
+                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                ..sim.config()
+            };
+            let wait_us = CLOSE_WAIT_US.min(config.lease_ms.saturating_mul(1_000));
+            let publisher = sim.open_ip(config);
+            sim.rest(&publisher);
+            sim.withhold_room(STAND_IN_AT);
+            let full = (0..FILL_AT_MOST)
+                .any(|_| blocking_on_stall(&publisher, b"fill") == Err(FanoutError::Expired));
+            assert!(
+                full,
+                "CONTROL: a blocking publish found the link full and expired"
+            );
+            let ahead = publisher.waits_in_line(0);
+            let ahead_alone = counted_line(&publisher);
+            let passes = || {
+                publisher
+                    .takes
+                    .passed_behind
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            };
+            let before = passes();
+            let clock = sim.clock();
+            let send = {
+                let behind = EngineHold::clone(&publisher);
+                let clock = clock.clone();
+                std::thread::spawn(move || {
+                    let started = clock.now_us();
+                    let answer = blocking_on_stall(&behind, b"later");
+                    (answer, clock.now_us() - started)
+                })
+            };
+            let bound = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            // Its second pass follows the start of its wait: its deadline is set.
+            next_pass_or_end(&publisher, &send, before, bound);
+            next_pass_or_end(&publisher, &send, before + 1, bound);
+            assert!(
+                !send.is_finished() && passes() >= before + 2,
+                "CONTROL: the publish stood back behind the line"
+            );
+            clock.0.fetch_add(
+                wait_us.saturating_sub(tick_us),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+            for _ in 0..4 {
+                let from = passes();
+                next_pass_or_end(&publisher, &send, from, bound);
+                if send.is_finished() {
+                    break;
+                }
+                clock
+                    .0
+                    .fetch_add(tick_us, std::sync::atomic::Ordering::SeqCst);
+            }
+            let ended_behind_the_line = send.is_finished();
+            let line_left = publisher.line_of(0);
+            drop(ahead);
+            while !send.is_finished() && std::time::Instant::now() < bound {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(
+                send.is_finished(),
+                "the publish returned once the line moved"
+            );
+            let (answer, took_us) = send.join().expect("the publish's thread ends");
+            assert!(
+                ended_behind_the_line,
+                "the publish waited past its deadline for the line ahead of it"
+            );
+            assert_eq!(
+                answer,
+                Err(FanoutError::Expired),
+                "its want of room on the full link is its expiry"
+            );
+            assert!(
+                (wait_us..=wait_us + tick_us).contains(&took_us),
+                "the publish returned after {took_us} us, not within a tick of its {wait_us} us"
+            );
+            assert_eq!(
+                (line_left.0, line_left.1),
+                ahead_alone,
+                "the expired publish left the line, the one ahead of it kept"
+            );
+            assert_eq!(
+                counted_line(&publisher),
+                (0, 0),
+                "no send is left in the line"
+            );
+        });
+    }
+
+    /// The counts of the generations of the line of the publisher's face at place 0.
+    fn counted_line(publisher: &EngineHold<IpEngine>) -> (LineCount, LineCount) {
+        let (first, second, _) = publisher.line_of(0);
+        (first, second)
+    }
+
     /// The droppable publish, which ran inside the blocking one's wait (CONTROL).
     fn ran_beside(dropped: Option<Dropped>) -> Dropped {
         dropped.expect("CONTROL: the droppable publish ran while the blocking one waited for room")

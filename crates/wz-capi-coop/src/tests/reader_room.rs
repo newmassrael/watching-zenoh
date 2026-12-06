@@ -328,3 +328,112 @@ fn two_sessions_whose_readers_fill_each_others_links_are_each_refused_for_room()
         mutual_fill(seed, false);
     });
 }
+
+/// A callback's blocking put on a face where a send of the program's thread waits in line behind
+/// another is not held back by the line: the reader stands in no line and is passed over on no
+/// face, so the put is sent as it is with no send waiting and reaches the peer. The program's
+/// send stays behind the line until the send ahead of it has gone, and is sent then. The wait is
+/// long and the link has room throughout, so only the line holds the program's send. CONTROL: the
+/// program's send stood back in the generation after the one ahead. Turned red by a reader passed
+/// over for the line (`CoopEngine::passes_over`: the callback's put refused for room on a link
+/// that has it), or a program's send that leaves the line before the send ahead of it.
+#[cfg(wz_behind_waiters)]
+#[test]
+fn a_callbacks_blocking_put_is_not_held_back_by_a_faces_line() {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let publisher = sim.open_ip(CoopConfig {
+            zid: config_zid(0xbe),
+            lease_ms: 60_000,
+            tx_queue: TxQueueConf {
+                wait_before_close_us: 30_000_000,
+                ..queue(true)
+            },
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        let declares_before = peer.seen(|seen| seen.declares);
+        let answers = answering(&publisher, "demo/ask", "demo/answer", u8::MAX);
+        sim.reads_until(&publisher, "the peer to see the subscriber", || {
+            peer.seen(|seen| seen.declares) > declares_before
+        });
+        sim.rest(&publisher);
+        let ahead = publisher.waits_in_line(0);
+        let passes = || publisher.takes.passed_behind.load(Ordering::SeqCst);
+        let before = passes();
+        let app = {
+            let behind = EngineHold::clone(&publisher);
+            std::thread::spawn(move || {
+                behind.publish_on_wire_all("demo/app", &WireKey::literal(), b"app", &blocking())
+            })
+        };
+        let bound = Instant::now() + Duration::from_secs(30);
+        // Its second pass follows its first wait, which counts it in the line.
+        while !app.is_finished() && passes() < before + 2 && Instant::now() < bound {
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            publisher.line_of(0),
+            (1, 1, false),
+            "CONTROL: the program's send stands in the generation after the one ahead"
+        );
+        peer.send(Command::PushBatch("demo/ask", 1));
+        sim.reads_until(&publisher, "the sample handed to the callback", || {
+            answers.lock().unwrap().heard.len() == 1
+        });
+        let still_behind = !app.is_finished();
+        drop(ahead);
+        while !app.is_finished() && Instant::now() < bound {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            app.is_finished(),
+            "the program's send returned once the line moved"
+        );
+        let app_answer = app.join().expect("the program's thread ends");
+        sim.rest(&publisher);
+        let heard = |key: &str| -> Vec<Vec<u8>> {
+            peer.seen(|seen| {
+                seen.samples
+                    .iter()
+                    .filter(|(heard, _)| heard == key)
+                    .map(|(_, payload)| payload.clone())
+                    .collect()
+            })
+        };
+        let answers = answers.lock().unwrap();
+        assert!(
+            answers.refused.is_empty(),
+            "the callback's put was refused beside the line: {:?}",
+            answers.refused
+        );
+        assert_eq!(
+            answers.sent,
+            vec![vec![1]],
+            "the callback's put was answered as sent"
+        );
+        assert_eq!(
+            heard("demo/answer"),
+            answers.sent,
+            "the callback's put reached the peer"
+        );
+        assert!(
+            still_behind,
+            "the program's send left the line before the send ahead of it"
+        );
+        assert!(
+            app_answer.is_ok(),
+            "the program's send failed once served: {app_answer:?}"
+        );
+        assert_eq!(
+            heard("demo/app"),
+            vec![b"app".to_vec()],
+            "the program's send reached the peer once"
+        );
+        let (first, second, _) = publisher.line_of(0);
+        assert_eq!((first, second), (0, 0), "no send is left in the line");
+    });
+}

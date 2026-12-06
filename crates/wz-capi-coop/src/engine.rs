@@ -4134,7 +4134,8 @@ pub(crate) const LINE_SENDS: LineCount = LineCount::MAX;
 /// the served one has gone, by its send, its expiry or the session's end in whatever order, when
 /// the other is served. So a send that came later never takes the room a waiting one is owed, and
 /// none waits past more than the one generation before its own, which never takes a send in while
-/// another waits behind it.
+/// another waits behind it, nor past its own wait, at whose end it leaves every line
+/// (`WaitingOnSet::leave_every_line`).
 #[cfg(wz_behind_waiters)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FaceLine {
@@ -4286,6 +4287,14 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
         rooms.leave(&mut self.again.line, Some(no_room));
         rooms.join(&mut self.again.line, no_room);
         self.again.faces = *no_room;
+    }
+
+    /// Its wait spent: counted out of the line of every face it waits on at once, so the
+    /// generation it counted in moves on without it, and in no line after (`Line::lined`), passed
+    /// over on no face.
+    pub(crate) fn leave_every_line(&mut self) {
+        lock(&self.rooms.rooms).leave(&mut self.again.line, None);
+        self.again.line.lined = false;
     }
 
     /// How many faces of `set` the send is passed over on for a wait ahead of it
