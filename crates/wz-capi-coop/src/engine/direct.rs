@@ -3773,6 +3773,11 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// a link it holds. Beside `places_first`, in room the row's alignment leaves.
     #[cfg(feature = "router")]
     routed: AtomicBool,
+    /// What the link of a face the router holds counted, kept as the look that lost the link let
+    /// go of it, for the router's retiring of the face after the look (`CoopFace::message_reading`):
+    /// the row holds no link by then. Cleared when the router is handed the row's next link.
+    #[cfg(all(feature = "router", wz_router_resource_snapshot))]
+    last_reading: std::sync::Mutex<Option<wz_session_core::resource_snapshot::BuildMessageReading>>,
     /// Where the session of the link placed in the row lies, its actions with the link's state
     /// and the session's kernel they hold, from its placing until the parts that hold its wire go
     /// (`PlacedActions`): the row holds them, so a link made after the open takes no cell of the
@@ -4109,6 +4114,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         &self.routed
     }
 
+    /// Keep `reading`, what the row's link counted, as the look that lost it lets go of it
+    /// (`Self::last_reading`).
+    #[cfg(all(feature = "router", wz_router_resource_snapshot))]
+    pub(super) fn keep_reading(
+        &self,
+        reading: wz_session_core::resource_snapshot::BuildMessageReading,
+    ) {
+        *self.kept_reading_slot() = Some(reading);
+    }
+
+    /// What the row's last link counted, kept as the look that lost it let go of it, `None` while
+    /// the router holds the row's link or none was kept.
+    #[cfg(all(feature = "router", wz_router_resource_snapshot))]
+    pub(super) fn kept_reading(
+        &self,
+    ) -> Option<wz_session_core::resource_snapshot::BuildMessageReading> {
+        self.kept_reading_slot().clone()
+    }
+
+    /// Forget what the row's last link counted, as the router is handed its next.
+    #[cfg(all(feature = "router", wz_router_resource_snapshot))]
+    pub(super) fn forget_reading(&self) {
+        *self.kept_reading_slot() = None;
+    }
+
+    #[cfg(all(feature = "router", wz_router_resource_snapshot))]
+    fn kept_reading_slot(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<wz_session_core::resource_snapshot::BuildMessageReading>>
+    {
+        self.last_reading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The face's read slot, held until the guard drops; `None`, without waiting, while another
     /// holds it. Made under any of the session's locks.
     #[inline]
@@ -4208,6 +4248,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).places_first).write(AtomicBool::new(false));
             #[cfg(feature = "router")]
             addr_of_mut!((*at).routed).write(AtomicBool::new(false));
+            #[cfg(all(feature = "router", wz_router_resource_snapshot))]
+            addr_of_mut!((*at).last_reading).write(std::sync::Mutex::new(None));
             addr_of_mut!((*at).session).write(RowRoom::empty());
             #[cfg(wz_face_joins)]
             {
@@ -4342,6 +4384,8 @@ fn print_the_fields_of_a_face_row() {
     fields.push(("places_first", offset_of!(Row, places_first)));
     #[cfg(feature = "router")]
     fields.push(("routed", offset_of!(Row, routed)));
+    #[cfg(all(feature = "router", wz_router_resource_snapshot))]
+    fields.push(("last_reading", offset_of!(Row, last_reading)));
     #[cfg(wz_face_places)]
     fields.push(("up_at_take", offset_of!(Row, up_at_take)));
     #[cfg(wz_plans)]
@@ -4767,6 +4811,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         // The lost link's chains end with it.
         self.slot.rx_mut().end_link_chains();
+        // The router retires a face it holds after this look, with the link gone: what the link
+        // counted is kept for that retiring.
+        #[cfg(all(feature = "router", wz_router_resource_snapshot))]
+        if self.face.routed().load(Ordering::Relaxed) {
+            if let Some(records) = records_of(self.slot) {
+                self.face.keep_reading(records.actions.message_reading());
+            }
+        }
         // A link that joined another face leaves that face's links, and was no face of its own.
         #[cfg(wz_face_joins)]
         if self.face.joined() {

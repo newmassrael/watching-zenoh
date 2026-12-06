@@ -370,11 +370,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         let _ = self.read(|actions| charge(&actions.tx.stats));
     }
 
-    // A face whose link is gone has nothing left the router can read of what it counted.
+    // A face whose link went is read as what the link counted, kept as the look that lost it let
+    // go of it (`DirectFace::keep_reading`): the router retires the face after that look.
     #[cfg(wz_router_resource_snapshot)]
     fn message_reading(&self) -> wz_session_core::resource_snapshot::BuildMessageReading {
-        self.read(|actions| actions.message_reading())
-            .unwrap_or_default()
+        self.face().kept_reading().unwrap_or_else(|| {
+            self.read(|actions| actions.message_reading())
+                .unwrap_or_default()
+        })
     }
 
     #[cfg(wz_router_transport_shm)]
@@ -559,6 +562,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// What the router's faces counted, read as a reader of its messages reads it
+    /// (`RouterMessagesView::reading`); `None` while no router is made.
+    #[cfg(all(test, wz_router_resource_snapshot))]
+    pub(crate) fn router_reading(
+        &self,
+    ) -> Option<wz_session_core::resource_snapshot::BuildMessageReading> {
+        self.router().map(|router| router.messages_view().reading())
+    }
+
+    /// The router's tick, which writes its tables; `false` while no router is made.
+    #[cfg(test)]
+    pub(crate) fn router_tick(&self) -> bool {
+        self.router().map(RouterInbound::tick).is_some()
+    }
+
+    /// Run `f` holding the send place of the face whose link's peer is `zid`; `false` where no face
+    /// holds a link to that peer.
+    #[cfg(test)]
+    pub(crate) fn with_place_of_peer(&self, zid: &[u8], f: impl FnOnce() + Send) -> bool {
+        let peer = wz_routing_graph::Zid::from_slice(zid);
+        let Some(face) = self.turned().find(|face| {
+            face.lend_actions(|actions| actions.peer_zid())
+                .flatten()
+                .is_some_and(|at| wz_routing_graph::Zid::from_slice(&at) == peer)
+        }) else {
+            return false;
+        };
+        face.lend_actions(|_| f()).is_some()
+    }
+
     /// Have the router hold `face`'s link while it is `up`, and let go of it once it is not, or
     /// once the look `brought_up` another link in the face's row: called by the holder of the
     /// face's read slot with nothing else of the session held, as a look carries out what it came
@@ -579,6 +612,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             routed.store(false, Ordering::Relaxed);
         }
         if up && !routed.load(Ordering::Relaxed) {
+            #[cfg(wz_router_resource_snapshot)]
+            face.forget_reading();
             RouterInbound::register(router, id, &CoopFace::of(face));
             routed.store(true, Ordering::Relaxed);
         }

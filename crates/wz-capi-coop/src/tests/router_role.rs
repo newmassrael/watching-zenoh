@@ -242,3 +242,114 @@ fn a_router_build_refuses_more_than_one_link_to_a_peer() {
         "more than one link to a peer is refused"
     );
 }
+
+/// A reading of what the router's faces counted holds nothing of the router's tables while it waits
+/// for a face's send place: the router's tick, which writes the tables, runs while a reading waits
+/// for the place of the hub's face to C, which another thread holds. That the reading waits until
+/// that place is let go of is the control. Turned red by a reading that holds the tables while it
+/// reads the faces (`RouterMessagesView::reading`).
+#[cfg(wz_router_resource_snapshot)]
+#[test]
+fn a_reading_of_the_routers_faces_holds_no_table_while_it_waits_for_a_face() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    const BOUND: Duration = Duration::from_secs(5);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let _b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        sim.turns_to_rest();
+        let c_zid = wz_capi_port::SessionApi::zid(&*c);
+        let hub: &IpEngine = &hub;
+        std::thread::scope(|threads| {
+            let (held, place_held) = channel();
+            let (release, released) = channel::<()>();
+            let holder = threads.spawn(move || {
+                hub.with_place_of_peer(&c_zid, move || {
+                    let _ = held.send(());
+                    let _ = released.recv();
+                })
+            });
+            place_held
+                .recv_timeout(BOUND)
+                .expect("CONTROL: the hub's face to C is found and its place held");
+            let (read, reading) = channel();
+            let reader = threads.spawn(move || {
+                let _ = read.send(hub.router_reading());
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            let waited = reading.try_recv().is_err();
+            let (ticked, tick) = channel();
+            let ticker = threads.spawn(move || {
+                let _ = ticked.send(hub.router_tick());
+            });
+            let tick = tick.recv_timeout(BOUND);
+            let _ = release.send(());
+            assert!(holder.join().expect("the holder ends"), "a face to C");
+            let read = reading.recv_timeout(BOUND);
+            reader.join().expect("the reader ends");
+            ticker.join().expect("the ticker ends");
+            assert!(
+                waited,
+                "CONTROL: the reading waits for the place of the face to C"
+            );
+            assert!(
+                matches!(read, Ok(Some(_))),
+                "the reading ends once the place is let go of"
+            );
+            assert_eq!(
+                tick,
+                Ok(true),
+                "the router's tick ran while a reading waited for a face"
+            );
+        });
+    });
+}
+
+/// What a face's link counted stays in the router's reading once the link goes and the router
+/// retires the face: the reading after B closed is no less than before. That the reading counted
+/// B's puts while B was up is the control. Turned red by a face whose link went that is read as
+/// having counted nothing when it is retired (`CoopFace::message_reading`,
+/// `DirectFace::keep_reading`).
+#[cfg(wz_router_resource_snapshot)]
+#[test]
+fn a_face_whose_link_went_keeps_its_count_in_the_routers_reading() {
+    use wz_capi_port::SessionDrive;
+
+    const SENT: u64 = 3;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        let heard = hearing(&c, KEY);
+        sim.turns_to_rest();
+        let counted = || hub.router_reading().expect("a router").messages;
+        let before_puts = counted();
+        for n in 0..SENT {
+            put(&b, KEY, &n.to_be_bytes());
+        }
+        sim.turns_until("C to hear B's puts", || {
+            heard.lock().unwrap().len() == usize::try_from(SENT).expect("a count")
+        });
+        let before = counted();
+        assert!(
+            before >= before_puts + SENT,
+            "CONTROL: the router counted B's puts ({before_puts} then {before})"
+        );
+        SessionDrive::close(&*b);
+        sim.turns_until("the hub to let go of B", || hub.faces_up() == 1);
+        sim.turns_to_rest();
+        let after = counted();
+        assert!(
+            after >= before,
+            "B's count is kept as the router retires its face ({before} then {after})"
+        );
+    });
+}

@@ -822,10 +822,11 @@ transport-stats = ["wz-session-core/transport-stats", "wz-session-mcu/transport-
 # session's links and the sessions of its groups counted, those up and those let go of, as one
 # reading that only grows. Off, which
 # is pico's build (pico has no snapshot), no link counts and the engine answers `None`, as the
-# port's provided answer does.
+# port's provided answer does. With `router`, the router's reading of its faces too.
 resource-snapshot = [
     "wz-session-core/resource-snapshot",
     "wz-runtime-coop/resource-snapshot",
+    "wz-router-core?/resource-snapshot",
 ]
 # The declaration watch (`wz_capi_port::SessionApi::declare_decl_watch`): what the peers of the session's links
 # declare and retract, told to a watch with the session's other deliveries, outside its lock. The

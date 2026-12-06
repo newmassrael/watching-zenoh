@@ -2376,17 +2376,25 @@ impl<F: FaceIo, L: RouterEngine> RouterMessagesView<F, L>
 where
     Tables<F, L>: Send + Sync,
 {
-    /// The count of every face's receive path. Taken from one reading of the tables, in which a
-    /// face's removal and the retiring of its count are one change, so a face that goes down in
-    /// the middle is counted once.
+    /// The count of every face's receive path. The retired counts and the faces are taken from
+    /// one reading of the tables, in which a face's removal and the retiring of its count are one
+    /// change; each face is then read with the tables let go of, as a face's reading may wait for
+    /// its link's send place, which an engine's thread takes before the tables. A face that goes
+    /// down in the middle is counted once: retired after the reading, it is read through its
+    /// handle, which answers what its link counted (`FaceIo::message_reading`).
     pub fn reading(&self) -> wz_session_core::resource_snapshot::BuildMessageReading {
-        let tables = self.tables.read();
-        tables.receive_ledger.total(
-            tables
-                .faces
-                .values()
-                .map(|face| face.runtime.actions.message_reading()),
-        )
+        let (ledger, faces) = {
+            let tables = self.tables.read();
+            (
+                Arc::clone(&tables.receive_ledger),
+                tables
+                    .faces
+                    .values()
+                    .map(|face| Arc::clone(&face.runtime))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        ledger.total(faces.iter().map(|face| face.actions.message_reading()))
     }
 }
 
@@ -2536,22 +2544,29 @@ where
     Tables<F, L>: Send + Sync,
 {
     /// Every link this router holds, primaries and joined links, handed to `f`:
-    /// the one enumeration the close and the status read share.
+    /// the one enumeration the close and the status read share. The links are taken from one
+    /// reading of the tables and handed to `f` with the tables let go of, as a read or an order
+    /// of a link's session may wait for its send place, which an engine's thread takes before the
+    /// tables.
     fn with_links<R>(
         &self,
         f: impl FnOnce(Vec<&dyn wz_session_core::lifecycle_query::SessionTarget>) -> R,
     ) -> R {
-        let tables = self.tables.read();
-        f(tables
-            .faces
-            .values()
-            .map(|face| face.runtime.actions.session_target())
-            .chain(
+        let (faces, joined) = {
+            let tables = self.tables.read();
+            (
                 tables
-                    .joined_links
+                    .faces
                     .values()
-                    .map(|link| link.actions.session_target()),
+                    .map(|face| Arc::clone(&face.runtime))
+                    .collect::<Vec<_>>(),
+                Arc::clone(&tables.joined_links),
             )
+        };
+        f(faces
+            .iter()
+            .map(|face| face.actions.session_target())
+            .chain(joined.values().map(|link| link.actions.session_target()))
             .collect())
     }
 }
