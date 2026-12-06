@@ -50,7 +50,45 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # The nightly run of the lanes whose `cadence` is nightly in scripts/lib/lanes.toml
+  # (see NIGHTLY LANES below). 00:13 UTC is the daily run postsubmit.py plans for the
+  # whole workflow, off the hour that every schedule asks for.
+  schedule:
+    - cron: "13 0 * * *"
   workflow_dispatch:
+
+# NIGHTLY LANES, measured (2026-12-06, the ten newest runs on main that ran jobs,
+# 47633449680 back to 46932458400). A run took 4.9 to 11.3 h for 17 to 24 job-hours: it
+# held 1.5 to 4.6 runners on average, and its last job started 92 to 100 percent of the
+# way into its wall time. The rest of the time its jobs queued behind the account's
+# twenty concurrent jobs, other workflows and repositories holding about 85 percent; no `needs`
+# chain is longer than 49 min and no run was re-run. With the runners shared, the lever
+# this workflow holds is its job-hours, so the four lanes that cost most move to one run
+# a day: C1bzr 270, C1bnl 202, Vmiri 90 and C1cn 81 job-minutes of the 1,356 of run
+# 47452082455, 47 percent. They are judged on main once a day instead of on every push,
+# and every one of them is still judged.
+#
+# What each push still judges of the defect class the lane holds:
+#   C1bzr  a doc link broken in the LARGEST configurations is C1bz's (analyzer-docs);
+#          one broken only in a smaller one waits for the night.
+#   C1cn   non-default code that fails clippy -D warnings at a crate's largest sets is
+#          C1bf's (allfeat-clippy, every target), with the defaults off C1cf's
+#          (defaults-off); a break in one intermediate combination and the census of
+#          tests no leg runs wait for the night.
+#   C1bnl  the feature-only tests compile in C1bf, and the lanes of the session planes,
+#          the transport modes and the feature gates run their own features' tests;
+#          the table's other legs run at night.
+#   Vmiri  the same units' tests run under ASan and TSan (Vasan, Vtsan) and natively
+#          (C1); what only the interpreter sees, an aliasing or provenance breach,
+#          waits for the night.
+#
+# Every job says which run it belongs to, and scripts/lib/lanes_gate.py (CADENCE) holds
+# that to each lane's declared cadence: a push job's `if` holds
+# `github.event_name != 'schedule'`, a nightly job's
+# `(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')`. So the
+# scheduled run runs only the nightly lanes, a push only the others, and a manual
+# dispatch everything. A nightly red is printed on the next push run by the
+# `nightly-verdict` job, so it is seen by whoever reads only the push runs.
 
 # Latest-only, and a run in flight is never cancelled (owner decision,
 # 2026-10-01).
@@ -85,7 +123,9 @@ on:
 # own. That per-commit group is the behaviour this block ends.
 #
 # Grouped by ref rather than globally: a `pull_request` carries a different
-# `github.ref` from a push to main, so neither supersedes the other. A job
+# `github.ref` from a push to main, so neither supersedes the other. And by event:
+# the scheduled run shares main's ref with the pushes, and in their group a push would
+# replace it while it waited, so that on a busy day no night would be judged. A job
 # that ended `cancelled` is read by whether it started
 # (`scripts/lib/hosted_cancelled_kind.py`).
 #
@@ -94,7 +134,7 @@ on:
 # (Hosted runs on main). `scripts/lib/workflow_cache_save_gate.py` (rule 4) holds
 # this block and `platform.yml`'s.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
 
 env:
@@ -151,6 +191,7 @@ env:
 jobs:
   ci:
     name: validate + verify + test
+    if: github.event_name != 'schedule'
     # Ubuntu 22.04 ships gcc 11 + libclang-14 + cmake 3.22 (sufficient
     # for zenoh-pico CMakeLists.txt) + bash 5. Pinning the runner OS
     # version keeps Layer 2 byte-golden output deterministic across
@@ -680,6 +721,7 @@ jobs:
   # minutes. The first hosted run is the measurement.
   capture-shard:
     name: workspace tests, the wz-capture shard (Layer C1cap)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -729,6 +771,7 @@ jobs:
   # says `codegen`. Earlier ledger rounds name it as it was.
   validate-codegen:
     name: validate (Layers A + C0)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1154,6 +1197,7 @@ jobs:
   # job's cold run is measured by the first run that follows this change.
   codegen-verify:
     name: codegen verify (Layers B + B2 + Bc)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1335,6 +1379,7 @@ jobs:
   # `scripts/lib/shard_matrix_binding.py` holds the list to the count.
   verdict-legs:
     name: verdict-leg mutation gate (Layer C0mut, shard ${{ matrix.shard }}/4)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1524,6 +1569,7 @@ jobs:
   # under a handful of feature sets, which is not what overflowed the `ci` disk.
   session-planes:
     name: session-core feature planes (Layers C1c, C1d, C1e, C1f, C1own, C1h)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1690,6 +1736,7 @@ jobs:
   # wz-session-core, so its apt list is that job's baseline pair.
   session-observer:
     name: session-core observer plane (Layer C1g)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1849,6 +1896,7 @@ jobs:
   # the count together.
   nondefault:
     name: non-default feature compile + census (Layer C1cn, shard ${{ matrix.shard }}/8)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -2004,7 +2052,7 @@ jobs:
   nondefault-census-join:
     name: census verdict (Layer C1cn, the join of the census shards)
     needs: nondefault
-    if: always()
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     env:
@@ -2051,6 +2099,7 @@ jobs:
   # their features while everything stays green.
   nondefault-builds:
     name: non-default feature builds (Layer C1cn, the compile gate and the bundles)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -2210,6 +2259,7 @@ jobs:
   # each lands near half the budget.
   defaults-off:
     name: default-off builds (Layer C1cf)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -2319,6 +2369,7 @@ jobs:
   # package here, protobuf-compiler, for the mnemosyne-cli install that arms C0.
   gate-provenance:
     name: gate provenance (Layer C0)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -2450,6 +2501,7 @@ jobs:
   # (`scripts/lib/shard_matrix_binding.py`).
   capability-cost:
     name: capability cost of the C ABI builds (Layer C1cs, shard ${{ matrix.shard }}/2)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -2543,6 +2595,7 @@ jobs:
   # to be set from the first hosted reading.
   pinned-library:
     name: a pinning repository's C library, built by reference (Layer C1pl)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     timeout-minutes: 150
     steps:
@@ -2583,6 +2636,7 @@ jobs:
   # measurement; `timeout-minutes` is a ceiling until then.
   pico-client-only:
     name: pico client-only build against a listener (Layer C1co)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -2647,6 +2701,7 @@ jobs:
   # cache entry, so a run compiles them from nothing.
   pico-i686:
     name: pico C ABI and its crates at 32 bits (Layer C1p32)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -2730,6 +2785,7 @@ jobs:
   # the alarm. The two numbers are one fact (`job_budget_binding.py`), so move that and move this.
   z8-upstream:
     name: upstream's tests against the patched graph (Layer Z8)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -2841,6 +2897,7 @@ jobs:
   # rust-cache key is new and therefore cold.
   dissect:
     name: passive-dissection feature set (Layer C1bn)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -2971,6 +3028,7 @@ jobs:
   # there. The nightly runs that FIND inputs are .github/workflows/fuzz.yml.
   fuzz-regress:
     name: fuzz seeds and reproducers (Layer Fz)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -3015,6 +3073,7 @@ jobs:
   # `timeout-minutes` is a ceiling until then.
   verify-coverage:
     name: line and branch coverage (Layer Vcov)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -3042,6 +3101,7 @@ jobs:
 
   verify-tsan:
     name: ThreadSanitizer over the tests and the C programs (Layer Vtsan)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -3069,6 +3129,7 @@ jobs:
 
   verify-asan:
     name: AddressSanitizer over the tests and the C programs (Layer Vasan)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -3085,6 +3146,7 @@ jobs:
 
   verify-miri:
     name: the arena and lock units under Miri (Layer Vmiri)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -3108,6 +3170,7 @@ jobs:
   # exactly what the sandbox must not see.
   offline-build:
     name: consumer bundles built offline (Layer C1ob)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -3253,6 +3316,7 @@ jobs:
   # `scripts/lib/shard_matrix_binding.py` holds the list to the count.
   nondefault-legs:
     name: non-default test legs (Layer C1bnl, shard ${{ matrix.shard }}/8)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -3407,6 +3471,7 @@ jobs:
   # y296.
   footprint:
     name: codec-footprint Layer F (shard ${{ matrix.shard }}/4)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -3582,6 +3647,7 @@ jobs:
   # same claim: the lane is off by DEFAULT there and selected explicitly here.
   interop:
     name: cross-impl proof lanes (E2 + E5z + E6 + E6b + E6e + E6f + E6g + E6h + E6i + E6j + E7 + E8 + E8t + E9 + E10 + E11 + E12 + E13 + E14 + E15 + C1bp + Z)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -4689,7 +4755,7 @@ jobs:
     # a run artifact interop publishes mid-job, since the cache entry it used to
     # save at its end was evicted before this job, queued behind it, restored.
     needs: [interop]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' }}
     steps:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
@@ -4861,6 +4927,7 @@ jobs:
   # ~GB west-update + SDK download is a one-time cost.
   zephyr-mcu:
     name: Zephyr cooperative profile boot (Layer Qz)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -5183,7 +5250,7 @@ jobs:
     # not take down the Zephyr build with it; the download step then fails, which
     # is the truth (there is no oracle) rather than a stale restore.
     needs: [interop]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' }}
     env:
       # The same pair `zephyr-mcu` pins (see its comment); Layer U requires the
       # two literals to agree.
@@ -5375,6 +5442,7 @@ jobs:
   # is enforced at the Cargo `[target.'cfg(...)']` layer, not by a hosted lane.
   feature-gates:
     name: feature-gate NEG lanes (subsets no other job composes)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -5960,6 +6028,7 @@ jobs:
   # jobs run under, is inside both and leaves the slowest observed run at 46%.
   feature-gates-peel:
     name: feature-gate NEG lanes, the four heaviest (peeled for budget)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -6101,6 +6170,7 @@ jobs:
   # cache, as that one does, so its first run is not cold.
   feature-gates-peel-2:
     name: feature-gate NEG lanes, workspace sets and C ABI legs (peeled for budget)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -6267,6 +6337,7 @@ jobs:
   # built it.
   routing-adminspace:
     name: routing + adminspace lanes (the subsystem feature-gates could not hold)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -6424,6 +6495,7 @@ jobs:
   # runner setup and nothing else of the routing half.
   adminspace-lanes:
     name: adminspace lanes (handlers, no-default-features, config mutate)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -6496,6 +6568,7 @@ jobs:
 
   transport-modes:
     name: transport-MODE lanes (the §5.1 mode axis)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -6775,6 +6848,7 @@ jobs:
 
   isolated-crates:
     name: isolated-crate lanes (what --workspace unification cannot express)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -7000,6 +7074,7 @@ jobs:
   # (0 subsets -> both lanes red).
   tokio-matrices:
     name: wz-runtime-tokio feature matrices (Layers C4c, C4d)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -7115,6 +7190,7 @@ jobs:
   # 1.9 times the slowest shard.
   allfeat-clippy:
     name: every member at its largest feature sets, clippy (Layer C1bf, shard ${{ matrix.shard }}/6)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -7231,6 +7307,7 @@ jobs:
   # wz-tls-record, wz-replay) and run here, on a runner of their own.
   analyzer-crates:
     name: analyzer-crate lanes (capture, command line, decryptor, replay)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -7363,6 +7440,7 @@ jobs:
   # the apt census and the cache classes.
   analyzer-docs:
     name: analyzer-crate docs (Layer C1bz)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -7482,6 +7560,7 @@ jobs:
   # under 1,400 s, judged from the next complete run's jobs API and shard logs.
   reduced-docs:
     name: reduced-configuration docs (Layer C1bzr, shard ${{ matrix.shard }}/16)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -7604,7 +7683,7 @@ jobs:
     needs: reduced-docs
     # `always()`: a shard that went red above the ledger still wrote its file, and a
     # shard that wrote none must fail HERE, by name, rather than skip this job.
-    if: always()
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
@@ -7623,6 +7702,7 @@ jobs:
 
   capi-c-arms:
     name: §5.27 api-compat-c — the ABI arms and the second oracle (C1ce + arms gate)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -8154,6 +8234,7 @@ jobs:
   # and the 626s one at 70%, well over the 30% floor.
   e2e-demo:
     name: demo-spawning router e2e lanes (Layers E3..E6u)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -8349,6 +8430,7 @@ jobs:
   # is the one to read.
   e2e-demo-pico:
     name: demo-spawning pico e2e lane (Layer E)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -8449,6 +8531,7 @@ jobs:
   # step with a build of its own and not a change to the first.
   e2e-router-scale:
     name: router-hat data-plane scaling and the wz mesh client (Layers E7s, E7m)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -8516,6 +8599,7 @@ jobs:
 
   portability:
     name: portability (${{ matrix.os }})
+    if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -8726,6 +8810,51 @@ jobs:
         run: |
           host="$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')"
           python scripts/lib/platform_surface_matrix.py --run "$host"
+
+  # NIGHTLY VERDICT ON THE PUSH RUNS. The nightly lanes (NIGHTLY LANES, at the top) are
+  # judged by the scheduled run, which nobody reading the push runs would open. This job
+  # names every job of the newest finished scheduled run that failed, ran out of time or
+  # was cancelled, as `nightly red: <lane>, run <id>`, in the run's summary and as a
+  # warning annotation, on every push run after it until a night is green again. It does
+  # not fail the push run: the red belongs to the commit the night judged, and its repair
+  # is a round of its own. It reads the Actions API alone: no checkout, no code of the
+  # repository, `actions: read` and nothing else.
+  nightly-verdict:
+    name: the newest nightly run's verdict
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Name every red job of the newest finished scheduled run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          newest="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=schedule&branch=main&status=completed&per_page=1" \
+            --jq '.workflow_runs[0] | select(. != null) | "\(.id) \(.head_sha)"')"
+          if [ -z "$newest" ]; then
+            echo "nightly-verdict: no scheduled run of ci.yml has finished on main yet" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          read -r id sha <<<"$newest"
+          gh api --paginate "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \
+            > "$RUNNER_TEMP/nightly-red.txt"
+          if [ ! -s "$RUNNER_TEMP/nightly-red.txt" ]; then
+            echo "nightly-verdict: run $id (${sha:0:10}) is green" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          while IFS= read -r job; do
+            lane="unnamed"
+            if [[ "$job" =~ Layer\ ([A-Za-z0-9]+) ]]; then
+              lane="${BASH_REMATCH[1]}"
+            fi
+            line="nightly red: $lane, run $id (${sha:0:10}): $job"
+            echo "$line" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=nightly red::$line"
+          done < "$RUNNER_TEMP/nightly-red.txt"
 
   # Open-debt item 945: a manifest change makes every rust-cache saver write a new
   # generation while the previous one stays until `cache-prune.yml` runs, which is
