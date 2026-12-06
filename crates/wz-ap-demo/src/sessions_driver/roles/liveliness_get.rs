@@ -4,37 +4,30 @@
 //! `liveliness_get`: ask which tokens on `key` are alive now, once, and print a
 //! line per token and one when the answer is complete.
 
-use wz::runtime_tokio::session::LivelinessGetOptions;
-
-use crate::sessions_driver::{Ctx, KeyDef, KeyKind, Play, RoleDef};
+use crate::sessions_driver::port::both_engines;
+use crate::sessions_driver::{Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 
 /// How long a `liveliness_get` waits for its answer when the document names no
 /// timeout; the same wait a `get` takes.
 pub(crate) const DEFAULT_TIMEOUT_MS: u64 = 3_000;
 
-pub(crate) static ROLE: RoleDef = RoleDef::played(
+pub(crate) static ROLE: RoleDef = RoleDef::played_by(
     "liveliness_get",
     &[
         KeyDef::required("key", KeyKind::Keyexpr),
         KeyDef::defaulted("timeout_ms", KeyKind::Millis, DEFAULT_TIMEOUT_MS),
     ],
-    play,
+    both_engines!(run),
 );
 
-fn play(ctx: Ctx) -> Play {
-    Box::pin(run(ctx))
-}
-
-async fn run(ctx: Ctx) {
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
     let key = ctx.text("key");
     let (replies, finals) = (ctx.say.clone(), ctx.say.clone());
-    let timeout =
-        u32::try_from(ctx.int("timeout_ms").unwrap_or(DEFAULT_TIMEOUT_MS)).unwrap_or(u32::MAX);
-    let asked = ctx.session.liveliness_get(
-        key.clone(),
-        LivelinessGetOptions::default().with_timeout_ms(timeout),
-        move |reply| replies.line(&format!("reply key={}", reply.keyexpr)),
-        move |_interest_id| finals.line("final"),
+    let asked = ctx.session.ask_tokens(
+        &key,
+        ctx.int("timeout_ms").unwrap_or(DEFAULT_TIMEOUT_MS),
+        move |token| replies.line(&format!("reply key={token}")),
+        move || finals.line("final"),
     );
     match asked {
         Ok(_) => {

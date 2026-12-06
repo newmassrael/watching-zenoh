@@ -225,6 +225,57 @@ fn the_roles_of_two_cooperative_sessions_meet_over_a_real_link() {
     assert_eq!(ticks, 3, "{}", listener.seen.join("\n"));
 }
 
+/// A listening peer that holds a liveliness token and a queryable and a dialling peer that
+/// watches and asks for the tokens and asks through a querier, both on the cooperative engine:
+/// each role says what it did in the tokio run's words. The token goes away with its session, and
+/// the watcher says so.
+#[test]
+fn the_liveliness_and_querier_roles_of_two_cooperative_sessions_meet() {
+    let dir = Dir::new("alive");
+    let listener_doc = dir.write(
+        "listener.json5",
+        r#"{ sessions: [
+            { name: "inbound", mode: "peer", transport: "unicast", zid: "dd51",
+              listen: { endpoints: ["tcp/127.0.0.1:0"] },
+              driver: [
+                { role: "liveliness_token", key: "demo/alive/in" },
+                { role: "answer", key: "demo/q", reply: "pong" },
+              ] } ] }"#,
+    );
+    let mut listener = Node::spawn(&["--sessions", &listener_doc, "--coop-engine"]);
+    let endpoint = listening_on(
+        &listener.expect_line("wz-ap-demo session inbound: READY peer unicast listening on "),
+    );
+    let client_doc = dir.write(
+        "client.json5",
+        &format!(
+            r#"{{ sessions: [
+                {{ name: "out", mode: "peer", transport: "unicast", zid: "dd52",
+                  connect: {{ endpoints: ["{endpoint}"] }},
+                  driver: [
+                    {{ role: "liveliness_subscribe", key: "demo/alive/**", history: true }},
+                    {{ role: "liveliness_get", key: "demo/alive/**", timeout_ms: 5000, after_ms: 1000 }},
+                    {{ role: "query", key: "demo/q", think_ms: 0, count: 2, timeout_ms: 5000, after_ms: 1000 }},
+                  ] }} ] }}"#
+        ),
+    );
+    let mut client = Node::spawn(&["--coop-engine", "--sessions", &client_doc]);
+    client.expect_line("wz-ap-demo session out: READY peer unicast connected to");
+    listener.expect_line("DRIVER liveliness_token declared key=demo/alive/in");
+    client.expect_line("DRIVER liveliness_subscribe declared key=demo/alive/** history=true");
+    client.expect_line("DRIVER liveliness_subscribe sample key=demo/alive/in kind=Put");
+    client.expect_line("DRIVER liveliness_get reply key=demo/alive/in");
+    client.expect_line("DRIVER liveliness_get final");
+    client.expect_line("DRIVER query declared key=demo/q");
+    client.expect_line("DRIVER query reply key=demo/q kind=Put bytes=4");
+    client.expect_line("DRIVER query final n=2");
+    client.expect_line("DRIVER query done key=demo/q count=2");
+    listener.expect_line("DRIVER answer replied key=demo/q bytes=4");
+
+    drop(listener);
+    client.expect_line("DRIVER liveliness_subscribe sample key=demo/alive/in kind=Del");
+}
+
 /// `--check-sessions` with the engine word judges the document for the cooperative engine: a
 /// role only the tokio engine plays is refused by key path, exit 2, a listen on port 0 is not,
 /// and the same document without the word is accepted.

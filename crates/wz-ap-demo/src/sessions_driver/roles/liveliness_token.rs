@@ -7,26 +7,18 @@
 //! lives exactly as long as this task: aborting the task at the session's end
 //! drops the handle, and the drop retracts the token on the wire.
 
-use wz::runtime_tokio::session::LivelinessOptions;
+use crate::sessions_driver::port::both_engines;
+use crate::sessions_driver::{Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 
-use crate::sessions_driver::{Ctx, KeyDef, KeyKind, Play, RoleDef};
-
-pub(crate) static ROLE: RoleDef = RoleDef::played(
+pub(crate) static ROLE: RoleDef = RoleDef::played_by(
     "liveliness_token",
     &[KeyDef::required("key", KeyKind::Keyexpr)],
-    play,
+    both_engines!(run),
 );
 
-fn play(ctx: Ctx) -> Play {
-    Box::pin(run(ctx))
-}
-
-async fn run(ctx: Ctx) {
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
     let key = ctx.text("key");
-    match ctx
-        .session
-        .declare_token(key.clone(), LivelinessOptions::default())
-    {
+    match ctx.session.hold_token(&key) {
         Ok(_held) => {
             ctx.say.line(&format!("declared key={key}"));
             ctx.hold().await;

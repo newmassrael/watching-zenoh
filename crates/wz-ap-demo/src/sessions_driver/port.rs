@@ -7,17 +7,20 @@
 //! cooperative engine (`engine-coop`, `--coop-engine` beside a document flag) plays the roles
 //! written over [`DriverSession`] alone: one body for both engines, instantiated once for each
 //! (`super::Plays`). A role that reaches past the trait into the tokio session's own surface
-//! (a querier, a buffered subscriber, liveliness, a group, the advanced entities, scouting) is
-//! played by the tokio engine only, and a document that asks it of the cooperative one is refused
-//! by key path (`crate::sessions::BuildCapabilities`).
+//! (a buffered subscriber, a group, the advanced entities, scouting) is played by the tokio engine
+//! only, and a document that asks it of the cooperative one is refused by key path
+//! (`crate::sessions::BuildCapabilities`).
 
 use std::any::Any;
 
+use wz::runtime_tokio::declare::LivelinessSampleKind;
 use wz::runtime_tokio::query_sink::AnswerParts;
 use wz::runtime_tokio::reply_sink::ReplyKind;
+use wz::runtime_tokio::runtime_impl::{TokioRuntime, TokioTime};
 use wz::runtime_tokio::sample::SampleKind;
 use wz::runtime_tokio::session::{
-    PublishOptions, QueryOptions, QueryableOptions, SubscribeOptions, TokioSession,
+    LivelinessGetOptions, LivelinessOptions, LivelinessSubscriberOptions, PublishOptions, Querier,
+    QueryOptions, QueryableOptions, SubscribeOptions, TokioSession,
 };
 use wz::runtime_tokio::Reliability;
 
@@ -105,14 +108,82 @@ pub(crate) trait DriverSession: Clone + 'static {
         on_final: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<Held, String>;
 
+    /// A querier a role declared on this session.
+    type Querier: DriverQuerier;
+
+    /// A liveliness token on `key`, alive for as long as it is held.
+    fn hold_token(&self, key: &str) -> Result<Held, String>;
+
+    /// A liveliness subscriber on `key` that hands each token that appears (`Put`) or goes away
+    /// (`Del`) to `on_change`, and first the tokens alive before it when `history` is on.
+    fn watch_tokens(
+        &self,
+        key: &str,
+        history: bool,
+        on_change: impl Fn(&str, SeenKind) + Send + Sync + 'static,
+    ) -> Result<Held, String>;
+
+    /// One liveliness get on `key` that waits at most `timeout_ms`: the key of each token alive
+    /// to `on_token`, and `on_final` once, when the session says no reply follows.
+    fn ask_tokens(
+        &self,
+        key: &str,
+        timeout_ms: u64,
+        on_token: impl Fn(&str) + Send + Sync + 'static,
+        on_final: impl FnOnce() + Send + Sync + 'static,
+    ) -> Result<Held, String>;
+
+    /// A querier on `key` whose gets each wait at most `timeout_ms`.
+    fn querier(&self, key: &str, timeout_ms: u64) -> Result<Self::Querier, String>;
+
     /// The function that plays `def` on this engine, or `None` for a role it does not carry.
     fn play_of(def: &RoleDef) -> Option<fn(Ctx<Self>) -> Play>;
+}
+
+/// A querier as a role written for both engines asks through it: the key and the options are
+/// fixed at its declaration.
+pub(crate) trait DriverQuerier: 'static {
+    /// One get: each reply to `on_reply`, and `on_final` once, when the session says no reply
+    /// follows.
+    fn ask(
+        &self,
+        on_reply: impl Fn(Seen<'_>) + Send + Sync + 'static,
+        on_final: impl FnOnce() + Send + Sync + 'static,
+    ) -> Result<(), String>;
 }
 
 fn seen_kind(kind: SampleKind) -> SeenKind {
     match kind {
         SampleKind::Put => SeenKind::Put,
         SampleKind::Del => SeenKind::Del,
+    }
+}
+
+fn reply_kind(kind: ReplyKind) -> SeenKind {
+    match kind {
+        ReplyKind::Put => SeenKind::Put,
+        ReplyKind::Del => SeenKind::Del,
+        ReplyKind::Err => SeenKind::Err,
+    }
+}
+
+/// A token that appears is said as a put and one that goes away as a delete, so a harness waits
+/// on one vocabulary for samples and tokens.
+fn liveliness_kind(kind: LivelinessSampleKind) -> SeenKind {
+    match kind {
+        LivelinessSampleKind::Put => SeenKind::Put,
+        LivelinessSampleKind::Delete => SeenKind::Del,
+    }
+}
+
+/// `on_final` as the tokio engine's final callback, which may be called more than once in its
+/// type, calls it: once.
+fn once(on_final: impl FnOnce() + Send + 'static) -> impl FnMut() + Send + 'static {
+    let mut on_final = Some(on_final);
+    move || {
+        if let Some(on_final) = on_final.take() {
+            on_final();
+        }
     }
 }
 
@@ -168,34 +239,100 @@ impl DriverSession for TokioSession {
         on_reply: impl Fn(Seen<'_>) + Send + Sync + 'static,
         on_final: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<Held, String> {
-        let timeout = u32::try_from(timeout_ms).unwrap_or(u32::MAX);
-        let mut on_final = Some(on_final);
+        let mut on_final = once(on_final);
         self.query(
             key,
-            QueryOptions::default().with_timeout_ms(timeout),
+            QueryOptions::default().with_timeout_ms(timeout_of(timeout_ms)),
             move |reply| {
                 on_reply(Seen {
                     key: reply.keyexpr,
-                    kind: match reply.kind {
-                        ReplyKind::Put => SeenKind::Put,
-                        ReplyKind::Del => SeenKind::Del,
-                        ReplyKind::Err => SeenKind::Err,
-                    },
+                    kind: reply_kind(reply.kind),
                     payload: reply.payload,
                 });
             },
-            move |_rid| {
-                if let Some(on_final) = on_final.take() {
-                    on_final();
-                }
-            },
+            move |_rid| on_final(),
         )
         .map(|held| Box::new(held) as Held)
         .map_err(|e| e.to_string())
     }
 
+    type Querier = Querier<TokioRuntime, TokioTime>;
+
+    fn hold_token(&self, key: &str) -> Result<Held, String> {
+        self.declare_token(key, LivelinessOptions::default())
+            .map(|held| Box::new(held) as Held)
+            .map_err(|e| e.to_string())
+    }
+
+    fn watch_tokens(
+        &self,
+        key: &str,
+        history: bool,
+        on_change: impl Fn(&str, SeenKind) + Send + Sync + 'static,
+    ) -> Result<Held, String> {
+        self.declare_liveliness_subscriber(
+            key,
+            LivelinessSubscriberOptions::default().with_history(history),
+            move |sample| on_change(&sample.keyexpr, liveliness_kind(sample.kind)),
+        )
+        .map(|held| Box::new(held) as Held)
+        .map_err(|e| e.to_string())
+    }
+
+    fn ask_tokens(
+        &self,
+        key: &str,
+        timeout_ms: u64,
+        on_token: impl Fn(&str) + Send + Sync + 'static,
+        on_final: impl FnOnce() + Send + Sync + 'static,
+    ) -> Result<Held, String> {
+        let mut on_final = once(on_final);
+        self.liveliness_get(
+            key,
+            LivelinessGetOptions::default().with_timeout_ms(timeout_of(timeout_ms)),
+            move |reply| on_token(reply.keyexpr),
+            move |_interest_id| on_final(),
+        )
+        .map(|held| Box::new(held) as Held)
+        .map_err(|e| e.to_string())
+    }
+
+    fn querier(&self, key: &str, timeout_ms: u64) -> Result<Self::Querier, String> {
+        Ok(self.declare_querier(
+            key,
+            QueryOptions::default().with_timeout_ms(timeout_of(timeout_ms)),
+        ))
+    }
+
     fn play_of(def: &RoleDef) -> Option<fn(Ctx<Self>) -> Play> {
         Some(def.plays.tokio)
+    }
+}
+
+/// A wait of `timeout_ms` as the tokio engine's options hold it, the longest it holds past that.
+fn timeout_of(timeout_ms: u64) -> u32 {
+    u32::try_from(timeout_ms).unwrap_or(u32::MAX)
+}
+
+impl DriverQuerier for Querier<TokioRuntime, TokioTime> {
+    fn ask(
+        &self,
+        on_reply: impl Fn(Seen<'_>) + Send + Sync + 'static,
+        on_final: impl FnOnce() + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        let mut on_final = once(on_final);
+        self.get(
+            move |reply| {
+                on_reply(Seen {
+                    key: reply.keyexpr,
+                    kind: reply_kind(reply.kind),
+                    payload: reply.payload,
+                });
+            },
+            move |_rid| on_final(),
+        )
+        .map(drop)
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -288,30 +425,63 @@ impl DriverSession for CoopSession {
         on_reply: impl Fn(Seen<'_>) + Send + Sync + 'static,
         on_final: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<Held, String> {
+        use wz::zenoh_family::zenoh::Wait;
+        self.get(key)
+            .timeout(std::time::Duration::from_millis(timeout_ms))
+            .callback(coop_replies(on_reply, on_final))
+            .wait()
+            .map(|()| Box::new(()) as Held)
+            .map_err(|e| e.to_string())
+    }
+
+    type Querier = wz::zenoh_family::zenoh::query::Querier<'static>;
+
+    fn hold_token(&self, key: &str) -> Result<Held, String> {
+        use wz::zenoh_family::zenoh::Wait;
+        self.liveliness()
+            .declare_token(key.to_owned())
+            .wait()
+            .map(|held| Box::new(held) as Held)
+            .map_err(|e| e.to_string())
+    }
+
+    fn watch_tokens(
+        &self,
+        key: &str,
+        history: bool,
+        on_change: impl Fn(&str, SeenKind) + Send + Sync + 'static,
+    ) -> Result<Held, String> {
+        use wz::zenoh_family::zenoh::{sample::Sample, Wait};
+        self.liveliness()
+            .declare_subscriber(key.to_owned())
+            .history(history)
+            .callback(move |sample: Sample| {
+                on_change(sample.key_expr().as_str(), coop_seen_kind(sample.kind()));
+            })
+            .wait()
+            .map(|held| Box::new(held) as Held)
+            .map_err(|e| e.to_string())
+    }
+
+    fn ask_tokens(
+        &self,
+        key: &str,
+        timeout_ms: u64,
+        on_token: impl Fn(&str) + Send + Sync + 'static,
+        on_final: impl FnOnce() + Send + Sync + 'static,
+    ) -> Result<Held, String> {
         use wz::zenoh_family::zenoh::{query::Reply, Wait};
         let end = AtTheEnd(Some(on_final));
-        self.get(key)
+        self.liveliness()
+            .get(key.to_owned())
             .timeout(std::time::Duration::from_millis(timeout_ms))
             .callback(move |reply: Reply| {
                 // The callback owns the end, so the end is said when the session lets it go.
                 let _ = &end;
-                match reply.result() {
-                    Ok(sample) => {
-                        let payload = sample.payload().to_bytes();
-                        on_reply(Seen {
-                            key: sample.key_expr().as_str(),
-                            kind: coop_seen_kind(sample.kind()),
-                            payload: &payload,
-                        });
-                    }
-                    Err(error) => {
-                        let payload = error.payload().to_bytes();
-                        on_reply(Seen {
-                            key: "",
-                            kind: SeenKind::Err,
-                            payload: &payload,
-                        });
-                    }
+                // A liveliness get is answered by the tokens alive, each a sample, and by
+                // nothing else.
+                if let Ok(sample) = reply.result() {
+                    on_token(sample.key_expr().as_str());
                 }
             })
             .wait()
@@ -319,8 +489,63 @@ impl DriverSession for CoopSession {
             .map_err(|e| e.to_string())
     }
 
+    fn querier(&self, key: &str, timeout_ms: u64) -> Result<Self::Querier, String> {
+        use wz::zenoh_family::zenoh::Wait;
+        self.declare_querier(key.to_owned())
+            .timeout(std::time::Duration::from_millis(timeout_ms))
+            .wait()
+            .map_err(|e| e.to_string())
+    }
+
     fn play_of(def: &RoleDef) -> Option<fn(Ctx<Self>) -> Play> {
         def.plays.coop
+    }
+}
+
+/// The callback of a get of the zenoh API: each reply to `on_reply`, and `on_final` once the
+/// session lets the callback go, which it does when the get is answered in full or its time is up.
+#[cfg(feature = "engine-coop")]
+fn coop_replies(
+    on_reply: impl Fn(Seen<'_>) + Send + Sync + 'static,
+    on_final: impl FnOnce() + Send + Sync + 'static,
+) -> impl Fn(wz::zenoh_family::zenoh::query::Reply) + Send + Sync + 'static {
+    let end = AtTheEnd(Some(on_final));
+    move |reply| {
+        // The callback owns the end, so the end is said when the session lets it go.
+        let _ = &end;
+        match reply.result() {
+            Ok(sample) => {
+                let payload = sample.payload().to_bytes();
+                on_reply(Seen {
+                    key: sample.key_expr().as_str(),
+                    kind: coop_seen_kind(sample.kind()),
+                    payload: &payload,
+                });
+            }
+            Err(error) => {
+                let payload = error.payload().to_bytes();
+                on_reply(Seen {
+                    key: "",
+                    kind: SeenKind::Err,
+                    payload: &payload,
+                });
+            }
+        }
+    }
+}
+
+#[cfg(feature = "engine-coop")]
+impl DriverQuerier for wz::zenoh_family::zenoh::query::Querier<'static> {
+    fn ask(
+        &self,
+        on_reply: impl Fn(Seen<'_>) + Send + Sync + 'static,
+        on_final: impl FnOnce() + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        use wz::zenoh_family::zenoh::Wait;
+        self.get()
+            .callback(coop_replies(on_reply, on_final))
+            .wait()
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -336,13 +561,39 @@ mod tests {
             assert_eq!(format!("{:?}", seen_kind(kind)), format!("{kind:?}"));
         }
         for kind in [ReplyKind::Put, ReplyKind::Del, ReplyKind::Err] {
-            let seen = match kind {
-                ReplyKind::Put => SeenKind::Put,
-                ReplyKind::Del => SeenKind::Del,
-                ReplyKind::Err => SeenKind::Err,
-            };
-            assert_eq!(format!("{seen:?}"), format!("{kind:?}"));
+            assert_eq!(format!("{:?}", reply_kind(kind)), format!("{kind:?}"));
         }
+    }
+
+    /// A token that appears prints as a put and one that goes away as a delete, the words a
+    /// sample's line prints. Turned red by the two mapped to each other, or by the tokio engine's
+    /// own word (`Delete`) leaking into a line.
+    #[test]
+    fn a_token_prints_as_a_sample_does() {
+        assert_eq!(
+            format!("{:?}", liveliness_kind(LivelinessSampleKind::Put)),
+            "Put"
+        );
+        assert_eq!(
+            format!("{:?}", liveliness_kind(LivelinessSampleKind::Delete)),
+            "Del"
+        );
+    }
+
+    /// The final of a get is said once, however often the engine calls its callback. Turned red
+    /// by a final said at each call.
+    #[test]
+    fn a_final_is_said_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let said = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&said);
+        let mut on_final = once(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        on_final();
+        on_final();
+        assert_eq!(said.load(Ordering::SeqCst), 1);
     }
 
     /// The cooperative engine's delete prints as the tokio engine's does. Turned red by the

@@ -1145,6 +1145,10 @@ mod tests {
                 "subscribe",
                 "get",
                 "answer",
+                "query",
+                "liveliness_token",
+                "liveliness_subscribe",
+                "liveliness_get",
                 "forward",
                 "replay"
             ]
