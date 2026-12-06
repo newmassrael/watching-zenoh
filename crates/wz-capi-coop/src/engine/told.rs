@@ -511,6 +511,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 declared
                     .tokens
                     .extend(peer.tokens().iter().map(|(_, key)| key));
+                // The rows hold a CURRENT-only Interest too, which upstream refuses for
+                // subscribers and so never lists; a peer of upstream's sends none.
                 #[cfg(all(wz_interest_answer, wz_interest_future))]
                 declared
                     .publishers

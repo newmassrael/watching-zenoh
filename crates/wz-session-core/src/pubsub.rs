@@ -3439,10 +3439,11 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, SubscriberPeer<P>> {
         table.interest_count(keys)
     }
 
-    /// The keys of the FUTURE subscriber interests this peer asked and the side keeps a row of,
-    /// one per interest, in no stated order; one asked with no key is kept under `**`. What
-    /// upstream's admin space lists as the peer's publishers, read off the interests it keeps
-    /// per face (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn sourced_publishers`).
+    /// The keys of the subscriber interests this peer asked that the side keeps a row of, one per
+    /// interest, in no stated order, until the interest's `Final`: a FUTURE one, and a CURRENT
+    /// one too, whose aggregate is declared by its row's id. One asked with no key is kept under
+    /// `**`. What upstream's admin space lists as the peer's publishers is the FUTURE ones it
+    /// keeps per face (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn sourced_publishers`).
     #[cfg(feature = "interest-future")]
     #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
     pub fn interest_keys(self) -> impl Iterator<Item = &'v str> + 'v {
@@ -10996,9 +10997,9 @@ mod heap_table_interest_answer_tests {
         assert!(retracted.iter().all(|line| line.starts_with("undecl ")));
     }
 
-    /// The side lists the key of each FUTURE interest it keeps, a keyless one under `**`, and
-    /// none of an interest that asks only the CURRENT subscribers. Turned red by a key read off
-    /// another row or a CURRENT-only interest listed.
+    /// The side lists the key of each interest it keeps a row of, a keyless one under `**`, a
+    /// CURRENT-only one among them, and none once the interest's `Final` retired it. Turned red
+    /// by a key read off another row or a retired interest still listed.
     #[test]
     fn the_kept_future_interests_are_listed_by_their_keys() {
         let mut reg: SubscriberRegistry<Noop, Heap> = SubscriberRegistry::default();
@@ -11017,7 +11018,11 @@ mod heap_table_interest_answer_tests {
         ask(&mut reg, 3, (false, true, false), &written);
         let mut keys: std::vec::Vec<&str> = reg.peer().interest_keys().collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["**", "demo/a"]);
+        assert_eq!(keys, ["**", "**", "demo/a"]);
+        ask(&mut reg, 2, (false, false, false), &written);
+        ask(&mut reg, 3, (false, false, false), &written);
+        let keys: std::vec::Vec<&str> = reg.peer().interest_keys().collect();
+        assert_eq!(keys, ["demo/a"]);
     }
 }
 
