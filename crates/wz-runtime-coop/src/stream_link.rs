@@ -1090,6 +1090,9 @@ fn seal_lean(bytes: &mut [u8], start: usize) -> Option<usize> {
 /// How long a service turn waits for room to write, in microseconds.
 const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 
+/// The length of a bare Close: its header and its reason.
+const CLOSE_BYTES: usize = 2;
+
 /// What a stream link owes its stream: bytes `from .. end` of a slot of the link's, held out of
 /// its pool until they are written. A frame is begun only once nothing is owed
 /// ([`StreamFlow::tx_offer`]), and owed from its hand-over until the stream took all of it,
@@ -1262,7 +1265,7 @@ use tx_half::{TxHalf, TxHold};
 mod tx_half {
     use core::cell::Cell;
 
-    use super::Owed;
+    use super::{Owed, CLOSE_BYTES};
     use crate::atomic::{AtomicBool, Ordering};
     use crate::link_storage::TxRegion;
     use wz_session_core::byte_cells::CellFlag;
@@ -1287,6 +1290,9 @@ mod tx_half {
         /// keeps nothing (a KeepAlive, a Close, a frame handed over as bytes), which the link
         /// writes once the rest of the frame before it is written.
         waiting: Cell<Option<Owed>>,
+        /// The Close that came while `waiting` was taken, its bytes kept here and no slot held:
+        /// the link's last write, behind `owed` and `waiting`.
+        last: Cell<Option<[u8; CLOSE_BYTES]>>,
     }
 
     impl<C: CellFlag> TxHalf<C> {
@@ -1297,6 +1303,7 @@ mod tx_half {
                 region: tx,
                 owed: Cell::new(None),
                 waiting: Cell::new(None),
+                last: Cell::new(None),
             }
         }
 
@@ -1374,6 +1381,11 @@ mod tx_half {
         /// The frame that waits behind what the link owes.
         pub(super) fn waiting(&self) -> &Cell<Option<Owed>> {
             &self.half.waiting
+        }
+
+        /// The Close the link writes last.
+        pub(super) fn last(&self) -> &Cell<Option<[u8; CLOSE_BYTES]>> {
+            &self.half.last
         }
     }
 
@@ -1946,7 +1958,10 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
 
     /// [`Self::owes`], under `tx`, the hold of the send half.
     fn owes_held(&self, tx: &TxHold<'_, C>) -> bool {
-        tx.owed().get().is_some() || tx.waiting().get().is_some() || self.framing.owes_control()
+        tx.owed().get().is_some()
+            || tx.waiting().get().is_some()
+            || tx.last().get().is_some()
+            || self.framing.owes_control()
     }
 
     /// Whether a write to the stream returns without waiting for it: always for a stream that
@@ -1996,6 +2011,13 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                     tx.owed().set(Some(next));
                     continue;
                 }
+                // Then the Close, in the slot the frames before it gave back.
+                if let Some(close) = tx.last().get() {
+                    if !self.begin_last(tx, close) {
+                        return false;
+                    }
+                    continue;
+                }
                 return !self.framing.owes_control() || self.may_write() && self.write_control(tx);
             };
             if !self.may_write() {
@@ -2031,6 +2053,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     /// will be written. Out of line: every way a link ends comes here, one body for all of them.
     #[inline(never)]
     fn drop_owed(&self, tx: &TxHold<'_, C>) {
+        tx.last().set(None);
         for owed in [tx.owed().take(), tx.waiting().take()]
             .into_iter()
             .flatten()
@@ -2278,6 +2301,62 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             && unsafe { *base.add(start) } == wz_session_core::wire_const::T_MID_KEEP_ALIVE
     }
 
+    /// The bytes of the frame `start .. start + len` of `slot` where it is a bare Close: its
+    /// header, which carries no flag but the session's, and its reason.
+    fn close(
+        tx: &TxHold<'_, C>,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+    ) -> Option<[u8; CLOSE_BYTES]> {
+        let (base, capacity) = tx.region().storage(slot);
+        if len != CLOSE_BYTES || start.checked_add(len).is_none_or(|end| end > capacity) {
+            return None;
+        }
+        let mut bytes = [0u8; CLOSE_BYTES];
+        // SAFETY: the slot was lent to the sender, who wrote the frame in it and handed it over;
+        // it is the link's from here, and the frame lies inside it.
+        unsafe {
+            core::ptr::copy_nonoverlapping(base.add(start), bytes.as_mut_ptr(), CLOSE_BYTES);
+        }
+        // The message id is the header's low five bits, as for every transport message.
+        (bytes[0] & 0x1f == wz_session_core::wire_const::T_MID_CLOSE).then_some(bytes)
+    }
+
+    /// Begin `close`, the Close kept as the link's last write, in a slot the link lends, owed from
+    /// here: `false` while no slot is free, the Close still kept.
+    fn begin_last(&self, tx: &TxHold<'_, C>, close: [u8; CLOSE_BYTES]) -> bool {
+        let Some(lent) = tx.region().lend_for(self.headroom(), Priority::Control) else {
+            return false;
+        };
+        tx.last().set(None);
+        let slot = lent.grant.slot;
+        let start = lent.grant.headroom;
+        if start
+            .checked_add(CLOSE_BYTES)
+            .is_none_or(|end| end > lent.len)
+        {
+            tx.region().release(slot);
+            return true;
+        }
+        // SAFETY: the slot was lent just now and is the link's alone; the Close goes behind its
+        // headroom, which with it is inside it.
+        unsafe {
+            core::ptr::copy_nonoverlapping(close.as_ptr(), lent.base.add(start), CLOSE_BYTES);
+        }
+        match tx
+            .region()
+            .seal(slot, start, CLOSE_BYTES, |bytes, at, end| {
+                self.seal(bytes, at, end)
+            }) {
+            Some((from, end)) => tx
+                .owed()
+                .set(Some(Owed::new(slot, from, end, Priority::Control))),
+            None => tx.region().release(slot),
+        }
+        true
+    }
+
     /// Begin the frame `start .. start + len` of `slot` once nothing is owed before it, or, with
     /// `wait`, seal it to wait behind what is owed where no other frame waits. `None` leaves
     /// the slot its sender's, nothing of it read.
@@ -2302,13 +2381,30 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             tx.region().release(slot);
             return Some(LinkSendOutcome::Dropped(LinkDropCause::WriterGone));
         }
-        if !(clear || wait && tx.waiting().get().is_none()) {
+        let room_behind = tx.waiting().get().is_none() && tx.last().get().is_none();
+        if !(clear || wait && room_behind) {
             // The frame that waits speaks the line once it is written, as upstream's tracker is
             // reset by every batch its tx task writes (`keep_alive_tracker.reset();`): a
             // KeepAlive behind it has nothing left to say, and is answered sent.
             if wait && Self::keep_alive(&tx, slot, start, len) {
                 tx.region().release(slot);
                 return Some(LinkSendOutcome::Sent);
+            }
+            // A Close is the link's last write whatever stands before it: its two bytes are kept
+            // apart and written behind the rest, no slot held for them. A link has one Close to
+            // write, so one that finds another kept is answered sent. Upstream writes no Close on
+            // a link it takes down as unresponsive
+            // (`io/zenoh-transport/src/unicast/universal/tx.rs` @
+            // `// Do not enqueue a Close frame on an unresponsive pipeline:`), whose push could
+            // wait for a batch without end; nothing here waits, so the peer is told why.
+            if wait {
+                if let Some(close) = Self::close(&tx, slot, start, len) {
+                    if tx.last().get().is_none() {
+                        tx.last().set(Some(close));
+                    }
+                    tx.region().release(slot);
+                    return Some(LinkSendOutcome::Sent);
+                }
             }
             return None;
         }
@@ -5649,6 +5745,45 @@ mod tests {
         }
     }
 
+    /// A Close behind a frame that waits already is kept as the link's last write, its slot given
+    /// back at once: closing the link writes the owed frame, the waiting one and then the Close,
+    /// and gives back every slot. A second Close is answered sent and written once. Turned red by
+    /// a Close lost behind a waiting frame (`NoRoom`), or one written ahead of the waiting frame.
+    #[test]
+    fn a_close_behind_a_waiting_frame_is_the_links_last_write() {
+        let link = StreamFlow::over(Pipe::<true>::default(), buffer(), slotted(4, 32));
+        assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+        assert_eq!(
+            send_lent(&link, b"waits", Some(0)),
+            LinkSendOutcome::Sent,
+            "it waits behind the owed one"
+        );
+        let close = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
+        assert_eq!(
+            send_lent(&link, &close, Some(0)),
+            LinkSendOutcome::Sent,
+            "kept as the last write"
+        );
+        assert_eq!(
+            send_lent(&link, &close, Some(0)),
+            LinkSendOutcome::Sent,
+            "a link has one Close to write"
+        );
+        link.pipe().takes.set(None);
+        link.close_blocking();
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            [batch(b"first"), batch(b"waits"), batch(&close)].concat(),
+            "the owed frame, the waiting one, then the Close once"
+        );
+        let slots: Vec<_> =
+            core::iter::from_fn(|| link.tx_slot_acquire(16, Priority::DEFAULT)).collect();
+        assert_eq!(slots.len(), 4, "every slot is back");
+        for grant in slots {
+            link.tx_slot_abort(grant.slot);
+        }
+    }
+
     /// A link closed while a frame waits behind the owed one writes both as far as the stream
     /// takes them, owed first, and gives back both slots. Turned red by a close that keeps the
     /// waiting frame's slot or writes it ahead of the owed one.
@@ -6295,6 +6430,26 @@ mod tests {
                     actions.send_keep_alive();
                     actions
                         .send_close_with_reason(wz_session_core::close_reason::CloseReason::Generic)
+                },
+                &[
+                    wz_session_core::wire_const::T_MID_KEEP_ALIVE,
+                    wz_session_core::wire_const::T_MID_CLOSE,
+                ],
+            );
+        }
+
+        /// A Close of a link taken down at once (`close_for_capacity`), sent while a KeepAlive
+        /// waits behind a data frame the stream took in part, is not lost: the link keeps its two
+        /// bytes as its last write, and they leave behind the frame and the KeepAlive once the
+        /// stream takes the rest. Turned red by a link that drops a Close behind a waiting frame
+        /// (`NoRoom`).
+        #[cfg(all(feature = "transport-keepalive", feature = "codec-close"))]
+        #[test]
+        fn a_close_at_once_behind_a_waiting_keep_alive_is_the_links_last_write() {
+            wait_behind_a_frame_taken_in_part(
+                |actions| {
+                    actions.send_keep_alive();
+                    actions.close_for_capacity();
                 },
                 &[
                     wz_session_core::wire_const::T_MID_KEEP_ALIVE,
