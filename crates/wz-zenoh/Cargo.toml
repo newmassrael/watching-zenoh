@@ -75,6 +75,11 @@ engine-coop = [
     "wz-session-core/carries-local-subscriber",
     "wz-capi-coop/interest-answer",
     "wz-session-core/carries-interest-answer",
+    # A get and a queryable, and a session's own get reaching its own queryables, as upstream's
+    # does.
+    "wz-capi-coop/query",
+    "wz-capi-coop/queryable",
+    "wz-capi-coop/local-queryable",
     "dep:wz-capi-port",
     "dep:wz-open-plan",
     "dep:wz-runtime-posix",
