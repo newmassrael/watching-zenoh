@@ -1178,6 +1178,9 @@ session::coop_engine::tests::a_peer_of_a_build_without_peer_answers_no_scout"
     # (`scout_answer::tests`), a peer found by the engine's own scout over loopback and the refusals
     # (`tests::scout_answer`), and the document's `listen` key read into the config (`open_plan`).
     "wz-capi-coop|hook|open-plan,scout-answer|scout_answer"
+    # A peer's autoconnect (`scout-autoconnect`): it scouts the group, finds the peer that answers
+    # and opens a face to it (`tests::scout_autoconnect`).
+    "wz-capi-coop|hook|scout-answer,scout-autoconnect,threads|tests::scout_autoconnect::"
     # The window's verdicts in the core (`scouting_host::`), in the four features that build the
     # module; the core's other legs read the one count.
     "wz-session-core|hook|scouting-active,codec-scout,codec-hello,scout-rx-verdicts|scouting_host::"
@@ -1994,6 +1997,9 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # it dials again (`faces::tests`), which only that feature compiles. The heap profile's faces,
     # on their module path.
     "wz-runtime-coop|hook|alloc,connectivity,session-unicast|faces::"
+    # A port the open could not listen on, kept apart and listened on again at its pace
+    # (`listen-in-background`): its time, its place and its end with the links (`faces::tests`).
+    "wz-runtime-coop|hook|alloc,connectivity,session-unicast,listen-in-background|faces::tests::"
     "wz-runtime-coop|hook|\
         -default,\
         alloc,\
