@@ -4219,6 +4219,8 @@ impl RuntimeCore {
     /// Close the node: its faces end, and every session on it is closed with it.
     pub(crate) fn close(&self) {
         self.engine.close();
+        #[cfg(feature = "plugins")]
+        self.plugins.stop_all();
     }
 }
 
@@ -5835,6 +5837,8 @@ impl Closee for WeakSession {
                 // (`zenoh/src/api/session.rs` @ `info!(zid = %self.zid(), "close session");`).
                 tracing::info!(zid = %session.zid, "close session");
                 session.engine.close();
+                #[cfg(feature = "plugins")]
+                session.plugins.stop_all();
             } else {
                 // The node goes on, and the session is closed without it: what it declared is
                 // let go of just below, and nothing is declared on it afresh.

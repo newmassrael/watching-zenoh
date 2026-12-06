@@ -86,12 +86,24 @@ struct Started(Mutex<BTreeMap<String, Shared>>);
 impl StartedPlugins {
     /// Run `plugin` as the started plugin `name`, in place of one started under that name before.
     pub(crate) fn start(&self, name: &str, plugin: RunningPlugin) {
-        self.0.lock().insert(name.to_owned(), Arc::from(plugin));
+        let replaced = self.0.lock().insert(name.to_owned(), Arc::from(plugin));
+        // Dropped once the table is let go of: a plugin's drop undeclares what it declared on the
+        // node, and may wait for a callback of its own that writes a plugin's configuration, which
+        // asks this table.
+        drop(replaced);
     }
 
     /// Stop the started plugin `name`; whether one was started.
     pub(crate) fn stop(&self, name: &str) -> bool {
-        self.0.lock().remove(name).is_some()
+        let stopped = self.0.lock().remove(name);
+        stopped.is_some()
+    }
+
+    /// Stop every started plugin, as the node closes: a plugin holds entities of the node's
+    /// sessions, which hold the node, so a plugin left in the table would keep the node alive.
+    pub(crate) fn stop_all(&self) {
+        let stopped = std::mem::take(&mut *self.0.lock());
+        drop(stopped);
     }
 
     /// Put every later change of a plugin's document in `config` to the plugin of that name. The
@@ -324,5 +336,79 @@ mod tests {
             r#""mem""#
         );
         runtime.close().await.expect("closes");
+    }
+
+    /// A plugin that says when it is dropped.
+    struct Dropped(Arc<std::sync::atomic::AtomicBool>);
+
+    impl RunningPluginTrait for Dropped {}
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn dropped() -> (Dropped, Arc<std::sync::atomic::AtomicBool>) {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        (Dropped(flag.clone()), flag)
+    }
+
+    /// Stopping every plugin drops each one and leaves none to check a change. Turned red by a
+    /// stop that leaves a plugin in the table.
+    #[test]
+    fn stopping_every_plugin_drops_each_one() {
+        let (config, plugins) = node();
+        let (first, first_dropped) = dropped();
+        let (second, second_dropped) = dropped();
+        plugins.start("first", Box::new(first));
+        plugins.start("second", Box::new(second));
+        plugins.stop_all();
+        assert!(first_dropped.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(second_dropped.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!plugins.stop("first"), "no plugin is left started");
+        config
+            .insert_json5("plugins/first/a", "1")
+            .expect("nobody checks it");
+    }
+
+    /// The plugins of a node are stopped when the node closes, whether a session `open` made or
+    /// the runtime closes it: a plugin holds entities of the node, which hold the node. Turned red
+    /// by a close of either that leaves its plugins started (`close_inner` of the session that
+    /// owns the engine, `RuntimeCore::close`).
+    #[cfg(wz_engine)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_that_closes_stops_its_plugins() {
+        use crate::api::runtime::{init, RuntimeBuilder};
+
+        let peer = || {
+            crate::config::Config::from_json5(
+                r#"{ mode: "peer", scouting: { multicast: { enabled: false } } }"#,
+            )
+            .expect("a configuration zenoh reads")
+        };
+
+        let opened = crate::open(peer()).await.expect("opens");
+        let (plugin, opened_dropped) = dropped();
+        opened.start_plugin("probe", Box::new(plugin));
+        opened.close().await.expect("closes");
+        assert!(
+            opened_dropped.load(std::sync::atomic::Ordering::SeqCst),
+            "the close of an opened node stops its plugins"
+        );
+
+        let mut runtime = RuntimeBuilder::new(peer().into())
+            .build()
+            .await
+            .expect("builds");
+        runtime.start().await.expect("starts");
+        let session = init(runtime.clone().into()).await.expect("a session");
+        let (plugin, runtime_dropped) = dropped();
+        session.start_plugin("probe", Box::new(plugin));
+        runtime.close().await.expect("closes");
+        assert!(
+            runtime_dropped.load(std::sync::atomic::Ordering::SeqCst),
+            "the close of a runtime stops the plugins of its node"
+        );
     }
 }
