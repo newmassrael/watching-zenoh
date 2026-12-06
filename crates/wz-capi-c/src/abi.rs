@@ -1360,7 +1360,6 @@ pub const WZ_CAPI_C_LAYOUT_NAMES_SHM: &[&str] = &[];
 
 /// The full name table for THIS build: base half, then unstable, then the capabilities built
 /// (scout, liveliness, query, queryable, advanced), then SHM.
-#[cfg(feature = "engine-tokio")]
 pub fn layout_names() -> Vec<&'static str> {
     WZ_CAPI_C_LAYOUT_NAMES_BASE
         .iter()
@@ -1377,7 +1376,6 @@ pub fn layout_names() -> Vec<&'static str> {
 }
 
 /// This build's footprint table, in [`layout_names`] order.
-#[cfg(feature = "engine-tokio")]
 fn layout_values() -> Vec<usize> {
     use std::mem::{align_of, size_of};
     #[allow(unused_mut)]
@@ -1522,7 +1520,6 @@ fn layout_values() -> Vec<usize> {
 ///
 /// # Safety
 /// Takes no pointers; the returned pointer is `'static` and must not be freed.
-#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_layout_name(index: usize) -> *const std::ffi::c_char {
     use std::sync::OnceLock;
@@ -1697,7 +1694,6 @@ wz_abi_stamp::stamp!(
 ///
 /// # Safety
 /// `out` must be null, or valid and writable for `cap` `usize`s.
-#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_layout(out: *mut usize, cap: usize) -> usize {
     let values = layout_values();
@@ -1779,7 +1775,6 @@ pub unsafe extern "C" fn wz_capi_c_layout(out: *mut usize, cap: usize) -> usize 
 ///
 /// # Safety
 /// None; takes no arguments and touches no memory.
-#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub extern "C" fn wz_capi_c_config_honoured_count() -> usize {
     wz_open_plan::zenoh_config::honoured_config_keys_in_build().count()
@@ -1808,7 +1803,6 @@ pub extern "C" fn wz_capi_c_config_honoured_count() -> usize {
 ///
 /// # Safety
 /// Takes no pointers; the returned pointer is `'static` and must not be freed.
-#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_config_honoured(index: usize) -> *const std::ffi::c_char {
     use std::sync::OnceLock;
@@ -1833,21 +1827,17 @@ pub unsafe extern "C" fn wz_capi_c_config_honoured(index: usize) -> *const std::
 /// against, so adding one is a `WZ_CAPI_C_ABI_REVISION` event (the fourth,
 /// [`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`], moved it to 15) and renumbering them is a
 /// breaking one.
-#[cfg(feature = "engine-tokio")]
 pub const WZ_CAPI_C_CONFIG_HONOURED: i32 = 0;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. This build does not act on the key AND
 /// SAYS SO ON PURPOSE.
-#[cfg(feature = "engine-tokio")]
 pub const WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED: i32 = 1;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. This build has NO STATEMENT about the
 /// key — a misspelling, or surface upstream grew after this build was cut.
-#[cfg(feature = "engine-tokio")]
 pub const WZ_CAPI_C_CONFIG_UNKNOWN: i32 = 2;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. wz honours the key in a library built with the capability
 /// its reader belongs to, and THIS library was built without it: a configuration that states an
 /// instruction there does not open, and one that states upstream's default opens and applies
 /// nothing.
-#[cfg(feature = "engine-tokio")]
 pub const WZ_CAPI_C_CONFIG_NOT_IN_BUILD: i32 = 3;
 
 /// R2797 — WHAT THIS BUILD SAYS ABOUT ONE CONFIG KEY, ASKED BY NAME.
@@ -1899,7 +1889,6 @@ pub const WZ_CAPI_C_CONFIG_NOT_IN_BUILD: i32 = 3;
 /// # Safety
 /// `path` must be null or a valid NUL-terminated string; `out` must be null or
 /// valid and writable.
-#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_config_disposition(
     path: *const std::ffi::c_char,
@@ -1939,24 +1928,22 @@ pub unsafe extern "C" fn wz_capi_c_config_disposition(
 /// What [`wz_capi_c_config_disposition`] answers for a key only a session applies
 /// (`wz_open_plan::zenoh_config::SESSION_HONOURED_KEYS`), which the reader's disposition
 /// cannot answer for this library: whether THIS library's session acts on it is a fact of its
-/// build ([`crate::session::SESSION_REACH`]). Acted on is honoured; a key this library has
-/// looked at and does not act on, though its build carries shared memory, is declared
-/// unhonoured; a shared-memory key in a library built without shared memory is not in the
+/// build and of the engine its sessions run on ([`crate::session::Build`],
+/// [`crate::session::SESSION_REACH`]). Acted on is honoured; a key this library has looked at and
+/// does not act on, though its build carries shared memory, is declared unhonoured; a shared-memory key in a library built without shared memory is not in the
 /// build, and a configuration that states it opens and applies nothing, as upstream's library
 /// built so does. `None` for any other key.
-#[cfg(feature = "engine-tokio")]
 fn session_key_answer(path: &str) -> Option<i32> {
-    use wz_capi_core::open_plan::{session_key_state, KeyState, TokioEngine};
-    Some(
-        match session_key_state::<TokioEngine>(path, crate::session::SESSION_REACH)? {
-            KeyState::Mapped => WZ_CAPI_C_CONFIG_HONOURED,
-            KeyState::Unmapped => WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED,
-            KeyState::Inert => WZ_CAPI_C_CONFIG_NOT_IN_BUILD,
-        },
-    )
+    use crate::session::{Build, SESSION_REACH};
+    use wz_open_plan::open_plan::{session_key_state, KeyState};
+    Some(match session_key_state::<Build>(path, SESSION_REACH)? {
+        KeyState::Mapped => WZ_CAPI_C_CONFIG_HONOURED,
+        KeyState::Unmapped => WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED,
+        KeyState::Inert => WZ_CAPI_C_CONFIG_NOT_IN_BUILD,
+    })
 }
 
-#[cfg(all(test, feature = "engine-tokio"))]
+#[cfg(test)]
 mod config_disposition_tests {
     use super::*;
     use crate::result::{Z_ENULL, Z_EPARSE, Z_OK};
@@ -2224,7 +2211,7 @@ mod config_disposition_tests {
     }
 }
 
-#[cfg(all(test, feature = "engine-tokio"))]
+#[cfg(test)]
 mod layout_tests {
     use super::*;
 

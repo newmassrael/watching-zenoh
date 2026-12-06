@@ -1,66 +1,30 @@
 {
-  "about": "The zenoh-c ABI's symbols on the two engines (docs/design/t6-capic-on-coop.md, section 3, step C0): for each cooperative size case beside a tokio one, the names the tokio library exports and the cooperative one does not, only falling. Held by scripts/lib/capi_c_engine_symbol_gate.py. The first rows are the five doors gated on engine-tokio in crates/wz-capi-c/src/abi.rs, read from the source; the gate's --check reads the size gate's builds and --fill writes the rows they give.",
+  "about": "The zenoh-c ABI's symbols on the two engines (docs/design/t6-capic-on-coop.md, section 3, step C0): for each cooperative size case beside a tokio one, the names the tokio library exports and the cooperative one does not, only falling. Held by scripts/lib/capi_c_engine_symbol_gate.py. Every row is locked empty since the five extension doors are exported on both engines (step C1), read from the source; the gate's --check reads the size gate's builds and --fill writes the rows they give.",
   "schema": "wz-capi-c-engine-symbols/1",
   "pairs": {
     "capic-client-coop": {
       "beside": "capic-client",
-      "delta": [
-        "wz_capi_c_config_disposition",
-        "wz_capi_c_config_honoured",
-        "wz_capi_c_config_honoured_count",
-        "wz_capi_c_layout",
-        "wz_capi_c_layout_name"
-      ]
+      "delta": []
     },
     "capic-client-small-coop": {
       "beside": "capic-client-small",
-      "delta": [
-        "wz_capi_c_config_disposition",
-        "wz_capi_c_config_honoured",
-        "wz_capi_c_config_honoured_count",
-        "wz_capi_c_layout",
-        "wz_capi_c_layout_name"
-      ]
+      "delta": []
     },
     "capic-default-lean-coop": {
       "beside": "capic-default-lean",
-      "delta": [
-        "wz_capi_c_config_disposition",
-        "wz_capi_c_config_honoured",
-        "wz_capi_c_config_honoured_count",
-        "wz_capi_c_layout",
-        "wz_capi_c_layout_name"
-      ]
+      "delta": []
     },
     "capic-peer-coop": {
       "beside": "capic-peer",
-      "delta": [
-        "wz_capi_c_config_disposition",
-        "wz_capi_c_config_honoured",
-        "wz_capi_c_config_honoured_count",
-        "wz_capi_c_layout",
-        "wz_capi_c_layout_name"
-      ]
+      "delta": []
     },
     "capic-router-node-coop": {
       "beside": "capic-router-node",
-      "delta": [
-        "wz_capi_c_config_disposition",
-        "wz_capi_c_config_honoured",
-        "wz_capi_c_config_honoured_count",
-        "wz_capi_c_layout",
-        "wz_capi_c_layout_name"
-      ]
+      "delta": []
     },
     "capic-scout-coop": {
       "beside": "capic-scout",
-      "delta": [
-        "wz_capi_c_config_disposition",
-        "wz_capi_c_config_honoured",
-        "wz_capi_c_config_honoured_count",
-        "wz_capi_c_layout",
-        "wz_capi_c_layout_name"
-      ]
+      "delta": []
     }
   }
 }
