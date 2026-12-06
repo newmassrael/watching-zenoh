@@ -1177,8 +1177,10 @@ wz-codecs = { path = "../wz-codecs", default-features = false }
 rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 # The tests run the engine against a router stand-in over the host's UDP sockets: a session that
-# accepts, which the engine itself never is, and holds a queryable a get asks.
-wz-runtime-posix = { path = "../wz-runtime-posix" }
+# accepts, which the engine itself never is, and holds a queryable a get asks. Its `ws/` and
+# `unixsock-stream/` links are composed beside the host's as an ABI composes them
+# (`tests::host_ws`, `tests::host_unixsock`).
+wz-runtime-posix = { path = "../wz-runtime-posix", features = ["ws", "unixsock-stream"] }
 # The session's node clock is an HLC in a test build, so a test of the clock the open builds
 # reads its stamps.
 wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-hlc"] }
