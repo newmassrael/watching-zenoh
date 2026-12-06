@@ -889,6 +889,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         match kind {
             // Handed to its subscribers one row at a time (`pinned`), none of it into the round.
             RecordKind::Push => {
+                #[cfg(test)]
+                self.engine
+                    .takes
+                    .pushes_handed
+                    .fetch_add(1, Ordering::Relaxed);
                 self.engine.hand_lent_push_held(held, face, record);
                 AfterRecord::NOTHING
             }
@@ -6252,8 +6257,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         set: &dyn wz_runtime_coop::session_drive::ReadySet,
     ) -> super::owners::Pass {
         #[cfg(test)]
-        if core::mem::take(&mut mine.waiting) {
-            self.takes.owner_waits_ended.fetch_add(1, Ordering::Release);
+        {
+            self.takes.owner_passes.fetch_add(1, Ordering::Release);
+            if core::mem::take(&mut mine.waiting) {
+                self.takes.owner_waits_ended.fetch_add(1, Ordering::Release);
+            }
         }
         let mut gone = LentSet::new();
         if self.run_over(Some(run)) || self.closed.load(Ordering::Acquire) {
@@ -6319,7 +6327,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 every,
                 kept: false,
             };
+            #[cfg(test)]
+            self.takes.owner_steps[0].fetch_add(1, Ordering::Release);
             read = self.step_lent(&mut claims, pass.with(&ready));
+            #[cfg(test)]
+            self.takes.owner_steps[1].fetch_add(1, Ordering::Release);
             for claim in claims.iter() {
                 let at = claim.face.at();
                 // Let go of by a stop the turn made on this thread: the set holds it no more.

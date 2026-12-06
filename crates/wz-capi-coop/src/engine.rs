@@ -2990,6 +2990,16 @@ pub(crate) struct Takes {
     /// The waits of [`Self::owner_waits`] come back.
     #[cfg(wz_owners)]
     pub(crate) owner_waits_ended: core::sync::atomic::AtomicUsize,
+    /// The passes an owner began over the session's faces it holds (`CoopEngine::own_pass`).
+    #[cfg(wz_owners)]
+    pub(crate) owner_passes: core::sync::atomic::AtomicUsize,
+    /// The steps of the faces an owner claimed in its pass, begun and ended
+    /// (`CoopEngine::own_pass`): one begun and not ended is a step under way.
+    #[cfg(wz_owners)]
+    pub(crate) owner_steps: [core::sync::atomic::AtomicUsize; 2],
+    /// The Pushes a record's dispatch handed to their subscribers, each under a take of the
+    /// session's lock of its own (`DirectSink`).
+    pub(crate) pushes_handed: core::sync::atomic::AtomicUsize,
     /// The faces stepped now, on every thread.
     #[cfg(wz_leaders)]
     pub(crate) steps_inside: core::sync::atomic::AtomicUsize,

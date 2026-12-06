@@ -98,7 +98,10 @@ fn read_state(side: &Engine) -> String {
     // Where the faces go to the pool's owners, their waits and what they hold of the session.
     #[cfg(wz_owners)]
     let owners = format!(
-        "; owners: waits {}/{}, holding {}, faces given {}, given back {}",
+        "; owners: passes {}, steps {}/{}, waits {}/{}, holding {}, faces given {}, given back {}",
+        load(&takes.owner_passes),
+        load(&takes.owner_steps[0]),
+        load(&takes.owner_steps[1]),
         load(&takes.owner_waits),
         load(&takes.owner_waits_ended),
         side.owners_holding(),
@@ -1985,6 +1988,9 @@ struct Flood {
     polls: usize,
     /// Every take through `CoopEngine::live` (`Takes::core`), the session's turns among them.
     core: usize,
+    /// The Pushes a record's dispatch handed to their subscribers, each under a take through
+    /// `CoopEngine::live` of its own (`Takes::pushes_handed`).
+    pushes: usize,
     /// The takes through `CoopEngine::live` by the file and line of the call (`Takes::live_sites`).
     live: Vec<((&'static str, u32), usize)>,
     /// The takes of the first four sites above from the listener's open to the first put.
@@ -2037,6 +2043,7 @@ fn two_peers_flood(puts: u32) -> Flood {
     listener.takes.live_sites.lock().unwrap().clear();
     listener.takes.track_sites.store(true, Ordering::SeqCst);
     let before = Flood::sites(&listener);
+    let pushes = listener.takes.pushes_handed.load(Ordering::SeqCst);
     let started = Instant::now();
     std::thread::scope(|scope| {
         for peer in &peers {
@@ -2054,6 +2061,7 @@ fn two_peers_flood(puts: u32) -> Flood {
     });
     let took = started.elapsed();
     let after = Flood::sites(&listener);
+    let pushes = listener.takes.pushes_handed.load(Ordering::SeqCst) - pushes;
     listener.takes.track_sites.store(false, Ordering::SeqCst);
     let live = std::mem::take(&mut *listener.takes.live_sites.lock().unwrap())
         .into_iter()
@@ -2072,6 +2080,7 @@ fn two_peers_flood(puts: u32) -> Flood {
         turns,
         polls,
         core,
+        pushes,
         live,
         #[cfg(wz_owners)]
         opened: before,
@@ -2090,13 +2099,14 @@ fn two_peers_puts_heard_a_second() {
     let rate = f64::from(PUTS) * 2.0 / flood.took.as_secs_f64();
     println!(
         "two peers: {} puts heard in {:?}, {rate:.0} msgs/s; session lock takes: seat {}, \
-         session turns {}, gathered waits {}, live {}",
+         session turns {}, gathered waits {}, live {} ({} of them dispatches)",
         PUTS * 2,
         flood.took,
         flood.seat,
         flood.turns,
         flood.polls,
-        flood.core
+        flood.core,
+        flood.pushes
     );
     for ((file, line), takes) in &flood.live {
         println!("  live {file}:{line} {takes}");
@@ -2104,14 +2114,17 @@ fn two_peers_puts_heard_a_second() {
 }
 
 /// Where the faces go to the pool's owners (`owners`), the puts two peers flood a listener with
-/// are read with no take of the session's lock once a put at any site: the reader's seat waits on
-/// the session's own entries alone, an owner's pass ends in no turn of the session's, its wait is
-/// its own set's, gathered by no read of the session's, and no place in the source that takes
-/// the lock through `live` takes it for each put. Each site takes the lock at most once in `PER`
-/// puts, a bound a site that takes it once a put, or once a pass of a face that read one put,
-/// passes by far. CONTROL: every put heard once, and the seat's takes and the takes through
-/// `live` counted as the listener took its two faces before the flood. Turned red
-/// by an owner's pass that tells the seat what it read or serves the session's own entry once
+/// take the session's lock once a put for its dispatch alone, as the face's turn hands the Push to
+/// its subscribers under the session's lock (zenoh-pico takes its session's mutex to hand a sample
+/// on, upstream reads its tables), and at no site of the read's own once a put: the reader's seat
+/// waits on the session's own entries alone, an owner's pass ends in no turn of the session's,
+/// its wait is its own set's, gathered by no read of the session's, and the takes through `live`
+/// other than the dispatches are not one a put. Each of those sites, and every take through
+/// `live` but the dispatches together, takes the lock at most once in `PER` puts, a bound a site
+/// that takes it once a put, or once a pass of a face that read one put, passes by far. CONTROL:
+/// every put heard once and each dispatched once under a take of its own, and the seat's takes and
+/// the takes through `live` counted as the listener took its two faces before the flood. Turned
+/// red by an owner's pass that tells the seat what it read or serves the session's own entry once
 /// a put (`CoopEngine::own_pass`), or by a face the pool never takes, so the seat's reads step it.
 #[cfg(wz_owners)]
 #[test]
@@ -2124,27 +2137,22 @@ fn two_peers_puts_take_the_session_at_no_site_once_a_put() {
     let [seat, _, _, live] = flood.opened;
     assert!(seat > 0, "CONTROL: the seat's takes are counted");
     assert!(live > 0, "CONTROL: the takes through live are counted");
-    let mut over: Vec<String> = [
+    assert_eq!(flood.pushes, puts, "CONTROL: each put dispatched once");
+    let sites = [
         ("the reader's seat", flood.seat),
         ("the session's turn", flood.turns),
         ("a gathered wait", flood.polls),
-    ]
-    .into_iter()
-    .filter(|&(_, takes)| takes > most)
-    .map(|(site, takes)| format!("{site} {takes}"))
-    .collect();
-    over.extend(
-        flood
-            .live
-            .iter()
-            .filter(|&&(_, takes)| takes > most)
-            .map(|((file, line), takes)| format!("live at {file}:{line} {takes}")),
-    );
+        (
+            "the takes through live but the dispatches",
+            flood.core.saturating_sub(flood.pushes),
+        ),
+    ];
+    let over: Vec<_> = sites.iter().filter(|&&(_, takes)| takes > most).collect();
     assert!(
         over.is_empty(),
         "for {puts} puts, sites took the session's lock more than {most} times: {over:?} \
-         (every take through live: {})",
-        flood.core
+         (the takes through live by their call: {:?})",
+        flood.live
     );
 }
 
