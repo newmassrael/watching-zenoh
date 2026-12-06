@@ -614,9 +614,9 @@ impl<R: SessionRuntime, T: TimeSource> RuntimeStorageManager<R, T> {
     ///
     /// The leaves, in upstream's own emission order:
     ///
-    /// - `version` — `PLUGIN_VERSION` upstream (`:344-351`); the node build
-    ///   version here, since a statically composed subsystem has no version of its
-    ///   own to be at.
+    /// - `version` — the version this crate states in the `storage_manager`
+    ///   record, as upstream states `StoragesPlugin::PLUGIN_VERSION` in both
+    ///   (`:349-353`). Every registered volume's own body takes the same version.
     /// - `volumes/<id>/__path__` and `volumes/<id>` — one pair per REGISTERED
     ///   volume (`:353-368`). Registered, not merely used: upstream walks its
     ///   volume plugin manager, so a volume that currently backs no storage still
@@ -635,12 +635,10 @@ impl<R: SessionRuntime, T: TimeSource> RuntimeStorageManager<R, T> {
     /// snapshot wherever it already reflects a storage add/remove, so the
     /// freshness contract is the one it already keeps for the `Started` bit.
     #[cfg(feature = "adminspace-plugins-handlers")]
-    pub fn admin_status_leaves(
-        &self,
-        version: &str,
-    ) -> Vec<wz_admin::adminspace::AdminPluginStatusLeaf> {
+    pub fn admin_status_leaves(&self) -> Vec<wz_admin::adminspace::AdminPluginStatusLeaf> {
         use wz_admin::adminspace::{AdminPluginStatusLeaf, WZ_STATIC_PLUGIN_PATH};
 
+        let version = crate::PLUGIN_VERSION;
         let mut leaves = Vec::new();
         let mut version_json = String::new();
         wz_session_core::json::escape_into(version, &mut version_json);
@@ -1057,7 +1055,7 @@ mod tests {
         mgr.register_volume("spare", Box::new(MemoryVolume));
 
         // Before any storage: the volumes are already visible, and no storage is.
-        let idle = mgr.admin_status_leaves("9.9.9");
+        let idle = mgr.admin_status_leaves();
         let idle_keys: Vec<&str> = idle.iter().map(|l| l.suffix.as_str()).collect();
         assert_eq!(
             idle_keys,
@@ -1078,7 +1076,7 @@ mod tests {
         )
         .expect("storage hosts");
 
-        let live = mgr.admin_status_leaves("9.9.9");
+        let live = mgr.admin_status_leaves();
         let by_suffix = |s: &str| -> String {
             let have: Vec<&str> = live.iter().map(|l| l.suffix.as_str()).collect();
             live.iter()
@@ -1087,10 +1085,21 @@ mod tests {
                 .json_body
                 .clone()
         };
+        // Upstream answers `version` with the plugin's crate version, the one its
+        // record states (`zenoh-plugin-storage-manager/src/lib.rs` @
+        // `StoragesPlugin::PLUGIN_VERSION.into(),`), as a JSON string.
         assert_eq!(
             by_suffix("version"),
-            "\"9.9.9\"",
-            "the version leaf is a JSON string, not a bare token"
+            format!("\"{}\"", env!("CARGO_PKG_VERSION")),
+            "the version leaf is this crate's version as a JSON string"
+        );
+        assert_eq!(
+            crate::compiled_plugins()
+                .iter()
+                .find(|p| p.id == "storage_manager")
+                .and_then(|p| p.version.as_deref()),
+            Some(env!("CARGO_PKG_VERSION")),
+            "the record states the version its leaf does"
         );
         assert_eq!(
             by_suffix("volumes/mem/__path__"),
@@ -1113,7 +1122,7 @@ mod tests {
         // volumes in place — a snapshot rendered once at declare time would keep
         // reporting `storages/s1` here.
         assert!(mgr.remove_storage("s1"));
-        let torn_down = mgr.admin_status_leaves("9.9.9");
+        let torn_down = mgr.admin_status_leaves();
         let after: Vec<&str> = torn_down.iter().map(|l| l.suffix.as_str()).collect();
         assert_eq!(
             after, idle_keys,
@@ -1640,7 +1649,7 @@ mod tests {
         name: &str,
     ) -> Option<String> {
         let suffix = format!("storages/{name}");
-        mgr.admin_status_leaves("v")
+        mgr.admin_status_leaves()
             .into_iter()
             .find(|leaf| leaf.suffix == suffix)
             .map(|leaf| leaf.json_body)
@@ -1773,7 +1782,7 @@ mod tests {
         assert!(!mgr.plugin_running());
         assert_eq!(mgr.storage_names().collect::<Vec<_>>(), vec!["intent"]);
         let leaves: Vec<String> = mgr
-            .admin_status_leaves("v")
+            .admin_status_leaves()
             .into_iter()
             .map(|leaf| leaf.suffix)
             .filter(|suffix| suffix.starts_with("volumes/") && !suffix.ends_with("__path__"))
@@ -2341,7 +2350,7 @@ mod tests {
             .expect("host an fs-backed storage");
 
         let body = mgr
-            .admin_status_leaves("v")
+            .admin_status_leaves()
             .into_iter()
             .find(|leaf| leaf.suffix == "storages/reported")
             .map(|leaf| leaf.json_body)
@@ -2382,7 +2391,7 @@ mod tests {
             Box::new(FilesystemVolume::new(dir.path().join("x").join(".."))),
         );
         mgr.register_volume("mem", Box::new(MemoryVolume));
-        let leaves = mgr.admin_status_leaves("v");
+        let leaves = mgr.admin_status_leaves();
         let body_at = |suffix: &str| {
             leaves
                 .iter()
@@ -2397,7 +2406,7 @@ mod tests {
                 .to_string_lossy(),
             &mut want,
         );
-        want.push_str(",\"version\":\"v\"}");
+        want.push_str(&format!(",\"version\":\"{}\"}}", env!("CARGO_PKG_VERSION")));
         assert_eq!(body_at("volumes/fs"), want);
         assert_eq!(
             body_at("volumes/mem"),

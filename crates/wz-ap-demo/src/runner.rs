@@ -9172,7 +9172,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
     // say the host has no volumes, which is a different claim from "no storages".
     // Refreshed at exactly the site `storage_started` is, so the sub-tree and the
     // Started bit can never disagree about which moment they describe.
-    let storage_leaves = Arc::new(std::sync::Mutex::new(manager.admin_status_leaves(&version)));
+    let storage_leaves = Arc::new(std::sync::Mutex::new(manager.admin_status_leaves()));
     // The intent stash the config-write handler fills, drained + applied in the
     // dispatch closure. A std `Mutex` (Send + Sync), NOT the wz `sync::Mutex` aliased
     // at the top of this module — the buffer crosses the Send+'static handler boundary.
@@ -9461,7 +9461,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
             storage_started.store(!manager.is_empty(), Relaxed);
             *storage_leaves
                 .lock()
-                .expect("storage admin leaves poisoned") = manager.admin_status_leaves(&version);
+                .expect("storage admin leaves poisoned") = manager.admin_status_leaves();
         }
 
         // ── the per-iteration dispatch closure ──
@@ -9476,11 +9476,10 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
         let session_for_dispatch = session.clone();
         let dispatch_pending = pending.clone();
         let dispatch_started = storage_started.clone();
-        // R311y828 — the sub-tree snapshot, refreshed next to the flag below, and
-        // the version it stamps. Cloned per iteration like every other capture here
-        // rather than borrowed, so the closure's captures stay uniform.
+        // R311y828 — the sub-tree snapshot, refreshed next to the flag below.
+        // Cloned per iteration like every other capture here rather than
+        // borrowed, so the closure's captures stay uniform.
         let dispatch_leaves = storage_leaves.clone();
-        let dispatch_version = version.clone();
         let dispatch_zid = node_zid;
         // The operator-chosen host volume every AddStorage is mapped onto (Copy).
         let dispatch_volume_id = hosted_volume_id;
@@ -9779,8 +9778,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
             // pre-add snapshot (or the reverse after a `storage-del`).
             *dispatch_leaves
                 .lock()
-                .expect("storage admin leaves poisoned") =
-                manager.admin_status_leaves(&dispatch_version);
+                .expect("storage admin leaves poisoned") = manager.admin_status_leaves();
         };
 
         // Drive this client session to terminal (it ends when the pico one-shot

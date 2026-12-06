@@ -755,9 +755,10 @@ pub fn compiled_plugins() -> Vec<wz_admin::adminspace::AdminPlugin> {
         .collect()
 }
 
-/// The version a compiled-in subsystem states, its crate's (`plugin_version!()`).
+/// The version a compiled-in subsystem states, its crate's (`plugin_version!()`), in its
+/// record and in the leaves it reports of itself.
 #[cfg(feature = "adminspace-plugins-handlers")]
-const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The long version a compiled-in subsystem states, which the build script asks of git
 /// (`wz_codegen_build::emit_plugin_long_version`).
