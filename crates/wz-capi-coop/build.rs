@@ -215,13 +215,8 @@ fn main() {
     }
     // A publish to all of its faces or none promises each face's room under that face's own place,
     // so only a build whose faces' places are apart carries it, on a session that takes faces on
-    // its ports; a link's egress gate judges a send that the promise does not pass through, so a
-    // build with one carries none.
-    if set("CARGO_FEATURE_ATOMIC_TX")
-        && face_places
-        && set("CARGO_FEATURE_LISTEN")
-        && !set("CARGO_FEATURE_INTERCEPTORS")
-    {
+    // its ports. A link's egress gate is asked of each face's Push before its room is.
+    if set("CARGO_FEATURE_ATOMIC_TX") && face_places && set("CARGO_FEATURE_LISTEN") {
         println!("cargo:rustc-cfg=wz_atomic_tx");
     }
     // One form of an operation's writes for each form of the locks. Where a writer can stand behind

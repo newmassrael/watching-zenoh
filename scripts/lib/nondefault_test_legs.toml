@@ -1152,6 +1152,15 @@
 "wz-capi-coop:tests::atomic_tx:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:tests::atomic_tx:::dcea87c0 listen" = ""
 
+# The same publish on a build whose links carry an egress gate (`interceptors`, here under
+# `access-qos-overwrite`): a face the access rules refuse takes no part and the others are sent
+# it, and a Push the QoS overwrite governs is promised and sent as the gate leaves it.
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::faa360cf" = "wz-capi-coop|hook|tests::atomic_tx::through_the_gate::|"
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::faa360cf access-qos-overwrite" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::faa360cf atomic-tx" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::faa360cf connectivity" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::faa360cf listen" = ""
+
 # The batch compression (`transport-compression`): a link both ends of which offered it writes
 # each batch behind its header, and one whose ends did not both offer it runs bare.
 "wz-capi-coop:tests::compression:::259c0c9b" = "wz-capi-coop|hook|tests::compression::|"

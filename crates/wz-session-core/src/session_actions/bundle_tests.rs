@@ -2192,6 +2192,40 @@ mod egress_gate {
         assert_eq!(written(&link), before, "a second message is refused");
     }
 
+    /// A Push its sender asks the link's room for is judged as the gate answers it, asked as the
+    /// sender names: kept where the gate admits it, `None` where it refuses it, and a Push offered
+    /// again (`EgressAsk::Qos`) not asked whether it leaves. The CONTROL is the same Push on the
+    /// link before it has a gate, kept and asked nothing. Turned red by a judgement that asks the
+    /// gate whole whatever its caller names, or that keeps a Push the gate refused
+    /// (`SessionLinkActions::egress_judged_for_room`).
+    #[test]
+    fn a_push_judged_for_its_room_is_what_the_gate_leaves_of_it() {
+        let (actions, _link) = established_bundle();
+        let owned = || {
+            NetworkMessage::Push(Box::new(
+                crate::push_build::build_push_literal("lab/a", b"value").expect("a push"),
+            ))
+        };
+        let judged = |ask: EgressAsk| {
+            actions
+                .egress_judged_for_room(owned(), true, true, Priority::DEFAULT, ask)
+                .map(|kept| kept.map(|(_, express, priority)| (express, priority)))
+        };
+        let kept = Ok(Some((true, Priority::DEFAULT)));
+        assert_eq!(judged(EgressAsk::Admission), kept, "CONTROL: no gate");
+
+        let asked_whole = Arc::new(AtomicUsize::new(0));
+        actions.set_egress_gate(Some(one_message(&asked_whole)));
+        assert_eq!(judged(EgressAsk::Admission), kept, "the first message");
+        assert_eq!(judged(EgressAsk::Qos), kept, "offered again");
+        assert_eq!(asked_whole.load(Ordering::SeqCst), 1, "asked whole once");
+        assert_eq!(
+            judged(EgressAsk::Admission),
+            Ok(None),
+            "a second message is refused"
+        );
+    }
+
     /// A gate that gives what it admits a QoS of its own (`EgressVerdict::AdmitWith`) has each
     /// send write the message as the same send of a message that carried that QoS would.
     #[cfg(wz_egress_qos)]

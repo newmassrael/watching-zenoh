@@ -16258,9 +16258,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// room and no other sender is given the room meanwhile. A face that had too little ends the
     /// pass with every promise given back and nothing sent, and `retry`, when the put states one,
     /// asks again after its delay, as [`Self::retry_on_faces`] waits. A face that is down, or
-    /// whose link cannot send, takes no part, as a send to it is skipped. `Some` of what the sends
-    /// came to, `None` for a put sent to no face; a Push no face could carry, or a send a face
-    /// refuses, ends the put with the error.
+    /// whose link cannot send, takes no part, as a send to it is skipped. Each face's Push is asked
+    /// of its link's egress gate before its room (`SessionLinkActions::egress_judged_for_room`),
+    /// as upstream asks each face's interceptors before its transport takes a message: a face the
+    /// gate refuses takes no part either, one it admits is promised room for the Push as the gate
+    /// leaves it, and a further pass asks a gate that admitted the Push its QoS alone
+    /// (`atomic::Verdicts`). `Some` of what the sends came to, `None` for a put sent to no face;
+    /// a Push no face could carry, or a send a face refuses, ends the put with the error.
     #[cfg(wz_atomic_tx)]
     fn atomic_on_faces(
         &self,
@@ -16274,6 +16278,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             express,
             priority,
         } = leg.send;
+        // Each face's gate is asked whole once in the publish, however many passes offer it.
+        let mut verdicts = atomic::Verdicts::default();
         atomic::passes(
             retry,
             || {
@@ -16288,11 +16294,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         asked.rooms.push(LegRoom::Absent);
                         return Ok(0);
                     };
+                    // A face its gate refused takes no part, as a face that is down takes none; the
+                    // room is asked for the Push as the gate leaves it, on the band it names.
+                    let Some(ask) = verdicts.ask_at(at) else {
+                        asked.rooms.push(LegRoom::Absent);
+                        return Ok(0);
+                    };
                     let actions = &alone.actions;
                     let (msg, shm) = match leg.atomic_push(actions) {
                         Ok(built) => built,
                         Err(error) => {
                             refused = Some(error);
+                            return Ok(0);
+                        }
+                    };
+                    let judged =
+                        actions.egress_judged_for_room(msg, reliable, express, priority, ask);
+                    let (msg, express, priority) = match judged {
+                        Ok(Some(judged)) => {
+                            verdicts.note(at, true);
+                            judged
+                        }
+                        Ok(None) => {
+                            verdicts.note(at, false);
+                            asked.rooms.push(LegRoom::Absent);
+                            return Ok(0);
+                        }
+                        // Read as the send to this face would read it: a link that cannot send
+                        // takes no part, and any other refusal ends the publish.
+                        Err(error) => {
+                            match leg_outcome(Err(error)) {
+                                Ok(_) => asked.rooms.push(LegRoom::Absent),
+                                Err(error) => refused = Some(error),
+                            }
                             return Ok(0);
                         }
                     };
@@ -16302,7 +16336,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     match promised {
                         Ok(Some(room)) => {
                             asked.rooms.push(LegRoom::Granted);
-                            asked.held.push(atomic::Promised { at, msg, room, shm });
+                            asked.held.push(atomic::Promised {
+                                at,
+                                msg,
+                                express,
+                                priority,
+                                room,
+                                shm,
+                            });
                         }
                         Ok(None) => asked.rooms.push(LegRoom::NoRoom),
                         // A link that cannot send at all owes the put nothing.
@@ -16327,7 +16368,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let (Some(alone), Some(at)) = (tx.alone_wire(), tx.leg_place()) else {
                         return Ok(0);
                     };
-                    let Some(atomic::Promised { msg, room, shm, .. }) = held
+                    let Some(atomic::Promised {
+                        msg,
+                        express,
+                        priority,
+                        room,
+                        shm,
+                        ..
+                    }) = held
                         .iter_mut()
                         .find(|promised| promised.as_ref().is_some_and(|p| p.at == at))
                         .and_then(Option::take)

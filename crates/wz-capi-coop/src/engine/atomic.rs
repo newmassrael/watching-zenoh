@@ -16,13 +16,18 @@ use wz_session_core::admission_retry::AdmissionRetry;
 use wz_session_core::atomic_tx::{decide, AllOrNone, LegRoom};
 use wz_session_core::link::RoomPermit;
 use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::qos::Priority;
+use wz_session_core::session_actions::EgressAsk;
 
-/// One face's promise: the place of the face, the Push built for its link, the room its link
-/// promised for every frame of it and the reference of shared memory the Push names, each given
-/// back as it drops unless the Push is sent under it.
+/// One face's promise: the place of the face, the Push built for its link as the link's egress
+/// gate left it, the express flag and the band it leaves with, the room its link promised for
+/// every frame of it and the reference of shared memory the Push names, each given back as it
+/// drops unless the Push is sent under it.
 pub(super) struct Promised {
     pub(super) at: usize,
     pub(super) msg: NetworkMessage,
+    pub(super) express: bool,
+    pub(super) priority: Priority,
     pub(super) room: RoomPermit,
     pub(super) shm: HeldShm,
 }
@@ -51,6 +56,35 @@ impl HeldShm {
         #[cfg(feature = "transport-shm")]
         if let Some(reservation) = self.0 {
             reservation.commit();
+        }
+    }
+}
+
+/// What each face's egress gate answered of a publish's Push when a pass first asked it, by the
+/// face's place. A rule that keeps what it admitted (a rate limit) counts a Push each time it is
+/// asked whether it leaves, so a further pass asks a face its gate admitted for the QoS alone and
+/// does not ask one it refused: the Push is one message, however many passes offer it.
+#[derive(Default)]
+pub(super) struct Verdicts {
+    answered: Vec<(usize, bool)>,
+}
+
+impl Verdicts {
+    /// How the gate of the face at `at` is asked on this pass: whole when no pass asked it yet,
+    /// its QoS alone once it admitted the Push, and not at all once it refused it (`None`).
+    pub(super) fn ask_at(&self, at: usize) -> Option<EgressAsk> {
+        match self.answered.iter().find(|(place, _)| *place == at) {
+            None => Some(EgressAsk::Admission),
+            Some((_, true)) => Some(EgressAsk::Qos),
+            Some((_, false)) => None,
+        }
+    }
+
+    /// Keep what the gate of the face at `at` answered when it was first asked: a later answer
+    /// does not replace it.
+    pub(super) fn note(&mut self, at: usize, admitted: bool) {
+        if !self.answered.iter().any(|(place, _)| *place == at) {
+            self.answered.push((at, admitted));
         }
     }
 }
@@ -245,6 +279,30 @@ mod tests {
             |_| {},
         );
         assert_eq!(answer, Err(FanoutError::ExceedsCapacity));
+    }
+
+    /// A face's gate is asked whole on the first pass that reaches the face, its QoS alone on each
+    /// pass after it admitted the Push, and not at all after it refused it; each face apart, and a
+    /// later answer replaces no first one. Turned red by a pass that asks an admitting gate whole
+    /// again (`Verdicts::ask_at`), which a rate limit would count as a second message, or by a
+    /// refusal a later pass forgets (`Verdicts::note`).
+    #[test]
+    fn a_faces_gate_is_asked_whole_once_and_a_refusal_keeps_it_out() {
+        let mut verdicts = Verdicts::default();
+        assert_eq!(verdicts.ask_at(3), Some(EgressAsk::Admission), "first pass");
+        verdicts.note(3, true);
+        verdicts.note(5, false);
+        assert_eq!(verdicts.ask_at(3), Some(EgressAsk::Qos), "admitted before");
+        assert_eq!(verdicts.ask_at(5), None, "refused before");
+        assert_eq!(
+            verdicts.ask_at(4),
+            Some(EgressAsk::Admission),
+            "a face no pass reached"
+        );
+        verdicts.note(5, true);
+        verdicts.note(3, false);
+        assert_eq!(verdicts.ask_at(5), None, "the first answer stands");
+        assert_eq!(verdicts.ask_at(3), Some(EgressAsk::Qos));
     }
 
     /// A publish no face takes part in commits with nothing to be partial over. Turned red by a
