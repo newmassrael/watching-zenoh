@@ -2777,6 +2777,28 @@ enum DispatchStage {
     ReservedChain,
 }
 
+/// How a send enters the chokepoint (`SessionLinkActions::dispatch_network_message_in`): its
+/// stage, and whether it may still be deferred (`SessionLinkActions::dispatch_deferrable`). Only a
+/// `Fresh` send may be, and not the one a deferral let through, nor one that continues a send
+/// which passed already. The two travel as one value, as small as the stage.
+#[derive(Debug, Clone, Copy)]
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+struct DispatchPass {
+    stage: DispatchStage,
+    deferrable: bool,
+}
+
 // Every declaration this session writes from its parts is one value of the one writer a group
 // writes its declarations with too.
 #[cfg(all(
@@ -4687,7 +4709,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Let the frames this session's link is handed from now on take the slot it keeps for the
     /// frames its peer waits on, or stop letting them, and answer whether they were let before
-    /// ([`BoxedLinkDriver::tx_reserve`](crate::link::BoxedLinkDriver::tx_reserve)): what the
+    /// ([`BoxedLinkDriver::tx_reserve`]): what the
     /// session's owner sets around such a frame (a query's `Final`), under the hold it makes
     /// every send of the session under, and restores after it. A session with no link keeps
     /// nothing and answers `false`.
@@ -5666,8 +5688,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             |deferred| self.send_deferred(deferred),
             || {
                 self.dispatch_network_message_in(
-                    false,
-                    DispatchStage::Fresh,
+                    DispatchPass {
+                        stage: DispatchStage::Fresh,
+                        deferrable: false,
+                    },
                     conduit,
                     qos,
                     worst_case_payload,
@@ -5719,8 +5743,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             body,
         } = deferred;
         let _ = self.dispatch_network_message_in(
-            false,
-            DispatchStage::Fresh,
+            DispatchPass {
+                stage: DispatchStage::Fresh,
+                deferrable: false,
+            },
             conduit,
             qos,
             body.len(),
@@ -7507,7 +7533,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// reading of it every interceptor context and every router face goes through, so they
     /// cannot drift. The bytes-to-name decision is
     /// [`AuthIdentity::acl_username`](crate::auth_dispatch::AuthIdentity::acl_username)'s.
-    /// Without `session-extauth` no handshake can carry a name, and the answer is `None`.
+    /// Without `session-extauth` no handshake can carry a name, and the answer is `None`. A name
+    /// is held on the heap, so a build without `alloc` has no such reading.
+    #[cfg(feature = "alloc")]
     pub fn peer_acl_username(&self) -> Option<String> {
         #[cfg(feature = "session-extauth")]
         {
@@ -10761,8 +10789,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
         }
         self.dispatch_network_message_in(
-            stage == DispatchStage::Fresh,
-            stage,
+            DispatchPass {
+                stage,
+                deferrable: stage == DispatchStage::Fresh,
+            },
             conduit,
             qos,
             worst_case_payload,
@@ -10805,8 +10835,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             DispatchStage::Spent
         };
         match self.dispatch_network_message_in(
-            false,
-            stage,
+            DispatchPass {
+                stage,
+                deferrable: false,
+            },
             conduit,
             qos,
             worst_case_payload,
@@ -10819,8 +10851,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
             #[cfg(feature = "transport-fragmentation")]
             Ok(Dispatched::Chain) => self.dispatch_network_message_in(
-                true,
-                DispatchStage::Fresh,
+                DispatchPass {
+                    stage: DispatchStage::Fresh,
+                    deferrable: true,
+                },
                 conduit,
                 qos,
                 worst_case_payload,
@@ -10886,11 +10920,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // rule of `stack_call_contracts.json` that claims its site.
     fn dispatch_network_message_in(
         &self,
-        // Whether a send of the caller's own may still be deferred (`Self::dispatch_deferrable`):
-        // never at a stage that continues a send which passed here already, nor for the send a
-        // deferral let through. Only a `Fresh` send is handed `true`.
-        deferrable: bool,
-        stage: DispatchStage,
+        pass: DispatchPass,
         conduit: Conduit,
         // R2923 — the message's congestion control, off its own ext_qos:
         // `Drop` may be dropped when its conduit's link is congested, `Block`
@@ -10904,6 +10934,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         _count: crate::transport_tx::TxCount,
         encode_body: &dyn crate::tx_buf::WireWrite,
     ) -> Result<Dispatched, SendWireError> {
+        let DispatchPass { stage, deferrable } = pass;
         // A send of its caller's own on a session whose owner defers some of its sends: deferred,
         // or held behind what was, by [`Self::dispatch_deferrable`]. Every other stage continues a
         // send that passed here already (a block-first job, a send under room its sender

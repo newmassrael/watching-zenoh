@@ -276,10 +276,9 @@ pub trait Storage: 'static {
     /// every key as a table at its limit refuses a row.
     type Keys: KeyMaker<Self::Key>;
 
-    /// Whether a peer's tables of this policy keep a stage of the replies the session's queryables
-    /// answer the peer with and of the Finals its queries owe
-    /// ([`PeerTables::replies`](crate::peer_tables::PeerTables::replies),
-    /// [`PeerTables::finals`](crate::peer_tables::PeerTables::finals)): every policy but the
+    /// Whether a peer's tables of this policy keep a stage of the peer's queries, the replies the
+    /// session's queryables answer them with and the Finals they owe
+    /// ([`PeerTables::finals`](crate::peer_tables::PeerTables::finals)): every policy but the
     /// region's, whose session answers its peer's queries into a stage of its own and owes their
     /// Finals in the queryables' plane, so a face's tables there keep neither, in no byte.
     type PeerStages: crate::session_tables::Presence;
@@ -685,7 +684,8 @@ pub trait SeqGrow<T>: SeqBacking<T> {
     /// Whether the next push is taken, its room made now where the sequence takes its memory at
     /// its first value (`FirstUse`): what a caller that grows two
     /// sequences as one asks of each before it pushes to either, so a refusal of the second leaves
-    /// the first as it was. A sequence whose rows are there already answers [`Self::free_slots`].
+    /// the first as it was. A sequence whose rows are there already answers
+    /// [`SeqBacking::free_slots`].
     fn make_room(&mut self) -> bool {
         self.free_slots() != 0
     }

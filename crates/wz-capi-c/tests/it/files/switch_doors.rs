@@ -602,9 +602,6 @@ fn a_queryable_and_a_get_stating_nothing_answer_as_the_z_functions_do() {
 /// A liveliness token and a liveliness subscriber that state nothing are the ones the `z_*`
 /// functions declare: the session's own subscriber hears the token appear (a put) and go away (a
 /// delete), for a null statement and for the default one, in any build.
-// The tokio engine's: the cooperative engine tells a session's own liveliness subscribers and
-// gets of no token of its own yet, which zenoh's session does.
-#[cfg(feature = "engine-tokio")]
 #[test]
 fn a_liveliness_token_and_subscriber_stating_nothing_are_the_z_functions_declarations() {
     unsafe {
@@ -780,8 +777,7 @@ unsafe fn declare_token(session: &z_owned_session_t) -> z_owned_liveliness_token
 /// A liveliness get that states nothing is the get `z_liveliness_get` makes: the session's own
 /// token answers it once and the snapshot ends, for a null statement and for the default one, in
 /// any build.
-// The tokio engine's, as the token's own delivery above is.
-#[cfg(all(feature = "liveliness-get", feature = "engine-tokio"))]
+#[cfg(feature = "liveliness-get")]
 #[test]
 fn a_liveliness_get_stating_nothing_is_the_get_the_z_function_makes() {
     unsafe {

@@ -227,7 +227,7 @@ mod alloc_impl {
         /// the pattern is canonicalized (so the stored text agrees with the
         /// wire form a peer emits) before being stored. A structurally invalid
         /// pattern is stored raw with a warning (`diag_warn!`), matching
-        /// [`crate::pubsub::SubscriberRegistry::register_sink`] — the
+        /// [`crate::pubsub::SubscriberTable::register_sink`] — the
         /// matcher still operates, the build-time cross-check is the
         /// authoritative guard.
         pub fn register(

@@ -555,7 +555,7 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(this_: *mut z_liveline
 /// (`liveliness_to_self`), and one leg per connected face; a node answers from its own tables and
 /// asks a router above it. Each leg holds a count of the get's one callback, so a face that
 /// finalises early cannot complete the snapshot while later faces are still being issued, and a
-/// refused get answers as a refused `z_get` does ([`crate::get::get_answer`]).
+/// refused get answers as a refused `z_get` does (`crate::get::get_answer`).
 ///
 /// # Safety
 /// `session` must be a valid loaned session; `key_expr` must be a valid loaned

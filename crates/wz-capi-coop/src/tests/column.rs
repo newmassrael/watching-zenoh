@@ -431,6 +431,78 @@ fn a_side_rows_sample_is_walked_through_its_subscribers_column() {
     );
 }
 
+/// A column is attached to and walked through a subscriber's row alone, and only while the session
+/// stands: a token's row is refused one and walked through nothing, while the subscriber's is
+/// walked once; a closed session refuses even its subscriber's row. Turned red by a
+/// `column_row` that reads a row of another kind as a subscriber's, or an attach that reads the
+/// row before it asks whether the session stands.
+#[cfg(feature = "liveliness")]
+#[test]
+fn a_column_is_held_by_a_standing_subscribers_row_alone() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let row = declared(&engine, "demo/c/sub");
+    let token = engine
+        .declare_entity_on_wire(
+            "demo/c/token",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .expect("the session declares the token")
+        .id;
+    let (machine, column) = leaked_machine();
+    let (life, _) = counted_life();
+    let (refused, refused_runs) = counted_life();
+    // SAFETY: the machines and the lives are leaked.
+    unsafe {
+        assert!(
+            matches!(
+                engine.attach_column(token, leaked_column(), refused),
+                Err(wz_capi_port::Refusal::NotBuilt)
+            ),
+            "a token's row holds no column"
+        );
+        engine
+            .attach_column(row, column, life)
+            .expect("a subscriber of the session holds a column");
+    }
+    assert_eq!(
+        refused_runs.load(Ordering::SeqCst),
+        0,
+        "a refusal runs nothing"
+    );
+
+    engine.walk_column(token, Entry::GetEnd { tag: 1 });
+    assert_eq!(
+        machine.walks.load(Ordering::SeqCst),
+        0,
+        "a token's row walks nothing"
+    );
+    engine.walk_column(row, Entry::GetEnd { tag: 1 });
+    assert_eq!(
+        machine.walks.load(Ordering::SeqCst),
+        1,
+        "the subscriber's column is walked"
+    );
+
+    let other = declared(&engine, "demo/c/other");
+    engine.close();
+    let (closed, closed_runs) = counted_life();
+    // SAFETY: the machine and the life are leaked.
+    let answer = unsafe { engine.attach_column(other, leaked_column(), closed) };
+    assert!(
+        matches!(answer, Err(wz_capi_port::Refusal::Closed)),
+        "a closed session holds no new column"
+    );
+    assert_eq!(
+        closed_runs.load(Ordering::SeqCst),
+        0,
+        "a refusal runs nothing"
+    );
+}
+
 /// A side row is walked by its route's row and holds nothing of the column's place: a side row
 /// naming a subscriber that holds no column is taken, the place goes with the subscriber's row,
 /// and once. Turned red by a side row that holds the place (it outlives the subscriber's row), or
