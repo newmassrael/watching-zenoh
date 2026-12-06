@@ -98,6 +98,10 @@ engine-coop = [
     # The node's clock the roles `timestamping/enabled` names stamp with, built by the open as
     # upstream's runtime builds its HLC and lent as the session's (`Session::hlc`).
     "wz-capi-coop/timestamping",
+    # The runtime admin space a document's `adminspace/enabled` turns on, as upstream's runtime
+    # starts it whatever the features: the engine's own space answers it, under what the
+    # configuration states at each query, and the session applies the writes under its `config`.
+    "wz-capi-coop/admin-space",
     "dep:wz-capi-port",
     "dep:wz-open-plan",
     "dep:wz-runtime-posix",
