@@ -5621,6 +5621,14 @@ mod host_ws;
 // Two sessions over a `unixsock-stream/` link of the host, its links composed as an ABI's are.
 #[cfg(all(unix, feature = "listen", feature = "threads"))]
 mod host_unixsock;
+// Two sessions over the program's transport, a program of the test's carrying their streams.
+#[cfg(all(
+    unix,
+    feature = "app-transport",
+    feature = "listen",
+    feature = "threads"
+))]
+mod host_app;
 // Two sessions over a serial wire of two pty pairs, the line's links composed as every ABI's are.
 #[cfg(all(feature = "serial-host", feature = "listen", target_os = "linux"))]
 mod host_serial;
