@@ -354,36 +354,46 @@ fn a_face_whose_link_went_keeps_its_count_in_the_routers_reading() {
     });
 }
 
-/// At most how many puts B sends before the router stops reading it in the gate's test: more
+/// At most how many puts B sends before the router stops reading it in the gate's tests: more
 /// than the router holds for one face with no room (`EgressBudget`) before it stops reading the
 /// face that fed it.
 const GATED_PUTS: usize = 1024;
 
-/// A face whose puts fill what the router holds for a face with no room is not read until that is
-/// sent, and is read again once it is: while the hub's face to C has no room, B puts, a turn of
-/// the world after each, until the router stops reading B; then B puts more, which D, which has
-/// room, does not hear while B is held back, over more of the clock than B's own time at the hub
-/// takes to come due (within the lease). Once C has room, the router sends what it held, reads
-/// B again, and C and D hear every put, in order. That the router stopped reading B before
-/// `GATED_PUTS` is the control. Turned red by an engine that reads a face the router does not
-/// read on (`CoopEngine::gate_face`, or `CoopEngine::walk` as B's time comes: D hears the puts
-/// sent while B is held back), or one that never reads it again (`CoopEngine::carry_router`: C and D never hear the
-/// rest).
-#[test]
-fn a_face_the_router_stops_reading_is_read_again_once_its_puts_are_sent() {
-    /// Turns of the world D's hearing is watched over while B is held back.
-    const HELD_TURNS: usize = 256;
-    /// The puts B sends once the router stopped reading it.
-    const HELD_PUTS: usize = 8;
-    /// The clock moved on after each turn while B's puts are held back: four seconds over the
-    /// turns, past the hub's keep-alive of B and short of the ten seconds of its lease.
-    const HELD_STEP_MS: u64 = 16;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (hub, hub_at) = hub(&sim);
-        let b = client(&sim, 3, 0xb2, &hub_at);
-        let c = client(&sim, 4, 0xc3, &hub_at);
-        let d = client(&sim, 5, 0xd4, &hub_at);
+/// Turns of the world D's hearing is watched over while B is held back.
+const HELD_TURNS: usize = 256;
+
+/// The puts B sends once the router stopped reading it.
+const HELD_PUTS: usize = 8;
+
+/// The clock moved on after each turn while B's puts are held back: four seconds over
+/// [`HELD_TURNS`], past the hub's keep-alive of B, short of the five seconds of the hub's
+/// `wait_before_close` and of the ten of B's lease.
+const HELD_STEP_MS: u64 = 16;
+
+/// The hub of the gate's tests, which the router stopped reading B on, and what B put by then.
+struct Gated {
+    hub: HandedSession,
+    b: HandedSession,
+    _c: HandedSession,
+    _d: HandedSession,
+    /// What C and D heard on [`KEY`].
+    at_c: Arc<Mutex<Vec<Vec<u8>>>>,
+    at_d: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// The end of C's link at C, whose room is withheld.
+    to_c: SocketAddr,
+    /// The puts B sent, payloads `0..sent`.
+    sent: usize,
+}
+
+impl Gated {
+    /// The hub holding B, C and D, its face to C with no room, and B putting, a turn of the world
+    /// after each, until the router stops reading B: that it does before [`GATED_PUTS`] is the
+    /// control. Then the world turned, the clock still, so D heard what the router read before.
+    fn new(sim: &Sim) -> Self {
+        let (hub, hub_at) = hub(sim);
+        let b = client(sim, 3, 0xb2, &hub_at);
+        let c = client(sim, 4, 0xc3, &hub_at);
+        let d = client(sim, 5, 0xd4, &hub_at);
         sim.turns_until("the hub to hold B, C and D", || hub.faces_up() == 3);
         assert_eq!(hub.route_faces(), 3, "the router holds the three faces");
         let at_c = hearing(&c, KEY);
@@ -411,37 +421,111 @@ fn a_face_the_router_stops_reading_is_read_again_once_its_puts_are_sent() {
         for _ in 0..HELD_TURNS {
             sim.turn();
         }
-        let heard = at_d.lock().unwrap().len();
+        Self {
+            hub,
+            b,
+            _c: c,
+            _d: d,
+            at_c,
+            at_d,
+            to_c,
+            sent,
+        }
+    }
+
+    /// B puts [`HELD_PUTS`] more, and the world turns [`HELD_TURNS`] times, the clock moved
+    /// on [`HELD_STEP_MS`] after each: D hears none of them while B is held back.
+    fn put_held(&mut self, sim: &Sim) {
+        let heard = self.at_d.lock().unwrap().len();
         for _ in 0..HELD_PUTS {
-            put_blocking(&b, KEY, &payload(sent));
-            sent += 1;
+            put_blocking(&self.b, KEY, &payload(self.sent));
+            self.sent += 1;
         }
         for _ in 0..HELD_TURNS {
             sim.turn();
             sim.advance_ms(HELD_STEP_MS);
         }
         assert_eq!(
-            at_d.lock().unwrap().len(),
+            self.at_d.lock().unwrap().len(),
             heard,
             "B is not read while the router holds it back"
         );
-        sim.give_room(to_c);
+    }
+
+    /// Every put B sent, in order.
+    fn puts(&self) -> Vec<Vec<u8>> {
+        (0..self.sent).map(payload).collect()
+    }
+}
+
+/// A face whose puts fill what the router holds for a face with no room is not read until that is
+/// sent, and is read again once it is: while the hub's face to C has no room, the router stops
+/// reading B (`Gated::new`); then B puts more, which D, which has room, does not hear while B is
+/// held back, over more of the clock than B's own time at the hub takes to come due. Once C has
+/// room, the router sends what it held, reads B again, and C and D hear every put, in order.
+/// Turned red by an engine that reads a face the router does not read on
+/// (`CoopEngine::gate_face`, or `CoopEngine::walk` as B's time comes: D hears the puts sent while
+/// B is held back), or one that never reads it again (`CoopEngine::carry_router`: C and D never
+/// hear the rest).
+#[test]
+fn a_face_the_router_stops_reading_is_read_again_once_its_puts_are_sent() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut gated = Gated::new(&sim);
+        gated.put_held(&sim);
+        sim.give_room(gated.to_c);
         sim.turns_until("C and D to hear every put", || {
-            at_c.lock().unwrap().len() == sent && at_d.lock().unwrap().len() == sent
+            gated.at_c.lock().unwrap().len() == gated.sent
+                && gated.at_d.lock().unwrap().len() == gated.sent
         });
-        let puts: Vec<Vec<u8>> = (0..sent).map(payload).collect();
+        let puts = gated.puts();
         assert_eq!(
-            *at_c.lock().unwrap(),
+            *gated.at_c.lock().unwrap(),
             puts,
             "C hears each put once, in order"
         );
         assert_eq!(
-            *at_d.lock().unwrap(),
+            *gated.at_d.lock().unwrap(),
             puts,
             "D hears each put once, in order"
         );
         assert_eq!(
-            hub.router_gated_faces(),
+            gated.hub.router_gated_faces(),
+            Some(0),
+            "the router reads B again"
+        );
+    });
+}
+
+/// A face the router stops reading for a face that never makes room is read again once the router
+/// closes that face, as zenoh's blocked send closes it after `wait_before_close` and its read
+/// goes on: while the hub's face to C has no room, the router stops reading B and D hears nothing
+/// of B's later puts for four seconds of the clock (`Gated::put_held`), the control; past five, the
+/// router closes the face to C at its tick, lets B go, and D hears every put B sent, in order.
+/// Turned red by a router that closes the face without letting go of the faces it held back
+/// (`FaceRouter::sweep_egress` without its `release_gates`: D never hears B's later puts).
+#[test]
+fn a_face_the_router_stops_reading_is_read_again_once_the_face_with_no_room_is_closed() {
+    /// The clock moved on after each turn once B's later puts were sent, until D hears them.
+    const STEP_MS: u64 = 16;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut gated = Gated::new(&sim);
+        gated.put_held(&sim);
+        sim.turns_with_time(STEP_MS, "D to hear every put once C is closed", || {
+            gated.at_d.lock().unwrap().len() == gated.sent
+        });
+        assert_eq!(
+            *gated.at_d.lock().unwrap(),
+            gated.puts(),
+            "D hears each put once, in order"
+        );
+        assert!(
+            gated.at_c.lock().unwrap().len() < gated.sent,
+            "C, closed with no room, heard less than every put"
+        );
+        assert_eq!(
+            gated.hub.router_gated_faces(),
             Some(0),
             "the router reads B again"
         );
