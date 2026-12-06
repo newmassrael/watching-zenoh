@@ -927,6 +927,9 @@ files::decl_watch_doors::"
     # which the tokio engine names): a stop that waits for a run in flight on another thread and
     # not for one it is inside of (`held_tick::tests::`).
     "wz-session-core|hook|held-tick|held_tick::tests::"
+    # The scheme of the link of QUIC datagrams alone (`link-quic-datagram`): `quic-datagram/` read
+    # to its tag and written back by its name, which a build without it reads as no link's.
+    "wz-session-core|hook|link-quic-datagram|endpoint::tests::a_scheme_is_read_to_its_tag"
     # The platform's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host
     # library without `std` runs its read task and holds its locks on: a test build with `std`
     # compiles the module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's
