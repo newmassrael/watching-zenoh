@@ -266,6 +266,10 @@ fn the_admin_space_reports_the_managers_volumes_and_storages() {
     .try_into()
     .expect("one record");
     assert_eq!(record["version"], version);
+    // Upstream's long version of a plugin: the git description of the build, or the crate's
+    // version when the build has no git, `v` before either.
+    assert_eq!(record["long_version"], LONG_VERSION);
+    assert!(LONG_VERSION.starts_with('v'), "{LONG_VERSION}");
     assert_eq!(record["path"], path);
 
     session

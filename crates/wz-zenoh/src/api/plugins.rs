@@ -80,9 +80,9 @@ impl Response {
 
 /// What a started plugin answers. Of upstream's trait, the check of a change of the plugin's
 /// configuration and its part of the admin space; its report arrives with the plugins manager.
-/// Its version is the one method upstream's trait does not have: upstream's plugins manager reads
-/// it off the plugin's type (`Plugin::PLUGIN_VERSION`), and a plugin an application starts here
-/// states it itself.
+/// Its versions are the two methods upstream's trait does not have: upstream's plugins manager
+/// reads them off the plugin's type (`Plugin::PLUGIN_VERSION`, `Plugin::PLUGIN_LONG_VERSION`), and
+/// a plugin an application starts here states them itself.
 pub trait RunningPluginTrait: Send + Sync {
     /// The plugin's version, which the admin space reports in the plugin's record, as upstream's
     /// reports a statically linked plugin's
@@ -90,6 +90,15 @@ pub trait RunningPluginTrait: Send + Sync {
     /// Upstream's plugins state the version of their crate
     /// (`plugins/zenoh-plugin-trait/src/plugin.rs` @ `env!("CARGO_PKG_VERSION")`).
     fn plugin_version(&self) -> &'static str;
+
+    /// The plugin's long version, which the admin space reports in the plugin's record, as
+    /// upstream's reports a statically linked plugin's
+    /// (`plugins/zenoh-plugin-trait/src/manager/static_plugin.rs` @ `Some(P::PLUGIN_LONG_VERSION)`).
+    /// Upstream's plugins state the git description of the build, `v` before it, and `v` before
+    /// their crate's version when the build has no git (`plugins/zenoh-plugin-trait/src/plugin.rs`
+    /// @ `git_version!(prefix = "v", cargo_prefix = "v")`); a plugin here states the same by
+    /// calling that macro itself.
+    fn plugin_long_version(&self) -> &'static str;
 
     /// Function that will be called when the configuration relevant to the plugin is about to change.
     ///
@@ -225,6 +234,7 @@ impl PluginsStatus {
                     Some(plugin.plugin_version()),
                     AdminPluginState::Started,
                 )
+                .with_long_version(plugin.plugin_long_version())
                 .with_status_leaves(leaves)
             })
             .collect()
@@ -345,6 +355,10 @@ mod tests {
             "0.0.1"
         }
 
+        fn plugin_long_version(&self) -> &'static str {
+            "v0.0.1"
+        }
+
         fn config_checker(
             &self,
             path: &str,
@@ -364,6 +378,10 @@ mod tests {
     impl RunningPluginTrait for Silent {
         fn plugin_version(&self) -> &'static str {
             "0.0.1"
+        }
+
+        fn plugin_long_version(&self) -> &'static str {
+            "v0.0.1"
         }
     }
 
@@ -609,6 +627,10 @@ mod tests {
         fn plugin_version(&self) -> &'static str {
             "0.0.1"
         }
+
+        fn plugin_long_version(&self) -> &'static str {
+            "v0.0.1"
+        }
     }
 
     impl Drop for Dropped {
@@ -689,6 +711,10 @@ mod tests {
             "1.2.3"
         }
 
+        fn plugin_long_version(&self) -> &'static str {
+            "v1.2.3-4-g0123abc"
+        }
+
         fn adminspace_getter<'a>(
             &'a self,
             key_expr: &'a crate::api::key_expr::KeyExpr<'a>,
@@ -727,6 +753,10 @@ mod tests {
     impl RunningPluginTrait for Bailing {
         fn plugin_version(&self) -> &'static str {
             "0.0.1"
+        }
+
+        fn plugin_long_version(&self) -> &'static str {
+            "v0.0.1"
         }
 
         fn adminspace_getter<'a>(
@@ -838,6 +868,7 @@ mod tests {
         let record: serde_json::Value = serde_json::from_str(&record).expect("JSON");
         assert_eq!(record["id"], "reporter");
         assert_eq!(record["version"], "1.2.3");
+        assert_eq!(record["long_version"], "v1.2.3-4-g0123abc");
         assert_eq!(record["path"], "__static_lib__");
         assert_eq!(record["state"], "Started");
 

@@ -345,6 +345,11 @@ impl DynamicPlugin {
             id: self.id.clone(),
             name: self.name.clone(),
             version: Some(self.version.clone()),
+            // Upstream reads a loaded library's long version off its vtable
+            // (`dynamic_plugin.rs` @ `v.vtable.plugin_long_version`); the wz plugin
+            // ABI carries no such entry, so the record says none, as upstream's says
+            // of a plugin it has no vtable of.
+            long_version: None,
             path: self.path.display().to_string(),
             state: self.state,
             // R311y828 — a dlopen'd plugin publishes no admin sub-tree: the wz
@@ -655,6 +660,7 @@ impl PluginRegistry {
                     id: name.clone(),
                     name: name.clone(),
                     version: None,
+                    long_version: None,
                     path: path.display().to_string(),
                     state: AdminPluginState::Declared,
                     status_leaves: Vec::new(),

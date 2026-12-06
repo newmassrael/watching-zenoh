@@ -1841,6 +1841,10 @@ mod tests {
                 "0.0.1"
             }
 
+            fn plugin_long_version(&self) -> &'static str {
+                "v0.0.1"
+            }
+
             fn config_checker(
                 &self,
                 path: &str,

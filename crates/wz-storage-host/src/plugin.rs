@@ -86,6 +86,13 @@ impl std::error::Error for StepError {}
 /// built into the program reports as its own.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The storage manager's long version, made as upstream's storage manager makes its own
+/// (`plugins/zenoh-plugin-storage-manager/src/lib.rs` @ `plugin_long_version!()`, which is
+/// `git_version!(prefix = "v", cargo_prefix = "v")` in `plugins/zenoh-plugin-trait/src/plugin.rs`):
+/// `git describe --always --dirty=-modified` of the crate's tree, or the crate's version when the
+/// build has no git; both with `v` before them.
+const LONG_VERSION: &str = git_version::git_version!(prefix = "v", cargo_prefix = "v");
+
 /// What the admin space reports of the manager, as its thread left it after the last step.
 #[derive(Default)]
 struct Status {
@@ -199,6 +206,10 @@ impl RunningPluginTrait for StorageManagerPlugin {
     /// `const PLUGIN_VERSION: &'static str = plugin_version!();`).
     fn plugin_version(&self) -> &'static str {
         VERSION
+    }
+
+    fn plugin_long_version(&self) -> &'static str {
+        LONG_VERSION
     }
 
     /// Apply the difference between the document before and after, in upstream's order, stopping

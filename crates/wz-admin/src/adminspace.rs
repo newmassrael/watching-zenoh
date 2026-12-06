@@ -605,6 +605,10 @@ pub struct AdminPlugin {
     /// build version for a static wz subsystem. `None` → the `version` key is
     /// OMITTED from the status body (zenoh's `skip_serializing_if`).
     pub version: Option<String>,
+    /// The plugin's long version (zenoh `PluginStatus::long_version`, `Option`): the
+    /// description of the build the plugin states, as upstream's static plugins state
+    /// theirs. Unlike `version`, `None` is not omitted but written as `null`.
+    pub long_version: Option<String>,
     /// The plugin path — [`WZ_STATIC_PLUGIN_PATH`] for a static wz subsystem.
     pub path: String,
     /// Compiled-in / activated state.
@@ -638,6 +642,7 @@ impl AdminPlugin {
             id: String::from(id),
             name: String::from(name),
             version: version.map(String::from),
+            long_version: None,
             path: String::from(WZ_STATIC_PLUGIN_PATH),
             state,
             status_leaves: Vec::new(),
@@ -650,6 +655,14 @@ impl AdminPlugin {
     /// match the state the rest of the record reports.
     pub fn with_status_leaves(mut self, leaves: Vec<AdminPluginStatusLeaf>) -> Self {
         self.status_leaves = leaves;
+        self
+    }
+
+    /// State the plugin's long version, which upstream reports of every statically
+    /// linked plugin (`plugins/zenoh-plugin-trait/src/manager/static_plugin.rs` @
+    /// `Some(P::PLUGIN_LONG_VERSION)`).
+    pub fn with_long_version(mut self, long_version: &str) -> Self {
+        self.long_version = Some(String::from(long_version));
         self
     }
 }
@@ -667,8 +680,7 @@ impl AdminPlugin {
     /// macro): `name, id, version?, long_version, path, state, report`
     /// (`plugin.rs:92-102`). `version` is OMITTED when `None`
     /// (`skip_serializing_if`), while `long_version` is emitted as `null`
-    /// (asymmetric — only `version` is skipped); wz has no long_version, so it is
-    /// always `null`. `report` is the default `{"level":"Info"}` (zenoh
+    /// (asymmetric — only `version` is skipped). `report` is the default `{"level":"Info"}` (zenoh
     /// `PluginReport::default`; `messages` skipped when empty) — wz subsystems
     /// surface no health report (an extension point).
     #[cfg(test)]
@@ -689,7 +701,12 @@ impl AdminPlugin {
             out.push_str(",\"version\":");
             wz_session_core::json::escape_into(v, out);
         }
-        out.push_str(",\"long_version\":null,\"path\":");
+        out.push_str(",\"long_version\":");
+        match &self.long_version {
+            Some(v) => wz_session_core::json::escape_into(v, out),
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"path\":");
         wz_session_core::json::escape_into(&self.path, out);
         out.push_str(",\"state\":");
         wz_session_core::json::escape_into(self.state.as_str(), out);
@@ -8262,6 +8279,19 @@ mod tests {
                     r#"{"name":"storage_manager","id":"storage_manager","version":"0.1.0","#,
                     r#""long_version":null,"path":"__static_lib__","state":"Loaded","#,
                     r#""report":{"level":"Info"}}"#
+                )
+            );
+        }
+
+        #[test]
+        fn status_json_carries_a_stated_long_version_in_its_place() {
+            let p = rest_started().with_long_version("v0.1.0-3-gabc-modified");
+            assert_eq!(
+                p.to_status_json(),
+                concat!(
+                    r#"{"name":"rest","id":"rest","version":"0.1.0","#,
+                    r#""long_version":"v0.1.0-3-gabc-modified","path":"__static_lib__","#,
+                    r#""state":"Started","report":{"level":"Info"}}"#
                 )
             );
         }
