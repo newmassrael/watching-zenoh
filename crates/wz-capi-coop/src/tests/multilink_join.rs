@@ -741,3 +741,94 @@ fn a_face_ended_beside_a_joined_link_tells_the_link_went_before_the_face() {
         );
     });
 }
+
+/// A joined link lost while a send of the face it joined holds the face's place is let go of only
+/// once that send lets go: the face's sends resolve the joined link under the face's place, not
+/// under the joined row's (`DirectFace::let_go`). A thread holds the listener's face's place
+/// across the cut of the second link: once the listener counted the joined link lost, its row
+/// still holds the link while the place is held, and lets it go after. The CONTROL is the join
+/// before the cut. Turned red by a loss that lets the joined link go at once under the session's
+/// lock: the row would hold no link while the place is still held.
+#[cfg(wz_joins_apart)]
+#[test]
+fn a_lost_joined_link_goes_only_once_its_faces_place_is_let_go_of() {
+    use std::time::{Duration, Instant};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        let second = newest_link(&sim, &endpoint);
+        let face = listener
+            .joined_face_at()
+            .expect("CONTROL: the listener's face holds a joined link");
+        let engine: &super::sim::IpEngine = &listener;
+        std::thread::scope(|scope| {
+            let (held, holds) = std::sync::mpsc::channel();
+            let holder = scope.spawn(move || {
+                engine.holding_the_send_place_of(face, || {
+                    let _ = held.send(());
+                    let begun = Instant::now();
+                    while engine.links_standing_joined() != 0 {
+                        if begun.elapsed() > Duration::from_secs(10) {
+                            return None;
+                        }
+                        std::thread::yield_now();
+                    }
+                    // The read that counted the loss lets the session's lock go and waits for
+                    // this place to let the link go.
+                    std::thread::sleep(Duration::from_millis(50));
+                    Some(engine.joined_links())
+                })
+            });
+            holds.recv().expect("the holder holds the place");
+            sim.end_stream_at(second);
+            sim.turns_until("the joined link to go", || listener.joined_links() == 0);
+            assert_eq!(
+                holder.join().expect("the holder"),
+                Some(Some(1)),
+                "the lost joined link is held while its face's place is"
+            );
+        });
+    });
+}
+
+/// A Push read over a face two links carry is handed with the session held, never over what one
+/// link's read kept of the peer's naming, which the peer may change over the other link. The
+/// CONTROL is the same subscriber over one link, whose Pushes are handed apart. Turned red by a
+/// read that hands Pushes apart while its face holds a joined link (`DirectSink::one_link`).
+#[cfg(wz_pushes_apart)]
+#[test]
+fn a_face_two_links_carry_hands_no_push_apart() {
+    use std::sync::atomic::Ordering;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        let heard = hear(&listener, "lab/**");
+        let aparts = || listener.takes.pushes_apart.load(Ordering::SeqCst);
+        for text in [&b"one-a"[..], b"one-b", b"one-c"] {
+            put_until_heard(&sim, &client, "lab/rig", &heard, text);
+        }
+        assert!(
+            aparts() > 0,
+            "CONTROL: a face of one link hands its Pushes apart"
+        );
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        let before = aparts();
+        for text in [&b"two-a"[..], b"two-b", b"two-c"] {
+            put_until_heard(&sim, &client, "lab/rig", &heard, text);
+        }
+        assert_eq!(aparts(), before, "a face of two links hands no Push apart");
+    });
+}

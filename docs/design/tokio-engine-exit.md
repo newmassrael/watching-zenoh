@@ -541,11 +541,12 @@ of the links that joined it. No link moves between rows, which its pinned cell a
   of a publish of its own.
 - **Sends** of the face go through the face's actions, whose kernel's set picks a link by
   reliability and priority (`TxRoute::select_link`, `conduit_link_on`), so a send made under the
-  face's place writes on another row's link. The coop engine's values are guarded by the face's
-  locks (`Confined<UnderFaceLocks>`), which do not cover that write; a build whose faces join
-  links (`wz_face_joins`: `transport-multilink` with `listen`) therefore takes the one-lock form
-  (`wz_one_lock`), in which every row's step and send is made under the session's lock. The set
-  is `std::sync::Mutex` (`LinkSet`), under `transport-multilink` alone.
+  face's place writes on another row's link. A build whose faces join links (`wz_face_joins`:
+  `transport-multilink` with `listen`) keeps the face's locks where its target gives them: a
+  joined row's read reaches the kernel's read-slot values only in its handshake, before the join,
+  and a joined link is let go of under the place of the face it joined, which the face's sends on
+  it hold (`wz_joins_apart`, `docs/design/coop-multilink-face-locks.md`). The set is
+  `std::sync::Mutex` (`LinkSet`), under `transport-multilink` alone.
 - **A lost link** of a joined row leaves the set (`del_link`) and lets go of its hold of the
   kernel. The kernel is held by every row of the face's set (`kernel_holds` in the face's row)
   and dropped by the last; the face's row takes no new link while it is held. When the face's own
@@ -563,9 +564,9 @@ of the links that joined it. No link moves between rows, which its pinned cell a
 - **Not with the router role (a parity gap: upstream's router holds several links to a peer).** A
   build of `wz-capi-coop` with `router` makes no face joins (`build.rs`: `wz_face_joins` needs
   `router` off), and its open refuses a `max_links` above one by name
-  (`OpenError::RouterMultiLink`): a join's sends are made under the session's one lock, while the
-  router writes a face's legs through the other faces' own send places with nothing of the session
-  held (`docs/design/t5-router-on-coop.md` section 2), which the one-lock form has none of.
+  (`OpenError::RouterMultiLink`); the router writes a face's legs through the other faces' own
+  send places with nothing of the session held (`docs/design/t5-router-on-coop.md` section 2),
+  and lifting the refusal is a row of the router's.
 
 **What e2 waits on.** D3-8 (`docs/design/d3-one-call-path.md`, the doors over `SessionApi`: the
 cooperative engine's `SessionEngine` and `SessionDrive` impls go, and with U1 S3b `Core` and

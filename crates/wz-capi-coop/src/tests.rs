@@ -5773,11 +5773,13 @@ mod link_policies;
 /// read task runs beside the program's calls with no face's locks to hold its values under: a
 /// `threads` build of a target with no host's lock or without 8- and 64-bit atomics, or one whose
 /// environment withholds the face's locks (`WZ_COOP_VALUE_LOCKS=off`, read here as the compiler
-/// was handed it), or whose faces join a second link to their peer (`transport-multilink` with
-/// `listen`), whose rows share a kernel no face's lock guards. Such a build plans no send apart from the session's lock (`wz_plans`) and
-/// gives no face a send place of its own (`wz_face_places`). Turned red by a script that gives
-/// the locks the environment withholds, keeps the one lock beside the face's locks, or gives the
-/// one-lock form plans or face places.
+/// was handed it). Such a build plans no send apart from the session's lock (`wz_plans`) and
+/// gives no face a send place of its own (`wz_face_places`). A build whose faces join a second
+/// link to their peer (`transport-multilink` with `listen`) keeps the face's locks where its
+/// target gives them, its joined links let go of under their face's place (`wz_joins_apart`).
+/// Turned red by a script that gives the locks the environment withholds, keeps the one lock
+/// beside the face's locks, gives the one-lock form plans or face places, or has joins choose
+/// the one-lock form again.
 #[test]
 fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_locks() {
     let withheld = option_env!("WZ_COOP_VALUE_LOCKS") == Some("off");
@@ -5793,8 +5795,12 @@ fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_lock
         not(feature = "router")
     ));
     assert_eq!(cfg!(wz_face_joins), face_joins);
-    let one_lock = cfg!(feature = "threads") && (!face_locks || face_joins);
+    let one_lock = cfg!(feature = "threads") && !face_locks;
     assert_eq!(cfg!(wz_one_lock), one_lock);
+    assert_eq!(
+        cfg!(wz_joins_apart),
+        face_joins && cfg!(feature = "threads") && !one_lock
+    );
     assert_eq!(cfg!(wz_plans), cfg!(feature = "threads") && !one_lock);
     assert!(!(one_lock && cfg!(wz_face_places)));
     assert_eq!(
