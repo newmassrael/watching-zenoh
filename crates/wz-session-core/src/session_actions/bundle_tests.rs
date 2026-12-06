@@ -2984,15 +2984,16 @@ mod lent_frame_refusal {
             class: Reliability,
             priority: Priority,
             wait: RoomWait,
-        ) -> (RoomAnswer, Option<TxSlotGrant>) {
-            let grant = self
+        ) -> (RoomAnswer, Option<crate::link::TxLent>) {
+            let lent = self
                 .lends_with_room
                 .load(Ordering::SeqCst)
                 .then_some(TxSlotGrant {
                     slot: TxSlot(0),
                     headroom: 0,
-                });
-            (self.wait_for_room_for(class, priority, wait), grant)
+                })
+                .and_then(|grant| crate::link::TxLent::of(self, grant));
+            (self.wait_for_room_for(class, priority, wait), lent)
         }
 
         fn tx_slot_acquire(&self, want: usize, _priority: Priority) -> Option<TxSlotGrant> {
@@ -8916,15 +8917,16 @@ mod link_place {
             _class: Reliability,
             _priority: Priority,
             _wait: RoomWait,
-        ) -> (RoomAnswer, Option<TxSlotGrant>) {
-            let grant = self.with_room.then(|| {
+        ) -> (RoomAnswer, Option<crate::link::TxLent>) {
+            let lent = self.with_room.then(|| {
                 self.acquired.fetch_add(1, Ordering::SeqCst);
                 TxSlotGrant {
                     slot: TxSlot(0),
                     headroom: 0,
                 }
             });
-            (RoomAnswer::at_once(LinkRoom::Free), grant)
+            let lent = lent.and_then(|grant| crate::link::TxLent::of(self, grant));
+            (RoomAnswer::at_once(LinkRoom::Free), lent)
         }
 
         #[cfg(feature = "transport-tx-lend")]

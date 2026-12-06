@@ -1873,7 +1873,7 @@ mod tests {
     #[cfg(any(feature = "alloc", feature = "session-slot"))]
     use wz_session_core::link::{BoxedLinkDriver, LinkEndsText};
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    use wz_session_core::link::{LinkSendOutcome, TxSlot, TxSlotGrant};
+    use wz_session_core::link::{LinkSendOutcome, TxLent, TxSlot, TxSlotGrant};
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     use wz_session_core::qos::Priority;
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -3439,17 +3439,14 @@ mod tests {
 
         /// Every slot `link` lends at once, each with its length, all given back after.
         fn lent<D: BoxedLinkDriver + ?Sized>(link: &D) -> Vec<usize> {
-            let mut held: Vec<TxSlotGrant> = Vec::new();
-            while let Some(grant) = link.tx_slot_acquire(8, Priority::DEFAULT) {
-                held.push(grant);
+            let mut held: Vec<TxLent> = Vec::new();
+            while let Some(lent) = link.tx_lend(8, Priority::DEFAULT) {
+                held.push(lent);
                 assert!(held.len() <= SESSION_TX_SLOTS + 1, "a bounded count");
             }
-            let lens = held
-                .iter()
-                .map(|grant| link.tx_slot_storage(grant.slot).1)
-                .collect();
-            for grant in held {
-                link.tx_slot_abort(grant.slot);
+            let lens = held.iter().map(|lent| lent.len).collect();
+            for lent in held {
+                link.tx_slot_abort(lent.grant.slot);
             }
             lens
         }
@@ -3790,18 +3787,19 @@ mod tests {
             let opened = links.open_initiator(at).expect("a link");
             // SAFETY: the copy is read while the opened link, which holds its sink, lives.
             let whole = unsafe { opened.pump().reference() };
-            let grant = whole
-                .tx_slot_acquire(0, Priority::DEFAULT)
+            let lent = whole
+                .tx_lend(0, Priority::DEFAULT)
                 .expect("a slot the link lends");
+            whole.tx_slot_abort(lent.grant.slot);
             let variant = match &*whole {
-                LinkBody::Datagram(flow) => flow.tx_slot_storage(grant.slot),
-                LinkBody::Stream(flow) => flow.tx_slot_storage(grant.slot),
+                LinkBody::Datagram(flow) => flow.tx_lend(0, Priority::DEFAULT),
+                LinkBody::Stream(flow) => flow.tx_lend(0, Priority::DEFAULT),
                 LinkBody::Added(_) => panic!("a udp/ or tcp/ dial is the stack's own link"),
             };
             assert_eq!(
-                whole.tx_slot_storage(grant.slot),
                 variant,
-                "the slot's place and length, as the variant lent it"
+                Some(lent),
+                "the slot given back, its place and length, as the variant lends it"
             );
             #[cfg(feature = "session-unicast-accept")]
             {
@@ -3816,7 +3814,7 @@ mod tests {
                     "a buffer of the link's own is never waited for"
                 );
             }
-            whole.tx_slot_abort(grant.slot);
+            whole.tx_slot_abort(lent.grant.slot);
         }
     }
 

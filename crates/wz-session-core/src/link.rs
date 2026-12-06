@@ -958,7 +958,7 @@ pub trait BoxedLinkDriver {
     }
 
     /// [`Self::wait_for_room_for`] with the room taken: a `Free` answer may carry the slot the
-    /// frame is to be written in, lent as [`Self::tx_slot_acquire`] lends one, and the session
+    /// frame is to be written in, lent as [`Self::tx_lend`] lends one, and the session
     /// writes the frame there without asking for a slot again. A link whose slots other
     /// sessions' links lend too (a pool) answers so, since between a `Free` that only looked
     /// and the acquire that follows another link can take the slot the answer saw, and the
@@ -974,7 +974,7 @@ pub trait BoxedLinkDriver {
         class: Reliability,
         priority: crate::qos::Priority,
         wait: RoomWait,
-    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+    ) -> (RoomAnswer, Option<TxLent>) {
         (self.wait_for_room_for(class, priority, wait), None)
     }
 
@@ -1425,6 +1425,20 @@ pub trait BoxedLinkDriver {
         (core::ptr::null_mut(), 0)
     }
 
+    /// The slot the session writes a frame of up to `want` bytes in, with its memory: what the
+    /// session asks, once, where it lends a slot. Its memory is the session's alone, as a grant's
+    /// is, until the slot is passed to exactly one of [`Self::tx_slot_send`] or
+    /// [`Self::tx_slot_abort`]; it is not null, and the headroom lies in it.
+    ///
+    /// The default is [`Self::tx_slot_acquire`] and [`Self::tx_slot_storage`] asked in turn,
+    /// and a grant whose memory is none a frame can be written in handed back
+    /// ([`TxLent::of`]), so a driver that implements those two, or forwards them to one it wraps,
+    /// lends through this unchanged. A driver that keeps its slots' memory itself answers in one
+    /// step what it lends.
+    fn tx_lend(&self, want: usize, priority: crate::qos::Priority) -> Option<TxLent> {
+        TxLent::of(self, self.tx_slot_acquire(want, priority)?)
+    }
+
     /// Send `len` bytes of a granted slot, starting `start` bytes in (the
     /// headroom the grant named, where the frame begins): the bytes the session
     /// wrote, however far short of the `want` the slot was asked for. Take the slot: it
@@ -1494,6 +1508,33 @@ pub struct TxSlotGrant {
     pub slot: TxSlot,
     /// Bytes reserved at the front of the slot for the link's own framing.
     pub headroom: usize,
+}
+
+/// A slot a link lent with its memory ([`BoxedLinkDriver::tx_lend`]): the grant, the slot's first
+/// byte and its whole length, the headroom included. A raw pointer, for the reason
+/// [`BoxedLinkDriver::tx_slot_storage`] answers one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TxLent {
+    /// The slot, and the headroom in front of the frame.
+    pub grant: TxSlotGrant,
+    /// The slot's first byte: the headroom's.
+    pub base: *mut u8,
+    /// The slot's length, the headroom included.
+    pub len: usize,
+}
+
+impl TxLent {
+    /// `grant`'s memory, as `driver` names it ([`BoxedLinkDriver::tx_slot_storage`]): `None`,
+    /// the slot handed back, where it names none a frame can be written in (a null pointer, or a
+    /// headroom past the slot), so a driver that misbehaves costs a frame and never leaks a slot.
+    pub fn of<D: BoxedLinkDriver + ?Sized>(driver: &D, grant: TxSlotGrant) -> Option<Self> {
+        let (base, len) = driver.tx_slot_storage(grant.slot);
+        if base.is_null() || grant.headroom > len {
+            driver.tx_slot_abort(grant.slot);
+            return None;
+        }
+        Some(Self { grant, base, len })
+    }
 }
 
 /// The TX conduits a session holds a batch open on at once: one for each priority where the build

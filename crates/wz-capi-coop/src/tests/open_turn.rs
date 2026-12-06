@@ -1,31 +1,24 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The open's handshake in the simulated world (`tests::sim`), a line of its own on the opening
-//! thread (`CoopEngine::open_turns`) that turns the dial role's row as a read turns a face
-//! (`CoopEngine::row_turn`): each turn looks at the link's life where it is due, steps the dial
-//! role's pump, and looks again only where the step moved the link or the life's time came, and
-//! the open returns at the turn that brings the link up, waiting for nothing after the step that
-//! established it.
-
-use std::sync::atomic::Ordering;
+//! The open's handshake in the simulated world (`tests::sim`), read by the reads a program makes
+//! (`CoopEngine::open_read`): the open returns once the dial role's face came up or rests, or
+//! with why the session ended, and what the reads do meanwhile (a port's connection taken, a
+//! record handed) is what they do after the open. Each test judges what the open came to.
 
 use wz_runtime_coop::ClockSource;
 
 use super::sim::{each_seed, Sim};
 use super::CatchAll;
-use crate::CoopConfig;
+use crate::{CoopConfig, EndpointAt, OpenError};
 
-/// An open over a stand-in that answers its handshake returns with its link up, having turned its
-/// face as a read does and looked at its link's life after a step once, after the step that read
-/// the OpenAck; with every wait at rest spending its bound of the world's clock, the clock stands
-/// through the open. Turned red by an open that turns its face through a turn of its own
-/// (`face_turns` at none), by a look after a step that moved nothing (`walk_looks` past one),
-/// and by a turn that leaves the look its step owes to the next turn: the open then waits after
-/// the step that established its link, and the stand-in, which declares nothing, sends nothing
-/// past its OpenAck, so that wait finds the world at rest and spends its 10 s.
+/// An open over a stand-in that answers its handshake returns with its link up, and waits for
+/// nothing after the read that established it: with every wait at rest spending its bound of the
+/// world's clock, the clock stands through the open. Turned red by an open that reads on past the
+/// read that brought its link up: the stand-in, which declares nothing, sends nothing past its
+/// OpenAck, so that read's wait finds the world at rest and spends its 10 s.
 #[test]
-fn an_open_brings_its_link_up_at_the_step_that_establishes_it() {
+fn an_open_returns_with_its_link_up_and_waits_for_nothing_after_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
@@ -36,15 +29,6 @@ fn an_open_brings_its_link_up_at_the_step_that_establishes_it() {
             ..sim.config()
         });
         assert_eq!(engine.faces_up(), 1, "the open returns with its link up");
-        assert!(
-            engine.takes.face_turns.load(Ordering::SeqCst) > 0,
-            "the open turns its face as a read does"
-        );
-        assert_eq!(
-            engine.takes.walk_looks.load(Ordering::SeqCst),
-            1,
-            "the open looked at its link's life after a step that did not move it"
-        );
         assert_eq!(
             sim.clock().now_us() - start,
             0,
@@ -53,52 +37,189 @@ fn an_open_brings_its_link_up_at_the_step_that_establishes_it() {
     });
 }
 
-/// An open turns the dial role's row with the read slot it holds from its first look on, and
-/// tries no row's slot: no row but the dial role's is the open's to turn before its link is up.
-/// CONTROL: the open turned its face. Turned red by an open that pumps as a read does
-/// (`CoopEngine::pump`, which tries the slot of each row it reaches before its wait), or by an
-/// open that turns a row past the dial role's.
+/// An open whose handshake no one answers ends, once its time is over, with the refusal of the
+/// endpoint it dialled, as the look that ended the session read it: the reads that waited for the
+/// handshake hand the open why. CONTROL: the open waited out its time. Turned red by a look that
+/// ends the session and keeps no reason (`EngineHalf::ended_by`), which the open answers as no
+/// endpoint.
 #[test]
-fn an_open_turns_the_dial_row_with_the_slot_it_holds() {
+fn an_open_no_one_answers_ends_with_the_refusal_of_its_endpoint() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
+        let router = sim.stand_in(CatchAll::None);
+        router.freeze();
         sim.spend_idle_waits();
-        let engine = sim.open(sim.config());
-        assert_eq!(engine.faces_up(), 1, "the open returns with its link up");
+        let config = sim.config();
+        let policy = crate::engine::resolve_policy(&config);
+        let refused = crate::CoopEngine::<_, _>::open_with_policy(
+            sim.links(),
+            sim.clock(),
+            sim.entropy(),
+            config,
+            policy,
+        )
+        .err();
         assert!(
-            engine.takes.face_turns.load(Ordering::SeqCst) > 0,
-            "the open turns its face"
+            sim.clock().now_us() >= 5_000_000,
+            "CONTROL: the open waited out its time of 5 s"
         );
-        assert_eq!(
-            engine.takes.read_slot_takes.load(Ordering::SeqCst),
-            0,
-            "the open tries no row's read slot"
+        assert!(
+            matches!(
+                &refused,
+                Some(OpenError::Unreachable(refusal)) if refusal.endpoint == EndpointAt::Dial(0)
+            ),
+            "the open ends with its endpoint's refusal: {refused:?}"
         );
     });
 }
 
-/// An open returns with its link established having made no read's pass: its waits are its own
-/// (`CoopEngine::open_turns`), none a pass of the pump gathers (`Takes::pass_gathers`), and its
-/// turns are of the dial role's row alone. CONTROL: the open turned its face across a wait, the
-/// handshake's answers read by a turn after the one that sent its first message. Turned red by an
-/// open that waits for the handshake through a read's wait (`CoopEngine::pump_wait`).
-#[test]
-fn the_open_returns_established_with_no_read_turn() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
+/// What the tests of a port the open bound read: a peer that listens on `LISTEN_AT` and dials a
+/// router the world holds frozen, opened while a client dials its port. Inside the open's first
+/// wait at rest the client dials; at the next, where `early` holds, the client pushes
+/// `demo/early`; at the one after, the router is thawed and answers the open's handshake. With
+/// the client and the router, each held by the world while the test holds it.
+#[cfg(feature = "listen")]
+mod port_during_open {
+    use std::cell::RefCell;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::rc::Rc;
+
+    use wz_session_core::WhatAmI;
+
+    use super::super::sim::{beside_a_later_idle_wait, IpEngine, Sim, StandIn, SESSION_HOST};
+    use super::super::{client_config, config_zid, CatchAll};
+    use crate::{CoopConfig, EngineHold};
+
+    /// Where the opened peer listens.
+    const LISTEN_PORT: u16 = 7448;
+
+    /// The host `10.0.0.{last}` of the world, beside the session's.
+    fn host(last: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
+    }
+
+    /// The peer opened beside a client that dials its port during the open, and that client.
+    pub(super) fn open_beside_a_dialler(
+        sim: &Rc<Sim>,
+        early: bool,
+    ) -> (EngineHold<IpEngine>, Rc<StandIn>, Rc<StandIn>) {
+        let router_at = SocketAddr::new(host(4), 7447);
+        let listen_at = SocketAddr::new(SESSION_HOST, LISTEN_PORT);
+        let router = Rc::new(sim.tcp_stand_in(router_at, 0xd1, CatchAll::None));
+        router.freeze();
         sim.spend_idle_waits();
-        let engine = sim.open(sim.config());
-        assert_eq!(engine.faces_up(), 1, "the open returns with its link up");
-        assert!(
-            engine.takes.face_turns.load(Ordering::SeqCst) >= 2,
-            "CONTROL: the open turned its face across a wait"
+        let held = router.clone();
+        let client: Rc<RefCell<Option<Rc<StandIn>>>> = Rc::default();
+        let (world, dialled) = (sim.clone(), client.clone());
+        beside_a_later_idle_wait(
+            || true,
+            move || {
+                let dialler =
+                    Rc::new(world.tcp_stand_in_dialling(host(3), listen_at, 0xc1, WhatAmI::Client));
+                *dialled.borrow_mut() = Some(dialler.clone());
+                let thaw = move || router.thaw();
+                if early {
+                    beside_a_later_idle_wait(
+                        || true,
+                        move || {
+                            dialler.push("demo/early", b"e");
+                            beside_a_later_idle_wait(|| true, thaw);
+                        },
+                    );
+                } else {
+                    beside_a_later_idle_wait(|| true, thaw);
+                }
+            },
         );
+        let engine = sim.open_ip_on(
+            SESSION_HOST,
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                endpoints: vec![format!("tcp/{router_at}")],
+                listen: vec![format!("tcp/{listen_at}")],
+                ..client_config()
+            },
+        );
+        let client = client
+            .borrow_mut()
+            .take()
+            .expect("the client dialled during the open");
+        (engine, client, held)
+    }
+}
+
+/// A connection that arrives at a port the open bound while the open's handshake is under way is
+/// taken by the open's reads, and its face is up when the open returns, as upstream zenoh's
+/// runtime accepts on its listeners while its open dials: the router the open dials answers only
+/// once the world rested after the client's handshake. Turned red by an open that turns the dial
+/// role's row alone until its link is up: the client's face is then taken by the first read after
+/// the open.
+#[cfg(feature = "listen")]
+#[test]
+fn a_port_the_open_bound_takes_a_connection_during_the_open() {
+    each_seed(|seed| {
+        let sim = std::rc::Rc::new(Sim::new(seed));
+        let (engine, _client, _router) = port_during_open::open_beside_a_dialler(&sim, false);
         assert_eq!(
-            engine.takes.pass_gathers.load(Ordering::SeqCst),
-            0,
-            "the open gathers no read's wait"
+            engine.faces_up(),
+            2,
+            "the open returns with the router's face and the client's up"
+        );
+    });
+}
+
+/// No callback runs during the open: nothing is declared before the open returns, so a sample a
+/// peer pushes while the open reads is handed to no entity, and no subscriber declared after the
+/// open hears it. CONTROL: the push reached the session during its open, and a push after the
+/// subscriber's declaration is heard. Turned red by a sample read during the open that is kept and
+/// handed to a subscriber declared later.
+#[cfg(feature = "listen")]
+#[test]
+fn no_callback_runs_during_the_open() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use wz_capi_port::{SubscriberSink, WireKey};
+    use wz_session_core::driver_loop::RecordKind;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::sink::SampleRef;
+
+    each_seed(|seed| {
+        let sim = std::rc::Rc::new(Sim::new(seed));
+        let (engine, client, _router) = port_during_open::open_beside_a_dialler(&sim, true);
+        assert!(
+            engine.takes.record_hands[RecordKind::Push as usize].load(Ordering::SeqCst) >= 1,
+            "CONTROL: the push reached the session during its open"
+        );
+        let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (into, count) = (heard.clone(), calls.clone());
+        engine
+            .declare_entity_on_wire(
+                "demo/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        into.lock().unwrap().push(sample.keyexpr.to_owned());
+                    }),
+                },
+            )
+            .expect("the session declares the subscriber");
+        let _handed = sim.hand(engine);
+        client.push("demo/late", b"l");
+        sim.turns_until(
+            "CONTROL: the push after the declaration to be heard",
+            || calls.load(Ordering::SeqCst) >= 1,
+        );
+        sim.turns_to_rest();
+        assert_eq!(
+            heard.lock().unwrap().as_slice(),
+            ["demo/late".to_string()],
+            "the subscriber hears only what came after its declaration"
         );
     });
 }
