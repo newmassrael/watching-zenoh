@@ -15,6 +15,7 @@
 
 #![cfg(feature = "peer")]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,15 +24,15 @@ use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
     z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_sample_t, z_moved_config_t,
-    z_moved_session_t, z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t,
-    z_owned_session_t, z_owned_subscriber_t, z_view_keyexpr_t,
+    z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t,
+    z_owned_subscriber_t, z_view_keyexpr_t,
 };
 use wz_capi_c::bytes::z_bytes_copy_from_str;
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 use wz_capi_c::put::z_put;
 use wz_capi_c::result::Z_OK;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber};
 use wz_runtime_tokio_test_support::free_port;
 
@@ -65,7 +66,7 @@ unsafe extern "C" fn on_sample(_sample: *const z_loaned_sample_t, ctx: *mut c_vo
     }
 }
 
-unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
+unsafe fn open_with(entries: &[(&str, String)]) -> (i8, Opened) {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in entries {
@@ -82,7 +83,7 @@ unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
         (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
         std::ptr::null(),
     );
-    (rc, session)
+    (rc, Opened::new(session))
 }
 
 fn stated(mode: &str, listen: Option<u16>, connect: Option<u16>) -> Vec<(&'static str, String)> {
@@ -99,9 +100,9 @@ fn stated(mode: &str, listen: Option<u16>, connect: Option<u16>) -> Vec<(&'stati
     entries
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 /// Subscribe to `key` with a callback that records `name` and the thread it ran on.
@@ -168,8 +169,8 @@ fn a_delivery_a_session_makes_to_itself_runs_inside_the_call_on_the_calling_thre
     let events: Events = Arc::new(Mutex::new(Vec::new()));
     let caller = std::thread::current().id();
 
-    let outer = new_ctx("outer", &events, &session, Some(INNER));
-    let inner = new_ctx("inner", &events, &session, None);
+    let outer = new_ctx("outer", &events, &*session, Some(INNER));
+    let inner = new_ctx("inner", &events, &*session, None);
     // SAFETY: the session is live; the contexts are freed after it closes.
     let (_sub_outer, _sub_inner) = unsafe {
         (
@@ -213,7 +214,7 @@ fn a_delivery_that_arrives_from_a_peer_runs_on_the_drive_thread() {
     let (rc, dialler) = unsafe { open_with(&stated("peer", None, Some(port))) };
     assert_eq!(rc, Z_OK);
     let events: Events = Arc::new(Mutex::new(Vec::new()));
-    let heard = new_ctx("remote", &events, &listener, None);
+    let heard = new_ctx("remote", &events, &*listener, None);
     // SAFETY: the listener is live; the context is freed after it closes.
     let _sub = unsafe { subscribe(&listener, REMOTE, heard) };
 

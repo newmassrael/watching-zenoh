@@ -36,6 +36,7 @@
 
 #![cfg(feature = "peer")]
 
+use crate::opened::Opened;
 use std::collections::HashMap;
 use std::ffi::{c_void, CString};
 use std::io::{Read, Write};
@@ -45,8 +46,8 @@ use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
     z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_sample_t, z_moved_config_t,
-    z_moved_session_t, z_moved_subscriber_t, z_owned_bytes_t, z_owned_closure_sample_t,
-    z_owned_config_t, z_owned_session_t, z_owned_slice_t, z_owned_subscriber_t, z_view_keyexpr_t,
+    z_moved_subscriber_t, z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t,
+    z_owned_session_t, z_owned_slice_t, z_owned_subscriber_t, z_view_keyexpr_t,
 };
 use wz_capi_c::bytes::{z_bytes_copy_from_buf, z_bytes_to_slice};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
@@ -55,7 +56,7 @@ use wz_capi_c::publisher::Z_CONGESTION_CONTROL_BLOCK;
 use wz_capi_c::put::{z_put, z_put_options_default, z_put_options_t};
 use wz_capi_c::result::Z_OK;
 use wz_capi_c::sample::z_sample_payload;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::slice::{z_slice_data, z_slice_drop, z_slice_len, z_slice_loan};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber, z_undeclare_subscriber};
 use wz_runtime_tokio_test_support::free_port;
@@ -101,7 +102,7 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, ctx: *mut c_voi
     }
 }
 
-unsafe fn open(key: &str, endpoint: &str) -> z_owned_session_t {
+unsafe fn open(key: &str, endpoint: &str) -> Opened {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (k, v) in [
@@ -124,7 +125,7 @@ unsafe fn open(key: &str, endpoint: &str) -> z_owned_session_t {
         ),
         Z_OK
     );
-    session
+    Opened::new(session)
 }
 
 /// A one-connection TCP relay between the dialer and the acceptor that records every
@@ -208,7 +209,7 @@ fn a_put_past_the_negotiated_batch_leaves_as_fragments_and_arrives_whole() {
         let mut sub: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&acceptor),
+                z_session_loan(&*acceptor),
                 &mut sub,
                 z_view_keyexpr_loan(&view),
                 (&mut closure as *mut z_owned_closure_sample_t).cast::<z_moved_closure_sample_t>(),
@@ -228,7 +229,7 @@ fn a_put_past_the_negotiated_batch_leaves_as_fragments_and_arrives_whole() {
             let mut opts: z_put_options_t = std::mem::zeroed();
             z_put_options_default(&mut opts);
             z_put(
-                z_session_loan(&dialer),
+                z_session_loan(&*dialer),
                 z_view_keyexpr_loan(&view),
                 (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
                 &mut opts,
@@ -321,7 +322,7 @@ fn a_chain_up_to_the_largest_message_sent_arrives_whole() {
         let mut sub: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&acceptor),
+                z_session_loan(&*acceptor),
                 &mut sub,
                 z_view_keyexpr_loan(&view),
                 (&mut closure as *mut z_owned_closure_sample_t).cast::<z_moved_closure_sample_t>(),
@@ -344,7 +345,7 @@ fn a_chain_up_to_the_largest_message_sent_arrives_whole() {
                 opts.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
                 assert_eq!(
                     z_put(
-                        z_session_loan(&dialer),
+                        z_session_loan(&*dialer),
                         z_view_keyexpr_loan(&view),
                         (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
                         &mut opts,
@@ -506,7 +507,7 @@ fn a_value_past_the_old_slot_arrives_whole_and_leaves_no_hole() {
         let mut sub: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&acceptor),
+                z_session_loan(&*acceptor),
                 &mut sub,
                 z_view_keyexpr_loan(&view),
                 (&mut closure as *mut z_owned_closure_sample_t).cast::<z_moved_closure_sample_t>(),
@@ -525,7 +526,7 @@ fn a_value_past_the_old_slot_arrives_whole_and_leaves_no_hole() {
             let mut opts: z_put_options_t = std::mem::zeroed();
             z_put_options_default(&mut opts);
             z_put(
-                z_session_loan(&dialer),
+                z_session_loan(&*dialer),
                 z_view_keyexpr_loan(&view),
                 (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
                 &mut opts,
@@ -547,7 +548,7 @@ fn a_value_past_the_old_slot_arrives_whole_and_leaves_no_hole() {
         // The door says the limit, and says it for a session that is open only.
         let mut cap = 0usize;
         assert_eq!(
-            wz_capi_c_session_max_message_bytes(z_session_loan(&dialer), &mut cap),
+            wz_capi_c_session_max_message_bytes(z_session_loan(&*dialer), &mut cap),
             Z_OK
         );
         assert_eq!(
@@ -587,7 +588,7 @@ fn a_value_past_the_old_slot_arrives_whole_and_leaves_no_hole() {
     }
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }

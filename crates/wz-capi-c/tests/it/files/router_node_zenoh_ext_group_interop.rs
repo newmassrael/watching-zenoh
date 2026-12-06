@@ -52,6 +52,7 @@
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -60,8 +61,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
-    z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t, z_view_keyexpr_t,
-    z_view_string_t,
+    z_moved_config_t, z_owned_config_t, z_owned_session_t, z_view_keyexpr_t, z_view_string_t,
 };
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::group::{
@@ -74,7 +74,7 @@ use wz_capi_c::group::{
 };
 use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 use wz_capi_c::result::Z_OK;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::string::{z_string_data, z_string_len, z_view_string_loan};
 use wz_runtime_tokio_test_support::free_port;
 
@@ -246,7 +246,7 @@ impl Drop for Oracle {
 }
 
 /// Open a session with `entries` inserted as json5 values.
-unsafe fn open(entries: &[(&str, String)]) -> z_owned_session_t {
+unsafe fn open(entries: &[(&str, String)]) -> Opened {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in entries {
@@ -264,12 +264,12 @@ unsafe fn open(entries: &[(&str, String)]) -> z_owned_session_t {
         std::ptr::null(),
     );
     assert_eq!(rc, Z_OK, "a session opens on {entries:?}");
-    session
+    Opened::new(session)
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 fn endpoints(port: u16) -> String {
@@ -277,7 +277,7 @@ fn endpoints(port: u16) -> String {
 }
 
 /// A node listening on `port` that keeps a south of clients apart.
-unsafe fn node(port: u16) -> z_owned_session_t {
+unsafe fn node(port: u16) -> Opened {
     open(&[
         ("mode", String::from("\"peer\"")),
         ("scouting/multicast/enabled", String::from("false")),
@@ -290,7 +290,7 @@ unsafe fn node(port: u16) -> z_owned_session_t {
 }
 
 /// A wz client that dials `port`.
-unsafe fn client(port: u16) -> z_owned_session_t {
+unsafe fn client(port: u16) -> Opened {
     open(&[
         ("mode", String::from("\"client\"")),
         ("scouting/multicast/enabled", String::from("false")),

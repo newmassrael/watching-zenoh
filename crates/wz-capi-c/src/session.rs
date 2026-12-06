@@ -174,7 +174,9 @@ fn refusal_code(refusal: OpenRefusal) -> ZResult {
         | OpenRefusal::Policies
         | OpenRefusal::ConnectPastLimit
         | OpenRefusal::ProcessLimitOverBuild { .. }
-        | OpenRefusal::ProcessLimitsTaken => Z_EINVAL,
+        | OpenRefusal::ProcessLimitsTaken
+        | OpenRefusal::GossipNotInBuild
+        | OpenRefusal::EndpointTailsDiffer => Z_EINVAL,
         OpenRefusal::QosWithLowlatency
         | OpenRefusal::GossipTarget
         | OpenRefusal::NothingToDial
@@ -739,6 +741,15 @@ mod tests {
             }),
             Z_EINVAL
         );
+    }
+
+    /// A document that states what the engine cannot hold, gossip in a build without it or
+    /// endpoint tails it cannot run apart, is refused as a value, as a clock the build lacks is.
+    #[test]
+    fn a_stated_key_the_engine_cannot_hold_is_an_invalid_value() {
+        assert_eq!(refusal_code(OpenRefusal::TimestampingNotInBuild), Z_EINVAL);
+        assert_eq!(refusal_code(OpenRefusal::GossipNotInBuild), Z_EINVAL);
+        assert_eq!(refusal_code(OpenRefusal::EndpointTailsDiffer), Z_EINVAL);
     }
 }
 

@@ -84,6 +84,11 @@ class Exemption(NamedTuple):
 
 
 EXEMPT: dict[tuple[str, str], Exemption] = {
+    ("wz-capi-coop", "growing-chains"): Exemption(
+        "forward",
+        "`grow-with-peers` by the name of the chains it grows, which the reassembly chains were "
+        "first chosen by; the growth of every table a remote peer adds to is that one feature",
+    ),
     ("wz-runtime-coop", "interest-answer"): Exemption(
         "forward",
         "the answering end of a peer's Interest, the session core's feature of the same name, which "
@@ -120,6 +125,17 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "the engine's QoS transport, the cooperative engine's feature of the same name, which only a "
         "facade that carries the cooperative runtime's QoS transport beside this library turns on; "
         "the door states no QoS mode, and the engine's legs run the tests that read it",
+    ),
+    ("wz-capi-pico", "listen-in-background"): Exemption(
+        "forward",
+        "a listener the open need not hold back on, the cooperative engine's feature of the same "
+        "name and the session core's policy domain; the engine's legs run the tests that read it",
+    ),
+    ("wz-capi-pico", "accept-pending-close"): Exemption(
+        "forward",
+        "a connection past the handshakes under way closed at once, the cooperative engine's "
+        "feature of the same name and the session core's policy domain; the engine's legs run the "
+        "tests that read it",
     ),
     ("wz-capi-pico", "pinning-lock"): Exemption(
         "lane",

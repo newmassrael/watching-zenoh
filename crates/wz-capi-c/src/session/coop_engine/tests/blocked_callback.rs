@@ -14,11 +14,16 @@
 //! finds its lease of the peer expired then (same file @ `bail!("{link}: expired after {}
 //! milliseconds"`), which a block past the lease always reaches.
 //!
-//! The dialer is a second session of this engine on a thread of its own: it dials the listener,
+//! Each dialer is a second session of this engine on a thread of its own: it dials the listener,
 //! publishes every 200 ms and reads its link by the peers it lists, so it judges the listener's
-//! lease as any peer does. The callback states that it ran and how long it blocked, and the dialer
-//! first lists the listener, so a pass cannot be a callback that never blocked or a dialer that
-//! never held the link.
+//! lease as any peer does. The callback states that it ran and how long it blocked, and each
+//! dialer first lists the listener, so a pass cannot be a callback that never blocked or a dialer
+//! that never held the link.
+//!
+//! There is a dialer for each thread the listener's read is (`READERS`), and each thread's first
+//! callback blocks: a read of a team of threads steps a face lent to a blocked thread on no other,
+//! and the thread left free reads the other faces and keeps the session's turns, so the control
+//! silences the listener only once every thread of its read is blocked.
 
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -44,7 +49,13 @@ const LEASE: Duration = Duration::from_secs(10);
 /// silent while its callback blocks is caught before the callback returns.
 const BLOCK: Duration = Duration::from_secs(13);
 
-/// What the listener's callback states: whether it ran, how long it blocked and when it returned.
+/// The threads the listener's read is, as zenoh-c's library runs its receive tasks on two
+/// (`wz-capi-coop`'s `read-team`, which this library's cooperative engine runs), each of
+/// which one dialer's sample blocks; a read of one thread is blocked by the first.
+const READERS: usize = 2;
+
+/// What the listener's callbacks state: whether one ran, how long the first blocked and when the
+/// first of them returned.
 #[derive(Default)]
 struct Blocked {
     calls: AtomicUsize,
@@ -53,21 +64,28 @@ struct Blocked {
     released: Mutex<Option<Instant>>,
 }
 
-/// The first sample blocks for [`BLOCK`]; every later one is counted.
+/// The first [`READERS`] samples each block for [`BLOCK`]; every later one is counted.
 unsafe extern "C" fn block_once(
     _sample: *const crate::abi::z_loaned_sample_t,
     context: *mut c_void,
 ) {
     // SAFETY: the context is a leaked `Blocked` of the test's.
     let blocked = unsafe { &*(context as *const Blocked) };
-    if blocked.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+    let call = blocked.calls.fetch_add(1, Ordering::SeqCst);
+    if call < READERS {
         let began = Instant::now();
         blocked.entered.store(true, Ordering::SeqCst);
         std::thread::sleep(BLOCK);
+        if call == 0 {
+            blocked
+                .blocked_ms
+                .store(began.elapsed().as_millis() as usize, Ordering::SeqCst);
+        }
         blocked
-            .blocked_ms
-            .store(began.elapsed().as_millis() as usize, Ordering::SeqCst);
-        *blocked.released.lock().unwrap() = Some(Instant::now());
+            .released
+            .lock()
+            .unwrap()
+            .get_or_insert_with(Instant::now);
     }
 }
 
@@ -97,7 +115,8 @@ fn peers(session: &z_owned_session_t) -> usize {
 }
 
 /// A listener of `endpoint` whose keep-alives go where `lease` says, opened as `z_open` opens
-/// one, with the lease it advertises stated.
+/// one, with the lease it advertises stated, scouting nothing so that no other test's peer finds
+/// it and holds a link to it.
 fn listener(endpoint: &str, lease: Option<LeaseBesideRead>) -> z_owned_session_t {
     let batch = wz_session_core::limits::SessionLimits::defaults()
         .pico_unicast_batch_bytes()
@@ -106,6 +125,7 @@ fn listener(endpoint: &str, lease: Option<LeaseBesideRead>) -> z_owned_session_t
     let cfg = stating(&[
         ("mode", "\"peer\""),
         ("listen/endpoints", endpoint),
+        ("scouting/multicast/enabled", "false"),
         ("transport/link/tx/batch_size", batch.as_str()),
         ("transport/link/tx/lease", lease_ms.as_str()),
     ]);
@@ -202,15 +222,15 @@ fn within(budget: Duration, check: impl Fn() -> bool) -> bool {
     check()
 }
 
-/// What one run saw: how long the callback blocked, and whether the dialer lost its link before
-/// the callback returned.
+/// What one run saw: how long the first callback blocked, and how many dialers lost their link
+/// before the first callback returned.
 struct Run {
     blocked: Duration,
-    ended_while_blocked: bool,
+    ended_while_blocked: usize,
 }
 
-/// A listener whose keep-alives go where `lease` says, its callback blocked for [`BLOCK`] by the
-/// dialer's first sample.
+/// A listener whose keep-alives go where `lease` says, dialled by [`READERS`] dialers, each
+/// thread of its read blocked for [`BLOCK`] by the first sample it takes.
 fn run(lease: Option<LeaseBesideRead>) -> Run {
     let endpoint = format!(
         "[\"tcp/127.0.0.1:{}\"]",
@@ -219,16 +239,24 @@ fn run(lease: Option<LeaseBesideRead>) -> Run {
     let blocked: &'static Blocked = Box::leak(Box::default());
     let mut listening = listener(&endpoint, lease);
     let mut subscriber = subscribe_blocking(&listening, blocked);
-    let ready = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
-    let ended = Arc::new(Mutex::new(None));
-    let dialing = {
-        let (ready, stop, ended) = (ready.clone(), stop.clone(), ended.clone());
-        std::thread::spawn(move || dialer(endpoint, ready, stop, ended))
-    };
+    let dialers: Vec<_> = (0..READERS)
+        .map(|_| {
+            let ready = Arc::new(AtomicBool::new(false));
+            let ended = Arc::new(Mutex::new(None));
+            let thread = {
+                let (endpoint, ready, stop, ended) =
+                    (endpoint.clone(), ready.clone(), stop.clone(), ended.clone());
+                std::thread::spawn(move || dialer(endpoint, ready, stop, ended))
+            };
+            (ready, ended, thread)
+        })
+        .collect();
     assert!(
-        within(Duration::from_secs(20), || ready.load(Ordering::SeqCst)),
-        "the dialer never held a link to the listener"
+        within(Duration::from_secs(20), || dialers
+            .iter()
+            .all(|(ready, _, _)| ready.load(Ordering::SeqCst))),
+        "a dialer never held a link to the listener"
     );
     assert!(
         within(Duration::from_secs(20), || blocked
@@ -245,7 +273,16 @@ fn run(lease: Option<LeaseBesideRead>) -> Run {
         "the blocked callback never returned"
     );
     stop.store(true, Ordering::SeqCst);
-    dialing.join().expect("the dialer's thread");
+    let ended: Vec<Option<Instant>> = dialers
+        .into_iter()
+        .map(|(_, ended, thread)| {
+            thread.join().expect("the dialer's thread");
+            ended
+                .lock()
+                .map(|ended| *ended)
+                .expect("the dialer's record")
+        })
+        .collect();
     // SAFETY: the subscriber and the session were made above and are let go of once.
     unsafe {
         let _ = crate::sub::z_undeclare_subscriber(
@@ -258,15 +295,17 @@ fn run(lease: Option<LeaseBesideRead>) -> Run {
         .lock()
         .unwrap()
         .expect("the callback returned");
-    let ended = *ended.lock().unwrap();
     Run {
         blocked: Duration::from_millis(blocked.blocked_ms.load(Ordering::SeqCst) as u64),
-        ended_while_blocked: ended.is_some_and(|ended| ended < released),
+        ended_while_blocked: ended
+            .iter()
+            .filter(|ended| ended.is_some_and(|ended| ended < released))
+            .count(),
     }
 }
 
-/// zenoh-c's session: its keep-alives go beside its read, so the dialer keeps its link through a
-/// callback that blocks past the lease. Turned red by a session whose keep-alives the read alone
+/// zenoh-c's session: its keep-alives go beside its read, so every dialer keeps its link through
+/// callbacks that block every thread of the read past the lease. Turned red by a session whose keep-alives the read alone
 /// sends (`open_config` stating no `LeaseBesideRead`), or a lease turn that sends none.
 #[test]
 fn a_callback_that_blocks_past_the_lease_leaves_the_peers_hearing_the_session() {
@@ -276,15 +315,16 @@ fn a_callback_that_blocks_past_the_lease_leaves_the_peers_hearing_the_session() 
         "the callback blocked {:?}, too short for a lease to run out",
         run.blocked
     );
-    assert!(
-        !run.ended_while_blocked,
-        "the dialer lost its link while the callback blocked"
+    assert_eq!(
+        run.ended_while_blocked, 0,
+        "a dialer lost its link while the callbacks blocked"
     );
 }
 
 /// The control: the same listener with its keep-alives left to its read, zenoh-pico's contract,
-/// falls silent while the callback blocks and its dialer's lease of it runs out. Turned red by a
-/// harness whose block does not silence the read, which would make the test above prove nothing.
+/// falls silent while every thread of its read is blocked and each dialer's lease of it runs out.
+/// Turned red by a harness whose blocks leave a thread of the read free, which would make the
+/// test above prove nothing.
 #[test]
 fn a_callback_that_blocks_past_the_lease_silences_a_session_whose_read_keeps_it() {
     let run = run(None);
@@ -293,8 +333,8 @@ fn a_callback_that_blocks_past_the_lease_silences_a_session_whose_read_keeps_it(
         "the callback blocked {:?}, too short for a lease to run out",
         run.blocked
     );
-    assert!(
-        run.ended_while_blocked,
-        "the dialer kept its link to a listener whose read was blocked"
+    assert_eq!(
+        run.ended_while_blocked, READERS,
+        "a dialer kept its link to a listener whose read was blocked"
     );
 }
