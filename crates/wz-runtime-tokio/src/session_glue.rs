@@ -757,7 +757,7 @@ use wz_session_core::link::LinkEvent;
 use wz_session_core::unicast_rx::{RxReassembly, UnicastRx};
 
 /// One input of `driver` read through the session's one receive, as every read of a tokio link
-/// is ([`read_event`]), for a caller that acts on the first outcome of the unit alone (a
+/// is (`read_event`), for a caller that acts on the first outcome of the unit alone (a
 /// handshake's step, a link's loss): that outcome, or `SideEffectOnly` for a unit that reported
 /// none. A record is no outcome: one a `Frame` carries is lent to a hand that reads none of it.
 /// The time is read once, when the link has answered.

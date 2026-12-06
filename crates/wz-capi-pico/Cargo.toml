@@ -46,12 +46,14 @@ description = "zenoh-pico-compatible C ABI (cdylib) over the wz cooperative sess
 # a host links no test of the image, whose lock, threads and tick rate are the board's
 # (`wz_os_*` of `deploy/zephyr-common/wz_os_zephyr.c`, `WZ_TICKS_PER_SEC`). `single-thread` is
 # refused beside `multi-thread`, so the host's arm of one thread is a set of its own, which gives
-# up the image and `multi-thread`, and every other set gives it up. `pinning-lock` reaches every feature, so it is in no set: `refused` names it.
+# up the image and `multi-thread`, and every other set gives it up. A library has one `tls/` link
+# (`src/lib.rs`): the host's set takes rustls (`transport-link-tls`), the host's own channel, and the
+# arm of one thread takes Mbed TLS (`tls-mbedtls`), so each channel is built by one set. `pinning-lock` reaches every feature, so it is in no set: `refused` names it.
 [package.metadata.wz-docs]
 refused = ["pinning-lock"]
 feature-sets = [
-    { name = "host", except = ["os-zephyr", "single-thread"] },
-    { name = "host-single-thread", except = ["os-zephyr", "multi-thread"] },
+    { name = "host", except = ["os-zephyr", "single-thread", "tls-mbedtls"] },
+    { name = "host-single-thread", except = ["os-zephyr", "multi-thread", "transport-link-tls"] },
     { name = "zephyr", except = [
         "os-host",
         "single-thread",

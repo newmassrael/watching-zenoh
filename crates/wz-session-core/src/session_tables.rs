@@ -201,14 +201,64 @@ impl DeclaredTable {
     }
 
     /// The table a row of the one table of entities of `kind` is named by: the inverse of
-    /// [`Self::listener`].
+    /// [`Self::listener`], read off the kind's facts ([`ListenerKind::facts`]).
     pub const fn of_listener(kind: ListenerKind) -> Self {
-        match kind {
-            ListenerKind::Samples => Self::Subscribers,
-            ListenerKind::Tokens => Self::LivelinessSubscribers,
-            ListenerKind::Token => Self::Tokens,
-            ListenerKind::Queries => Self::Queryables,
-            ListenerKind::Matching => Self::MatchingListeners,
+        kind.facts().table
+    }
+}
+
+/// What a call of a kind's callback is handed ([`KindFacts::record`]): the record a hand-out
+/// pins the kind's rows for, so one pin of the one table of entities takes the rows of the kinds
+/// its record is handed to and no other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KindRecord {
+    /// A sample: a subscriber's.
+    Sample,
+    /// A token's change: a liveliness subscriber's.
+    Token,
+    /// A query: a queryable's.
+    Query,
+    /// A matching verdict: a matching listener's.
+    Verdict,
+    /// Nothing, no call being begun on the row: the session's own token's.
+    Nothing,
+}
+
+/// What a kind of entity of the one table of entities is, read as data by every body that takes
+/// a row of any kind: one row of facts per kind ([`ListenerKind::facts`]), the one table the
+/// declarations and the hand-outs read alike, where a body per kind would each say it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KindFacts {
+    /// The table its rows are named by ([`DeclaredRow`]).
+    pub table: DeclaredTable,
+    /// What a call of its callback is handed.
+    pub record: KindRecord,
+}
+
+impl ListenerKind {
+    /// The kind's facts ([`KindFacts`]).
+    pub const fn facts(self) -> KindFacts {
+        match self {
+            Self::Samples => KindFacts {
+                table: DeclaredTable::Subscribers,
+                record: KindRecord::Sample,
+            },
+            Self::Tokens => KindFacts {
+                table: DeclaredTable::LivelinessSubscribers,
+                record: KindRecord::Token,
+            },
+            Self::Token => KindFacts {
+                table: DeclaredTable::Tokens,
+                record: KindRecord::Nothing,
+            },
+            Self::Queries => KindFacts {
+                table: DeclaredTable::Queryables,
+                record: KindRecord::Query,
+            },
+            Self::Matching => KindFacts {
+                table: DeclaredTable::MatchingListeners,
+                record: KindRecord::Verdict,
+            },
         }
     }
 }
@@ -1558,9 +1608,25 @@ pub struct WriteFilterRow<Key: KeyBacking> {
 enum FilterOwner {
     /// A publisher or a querier.
     Entity,
-    /// A matching listener declared on a key, with no entity's filter to judge through.
+    /// A matching listener declared on a key, with no entity's filter to judge through: one that
+    /// counts what the peers declare (`peers`), or the session's own entities alone, which asks
+    /// the peers nothing.
     #[cfg(feature = "key-matching-listener")]
-    KeyListener,
+    KeyListener { peers: bool },
+}
+
+impl FilterOwner {
+    /// Whether a filter of `self`'s and one of `other`'s are held to the same bound: an entity's
+    /// to the entities', every key listener's to the key listeners', whatever it counts.
+    fn bound_with(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Entity, Self::Entity) => true,
+            #[cfg(feature = "key-matching-listener")]
+            (Self::KeyListener { .. }, Self::KeyListener { .. }) => true,
+            #[cfg(feature = "key-matching-listener")]
+            _ => false,
+        }
+    }
 }
 
 /// What numbers a write filter on the wire, as its admission takes an id for it or none.
@@ -1706,7 +1772,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         match self.owner {
             FilterOwner::Entity => self.named.spent(),
             #[cfg(feature = "key-matching-listener")]
-            FilterOwner::KeyListener => None,
+            FilterOwner::KeyListener { .. } => None,
         }
     }
 
@@ -2215,6 +2281,9 @@ fn liveliness_rows<'a, F: RowCallbacks, P: Storage>(
 }
 
 /// The liveliness subscriber of `rows` whose Interest is `interest_id`.
+// Out of line: the subscribers' lend and the tables' view each find a row by its Interest, and each
+// would carry a copy of the walk.
+#[inline(never)]
 fn liveliness_row_of<'a, F: RowCallbacks, P: Storage>(
     rows: SubscribersRef<'a, F, P>,
     interest_id: u64,
@@ -2386,7 +2455,7 @@ impl PlaneBounds {
     fn of_filter(self, plane: Plane, owner: FilterOwner) -> usize {
         match (owner, plane) {
             #[cfg(feature = "key-matching-listener")]
-            (FilterOwner::KeyListener, _) => !self.inverted_listeners,
+            (FilterOwner::KeyListener { .. }, _) => !self.inverted_listeners,
             (FilterOwner::Entity, Plane::Subscribers) => !self.inverted_publishers,
             (FilterOwner::Entity, Plane::Queryables { .. }) => !self.inverted_queriers,
         }
@@ -3315,7 +3384,10 @@ type FoundKeyexpr<'a, P> = Option<(
 /// The declaration the wire names by `id` and its row: the one search of the declarations by id,
 /// which every lookup that knows only the id reads.
 #[inline(never)]
-fn keyexpr_row_by_id<P: Storage>(keyexprs: KeyexprsRef<'_, P>, id: ExprId) -> FoundKeyexpr<'_, P> {
+pub(crate) fn keyexpr_row_by_id<P: Storage>(
+    keyexprs: KeyexprsRef<'_, P>,
+    id: ExprId,
+) -> FoundKeyexpr<'_, P> {
     keyexprs.iter().find(|(_, row)| row.id() == id)
 }
 
@@ -5010,19 +5082,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Whether a write filter of `plane` declared for `owner` finds room under its own bound in
-    /// `filters`, the table they all share: the filters of its owner it holds are fewer than the
-    /// bound. An entity's are counted by their plane's kind, a key listener's all together.
-    fn plane_has_room(
-        &self,
-        filters: WriteFiltersRef<'_, P>,
-        plane: Plane,
-        owner: FilterOwner,
-    ) -> bool {
+    /// the table they all share: the filters of its owner it holds are fewer than the bound. An
+    /// entity's are counted by their plane's kind, a key listener's all together.
+    fn plane_has_room(&self, plane: Plane, owner: FilterOwner) -> bool {
         let kind = plane.interest_kind();
-        let held = filters
-            .iter()
+        let held = self
+            .kept_write_filter_rows()
             .filter(|(_, row)| {
-                row.owner == owner
+                row.owner.bound_with(owner)
                     && (owner != FilterOwner::Entity || row.plane.interest_kind() == kind)
             })
             .count();
@@ -5102,9 +5169,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         } = ask;
         // Tables that keep no write filter have no room for one, nor has an owner at its own
         // bound, whatever room the table they share has left.
-        match (self.write_filters_table(), self.kept_write_filters()) {
-            (Some(table), Some(filters))
-                if !table.is_full() && self.plane_has_room(filters, plane, owner) => {}
+        match self.write_filters_table() {
+            Some(table) if !table.is_full() && self.plane_has_room(plane, owner) => {}
             _ => return Err(RegisterError::TableFull),
         }
         // A filter that asks nothing spends an id all the same unless it is quiet, and its row
@@ -5299,6 +5365,39 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         count_local: bool,
         callback: F::Matching,
     ) -> Result<Watching<kind::MatchingListener>, Refused<F::Matching>> {
+        self.declare_key_listener(plane, key, count_local, true, callback)
+    }
+
+    /// Declare a matching listener of what `plane` counts on `key` among the session's own
+    /// entities alone, whatever their origin ([`Self::local_matches`]), with `count_local`, and of
+    /// nothing without it: it owns a filter of its own that holds no Interest and counts no peer's
+    /// declaration, as zenoh's status of an entity
+    /// that sends to its own session alone reads that session's subscribers and queryables
+    /// (`zenoh/src/api/session.rs` @ `fn matching_status_local(`). It starts as not matching, as
+    /// [`Self::declare_matching_listener_on`]'s does, and is refused as that one is, but for an id,
+    /// which it takes none of.
+    #[cfg(feature = "key-matching-listener")]
+    pub fn declare_local_matching_listener_on(
+        &mut self,
+        plane: Plane,
+        key: &str,
+        count_local: bool,
+        callback: F::Matching,
+    ) -> Result<Watching<kind::MatchingListener>, Refused<F::Matching>> {
+        self.declare_key_listener(plane, key, count_local, false, callback)
+    }
+
+    /// The body of both listeners on a key: one that counts the peers (`peers`) asks them by an
+    /// Interest of its own; one that does not asks nothing.
+    #[cfg(feature = "key-matching-listener")]
+    fn declare_key_listener(
+        &mut self,
+        plane: Plane,
+        key: &str,
+        count_local: bool,
+        peers: bool,
+        callback: F::Matching,
+    ) -> Result<Watching<kind::MatchingListener>, Refused<F::Matching>> {
         if !self.subscriber_kind_has_room(ListenerKind::Matching, false)
             || self.subscribers.is_full()
         {
@@ -5308,9 +5407,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             plane,
             key,
             count_local,
-            Some(InterestName::whole(key)),
+            peers.then(|| InterestName::whole(key)),
             None,
-            FilterOwner::KeyListener,
+            FilterOwner::KeyListener { peers },
         ) {
             Ok(filter) => filter,
             Err(why) => return Err(Refused::new(why, callback)),
@@ -5426,6 +5525,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Whether the session's own entities of `plane` reach `key`, whatever their origin, as
+    /// zenoh's matching status counts its own session's (`zenoh/src/api/session.rs` @
+    /// `fn matching_status_local(`): a subscriber whose key meets `key`, a queryable as
+    /// [`answers`] reads it. [`Self::local_declares`] counts only those that hear what the
+    /// session itself sends, which is what a write reads to know whether it is delivered.
+    #[cfg(feature = "key-matching-listener")]
+    pub fn local_matches(&self, plane: Plane, key: &str) -> bool {
+        match plane {
+            Plane::Subscribers => self.subscribers().iter().any(|(_, row)| {
+                row.callback.samples().is_some() && keyexpr_intersects(text(&row.key.key), key)
+            }),
+            // Tables that keep no queryable walk none.
+            Plane::Queryables { complete_required } => {
+                Self::QUERYABLE_ROWS
+                    && self.queryables().iter().any(|(_, row)| {
+                        answers(text(&row.key.key), row.complete, key, complete_required)
+                    })
+            }
+        }
+    }
+
     /// Whether what `plane` counts on `key` is declared: by a peer, or with `count_local` by
     /// the session itself.
     pub fn matches(
@@ -5464,8 +5584,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let key = text(&row.key);
         let node = row.node();
         // A write addressed to one node reaches none of the session's own subscribers.
-        if node.is_none() && row.count_local && self.local_declares(row.plane, key) {
+        let entity_local = |tables: &Self| {
+            node.is_none() && row.count_local && tables.local_declares(row.plane, key)
+        };
+        // A listener on a key reads what zenoh's matching status reads: the session's own
+        // entities whatever their origin, and the peers' only where it counts them.
+        #[cfg(feature = "key-matching-listener")]
+        let (local, asks_peers) = match row.owner {
+            FilterOwner::KeyListener { peers: counted } => (
+                row.count_local && self.local_matches(row.plane, key),
+                counted,
+            ),
+            FilterOwner::Entity => (entity_local(self), true),
+        };
+        #[cfg(not(feature = "key-matching-listener"))]
+        let (local, asks_peers) = (entity_local(self), true);
+        if local {
             return true;
+        }
+        if !asks_peers {
+            return false;
         }
         let written = peers.written();
         match row.verdict.get() {
@@ -6057,8 +6195,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// bit, so the face that takes the place next is owed nothing of them.
     pub fn forget_face_legs(&mut self, at: usize) {
         use crate::get_legs::LegColumn;
-        if let Some(gets) = self.kept_pending_gets_mut() {
-            for (_, row) in gets.into_iter_mut() {
+        let mut cursor = 0;
+        while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
+            if let Some(row) = self.kept_pending_get_mut(handle) {
                 let _ = row.owed.take(at);
             }
         }
@@ -6591,7 +6730,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Every row of the one table of entities, in the table's order, each step one call
     /// ([`SlotMap::iter_in`]).
-    fn entity_rows(&self) -> impl Iterator<Item = (SubscriberHandle, &Subscriber<F, P>)> + '_ {
+    pub fn entity_rows(&self) -> impl Iterator<Item = (SubscriberHandle, &Subscriber<F, P>)> + '_ {
         self.subscribers.iter_in(self.subscribers_lend())
     }
 
@@ -6783,6 +6922,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Option<(WriteFilterHandle, &WriteFilterRow<P::Key>)> {
         self.write_filters_table()?
             .next_from_in(self.write_filters_lend(), cursor)
+    }
+
+    /// Every write filter, in the table's order, each step one call: none where the tables keep
+    /// no write filter.
+    pub fn kept_write_filter_rows(
+        &self,
+    ) -> impl Iterator<Item = (WriteFilterHandle, &WriteFilterRow<P::Key>)> + '_ {
+        let mut cursor = 0;
+        core::iter::from_fn(move || self.next_kept_write_filter(&mut cursor))
     }
 
     /// The next pending get at or after `cursor`, the cursor moved past it, in one call

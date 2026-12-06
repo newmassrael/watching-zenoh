@@ -170,6 +170,30 @@ impl<S: MulticastSocket + ReadableAmong> ScoutMembers<S> {
     }
 }
 
+impl<S: MulticastSocket + ReadableAmong> ScoutMembers<S> {
+    /// Take out of the window, its socket closed, every ask member whose socket `keep` refuses:
+    /// what a window sets on its sockets once they are open (a hop limit, the loopback), a socket
+    /// that will not take it neither asking nor read, as zenoh's scout leaves out an interface
+    /// whose socket refuses its hop limit (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `socket.set_multicast_ttl_v4(multicast_ttl).map_err(|err| {`).
+    pub fn keep_askers(&mut self, mut keep: impl FnMut(&S) -> bool) {
+        let mut at = 0;
+        while at < self.members.len() {
+            let refused = self
+                .members
+                .iter()
+                .nth(at)
+                .is_some_and(|member| member.asks() && !keep(&member.socket));
+            if refused {
+                self.members.remove(at);
+                self.readable.remove(at);
+            } else {
+                at += 1;
+            }
+        }
+    }
+}
+
 impl<S: ReadableAmong> ScoutMembers<S> {
     /// A window of no member.
     fn empty() -> Self {
@@ -363,6 +387,25 @@ mod tests {
             "the group's socket beside the ask socket where it binds"
         );
         assert_eq!(on.askers(), 1, "the group's socket listens");
+    }
+
+    /// A window leaves out an ask member whose socket refuses what it is set, and keeps the one that
+    /// takes it: a window whose every ask member was refused asks nobody. Turned red by a refusal
+    /// that left the socket asking, or a window that dropped a socket that took it.
+    #[test]
+    fn a_window_leaves_out_an_ask_member_its_options_refuse() {
+        let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, 9));
+        let mut kept = ScoutMembers::asking([ScoutMember::new(loopback(), peer)]);
+        kept.keep_askers(|_| true);
+        assert!(
+            !kept.is_empty(),
+            "CONTROL: a member that takes its options asks"
+        );
+        let mut refused = ScoutMembers::asking([ScoutMember::new(loopback(), peer)]);
+        refused.keep_askers(|_| false);
+        assert!(refused.is_empty(), "the refused member is no member");
+        assert_eq!(refused.askers(), 0);
+        assert!(!refused.send(b"scout"), "nobody left to ask with");
     }
 
     /// A window of no member is no window: nothing to ask with.
