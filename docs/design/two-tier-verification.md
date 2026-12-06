@@ -263,7 +263,7 @@ lanes: it is the list below, and every other check runs on hosted CI on each pus
 | pre-commit | Cargo.toml and Cargo.lock pairing, rustfmt of the staged `.rs`, schema pin, validate-workspace through `validate_once.py` | the whole hook with commit-msg: 6.0 s with the store validated, 1.6 s replayed (2026-12-05, this item's commits) |
 | pre-commit | the identity and the home paths a commit would publish, `bash -n` of each staged shell script | inside the line above; milliseconds each |
 | commit-msg | `COMMIT_FORMAT.md` | inside the line above |
-| pre-push and the landing judge | 0q, 0p, 0, 0b, 0b2, 0c (publication, one writer), 1 (schema and tool pin), 1b (no pending ABI record on main), 2 (SSOT, `validate_once.py`) | the queue's judge and push, the hook run twice: 82 s median, 204 s at the 90th percentile over 146 landings to 2026-12-05 |
+| pre-push and the landing judge | 0q, 0p, 0, 0b, 0b2, 0c (publication, one writer), 1 (schema and tool pin), 1b (no pending ABI record on main), 1c (each `.rs` a landing adds or changes is formatted, read from the commit for main; added 2026-12-07), 2 (SSOT, `validate_once.py`) | the queue's judge and push, the hook run twice: 82 s median, 204 s at the 90th percentile over 146 landings to 2026-12-05 |
 | the author, before `land.sh` | `cargo check` of the crates it touched and the tests it wrote or changed, by name | a rule of the agents, not a hook |
 
 Gates 1 and 2 are beyond the owner's first list: they judge the tree the integrator merged (the

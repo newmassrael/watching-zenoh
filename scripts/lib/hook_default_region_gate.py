@@ -81,6 +81,14 @@ differs from git's re-merge of its parents outside the conflict regions
 landing to main that moves a unit red on main without a commit that repays it, or
 that claims a repay of a unit that is not red (`red_lanes.py --judge`).
 
+## 2026-12-07: the landing's Rust sources
+
+Hosted CI's whole-tree rustfmt check (Layer 0) moved to the nightly run, so that a push fits in
+six of the account's concurrent jobs (docs/verdicts-in-the-fleet.md, "One push in six slots").
+What no commit hook formats is the merge a landing's integrator makes, and gate 1c reads it:
+each `.rs` the landing adds or changes, from the commit for main (`wz_fmt_landed`,
+scripts/lib/rust-fmt-scope.sh).
+
 Each deferred row, and each check the pre-commit hook gave up on that date,
 names the `run-ci.sh` lane hosted CI runs it in and a token of the check: the
 lane must be registered, run by a hosted workflow (`runci_plan.HOSTED_WORKFLOWS`),
@@ -176,6 +184,15 @@ REQUIRED: tuple[Required, ...] = (
         "would land on a red no run has judged since; this refuses a landing to main that "
         "moves a red unit with no commit saying `Repays: <unit>`, or that claims a repay "
         "of a unit that is not red",
+        judges=True,
+    ),
+    Required(
+        ("wz_fmt_landed",),
+        "0.39 (a landing of 8 commits and 2 .rs files, 2026-12-07; each blob read once)",
+        "pre-commit formats what each commit carries, and the merge a landing's integrator "
+        "makes is a tree no commit hook saw, while the whole-tree check (Layer 0) runs once "
+        "a night; this refuses a landing to main that carries an unformatted .rs it adds or "
+        "changes",
         judges=True,
     ),
     Required(
