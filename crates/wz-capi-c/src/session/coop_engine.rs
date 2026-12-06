@@ -1324,17 +1324,20 @@ mod tests {
             wz_runtime_tokio_test_support::free_port()
         );
         let peer = |zid: &str, scouts: &str, answers: &str, delay: &str| {
-            open_config(stating(&[
-                ("mode", "\"peer\""),
-                ("id", zid),
-                ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
-                ("scouting/multicast/address", group.as_str()),
-                ("scouting/multicast/interface", "\"127.0.0.1\""),
-                ("scouting/multicast/autoconnect", scouts),
-                ("scouting/multicast/listen", answers),
-                ("scouting/gossip/enabled", "false"),
-                ("scouting/delay", delay),
-            ]))
+            open_config(
+                stating(&[
+                    ("mode", "\"peer\""),
+                    ("id", zid),
+                    ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
+                    ("scouting/multicast/address", group.as_str()),
+                    ("scouting/multicast/interface", "\"127.0.0.1\""),
+                    ("scouting/multicast/autoconnect", scouts),
+                    ("scouting/multicast/listen", answers),
+                    ("scouting/gossip/enabled", "false"),
+                    ("scouting/delay", delay),
+                ]),
+                NO_SHM_CLIENTS,
+            )
         };
         let reaches_found = |session: &SessionHandle| {
             session
@@ -1398,7 +1401,7 @@ mod tests {
                 .iter()
                 .map(|(key, value)| (*key, value.as_str()))
                 .collect();
-            open_config(stating(&entries)).expect("the peer opens")
+            open_config(stating(&entries), NO_SHM_CLIENTS).expect("the peer opens")
         };
         let holds = |session: &SessionHandle, zid: u8| {
             session
@@ -1427,15 +1430,18 @@ mod tests {
     #[test]
     fn a_routers_open_is_held_for_its_scouting_delay() {
         let started = std::time::Instant::now();
-        let router = open_config(stating(&[
-            ("mode", "\"router\""),
-            ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
-            ("scouting/multicast/enabled", "false"),
-            ("scouting/gossip/enabled", "false"),
-            ("scouting/delay", "200"),
-            // A router stamps by default, which a build without a clock refuses.
-            ("timestamping/enabled", "false"),
-        ]));
+        let router = open_config(
+            stating(&[
+                ("mode", "\"router\""),
+                ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
+                ("scouting/multicast/enabled", "false"),
+                ("scouting/gossip/enabled", "false"),
+                ("scouting/delay", "200"),
+                // A router stamps by default, which a build without a clock refuses.
+                ("timestamping/enabled", "false"),
+            ]),
+            NO_SHM_CLIENTS,
+        );
         assert!(router.is_ok(), "{:?}", router.err());
         assert!(started.elapsed() >= std::time::Duration::from_millis(199));
     }
