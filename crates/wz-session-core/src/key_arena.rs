@@ -704,7 +704,11 @@ impl<'a> KeysLocked<'a> {
             _ => {
                 // SAFETY: the caller's: the text lies in a block of this arena's blocks.
                 let blocks = unsafe { self.keys.store.as_ref() }.blocks.as_ptr();
-                (text.as_ptr() as usize - blocks as usize - BLOCK_HEADER) as u32
+                // The caller's contract puts the text a header's bytes past its block's start, so
+                // the differences do not wrap.
+                (text.as_ptr() as usize)
+                    .wrapping_sub(blocks as usize)
+                    .wrapping_sub(BLOCK_HEADER) as u32
             }
         };
         // SAFETY: the place and length the key's `into_raw` gave, found again from its text.
