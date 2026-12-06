@@ -46,9 +46,7 @@ use core::ffi::{c_char, c_void};
 use core::ptr::NonNull;
 
 use wz_capi_port::{FilterPlane, GetsOwner};
-// The cooperative engine is its own type, so its operations are the trait's methods in scope; the
-// tokio engine is a trait object, whose methods need no import.
-#[cfg(not(feature = "engine-tokio"))]
+// The cooperative engine is its own type, so its operations are the trait's methods in scope.
 use wz_capi_port::SessionApi as _;
 use wz_session_core::session_tables::KEY_LOAN_WORDS;
 
@@ -847,7 +845,7 @@ mod tests {
 }
 
 /// A querier's handle, written whole into its block, on a session of the cooperative engine.
-#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+#[cfg(all(test, feature = "peer"))]
 mod handle_tests {
     use super::*;
     use crate::session::{

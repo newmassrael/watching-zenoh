@@ -708,8 +708,8 @@ jobs:
         with:
           python-version-file: .github/python-version
 
-      # scripts/pico-c-program.sh resolves the tokio engine's feature list and renders the arm's
-      # header through `wz_config.py`, which resolves with the pinned Kconfig interpreter.
+      # scripts/pico-c-program.sh renders the arm's header through `wz_config.py`, which
+      # resolves with the pinned Kconfig interpreter.
       - name: The pinned Kconfig interpreter
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: ./.github/actions/kconfig-interpreter
@@ -1239,7 +1239,7 @@ jobs:
   # A job of its own and not steps of `capi`: that job's budget is spent by what it gates,
   # and Linux is not one of its hosts. The examples are the program set of the release package
   # (`package-windows`), so every example builds the library the package ships: the profile
-  # `host-peer-ext-admin` resolved by the pinned Kconfig interpreter, on the engine it chooses (the
+  # `host-peer-ext-admin` resolved by the pinned Kconfig interpreter, on the pico ABI's engine (the
   # cooperative one, `WZ_PICO_ENGINE`), in the form a release ships, without `std`
   # (`WZ_PICO_FORM`: `os-host` on Linux and on Windows, the `capi-nostd` profile;
   # owner, 2026-11-23, docs/c-abi-engine-and-memory.md E7), as ONE feature list
@@ -1331,8 +1331,8 @@ jobs:
         uses: ./.github/actions/kconfig-interpreter
 
       # The release package's build, every example's: the profile's list without `os-host`, since
-      # scripts/pico-c-program.sh names the engine itself (`WZ_PICO_ENGINE=coop` puts `os-host` in
-      # front of the program's capabilities), and the limits and policies the profile sets, which
+      # scripts/pico-c-program.sh names the engine itself (it puts `os-host` in front of the
+      # program's capabilities), and the limits and policies the profile sets, which
       # that script builds the library with from the environment. The library a release ships is
       # built from the same resolution (`resolve_profile` of scripts/lib/pico_windows_package.py,
       # through `wz_config.resolved_build`), so an example here runs against the release DLL's

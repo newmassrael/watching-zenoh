@@ -334,8 +334,8 @@ pub use engine::HistoryShareRefused;
 pub use engine::ProgramTaskRefused;
 pub use engine::{
     ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
-    EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, NodeClockAsk,
-    OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal,
+    EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, LeaseBesideRead,
+    NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal,
     SessionCompression, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionShm,
     SessionTransport, SessionUsrPwd, StepReport,
 };
@@ -344,6 +344,9 @@ pub use engine::{
 /// turn on).
 #[cfg(any(feature = "engine-rows", test))]
 pub use engine::{EngineHandle, RowClaim, RowsRefused};
+/// A turn of the keep-alives of a session that sends them beside the read, and why one was not made.
+#[cfg(feature = "lease-beside-read")]
+pub use engine::{LeaseTurn, LeaseTurnRefused};
 /// Why the session's runtime had no task for a link or a group ([`OpenError::NoTask`]).
 pub use wz_runtime_core::error::SpawnRefusal;
 
