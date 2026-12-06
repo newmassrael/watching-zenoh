@@ -93,33 +93,18 @@ wz_abi_stamp::stamp!(
     ],
 );
 
-// The engine this library runs its sessions on. Both engines' libraries are built under one file
-// name, so a harness that links a program to one reads this to refuse the other
+// The engine this library runs its sessions on, read by a harness that links a program to it
 // (`wz_capi_pico_cdylib` in `wz-integration-tests`).
 //
-// And what it does beyond the zenoh-pico preset that a pico program observes: the tokio engine's
-// runtime answers a peer's Interest whatever is named, so a harness holds a wildcard subscriber to
-// the preset's behaviour, where no Interest is answered on a unicast face, or to the extension's.
-// The cooperative engine answers only where `interest-answer` is built (`Cargo.toml`) and the
-// session's policy of that name is on, which an open whose document states nothing leaves off.
+// And what it does beyond the zenoh-pico preset that a pico program observes: nothing a harness
+// holds a program to. The cooperative engine answers a peer's Interest only where
+// `interest-answer` is built (`Cargo.toml`) and the session's policy of that name is on, which an
+// open whose document states nothing leaves off, so a wildcard subscriber meets the preset's
+// behaviour, where no Interest is answered on a unicast face.
 wz_abi_stamp::facts!(
     lists = [
-        (
-            wz_abi_stamp::ENGINE_FACT,
-            &[if cfg!(feature = "engine-tokio") {
-                wz_abi_stamp::ENGINE_TOKIO
-            } else {
-                wz_abi_stamp::ENGINE_COOP
-            }]
-        ),
-        (
-            wz_abi_stamp::BEYOND_PRESET_FACT,
-            if cfg!(feature = "engine-tokio") {
-                &[wz_abi_stamp::BEYOND_PRESET_INTEREST_ANSWER] as &[&str]
-            } else {
-                &[] as &[&str]
-            }
-        ),
+        (wz_abi_stamp::ENGINE_FACT, &[wz_abi_stamp::ENGINE_COOP]),
+        (wz_abi_stamp::BEYOND_PRESET_FACT, &[] as &[&str]),
     ]
 );
 
@@ -156,24 +141,14 @@ mod tests {
             .list(wz_abi_stamp::ENGINE_FACT)
             .expect("the note lists the engine")
             .collect();
-        let engine = if cfg!(feature = "engine-tokio") {
-            wz_abi_stamp::ENGINE_TOKIO
-        } else {
-            wz_abi_stamp::ENGINE_COOP
-        };
-        assert_eq!(words, [engine]);
+        assert_eq!(words, [wz_abi_stamp::ENGINE_COOP]);
         let beyond: Vec<&str> = facts
             .list(wz_abi_stamp::BEYOND_PRESET_FACT)
             .expect("the note lists what the build does beyond the preset")
             .collect();
-        let answers = cfg!(feature = "engine-tokio");
-        assert_eq!(
-            beyond,
-            if answers {
-                &[wz_abi_stamp::BEYOND_PRESET_INTEREST_ANSWER][..]
-            } else {
-                &[][..]
-            }
+        assert!(
+            beyond.is_empty(),
+            "the cooperative engine does nothing beyond the preset"
         );
     }
 }

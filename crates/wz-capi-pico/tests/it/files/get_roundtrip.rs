@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! R3b acceptance gate for the §5.27 api-compat-pico GET (querier) half.
+//! The GET (querier) half of the pico ABI, answered over the wire.
 //!
-//! Drives the exported `z_get` / `z_closure_reply` C ABI against a **wz-native
-//! queryable** over loopback TCP — the mirror of `queryable_roundtrip.rs`, which
-//! pins R3a's C queryable against a wz-native querier. Reaching for the native
-//! side on the far end is the stronger proof: it exercises the real wire
-//! (`Request(Query)` → native responder → `Response(Reply)` → C callback) and
-//! pins the C getter against wz's own responder rather than against another copy
-//! of this crate's marshalling, so a bug symmetric across the C ABI cannot hide.
+//! Drives the exported `z_get` / `z_closure_reply` C ABI against a second
+//! session of this library that declares a queryable over loopback TCP, the
+//! mirror of `queryable_roundtrip.rs`. It exercises the real wire
+//! (`Request(Query)` -> the far end's queryable -> `Response(Reply)` -> C
+//! callback). The far end holds a query unanswered by keeping it
+//! (`z_query_clone`): a kept query holds its `ResponseFinal` until it is let go,
+//! so a get to it is in flight with its face up for as long as the test wants.
 //!
 //! ## What these tests are really guarding
 //!
@@ -17,26 +17,22 @@
 //! signals a get's end by running the reply closure's `drop(context)` exactly
 //! once, and there are five independent ways a get can end: a real
 //! `ResponseFinal`, a timeout, the peer's face dying, `z_close`, and having no
-//! peer at all.
-//! [`wz_capi_pico::get`] handles all four with ONE mechanism (the shared
-//! `Arc`'s refcount), so each test below fixes one of those paths against the
-//! designs that would break it:
+//! peer at all. Each test below fixes one of those paths against the designs
+//! that would break it:
 //!
-//! - [`c_get_completes_at_its_timeout_when_the_peer_never_finals`] — the sweep
-//!   gate, and the reason the drive loop grew an extra-deadline hook at all.
+//! - [`c_get_completes_at_its_timeout_when_the_peer_never_finals`] — the get
+//!   ends on its own deadline, not on the session's keepalive cadence.
 //! - [`c_dialed_get_completes_at_its_timeout_when_the_peer_never_finals`] — the
-//!   same gate for the `connect` role, which reaches the extra-deadline by
-//!   SEPARATE wiring and so can regress on its own.
+//!   same gate for the `connect` role.
 //! - [`c_get_completes_promptly_when_the_face_dies_mid_flight`] — the case an
 //!   N-finals COUNTER hangs on forever (a dead face's pending entry is dropped,
 //!   never swept, so it fires no final).
-//! - [`c_close_completes_an_in_flight_get`] — the fifth way a get ends, and the
-//!   one the refcount does NOT reach by itself (the accept loop's shutdown never
-//!   deregisters its faces).
+//! - [`c_close_completes_an_in_flight_get`] — the fifth way a get ends: the
+//!   close, which no face of the session reaches by itself.
 //! - [`c_get_with_no_peer_completes_immediately_without_a_reply`] — the
 //!   zero-faces path, which must not wait for a deadline.
-//! - [`c_get_fans_every_face_and_completes_once`] — the fan, and the reason the
-//!   C thread holds its own `Arc` guard across the loop.
+//! - [`c_get_fans_every_face_and_completes_once`] — the fan, which completes
+//!   once however many faces answer.
 //!
 //! `timeout_ms == 0` → `Z_GET_TIMEOUT_DEFAULT` is pinned by a unit test
 //! (`get::tests::timeout_zero_means_picos_default_not_wzs_never_expires`) rather
@@ -46,41 +42,35 @@
 //! A per-face `query()` erroring AT ISSUE is deliberately NOT given a test of
 //! its own. Forcing one needs a face caught mid-teardown, which is a race — and
 //! a test that only sometimes reproduces its own precondition is the flaky kind
-//! this repo forbids. It is the SAME mechanism as face death (the rolled-back
-//! sink drops the closure, releasing the `Arc` clone), which
+//! this repo forbids. It ends the get as face death does, which
 //! `c_get_completes_promptly_when_the_face_dies_mid_flight` pins deterministically.
 
-#![cfg(all(feature = "engine-tokio", feature = "peer", feature = "query"))]
+#![cfg(all(
+    feature = "peer",
+    feature = "query",
+    feature = "queryable",
+    feature = "multi-thread"
+))]
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::{
-    z_bytes_to_slice, z_close, z_closure_reply, z_closure_reply_move, z_config_default,
-    z_config_loan_mut, z_config_move, z_get, z_get_options_default, z_get_options_t,
-    z_loaned_bytes_t, z_loaned_reply_t, z_open, z_owned_closure_reply_t, z_owned_config_t,
-    z_owned_session_t, z_owned_slice_t, z_reply_is_ok, z_reply_ok, z_sample_kind, z_sample_payload,
-    z_session_drop, z_session_loan, z_session_move, z_slice_data, z_slice_drop, z_slice_len,
-    z_slice_loan, z_slice_move, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
-    Z_SAMPLE_KIND_PUT,
+    z_bytes_copy_from_str, z_bytes_move, z_bytes_to_slice, z_close, z_closure_query,
+    z_closure_query_move, z_closure_reply, z_closure_reply_move, z_config_default,
+    z_config_loan_mut, z_config_move, z_declare_queryable, z_get, z_get_options_default,
+    z_get_options_t, z_loaned_bytes_t, z_loaned_query_t, z_loaned_reply_t, z_open,
+    z_owned_closure_query_t, z_owned_closure_reply_t, z_owned_config_t, z_owned_query_t,
+    z_owned_queryable_t, z_owned_session_t, z_owned_slice_t, z_query_clone,
+    z_query_consolidation_none, z_query_drop, z_query_keyexpr, z_query_move, z_query_reply,
+    z_queryable_move, z_reply_is_ok, z_reply_ok, z_sample_kind, z_sample_payload, z_session_drop,
+    z_session_loan, z_session_move, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan,
+    z_slice_move, z_undeclare_queryable, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+    Z_CONFIG_LISTEN_KEY, Z_OK, Z_SAMPLE_KIND_PUT,
 };
-
-use wz_capi_core::runtime::observer::ApplicationLayerObserver;
-use wz_capi_core::runtime::query_sink::{QueryRef, ReplyOut};
-use wz_capi_core::runtime::runtime_impl::TokioTime;
-use wz_capi_core::runtime::session::{QueryableOptions, TokioSession};
-use wz_capi_core::runtime::session_glue::{
-    drive_session_until_terminal, IterationEvent, SessionInitParams, SessionTimeouts, SigningKey,
-    WhatAmI,
-};
-use wz_capi_core::runtime::session_open::{
-    accept_and_open_session, accept_endpoint, dial_endpoint, initiate_and_open_session,
-    AcceptConfig, DialConfig, OpenedSessionParts, DEFAULT_OPEN_TICK_MS,
-};
-use wz_capi_core::runtime::sync::PlainMutex as WzMutex;
 
 const KEYEXPR: &str = "demo/g";
 
@@ -104,9 +94,9 @@ struct RCtx {
 /// sample with.
 ///
 /// Failures are RECORDED rather than asserted. A panic here would unwind into
-/// `fire_reply`'s `catch_unwind` (which exists because unwinding across the
-/// `extern "C"` boundary is UB and would tear down the drive thread), so an
-/// assert would be SWALLOWED and the test would report the indistinguishable
+/// the library's `catch_unwind` around the callback (which exists because
+/// unwinding across the `extern "C"` boundary is UB and would tear down the read
+/// task), so an assert would be SWALLOWED and the test would report the indistinguishable
 /// "no reply arrived" instead of the real cause. The test body asserts on
 /// `errors` after the fact, where a failure is actually visible.
 unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, ctx: *mut c_void) {
@@ -114,7 +104,7 @@ unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, ctx: *mut c_void) {
     let fail = |msg: &str| ctx.errors.lock().unwrap().push(msg.to_owned());
 
     if !z_reply_is_ok(reply) {
-        fail("z_reply_is_ok was false: the native queryable answers with a data reply");
+        fail("z_reply_is_ok was false: the far end's queryable answers with a data reply");
         return;
     }
     let sample = z_reply_ok(reply);
@@ -255,6 +245,9 @@ unsafe fn issue_get_returning(
 
     let mut opts: z_get_options_t = std::mem::zeroed();
     z_get_options_default(&mut opts);
+    // Every far end answers on the queried key, and pico's default consolidation keeps one reply
+    // of each key: a get across two faces would be handed one reply of the two made for it.
+    opts.consolidation = z_query_consolidation_none();
     opts.timeout_ms = timeout_ms;
 
     let rc = z_get(
@@ -270,177 +263,177 @@ unsafe fn issue_get_returning(
 /// pico `_Z_ERR_SESSION_CLOSED` (`utils/result.h`), what `z_get` answers on a closed session.
 const Z_ERR_SESSION_CLOSED: i8 = -73;
 
-// --- the wz-native far end -------------------------------------------------
+// --- the far end ----------------------------------------------------------
 
 use wz_runtime_tokio_test_support::free_port;
 
-fn init_params(whatami: WhatAmI) -> SessionInitParams {
-    let mut zid = [0u8; 16];
-    getrandom::getrandom(&mut zid).expect("OS entropy");
-    SessionInitParams {
-        whatami,
-        zid: zid.into(),
-        seq_num_res: wz_session_core::policy::SnResolution::Bits32,
-        req_id_res: 2,
-        batch_size: 65535,
-        lease_ms: 10_000,
-        keep_alive: wz_capi_core::runtime::session_glue::KeepAliveConf::default(),
-        initial_sn: 0,
-        cookie: Vec::new(),
-        tx_queue: wz_capi_core::runtime::session_glue::TxQueueConf::of_snapshot(
-            &wz_session_core::policy::SessionPolicy::defaults(),
-            &wz_session_core::limits::SessionLimits::BUILD,
-        ),
-        link_rx: wz_capi_core::runtime::session_glue::LinkRxConf::default(),
-        policy: wz_session_core::policy::SessionPolicy::defaults(),
-        limits: wz_session_core::limits::SessionLimits::BUILD,
-        cookie_signing_key: SigningKey::new(vec![0xAB; 32]).expect("32-byte key").into(),
-        region: None,
-        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
+/// The far end's queryable: it answers `answer` until it is told to go silent, and from then on
+/// keeps every query it is asked without answering it. A kept query holds its `ResponseFinal`
+/// until it is let go, so the get that asked it stays in flight with its face up: the only way to
+/// test the TIMEOUT, since a closed link would end the get through face death instead, passing for
+/// the wrong reason.
+struct Responder {
+    answer: std::ffi::CString,
+    silent: Arc<AtomicBool>,
+    kept: Mutex<Vec<z_owned_query_t>>,
+}
+
+/// The far end's query callback. Runs on the far end's read task.
+unsafe extern "C" fn on_far_query(query: *const z_loaned_query_t, ctx: *mut c_void) {
+    let responder = &*(ctx as *const Responder);
+    if responder.silent.load(Ordering::SeqCst) {
+        let mut copy: z_owned_query_t = std::mem::zeroed();
+        if z_query_clone(&mut copy, query) == Z_OK {
+            responder.kept.lock().unwrap().push(copy);
+        }
+        return;
+    }
+    let mut payload = std::mem::zeroed();
+    if z_bytes_copy_from_str(&mut payload, responder.answer.as_ptr()) == Z_OK {
+        let _ = z_query_reply(
+            query,
+            z_query_keyexpr(query),
+            z_bytes_move(&mut payload),
+            std::ptr::null(),
+        );
     }
 }
 
-/// The signals a silent peer waits on.
-///
-/// `notify_one`, never `notify_waiters` — the production code makes the same
-/// choice for the same reason (`get::fan_get`): `notify_waiters` DROPS the
-/// signal when no waiter is parked, so it would need an unstated ordering
-/// argument ("the peer is definitely inside its `select!` by now") that a later
-/// refactor could quietly break, turning a lost signal into a confusing
-/// assertion failure. `notify_one` stores a permit, so no argument is required.
-///
-/// What a [`native_peer`] should do once its handshake has settled.
-enum PeerBehaviour {
-    /// Declare a queryable answering `answer`, and keep driving.
-    Answer { answer: String },
-    /// Declare a queryable answering `answer`, drive until told to go SILENT,
-    /// then hold the socket open while reading nothing — until told to DIE, at
-    /// which point the socket closes.
-    ///
-    /// The two phases are separate because they prove different things, and
-    /// conflating them would make each prove neither:
-    /// - **silent, socket held**: the C side's face stays UP and the query is
-    ///   simply never answered. That is the only way to test the TIMEOUT — a
-    ///   closed socket would tear the face down and complete the get via the
-    ///   face-death path instead, passing for the wrong reason.
-    /// - **die**: the face goes down with a query in flight, which is the
-    ///   face-death path itself.
-    AnswerThenGoSilent {
-        answer: String,
-        go_silent: Arc<tokio::sync::Notify>,
-        die: Arc<tokio::sync::Notify>,
-    },
+/// How the far end reaches the C session under test.
+#[derive(Clone, Copy)]
+enum Reach {
+    /// It dials the C listener.
+    Dial,
+    /// It listens, and the C session dials it.
+    Listen,
 }
 
-/// A wz-native peer that dials the C listener, declares a queryable, and drives.
-/// Mirrors `session.rs`'s `drive_dial` — the same open → drive → dispatch
-/// bridge, staying on the Rust side so the C getter is pinned against wz's own
-/// responder.
+/// What a [`far_end`] is told while it runs.
+#[derive(Clone)]
+struct Control {
+    /// Keep every query from now on, unanswered.
+    go_silent: Arc<AtomicBool>,
+    /// Close the far end's session, which closes its link and takes the C side's face down.
+    die: Arc<AtomicBool>,
+}
+
+impl Control {
+    fn new() -> Self {
+        Self {
+            go_silent: Arc::new(AtomicBool::new(false)),
+            die: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn silenced() -> Self {
+        let control = Self::new();
+        control.go_silent.store(true, Ordering::SeqCst);
+        control
+    }
+}
+
+/// A session of this library at the far end of the C session under test: it declares a
+/// queryable over [`Responder`] and runs until told to die (or 30 s pass), then closes.
 ///
-/// `ready_tx` fires once the queryable is declared and the peer is driving.
-fn native_peer(endpoint: String, behaviour: PeerBehaviour, ready_tx: mpsc::Sender<()>) {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("runtime");
-    rt.block_on(async move {
-        let clock = TokioTime::new();
-        let dialed = dial_endpoint(&endpoint, &DialConfig::default())
-            .await
-            .expect("dial the C listener");
-        let opened = initiate_and_open_session(
-            dialed,
-            init_params(WhatAmI::Client),
-            clock,
-            None,
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-        .expect("handshake with the C listener");
-        // R2455 — dismantling an `OpenedSession` goes through `into_parts`.
-        let OpenedSessionParts {
-            mut engine,
-            actions,
-            inbound,
-            writer_handle,
-            ..
-        } = opened.into_parts();
+/// `ready_tx` fires once the queryable is declared and, for [`Reach::Dial`], the session is open
+/// (for [`Reach::Listen`], once it is bound, as `z_open(listen)` binds before it returns).
+fn far_end(
+    reach: Reach,
+    endpoint: std::ffi::CString,
+    answer: &str,
+    control: Control,
+    ready_tx: mpsc::Sender<()>,
+) {
+    let responder = Box::new(Responder {
+        answer: std::ffi::CString::new(answer).unwrap(),
+        silent: control.go_silent.clone(),
+        kept: Mutex::new(Vec::new()),
+    });
+    let key = match reach {
+        Reach::Dial => Z_CONFIG_CONNECT_KEY,
+        Reach::Listen => Z_CONFIG_LISTEN_KEY,
+    };
+    // SAFETY: each call is handed what the C API asks of it. The responder outlives the
+    // queryable, which is undeclared and its session dropped before the responder is.
+    unsafe {
+        let mut session: Option<z_owned_session_t> = None;
+        for _ in 0..250 {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            assert_eq!(
+                zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
+                Z_OK
+            );
+            let mut opened: z_owned_session_t = std::mem::zeroed();
+            if z_open(&mut opened, z_config_move(&mut cfg), std::ptr::null()) == Z_OK {
+                session = Some(opened);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut session = session.expect("the far end never opened");
 
-        let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::new()));
-        let session = TokioSession::new(actions.clone(), observer, Arc::new(clock));
-
-        let (answer, silence) = match behaviour {
-            PeerBehaviour::Answer { answer } => (answer, None),
-            PeerBehaviour::AnswerThenGoSilent {
-                answer,
-                go_silent,
-                die,
-            } => (answer, Some((go_silent, die))),
-        };
-
-        let reply_bytes = answer.into_bytes();
-        // BIND the handle: `declare_queryable` returns an RAII `Queryable` whose
-        // drop emits the wire undeclare, so `.expect(..)` without a binding
-        // would declare and immediately retract it — the query would then arrive
-        // and match nothing.
-        let _queryable = session
-            .declare_queryable(
-                KEYEXPR.to_owned(),
-                QueryableOptions::new().with_complete(true),
-                move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                    out.send(wz_capi_core::runtime::query_sink::AnswerParts::keyed(
-                        view.keyexpr,
-                        &reply_bytes,
-                    ))
-                    .unwrap();
-                },
-            )
-            .expect("declare the native queryable");
-
-        let mut driver = inbound;
-        let timeouts = SessionTimeouts::spec_defaults();
-        let dispatch_session = session.clone();
-        let mut dispatch =
-            |event: IterationEvent<'_, '_>| dispatch_session.dispatch_iteration_event(event);
-
+        let mut closure: z_owned_closure_query_t = std::mem::zeroed();
+        assert_eq!(
+            z_closure_query(
+                &mut closure,
+                Some(on_far_query),
+                None,
+                &*responder as *const Responder as *mut c_void
+            ),
+            Z_OK
+        );
+        let ke_str = std::ffi::CString::new(KEYEXPR).unwrap();
+        let mut ke: wz_capi_pico::z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(
+            wz_capi_pico::z_view_keyexpr_from_str(&mut ke, ke_str.as_ptr()),
+            Z_OK
+        );
+        let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+        assert_eq!(
+            z_declare_queryable(
+                z_session_loan(&session),
+                &mut queryable,
+                wz_capi_pico::z_view_keyexpr_loan(&ke),
+                z_closure_query_move(&mut closure),
+                std::ptr::null(),
+            ),
+            Z_OK
+        );
         let _ = ready_tx.send(());
 
-        let pump = drive_session_until_terminal(
-            &mut driver,
-            &actions,
-            &mut engine,
-            None,
-            &clock,
-            &timeouts,
-            &mut dispatch,
-        );
-        match silence {
-            Some((go_silent, die)) => {
-                tokio::select! {
-                    _ = pump => {}
-                    _ = go_silent.notified() => {}
-                }
-                // Stop reading, but HOLD the link: `writer_handle` and the
-                // driver stay alive, so the socket stays open and the C side's
-                // face stays up (its 10 s lease outlives every bound here)
-                // while nothing ever answers the query. Returning from here
-                // drops both and closes the socket — which is how `die` kills
-                // the face.
-                tokio::select! {
-                    _ = die.notified() => {}
-                    _ = tokio::time::sleep(Duration::from_secs(20)) => {}
-                }
-            }
-            None => {
-                tokio::select! {
-                    _ = pump => {}
-                    _ = tokio::time::sleep(Duration::from_secs(30)) => {}
-                }
-            }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !control.die.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
         }
-        drop(writer_handle);
-    });
+
+        // Close first, with the kept queries still held: their Finals have no session to leave
+        // on once it is closed, so the C side's gets end by the face going down, not by a Final.
+        let _ = z_close(z_session_loan_mut_of(&mut session), std::ptr::null());
+        let _ = z_undeclare_queryable(z_queryable_move(&mut queryable));
+        for mut kept in responder.kept.lock().unwrap().drain(..) {
+            z_query_drop(z_query_move(&mut kept));
+        }
+        z_session_drop(z_session_move(&mut session));
+    }
+    drop(responder);
+}
+
+/// [`far_end`] on a thread of its own, dialing the C listener on `port`; returns once its
+/// queryable is declared.
+fn spawn_dialing_far_end(
+    port: u16,
+    answer: &'static str,
+    control: Control,
+) -> std::thread::JoinHandle<()> {
+    let endpoint = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let peer =
+        std::thread::spawn(move || far_end(Reach::Dial, endpoint, answer, control, ready_tx));
+    ready_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the far end must declare its queryable");
+    peer
 }
 
 /// Open a C session listening on `port`.
@@ -460,8 +453,8 @@ unsafe fn open_c_listener(port: u16) -> z_owned_session_t {
         Z_OK
     );
     let mut zs: z_owned_session_t = std::mem::zeroed();
-    // `z_open(listen)` binds and returns with zero peers (R2), so the endpoint
-    // is live before any peer dials — no bind race.
+    // `z_open(listen)` binds and returns with zero peers, so the endpoint is
+    // live before any peer dials: no bind race.
     assert_eq!(
         z_open(&mut zs, z_config_move(&mut cfg), std::ptr::null()),
         Z_OK
@@ -490,35 +483,23 @@ unsafe fn converge_face_up(zs: *const wz_capi_pico::z_loaned_session_t, expect: 
             return;
         }
     }
-    panic!("the C get never reached the native queryable — face never converged");
+    panic!("the C get never reached the far end's queryable — face never converged");
 }
 
 // --- tests -----------------------------------------------------------------
 
-/// The happy path: a C `z_get` reaches a wz-native queryable over real TCP and
+/// The happy path: a C `z_get` reaches the far end's queryable over real TCP and
 /// its reply lands in the C reply callback, followed by exactly one completion.
 #[test]
-fn c_get_receives_a_native_queryables_reply_over_loopback_tcp() {
+fn c_get_receives_a_far_queryables_reply_over_loopback_tcp() {
     let _program = crate::programs::admit();
     let port = free_port();
-    let endpoint = format!("tcp/127.0.0.1:{port}");
     const ANSWER: &str = "answer-to-the-c-getter";
 
     unsafe {
         let mut zs = open_c_listener(port);
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let peer = std::thread::spawn(move || {
-            native_peer(
-                endpoint,
-                PeerBehaviour::Answer {
-                    answer: ANSWER.to_owned(),
-                },
-                ready_tx,
-            )
-        });
-        ready_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the native peer must declare its queryable");
+        let control = Control::new();
+        let peer = spawn_dialing_far_end(port, ANSWER, control.clone());
 
         converge_face_up(z_session_loan(&zs), ANSWER);
 
@@ -533,7 +514,7 @@ fn c_get_receives_a_native_queryables_reply_over_loopback_tcp() {
         assert_eq!(
             probe.replies(),
             vec![ANSWER.to_owned()],
-            "the C reply callback must receive the native queryable's answer"
+            "the C reply callback must receive the far end's answer"
         );
         assert_eq!(
             probe.completions.load(Ordering::SeqCst),
@@ -542,7 +523,7 @@ fn c_get_receives_a_native_queryables_reply_over_loopback_tcp() {
         );
         // A real ResponseFinal ended it, so it must NOT have waited for the
         // 3 s timeout. This is what separates "the final works" from "the
-        // sweep happens to clean up after it".
+        // timeout happens to clean up after it".
         assert!(
             elapsed < Duration::from_millis(2_000),
             "a get answered by a real Final completes on the Final, not on its \
@@ -554,67 +535,48 @@ fn c_get_receives_a_native_queryables_reply_over_loopback_tcp() {
             Z_OK
         );
         z_session_drop(z_session_move(&mut zs));
+        control.die.store(true, Ordering::SeqCst);
         let _ = peer.join();
     }
 }
 
-/// THE SWEEP GATE. A peer whose face is up but which never answers must not
+/// THE TIMEOUT GATE. A peer whose face is up but which never answers must not
 /// hold the get open forever: the C completion has to fire at `timeout_ms`.
 ///
-/// Without `SharedSession::dispatch`'s `sweep_expired_queries` the pending entry
-/// is never swept, the `Arc` never releases, and the C `drop(context)` NEVER
-/// runs — the get hangs for the life of the session.
+/// A session that never ends an expired get leaves the C `drop(context)` never
+/// run — the get hangs for the life of the session.
 ///
-/// The bounds are chosen so the test also binds on the drive loop's extra
-/// deadline (`FaceForwarder::next_extra_deadline_ms`), not just on the sweep
-/// existing:
+/// The bounds are chosen so the test also binds on WHEN the session wakes for the
+/// get's deadline, not just on the deadline existing:
 /// - **lower** (>= 400 ms): proves the TIMEOUT ended the get. Face death or a
 ///   zero-face get would complete near-instantly, so this is what stops the test
 ///   passing for the wrong reason.
-/// - **upper** (< 2500 ms): without the extra-deadline wake the sweep could only
-///   run on the loop's own Established cadence — the keepalive wake at
-///   `adopted_lease_ms / 3` = ~3333 ms for this crate's 10 s lease — because a
-///   silent peer generates no other event. So a regression that drops the
-///   deadline hook lands at ~3333 ms and fails here.
+/// - **upper** (< 2500 ms): a session that woke for the get's deadline only on
+///   its own Established cadence — the keepalive wake at a third of the 10 s
+///   lease, ~3333 ms — because a silent peer generates no other event, lands
+///   there and fails here.
 #[test]
 fn c_get_completes_at_its_timeout_when_the_peer_never_finals() {
     let _program = crate::programs::admit();
     let port = free_port();
-    let endpoint = format!("tcp/127.0.0.1:{port}");
     const ANSWER: &str = "answer-before-going-silent";
 
     unsafe {
         let mut zs = open_c_listener(port);
-        let go_silent = Arc::new(tokio::sync::Notify::new());
-        let go_silent_peer = go_silent.clone();
-        // Never notified here: the peer must stay SILENT-BUT-ALIVE for the whole
-        // test, so the face stays up and only the timeout can end the get.
-        let die = Arc::new(tokio::sync::Notify::new());
-        let die_peer = die.clone();
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let peer = std::thread::spawn(move || {
-            native_peer(
-                endpoint,
-                PeerBehaviour::AnswerThenGoSilent {
-                    answer: ANSWER.to_owned(),
-                    go_silent: go_silent_peer,
-                    die: die_peer,
-                },
-                ready_tx,
-            )
-        });
-        ready_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the native peer must declare its queryable");
+        // `die` is not set until the end: the far end must stay SILENT-BUT-ALIVE
+        // for the whole test, so the face stays up and only the timeout can end
+        // the get.
+        let control = Control::new();
+        let peer = spawn_dialing_far_end(port, ANSWER, control.clone());
 
         // Converge FIRST, while the peer still answers: this proves the face is
         // genuinely up, so the timeout below cannot be a zero-faces get in
         // disguise.
         converge_face_up(z_session_loan(&zs), ANSWER);
 
-        // Now the peer stops reading — but holds its socket open, so the face
-        // stays up and the query below is simply never answered.
-        go_silent.notify_one();
+        // Now the far end keeps every query unanswered, with its link open, so
+        // the face stays up and the query below is simply never answered.
+        control.go_silent.store(true, Ordering::SeqCst);
         // Let the silence take effect before issuing the get under test.
         std::thread::sleep(Duration::from_millis(200));
 
@@ -624,7 +586,7 @@ fn c_get_completes_at_its_timeout_when_the_peer_never_finals() {
             .await_completion(issued_at, Duration::from_secs(8))
             .expect(
                 "a get whose peer never Finals MUST still complete at its timeout — \
-                 without the drive-thread sweep it hangs forever",
+                 a session that never ends an expired get leaves it hanging forever",
             );
 
         probe.assert_no_callback_errors();
@@ -641,13 +603,12 @@ fn c_get_completes_at_its_timeout_when_the_peer_never_finals() {
             elapsed >= Duration::from_millis(400),
             "the get must end on its 500 ms TIMEOUT, not instantly — completing \
              early would mean the face died or was never up, which would make \
-             this test prove nothing about the sweep (took {elapsed:?})"
+             this test prove nothing about the timeout (took {elapsed:?})"
         );
         assert!(
             elapsed < Duration::from_millis(2_500),
-            "the sweep must run on the get's OWN deadline. ~3333 ms would mean it \
-             only ran on the keepalive wake — i.e. the drive loop's extra-deadline \
-             hook is not wired (took {elapsed:?})"
+            "the get must end on its OWN deadline. ~3333 ms would mean it only \
+             ended on the session's keepalive wake (took {elapsed:?})"
         );
 
         assert_eq!(
@@ -655,7 +616,7 @@ fn c_get_completes_at_its_timeout_when_the_peer_never_finals() {
             Z_OK
         );
         z_session_drop(z_session_move(&mut zs));
-        die.notify_one();
+        control.die.store(true, Ordering::SeqCst);
         let _ = peer.join();
     }
 }
@@ -663,9 +624,7 @@ fn c_get_completes_at_its_timeout_when_the_peer_never_finals() {
 /// A get with NO peer completes immediately and never calls the reply callback.
 ///
 /// pico does the same — `_z_query` runs the drop handler on the CALLING thread
-/// when `remaining_finals == 0` (`src/net/primitives.c:560-562`) — and it is the
-/// zero-faces arm of the one `Arc` mechanism: the C thread's own fan-loop guard
-/// is the last clone, so releasing it completes the get.
+/// when `remaining_finals == 0` (`src/net/primitives.c:560-562`).
 ///
 /// The `timeout_ms` here is 30 s precisely so a completion can only come from
 /// the zero-faces path; if this ever waited for the deadline the bound would
@@ -712,57 +671,36 @@ fn c_get_with_no_peer_completes_immediately_without_a_reply() {
 /// A face dying mid-flight must still complete the get, PROMPTLY — the case
 /// that kills an N-finals counter design.
 ///
-/// The dead face's pending entry is DROPPED with its registry, not swept, so it
+/// The dead face's pending entry goes with the face, not with a timeout, so it
 /// fires no final: a counter waiting for one would hang until the session ended.
-/// The `Arc` handles it because dropping the entry drops the `on_reply` closure
-/// and releases its clone.
 ///
-/// The face is killed by the PEER going away (its socket closes, the accept
-/// loop's `Step::Driven` deregisters it, `face_down` drops the entry) — the real
-/// link-loss path. Closing the LOCAL session would be a different mechanism and
-/// would not exercise `face_down` at all.
+/// The face is killed by the PEER going away (it closes its session, and with it
+/// the link) — the real link-loss path. Closing the LOCAL session would be a
+/// different mechanism and would not take one face down at all.
 ///
 /// The 30 s `timeout_ms` is the whole point of the bound below: a completion
-/// inside a few seconds cannot have come from the timeout sweep, so it must have
-/// come from the face-death drop.
+/// inside a few seconds cannot have come from the timeout, so it must have come
+/// from the face going down.
 #[test]
 fn c_get_completes_promptly_when_the_face_dies_mid_flight() {
     let _program = crate::programs::admit();
     let port = free_port();
-    let endpoint = format!("tcp/127.0.0.1:{port}");
     const ANSWER: &str = "answer-before-dying";
 
     unsafe {
         let mut zs = open_c_listener(port);
-        let go_silent = Arc::new(tokio::sync::Notify::new());
-        let go_silent_peer = go_silent.clone();
-        let die = Arc::new(tokio::sync::Notify::new());
-        let die_peer = die.clone();
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let peer = std::thread::spawn(move || {
-            native_peer(
-                endpoint,
-                PeerBehaviour::AnswerThenGoSilent {
-                    answer: ANSWER.to_owned(),
-                    go_silent: go_silent_peer,
-                    die: die_peer,
-                },
-                ready_tx,
-            )
-        });
-        ready_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the native peer must declare its queryable");
+        let control = Control::new();
+        let peer = spawn_dialing_far_end(port, ANSWER, control.clone());
         converge_face_up(z_session_loan(&zs), ANSWER);
 
         // Go silent so the get below is genuinely IN FLIGHT (unanswered) when
         // the face dies — otherwise the peer would just answer it and the test
         // would prove nothing about face death.
-        go_silent.notify_one();
+        control.go_silent.store(true, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(200));
 
         let issued_at = Instant::now();
-        // A 30 s timeout: far beyond the bound below, so the sweep cannot be
+        // A 30 s timeout: far beyond the bound below, so the timeout cannot be
         // what completes this get.
         let probe = issue_get(z_session_loan(&zs), 30_000);
         assert!(
@@ -770,10 +708,9 @@ fn c_get_completes_promptly_when_the_face_dies_mid_flight() {
             "the get must still be in flight — the face is up and unanswered"
         );
 
-        // Kill the PEER: its socket closes, so the C side's face goes down and
-        // takes its pending table (and the `on_reply` closure holding the Arc
-        // clone) with it.
-        die.notify_one();
+        // Kill the PEER: its link closes, so the C side's face goes down and
+        // takes its pending entry with it.
+        control.die.store(true, Ordering::SeqCst);
 
         let elapsed = probe
             .await_completion(issued_at, Duration::from_secs(15))
@@ -783,16 +720,14 @@ fn c_get_completes_promptly_when_the_face_dies_mid_flight() {
                  final",
             );
         // 2 s, not 10 s. The bound has to discriminate the mechanism, not just
-        // "faster than the timeout": if the socket close ever regressed, the
-        // face would STILL go down — via lease expiry — and a 10 s bound would
-        // pass deterministically. `last_inbound_at` freezes when the peer goes
-        // silent, the lease is 10 s (`session.rs` init_params), and the get is
-        // issued ~200 ms after that, so the lease path lands at ~9800 ms. The
-        // intended socket-close path lands in milliseconds; 2 s sits ~5x clear
-        // of the fallback while leaving ample headroom for a loaded machine.
+        // "faster than the timeout": if the link close ever regressed, the face
+        // would STILL go down — via lease expiry, 10 s — and a 10 s bound would
+        // pass. The intended close path lands in milliseconds; 2 s sits ~5x
+        // clear of the fallback while leaving ample headroom for a loaded
+        // machine.
         assert!(
             elapsed < Duration::from_secs(2),
-            "face death must complete the get from the PEER's socket closing \
+            "face death must complete the get from the PEER's link closing \
              (milliseconds), not from the 10 s lease expiring and not from the \
              30 s timeout (took {elapsed:?})"
         );
@@ -815,81 +750,39 @@ fn c_get_completes_promptly_when_the_face_dies_mid_flight() {
     }
 }
 
-/// A wz-native peer that LISTENS, completes one handshake, and then never reads
-/// again — the far end for the `connect`-role tests.
-///
-/// It deliberately never drives: `accept_and_open_session` settles the
-/// handshake (so the C dialer's `z_open` returns and its face is up), and then
-/// the link is simply held open with nothing answering. That makes the C side's
-/// face UP and permanently SILENT with no convergence step needed.
-///
-/// `bound_tx` fires once the listener is bound, so the dialer cannot race the
-/// bind.
-fn native_silent_listener(endpoint: String, bound_tx: mpsc::Sender<()>) {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("runtime");
-    rt.block_on(async move {
-        let clock = TokioTime::new();
-        // `accept_endpoint` binds then accepts; signalling before it means the
-        // dialer may still beat the bind, so the C side retries its open below.
-        let _ = bound_tx.send(());
-        let accepted = match accept_endpoint(&endpoint, &AcceptConfig::default()).await {
-            Ok(link) => link,
-            Err(_) => return,
-        };
-        let opened = accept_and_open_session(
-            accepted,
-            init_params(WhatAmI::Peer),
-            clock,
-            None,
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await;
-        let Ok(opened) = opened else { return };
-        // Hold the link open, read nothing, answer nothing. Dropping `opened`
-        // would close the socket and take the C side's face down, which is the
-        // one thing that must NOT happen here.
-        tokio::time::sleep(Duration::from_secs(20)).await;
-        drop(opened);
-    });
-}
-
-/// THE DIAL-ROLE SWEEP GATE — the `connect` twin of
+/// THE DIAL-ROLE TIMEOUT GATE — the `connect` twin of
 /// [`c_get_completes_at_its_timeout_when_the_peer_never_finals`].
 ///
-/// This is not redundant with it. The two roles reach the drive loop's
-/// extra-deadline by SEPARATE wiring: `listen` goes through `accept_loop` ->
-/// `drive_face` -> the `FaceForwarder::next_extra_deadline_ms` /
-/// `deadline_revised` hooks, while `connect` hand-rolls its own closure and its
-/// own `deadline_revised` lookup in `session::drive_dial`. Either can regress
-/// alone, and `revised.as_deref().unwrap_or(&never)` degrades SILENTLY to a
-/// ~3333 ms-late get rather than failing — so an untested path is an
-/// unprotected one. And `connect` is the ORDINARY pico get client (a `z_get` to
-/// a router), i.e. the path that matters most.
+/// `connect` is the ORDINARY pico get client (a `z_get` to a router), i.e. the
+/// path that matters most, and a late deadline there degrades SILENTLY to a
+/// ~3333 ms-late get rather than failing, so it is pinned on its own.
 ///
-/// Fully deterministic with no convergence step: `z_open(connect)` blocks until
-/// Established and registers the face before it returns, so the face is
-/// provably up the moment the open succeeds.
+/// The far end listens and keeps every query from the start, so the C dialer's
+/// face is UP and permanently unanswered with no convergence step:
+/// `z_open(connect)` returns once the handshake settled and the face is
+/// registered.
 #[test]
 fn c_dialed_get_completes_at_its_timeout_when_the_peer_never_finals() {
     let _program = crate::programs::admit();
     let port = free_port();
-    let endpoint = format!("tcp/127.0.0.1:{port}");
-    let connect = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let endpoint = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let connect = endpoint.clone();
 
+    let control = Control::silenced();
     let (bound_tx, bound_rx) = mpsc::channel();
-    let peer = std::thread::spawn(move || native_silent_listener(endpoint, bound_tx));
+    let peer = {
+        let control = control.clone();
+        std::thread::spawn(move || {
+            far_end(Reach::Listen, endpoint, "never-sent", control, bound_tx)
+        })
+    };
     bound_rx
         .recv_timeout(Duration::from_secs(10))
-        .expect("the native listener must bind");
+        .expect("the far end must bind and declare its queryable");
 
     unsafe {
-        // Retry the open to cover the residual bind race — a transport
-        // establishment retry, the same one `pubsub_roundtrip.rs` documents,
-        // not a flake.
+        // Retry the open to cover a transport establishment race, the same
+        // retry `pubsub_roundtrip.rs` documents, not a flake.
         let mut zs: z_owned_session_t = std::mem::zeroed();
         let mut opened = false;
         for _ in 0..250 {
@@ -919,8 +812,7 @@ fn c_dialed_get_completes_at_its_timeout_when_the_peer_never_finals() {
             .await_completion(issued_at, Duration::from_secs(8))
             .expect(
                 "a DIALED get whose peer never Finals MUST still complete at its \
-                 timeout — the connect role wires its own extra-deadline and can \
-                 regress independently of the listen role",
+                 timeout",
             );
 
         probe.assert_no_callback_errors();
@@ -935,8 +827,8 @@ fn c_dialed_get_completes_at_its_timeout_when_the_peer_never_finals() {
         );
         assert!(
             elapsed < Duration::from_millis(2_500),
-            "the dial role's sweep must run on the get's OWN deadline; ~3333 ms \
-             means drive_dial's ExtraDeadline is not wired (took {elapsed:?})"
+            "the dial role's get must end on its OWN deadline; ~3333 ms means \
+             it ended on the session's keepalive wake (took {elapsed:?})"
         );
 
         assert_eq!(
@@ -945,19 +837,16 @@ fn c_dialed_get_completes_at_its_timeout_when_the_peer_never_finals() {
         );
         z_session_drop(z_session_move(&mut zs));
     }
+    control.die.store(true, Ordering::SeqCst);
     let _ = peer.join();
 }
 
 /// `z_close` must END every in-flight get — pico's `_z_session_close` ->
 /// `_z_flush_pending_queries` (`~/zenoh-pico/src/session/utils.c:194`).
 ///
-/// Before R311y296's `clear_faces`, the `listen` role's shutdown broke out of
-/// the accept loop WITHOUT deregistering its faces, so the registry kept every
-/// face's session — and every pending entry's `Arc` — alive with no drive thread
-/// left to sweep it. The completion then fired only at `z_session_drop`, and
-/// never at all for a program that keeps the handle (`z_close` does not free
-/// it). The dial role already did the right thing, so identical C code completed
-/// on `connect` and hung on `listen`.
+/// A close that left the faces' pending gets behind would fire their completion
+/// only at `z_session_drop`, and never at all for a program that keeps the
+/// handle (`z_close` does not free it).
 ///
 /// The 30 s `timeout_ms` is what makes this test mean something: nothing but the
 /// close can complete the get inside the bound.
@@ -965,34 +854,16 @@ fn c_dialed_get_completes_at_its_timeout_when_the_peer_never_finals() {
 fn c_close_completes_an_in_flight_get() {
     let _program = crate::programs::admit();
     let port = free_port();
-    let endpoint = format!("tcp/127.0.0.1:{port}");
     const ANSWER: &str = "answer-before-close";
 
     unsafe {
         let mut zs = open_c_listener(port);
-        let go_silent = Arc::new(tokio::sync::Notify::new());
-        let go_silent_peer = go_silent.clone();
-        let die = Arc::new(tokio::sync::Notify::new());
-        let die_peer = die.clone();
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let peer = std::thread::spawn(move || {
-            native_peer(
-                endpoint,
-                PeerBehaviour::AnswerThenGoSilent {
-                    answer: ANSWER.to_owned(),
-                    go_silent: go_silent_peer,
-                    die: die_peer,
-                },
-                ready_tx,
-            )
-        });
-        ready_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the native peer must declare its queryable");
+        let control = Control::new();
+        let peer = spawn_dialing_far_end(port, ANSWER, control.clone());
         converge_face_up(z_session_loan(&zs), ANSWER);
 
         // Silence the peer so the get is genuinely in flight at close time.
-        go_silent.notify_one();
+        control.go_silent.store(true, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(200));
 
         let issued_at = Instant::now();
@@ -1004,13 +875,12 @@ fn c_close_completes_an_in_flight_get() {
             Z_OK
         );
 
-        // `z_close` is synchronous (it joins the drive thread, then clears the
-        // registry), so the completion has already fired by the time it returns.
+        // `z_close` is synchronous, so the completion has already fired by the
+        // time it returns.
         assert!(
             probe.is_complete(),
             "z_close MUST end every in-flight get, as pico's \
-             _z_flush_pending_queries does — without clear_faces the registry \
-             outlives the drive thread and the get hangs until z_session_drop"
+             _z_flush_pending_queries does, not leave it until z_session_drop"
         );
         let elapsed = probe
             .await_completion(issued_at, Duration::from_secs(1))
@@ -1024,7 +894,6 @@ fn c_close_completes_an_in_flight_get() {
         // A get issued AFTER close sees an empty peer set: its closure is dropped at once and the
         // call answers `_Z_ERR_SESSION_CLOSED` (pico `_z_query`, `net/primitives.c`: no targets
         // runs the dropper, then `_z_session_is_closed ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK`).
-        // Before clear_faces this found the orphaned faces and hung forever.
         let (rc, after) = issue_get_returning(z_session_loan(&zs), 30_000);
         assert_eq!(
             rc, Z_ERR_SESSION_CLOSED,
@@ -1037,7 +906,7 @@ fn c_close_completes_an_in_flight_get() {
         assert!(after.replies().is_empty());
 
         z_session_drop(z_session_move(&mut zs));
-        die.notify_one();
+        control.die.store(true, Ordering::SeqCst);
         let _ = peer.join();
     }
 }
@@ -1045,11 +914,9 @@ fn c_close_completes_an_in_flight_get() {
 /// A get fans across EVERY connected face: two peers, two replies, and still
 /// exactly ONE completion.
 ///
-/// The single completion is the assertion that matters. It pins the C thread's
-/// own `Arc` guard across the fan loop: without it, face 1 answering and
-/// dropping its pending entry before face 2's `query` was issued would take the
-/// refcount to zero and complete the get early — which would show up here as a
-/// completion with only one reply.
+/// The single completion is the assertion that matters: face 1 answering and
+/// ending its part before face 2's query was issued must not complete the get
+/// early — which would show up here as a completion with only one reply.
 #[test]
 fn c_get_fans_every_face_and_completes_once() {
     let _program = crate::programs::admit();
@@ -1060,22 +927,10 @@ fn c_get_fans_every_face_and_completes_once() {
     unsafe {
         let mut zs = open_c_listener(port);
 
+        let control = Control::new();
         let mut peers = Vec::new();
         for answer in [ANSWER_A, ANSWER_B] {
-            let endpoint = format!("tcp/127.0.0.1:{port}");
-            let (ready_tx, ready_rx) = mpsc::channel();
-            peers.push(std::thread::spawn(move || {
-                native_peer(
-                    endpoint,
-                    PeerBehaviour::Answer {
-                        answer: answer.to_owned(),
-                    },
-                    ready_tx,
-                )
-            }));
-            ready_rx
-                .recv_timeout(Duration::from_secs(10))
-                .expect("each native peer must declare its queryable");
+            peers.push(spawn_dialing_far_end(port, answer, control.clone()));
         }
 
         // Converge until BOTH faces answer one get — the precondition for the
@@ -1109,8 +964,8 @@ fn c_get_fans_every_face_and_completes_once() {
         assert_eq!(
             probe.completions.load(Ordering::SeqCst),
             1,
-            "N faces still complete the get exactly ONCE — the C thread's own Arc \
-             guard is what stops face A's early final completing it mid-fan"
+            "N faces still complete the get exactly ONCE — face A's early final \
+             must not complete it mid-fan"
         );
 
         assert_eq!(
@@ -1118,6 +973,7 @@ fn c_get_fans_every_face_and_completes_once() {
             Z_OK
         );
         z_session_drop(z_session_move(&mut zs));
+        control.die.store(true, Ordering::SeqCst);
         for peer in peers {
             let _ = peer.join();
         }
@@ -1158,7 +1014,6 @@ fn c_get_on_a_time_base_completes_only_when_the_programs_time_passes_its_timeout
     };
 
     let port = free_port();
-    let endpoint = format!("tcp/127.0.0.1:{port}");
     const ANSWER: &str = "answer-before-going-silent";
     let time = Box::new(AtomicU64::new(0));
 
@@ -1192,28 +1047,11 @@ fn c_get_on_a_time_base_completes_only_when_the_programs_time_passes_its_timeout
             Z_OK
         );
 
-        let go_silent = Arc::new(tokio::sync::Notify::new());
-        let go_silent_peer = go_silent.clone();
-        let die = Arc::new(tokio::sync::Notify::new());
-        let die_peer = die.clone();
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let peer = std::thread::spawn(move || {
-            native_peer(
-                endpoint,
-                PeerBehaviour::AnswerThenGoSilent {
-                    answer: ANSWER.to_owned(),
-                    go_silent: go_silent_peer,
-                    die: die_peer,
-                },
-                ready_tx,
-            )
-        });
-        ready_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the native peer must declare its queryable");
+        let control = Control::new();
+        let peer = spawn_dialing_far_end(port, ANSWER, control.clone());
         // Answered gets end by their final, so the convergence needs no time to pass.
         converge_face_up(z_session_loan(&zs), ANSWER);
-        go_silent.notify_one();
+        control.go_silent.store(true, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(200));
 
         let issued_at = Instant::now();
@@ -1248,7 +1086,7 @@ fn c_get_on_a_time_base_completes_only_when_the_programs_time_passes_its_timeout
             Z_OK
         );
         z_session_drop(z_session_move(&mut zs));
-        die.notify_one();
+        control.die.store(true, Ordering::SeqCst);
         let _ = peer.join();
         zext_time_base_drop(zext_time_base_move(&mut time_base));
     }

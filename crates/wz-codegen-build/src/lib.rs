@@ -32,6 +32,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 mod oracle_store;
+mod pico_oracle;
 mod scratch;
 pub mod spawn;
 mod zenohd_oracle;
@@ -39,6 +40,9 @@ mod zenohd_oracle;
 pub use oracle_store::{
     oracle_store_root, oracle_store_root_in, sce_codegen_store_entry, toolchain_channel,
     ORACLE_STORE_ENV, SCE_CODEGEN_RECIPE,
+};
+pub use pico_oracle::{
+    assert_oracle_provenance, assert_zenoh_pico_oracle_fresh, mbedtls_prefix, zenoh_pico_build_root,
 };
 pub use scratch::ScratchDir;
 pub use spawn::{judge, SceCodegen, SceResources, SpawnRefusal};
