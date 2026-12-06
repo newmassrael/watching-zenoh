@@ -41,6 +41,30 @@ use crate::{
 #[cfg(feature = "engine-tokio")]
 static KE_STARSTAR: &keyexpr = ke!("**");
 
+/// What the admin space answers one query under, read from the configuration the session holds
+/// when the query arrives, as upstream reads its runtime's at each GET
+/// (`zenoh/src/net/runtime/adminspace.rs` @ `if !conf.adminspace.permissions().read {`): a
+/// write through `config/**` is seen by the next query. The `config` leg is the whole document
+/// with its private fields sifted out, the session's own rendering of its configuration.
+pub(crate) struct QueryStatement {
+    pub(crate) read: bool,
+    pub(crate) config_json: String,
+    pub(crate) metadata_json: String,
+}
+
+pub(crate) fn statement_of(
+    config: &crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
+) -> QueryStatement {
+    let config = config.lock();
+    QueryStatement {
+        read: config.adminspace.permissions().read,
+        config_json: config.to_string(),
+        metadata_json: config
+            .get_json("metadata")
+            .unwrap_or_else(|_| "null".to_owned()),
+    }
+}
+
 /// Start the runtime's admin space of `session` when its configuration enables it
 /// (`zenoh/src/net/runtime/mod.rs` @ `let start_admin_space = *config.adminspace.enabled();`),
 /// rooted at the session's mode (`zenoh/src/net/runtime/adminspace.rs` @
@@ -196,16 +220,11 @@ fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
     let config = session.config_notifier();
     let version = env!("CARGO_PKG_VERSION").to_owned();
     let handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-        let (read, config_json, metadata_json) = {
-            let config = config.lock();
-            (
-                config.adminspace.permissions().read,
-                config.get_json("").unwrap_or_else(|_| "{}".to_owned()),
-                config
-                    .get_json("metadata")
-                    .unwrap_or_else(|_| "null".to_owned()),
-            )
-        };
+        let QueryStatement {
+            read,
+            config_json,
+            metadata_json,
+        } = statement_of(&config);
         let multicast_peers = views.admin_multicast_peers();
         let ctx = AdminAnswerCtx {
             zid_hex: &zid_hex,
@@ -308,6 +327,25 @@ mod tests {
     /// (`commons/zenoh-config/src/lib.rs` @ `impl Default for PermissionsConf {`, and the
     /// `enabled` field's `#[serde(default = "set_false")]`), for a configuration built in code and
     /// for one read from a document that names none of the three keys.
+    /// A query is answered under the configuration the session holds when it arrives, the
+    /// `config` leg being the whole document. Turned red by a `config` leg read through a key
+    /// path the configuration has no entry for (an empty one answers nothing but `{}`), or by a
+    /// document read before the write.
+    #[test]
+    fn a_query_is_answered_under_the_document_the_session_holds_then() {
+        let config = crate::api::config::Notifier::new(zenoh_config::Config::default().expanded());
+        config
+            .insert_json5("plugins/admin_probe/value", "1")
+            .expect("a plugin key is writable");
+        let statement = super::statement_of(&config);
+        assert!(statement.read);
+        let document: serde_json::Value =
+            serde_json::from_str(&statement.config_json).expect("the config leg is JSON");
+        assert_eq!(document["plugins"]["admin_probe"]["value"], 1);
+        assert!(document.get("adminspace").is_some(), "{document}");
+        assert_eq!(statement.metadata_json, "null");
+    }
+
     #[test]
     fn the_admin_space_is_off_and_read_only_by_default() {
         for config in [

@@ -313,22 +313,13 @@ impl CoopSession {
         let key = space.queryable_key();
         let session = <Held as EngineHolder>::downgrade(self.drive.engine_hold());
         let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
-            let (read, config_json, metadata_json) = {
-                let config = config.lock();
-                (
-                    config.adminspace.permissions().read,
-                    config.get_json("").unwrap_or_else(|_| "{}".to_owned()),
-                    config
-                        .get_json("metadata")
-                        .unwrap_or_else(|_| "null".to_owned()),
-                )
-            };
+            let statement = crate::api::runtime_admin::statement_of(&config);
             // A session that is gone answers nothing.
             if let Some(engine) = <Held as EngineHolder>::upgrade(&session) {
                 let stated = AdminStated {
-                    read,
-                    metadata_json: &metadata_json,
-                    config_json: &config_json,
+                    read: statement.read,
+                    metadata_json: &statement.metadata_json,
+                    config_json: &statement.config_json,
                 };
                 let _ = space.answer_stated(&*engine, query, row, stated);
             }
