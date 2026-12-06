@@ -81,9 +81,11 @@ itself ends 0 or 1, never 2. The landing queue's integrator installs the driver 
                                          the table three copies merge to; `Refused` when they
                                          do not
 
-    python3 scripts/lib/row_table.py --selftest
-    python3 scripts/lib/row_table.py --check       every table of TABLES is in the form, reads as
-                                                   tomllib reads it, and its reader takes it
+    python3 scripts/lib/row_table.py --selftest    the cases, the replay, and every table of TABLES
+                                                   read as tomllib reads it where the interpreter
+                                                   has one (3.11+; the floor is 3.10)
+    python3 scripts/lib/row_table.py --check       every table of TABLES is in the form and its
+                                                   reader takes it
     python3 scripts/lib/row_table.py --merge O A B [P]   merge three copies into A (above)
     python3 scripts/lib/row_table.py --legs PATH   the legs of a table, one a line: the name, a
                                                    tab, and `package|scope|tokens|filter|handoff`
@@ -94,12 +96,12 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import importlib
 import json
 import pathlib
 import re
 import subprocess
 import sys
-import tomllib
 from dataclasses import dataclass
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -449,14 +451,12 @@ def check(root: pathlib.Path = ROOT) -> list[str]:
         try:
             text = (root / path).read_text(encoding="utf-8")
             table = parse(text)
-            if tomllib.loads(text) != table.values():
-                findings.append(f"{path}: tomllib reads other rows than this reader")
             if path == LEGS_TABLE:
                 legs(table)
             else:
                 for prefix in ("off_axis", "axis_reachable"):
                     grouped(table, prefix)
-        except (OSError, ValueError, tomllib.TOMLDecodeError) as err:
+        except (OSError, ValueError) as err:
             findings.append(f"{path}: {err}")
     return findings
 
@@ -489,7 +489,20 @@ def selftest() -> int:
     expect("the header reads", table.header == ("# head",), table.header)
     # Red if `render` writes another text than the one it read.
     expect("render writes the text back", render(table) == good)
-    expect("tomllib reads the same rows", tomllib.loads(good) == table.values(), tomllib.loads(good))
+    # Agreement with TOML is a property of the reader, so it is held here and not by --check, whose
+    # verdict would otherwise hang on the interpreter's version. The floor has no `tomllib`, so the
+    # import is by name and the arm runs where one exists.
+    try:
+        stdlib_toml = importlib.import_module("tomllib")
+    except ImportError:
+        stdlib_toml = None
+    if stdlib_toml is not None:
+        expect("tomllib reads the same rows", stdlib_toml.loads(good) == table.values(),
+               stdlib_toml.loads(good))
+        for path in TABLES:
+            text = (ROOT / path).read_text(encoding="utf-8")
+            expect(f"{path} reads as tomllib reads it",
+                   stdlib_toml.loads(text) == parse(text).values())
     refused("an unsorted table", '# h\n\n"b" = ""\n"a" = ""\n', "does not sort")
     refused("a key twice", '# h\n\n"a" = ""\n"a" = ""\n', "does not sort")
     refused("a row over two lines", '# h\n\n"a" = """x\ny"""\n', "no row")

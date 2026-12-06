@@ -123,6 +123,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib
 import json
 import os
 import pathlib
@@ -131,9 +132,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
 from dataclasses import dataclass
 from typing import Iterator
+
+# `tomllib` is stdlib from 3.11 and the floor is 3.10: the floor's TOML reader is a sibling, and a
+# merge driver is run as `python3 scripts/lib/derived_merge.py`, so its directory is put first.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from wz_config import read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -213,9 +218,9 @@ def parse_lock(text: str) -> Lock:
     if not text.strip():
         return Lock(None, {})
     try:
-        doc = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as err:
-        raise Malformed(f"no TOML: {err}") from None
+        doc = read_decl_toml(text)
+    except ValueError as err:
+        raise Malformed(f"no TOML this merge reads: {err}") from None
     extra = set(doc) - {"version", "package"}
     if extra:
         raise Malformed(f"tables this merge does not know: {sorted(extra)}")
@@ -693,9 +698,19 @@ def declaration_findings(derived: set[str], attributed: set[str], bx: dict) -> l
     return out
 
 
+def merge_table(bx_text: str) -> dict:
+    """bx.toml read as far as `[land.merge.<BX_MERGE>]`, the table's own lines up to the next
+    header: the floor's reader refuses shapes other tables of the file hold."""
+    m = re.search(rf"(?ms)^\[land\.merge\.{re.escape(BX_MERGE)}\]$.*?(?=^\[|\Z)", bx_text)
+    return {} if m is None else read_decl_toml(m.group(0))
+
+
 def check(root: pathlib.Path = ROOT) -> list[str]:
     derived = derived_paths(root)
-    bx = tomllib.loads((root / BX_TOML).read_text(encoding="utf-8"))
+    try:
+        bx = merge_table((root / BX_TOML).read_text(encoding="utf-8"))
+    except ValueError as err:
+        return [f"{BX_TOML}: [land.merge.{BX_MERGE}] does not read: {err}"]
     return declaration_findings(derived, attributed_paths(root, derived), bx)
 
 
@@ -826,6 +841,23 @@ def selftest() -> int:
     expect("versions in semver's order", render_lock(pre).index('"1.0.0-rc.2"') < render_lock(pre).index('"1.0.0-rc.10"')
            < render_lock(pre).index('"1.0.0"\n'), render_lock(pre))
     expect("an empty text is the empty lock", parse_lock("") == Lock(None, {}))
+    # The floor has no `tomllib`; where the interpreter has one, the lock this merge reads must be
+    # the document TOML reads, this workspace's own lock included.
+    try:
+        stdlib_toml = importlib.import_module("tomllib")
+    except ImportError:
+        stdlib_toml = None
+    if stdlib_toml is not None:
+        for name, lock_text in (("the fixture", text),
+                                ("crates/Cargo.lock", (ROOT / "crates" / LOCK).read_text(encoding="utf-8"))):
+            expect(f"{name} reads as tomllib reads it",
+                   read_decl_toml(lock_text) == stdlib_toml.loads(lock_text))
+    bx_text = ('[a]\nx = { y = "z" }\n\n[land.merge.derived]\npaths  = [\n    "p",\n    "q",\n]\n'
+               'driver = "d"\n\n[[after]]\nv = 1.5\n')
+    # Red if the table is read past its own lines, into shapes of the file the reader refuses.
+    expect("the merge table is read alone", merge_table(bx_text)
+           == {"land": {"merge": {"derived": {"paths": ["p", "q"], "driver": "d"}}}}, merge_table(bx_text))
+    expect("a bx.toml with no merge table reads as none", merge_table("[a]\nx = 1\n") == {})
     for name, bad, word in (
         ("a table this merge does not know", "version = 3\n[metadata]\nx = 1\n", "tables"),
         ("a lock of no format version", '[[package]]\nname = "x"\nversion = "1.0.0"\n', "format version"),
