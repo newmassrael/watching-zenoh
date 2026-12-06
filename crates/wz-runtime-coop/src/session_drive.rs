@@ -524,6 +524,42 @@ pub trait LinkWaits: Send + Sync {
         let _ = on;
         true
     }
+
+    /// A readiness set of this stack's, made for one thread that owns some of a session's links
+    /// and waits on them alone ([`ReadySet`]): each link registered once, for as long as the
+    /// thread owns it, rather than gathered into a wait at every pass. `None` for a stack that
+    /// has none, whose links the session's reader keeps waiting on as it gathers its waits; the
+    /// provided form has none.
+    fn ready_set(&self) -> Option<Box<dyn ReadySet>> {
+        None
+    }
+}
+
+/// A readiness set: the links one thread owns, each held once under a key of the owner's
+/// (`LinkWaits::ready_set`), and a wake of the set's own, waited on together by one wait that
+/// answers the keys of the links found ready. A link is held and let go of, and the set woken,
+/// from any thread; the wait is made by the set's owner alone. A link's readiness is level: one
+/// whose input stays unread is found ready again by the next wait. What a wait answers is a hint,
+/// as every wait's is: the step that follows reads the link.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub trait ReadySet: Send + Sync {
+    /// Hold `on` under `key`, waited on for its input and, where `room`, for room as well; a
+    /// link held already keeps its key and has what it is waited on for changed. A wait under way
+    /// sees the change by its end at the latest. `false` where the stack refused, the link then
+    /// not held.
+    fn hold(&self, on: WaitOn, key: usize, room: bool) -> bool;
+
+    /// Let go of `on`, held before; nothing for a link not held.
+    fn let_go(&self, on: WaitOn);
+
+    /// End the wait under way, or the next one where none is.
+    fn wake(&self);
+
+    /// Wait up to `timeout_ms` for a link held to be ready, or for the wake: the keys of the
+    /// links found ready written to the front of `keys`, how many, at most its length. A wake
+    /// found is taken and answers no key; a wait that failed answers none, and the owner's step
+    /// reads each of its links as after a bound.
+    fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize;
 }
 
 /// The waits of a stack whose links name nothing to wait on: each of them waits in its own loop,
