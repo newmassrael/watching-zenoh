@@ -883,6 +883,27 @@ where
         self.inner.local()
     }
 
+    // The connection whose handshake runs is waited on for the peer's records, which its accept
+    // reads; with none under way, the queue of the listener it takes them from.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn input_wait(&self) -> Option<crate::session_drive::WaitOn> {
+        match self.pending.try_borrow() {
+            Ok(pending) => match pending.as_ref() {
+                Some(pending) => pending.stream.socket.input_wait(),
+                None => self.inner.input_wait(),
+            },
+            Err(_) => None,
+        }
+    }
+
+    // A handshake under way is stepped by each accept, at the session's every step, so its
+    // deadline is read on time; with none, a connection is taken once the queue's wait finds one.
+    fn asked_when_ready(&self) -> bool {
+        self.pending
+            .try_borrow()
+            .is_ok_and(|pending| pending.is_none())
+    }
+
     fn accept(&self) -> Result<Option<Self::Stream>, LinkOpenError> {
         let mut slot = self
             .pending

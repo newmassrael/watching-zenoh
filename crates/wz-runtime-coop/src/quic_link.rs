@@ -190,6 +190,14 @@ where
         self.listener.input_wait()
     }
 
+    fn asked_when_ready(&self) -> bool {
+        self.listener.asked_when_ready()
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        self.listener.wake_on_progress(waker);
+    }
+
     // The endpoint's timers of the handshakes under way on the port send their lost flights
     // again, which no input on the port wakes the node for.
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]

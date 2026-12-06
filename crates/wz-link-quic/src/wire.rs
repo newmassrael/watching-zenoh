@@ -8,6 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::c_int;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::Waker;
 use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
@@ -422,6 +423,12 @@ struct Wire {
     datagrams: bool,
     rx: Vec<u8>,
     tx: Vec<u8>,
+    /// What the listener's owner gave it to wake (`StreamListen::wake_on_progress`).
+    waker: Option<Waker>,
+    /// Whether a drive since the last wake moved what no wait on the socket finds: a connection
+    /// that came or ended its handshake, or input of a connection taken in a call other than that
+    /// connection's read.
+    woke: bool,
 }
 
 /// Send what `transmit` wrote at the front of `buf`: a datagram, or several of one size.
@@ -444,21 +451,41 @@ impl Wire {
             datagrams,
             rx: vec![0; DATAGRAM_BYTES],
             tx: Vec::new(),
+            waker: None,
+            woke: false,
         }
     }
 
-    /// Hand quinn the datagrams `socket` holds, run what came due, and send what is owed.
-    fn drive<U: DatagramSocket>(&mut self, socket: &U, now: Instant) {
+    /// Hand quinn the datagrams `socket` holds, run what came due, and send what is owed, in a
+    /// call that reads the connection `reading` when it is one.
+    fn drive<U: DatagramSocket>(
+        &mut self,
+        socket: &U,
+        now: Instant,
+        reading: Option<ConnectionHandle>,
+    ) {
         // A receive that fails says nothing of one connection: the next drive reads on.
         while let Ok(Some((len, from))) = socket.try_recv(&mut self.rx) {
             self.receive(socket, now, from, len);
         }
         let handles: Vec<ConnectionHandle> = self.conns.keys().copied().collect();
         for handle in handles {
-            self.service(socket, now, handle);
+            self.service(socket, now, handle, reading);
         }
         self.conns
             .retain(|_, conn| conn.held || !conn.conn.is_drained());
+    }
+
+    /// Wake the listener's owner where a drive moved what no wait on the socket finds, as quinn
+    /// wakes a connection's blocked reader whichever task drove it (`src/connection.rs` @
+    /// `wake_stream(id, &mut self.blocked_readers)`, quinn 0.11.12, the version upstream's lock
+    /// pins).
+    fn wake_owner(&mut self) {
+        if core::mem::take(&mut self.woke) {
+            if let Some(waker) = &self.waker {
+                waker.wake_by_ref();
+            }
+        }
     }
 
     /// One datagram of `len` bytes from `from`, in `self.rx`.
@@ -485,6 +512,7 @@ impl Wire {
                     Ok((handle, conn)) => {
                         self.conns
                             .insert(handle, Conn::new(conn, false, self.datagrams));
+                        self.woke = true;
                     }
                     Err(refused) => {
                         if let Some(transmit) = refused.response {
@@ -503,11 +531,21 @@ impl Wire {
         }
     }
 
-    /// The timers, the events and the datagrams of one connection.
-    fn service<U: DatagramSocket>(&mut self, socket: &U, now: Instant, handle: ConnectionHandle) {
+    /// The timers, the events and the datagrams of one connection, in a call that reads the
+    /// connection `reading` when it is one.
+    fn service<U: DatagramSocket>(
+        &mut self,
+        socket: &U,
+        now: Instant,
+        handle: ConnectionHandle,
+        reading: Option<ConnectionHandle>,
+    ) {
         let Some(conn) = self.conns.get_mut(&handle) else {
             return;
         };
+        // Input of a connection taken in a call that does not read it waits in its streams, where
+        // only its read finds it.
+        let unread = conn.held && reading != Some(handle);
         if conn.conn.poll_timeout().is_some_and(|due| due <= now) {
             conn.conn.handle_timeout(now);
         }
@@ -522,13 +560,18 @@ impl Wire {
                     conn.opened(now);
                     if self.listening && conn.conn.side() == Side::Server {
                         self.accepted.push_back(handle);
+                        self.woke = true;
                     }
                 }
                 Event::ConnectionLost { reason } => {
                     conn.state = State::Ended(QuicError::of(&reason));
                     conn.input = true;
+                    self.woke |= unread;
                 }
-                Event::Stream(_) | Event::DatagramReceived => conn.input = true,
+                Event::Stream(_) | Event::DatagramReceived => {
+                    conn.input = true;
+                    self.woke |= unread;
+                }
                 _ => {}
             }
         }
@@ -570,10 +613,11 @@ impl<U: DatagramSocket> Shared<U> {
         self.wire.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The endpoint, driven now.
-    fn driven(&self) -> MutexGuard<'_, Wire> {
+    /// The endpoint, driven now, in a call that reads the connection `reading` when it is one.
+    fn driven(&self, reading: Option<ConnectionHandle>) -> MutexGuard<'_, Wire> {
         let mut wire = self.wire();
-        wire.drive(&self.socket, Instant::now());
+        wire.drive(&self.socket, Instant::now(), reading);
+        wire.wake_owner();
         wire
     }
 
@@ -625,7 +669,7 @@ impl<U: DatagramSocket> QuicConnection<U> {
                 })?;
         let mut wire = Wire::new(endpoint, false, datagrams);
         wire.conns.insert(handle, Conn::new(conn, true, datagrams));
-        wire.drive(&socket, now);
+        wire.drive(&socket, now, Some(handle));
         let local = socket.local_toward(at);
         Ok(Self {
             shared: Arc::new(Shared {
@@ -639,11 +683,29 @@ impl<U: DatagramSocket> QuicConnection<U> {
         })
     }
 
-    /// `f` over the connection, its endpoint driven before and what it owes sent after.
+    /// `f` over the connection, its endpoint driven before and what it owes sent after, in a
+    /// call that does not read the connection: what it takes of the connection's input wakes the
+    /// owner of the listener it came on.
     fn with<R>(&self, f: impl FnOnce(&mut Conn) -> R) -> Option<R> {
-        let mut wire = self.shared.driven();
+        self.with_as(None, f)
+    }
+
+    /// [`Self::with`] in a call that reads the connection (its read, its wait for input), which
+    /// takes its input itself.
+    fn reading<R>(&self, f: impl FnOnce(&mut Conn) -> R) -> Option<R> {
+        self.with_as(Some(self.handle), f)
+    }
+
+    /// [`Self::with`] in a call that reads the connection `reading` when it is one.
+    fn with_as<R>(
+        &self,
+        reading: Option<ConnectionHandle>,
+        f: impl FnOnce(&mut Conn) -> R,
+    ) -> Option<R> {
+        let mut wire = self.shared.driven(reading);
         let answer = wire.conns.get_mut(&self.handle).map(f);
-        wire.service(&self.shared.socket, Instant::now(), self.handle);
+        wire.service(&self.shared.socket, Instant::now(), self.handle, reading);
+        wire.wake_owner();
         answer
     }
 
@@ -726,7 +788,7 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
     // Input already read off the socket into the connection's streams answers at once.
     fn wait_readable(&self, timeout_ms: c_int) {
         let ready = self
-            .with(|conn| conn.input || matches!(conn.state, State::Ended(_)))
+            .reading(|conn| conn.input || matches!(conn.state, State::Ended(_)))
             .unwrap_or(true);
         if !ready {
             let timeout = Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0));
@@ -739,13 +801,13 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         let began = Instant::now();
         self.shared.wait(Duration::from_micros(timeout_us));
-        drop(self.shared.driven());
+        drop(self.shared.driven(None));
         let took = u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
         (true, took)
     }
 
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, QuicError> {
-        let Some((read, ended, state)) = self.with(|conn| {
+        let Some((read, ended, state)) = self.reading(|conn| {
             let (read, ended) = conn.read(buf);
             if read == 0 {
                 conn.input = false;
@@ -792,7 +854,7 @@ impl<U: DatagramSocket> Drop for QuicConnection<U> {
             conn.conn
                 .close(now, VarInt::from_u32(0), Bytes::from_static(&[0]));
         }
-        wire.service(&self.shared.socket, now, self.handle);
+        wire.service(&self.shared.socket, now, self.handle, Some(self.handle));
     }
 }
 
@@ -832,6 +894,23 @@ impl<U: DatagramSocket> StreamListen for QuicListener<U> {
         self.shared.socket.input_wait()
     }
 
+    // A handshake under way, or one done and not taken yet, is the listener's work of its own,
+    // which a call over any connection of the socket may move: asked at every step until it is
+    // taken. With none, a wait on the socket finds the next connection's first datagram; one let
+    // go of and closing is the endpoint's timers' (`Self::step_due_ms`).
+    fn asked_when_ready(&self) -> bool {
+        !self
+            .shared
+            .wire()
+            .conns
+            .values()
+            .any(|conn| !conn.held && !conn.conn.is_closed())
+    }
+
+    fn wake_on_progress(&self, waker: &Waker) {
+        self.shared.wire().waker = Some(waker.clone());
+    }
+
     // A handshake under way sends its lost flight again when its timer comes due, which nothing on
     // the port wakes the owner for. A handshake a call over another connection of the socket drove
     // to its end waits to be taken, so the listener is due at once for it.
@@ -850,7 +929,7 @@ impl<U: DatagramSocket> StreamListen for QuicListener<U> {
 
     // A connection that ended before it was taken is passed over.
     fn accept(&self) -> Result<Option<QuicConnection<U>>, LinkOpenError> {
-        let mut wire = self.shared.driven();
+        let mut wire = self.shared.driven(None);
         while let Some(handle) = wire.accepted.pop_front() {
             let Some(conn) = wire.conns.get_mut(&handle) else {
                 continue;

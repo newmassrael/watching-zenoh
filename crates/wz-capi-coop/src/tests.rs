@@ -77,6 +77,38 @@ pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: PosixTcpDial)
         .closed()
 }
 
+/// The TLS block of both ends of a test's secure link (`tls/`, `quic/`): the roots of an
+/// authority, and the chain and key of a server it issued for 127.0.0.1, which a dial of that
+/// address checks.
+#[cfg(all(
+    any(feature = "tls-rustls", feature = "tls-mbedtls"),
+    feature = "listen"
+))]
+pub(crate) fn tls_material() -> wz_platform::tls_material::CapiTlsConfig {
+    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+    ];
+    let ca = params.self_signed(&ca_key).expect("a root");
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+    params.subject_alt_names.push(rcgen::SanType::IpAddress(
+        std::net::Ipv4Addr::LOCALHOST.into(),
+    ));
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    let cert = params.signed_by(&key, &ca, &ca_key).expect("a server");
+    wz_platform::tls_material::CapiTlsConfig {
+        root_ca_pem: Some(ca.pem().into_bytes()),
+        listen_cert_pem: Some(cert.pem().into_bytes()),
+        listen_key_pem: Some(key.serialize_pem().into_bytes()),
+        verify_name_on_connect: true,
+        ..wz_platform::tls_material::CapiTlsConfig::default()
+    }
+}
+
 /// The program's transport as the engine's links, counted as its sessions count a link's parts and
 /// held as its form holds them. Used by the group's tests and the listener's over the program's
 /// transport, so built only with one of them.
@@ -5576,6 +5608,13 @@ mod host_group;
 // Two sessions over a QUIC connection of the host's loopback, streamed and of datagrams alone.
 #[cfg(all(feature = "quic", feature = "listen"))]
 mod host_quic;
+// Two sessions over a `tls/` link of the host's loopback, the listener's read stepped by its task.
+#[cfg(all(
+    any(feature = "tls-rustls", feature = "tls-mbedtls"),
+    feature = "listen",
+    feature = "threads"
+))]
+mod host_tls;
 // Two sessions over a serial wire of two pty pairs, the line's links composed as every ABI's are.
 #[cfg(all(feature = "serial-host", feature = "listen", target_os = "linux"))]
 mod host_serial;

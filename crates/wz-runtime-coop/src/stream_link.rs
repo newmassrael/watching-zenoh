@@ -473,6 +473,21 @@ pub trait StreamListen {
     fn step_due_ms(&self) -> Option<u64> {
         None
     }
+
+    /// Whether a connection lies on the listener only while its wait ([`Self::input_wait`])
+    /// finds it ready, as a port's is asked for (`LinkListener::asked_when_ready`): `true`, the
+    /// provided form, for a listener whose accept takes what a queue holds. One whose accept has
+    /// work of its own under way at times (a secure channel's handshake, a QUIC endpoint's)
+    /// answers `false` while it has.
+    fn asked_when_ready(&self) -> bool {
+        true
+    }
+
+    /// Wake `waker` from now on whenever the listener's work moves where no wait on its input
+    /// finds it (`LinkListener::wake_on_progress`). The provided form keeps nothing.
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        let _ = waker;
+    }
 }
 
 /// A boxed listener is a listener, so a provider that wraps the one a [`StreamDial::listen`] hands
@@ -497,6 +512,14 @@ impl<L: StreamListen + ?Sized> StreamListen for alloc::boxed::Box<L> {
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]
     fn step_due_ms(&self) -> Option<u64> {
         (**self).step_due_ms()
+    }
+
+    fn asked_when_ready(&self) -> bool {
+        (**self).asked_when_ready()
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        (**self).wake_on_progress(waker);
     }
 }
 

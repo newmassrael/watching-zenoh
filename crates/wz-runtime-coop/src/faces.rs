@@ -2975,6 +2975,10 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     /// wait names them, so a connection that arrives meanwhile waits on its port.
     #[cfg(feature = "listen")]
     ports_held: bool,
+    /// What each port is given to wake when work of its own moves where no wait on it finds it
+    /// ([`Self::wake_ports_with`]): the session's wake, once its owner gave it.
+    #[cfg(feature = "listen")]
+    port_waker: Option<core::task::Waker>,
     next_face: FaceId,
     /// How often a face or a port was reached to be changed, or a port came to be asked: what a
     /// session that moved its links on compares, to move them again only once one may have
@@ -3024,6 +3028,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             listeners: BoundedVec::counted(ENDPOINT_TEXT_ROWS),
             #[cfg(feature = "listen")]
             ports_held: false,
+            #[cfg(feature = "listen")]
+            port_waker: None,
             next_face: 1,
             moves: 0,
             generation: 0,
@@ -3345,6 +3351,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         endpoint: Option<usize>,
     ) -> Result<(), LinkOpenError> {
         self.moved();
+        if let Some(waker) = &self.port_waker {
+            listener.wake_on_progress(waker);
+        }
         let state = match listener.opening() {
             PortOpen::Listening => PortState::Listening,
             PortOpen::UnderWay | PortOpen::Refused(_) => PortState::UnderWay,
@@ -3375,6 +3384,18 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 pace: None,
             })
             .map_err(|_| LinkOpenError::Exhausted)
+    }
+
+    /// Have every port the session listens on, and each it listens on from now on, wake `waker`
+    /// when work of its own moves where no wait on the port finds it
+    /// ([`LinkListener::wake_on_progress`]). The session's wake is what its owner gives: a wait
+    /// that finds it gathers the session's wait anew, which asks each port how it stands.
+    #[cfg(feature = "listen")]
+    pub fn wake_ports_with(&mut self, waker: core::task::Waker) {
+        for listening in self.listeners.iter() {
+            listening.listener.wake_on_progress(&waker);
+        }
+        self.port_waker = Some(waker);
     }
 
     /// Whether the port `listening` listens: one kept listening, or one under way its stack has
@@ -5910,6 +5931,115 @@ mod tests {
             );
             faces.waited(wait);
         }
+    }
+
+    /// A network whose ports count in `.0` each waker they are given
+    /// (`LinkListener::wake_on_progress`), waking it once as they take it.
+    #[cfg(feature = "listen")]
+    struct WakingPorts(Rc<Cell<u32>>);
+
+    #[cfg(feature = "listen")]
+    impl SessionLinks for WakingPorts {
+        type Pump = OwnedHeapLink;
+        type Dial = Answer;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = WakingPort;
+        type Waits = crate::session_drive::NoWaits;
+
+        fn waits(&self) -> Self::Waits {
+            crate::session_drive::NoWaits
+        }
+
+        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_listener(&self, _at: Locator) -> Result<WakingPort, LinkOpenError> {
+            Ok(WakingPort(self.0.clone()))
+        }
+    }
+
+    /// A port of [`WakingPorts`].
+    #[cfg(feature = "listen")]
+    struct WakingPort(Rc<Cell<u32>>);
+
+    #[cfg(feature = "listen")]
+    impl LinkListener<OwnedHeapLink> for WakingPort {
+        fn local(&self) -> Locator {
+            Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
+        }
+
+        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
+            Ok(None)
+        }
+
+        fn wake_on_progress(&self, waker: &core::task::Waker) {
+            self.0.set(self.0.get() + 1);
+            waker.wake_by_ref();
+        }
+    }
+
+    /// A waker that counts its wakes.
+    #[cfg(feature = "listen")]
+    struct WakeTally(core::sync::atomic::AtomicU32);
+
+    #[cfg(feature = "listen")]
+    impl alloc::task::Wake for WakeTally {
+        fn wake(self: alloc::sync::Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The session's wake reaches every port: one listened on before the session gave it, as it
+    /// is given, and one listened on after, as it listens. CONTROL: a port listened on before any
+    /// wake is given is handed none. Turned red by a supervisor that hands the wake only to the
+    /// ports it holds then (`LinkSupervisor::keep_listener` handing none), or only to those it
+    /// listens on after (`LinkSupervisor::wake_ports_with` walking no port).
+    #[cfg(feature = "listen")]
+    #[test]
+    fn every_port_is_handed_the_session_s_wake_whenever_it_listens() {
+        let handed = Rc::new(Cell::new(0));
+        let mut faces: Supervised<WakingPorts> = Supervised::new(
+            WakingPorts(handed.clone()),
+            TestFace {
+                life: idle_life(),
+                id: 100,
+                link: Link::Idle,
+            },
+            1,
+            2,
+        )
+        .expect("the heap holds two waits");
+        faces.links.count_ports(2);
+        let at = Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)));
+        faces
+            .links
+            .listen(at, 0, None)
+            .expect("the first port is bound");
+        assert_eq!(handed.get(), 0, "CONTROL: no wake given yet");
+        let tally = alloc::sync::Arc::new(WakeTally(core::sync::atomic::AtomicU32::new(0)));
+        faces
+            .links
+            .wake_ports_with(core::task::Waker::from(tally.clone()));
+        assert_eq!(handed.get(), 1, "the port held is handed the wake");
+        faces
+            .links
+            .listen(at, 1, None)
+            .expect("the second port is bound");
+        assert_eq!(handed.get(), 2, "a port listened on after is handed it too");
+        assert_eq!(
+            tally.0.load(Ordering::Relaxed),
+            2,
+            "each port was handed the session's wake"
+        );
     }
 
     /// An established wire over a link waited on by `on`, owing a write when `owes`.

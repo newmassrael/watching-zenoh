@@ -1235,6 +1235,10 @@ session::coop_engine::tests::a_peer_of_a_build_without_peer_answers_no_scout"
     # alone (`quic-datagram`, `rel=0`) puts cross both ways, one in fragments, and over the
     # streamed link, the CONTROL, the same.
     "wz-capi-coop|hook|quic-datagram,listen|tests::host_quic::"
+    # Two sessions over the host's `tls/` link (`tests::host_tls`, which `tls-rustls` builds,
+    # `quic` taking it): the listener's read waits on its kept set between puts, and on the socket
+    # of a handshake under way, not looking again each millisecond.
+    "wz-capi-coop|hook|quic-datagram,listen|tests::host_tls::"
     # The unicast transport a session's links offer (`tests::transport_mode`): the QoS one alone,
     # the lean one alone, and the two with the batch compression, each over the world's streams;
     # the modes a build does not carry are refused at the open in each.

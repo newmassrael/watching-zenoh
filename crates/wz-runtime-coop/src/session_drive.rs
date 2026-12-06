@@ -2098,10 +2098,24 @@ pub trait LinkListener<
 
     /// Whether a connection lies on the port only while its wait ([`Self::input_wait`]) finds it
     /// ready, so the node asks for one only after a wait did: a stream port's queue of
-    /// connections. `false` for a port whose accept does work of its own, or takes what a link
-    /// read off a socket they share, which the node asks at every step.
+    /// connections. `false` for a port whose accept does work of its own, which the node asks at
+    /// every step. Asked at each wait, so a port whose accept has work of its own under way only
+    /// at times (a secure channel's handshake, a QUIC endpoint's) answers `false` while it has,
+    /// and `true` otherwise: a session with such a port open is asked nothing at every step while
+    /// none is under way.
     fn asked_when_ready(&self) -> bool {
         false
+    }
+
+    /// Have the port wake `waker` from now on whenever work of its own moves where no wait on
+    /// its input ([`Self::input_wait`]) finds it: a connection that came, or a handshake that
+    /// ended, in a call over another user of a socket they share, or input of a link it took that
+    /// such a call took off the socket into the link's stack, where only the link's read finds
+    /// it. The session's wake is what the node gives it, so a wait over the session's links ends
+    /// for that work as it ends for their input. The provided form keeps nothing: a port whose
+    /// work every wait on its input finds.
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        let _ = waker;
     }
 
     /// How long, in milliseconds, until the listener is to be asked for a connection whatever
@@ -2204,6 +2218,13 @@ where
         }
     }
 
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        match self {
+            Self::Stack(port) => port.wake_on_progress(waker),
+            Self::Own(port) => port.wake_on_progress(waker),
+        }
+    }
+
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]
     fn step_due_ms(&self) -> Option<u64> {
         match self {
@@ -2241,6 +2262,10 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind, T: LinkListener<P, N> + 
 
     fn asked_when_ready(&self) -> bool {
         (**self).asked_when_ready()
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        (**self).wake_on_progress(waker);
     }
 
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]

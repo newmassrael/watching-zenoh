@@ -1320,9 +1320,20 @@ where
     }
 
     // A plain stream's connection is the listener's queue's alone, which its wait reports; a
-    // secure channel's accept runs the handshake's steps of its own, so it is asked at every step.
+    // secure channel's accept runs the handshake's steps of its own, so it is asked at every step
+    // while one is under way.
     fn asked_when_ready(&self) -> bool {
-        matches!(self.listener, PortListener::Tcp(_))
+        match &self.listener {
+            PortListener::Tcp(listener) => listener.asked_when_ready(),
+            PortListener::Tls(listener) => listener.asked_when_ready(),
+        }
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        match &self.listener {
+            PortListener::Tcp(listener) => listener.wake_on_progress(waker),
+            PortListener::Tls(listener) => listener.wake_on_progress(waker),
+        }
     }
 }
 
@@ -1372,6 +1383,10 @@ where
 
     fn asked_when_ready(&self) -> bool {
         on_port!(self, port => port.asked_when_ready())
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        on_port!(self, port => port.wake_on_progress(waker));
     }
 }
 
@@ -4905,6 +4920,10 @@ mod tests {
         fn accept(&self) -> Result<Option<Channel>, LinkOpenError> {
             Ok(self.0.accept()?.map(Channel))
         }
+        // As a secure channel's whose handshake is under way.
+        fn asked_when_ready(&self) -> bool {
+            false
+        }
     }
 
     /// A dial whose port queues two plain connections.
@@ -4946,12 +4965,13 @@ mod tests {
     /// A `tcp/` and a `tls/` port of one stack are one port type over the stream of each: each
     /// is bound where its listener is and names its own protocol, the plain one is asked for a
     /// connection once a wait found it ready and the secure one, whose accept runs the channel's
-    /// steps, at every step; each accepted connection is the stream link of its port's protocol
-    /// (the channel's with the key its peer proved); a connection the session's tables have no
-    /// buffers left for is taken off its port, refused and not left queued, and the next one is
-    /// accepted once a link gives its buffers back. Turned red by a port that answers the protocol
-    /// of another (`StreamPort::local`, `asked_when_ready`), or an accept that claims the buffers
-    /// before it takes the connection off the port.
+    /// steps, at every step while its listener says one is under way; each accepted connection is
+    /// the stream link of its port's protocol (the channel's with the key its peer proved); a
+    /// connection the session's tables have no buffers left for is taken off its port, refused and
+    /// not left queued, and the next one is accepted once a link gives its buffers back. Turned
+    /// red by a port that answers the protocol of another (`StreamPort::local`,
+    /// `asked_when_ready`), or an accept that claims the buffers before it takes the connection
+    /// off the port.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_stream_port_accepts_the_link_of_the_protocol_its_locator_names() {
@@ -4995,7 +5015,7 @@ mod tests {
         assert!(tcp.asked_when_ready(), "a plain port is asked when ready");
         assert!(
             !tls.asked_when_ready(),
-            "a secure port's accept has steps of its own"
+            "a secure port answers as its listener, whose handshake is under way"
         );
 
         let plain = tcp

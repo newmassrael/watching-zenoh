@@ -9,13 +9,11 @@
 
 use std::net::Ipv4Addr;
 use std::ops::Deref;
+#[cfg(feature = "threads")]
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rcgen::{
-    BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
-    SanType,
-};
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_platform::tls_material::CapiTlsConfig;
 use wz_runtime_posix::net::PosixUdpSocket;
@@ -26,7 +24,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::{client_config, config_zid, host_links, HostLinks};
+use super::{client_config, config_zid, host_links, tls_material as tls, HostLinks};
 use crate::quic::{quic_tls, QuicConnection, QuicHost, QuicLinks};
 use crate::{ComposedLinks, CoopConfig, CoopEngine, EngineHold};
 
@@ -45,30 +43,6 @@ type Engine = CoopEngine<Links, PosixClock>;
 /// How long a wait for an event of the sessions may take before the test calls the run stalled: a
 /// guard against a hang, never a verdict.
 const STALL: Duration = Duration::from_secs(20);
-
-/// The TLS block of both ends: the roots of an authority, and the chain and key of a server it
-/// issued for 127.0.0.1, which a dial of that address checks.
-fn tls() -> CapiTlsConfig {
-    let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
-    let mut params = CertificateParams::new(Vec::<String>::new()).expect("params");
-    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    let ca = params.self_signed(&ca_key).expect("a root");
-    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
-    let mut params = CertificateParams::new(Vec::<String>::new()).expect("params");
-    params
-        .subject_alt_names
-        .push(SanType::IpAddress(Ipv4Addr::LOCALHOST.into()));
-    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    let cert = params.signed_by(&key, &ca, &ca_key).expect("a server");
-    CapiTlsConfig {
-        root_ca_pem: Some(ca.pem().into_bytes()),
-        listen_cert_pem: Some(cert.pem().into_bytes()),
-        listen_key_pem: Some(key.serialize_pem().into_bytes()),
-        verify_name_on_connect: true,
-        ..CapiTlsConfig::default()
-    }
-}
 
 /// The open of a session over the host's links and its QUIC connections, under `config` and the
 /// TLS of `material`.
@@ -207,4 +181,121 @@ fn two_sessions_over_streamed_quic_exchange_puts() {
     let endpoint = two_sessions_exchange_puts_over("");
     assert!(endpoint.starts_with("quic/127.0.0.1:"), "{endpoint}");
     assert!(!endpoint.contains("rel="), "{endpoint}");
+}
+
+/// The listener's wait bound in the tests of its kept set: long, so a read that spends it is told
+/// from one woken at once.
+#[cfg(feature = "threads")]
+const BOUND_MS: u32 = 2_000;
+
+/// A listener on `quic/127.0.0.1:0` whose read waits at most `bound_ms`, the endpoint it bound,
+/// a client that dialled it, whose read waits at most `client_bound_ms`, and what the listener
+/// hears on `lab/**`, a first put heard.
+#[cfg(feature = "threads")]
+fn kept_pair(
+    material: &CapiTlsConfig,
+    bound_ms: u32,
+    client_bound_ms: u32,
+) -> (Stepped, String, Stepped, Arc<Mutex<Vec<(String, Vec<u8>)>>>) {
+    let listener = Stepped::new(open_on(
+        CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            listen: vec!["quic/127.0.0.1:0".to_owned()],
+            idle_wait_ms: bound_ms,
+            lease_ms: 60_000,
+            ..client_config()
+        },
+        material,
+    ));
+    let endpoint = listener.listening().pop().expect("one port is bound");
+    let at_lab = hear(&listener, "lab/**");
+    let client = Stepped::new(open_on(
+        CoopConfig {
+            endpoints: vec![endpoint.clone()],
+            zid: config_zid(0xc1),
+            idle_wait_ms: client_bound_ms,
+            lease_ms: 60_000,
+            ..client_config()
+        },
+        material,
+    ));
+    put_until_heard(&client, "lab/first", b"first", &at_lab);
+    (listener, endpoint, client, at_lab)
+}
+
+/// A `quic/` listener's read waits on the set it kept between the puts of a client: its port,
+/// with no connection in its handshake or waiting to be taken, is asked once a wait finds it
+/// ready. Turned red by a QUIC port that is asked at every step (`asked_when_ready` false for
+/// `QuicListener`, or not passed through `quic_link::QuicListener`), which owes the session a
+/// look at each step and keeps every read off its kept set.
+#[cfg(feature = "threads")]
+#[test]
+fn a_quic_listener_s_read_waits_on_its_kept_set_between_puts() {
+    let material = tls();
+    let (listener, _endpoint, client, at_lab) = kept_pair(&material, BOUND_MS, BOUND_MS);
+    let kept_before = listener.takes.kept_waits.load(Ordering::SeqCst);
+    for n in 0u32..20 {
+        put_until_heard(&client, "lab/n", &n.to_le_bytes(), &at_lab);
+    }
+    let kept = listener.takes.kept_waits.load(Ordering::SeqCst) - kept_before;
+    assert!(
+        kept > 0,
+        "the listener's read waited on its kept set between puts"
+    );
+}
+
+/// A second client's dial to a `quic/` listener whose read waits on its kept set is taken at
+/// once: the face's step drives the endpoint the dial's datagrams reach, whose handshake moves on
+/// there, where no wait of the port's finds it, and the port wakes the session as a connection
+/// comes and as its handshake ends, so the read gathers its wait and takes the connection.
+/// CONTROL: the listener's read waited on its kept set. Turned red by a port that wakes no one
+/// (`StreamListen::wake_on_progress` of `QuicListener` keeping no waker, or the session's wake
+/// handed to no port by `LinkSupervisor::wake_ports_with`): the connection waits on the port until
+/// the read gathers a pass for another reason, past the wait's bound.
+#[cfg(feature = "threads")]
+#[test]
+fn a_dial_to_a_quic_listener_on_its_kept_set_is_taken_at_once() {
+    let material = tls();
+    let (listener, endpoint, client, at_lab) = kept_pair(&material, BOUND_MS, BOUND_MS);
+    let kept_before = listener.takes.kept_waits.load(Ordering::SeqCst);
+    for n in 0u32..10 {
+        put_until_heard(&client, "lab/n", &n.to_le_bytes(), &at_lab);
+    }
+    assert!(
+        listener.takes.kept_waits.load(Ordering::SeqCst) > kept_before,
+        "CONTROL: the listener's read waited on its kept set"
+    );
+    // Let the listener's read come to its wait on the kept set.
+    std::thread::sleep(Duration::from_millis(100));
+    let began = Instant::now();
+    let second = Stepped::new(open_on(
+        CoopConfig {
+            endpoints: vec![endpoint],
+            zid: config_zid(0xc2),
+            lease_ms: 60_000,
+            ..client_config()
+        },
+        &material,
+    ));
+    let remote = PublishOptions::put().with_locality(Locality::Remote);
+    while !at_lab
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(at, got)| at == "lab/second" && got[..] == b"second"[..])
+    {
+        assert!(
+            began.elapsed() < STALL,
+            "STALL: the second client was not heard"
+        );
+        // Refused while its link is not up yet.
+        let _ = second.publish_on_wire_all("lab/second", &WireKey::literal(), b"second", &remote);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let took = began.elapsed();
+    assert!(
+        took < Duration::from_millis(u64::from(BOUND_MS / 2)),
+        "the second client was heard {took:?} after it began its open"
+    );
 }

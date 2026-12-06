@@ -26,7 +26,7 @@ use alloc::vec::Vec;
 
 use wz_platform::tls_material::{CapiTlsConfig, SessionTls, TlsRole};
 use wz_runtime_coop::locator_text::parse_listen_locator;
-use wz_runtime_coop::session_drive::Locator;
+use wz_runtime_coop::session_drive::{Locator, WaitOn};
 use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen, StreamSocket};
 use wz_runtime_coop::tls_stream::{ChannelPolicy, ClockedAccept, TlsDial, TlsListener, TlsStream};
 use wz_runtime_coop::ClockSource;
@@ -494,6 +494,14 @@ impl<S: StreamSocket + 'static, C: ClockSource + Clone, H: HostChannel> StreamLi
         let accepted = self.inner.accept();
         self.tell_the_log();
         accepted
+    }
+
+    fn input_wait(&self) -> Option<WaitOn> {
+        self.inner.input_wait()
+    }
+
+    fn asked_when_ready(&self) -> bool {
+        self.inner.asked_when_ready()
     }
 }
 
