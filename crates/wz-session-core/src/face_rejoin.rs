@@ -355,7 +355,9 @@ impl<
             core::ptr::addr_of_mut!((*at).staging).write(staging);
             core::ptr::addr_of_mut!((*at).max_bytes).write(CAP);
             let rows = core::ptr::addr_of_mut!((*at).members).cast::<RejoinPair<S::Chain>>();
-            for row in 0..MEMBERS {
+            // The rows counted as data: over the constant the compiler unrolls the loop into a
+            // write of each row at every site that makes the table.
+            for row in 0..crate::bounded::room::<MEMBERS>() {
                 rows.add(row).write(RejoinPair::empty());
             }
             core::ptr::addr_of_mut!((*at).grown).write(GrownRows::empty());
