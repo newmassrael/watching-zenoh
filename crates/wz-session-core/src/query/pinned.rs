@@ -380,6 +380,7 @@ mod tests {
         type FilterPresence = crate::session_tables::Absent;
         type GetPresence = crate::session_tables::Absent;
         type GetLegs = crate::get_legs::OwedLegs<0, 0>;
+        type Published<Row> = crate::session_tables::Unpublished;
     }
 
     /// A query's pin takes, in one hold and in the table's order, every queryable it reaches:

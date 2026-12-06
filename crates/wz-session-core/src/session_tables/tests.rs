@@ -60,7 +60,82 @@ impl RowCallbacks for Latched {
     type FilterPresence = Present;
     type GetPresence = Present;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+    type Published<Row> = Told<Row>;
 }
+
+/// Where latched tables publish their subscribers' rows in these tests: nowhere until a test names
+/// a [`Board`], which then keeps each row told and not withdrawn.
+struct Told<Row>(Option<NonNull<core::cell::RefCell<Board<Row>>>>);
+
+impl<Row> Default for Told<Row> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+/// The rows told to a [`Told`] and not withdrawn, in the order of their places, the places
+/// withdrawn, and the key gate last told.
+struct Board<Row> {
+    rows: Vec<(usize, NonNull<Row>)>,
+    withdrawn: Vec<usize>,
+    open: Option<bool>,
+}
+
+impl<Row> Board<Row> {
+    fn new() -> core::cell::RefCell<Self> {
+        core::cell::RefCell::new(Self {
+            rows: Vec::new(),
+            withdrawn: Vec::new(),
+            open: None,
+        })
+    }
+
+    /// The handle that tells this board, which outlives the tables told.
+    fn told(board: &core::cell::RefCell<Self>) -> Told<Row> {
+        Told(Some(NonNull::from(board)))
+    }
+
+    /// The places of the rows told and not withdrawn.
+    fn places(&self) -> Vec<usize> {
+        self.rows.iter().map(|(place, _)| *place).collect()
+    }
+}
+
+// SAFETY: all zero bytes and `Default` are `None`, which tells no one.
+unsafe impl<Row> RowsPublished<Row> for Told<Row> {
+    const TOLD: bool = true;
+
+    fn written(&mut self, place: usize, row: NonNull<Row>) {
+        let Some(board) = self.0 else { return };
+        // SAFETY: the board outlives the tables that tell it, and no test holds it borrowed while
+        // the tables are changed.
+        let mut board = unsafe { board.as_ref() }.borrow_mut();
+        let at = board.rows.partition_point(|(told, _)| *told < place);
+        assert!(
+            board.rows.get(at).is_none_or(|(told, _)| *told != place),
+            "a place told twice"
+        );
+        board.rows.insert(at, (place, row));
+    }
+
+    fn withdrawn(&mut self, place: usize) {
+        let Some(board) = self.0 else { return };
+        // SAFETY: as for `written`.
+        let mut board = unsafe { board.as_ref() }.borrow_mut();
+        let at = board.rows.iter().position(|(told, _)| *told == place);
+        board.rows.remove(at.expect("a place withdrawn was told"));
+        board.withdrawn.push(place);
+    }
+
+    fn gated(&mut self, open: bool) {
+        let Some(board) = self.0 else { return };
+        // SAFETY: as for `written`.
+        unsafe { board.as_ref() }.borrow_mut().open = Some(open);
+    }
+}
+
+/// A row of latched tables, as their board keeps it.
+type LatchedRow = Subscriber<Latched, Region>;
 
 /// The tables of the region policy, whose rows lie beside them in the region, with latched
 /// callbacks.
@@ -135,6 +210,7 @@ impl RowCallbacks for Calls {
     type FilterPresence = Present;
     type GetPresence = Present;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+    type Published<Row> = Unpublished;
 }
 
 type Tables = SessionTables<Calls>;
@@ -4229,6 +4305,7 @@ impl RowCallbacks for NoQueryables {
     type FilterPresence = Present;
     type GetPresence = Present;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+    type Published<Row> = Unpublished;
 }
 
 /// Tables that keep no queryable hold the one table of entities to no queryable's rows, find none
@@ -4282,6 +4359,7 @@ impl RowCallbacks for NoneKept {
     type FilterPresence = Absent;
     type GetPresence = Absent;
     type GetLegs = crate::get_legs::OwedLegs<0, 0>;
+    type Published<Row> = Unpublished;
 }
 
 /// Tables that keep none of the kinds a build may leave out are described by their set's handle
@@ -5403,6 +5481,7 @@ impl RowCallbacks for Sinks {
     type FilterPresence = Present;
     type GetPresence = Present;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+    type Published<Row> = Unpublished;
 }
 
 #[test]
@@ -6068,6 +6147,7 @@ impl RowCallbacks for FrameSinks {
     type FilterPresence = Present;
     type GetPresence = Present;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+    type Published<Row> = Unpublished;
 }
 
 /// The end of a plain frame is told to every subscriber, whatever it hears.
@@ -8391,6 +8471,183 @@ fn a_pin_out_of_room_leaves_the_walk_at_the_row_it_had_no_room_for() {
             "no call of the row runs: one begun twice would hold it still"
         );
     }
+}
+
+/// One pin of `fan` over the rows `board` keeps, with room for `N` calls and the key gate told
+/// `open`: what the pin says, and the numbers of the rows it began calls on, each call ended.
+fn pin_told<const N: usize>(
+    board: &core::cell::RefCell<Board<LatchedRow>>,
+    fan: &mut PinnedFanOut<'_>,
+    open: bool,
+) -> (Option<bool>, Vec<u32>) {
+    let mut calls = BoundedVec::<PinnedCall, N, Static>::new_static();
+    let board = board.borrow();
+    // SAFETY: each row the board keeps stands where it was told: the tables are not changed while
+    // the pin reads it.
+    let rows = board
+        .rows
+        .iter()
+        .map(|(place, row)| (*place, unsafe { row.as_ref() }));
+    let whole = fan.pin_published(
+        open,
+        rows,
+        &mut calls,
+        <SubscriberCallback<Latched> as RowCallback>::begin,
+    );
+    let seen = numbers(&calls);
+    assert!(!end_all(&mut calls), "a live row's call marks nothing");
+    (whole, seen)
+}
+
+/// The tables tell every subscriber's row, the rows declared before they were told where and those
+/// declared after, and no row of another kind; a pin over the rows told reaches the rows the pin of
+/// the tables reaches, in its order, for a peer's message and for the session's own; an
+/// undeclared subscriber is withdrawn and reached no more, and an undeclared queryable withdraws
+/// nothing. Turned red by a row's write that tells nothing (`write_listener`), by an undeclaration
+/// that withdraws nothing (`undeclare_listener`), or by `publish_rows_to` telling no row declared
+/// before it.
+// Its rows' patterns read `*` and `**` as wildcards, which a build without them matches as text.
+#[cfg(all(
+    feature = "keyexpr-wildcard-single",
+    feature = "keyexpr-wildcard-double"
+))]
+#[test]
+fn the_rows_told_are_those_a_pin_of_the_tables_reaches_in_its_order() {
+    let board = Board::<LatchedRow>::new();
+    let mut tables = latched_tables();
+    let mut declared = Vec::new();
+    let mut declare = |tables: &mut LatchedTables, n: u32, key: &str, origin: Locality| {
+        let row = tables
+            .declare_subscriber(key, origin, KeyForm::default(), latched(n))
+            .unwrap();
+        declared.push(row.handle);
+    };
+    declare(&mut tables, 1, "a/b", Locality::Any);
+    declare(&mut tables, 2, "a/*", Locality::Remote);
+    tables.publish_rows_to(Board::told(&board));
+    assert_eq!(
+        board.borrow().places().len(),
+        2,
+        "the rows held when told where"
+    );
+    let queryable = tables
+        .declare_queryable("a/b", Locality::Any, false, KeyForm::default(), latched(9))
+        .unwrap();
+    tables
+        .declare_liveliness_subscriber("a/b", false, KeyForm::default(), latched(8))
+        .unwrap();
+    declare(&mut tables, 3, "c", Locality::Any);
+    declare(&mut tables, 4, "a/**", Locality::SessionLocal);
+    declare(&mut tables, 5, "a/b", Locality::Any);
+    let places: Vec<usize> = declared.iter().map(|handle| handle.place()).collect();
+    assert_eq!(
+        board.borrow().places(),
+        places,
+        "every subscriber's row, alone"
+    );
+    type FanOf = fn() -> PinnedFanOut<'static>;
+    let fans: [(FanOf, Vec<u32>); 2] = [
+        (|| PinnedFanOut::new("a/b", None), std::vec![1, 2, 5]),
+        (|| PinnedFanOut::local("a/b"), std::vec![1, 4, 5]),
+    ];
+    for (fan_of, rows) in &fans {
+        let mut calls = BoundedVec::<_, 8, Static>::new_static();
+        assert!(tables.pin_subscribers(&mut fan_of(), &mut calls));
+        assert_eq!(&numbers(&calls), rows, "CONTROL: the pin of the tables");
+        assert!(!end_all(&mut calls));
+        assert_eq!(
+            pin_told::<8>(&board, &mut fan_of(), true),
+            (Some(true), rows.clone())
+        );
+    }
+    assert!(tables.undeclare_queryable(queryable.handle).is_some());
+    assert!(
+        board.borrow().withdrawn.is_empty(),
+        "a queryable is not told"
+    );
+    assert!(tables.undeclare_subscriber(declared[1]).is_some());
+    assert_eq!(board.borrow().withdrawn, std::vec![places[1]]);
+    assert_eq!(
+        pin_told::<8>(&board, &mut PinnedFanOut::new("a/b", None), true),
+        (Some(true), std::vec![1, 5]),
+        "an undeclared row is reached no more"
+    );
+}
+
+/// A pin over the rows told with room for fewer calls than the rows a message reaches says so and
+/// leaves the walk at the first row it had no room for: the next pin begins with that row. Turned
+/// red by a pin that begins a call it has no room for, or that leaves the walk past the row.
+#[test]
+fn a_pin_of_the_rows_told_out_of_room_leaves_the_walk_at_the_row_it_had_no_room_for() {
+    let board = Board::<LatchedRow>::new();
+    let mut tables = latched_tables();
+    tables.publish_rows_to(Board::told(&board));
+    for n in 1..=3 {
+        tables
+            .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(n))
+            .unwrap();
+    }
+    let mut fan = PinnedFanOut::new("k", None);
+    assert_eq!(
+        pin_told::<2>(&board, &mut fan, true),
+        (Some(false), std::vec![1, 2])
+    );
+    assert_eq!(
+        pin_told::<2>(&board, &mut fan, true),
+        (Some(true), std::vec![3]),
+        "the next pin begins with it"
+    );
+    assert_eq!(
+        pin_told::<2>(&board, &mut fan, true),
+        (Some(true), Vec::new()),
+        "a walk that ended stays ended"
+    );
+}
+
+/// A pin over the rows told leaves to the tables' holder, with nothing of the walk moved, what
+/// only the holder walks: a peer's message where the gate asks something of it, and a peer token's
+/// fan, whose rows are not told; the session's own message is put to no gate. Turned red by a pin
+/// that walks a peer's message past a gate it did not ask, or that moves the walk as it refuses.
+#[test]
+fn a_pin_of_the_rows_told_leaves_to_the_holder_what_only_the_holder_walks() {
+    let board = Board::<LatchedRow>::new();
+    let mut tables = latched_tables();
+    tables
+        .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(1))
+        .unwrap();
+    tables.publish_rows_to(Board::told(&board));
+    assert_eq!(board.borrow().open, Some(true), "the build's gate is open");
+    let mut fan = PinnedFanOut::new("k", None);
+    assert_eq!(pin_told::<4>(&board, &mut fan, false), (None, Vec::new()));
+    assert_eq!(
+        pin_told::<4>(&board, &mut fan, true),
+        (Some(true), std::vec![1]),
+        "CONTROL: the same walk, from where it was, once the gate asks nothing"
+    );
+    assert_eq!(
+        pin_told::<4>(&board, &mut PinnedFanOut::local("k"), false),
+        (Some(true), std::vec![1]),
+        "the session's own message"
+    );
+    assert_eq!(
+        pin_told::<4>(&board, &mut PinnedFanOut::token("k", false), true),
+        (None, Vec::new())
+    );
+}
+
+/// The tables tell the gate each key gate that replaces theirs asks something of a peer's message
+/// or not. Turned red by a `set_key_gate` that tells nothing.
+#[cfg(feature = "key-set-closed")]
+#[test]
+fn the_tables_tell_whether_the_gate_that_replaces_theirs_asks_anything() {
+    use crate::key_catalogue::tests::TABLE;
+    let board = Board::<LatchedRow>::new();
+    let mut tables = latched_tables();
+    tables.publish_rows_to(Board::told(&board));
+    tables.set_key_gate(KeyGate::closed(&TABLE));
+    assert_eq!(board.borrow().open, Some(false));
+    tables.set_key_gate(KeyGate::open());
+    assert_eq!(board.borrow().open, Some(true));
 }
 
 /// The calls one pin begins are the rows that hold of the tables found: a row undeclared after the

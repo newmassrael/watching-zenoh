@@ -5307,6 +5307,7 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     type GetPresence = wz_session_core::session_tables::Absent;
     // A get's legs are a column of its row: a bit for each place of the face table.
     type GetLegs = registry::GetColumn;
+    type Published<Row> = wz_session_core::session_tables::Unpublished;
 }
 
 /// A matching listener's callback as its row of the one table of entities holds it: called where

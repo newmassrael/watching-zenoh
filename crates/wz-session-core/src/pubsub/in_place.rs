@@ -1658,6 +1658,7 @@ mod tests {
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
         type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+        type Published<Row> = crate::session_tables::Unpublished;
     }
 
     #[cfg(not(feature = "key-set-closed"))]
