@@ -5072,6 +5072,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "zenoh-ext"
+version = "1.10.2"
+dependencies = [
+ "wz-ext-pubsub",
+ "wz-runtime-tokio-test-support",
+ "wz-session-core",
+ "zenoh",
+ "zenoh-macros",
+]
+
+[[package]]
 name = "zenoh-keyexpr"
 version = "1.10.2"
 dependencies = [

@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! An advanced publisher of this crate against a second session over a loopback link: what its
+//! cache answers a get with, the token that says it is there, and the declarations it refuses.
+
+#![cfg(feature = "unstable")]
+
+use std::time::{Duration, Instant};
+
+use wz_runtime_tokio_test_support::unbound_unautoselected;
+use zenoh::{
+    query::{ConsolidationMode, ReplyKeyExpr},
+    sample::Sample,
+    Config, Session, Wait,
+};
+use zenoh_ext::{AdvancedPublisherBuilderExt, CacheConfig, MissDetectionConfig};
+
+/// A peer that looks for nobody, listening on `listen` or dialling `connect`, with a node clock
+/// when `stamping` says so.
+fn peer(listen: Option<u16>, connect: Option<u16>, stamping: bool) -> Session {
+    let endpoints = |port: Option<u16>| {
+        port.map(|port| format!("\"tcp/127.0.0.1:{port}\""))
+            .unwrap_or_default()
+    };
+    let config = Config::from_json5(&format!(
+        r#"{{ mode: "peer",
+              listen: {{ endpoints: [{}] }},
+              connect: {{ endpoints: [{}] }},
+              scouting: {{ multicast: {{ enabled: false }} }},
+              timestamping: {{ enabled: {stamping} }} }}"#,
+        endpoints(listen),
+        endpoints(connect),
+    ))
+    .expect("a configuration zenoh reads");
+    zenoh::open(config).wait().expect("the peer opens")
+}
+
+/// Two peers on one link: the first stamps and listens, the second dials it.
+fn pair() -> (Session, Session) {
+    let port = unbound_unautoselected();
+    let writer = peer(Some(port), None, true);
+    let reader = peer(None, Some(port), false);
+    (writer, reader)
+}
+
+/// What `probe` answers once it answers `Some`, asked until it does or ten seconds passed: the
+/// link and the declarations reach the other side in their own time.
+fn until<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(found) = probe() {
+            return found;
+        }
+        assert!(Instant::now() < deadline, "{what} never came");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The samples the cache of a publisher on `key` answers a get from `reader` with, in the order
+/// they came.
+fn cached(reader: &Session, key: &str) -> Vec<Sample> {
+    reader
+        .get(format!("{key}/@adv/**"))
+        .consolidation(ConsolidationMode::None)
+        .accept_replies(ReplyKeyExpr::Any)
+        .timeout(Duration::from_secs(2))
+        .wait()
+        .expect("the get is sent")
+        .iter()
+        .filter_map(|reply| reply.into_result().ok())
+        .collect()
+}
+
+fn payloads(samples: &[Sample]) -> Vec<String> {
+    samples
+        .iter()
+        .map(|sample| sample.payload().try_to_string().expect("text").into_owned())
+        .collect()
+}
+
+#[test]
+fn the_cache_answers_a_get_with_its_last_samples_stamped_by_the_publisher() {
+    let (writer, reader) = pair();
+    let key = "zext/cache/depth";
+    let publisher = writer
+        .declare_publisher(key)
+        .cache(CacheConfig::default().max_samples(3))
+        .wait()
+        .expect("a cache on a node that stamps is declared");
+    for n in 0..4 {
+        publisher.put(n.to_string()).wait().expect("put");
+    }
+    let samples = until("the cache's three samples", || {
+        let samples = cached(&reader, key);
+        (samples.len() == 3).then_some(samples)
+    });
+    assert_eq!(payloads(&samples), ["1", "2", "3"]);
+    for sample in &samples {
+        assert_eq!(sample.key_expr().as_str(), key);
+        let stamp = sample.timestamp().expect("a cached sample is stamped");
+        assert_eq!(stamp.get_id().to_le_bytes(), writer.zid().to_le_bytes());
+    }
+}
+
+#[test]
+fn a_numbered_publisher_numbers_what_it_caches_from_zero() {
+    let (writer, reader) = pair();
+    let key = "zext/cache/numbered";
+    let publisher = writer
+        .declare_publisher(key)
+        .cache(CacheConfig::default().max_samples(3))
+        .sample_miss_detection(MissDetectionConfig::default())
+        .wait()
+        .expect("a numbered publisher is declared");
+    for n in 0..4 {
+        publisher.put(n.to_string()).wait().expect("put");
+    }
+    let samples = until("the cache's three samples", || {
+        let samples = cached(&reader, key);
+        (samples.len() == 3).then_some(samples)
+    });
+    assert_eq!(payloads(&samples), ["1", "2", "3"]);
+    let numbers: Vec<_> = samples
+        .iter()
+        .map(|sample| {
+            let info = sample
+                .source_info()
+                .expect("a numbered sample says its source");
+            assert_eq!(*info.source_id(), publisher.id());
+            info.source_sn()
+        })
+        .collect();
+    assert_eq!(numbers, [1, 2, 3]);
+}
+
+#[test]
+fn a_detectable_publisher_holds_its_token_until_it_goes() {
+    let (writer, reader) = pair();
+    let key = "zext/token";
+    let publisher = writer
+        .declare_publisher(key)
+        .sample_miss_detection(MissDetectionConfig::default())
+        .publisher_detection()
+        .wait()
+        .expect("a detectable publisher is declared");
+    let expected = format!("{key}/@adv/pub/{}/{}/_", writer.zid(), publisher.id().eid());
+    let tokens = || -> Vec<String> {
+        reader
+            .liveliness()
+            .get(format!("{key}/@adv/**"))
+            .timeout(Duration::from_secs(2))
+            .wait()
+            .expect("the get is sent")
+            .iter()
+            .filter_map(|reply| reply.into_result().ok())
+            .map(|sample| sample.key_expr().as_str().to_owned())
+            .collect()
+    };
+    let found = until("the publisher's token", || {
+        let found = tokens();
+        (!found.is_empty()).then_some(found)
+    });
+    assert_eq!(found, [expected]);
+    publisher.undeclare().wait().expect("undeclare");
+    until("the token's retraction", || {
+        tokens().is_empty().then_some(())
+    });
+}
+
+#[test]
+fn a_timestamped_cache_on_a_node_that_does_not_stamp_is_refused() {
+    let session = peer(None, None, false);
+    let error = session
+        .declare_publisher("zext/refused")
+        .cache(CacheConfig::default())
+        .wait()
+        .expect_err("a node without a clock refuses timestamp sequencing");
+    assert!(
+        error
+            .to_string()
+            .starts_with("Cannot create AdvancedPublisher zext/refused with Sequencing::Timestamp"),
+        "{error}"
+    );
+    // A numbered cache needs no clock.
+    session
+        .declare_publisher("zext/refused")
+        .cache(CacheConfig::default())
+        .sample_miss_detection(MissDetectionConfig::default())
+        .wait()
+        .expect("a numbered cache is declared on a node without a clock");
+}
+
+#[test]
+fn a_cache_of_no_sample_and_a_closed_session_are_refused() {
+    let session = peer(None, None, true);
+    let error = session
+        .declare_publisher("zext/zero")
+        .cache(CacheConfig::default().max_samples(0))
+        .wait()
+        .expect_err("a depth of zero is refused");
+    assert!(
+        error
+            .to_string()
+            .starts_with("max_samples must not be zero"),
+        "{error}"
+    );
+    session.close().wait().expect("closes");
+    assert!(session
+        .declare_publisher("zext/closed")
+        .advanced()
+        .wait()
+        .is_err());
+}

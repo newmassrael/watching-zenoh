@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# This package reproduces the public API and the documentation of the crate of the same name of
+# eclipse-zenoh/zenoh, which is EPL-2.0 OR Apache-2.0, so the whole package is under that expression.
+# The notices of the upstream files it derives from are kept in its sources (see LICENSES/ and
+# THIRD_PARTY.md at the root of this repository).
+#
+# zenoh-ext -- the ecosystem crate of the pinned zenoh, over the zenoh crate of this family: its
+# advanced entities hosted on the session's own engine by `wz-ext-pubsub`, the hosts the C ABIs
+# run, so no rule of them is written a second time
+# (docs/design/zenoh-ext-on-the-session-engine.md). Named and versioned as the pinned zenoh-ext,
+# as every crate of the family is (`../wz-zenoh-result/Cargo.toml` says why the name is the
+# mechanism). What it does not carry yet is listed in that note, section 5.
+
+[package]
+name = "zenoh-ext"
+version = "1.10.2"
+edition.workspace = true
+rust-version.workspace = true
+license = "EPL-2.0 OR Apache-2.0"
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Zenoh: extensions to the client API (1.10.2), as a drop-in over watching-zenoh."
+
+[lib]
+name = "zenoh_ext"
+path = "src/lib.rs"
+# Upstream's examples open sessions over the network; the behaviour is held by the tests.
+doctest = false
+
+# Upstream's features by their names (`zenoh-ext/Cargo.toml`). The advanced entities are
+# `unstable`, as upstream's are; they are hosted on the session's engine (`zenoh/advanced-host`)
+# by `wz-ext-pubsub` with the features the zenoh-c ABI's `advanced` names for its publisher:
+# zenoh's contract and its order of a sample's number and time.
+[features]
+default = ["zenoh/default"]
+internal = []
+unstable = [
+    "zenoh/internal",
+    "zenoh/unstable",
+    "zenoh/advanced-host",
+    "dep:wz-ext-pubsub",
+    "dep:wz-session-core",
+    "wz-ext-pubsub/publisher-host",
+    "wz-ext-pubsub/contract-zenoh",
+    "wz-ext-pubsub/number-after-time",
+]
+
+[dependencies]
+zenoh = { path = "../wz-zenoh", default-features = false }
+zenoh-macros = { path = "../wz-zenoh-macros" }
+# The advanced publisher's rules and its host on an engine, which the C ABIs run.
+wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
+# The error a hosted put is refused with, which the put's send answers in.
+wz-session-core = { path = "../wz-session-core", optional = true, default-features = false, features = ["alloc"] }
+
+# A port the tests' sessions listen on, which no other socket was handed.
+[dev-dependencies]
+wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support" }
+
+[lints]
+workspace = true

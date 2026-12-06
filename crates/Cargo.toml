@@ -98,6 +98,9 @@ members = [
     "wz-shm-host",
     "wz-zenoh-util",
     "wz-zenoh-config",
+    # The ecosystem crate `zenoh-ext` over `zenoh`, its advanced entities hosted on the session's
+    # engine by `wz-ext-pubsub` (docs/design/zenoh-ext-on-the-session-engine.md).
+    "wz-zenoh-ext",
     # R311y578 (G1) — pcap ingest + link/IP/TCP decapsulation + TCP flow
     # reassembly, feeding `wz_session_core::passive`. Knows nothing about
     # zenoh; the seam is a byte stream plus a direction, so a live tap can
