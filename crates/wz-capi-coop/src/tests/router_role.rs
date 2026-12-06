@@ -779,6 +779,22 @@ mod routed_queries {
     /// The payloads of the replies a get of `session` on `key` is handed, in the order it is
     /// handed them, and whether the get has ended (its callback let go of).
     fn asking(session: &IpEngine, key: &str) -> (Heard, Arc<Mutex<bool>>) {
+        // Unconsolidated, so each reply is handed as it comes and not at the get's end.
+        asking_with(
+            session,
+            key,
+            &QueryOptions::get()
+                .with_timeout_ms(60_000)
+                .with_consolidation(ConsolidationMode::None),
+        )
+    }
+
+    /// [`asking`] with `opts`.
+    fn asking_with(
+        session: &IpEngine,
+        key: &str,
+        opts: &QueryOptions,
+    ) -> (Heard, Arc<Mutex<bool>>) {
         struct End(Arc<Mutex<bool>>);
         impl Drop for End {
             fn drop(&mut self) {
@@ -794,12 +810,7 @@ mod routed_queries {
                 wz_capi_port::GetAsk {
                     keyexpr: key,
                     wire: &WireKey::literal(),
-                    // Unconsolidated, so each reply is handed as it comes and not at the get's end.
-                    of: wz_capi_port::GetOf::Query(
-                        &QueryOptions::get()
-                            .with_timeout_ms(60_000)
-                            .with_consolidation(ConsolidationMode::None),
-                    ),
+                    of: wz_capi_port::GetOf::Query(opts),
                 },
                 None,
                 ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
@@ -970,6 +981,39 @@ mod routed_queries {
                 asked(&sim, &hub, "demo/unasked/**").is_empty(),
                 "a get no queryable answers ends with nothing"
             );
+        });
+    }
+
+    /// A get of the routing session that asks its own queryables alone holds no leg on the
+    /// router and asks no face: it ends with nothing though B and C answer its key. Turned red by
+    /// a router leg held whatever the get's destination (`remote` in `CoopEngine::ask_legs`).
+    #[test]
+    fn the_routing_sessions_get_for_its_own_queryables_alone_asks_no_face() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            answering_as(&b, "b", Locality::Any);
+            answering_as(&c, "c", Locality::Any);
+            sim.turns_to_rest();
+            let (replies, ended) = asking_with(
+                &hub,
+                ASKED,
+                &QueryOptions::get()
+                    .with_timeout_ms(60_000)
+                    .with_consolidation(ConsolidationMode::None)
+                    .with_allowed_destination(Locality::SessionLocal),
+            );
+            sim.turns_until("the get to end", || *ended.lock().unwrap());
+            assert!(
+                replies.lock().unwrap().is_empty(),
+                "no face is asked for the session's own queryables"
+            );
+            // The control: the same get open to every node is answered by both.
+            assert_eq!(asked(&sim, &hub, ASKED), [b"b".to_vec(), b"c".to_vec()]);
         });
     }
 }
