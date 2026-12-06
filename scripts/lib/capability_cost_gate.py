@@ -1748,7 +1748,8 @@ CASES: tuple[Case, ...] = (
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: -23,996 on one machine; the budget moves by it and keeps its headroom.
-    Case("capic-peer", "wz-capi-c", "libwz_capi_c.so", "peer", 4_061_504,
+    # Its peer selects neither engine, so the case names the tokio one it was measured on.
+    Case("capic-peer", "wz-capi-c", "libwz_capi_c.so", "engine-tokio,peer", 4_061_504,
          forbid=(GOSSIP, CLOCK, ADVANCED, MULTICAST, ROUTER_NODE),
          require=(ACCEPT, RESPONDER, SCOUTING, UDP)),
     # The C ABI as a node (`router-node`, which implies `peer` and the query and liveliness
