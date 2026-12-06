@@ -6297,6 +6297,43 @@ mod link_stamps {
         );
     }
 
+    /// Whether a judge would send a keepalive is read without ending the tick, as a judge beside
+    /// the link's senders asks before it takes what they hold: not before the tick ends, not
+    /// for a tick the line spoke in, yes for a silent one however often it is asked, and no more
+    /// once the judge sent it. CONTROL: the judge agrees at each step. Turned red by an ask that
+    /// ends the tick (its judge then sends nothing), or one that owes a tick the line spoke in.
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn whether_a_keepalive_is_owed_is_read_without_ending_the_tick() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        use core::sync::atomic::Ordering;
+        let (actions, link, interval) = keeping_alive();
+        let written = || link.written.load(Ordering::SeqCst);
+        let owed = |now_ms| crate::drive::keepalive_owed(&*actions, now_ms);
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        assert!(!owed(interval - 1), "the first tick runs");
+        actions.link.tx.spoke.store(true, Ordering::Relaxed);
+        assert!(!owed(interval), "the line spoke in the first tick");
+        let before = written();
+        assert_eq!(
+            check(interval),
+            K::WithinInterval,
+            "CONTROL: the judge sends none for it"
+        );
+        assert_eq!(written(), before, "CONTROL: nothing written");
+        assert!(!owed(2 * interval - 1), "the second tick runs");
+        assert!(owed(2 * interval), "the second tick was silent");
+        assert!(owed(2 * interval), "asking again ended nothing");
+        assert_eq!(written(), before, "asking wrote nothing");
+        assert_eq!(
+            check(2 * interval),
+            K::Emitted,
+            "the judge sends what was owed"
+        );
+        assert_eq!(written(), before + 1, "one keepalive for the tick");
+        assert!(!owed(2 * interval), "the tick ended with it");
+    }
+
     /// What the link sent before its keepalive worker started, the handshake, is no speech in the
     /// worker's first tick, which ends in a keepalive when the line says nothing after. Turned red
     /// by a worker that starts with the mark an earlier frame left.
@@ -9664,6 +9701,42 @@ mod paced_batching {
         session.put();
         assert_eq!(session.written(), 2, "inside the floor of the turn's write");
         assert_eq!(session.wakes(), 2, "a new hold wakes the thread again");
+    }
+
+    /// When the held tail is owed is read without writing it, as the thread beside the session
+    /// asks before it holds the link to write: nothing while nothing is held, the time left
+    /// before the limit, zero once the limit passed and still zero when asked again, and nothing
+    /// once the turn wrote it. CONTROL: the turn past the limit writes the held put. Turned red by
+    /// an ask that writes what is held, or that owes a turn with nothing held.
+    #[test]
+    fn when_the_held_tail_is_owed_is_read_without_writing_it() {
+        let limit_us = params().tx_queue.batching_time_limit_us;
+        let session = Session::paced();
+        assert_eq!(session.actions.paced_due_in(), None, "nothing held");
+        session.put();
+        session.at(1);
+        session.put();
+        assert_eq!(session.written(), 1, "CONTROL: the second put is held");
+        assert_eq!(
+            session.actions.paced_due_in(),
+            Some(limit_us),
+            "owed a limit on"
+        );
+        session.at(1 + limit_us);
+        assert_eq!(session.actions.paced_due_in(), Some(0), "owed now");
+        assert_eq!(session.actions.paced_due_in(), Some(0), "and still owed");
+        assert_eq!(session.written(), 1, "asking wrote nothing");
+        assert_eq!(
+            session.actions.flush_paced(),
+            None,
+            "CONTROL: the turn writes it"
+        );
+        assert_eq!(session.written(), 2, "CONTROL: the held put left");
+        assert_eq!(
+            session.actions.paced_due_in(),
+            None,
+            "nothing held after it"
+        );
     }
 
     /// A hold the caller's window opened over (`batch_start`) is the window's: the turn of the

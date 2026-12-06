@@ -429,6 +429,8 @@ use transport::TransportState;
 // The keep-alives of a session whose config sends them beside the read.
 #[cfg(feature = "lease-beside-read")]
 mod lease_turn;
+#[cfg(all(test, feature = "lease-beside-read", feature = "std"))]
+pub(crate) use lease_turn::beside_next_look;
 #[cfg(feature = "lease-beside-read")]
 pub use lease_turn::{LeaseTurn, LeaseTurnRefused};
 // The thread an ABI runs those turns on, where the host has `std`'s threads.
@@ -13490,7 +13492,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
         decide: impl FnOnce(&mut Core<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
     ) -> Option<U> {
-        self.live_on_link(|core, tx| decide(core, &mut Legs::now(tx, own)))
+        self.live_on_link(|core, tx| decide(core, &mut Legs::now(tx, own, self.send_marks())))
     }
 
     /// [`Self::planned`] of an operation whose declaration fails whole where a link refuses it
@@ -13614,6 +13616,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } => Some(params),
             PutBy::Plain { given: None, .. } => self.core.ways.plain_way(row_of(put.filter()?)?),
         }
+    }
+
+    /// What the sends an operation makes now mark the session's holder with
+    /// ([`replay::SendMarks`]).
+    #[cfg(wz_one_lock)]
+    fn send_marks(&self) -> replay::SendMarks<'_> {
+        &self.sending_on
+    }
+
+    /// See the one-lock form's: nothing to mark.
+    #[cfg(not(wz_one_lock))]
+    fn send_marks(&self) -> replay::SendMarks<'_> {
+        core::marker::PhantomData
     }
 
     /// Who holds the session now, as its holder marked itself ([`SendingOn`]).
@@ -19280,7 +19295,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_plans)]
         let told = self.redeclare_faces();
         #[cfg(not(wz_plans))]
-        let told = self.live_on_link(|core, tx| core.redeclare(&mut Legs::now(tx, None)));
+        let told = self
+            .live_on_link(|core, tx| core.redeclare(&mut Legs::now(tx, None, self.send_marks())));
         told.ok_or(wz_capi_port::RedeclareRefusal::Closed)
     }
 

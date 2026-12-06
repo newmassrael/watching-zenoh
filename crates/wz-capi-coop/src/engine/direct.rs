@@ -1748,11 +1748,25 @@ fn refused_for_room(plan: &Plan, entries: u16, left: u16) -> Option<LegRefused> 
 struct Noted<'a, C: ClockSource + 'static, D: ?Sized + DynSink> {
     own: &'a dyn SendTo<C, D>,
     took: core::cell::Cell<bool>,
+    /// The mark of the face whose place the write holds, raised while the message looks at the
+    /// face's link before it writes (`SendTo::owed_on`).
+    #[cfg(feature = "lease-beside-read")]
+    looked_at: &'a AtomicBool,
 }
 
 #[cfg(wz_plans)]
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for Noted<'_, C, D> {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
+        #[cfg(feature = "lease-beside-read")]
+        {
+            self.looked_at.store(true, Ordering::Release);
+            let owed = self.own.owed_on(actions);
+            self.looked_at.store(false, Ordering::Release);
+            if !owed {
+                self.took.set(true);
+                return true;
+            }
+        }
         let took = self.own.send_to(actions);
         self.took.set(took);
         took
@@ -3802,6 +3816,15 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// row's alignment leaves.
     #[cfg(feature = "threads")]
     places_first: AtomicBool,
+    /// Whether the thread that sends the session's keep-alives holds the face's send place to
+    /// look at its link, not to send on it (`SendTo::owed_on`): what a droppable publish that
+    /// finds the place held reads, and tries the place again (`CoopEngine::behind_held_place`), as
+    /// zenoh-pico's put finds no transmit lock taken while its keep-alive task looks at whether the
+    /// transport transmitted (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+    /// `if (!ztu->_common._transmitted) {`). Written by the place's holder alone, cleared before it
+    /// writes or lets go. Beside `places_first`, in room the row's alignment leaves.
+    #[cfg(all(feature = "lease-beside-read", wz_plans))]
+    looked_at: AtomicBool,
     /// Whether the engine's router holds the row's link (`CoopEngine::hold_in_router`): read and
     /// written only by the holder of the face's read slot, whose looks hand the router each link
     /// that comes up and take back each that goes, and whose walk hands the router the records of
@@ -4315,6 +4338,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).actions_placed).write(AtomicBool::new(false));
             #[cfg(feature = "threads")]
             addr_of_mut!((*at).places_first).write(AtomicBool::new(false));
+            #[cfg(all(feature = "lease-beside-read", wz_plans))]
+            addr_of_mut!((*at).looked_at).write(AtomicBool::new(false));
             #[cfg(feature = "router")]
             addr_of_mut!((*at).routed).write(AtomicBool::new(false));
             #[cfg(feature = "router")]
@@ -9965,7 +9990,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session is closed.
     #[cfg(not(wz_plans))]
     fn replay_face(&self, at: usize, now_us: u64) -> Option<TurnEnd> {
-        self.live_on_link(|core, tx| self.turn_replay(core, at, now_us, &mut Legs::now(tx, None)))
+        self.live_on_link(|core, tx| {
+            self.turn_replay(
+                core,
+                at,
+                now_us,
+                &mut Legs::now(tx, None, self.send_marks()),
+            )
+        })
     }
 
     /// The turn of the replay the look owed the face at `at` (`Self::turn_replay`), decided into a
@@ -10006,7 +10038,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wire,
         };
         let mut live = self.live()?;
-        Some(self.turn_replay(&mut live.0, at, now_us, &mut Legs::now(tx, None)))
+        Some(self.turn_replay(
+            &mut live.0,
+            at,
+            now_us,
+            &mut Legs::now(tx, None, self.send_marks()),
+        ))
     }
 
     /// Tell every face whose link is up everything the session holds again, as a link that has
@@ -10315,6 +10352,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let own = own.map(|own| Noted {
             own,
             took: core::cell::Cell::new(false),
+            #[cfg(feature = "lease-beside-read")]
+            looked_at: &face.looked_at,
         });
         let noted = own.as_ref().map(|own| own as &dyn SendTo<C, SinkOf<L>>);
         // The entries of the leg this write leaves for want of room, and those the session's reader
@@ -11288,8 +11327,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// drops the publish on the face, untold, when it took none. A face that names no wait for its
     /// room is waited for. A build without the held-conduit wait (`tx-held-wait`) answers either
     /// profile as pico's. Where the faces share one send place no publish finds a face's held.
+    /// A place the keep-alives' turn holds to look at the link (`DirectFace::looked_at`) holds no
+    /// send, and is tried again under either profile.
     #[cfg(not(any(wz_one_send_place, wz_one_lock)))]
     fn behind_held_place(&self, at: usize) -> Behind<DroppedOn> {
+        #[cfg(all(feature = "lease-beside-read", wz_plans))]
+        if self
+            .direct
+            .get(at)
+            .is_some_and(|face| face.looked_at.load(Ordering::Acquire))
+        {
+            return Behind::TryAgain;
+        }
         self.rooms
             .for_held_place(self.held_drop, at, self.wait_before_drop_us)
             .behind()

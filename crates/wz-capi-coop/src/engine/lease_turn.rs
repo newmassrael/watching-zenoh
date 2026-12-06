@@ -22,12 +22,20 @@
 //! Where the session's sends are paced (`tx-paced-batching`, `CoopEngine::pace_all`), the turn
 //! also writes what each face held for the batching time limit, through the same send place, and
 //! owes the next turn by the soonest hold it left.
+//!
+//! The turn looks at each face's link before it writes (`SendTo::owed_on`): zenoh-pico's
+//! keep-alive task reads whether its transport transmitted with no lock and takes the transmit
+//! lock only to write (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+//! `if (!ztu->_common._transmitted) {`). The link's state lies behind the face's send place here,
+//! so the look holds the place, marked as no send: a droppable put that finds it tries the place
+//! again, or waits for the session in the one-lock form, and only the write of a KeepAlive or of
+//! what was held is a send such a put is dropped behind under pico's profile.
 
 use core::cell::Cell;
 
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::ClockSource;
-use wz_session_core::drive::{check_keepalive_deadline, keepalive_wake_deadline};
+use wz_session_core::drive::{check_keepalive_deadline, keepalive_owed, keepalive_wake_deadline};
 use wz_session_core::lease::KeepAliveCheckOutcome;
 
 use super::replay::SendTo;
@@ -70,7 +78,48 @@ struct OnLease {
     paced_in_us: Cell<u64>,
 }
 
+impl OnLease {
+    /// Owe the next turn by the keep-alive deadline of the link of `actions` that is still to
+    /// come at `now_ms`. A deadline this turn did not end (a link whose transmission has closed)
+    /// is the read's to answer, and a turn owed at it would come round at once.
+    fn owe_by<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+        now_ms: u64,
+    ) {
+        if let Some(at) = keepalive_wake_deadline(actions).filter(|&at| at > now_ms) {
+            self.due_ms.set(self.due_ms.get().min(at));
+        }
+    }
+}
+
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OnLease {
+    /// The look at the link before any write: a KeepAlive is owed where the tick ran out silent,
+    /// and a tick the line spoke in is ended here, which writes nothing; what the paced sends held
+    /// is owed once the batching time limit passed, and owes the next turn by when it will.
+    fn owed_on(&self, actions: &LinkActions<C, D>) -> bool {
+        #[cfg(all(test, feature = "std"))]
+        beside_look();
+        let now_ms = self.now_ms.get();
+        let keep_alive = keepalive_owed(actions, now_ms);
+        if !keep_alive {
+            let _ = check_keepalive_deadline(actions, now_ms);
+            self.owe_by(actions, now_ms);
+        }
+        #[cfg(feature = "tx-paced-batching")]
+        let paced = match actions.paced_due_in() {
+            Some(0) => true,
+            Some(in_us) => {
+                self.paced_in_us.set(self.paced_in_us.get().min(in_us));
+                false
+            }
+            None => false,
+        };
+        #[cfg(not(feature = "tx-paced-batching"))]
+        let paced = false;
+        keep_alive || paced
+    }
+
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         let now_ms = self.now_ms.get();
         if matches!(
@@ -79,11 +128,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OnLease {
         ) {
             self.sent.set(self.sent.get().saturating_add(1));
         }
-        // A deadline this turn did not end (a link whose transmission has closed) is the read's to
-        // answer, and a turn owed at it would come round at once.
-        if let Some(at) = keepalive_wake_deadline(actions).filter(|&at| at > now_ms) {
-            self.due_ms.set(self.due_ms.get().min(at));
-        }
+        self.owe_by(actions, now_ms);
         // What the face's paced sends held for the batching time limit leaves on this thread, as
         // upstream's transmit task writes a batch held past it.
         #[cfg(feature = "tx-paced-batching")]
@@ -91,6 +136,29 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OnLease {
             self.paced_in_us.set(self.paced_in_us.get().min(in_us));
         }
         true
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// What a test runs inside a turn's look at a face's link (`SendTo::owed_on`), on the turn's
+    /// thread, the face's place held: taken by the first look.
+    static BESIDE_LOOK: core::cell::RefCell<Option<std::boxed::Box<dyn FnOnce()>>> =
+        const { core::cell::RefCell::new(None) };
+}
+
+/// Run `beside` inside the next look at a face's link a turn of the keep-alives makes on this
+/// thread, the face's place held: what a test of a put beside the look runs.
+#[cfg(all(test, feature = "std"))]
+pub(crate) fn beside_next_look(beside: impl FnOnce() + 'static) {
+    BESIDE_LOOK.with(|next| *next.borrow_mut() = Some(std::boxed::Box::new(beside)));
+}
+
+/// Run what a test left to run inside this thread's next look ([`BESIDE_LOOK`]).
+#[cfg(all(test, feature = "std"))]
+fn beside_look() {
+    if let Some(beside) = BESIDE_LOOK.with(|beside| beside.borrow_mut().take()) {
+        beside();
     }
 }
 

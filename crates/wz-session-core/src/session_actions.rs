@@ -4677,6 +4677,21 @@ impl Receipt for TurnTime {
     }
 }
 
+/// A hold the paced sends keep, as the thread beside the session reads it
+/// (`SessionLinkActions::paced_hold`), each time in microseconds on the session's clock.
+#[cfg(wz_paced_sends)]
+#[derive(Clone, Copy)]
+struct PacedHold {
+    /// When the hold began.
+    since_us: u64,
+    /// When the hold is owed its write: the batching time limit after it began.
+    due_us: u64,
+    /// The batching time limit.
+    limit_us: u64,
+    /// The reading of the clock the hold was read at.
+    now_us: u64,
+}
+
 impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Whether `stage` is a send whose wait was spent with nothing held
     /// (`DispatchStage::Spent`); none is in a build without the heap, which has no probe stage.
@@ -11829,25 +11844,49 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// writes what was held before it opened, with its own frames.
     #[cfg(wz_paced_sends)]
     pub fn flush_paced(&self) -> Option<u64> {
+        let hold = self.paced_hold()?;
+        if hold.now_us < hold.due_us {
+            return Some(hold.due_us - hold.now_us);
+        }
         let pace = self.tx.conduits.pace();
-        let limit_us = pace.limit_us()?;
-        let since = pace.held_since()?;
-        if self.tx.conduits.caller_window_open() {
-            pace.end_hold(since);
-            return None;
-        }
-        let now_us = self.clock.now_monotonic_us();
-        let due_us = since.saturating_add(limit_us);
-        if now_us < due_us {
-            return Some(due_us - now_us);
-        }
-        pace.end_hold(since);
-        pace.flushed(now_us);
+        pace.end_hold(hold.since_us);
+        pace.flushed(hold.now_us);
         if self.route().drain_conduits_sending() {
             return None;
         }
-        pace.hold_again(now_us);
-        Some(limit_us)
+        pace.hold_again(hold.now_us);
+        Some(hold.limit_us)
+    }
+
+    /// How long, in microseconds, until what the paced sends hold is owed a write by the thread
+    /// beside the session ([`Self::flush_paced`]), zero once it is, read without writing it:
+    /// what that thread asks before it holds the link to write, as zenoh-pico's lease task takes
+    /// its transmit lock only to write. `None` while nothing is held; a hold the caller's window
+    /// opened over is the window's, and is ended here as the write ends it.
+    #[cfg(wz_paced_sends)]
+    pub fn paced_due_in(&self) -> Option<u64> {
+        self.paced_hold()
+            .map(|hold| hold.due_us.saturating_sub(hold.now_us))
+    }
+
+    /// The hold the paced sends keep now, read on the session's clock: `None` while pacing is
+    /// off or nothing is held, and for a hold the caller's window opened over, which this ends,
+    /// the window's stop writing what it held.
+    #[cfg(wz_paced_sends)]
+    fn paced_hold(&self) -> Option<PacedHold> {
+        let pace = self.tx.conduits.pace();
+        let limit_us = pace.limit_us()?;
+        let since_us = pace.held_since()?;
+        if self.tx.conduits.caller_window_open() {
+            pace.end_hold(since_us);
+            return None;
+        }
+        Some(PacedHold {
+            since_us,
+            due_us: since_us.saturating_add(limit_us),
+            limit_us,
+            now_us: self.clock.now_monotonic_us(),
+        })
     }
 
     /// What a sender owes the paced link once it staged a message (`reply_held`: a reply the

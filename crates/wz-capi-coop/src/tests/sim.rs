@@ -311,7 +311,7 @@ struct NetState {
     wakes: BTreeMap<usize, bool>,
     /// What the test runs inside the next datagram a link sends to the address it names, on the
     /// thread that sends it, before the datagram is delivered ([`Sim::beside_next_send_to`]).
-    #[cfg(feature = "tx-paced-batching")]
+    #[cfg(feature = "lease-beside-read")]
     beside_send: Option<(SocketAddr, BesideSend)>,
     /// The bytes the streams of a tapped stream address carried, both ways ([`Sim::tap_streams_at`]).
     #[cfg(all(
@@ -328,7 +328,7 @@ struct NetState {
 
 /// What a test runs inside a datagram's send ([`Sim::beside_next_send_to`]), on whichever thread
 /// sends it.
-#[cfg(feature = "tx-paced-batching")]
+#[cfg(feature = "lease-beside-read")]
 type BesideSend = Box<dyn FnOnce() + Send>;
 
 /// What the streams of one stream address carried since the test tapped it ([`Sim::tap_streams_at`]):
@@ -684,7 +684,7 @@ impl Net {
 
     /// What was set to run beside the next datagram sent to `peer` ([`Sim::beside_next_send_to`]),
     /// taken: `None` where nothing was, or it waits for a datagram to another address.
-    #[cfg(feature = "tx-paced-batching")]
+    #[cfg(feature = "lease-beside-read")]
     fn beside_send_to(&self, peer: SocketAddr) -> Option<BesideSend> {
         let mut state = self.state();
         match state.beside_send.take() {
@@ -839,7 +839,7 @@ impl BoxedLinkDriver for SimEnd {
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         }
         // Run with the network let go of: what runs beside the send may send and read itself.
-        #[cfg(feature = "tx-paced-batching")]
+        #[cfg(feature = "lease-beside-read")]
         if let Some(beside) = self.net.beside_send_to(peer) {
             beside();
         }
@@ -2347,7 +2347,7 @@ impl Sim {
     /// under, the face's send place among it. What a test runs beside a send that holds a face, the
     /// one interleaving another thread would reach only by its schedule. Set again, it replaces
     /// what was set.
-    #[cfg(feature = "tx-paced-batching")]
+    #[cfg(feature = "lease-beside-read")]
     pub(super) fn beside_next_send_to(
         &self,
         peer: SocketAddr,
@@ -2358,7 +2358,7 @@ impl Sim {
 
     /// Take back what [`Self::beside_next_send_to`] set: whether it was still waiting for its
     /// datagram, so none was sent to its address since.
-    #[cfg(feature = "tx-paced-batching")]
+    #[cfg(feature = "lease-beside-read")]
     pub(super) fn take_beside_send(&self) -> bool {
         self.net.state().beside_send.take().is_some()
     }

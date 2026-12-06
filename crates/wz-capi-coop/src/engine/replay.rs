@@ -206,6 +206,69 @@ pub(super) trait SendTo<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// own message.
     #[cfg(all(feature = "group", feature = "queryable"))]
     fn answer_group(&self, _push: &dyn super::group::GroupPush) {}
+
+    /// Whether the link of `actions` is owed a write of it, asked under the face's send place
+    /// before [`Self::send_to`] and writing nothing: a look at the link, which its holder marks
+    /// as no send (a droppable publish that finds it tries again, `CoopEngine::behind_held_place`,
+    /// and one that finds the session held by it waits, `SendMarks`). A message that only writes
+    /// is owed on every link; the turn of the keep-alives only where a tick ended silent or what
+    /// the paced sends held is due, as zenoh-pico's keep-alive task takes the transmit lock only
+    /// to write (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+    /// `if (!ztu->_common._transmitted) {`).
+    #[cfg(feature = "lease-beside-read")]
+    fn owed_on(&self, _actions: &LinkActions<C, D>) -> bool {
+        true
+    }
+}
+
+/// What the sends an operation makes now mark the session's holder with while each is made
+/// (`super::SendingOn`): in the one-lock form the session's mark, which a droppable publish that
+/// finds the session held reads (`CoopEngine::live_to_publish`), so pico's profile drops it behind
+/// such a send as pico's put is dropped behind any send that holds the transmit lock, and waits
+/// for the session behind a look that writes nothing; nothing in a form where such a publish finds
+/// a face's own send place held, or where no other thread sends.
+#[cfg(wz_one_lock)]
+pub(super) type SendMarks<'a> = &'a portable_atomic::AtomicU64;
+
+/// See the one-lock form's: nothing to mark.
+#[cfg(not(wz_one_lock))]
+pub(super) type SendMarks<'a> = core::marker::PhantomData<&'a ()>;
+
+/// A send made now in the one-lock form, marked as a send on the face at place `at` while it is
+/// made ([`SendMarks`]); what looks at the link first (`SendTo::owed_on`) is marked only once it
+/// writes, its look left as the step it is.
+#[cfg(wz_one_lock)]
+struct Marked<'s, C: ClockSource + 'static, D: ?Sized + DynSink> {
+    send: &'s dyn SendTo<C, D>,
+    marks: SendMarks<'s>,
+    at: usize,
+}
+
+#[cfg(wz_one_lock)]
+impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for Marked<'_, C, D> {
+    fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
+        #[cfg(feature = "lease-beside-read")]
+        if !self.send.owed_on(actions) {
+            return true;
+        }
+        let _sending = super::SendingOn::enter(
+            self.marks,
+            wz_session_core::face_send::Holder::Sending(wz_session_core::face_send::mark_of_place(
+                self.at,
+            )),
+        );
+        self.send.send_to(actions)
+    }
+}
+
+/// Mark a send on the row at place `at` for as long as the answer lives ([`SendMarks`]): a
+/// group's, told now in the one-lock form.
+#[cfg(all(wz_one_lock, feature = "group"))]
+fn marking(marks: SendMarks<'_>, at: usize) -> super::SendingOn<'_> {
+    super::SendingOn::enter(
+        marks,
+        wz_session_core::face_send::Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
+    )
 }
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink, F: Fn(&LinkActions<C, D>) -> bool> SendTo<C, D>
@@ -2281,16 +2344,24 @@ pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi
     /// alone.
     #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
     tells: bool,
+    /// What each send made now marks the session's holder with ([`SendMarks`]); none for legs
+    /// that tell nothing.
+    #[cfg(wz_one_lock)]
+    marks: Option<SendMarks<'a>>,
 }
 
 impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     Legs<'a, C, L, Abi>
 {
-    /// Sends made now, through `tx`, the operation's own message being `own`.
+    /// Sends made now, through `tx`, the operation's own message being `own`, each marked with
+    /// `marks` while it is made.
     pub(super) fn now(
         tx: super::LinkTxOf<'a, C, L>,
         own: Option<&'a dyn SendTo<C, SinkOf<L>>>,
+        marks: SendMarks<'a>,
     ) -> Self {
+        #[cfg(not(wz_one_lock))]
+        let _ = marks;
         Self {
             tx,
             abi: core::marker::PhantomData,
@@ -2299,6 +2370,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             own,
             #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
             tells: true,
+            #[cfg(wz_one_lock)]
+            marks: Some(marks),
         }
     }
 
@@ -2317,6 +2390,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             own: None,
             #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
             tells: false,
+            #[cfg(wz_one_lock)]
+            marks: None,
         }
     }
 
@@ -2352,6 +2427,20 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         }
         let _ = entry;
         let own = self.own?;
+        #[cfg(wz_one_lock)]
+        let took = match self.marks {
+            Some(marks) => super::send_through(
+                wire,
+                self.tx,
+                &Marked {
+                    send: own,
+                    marks,
+                    at,
+                },
+            ),
+            None => super::send_through(wire, self.tx, own),
+        }?;
+        #[cfg(not(wz_one_lock))]
         let took = super::send_through(wire, self.tx, own)?;
         own.told(at, took);
         Some(took)
@@ -2385,6 +2474,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             return;
         }
         let _ = (row, entry);
+        #[cfg(wz_one_lock)]
+        let _sending = self.marks.map(|marks| marking(marks, group.at()));
         super::through_group::<L, C, Abi>(group, self.tx, |push| group.tell(push, delta));
     }
 
@@ -2407,6 +2498,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         let Some(own) = self.own else {
             return;
         };
+        #[cfg(wz_one_lock)]
+        let _sending = self.marks.map(|marks| marking(marks, group.at()));
         super::through_group::<L, C, Abi>(group, self.tx, |push| own.answer_group(push));
     }
 
@@ -2487,6 +2580,18 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             return Some(true);
         }
         let _ = (at, row, entry);
+        #[cfg(wz_one_lock)]
+        if let Some(marks) = self.marks {
+            return super::send_through(
+                wire,
+                self.tx,
+                &Marked {
+                    send: delta,
+                    marks,
+                    at,
+                },
+            );
+        }
         super::send_through(wire, self.tx, delta)
     }
 }

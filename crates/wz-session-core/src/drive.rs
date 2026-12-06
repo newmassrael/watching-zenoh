@@ -3517,6 +3517,37 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
         })
 }
 
+/// Whether a judge of `actions`' link at `now_ms` ([`check_keepalive_deadline`]) would send a
+/// KeepAlive, read without ending the tick: the link's tick ran out with the line silent in it,
+/// or its companion's deadline passed. What a judge on a thread beside the link's senders asks
+/// before it takes what they hold to write, as zenoh-pico's keep-alive task reads whether its
+/// transport transmitted before it takes the transmit lock
+/// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (!ztu->_common._transmitted) {`).
+/// A frame sent between the ask and the judge leaves the judge sending none.
+#[cfg(feature = "transport-keepalive")]
+pub fn keepalive_owed<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    now_ms: u64,
+) -> bool {
+    let Some(deadlines) = keepalive_deadlines(actions) else {
+        return false;
+    };
+    if !actions.link.tx.transport_available.is_open() {
+        return false;
+    }
+    let due = |deadline: Option<u64>| deadline.is_some_and(|at| now_ms >= at);
+    #[cfg(feature = "link-wire-reports")]
+    if due(deadlines.companion) {
+        return true;
+    }
+    due(deadlines.link)
+        && !actions
+            .link
+            .tx
+            .spoke
+            .load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// Judge the keepalive of `actions`' link at `now_ms` by the deadlines a reader of its stamps
 /// found ([`keepalive_deadlines`]): what [`check_keepalive_deadline`] does once the worker runs,
 /// for a driver that read the deadlines to know whether to wake.
