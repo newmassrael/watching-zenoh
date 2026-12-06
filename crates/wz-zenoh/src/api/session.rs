@@ -6567,6 +6567,7 @@ mod tests {
     /// A peer that names its region, one that keeps its south apart by the region names of its
     /// remotes, and one that scouts on a group of its own, each open (the keys of upstream's
     /// regions tests, which stated them together).
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_peer_that_names_its_region_and_partitions_its_south_opens() {
         open(peer_with("region_name", r#""main""#))
@@ -6764,6 +6765,7 @@ mod tests {
     /// The first three nodes of upstream's second regions scenario: peers of one region on a
     /// group of their own each, the second and third told where the earlier ones listen.
     #[cfg(feature = "unstable")]
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn peers_of_one_region_on_groups_of_their_own_open_one_after_another() {
         let node = |id: &str, group: &str, connect: &[String]| {
@@ -7619,6 +7621,8 @@ mod tests {
     /// The dialler is then closed inside `closer`, and upstream's `close session` event, which
     /// the close emits on the thread the facade moves it to, is inside `closer` exactly when the
     /// feature is on.
+    // The tokio engine's faces; the cooperative engine's threads are `span_witness`'s.
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn the_faces_of_a_session_opened_in_a_span_run_in_it_exactly_when_the_feature_is_on() {
         use super::span_witness::{
@@ -10328,6 +10332,9 @@ mod tests {
 
         /// Decision D4, the half that waits for a get: a callback may ask a get and wait for its
         /// replies, in a subscriber's, in a queryable's and in the callback of a get.
+        // The cooperative engine refuses a blocking wait inside its callback by name instead
+        // (`coop_engine::tests::a_blocking_wait_inside_a_callback_is_refused_by_name`).
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_callback_may_ask_a_get_and_wait_for_its_replies() {
             let session = open(peer("a1b2d8")).wait().expect("opens");
@@ -10390,6 +10397,7 @@ mod tests {
 
         /// Whether the engine still holds the querier `id`: a filter it holds says nothing matches
         /// when no queryable does, and one it does not hold says nothing.
+        #[cfg(feature = "engine-tokio")]
         fn held(session: &Session, id: Id) -> bool {
             session.0.engine.write_filter_active(id)
         }
@@ -10493,7 +10501,11 @@ mod tests {
                 .declare_querier("demo/lonely")
                 .wait()
                 .expect("declares");
+            // The tokio engine holds a querier as a write filter; the cooperative one holds
+            // nothing for it and reads its matching off the queryables it hears.
+            #[cfg(feature = "engine-tokio")]
             let lonely_id = lonely.id;
+            #[cfg(feature = "engine-tokio")]
             assert!(held(&session, lonely_id), "the engine holds the querier");
             let replies = querier.get().wait().expect("asks");
             asked
@@ -10505,6 +10517,7 @@ mod tests {
             assert_eq!(session.0.queriers().len(), 1);
             lonely.undeclare().wait().expect("undeclares");
             assert!(session.0.queriers().is_empty());
+            #[cfg(feature = "engine-tokio")]
             assert!(
                 !held(&session, lonely_id),
                 "the engine let go of the querier"
@@ -13960,6 +13973,7 @@ mod tests {
 
     /// A router node as a session: it listens and is dialled, a peer sees it by its role, and what
     /// it does not carry yet fails by name and not by silence.
+    #[cfg(feature = "engine-tokio")]
     mod router_session {
         use super::*;
 
@@ -13981,7 +13995,6 @@ mod tests {
         /// own region alone: two peers of one region find each other, and a peer of the other
         /// stays linked to the router only (upstream's `regions_gossip`, in small).
         #[cfg(feature = "unstable")]
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_router_that_partitions_its_south_keeps_the_regions_of_its_peers_apart() {
             let port = unautoselected_port();
@@ -14343,7 +14356,6 @@ mod tests {
 
         /// A router whose own session has a namespace names its keys relative to it: a peer
         /// that names them in full is heard under it, and hears what the router puts under it.
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn the_session_of_a_router_with_a_namespace_names_its_keys_relative_to_it() {
             use std::sync::mpsc;
@@ -14737,7 +14749,6 @@ mod tests {
         /// router it is linked to: another node that joins meanwhile is linked, and a subscriber
         /// of the tokens is told of the churn.
         #[cfg(feature = "unstable")]
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_router_keeps_serving_while_a_client_churns_tokens() {
             use std::time::{Duration, Instant};
@@ -14812,7 +14823,6 @@ mod tests {
         /// Two peers that reach each other only through the router both dial exchange
         /// publications through it, whichever of the three opens first.
         #[cfg(feature = "unstable")]
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn two_peers_of_one_router_exchange_publications_through_it() {
             use std::time::{Duration, Instant};
@@ -14957,7 +14967,6 @@ mod tests {
         /// there and before anything answers, still gets its answers when they come: the loop of
         /// upstream's Get task, on a runtime of nine workers.
         #[cfg(feature = "unstable")]
-        #[cfg(feature = "engine-tokio")]
         #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
         async fn an_asker_that_began_before_the_router_and_the_queryable_is_answered() {
             use std::time::{Duration, Instant};
@@ -15036,7 +15045,6 @@ mod tests {
         /// with the subscriber a peer and a client: a publisher that puts without a pause, as
         /// upstream's does, is heard fifty times in ten seconds by a subscriber that comes after it.
         #[cfg(feature = "unstable")]
-        #[cfg(feature = "engine-tokio")]
         #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
         async fn a_publisher_is_heard_fifty_times_in_every_start_order() {
             use std::time::{Duration, Instant};
@@ -15159,7 +15167,6 @@ mod tests {
         /// for ever, and with it the asker, which never asks again. Asking without a pause is what
         /// makes the instant likely (it failed in about half the runs).
         #[cfg(feature = "unstable")]
-        #[cfg(feature = "engine-tokio")]
         #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
         async fn peers_of_a_router_are_answered_fifty_times_in_every_start_order() {
             use std::time::{Duration, Instant};
@@ -15307,7 +15314,6 @@ mod tests {
         /// A queryable declared by a peer before its router exists is answering once the router
         /// is there and the peer has dialed it again.
         #[cfg(feature = "unstable")]
-        #[cfg(feature = "engine-tokio")]
         #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
         async fn a_queryable_declared_before_its_router_exists_answers_when_the_link_comes() {
             use std::time::{Duration, Instant};
@@ -15378,7 +15384,6 @@ mod tests {
         /// With `scouting/gossip/multihop` on every node, a peer hears of the peers two links away:
         /// peer 3 dials peer 2, which dials the router, which holds peer 1.
         #[cfg(feature = "unstable")]
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn with_multihop_a_peer_hears_of_the_peer_two_links_away() {
             use std::time::{Duration, Instant};
@@ -15480,7 +15485,6 @@ mod tests {
         /// away. It is upstream's `gossip_regression_1`: peer 3 dials peer 2, which dials the
         /// router, which holds peer 1, and none of them dials another.
         #[cfg(feature = "unstable")]
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn without_multihop_a_peer_knows_no_peer_past_its_next_hop() {
             use std::time::{Duration, Instant};
@@ -15589,7 +15593,6 @@ mod tests {
         /// between each, and the first reply to the wildcard query read. Its subject is the same as
         /// that of the test above.
         #[cfg(feature = "unstable")]
-        #[cfg(feature = "engine-tokio")]
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_peer_of_a_peer_of_a_router_knows_no_peer_as_upstream_asks() {
             use std::time::Duration;
@@ -15693,7 +15696,6 @@ mod tests {
         /// not after, and the successor routes toward a router that dialed it. The read of
         /// upstream's own adminspace test, without the multicast group and the plugins.
         #[cfg(feature = "unstable")]
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_router_node_answers_its_admin_space() {
             use std::time::{Duration, Instant};
@@ -15838,7 +15840,6 @@ mod tests {
         /// client that leaves the admin space off answers nothing, as upstream's default
         /// (`adminspace.enabled: false`) does. A client of this crate is the registry of faces, so
         /// this is the host of that engine.
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_client_answers_its_admin_space_through_its_router() {
             use std::time::{Duration, Instant};
@@ -15931,7 +15932,6 @@ mod tests {
         /// has taken them all. The other thread stages them as fast as it can, so how long that
         /// leg takes is how far the router has fallen behind the declarer, which is a race between
         /// two threads and no part of the order of the two locks this test is about.
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_clients_own_admin_get_ends_while_entities_are_declared_beside_it() {
             use std::sync::atomic::{AtomicBool, Ordering};
@@ -16075,7 +16075,6 @@ mod tests {
         /// A peer that runs as a node roots its admin space at `peer`, its own mode, and answers
         /// none of the router-tier legs, as upstream's peer reads no router hat. Until the role
         /// was read off the mode, every node answered under `router` whatever it was opened as.
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_peer_node_answers_its_admin_space_under_its_own_role() {
             let port = unautoselected_port();
@@ -16116,7 +16115,6 @@ mod tests {
         /// a peer that listens on that locator joins the same group, and what the router says is
         /// the group it forwards into.
         #[cfg(feature = "unstable")]
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_router_node_listens_on_a_multicast_group() {
             let router = open(
@@ -16172,7 +16170,6 @@ mod tests {
         /// link is up what a client of the dialing router subscribed to reaches a publisher of the
         /// other: the start order of the nodes of a mesh does not matter.
         #[cfg(feature = "unstable")]
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_router_that_dialed_before_its_peer_listened_federates_when_it_does() {
             use std::time::{Duration, Instant};
@@ -16227,7 +16224,6 @@ mod tests {
         /// endpoint) ride the QoS extension of the handshake, and the router that accepts the
         /// link reports them for it; a link that names none reports every priority.
         #[cfg(feature = "unstable")]
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_router_reports_the_band_and_the_class_a_dialing_side_named_for_its_link() {
             use std::time::{Duration, Instant};
@@ -16293,7 +16289,6 @@ mod tests {
         /// grants the permission, by a key whose zid and role may be wildcards, and a delete
         /// removes what a put wrote; a node that grants no write permission is not changed.
         #[cfg(feature = "unstable")]
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn the_config_of_a_node_is_written_through_its_admin_space() {
             use std::time::{Duration, Instant};
