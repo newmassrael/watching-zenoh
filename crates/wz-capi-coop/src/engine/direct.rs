@@ -6394,6 +6394,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 held,
                 entry: Some(owned.on),
                 quiet: false,
+                was_ownable: true,
             };
             if claims.push(claim).is_err() {
                 pending = true;
