@@ -1905,9 +1905,10 @@ fn a_matching_verdict_is_recorded_through_shared_tables() {
 
 /// A listener's callback is handed each verdict it is owed once, is owed nothing for a change
 /// undone before it was handed, and stays owed while a call of it runs, so two calls of one
-/// listener never overlap. Turned red by a walk that hands a verdict twice, that hands a change
-/// undone before it was handed, or that begins a call beside one that runs (`take_owed_matching`
-/// reading no `running`).
+/// listener never overlap. Its verdict is taken by the one pin of the one table of entities, one
+/// listener a pin. Turned red by a walk that hands a verdict twice (`PinReach::took` recording no
+/// `told`), that hands a change undone before it was handed, or that begins a call beside one
+/// that runs (`SessionTables::owed_status` reading no `running`).
 #[test]
 fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     let mut tables = latched_tables();
@@ -1918,19 +1919,24 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     let listener = tables
         .declare_matching_listener(filter, latched(3))
         .unwrap();
-    let owed = |tables: &LatchedTables| {
-        tables
-            .take_owed_matching(&mut 0)
-            .map(|(handle, matching, call)| {
-                let number = call.call;
-                assert!(
-                    !ended::<CClosure<u32>>(call),
-                    "a standing row is not let go"
-                );
-                (handle, matching, number)
-            })
+    let owed = |tables: &mut LatchedTables| {
+        let mut matching = false;
+        let mut calls = BoundedVec::<_, 8, Static>::new_static();
+        let whole = tables.pin(PinReach::Verdict(&mut matching), &mut calls, |callback| {
+            callback.begin()
+        });
+        assert!(
+            calls
+                .iter()
+                .all(|call| matches!(call, ListenerCall::Matching(_))),
+            "a verdict pins a matching listener alone"
+        );
+        let taken = numbers(&calls);
+        assert_eq!(whole, taken.is_empty(), "one listener a pin");
+        assert!(!end_all(&mut calls), "a standing row is not let go");
+        taken.first().map(|&number| (matching, number))
     };
-    assert_eq!(owed(&tables), None, "nothing moved");
+    assert_eq!(owed(&mut tables), None, "nothing moved");
     let peers = Peers::default();
     peers.declares.set(true);
     assert_eq!(
@@ -1938,17 +1944,17 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
         Some((filter, true))
     );
     let running = begun(&tables, listener).unwrap();
-    assert_eq!(owed(&tables), None, "a call of it runs");
+    assert_eq!(owed(&mut tables), None, "a call of it runs");
     assert!(
         !ended::<CClosure<u32>>(running),
         "a standing row is not let go"
     );
     assert_eq!(
-        owed(&tables),
-        Some((listener, true, 3)),
+        owed(&mut tables),
+        Some((true, 3)),
         "still owed once its call ended"
     );
-    assert_eq!(owed(&tables), None, "handed once");
+    assert_eq!(owed(&mut tables), None, "handed once");
     peers.declares.set(false);
     peers.written.set(1);
     assert_eq!(
@@ -1962,7 +1968,7 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
         Some((filter, true))
     );
     assert_eq!(
-        owed(&tables),
+        owed(&mut tables),
         None,
         "a change undone before it was handed owes nothing"
     );

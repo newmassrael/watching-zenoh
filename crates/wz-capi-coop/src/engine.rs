@@ -5175,7 +5175,7 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
 /// A matching listener's callback as its row of the one table of entities holds it: called where
 /// the row lies, on its latch, as every entity's callback is. A change of the listener's status is
 /// found under the session's lock and owed in the row; the delivery after the lock begins a call
-/// of the callback while none runs (`SessionTables::take_owed_matching`), and the last call of a
+/// of the callback while none runs (`PinReach::Verdict`), and the last call of a
 /// row undeclared meanwhile lets it go (`CoopEngine::entity_call_ended`).
 pub(crate) type ListenerRow<M> = LatchedRow<M, (), ()>;
 

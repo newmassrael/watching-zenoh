@@ -25,6 +25,7 @@
 use super::*;
 use wz_capi_port::EngineCallbacks;
 
+#[cfg(feature = "liveliness")]
 use wz_session_core::bounded::PinRoom;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_subscriber::TokenNews;
@@ -328,19 +329,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Walk::Token(_, None) => return true,
             #[cfg(feature = "queryable")]
             Walk::Query(query, _) => PinReach::Query(query),
-            // One listener a pin, so each call is told the verdict its pin found; the walk ends
-            // once none is owed.
-            Walk::Verdict(matching) => {
-                return match tables(&held.0.session.app).take_owed_matching(&mut 0) {
-                    Some((_, now, call)) => {
-                        *matching = now;
-                        let kept = calls.put(ListenerCall::Matching(call)).is_ok();
-                        debug_assert!(kept, "every pin of a verdict finds its room emptied");
-                        false
-                    }
-                    None => true,
-                };
-            }
+            Walk::Verdict(matching) => PinReach::Verdict(matching),
         };
         // One pin for every record, so the one body begins every kind's call.
         tables_mut(&mut held.0.session.app).pin(reach, calls, |callback| {
