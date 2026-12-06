@@ -8429,8 +8429,8 @@ fn a_closed_key_set_drops_from_the_pinned_walk_what_the_peers_row_does_not_allow
 /// on a key a subscriber and a queryable both declare pins the subscriber alone, and a peer
 /// token's fan the liveliness subscriber alone, though each other row's pattern meets the key and
 /// its origin admits the record. The CONTROL is every kind's row standing in the one table.
-/// Turned red by a pin that matches a row by its pattern alone (`KindFacts::record` unread in
-/// `SessionTables::pin`).
+/// Turned red by a reach that matches a row by its pattern alone (`handed` dropped from the arm
+/// of `fan_reaches` that reads `KindRecord::Sample`).
 #[test]
 fn one_pin_takes_the_rows_of_its_records_kind_alone() {
     use crate::row_callback::ListenerKind;

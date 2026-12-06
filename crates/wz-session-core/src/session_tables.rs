@@ -6308,7 +6308,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !self.reach_admitted(&mut reach) {
             return true;
         }
-        let record = reach.record();
         let mut cursor = reach.next();
         loop {
             let place = cursor;
@@ -6316,7 +6315,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 reach.resume_at(cursor);
                 return true;
             };
-            if row.callback.kind().facts().record != record || !reach.reaches(row) {
+            if !reach.reaches(row) {
                 continue;
             }
             if calls.room_left() == 0 {
@@ -7385,23 +7384,42 @@ enum FanReach {
     Tokens { historical: bool },
 }
 
-/// Whether `fan` reaches `row`, a row of the kind its record is handed to: matched by the rule
-/// every walk of that kind keeps (`row_reaches` for a message, `token_reaches` for a peer token).
-fn fan_reaches<Key: KeyBacking, Cb>(fan: &PinnedFanOut<'_>, row: &SubscriberRow<Key, Cb>) -> bool {
+/// Whether `row` is of a kind whose calls are handed `record` ([`KindFacts::record`]). Each
+/// reach asks it in the arm that names its record, not once before the walk: a record read ahead
+/// of the walk is a loop invariant the walk would be compiled again for, once per record.
+fn handed<Key: KeyBacking, S, L, T, Q, M>(
+    row: &SubscriberRow<Key, Listener<S, L, T, Q, M>>,
+    record: KindRecord,
+) -> bool {
+    row.callback.kind().facts().record == record
+}
+
+/// Whether `fan` reaches `row`: a row of the kind its record is handed to ([`handed`]), matched
+/// by the rule every walk of that kind keeps (`row_reaches` for a message, `token_reaches` for a
+/// peer token).
+fn fan_reaches<Key: KeyBacking, S, L, T, Q, M>(
+    fan: &PinnedFanOut<'_>,
+    row: &SubscriberRow<Key, Listener<S, L, T, Q, M>>,
+) -> bool {
     match fan.reach {
-        FanReach::Samples { remote, facts } => row_reaches(
-            &RowRef {
-                pattern: text(&row.key.key),
-                facts: row.facts,
-                origin: row.origin,
-                links: row.links,
-            },
-            fan.key,
-            facts,
-            HeardFrom::remote_through(remote, fan.face),
-        ),
+        FanReach::Samples { remote, facts } => {
+            handed(row, KindRecord::Sample)
+                && row_reaches(
+                    &RowRef {
+                        pattern: text(&row.key.key),
+                        facts: row.facts,
+                        origin: row.origin,
+                        links: row.links,
+                    },
+                    fan.key,
+                    facts,
+                    HeardFrom::remote_through(remote, fan.face),
+                )
+        }
         FanReach::Tokens { historical } => {
-            row.links.admits(fan.face) && token_reaches(row, fan.key, historical)
+            handed(row, KindRecord::Token)
+                && row.links.admits(fan.face)
+                && token_reaches(row, fan.key, historical)
         }
     }
 }
@@ -7419,18 +7437,6 @@ pub enum PinReach<'w, 'k> {
 }
 
 impl PinReach<'_, '_> {
-    /// The record the walk's rows are handed: a fan's message or token, or a query.
-    fn record(&self) -> KindRecord {
-        match self {
-            Self::Fan(fan) => match fan.reach {
-                FanReach::Samples { .. } => KindRecord::Sample,
-                FanReach::Tokens { .. } => KindRecord::Token,
-            },
-            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-            Self::Query(_) => KindRecord::Query,
-        }
-    }
-
     /// The place the next row is looked for from.
     fn next(&self) -> usize {
         match self {
@@ -7449,12 +7455,18 @@ impl PinReach<'_, '_> {
         }
     }
 
-    /// Whether the walk reaches `row`, a row of the kind its record is handed to.
-    fn reaches<Key: KeyBacking, Cb>(&self, row: &SubscriberRow<Key, Cb>) -> bool {
+    /// Whether the walk reaches `row`: a row of the kind its record is handed to ([`handed`]),
+    /// matched by its record's rule.
+    fn reaches<Key: KeyBacking, S, L, T, Q, M>(
+        &self,
+        row: &SubscriberRow<Key, Listener<S, L, T, Q, M>>,
+    ) -> bool {
         match self {
             Self::Fan(fan) => fan_reaches(fan, row),
             #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-            Self::Query(query) => query.reaches(queryable_ref(row)),
+            Self::Query(query) => {
+                handed(row, KindRecord::Query) && query.reaches(queryable_ref(row))
+            }
         }
     }
 }
