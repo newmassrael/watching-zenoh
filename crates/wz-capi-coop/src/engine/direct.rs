@@ -3108,49 +3108,52 @@ struct LinkCells<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     _held: Option<LinkCellOf<L>>,
 }
 
-/// The actions of a link placed in a face's row, with the two halves they hold.
+/// The actions of a link placed in a face's row, with the link's state they hold.
 type RowActions<L, C, Abi> = wz_runtime_coop::transport::ActionsCellOf<Face<C, L, Abi>>;
 
-/// The place in a face's row its link's actions lie in while the link is placed: written by the
-/// placing (`CoopEngine::place_link_session`, `PumpPlace::actions`) and dropped by the parts
-/// that hold the link's wire as they go (`PlacedActions`). Every other holder of the actions (the
-/// pump and its binding, the records, the wire, the record's count) reaches them by a reference
-/// that counts nothing (`CoopActions`), let go of before the parts are.
-struct ActionsRoom<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
-    core::cell::UnsafeCell<MaybeUninit<RowActions<L, C, Abi>>>,
-);
+/// The session's kernel the actions of a face's link hold, in the face's row apart from them.
+type RowCore<L, C, Abi> = wz_runtime_coop::transport::SessionCoreOf<Face<C, L, Abi>>;
 
-// SAFETY: the room holds a value only from a placing to the drop of the parts made with it, and is
-// reached only through the references the placing made on the actions, held under the holds a
-// counted cell's handles on them were held under (the face's read slot, its send place, the
-// session's lock); the actions are of the session's lock kind (`SessionLock`), as they were in
-// their cell of the session's table, which every thread that holds one of those reached.
-unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Send
-    for ActionsRoom<L, C, Abi>
-{
-}
+/// A place in a face's row that a value of its link's session lies in while the link is placed:
+/// the link's actions (`RowActions`) or the session's kernel they hold (`RowCore`). Written by the
+/// placing (`CoopEngine::place_link_session`, `PumpPlace::actions`, `PumpPlace::core`) and
+/// dropped by the parts that hold the link's wire as they go (`PlacedActions`). Every other holder
+/// of the actions (the pump and its binding, the records, the wire, the record's count) reaches
+/// them, and the kernel through them, by a reference that counts nothing (`CoopActions`), let go
+/// of before the parts are.
+struct RowRoom<V>(core::cell::UnsafeCell<MaybeUninit<V>>);
+
+// SAFETY: a room of a face's row holds a link's actions or the kernel they hold, only from a
+// placing to the drop of the parts made with it, and is reached only through the references the
+// placing made on the actions, held under the holds a counted cell's handles on them were held
+// under (the face's read slot, its send place, the session's lock); the actions and the kernel
+// are of the session's lock kind (`SessionLock`), as they were in their cell of the session's
+// table, which every thread that holds one of those reached.
+unsafe impl<V> Send for RowRoom<V> {}
 // SAFETY: as `Send`.
-unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Sync
-    for ActionsRoom<L, C, Abi>
-{
-}
+unsafe impl<V> Sync for RowRoom<V> {}
 
-impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
-    ActionsRoom<L, C, Abi>
-{
-    /// The place the actions are written in.
-    fn place(&self) -> NonNull<RowActions<L, C, Abi>> {
+impl<V> RowRoom<V> {
+    /// A room that holds nothing.
+    fn empty() -> Self {
+        Self(core::cell::UnsafeCell::new(MaybeUninit::uninit()))
+    }
+
+    /// The place the value is written in.
+    fn place(&self) -> NonNull<V> {
         // SAFETY: a cell's pointer is never null.
-        unsafe { NonNull::new_unchecked(self.0.get().cast::<RowActions<L, C, Abi>>()) }
+        unsafe { NonNull::new_unchecked(self.0.get().cast::<V>()) }
     }
 }
 
-/// The parts' hold of the actions their link placed in the face's row: dropped there as the parts
-/// are, on whichever thread drops them, and, with `threads`, the row's word that says they are
+/// The parts' hold of the actions their link placed in the face's row, and of the session's kernel
+/// they hold: dropped there as the parts are, the actions first, on whichever thread drops them,
+/// and, with `threads`, the row's word that says they are
 /// placed (`DirectFace::actions_placed`) cleared after them, which a placement holds to be clear
 /// once it let the last link's parts go under its hold of the place.
 struct PlacedActions<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     actions: NonNull<RowActions<L, C, Abi>>,
+    core: NonNull<RowCore<L, C, Abi>>,
     #[cfg(feature = "threads")]
     word: NonNull<AtomicBool>,
 }
@@ -3165,6 +3168,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face.actions_placed.store(true, Ordering::Release);
         Self {
             actions: face.actions.place(),
+            core: face.core.place(),
             #[cfg(feature = "threads")]
             word: NonNull::from(&face.actions_placed),
         }
@@ -3175,12 +3179,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
     for PlacedActions<L, C, Abi>
 {
     fn drop(&mut self) {
-        // SAFETY: the room lies in the face's row, where it stays for the engine's life
-        // (`DirectFace::init_at`), and holds the actions the placing wrote, which nothing but
-        // this hold drops; the parts' wire, the one holder of a reference to them left, went
-        // before this (`DirectParts`' fields), the pump and the records before the parts
-        // (`DirectFace::drop_link`), and the record's count before the link was let go of.
-        unsafe { core::ptr::drop_in_place(self.actions.as_ptr()) };
+        // SAFETY: the rooms lie in the face's row, where they stay for the engine's life
+        // (`DirectFace::init_at`), and hold the actions and the kernel the placing wrote, which
+        // nothing but this hold drops; the parts' wire, the one holder of a reference to them
+        // left, went before this (`DirectParts`' fields), the pump and the records before the
+        // parts (`DirectFace::drop_link`), and the record's count before the link was let go of.
+        // The actions go before the kernel they hold a reference to.
+        unsafe {
+            core::ptr::drop_in_place(self.actions.as_ptr());
+            core::ptr::drop_in_place(self.core.as_ptr());
+        }
         // SAFETY: the word lies in the same row, written through shared references alone.
         #[cfg(feature = "threads")]
         unsafe { self.word.as_ref() }.store(false, Ordering::Release);
@@ -3732,10 +3740,13 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// row's alignment leaves.
     #[cfg(feature = "threads")]
     places_first: AtomicBool,
-    /// Where the actions of the link placed in the row lie, with the two halves they hold, from
+    /// Where the actions of the link placed in the row lie, with the link's state they hold, from
     /// its placing until the parts that hold its wire go (`PlacedActions`): the row holds them,
     /// so a link made after the open takes no cell of the session's table for them.
-    actions: ActionsRoom<L, C, Abi>,
+    actions: RowRoom<RowActions<L, C, Abi>>,
+    /// Where the session's kernel the actions hold lies, for as long as they do: the face's, apart
+    /// from the cell of the link's actions, so a second link to the face can be bound to it.
+    core: RowRoom<RowCore<L, C, Abi>>,
     /// The number of the last take of a publish that found the face's link up
     /// (`CoopEngine::mark_faces_up`), and zero from the moment the face's place is given a link:
     /// a publish sends its leg to the face only while this is its own take's number or a later
@@ -4004,9 +4015,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).actions_placed).write(AtomicBool::new(false));
             #[cfg(feature = "threads")]
             addr_of_mut!((*at).places_first).write(AtomicBool::new(false));
-            addr_of_mut!((*at).actions).write(ActionsRoom(core::cell::UnsafeCell::new(
-                MaybeUninit::uninit(),
-            )));
+            addr_of_mut!((*at).actions).write(RowRoom::empty());
+            addr_of_mut!((*at).core).write(RowRoom::empty());
             // The dial role's row holds its face for the table's life; a row past it holds none
             // and rests from its making.
             addr_of_mut!((*at).read).write(ReadHalf {
@@ -4131,6 +4141,7 @@ fn print_the_fields_of_a_face_row() {
         ("site (send part)", offset_of!(Row, site)),
         ("end", offset_of!(Row, end)),
         ("actions", offset_of!(Row, actions)),
+        ("core", offset_of!(Row, core)),
         ("read", offset_of!(Row, read)),
         ("gate", offset_of!(Row, gate)),
     ];
@@ -8609,9 +8620,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // Every send of the link's session resolves it through the face's gate, which the
                 // drop of the last link retired.
                 gate: &face.gate.0,
-                // The room holds no actions: the last link's went with its parts, dropped by the
-                // drop of the link above or, owed, before this placing was made.
+                // The rooms hold no actions and no kernel: the last link's went with its parts,
+                // dropped by the drop of the link above or, owed, before this placing was made.
                 actions: face.actions.place(),
+                core: face.core.place(),
             },
         )?;
         let PlacedWire {

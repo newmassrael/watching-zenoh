@@ -8004,7 +8004,7 @@ fn leg_outcome(result: Result<(), SendWireError>) -> Result<usize, FanoutError> 
 
 /// The bytes of each link's driver's cell a session lays out: the one part of a link a cell
 /// holds, whatever the clock and the sink. The link is its own gate (`LinkCalls::gate`), placed in
-/// no cell, and its actions lie in the face's row (`direct::ActionsRoom`).
+/// no cell, and its actions lie in the face's row (`direct::RowRoom`).
 #[cfg(not(wz_on_use))]
 pub(crate) fn link_cells<L: CoopLinks>(links: &L) -> usize {
     links.link_cell_bytes()
