@@ -156,9 +156,9 @@ access-qos-overwrite = [
 # The end-marker of a query, which the access-control enforcer's tests send.
 codec-response-final = ["wz-session-core?/codec-response-final"]
 
-# The standard library, which the router needs (its threads and its clock); no preset without an
-# operating system names it.
-std = []
+# The standard library, which the router needs (its threads and its clock), and the host's locks
+# as a router's engine (`host_router`); no preset without an operating system names it.
+std = ["dep:parking_lot"]
 # The router: its tables, its routes and its egress (`router_forward`), over a face and locks an
 # engine names. It needs `std`.
 router = [
@@ -234,13 +234,13 @@ getrandom = { version = "0.2", optional = true }
 arc-swap = { version = "1.7", optional = true }
 # The router's routing lines as tracing events (`tracing-spans`).
 tracing = { version = "0.1.41", optional = true }
+# The reader-writer lock of the host's router family (`std`, `host_router`), whose read is
+# taken again while a writer waits.
+parking_lot = { version = "0.12", default-features = false, optional = true }
 
 [dev-dependencies]
 # The shared-memory chunks the router's tests relay.
 wz-shm-host = { path = "../wz-shm-host" }
-# The reader-writer lock of the engine the router's tests run it on, whose read may be taken again
-# while a writer waits.
-parking_lot = { version = "0.12", default-features = false }
 # The sessions the router's tests hand it as faces: a session of an engine's default set, which
 # opens, declares, publishes, asks and answers as the tests' peers do, and holds the router to
 # what an engine's sessions send it. `secure-channel` stands in for the proving channel the

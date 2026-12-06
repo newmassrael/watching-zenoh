@@ -954,8 +954,9 @@ files::decl_watch_doors::"
     "wz-link-cause|hook|std|"
     # The router's tables (`wz-router-core`'s `routing-peer`) and a peer's gossip (its `gossip`):
     # every table module, the gossip core and their unit tests, which a build without the features
-    # compiles none of. The whole crate.
-    "wz-router-core|hook|routing-peer,gossip|"
+    # compiles none of, over the host's locks (`std`'s `host_router`, whose own tests it runs
+    # too). The whole crate.
+    "wz-router-core|hook|routing-peer,gossip,std|"
     # The router itself (`router`, its tables, routes and egress over the test engine) with every
     # part an engine's features turn on in it: its unit tests, which no build without `router`
     # compiles. `lane`, as the engine's wide leg is: hundreds of tests, not one module. The whole

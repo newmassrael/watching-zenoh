@@ -113,6 +113,11 @@ pub mod router_engine;
 #[cfg(feature = "routing-peer")]
 pub mod router_inbound;
 
+// A host's locks, wake and dial queue as a router's engine, which a host engine runs the router
+// over, naming only what is its own.
+#[cfg(all(feature = "std", feature = "routing-peer"))]
+pub mod host_router;
+
 // The router itself: its tables, its routes and its egress, over a face and locks an engine names.
 // It needs `std` (its threads and clock), which the `router` feature turns on.
 #[cfg(feature = "router")]
