@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-storage-host -- a storage hosted on a session of wz's Rust API.
+#
+# The storage service is wz-storage's, written once over its `StorageHost` seam. This crate is the
+# seam's implementation for the Rust API's `Session`, so a program on that API (on whichever engine
+# it opened its session) hosts a storage as upstream's storage manager does on upstream's session.
+#
+# It is a crate of its own, beside wz-rest and at the same layer, for two reasons. wz-storage cannot
+# name the API: the API's cooperative engine reaches the storage plane through its admin space
+# (zenoh -> wz-capi-coop -> wz-admin -> wz-storage), so a dependency of wz-storage on zenoh closes a
+# cycle. And the API cannot carry it: the zenoh family's crates carry upstream's names and nothing
+# wz-only (C10, crates/wz/src/lib.rs).
+
+[package]
+name = "wz-storage-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "A wz storage hosted on a session of wz's Rust API, over wz-storage's StorageHost seam."
+
+[dependencies]
+# The session the storage is hosted on: wz's Rust API, the crate named `zenoh` in this workspace. The
+# host is handed a session and opens none, so it names no engine and no transport: the program that
+# opens the session chooses them on its own dependency.
+zenoh = { path = "../wz-zenoh", default-features = false }
+# The API's encoding, read as the id and the schema's bytes it is on the wire (a schema that is not
+# UTF-8 crosses unchanged), and the bytes a schema is held in.
+zenoh-protocol = { path = "../wz-zenoh-protocol" }
+zenoh-buffers = { path = "../wz-zenoh-buffers" }
+# The service, its seam and the stored data.
+wz-storage = { path = "../wz-storage" }
+# The lock the storage's data is shared under is the host's: wz-storage leaves the choice to the
+# build, and a session of the Rust API runs on a host.
+wz-platform = { path = "../wz-platform" }
+# The record a capture is handed, the view of a query and the sink its replies go to. The default
+# features carry the wildcard matcher, which a storage answering `demo/**` needs.
+wz-session-core = { path = "../wz-session-core" }
+
+[dev-dependencies]
+# The sessions a test opens run on the cooperative engine and listen on the loopback.
+zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-coop", "transport_tcp"] }
+
+[lints]
+workspace = true

@@ -4844,6 +4844,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-storage-host"
+version = "0.1.0"
+dependencies = [
+ "wz-platform",
+ "wz-session-core",
+ "wz-storage",
+ "zenoh",
+ "zenoh-buffers",
+ "zenoh-protocol",
+]
+
+[[package]]
 name = "wz-switchboard-codegen"
 version = "0.1.0"
 dependencies = [
