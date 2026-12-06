@@ -648,7 +648,7 @@ pub(super) struct RowCells {
     /// taken once by the face (`GroupFace::take_outcome`): `None` while it
     /// runs, and once read. Kept across the leave of the session's run, which comes before the end
     /// is read, and holding a join of the group off until it is (`GroupPlace::vacant`).
-    ended: RefCell<Option<MulticastOutcome>>,
+    ended: Cell<Option<MulticastOutcome>>,
     /// The word of the group's row the session holds its due in, as the read slot that steps it
     /// lends it to the join it seats (`GroupPump::lend_to_face`); `None` before the seat.
     row_due: Cell<Option<RowDue>>,
@@ -664,7 +664,7 @@ pub(super) struct RowCells {
     /// The Interest of a member whose answer the group's socket refused, kept to be answered again
     /// whole by the row's next walk ([`GroupNotes::answer_owed`]): one at most. Reached by the
     /// holder of the group's read slot alone, as every answer is written by it.
-    owed: RefCell<Option<OwedAsk>>,
+    owed: Cell<Option<OwedAsk>>,
     /// Whether [`Self::owed`] holds an ask, read with no hold by the group's due.
     answer_owed: AtomicBool,
     /// The spacing of the transport messages the session receives (`resource-snapshot`), retired
@@ -683,12 +683,12 @@ impl RowCells {
         Self {
             took: Cell::new(false),
             stop: Cell::new(false),
-            ended: RefCell::new(None),
+            ended: Cell::new(None),
             row_due: Cell::new(None),
             gap_lost: RefCell::new(GapLost::new(room)),
             asks_again: Cell::new(false),
             join_asked: AtomicBool::new(false),
-            owed: RefCell::new(None),
+            owed: Cell::new(None),
             answer_owed: AtomicBool::new(false),
             #[cfg(feature = "resource-snapshot")]
             meter: wz_session_core::interval_meter::BuildIntervalMeter::new(),
@@ -701,6 +701,33 @@ impl RowCells {
         self.join_asked.store(true, Ordering::Release);
     }
 
+    /// Whether the group's session ended with an end not read yet. The end is moved out to be
+    /// looked at and back, so the look holds no borrow another reader could find.
+    fn end_written(&self) -> bool {
+        let end = self.ended.take();
+        let written = end.is_some();
+        self.ended.set(end);
+        written
+    }
+
+    /// Keep `outcome` as how the group's session ended, for the face to take once.
+    fn write_end(&self, outcome: MulticastOutcome) {
+        self.ended.set(Some(outcome));
+    }
+
+    /// How the group's session ended, taken: none is kept after it.
+    fn take_end(&self) -> Option<MulticastOutcome> {
+        self.ended.take()
+    }
+
+    /// How the group's session ended, left in place.
+    #[cfg(test)]
+    fn end(&self) -> Option<MulticastOutcome> {
+        let end = self.ended.take();
+        self.ended.set(end.clone());
+        end
+    }
+
     /// Whether a JOIN was asked since the last look; the look answers the ask. The step looks
     /// before each step of the session.
     fn take_join_ask(&self) -> bool {
@@ -710,7 +737,7 @@ impl RowCells {
     /// Keep `ask`, whose answer the group's socket refused, for the row's next walk to answer
     /// again, in the place of any kept before.
     fn owe_answer(&self, ask: OwedAsk) {
-        *self.owed.borrow_mut() = Some(ask);
+        self.owed.set(Some(ask));
         self.answer_owed.store(true, Ordering::Release);
     }
 
@@ -722,7 +749,7 @@ impl RowCells {
     /// The ask whose answer is owed, taken: none is owed after it.
     fn take_owed(&self) -> Option<OwedAsk> {
         self.answer_owed.store(false, Ordering::Release);
-        self.owed.borrow_mut().take()
+        self.owed.take()
     }
 
     /// The meter the transport messages the session receives are spaced on.
@@ -1816,7 +1843,7 @@ impl<
     /// Whether the group's session finished, while its end is still to be read: `None` once it
     /// was.
     fn finished(&self) -> Option<bool> {
-        (!self.end_read).then(|| self.cells().ended.borrow().is_some())
+        (!self.end_read).then(|| self.cells().end_written())
     }
 
     /// How the group's session ended, read once: `None` while it runs, and after it was read.
@@ -1827,7 +1854,7 @@ impl<
             return None;
         }
         self.end_read = true;
-        self.cells().ended.borrow_mut().take()
+        self.cells().take_end()
     }
 
     /// Join the group again at `at_us`, on the session's clock.
@@ -2874,7 +2901,7 @@ impl<T> GroupPlace<T> {
     /// (`GroupPump::let_go`). `None` too while `cells`, the group's row's, hold an end not read
     /// yet, which a join's renewed cells would write over (`GroupFace::take_outcome`).
     fn vacant(&mut self, cells: &RowCells) -> Option<Vacant<'_, T>> {
-        if self.run.is_some() || cells.ended.borrow().is_some() {
+        if self.run.is_some() || cells.end_written() {
             return None;
         }
         Some(Vacant(self))
@@ -2990,7 +3017,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         // changes the table only between two hand-outs (`TableRef::exclusive`).
         let Some(mut dispatcher) = (*table).and_then(|table| unsafe { table.as_ref().handle() })
         else {
-            *run.shared.ended.borrow_mut() = Some(MulticastOutcome::Stopped);
+            run.shared.write_end(MulticastOutcome::Stopped);
             return Some(MulticastOutcome::Stopped);
         };
         if core::mem::take(&mut run.fresh) {
@@ -3044,7 +3071,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         };
         if let Some(outcome) = &outcome {
             chains.let_go_every();
-            *run.shared.ended.borrow_mut() = Some(outcome.clone());
+            run.shared.write_end(outcome.clone());
         }
         outcome
     }
@@ -5418,7 +5445,7 @@ mod place_tests {
         assert_eq!(taken(&first), ["join", "join"], "the same session steps");
 
         place.leave();
-        *shared.ended.borrow_mut() = Some(MulticastOutcome::Stopped);
+        shared.write_end(MulticastOutcome::Stopped);
         assert!(
             place.vacant(&shared).is_none(),
             "an empty place whose row holds an end not read yet takes no join"
@@ -5471,17 +5498,17 @@ mod place_tests {
         build(&mut place, seed(&wire, &shared));
         assert!(shell.step(&mut place).is_none());
         assert_eq!(
-            *shared.ended.borrow(),
+            shared.end(),
             None,
             "CONTROL: a session that runs on left no end"
         );
 
         shared.stop.set(true);
         assert_eq!(shell.step(&mut place), Some(MulticastOutcome::Stopped));
-        assert_eq!(*shared.ended.borrow(), Some(MulticastOutcome::Stopped));
+        assert_eq!(shared.end(), Some(MulticastOutcome::Stopped));
         place.leave();
         assert_eq!(
-            *shared.ended.borrow(),
+            shared.end(),
             Some(MulticastOutcome::Stopped),
             "the leave of the session's run keeps its end"
         );
@@ -5497,11 +5524,29 @@ mod place_tests {
             Some(MulticastOutcome::Stopped),
             "an empty place steps nothing"
         );
-        assert_eq!(*shared.ended.borrow(), None, "and leaves no end");
+        assert_eq!(shared.end(), None, "and leaves no end");
         assert!(
             place.vacant(&shared).is_some(),
             "the end read, a join lands"
         );
+    }
+
+    /// A look at a session's end leaves it for the face to take, however often it looks, and the
+    /// take reads it once. Turned red by an `end_written` that moves the end out and does not put
+    /// it back, which loses the end and lets a join land on it, or a `take_end` that leaves it.
+    #[test]
+    fn a_look_at_a_sessions_end_leaves_it_and_a_take_reads_it_once() {
+        let cells = join_cells();
+        assert!(
+            !cells.end_written(),
+            "CONTROL: a session joined now has no end"
+        );
+        cells.write_end(MulticastOutcome::Stopped);
+        assert!(cells.end_written());
+        assert!(cells.end_written(), "a look leaves the end");
+        assert_eq!(cells.take_end(), Some(MulticastOutcome::Stopped));
+        assert!(!cells.end_written(), "the end is taken");
+        assert_eq!(cells.take_end(), None, "and taken once");
     }
 
     /// A stopped session tells the group it leaves with a Close after its beacon and releases its

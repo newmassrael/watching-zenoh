@@ -42,7 +42,9 @@ impl EngineBuild for CoopBuild {
         // (`scout-survey`) plans it, for its ABI to find a client's node with before the open.
         scout: cfg!(feature = "scout-survey"),
         gossip: cfg!(feature = "gossip"),
-        router_node: false,
+        // The session routes between its faces as a node of the plan's role (`router`,
+        // `CoopConfig::node`), which keeps its south apart as the plan states.
+        router_node: cfg!(feature = "router"),
         // The roles the document enables and the runtime limits the plan resolved become the
         // config's clock (`PlannedOpen::of`) where the build's clock stamps.
         timestamping: cfg!(feature = "timestamping"),
@@ -129,6 +131,10 @@ pub enum PlanNotOpened {
     /// link that offered no compression its peer was told to expect would run uncompressed, and
     /// nothing would say so. Kept in every build, so a match on the refusals is one in each.
     NotInBuild(UnsupportedCapability),
+    /// The plan opens a node (a router, or a peer or a client that keeps its south apart:
+    /// `OpenPlan::node_role`) and asks it for what this engine's router does not carry yet,
+    /// named. Kept in every build, as [`Self::NotInBuild`] is.
+    NotOnNode(&'static str),
 }
 
 impl PlannedOpen {
@@ -179,6 +185,23 @@ impl PlannedOpen {
                 feature: "admin-space",
             }));
         }
+        #[cfg(feature = "router")]
+        let node = match plan.node_role(plan.role) {
+            Some(_) => {
+                if let Some(ask) = uncarried_on_node(&plan) {
+                    return Err(PlanNotOpened::NotOnNode(ask));
+                }
+                Some(crate::NodeAsk {
+                    south: plan.gateway_south,
+                    timestamping: plan.timestamping,
+                    runtime_limits: plan.runtime_limits,
+                })
+            }
+            None => None,
+        };
+        // A plan read for a build without the router opens no node: it carries none.
+        #[cfg(not(feature = "router"))]
+        let node = None;
         #[cfg(feature = "interceptors")]
         let traffic_policy = traffic_policy_of(&plan.policy).map_err(PlanNotOpened::Refused)?;
         // A plan read for a build without the interceptors that stated a policy was refused.
@@ -260,6 +283,7 @@ impl PlannedOpen {
             // A plan read for a build without gossip holds none.
             #[cfg(not(feature = "gossip"))]
             gossip: None,
+            node,
             // The unicast transport the document's links offer: the QoS transport unless it turns
             // it off, as upstream's transport manager reads `transport/unicast/qos/enabled` and
             // `transport/unicast/lowlatency`. A mode the engine does not run is refused at the open
@@ -328,6 +352,32 @@ impl PlannedOpen {
             admin_space: plan.admin_space,
         })
     }
+}
+
+/// What `plan`, which opens a node, asks of it that this engine's router does not carry yet,
+/// named; `None` for a plan that asks nothing of the kind.
+#[cfg(feature = "router")]
+fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
+    // The router holds no group as a face yet, so a node would route nothing into one.
+    if !plan.groups.is_empty() {
+        return Some("a multicast group");
+    }
+    // The session's own subscribers and publishers are entries of the router's tables, each under
+    // its own key, and not declarations of a session that `aggregation/*` could name an aggregate
+    // for.
+    if !plan.session.aggregation.is_empty() {
+        return Some("`aggregation/subscribers` or `aggregation/publishers`");
+    }
+    // The router names keys as upstream's does and reads no id of a dictionary.
+    if plan.session_policy.key_wire_form() != wz_session_core::policy::KeyWireForm::Declared {
+        return Some("a `key-wire-form` other than `declared`");
+    }
+    // The session's namespace decorates its links, which the router sends what it forwards for
+    // the other nodes through as well: a node under one would move their keys into it.
+    if plan.namespace.is_some() {
+        return Some("a `namespace`");
+    }
+    None
 }
 
 /// The traffic policy `policy` states of the kinds this build runs, `None` for none; refused as
@@ -569,6 +619,63 @@ mod tests {
     }
 
     const ROUTER: &[&str] = &["tcp/127.0.0.1:7447"];
+
+    /// A router that listens on nothing and scouts nothing, beside `extra`, a document's keys.
+    #[cfg(feature = "router")]
+    fn alone(mode: &str, extra: &str) -> String {
+        format!(
+            r#"{{ mode: "{mode}", listen: {{ endpoints: [] }}, scouting: {{ multicast: {{ enabled: false }} }}, {extra} }}"#
+        )
+    }
+
+    /// A router's plan opens a node of its role, keeping its south apart as the plan states (the
+    /// preset, for a document that states none), and a client's opens none. Turned red by a
+    /// factory that leaves `CoopConfig::node` unset for a router (the session would route nothing)
+    /// or sets it for a session that is no node.
+    #[cfg(feature = "router")]
+    #[test]
+    fn a_routers_plan_opens_a_node_and_a_clients_does_not() {
+        let router = opened(&alone("router", ""), Some("router"), &[]);
+        assert_eq!(router.config.whatami, WhatAmI::Router);
+        let node = router.config.node.as_ref().expect("a router is a node");
+        assert_eq!(
+            node.south,
+            wz_session_core::region_partition::SouthPartition::Auto
+        );
+        let client = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
+        assert!(client.config.node.is_none(), "CONTROL: a client is no node");
+    }
+
+    /// A node's plan that asks its router for what it does not carry yet is refused by name: the
+    /// aggregation of the session's declarations and, in a build that carries it, a namespace.
+    /// The CONTROL is each document for a peer, which keeps no south apart and so is no node, and
+    /// opens. Turned red by `uncarried_on_node` passing one over (the router plan opens).
+    #[cfg(feature = "router")]
+    #[test]
+    fn a_nodes_plan_asking_what_its_router_does_not_carry_is_refused_by_name() {
+        let asks = [
+            (
+                r#"aggregation: { subscribers: ["a/**"] }"#,
+                "`aggregation/subscribers` or `aggregation/publishers`",
+            ),
+            #[cfg(feature = "routing-namespace")]
+            (r#"namespace: "ns/a""#, "a `namespace`"),
+        ];
+        for (extra, named) in asks {
+            let peer = plan(&alone("peer", extra), Some("peer"), &[]).expect("a peer's plan");
+            assert!(
+                PlannedOpen::of(peer, choices()).is_ok(),
+                "CONTROL: a peer that states {extra} opens"
+            );
+            let router =
+                plan(&alone("router", extra), Some("router"), &[]).expect("a router's plan");
+            assert_eq!(
+                PlannedOpen::of(router, choices()).err(),
+                Some(PlanNotOpened::NotOnNode(named)),
+                "{extra}"
+            );
+        }
+    }
 
     /// A peer's endpoints that all state the same `#exit_on_failure` tail run under it: one
     /// endpoint whose tail makes its failure fatal makes the connect required over the peer's

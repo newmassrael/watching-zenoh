@@ -98,6 +98,7 @@ fn base_config() -> CoopConfig {
         remote_queryables_by_inclusion: None,
         namespace: None,
         gossip: None,
+        node: None,
         transport_mode: None,
         compression: None,
         usrpwd: None,

@@ -27,8 +27,8 @@ store is one that names `mnemosyne-cli`, the sidecar path, or the shared
 `inventory_kinds` predicate. For each, the lane that runs it is resolved through
 `run-ci.sh`, and then:
 
-  1. that lane must appear in `.github/workflows/ci.yml` inside a job that
-     actually RUNS `install-mnemosyne-cli.sh`; and
+  1. that lane must appear in a hosted workflow (`runci_plan.HOSTED_WORKFLOWS`)
+     inside a job that actually RUNS `install-mnemosyne-cli.sh`; and
   2. its step there must set a `WZ_*_REQUIRE` env, because a lane that SKIPs
      where the job provisions its input is a provisioning regression wearing a
      green badge (the rule `WZ_A3_REQUIRE` / `WZ_A5_REQUIRE` already follow).
@@ -63,6 +63,8 @@ from __future__ import annotations
 import pathlib
 import re
 import sys
+
+from runci_plan import HOSTED_WORKFLOWS
 
 # What makes a script a store reader. `inventory_kinds` is included because it is
 # the shared predicate every store-reading gate goes through since R311y743 --
@@ -109,7 +111,7 @@ SHELL_FN_OPEN = re.compile(r"^([a-zA-Z0-9_]+)\(\)\s*\{")
 # set there, so the gate read the explanation as the setting. A step that only
 # talks about being armed is exactly the step this is looking for.
 REQUIRE_ENV = re.compile(r"(?m)^\s*(WZ_[A-Z0-9]+_REQUIRE):\s")
-# A ci.yml job header: exactly two spaces of indent under `jobs:`.
+# A workflow's job header: exactly two spaces of indent under `jobs:`.
 CI_JOB = re.compile(r"(?m)^  (?=[a-zA-Z0-9_-]+:\s*$)")
 
 
@@ -232,9 +234,9 @@ def reachable(text: str, known: dict[str, pathlib.Path]) -> set[str]:
 def main() -> int:
     root = pathlib.Path(".")
     runci = root / "scripts" / "run-ci.sh"
-    ciyml = root / ".github" / "workflows" / "ci.yml"
+    workflows = [root / p for p in HOSTED_WORKFLOWS]
     hooks = root / ".githooks"
-    for path in (runci, ciyml):
+    for path in (runci, *workflows):
         if not path.is_file():
             # A gate that cannot read its input must not report green.
             print(
@@ -277,10 +279,11 @@ def main() -> int:
 
     lane_reach = {lane: reachable(fns[fn], known) for lane, fn in lanes.items()}
 
-    ci_text = ciyml.read_text()
+    # Keyed `<workflow>:<job>`: two workflows may each have a job of one name.
     jobs = {}
-    for block in CI_JOB.split(ci_text)[1:]:
-        jobs[block.split(":", 1)[0]] = block
+    for workflow in workflows:
+        for block in CI_JOB.split(workflow.read_text())[1:]:
+            jobs[f"{workflow.name}:{block.split(':', 1)[0]}"] = block
     provisioning = {
         name: block
         for name, block in jobs.items()
@@ -291,7 +294,7 @@ def main() -> int:
     }
     if not provisioning:
         print(
-            "store-reader lane gate FAIL: no ci.yml job runs "
+            "store-reader lane gate FAIL: no hosted workflow job runs "
             "install-mnemosyne-cli.sh. Nothing could satisfy a store read, so "
             "this is a provisioning regression rather than a clean tree.",
             file=sys.stderr,
@@ -346,7 +349,7 @@ def main() -> int:
                 continue
             if not hosted:
                 findings.append(
-                    f"{reader}: runs in lane {lane}, which no ci.yml job that "
+                    f"{reader}: runs in lane {lane}, which no hosted workflow job that "
                     f"installs mnemosyne-cli runs. Hosted CI would reach its "
                     f"store read with no store reader provisioned -- the "
                     f"R311y743 shape"

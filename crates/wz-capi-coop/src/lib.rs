@@ -338,8 +338,8 @@ pub mod host_serial;
     any(target_os = "linux", target_os = "android", target_os = "macos")
 ))]
 pub mod host_unixpipe;
-// Where the session's ports are reached, which a Hello, the admin space and the session's answer
-// to where it listens name.
+// Where the session's ports are reached, which a Hello, the admin space, the session's answer to
+// where it listens and a node's link-state name.
 #[cfg(any(
     feature = "host-locators",
     all(feature = "admin-space", feature = "listen")
@@ -416,8 +416,8 @@ pub use engine::ProgramTaskRefused;
 pub use engine::{
     ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
     EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, LeaseBesideRead,
-    LivelinessToSelf, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil,
-    PaceRule, Refusal, RemoteQueryablesByInclusion, ScoutAnswerAsk, SessionCompression,
+    LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry,
+    OpenUntil, PaceRule, Refusal, RemoteQueryablesByInclusion, ScoutAnswerAsk, SessionCompression,
     SessionMaxLinks, SessionNamespace, SessionPubKey, SessionShm, SessionTrafficPolicy,
     SessionTransport, SessionUsrPwd, StepReport,
 };

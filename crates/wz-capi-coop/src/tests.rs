@@ -1557,6 +1557,7 @@ fn client_config() -> CoopConfig {
         remote_queryables_by_inclusion: None,
         namespace: None,
         gossip: None,
+        node: None,
         transport_mode: None,
         compression: None,
         usrpwd: None,
@@ -5523,6 +5524,9 @@ mod arena;
 mod namespace;
 // What an open over the host's links on the host's clock reserves.
 mod arena_host;
+// What a peer of zenoh's configuration document reserves and makes resident on a host.
+#[cfg(all(feature = "open-plan", feature = "listen", target_os = "linux"))]
+mod peer_open_memory;
 // What the links the engine opens on a host do with the buffers their session's arena lends them.
 mod arena_links;
 // The CPU an open's walk of its config takes, on the host's clock.

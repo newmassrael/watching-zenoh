@@ -435,13 +435,21 @@ gossip = [
 # (`threads`). An item of the face or of its engine that the router core has under one of its
 # own features is written where the core states it built that item (`build.rs`), whichever crate
 # of the graph turned the feature on. The router reads a face's Put and Del for the session's
-# subscribers it hosts, as this crate's session reads both in every build.
+# subscribers it hosts, as this crate's session reads both in every build. It holds a clock that
+# stamps (`timestamping`): zenoh's default document enables timestamping for a router
+# (`wz-node-time`'s `TimestampingEnabled::default`), so a router without one would refuse the
+# document it is opened with by default. Its link-state names this node where its ports are
+# reached from another host (`host-locators`), the list a Hello names, as upstream's network asks
+# its runtime for that one list.
 router = [
     "std",
     "threads",
     "listen",
+    "timestamping",
     "dep:wz-router-core",
     "dep:wz-routing-graph",
+    "dep:wz-node-time",
+    "host-locators",
     "wz-router-core/router",
     "wz-router-core/pubsub-put",
     "wz-router-core/pubsub-delete",
@@ -1091,12 +1099,15 @@ access-qos-overwrite = [
 # the process's client storage), acknowledging each slice through the counters the peer named. The
 # segments are the operating system's, so it needs a host with `std`. The open plan reads the
 # key. Off, the config's field holds no value, and a document's keys of it are inert, as upstream
-# built without shared memory reads them.
+# built without shared memory reads them. Beside `router` the router core carries it too: the
+# router sends the session's own buffer to each face as its descriptor or its bytes, as that face
+# negotiated, and acknowledges each slice a face's peer named.
 transport-shm = [
     "wz-runtime-coop/transport-shm",
     "wz-session-core/transport-shm",
     "wz-session-core/session-extshm",
     "wz-capi-port/transport-shm",
+    "wz-router-core?/session-extshm",
     "dep:wz-shm-host",
 ]
 # This engine's factory of the open plan (`open_plan`): what a zenoh configuration document means
@@ -1185,8 +1196,9 @@ wz-node-time = { path = "../wz-node-time", default-features = false, features = 
 # engine itself never holds, so only a test build carries the runtime's table of gates.
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["held-sessions"] }
 # The advanced subscriber's host, which the tests run on this engine, and the publisher's cache
-# the stand-in answers the host's gets from.
-wz-ext-pubsub = { path = "../wz-ext-pubsub", features = ["engine-host"] }
+# the stand-in answers the host's gets from; and the group a host joins over the engine's port
+# (`group-membership`), which the router role's tests join over the routing session.
+wz-ext-pubsub = { path = "../wz-ext-pubsub", features = ["engine-host", "group-membership"] }
 # The stand-in accepts the engine's session, answers its gets and declares the queryables a test
 # tells it to (`declare-queryable`), in every test build: an engine built without `query` and
 # `queryable` is then shown a peer's queryable it keeps no table of. The stand-in's sequenced

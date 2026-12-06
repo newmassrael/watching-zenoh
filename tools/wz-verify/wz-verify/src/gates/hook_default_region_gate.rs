@@ -17,7 +17,7 @@
 //!    hosted CI runs: <why>`, `<why>` the path and the corpus's sentence, where the script gives
 //!    Python's `OSError` text.
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Report, HOSTED_WORKFLOWS};
 use crate::text::{py_str, py_str_list};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -218,8 +218,6 @@ const COMMIT_MOVED: &[Deferred] = &[
     },
 ];
 
-/// The hosted workflows, `runci_plan.HOSTED_WORKFLOWS` of the script.
-const HOSTED_WORKFLOWS: [&str; 2] = [".github/workflows/ci.yml", ".github/workflows/mutation.yml"];
 /// A lane the dispatch script registers, and its function.
 static RUN_LAYER: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^run_layer ([A-Za-z0-9]+) ([A-Za-z_][\w:.-]*)", pyre::M));
