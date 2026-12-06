@@ -35,7 +35,10 @@
 #
 # The library runs its sessions on the cooperative engine, the pico ABI's one
 # (`--no-default-features` with `os-host` and the feature list), whose header arm is rendered with
-# `--engine coop`. The library is the C library's crate, `wz-capi-pico-lib`, each feature named
+# `--engine coop`. A list naming `default` is the crate's default build, the zenoh-pico preset its
+# manifest declares (`[features] default` of crates/wz-capi-pico/Cargo.toml), and the rest of the
+# list over it; an empty list is `default` alone. Any other list is the whole of the build's
+# capabilities, as a profile resolves them, over `os-host`. The library is the C library's crate, `wz-capi-pico-lib`, each feature named
 # through its dependency on the ABI crate (`abi/`). It has no `std` form
 # (docs/win-budget/std-heap.md, S1), so it is built as the host library without `std` is: the
 # `capi-nostd` profile and its configuration (`crates/.cargo/capi-nostd.toml`), for the host's
@@ -92,9 +95,12 @@ if [ "$#" -lt 2 ]; then
 fi
 src="$1"
 what="$2"
-# The capabilities beyond the default build that the program's doors need (a comma list of
-# wz-capi-pico features); none for a program of the default build.
+# The program's capabilities (a comma list of wz-capi-pico features): `default` and the ones beyond
+# it its doors need, or a build's whole list; none for a program of the default build.
 features="${3:-}"
+if [ -z "$features" ]; then
+    features=default
+fi
 program_args=("${@:4}")
 if [ "${WZ_PICO_ENGINE:-coop}" != coop ]; then
     echo "pico-c-program: the pico library's one engine is \`coop\`, not \`$WZ_PICO_ENGINE\`" >&2

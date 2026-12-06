@@ -852,8 +852,8 @@ jobs:
       # doors (zext_transport_*, zext.h), over a stream pair with injected partial
       # sends and would-blocks, a datagram pair and a two-member group, each carrying a
       # put and a query. It is the Windows DLL's evidence that a host program can hand the
-      # library its own network stack. The cdylib is built with the app-transport
-      # capability for it, which the script takes as its third argument. A GATE since two
+      # library its own network stack. The cdylib is the default build with the
+      # app-transport capability over it, which the script takes as its third argument. A GATE since two
       # consecutive hosted runs read it green on both hosts (Platform runs 44891883427
       # and 44895098014, from the job logs); a red here now fails the run: a session over
       # a transport the program supplies no longer carries a put or a query on a host it
@@ -862,7 +862,7 @@ jobs:
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
         timeout-minutes: 25
         shell: bash
-        run: bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_app_transport.c "a pico C program over a transport it supplies" app-transport
+        run: bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_app_transport.c "a pico C program over a transport it supplies" default,app-transport
 
   # The pico C ABI on the cooperative engine, the single-threaded arm: the program drives its
   # session with `zp_read`, `zp_send_keep_alive` and `zp_spin_once` from its own loop, and every
