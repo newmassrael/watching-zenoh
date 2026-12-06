@@ -647,6 +647,12 @@
 "wz-capi-coop:advertised:::7142bed0" = "wz-capi-coop|hook|advertised::|"
 "wz-capi-coop:advertised:::7142bed0 host-locators" = ""
 
+# A session's declaration aggregation in a node's build (`router`): the aggregation's tests
+# with what a routing node's router hosts of an aggregate and hands the subscribers on it.
+"wz-capi-coop:aggregation:::7a4598e8" = "wz-capi-coop|hook|aggregation::|"
+"wz-capi-coop:aggregation:::7a4598e8 open-plan" = ""
+"wz-capi-coop:aggregation:::7a4598e8 router" = ""
+
 # A session's declaration aggregation (`open-plan`, whose `declaration-aggregation` the
 # core keeps): the bookkeeping of its aggregates and what the wire is told of them, a face
 # attached later (`listen`) among it.
@@ -928,14 +934,14 @@
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 open-plan" = ""
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 timestamping" = ""
 
-# With `routing-namespace` a namespace is one of the asks a node's plan is refused by name.
+# A node's plan that states a namespace (`routing-namespace`) or an aggregation of its
+# declarations opens a node that keeps it.
 "wz-capi-coop:open_plan::tests::a_nodes_plan_:f4865bfd" = "wz-capi-coop|hook|open_plan::tests::a_nodes_plan_|"
 "wz-capi-coop:open_plan::tests::a_nodes_plan_:f4865bfd open-plan" = ""
 "wz-capi-coop:open_plan::tests::a_nodes_plan_:f4865bfd router" = ""
 "wz-capi-coop:open_plan::tests::a_nodes_plan_:f4865bfd routing-namespace" = ""
 
-# A router's plan opens the session as a node (`CoopConfig::node`), a client's as none, and a
-# node's plan that asks its router for what it does not carry yet is refused by name.
+# A router's plan opens the session as a node (`CoopConfig::node`), a client's as none.
 "wz-capi-coop:open_plan::tests::a_routers_plan_:c48f2b49" = "wz-capi-coop|hook|open_plan::tests::a_routers_plan_|"
 "wz-capi-coop:open_plan::tests::a_routers_plan_:c48f2b49 open-plan" = ""
 "wz-capi-coop:open_plan::tests::a_routers_plan_:c48f2b49 router" = ""

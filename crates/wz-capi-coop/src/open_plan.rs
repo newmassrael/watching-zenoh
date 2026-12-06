@@ -358,12 +358,6 @@ fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
     if !plan.groups.is_empty() {
         return Some("a multicast group");
     }
-    // The session's own subscribers and publishers are entries of the router's tables, each under
-    // its own key, and not declarations of a session that `aggregation/*` could name an aggregate
-    // for.
-    if !plan.session.aggregation.is_empty() {
-        return Some("`aggregation/subscribers` or `aggregation/publishers`");
-    }
     // The router names keys as upstream's does and reads no id of a dictionary.
     if plan.session_policy.key_wire_form() != wz_session_core::policy::KeyWireForm::Declared {
         return Some("a `key-wire-form` other than `declared`");
@@ -633,31 +627,22 @@ mod tests {
         assert!(client.config.node.is_none(), "CONTROL: a client is no node");
     }
 
-    /// A node's plan that asks its router for what it does not carry yet is refused by name: the
-    /// aggregation of the session's declarations. The CONTROL is each document for a peer, which
-    /// keeps no south apart and so is no node, and opens. Turned red by `uncarried_on_node`
-    /// passing one over (the router plan opens).
+    /// A node's plan that states the aggregation of the session's declarations opens as a node
+    /// that keeps it, as a peer's does: its router hosts each aggregate as one subscriber
+    /// (`CoopEngine::set_declaration_aggregation`). The CONTROL is the same document for a peer,
+    /// which is no node. Turned red by `uncarried_on_node` refusing the aggregation
+    /// (`NotOnNode`), or a factory that drops it for a node.
     #[cfg(feature = "router")]
     #[test]
-    fn a_nodes_plan_asking_what_its_router_does_not_carry_is_refused_by_name() {
-        let asks = [(
-            r#"aggregation: { subscribers: ["a/**"] }"#,
-            "`aggregation/subscribers` or `aggregation/publishers`",
-        )];
-        for (extra, named) in asks {
-            let peer = plan(&alone("peer", extra), Some("peer"), &[]).expect("a peer's plan");
-            assert!(
-                PlannedOpen::of(peer, choices()).is_ok(),
-                "CONTROL: a peer that states {extra} opens"
-            );
-            let router =
-                plan(&alone("router", extra), Some("router"), &[]).expect("a router's plan");
-            assert_eq!(
-                PlannedOpen::of(router, choices()).err(),
-                Some(PlanNotOpened::NotOnNode(named)),
-                "{extra}"
-            );
-        }
+    fn a_nodes_plan_that_states_an_aggregation_opens_a_node_that_keeps_it() {
+        let extra = r#"aggregation: { subscribers: ["a/**"], publishers: ["b/**"] }"#;
+        let peer = opened(&alone("peer", extra), Some("peer"), &[]);
+        assert!(peer.config.node.is_none(), "CONTROL: a peer is no node");
+        assert_eq!(peer.session.aggregation.subscribers(), ["a/**"], "CONTROL");
+        let router = opened(&alone("router", extra), Some("router"), &[]);
+        assert!(router.config.node.is_some(), "a router is a node");
+        assert_eq!(router.session.aggregation.subscribers(), ["a/**"]);
+        assert_eq!(router.session.aggregation.publishers(), ["b/**"]);
     }
 
     /// A node's plan that states a namespace opens as a node under it, which its router's face for

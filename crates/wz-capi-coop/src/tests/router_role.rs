@@ -3392,3 +3392,84 @@ mod node_autoconnect {
         });
     }
 }
+
+/// A routing node's declarations under an aggregate (`CoopEngine::set_declaration_aggregation`):
+/// its router hosts the aggregate as one subscriber of its local face, and hands what it is handed
+/// on it to the subscribers on it whose key the sample's reaches.
+#[cfg(feature = "open-plan")]
+mod routed_aggregation {
+    use super::*;
+    use wz_open_plan::declaration_aggregation::DeclarationAggregation;
+
+    /// A router node under `aggregation`, with B and C dialling it, the node's subscribers on
+    /// `demo/a` and `demo/b`, and B's put on `demo/a` heard: what the node's router hosted
+    /// then, what each subscriber heard, and what it hosted after each was undeclared in turn.
+    fn routed_under(
+        seed: u64,
+        aggregation: DeclarationAggregation,
+    ) -> (usize, Vec<Vec<Vec<u8>>>, [usize; 2]) {
+        let sim = Sim::new(seed);
+        let engine = sim.open_ip_on(hub_host(), node_config());
+        assert!(
+            engine.set_declaration_aggregation(aggregation),
+            "a node that holds no aggregate takes the plan"
+        );
+        let (hub, hub_at) = handed_hub(&sim, engine);
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let _c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        let (on_a, a_row) = hearing_from(&hub, "demo/a", Locality::Any);
+        let (on_b, b_row) = hearing_from(&hub, "demo/b", Locality::Any);
+        let hosted = hub.router_hosted_subscribers().expect("the node routes");
+        sim.turns_to_rest();
+        put(&b, "demo/a", b"a");
+        sim.turns_until("the subscriber on the put's key to hear it", || {
+            !heard(&on_a).is_empty()
+        });
+        sim.turns_to_rest();
+        let heard_by = vec![heard(&on_a), heard(&on_b)];
+        assert_eq!(
+            hub.undeclare_entity(a_row),
+            wz_capi_port::Retraction::Retracted
+        );
+        let after_a = hub.router_hosted_subscribers().expect("the node routes");
+        assert_eq!(
+            hub.undeclare_entity(b_row),
+            wz_capi_port::Retraction::Retracted
+        );
+        let after_b = hub.router_hosted_subscribers().expect("the node routes");
+        (hosted, heard_by, [after_a, after_b])
+    }
+
+    /// A node's subscribers on one aggregate are hosted by its router as the aggregate's one
+    /// subscriber, which stands while one of them does and goes with the last; B's put on one key
+    /// reaches the subscriber on it once and not the other. The CONTROL, run first, is the same
+    /// node handed no aggregate: each subscriber hosted on its own key, the put heard the same.
+    /// Turned red by a router that hosts the subscribers on an aggregate as well
+    /// (`ListenerKind::Samples if row.untold()` in `host_session_entities`, `untold_holder` in
+    /// `declare_row`), a hand-out that hands the aggregate's sample to every subscriber on it
+    /// (`keyexpr_intersects` in `hand_routed_sample`), or an aggregate the router keeps after its
+    /// last subscriber (`take_retired` in `undeclare_row`).
+    #[test]
+    fn a_routing_nodes_subscribers_on_an_aggregate_are_hosted_as_one() {
+        let aggregated = || {
+            DeclarationAggregation::new(vec!["demo/**".to_owned()], Vec::new())
+                .expect("a key expression, in a build that matches inclusion")
+        };
+        each_seed(|seed| {
+            let heard_once = vec![vec![b"a".to_vec()], Vec::new()];
+            let (hosted, heard_by, after) = routed_under(seed, DeclarationAggregation::none());
+            assert_eq!(hosted, 2, "CONTROL: each subscriber hosted on its own key");
+            assert_eq!(heard_by, heard_once, "CONTROL");
+            assert_eq!(after, [1, 0], "CONTROL");
+
+            let (hosted, heard_by, after) = routed_under(seed, aggregated());
+            assert_eq!(hosted, 1, "the aggregate hosted for both");
+            assert_eq!(
+                heard_by, heard_once,
+                "the subscriber on the put's key alone, once"
+            );
+            assert_eq!(after, [1, 0], "the aggregate goes with its last subscriber");
+        });
+    }
+}

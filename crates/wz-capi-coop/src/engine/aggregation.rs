@@ -48,6 +48,10 @@ struct Held {
 pub(super) struct Aggregation {
     plan: DeclarationAggregation,
     held: Vec<Held>,
+    /// The rows of the subscriber aggregates whose last holder went since the node's router was
+    /// last told ([`Self::take_retired`]): a router hosts an aggregate's row, not its holders.
+    #[cfg(feature = "router")]
+    retired: Vec<DeclaredRow>,
 }
 
 /// What an entity's going leaves of the aggregate it stood on ([`Aggregation::leave`]).
@@ -134,7 +138,29 @@ impl Aggregation {
         if !held.holders.is_empty() {
             return Left::Shared;
         }
-        Left::Last(self.held.swap_remove(at).row)
+        let gone = self.held.swap_remove(at);
+        #[cfg(feature = "router")]
+        if gone.side == Side::Subscribers {
+            self.retired.push(gone.row);
+        }
+        Left::Last(gone.row)
+    }
+
+    /// The entities standing on the declaration of `aggregate`'s row, none for a row that is no
+    /// aggregate's.
+    #[cfg(feature = "router")]
+    pub(super) fn holders(&self, aggregate: DeclaredRow) -> &[DeclaredRow] {
+        self.held
+            .iter()
+            .find(|held| held.row == aggregate)
+            .map_or(&[], |held| held.holders.as_slice())
+    }
+
+    /// The rows of the subscriber aggregates retired since the last call, which the router that
+    /// hosts them lets go of.
+    #[cfg(feature = "router")]
+    pub(super) fn take_retired(&mut self) -> Vec<DeclaredRow> {
+        core::mem::take(&mut self.retired)
     }
 }
 
@@ -257,6 +283,45 @@ mod tests {
         assert_eq!(
             aggregation.subscriber_aggregate(Locality::Any, "demo/a"),
             None
+        );
+    }
+
+    /// A node's router reads the holders of a subscriber aggregate by the aggregate's row, and is
+    /// handed the row once to let go of when its last holder goes; a publisher aggregate, which
+    /// the router hosts nothing for, is never handed. The CONTROL is a holder whose going leaves
+    /// the aggregate standing, which retires nothing. Turned red by `leave` retiring a shared
+    /// aggregate or a publisher's, or `take_retired` handing a row twice.
+    #[cfg(feature = "router")]
+    #[test]
+    fn a_routers_aggregate_is_read_by_its_row_and_retired_once_with_its_last_holder() {
+        let mut aggregation = Aggregation::default();
+        assert!(aggregation.set(plan()));
+        let (first, second) = (
+            row(DeclaredTable::Subscribers, 1),
+            row(DeclaredTable::Subscribers, 2),
+        );
+        let declaration = row(DeclaredTable::Aggregates, 3);
+        aggregation.hold(Side::Subscribers, "demo/**", declaration, first);
+        assert!(aggregation.join(Side::Subscribers, "demo/**", second));
+        assert_eq!(aggregation.holders(declaration), [first, second]);
+        assert!(
+            aggregation.holders(first).is_empty(),
+            "a holder's row is no aggregate's"
+        );
+        assert_eq!(aggregation.leave(first), Left::Shared);
+        assert!(aggregation.take_retired().is_empty(), "CONTROL");
+        assert_eq!(aggregation.holders(declaration), [second]);
+        assert_eq!(aggregation.leave(second), Left::Last(declaration));
+        assert_eq!(aggregation.take_retired(), [declaration]);
+        assert!(aggregation.take_retired().is_empty(), "handed once");
+
+        let publisher = row(DeclaredTable::Interests, 4);
+        let filter = row(DeclaredTable::Interests, 5);
+        aggregation.hold(Side::Publishers, "sensor/**", filter, publisher);
+        assert_eq!(aggregation.leave(publisher), Left::Last(filter));
+        assert!(
+            aggregation.take_retired().is_empty(),
+            "a publisher aggregate's"
         );
     }
 }

@@ -9548,6 +9548,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// subscriber on the aggregate, a publisher aggregate's as the Interest about its
     /// subscribers, under the id it takes as it is made. Refused as the tables refuse the row, or
     /// as a client's one link refuses its announcement, the declaration then taken back whole.
+    /// The row of the declaration made now, `None` where the holder joined one that stood.
     #[cfg(feature = "open-plan")]
     fn stand_on_aggregate(
         &mut self,
@@ -9555,9 +9556,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         aggregate: &str,
         holder: DeclaredRow,
         legs: &mut Legs<'_, C, L, Abi>,
-    ) -> Result<(), Declined> {
+    ) -> Result<Option<DeclaredRow>, Declined> {
         if self.engine.aggregation.join(side, aggregate, holder) {
-            return Ok(());
+            return Ok(None);
         }
         let declared = match side {
             aggregation::Side::Subscribers => {
@@ -9598,7 +9599,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine
             .aggregation
             .hold(side, aggregate, declared.row, holder);
-        Ok(())
+        Ok(Some(declared.row))
     }
 
     /// Take back the row `row` names, a declaration that failed whole: an entity's as
@@ -16356,6 +16357,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )),
             _ => None,
         };
+        // Whether the entity is a subscriber standing on an aggregate, which the router does not
+        // host, and the aggregate's row made with it, which it does.
+        #[cfg(all(feature = "router", feature = "open-plan"))]
+        let mut untold_holder = false;
+        #[cfg(all(feature = "router", not(feature = "open-plan")))]
+        let untold_holder = false;
+        #[cfg(all(feature = "router", feature = "open-plan"))]
+        let mut host_aggregate: Option<(DeclaredRow, String)> = None;
         let declared = self.planned_whole(|core, legs| {
             // Taken once: the declaration runs once.
             let Some(order) = unmade.take() else {
@@ -16546,11 +16555,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // be made takes the entity back whole, as a declaration a link refused is.
             #[cfg(feature = "open-plan")]
             if let Some((side, aggregate)) = stands_on.take() {
-                if let Err(why) = core.stand_on_aggregate(side, &aggregate, row, legs) {
-                    if let Some(taken) = core.take_back_row(row, legs) {
-                        refused = taken;
+                match core.stand_on_aggregate(side, &aggregate, row, legs) {
+                    // A node's router hosts the aggregate's row and not the subscriber on it.
+                    #[cfg(feature = "router")]
+                    Ok(made_now) if side == aggregation::Side::Subscribers => {
+                        untold_holder = true;
+                        host_aggregate = made_now.map(|made_now| (made_now, aggregate));
                     }
-                    return Err(why);
+                    Ok(_) => {}
+                    Err(why) => {
+                        if let Some(taken) = core.take_back_row(row, legs) {
+                            refused = taken;
+                        }
+                        return Err(why);
+                    }
                 }
             }
             made = Some(row);
@@ -16588,8 +16606,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(Declined::ExceedsCapacity);
         }
         #[cfg(feature = "router")]
-        if let (Some((origin, kind)), Some(row)) = (hosted, made) {
+        if let (Some((origin, kind)), Some(row), false) = (hosted, made, untold_holder) {
             self.host_in_router(row, keyexpr, origin, kind);
+        }
+        // Hosted for every subscriber on it, each of which hears what its key reaches of what the
+        // router hands it (`Self::hand_routed_sample`).
+        #[cfg(all(feature = "router", feature = "open-plan"))]
+        if let Some((row, aggregate)) = host_aggregate {
+            self.host_in_router(
+                row,
+                &aggregate,
+                Locality::Any,
+                router_role::HostAs::Subscriber,
+            );
         }
         #[cfg(feature = "liveliness-to-self")]
         if let Some(token_id) = own_token {
@@ -16685,6 +16714,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "liveliness-to-self")]
         let mut own_key =
             wz_session_core::bounded::PlacedText::<{ caps::MAX_KEYEXPR_BYTES }>::new();
+        // The aggregates the row's going retired, which the router hosted for it.
+        #[cfg(all(feature = "router", feature = "open-plan"))]
+        let mut retired: Vec<DeclaredRow> = Vec::new();
         // What the tables found of the row, `None` for no row: on an open session, or on one a
         // step ended, which the program's close has not let go of yet. `None` whole once it has.
         let found = match self.planned(|core, legs| {
@@ -16701,6 +16733,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             let removed = core.take_entity(row, joins, legs);
+            #[cfg(all(feature = "router", feature = "open-plan"))]
+            retired.extend(core.engine.aggregation.take_retired());
             // A row that stood in no slot changed nothing more; a listener that counted one that
             // did may now match no more.
             if removed.is_some() && self.counted_locally(row.table) {
@@ -16712,10 +16746,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // On a session a step ended the row goes all the same, through the same body, through
             // legs that tell no one.
             None => self.unreleased().map(|mut core| {
-                core.0
-                    .take_entity(row, joins, &mut Legs::untold(self.unheld_tx()))
+                let taken = core
+                    .0
+                    .take_entity(row, joins, &mut Legs::untold(self.unheld_tx()));
+                #[cfg(all(feature = "router", feature = "open-plan"))]
+                retired.extend(core.0.engine.aggregation.take_retired());
+                taken
             }),
         };
+        // The aggregate the row stood on last, which the router hosted for it, is let go of with
+        // it.
+        #[cfg(all(feature = "router", feature = "open-plan"))]
+        for aggregate in retired {
+            self.unhost_in_router(aggregate);
+        }
         let retraction = match found {
             Some(Some((Some(taken), _))) => {
                 drop(taken);
@@ -21343,10 +21387,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session of upstream opened with `aggregation/subscribers` and `aggregation/publishers`
     /// declares them (`zenoh/src/api/session.rs` @ `.aggregated_subscribers`), and as the tokio
     /// engine's session is handed them (`wz_runtime_tokio::session::Session::set_declaration_aggregation`).
-    /// Handed by the ABI after the open, before the program declares anything. `false` for a
-    /// session that is closed, or holds an aggregate's declaration already, which keeps the one it
-    /// holds, and for a node handed an aggregate, whose router hosts the session's subscribers each
-    /// under its own key.
+    /// Handed by the ABI after the open, before the program declares anything. A node's router
+    /// hosts each subscriber aggregate as one subscriber of its local face, which hands what it
+    /// is handed to the subscribers on it (`Self::host_in_router`). `false` for a session that is
+    /// closed, or holds an aggregate's declaration already, which keeps the one it holds.
     #[cfg(feature = "open-plan")]
     pub fn set_declaration_aggregation(
         &self,
@@ -21355,10 +21399,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(mut core) = self.live() else {
             return false;
         };
-        #[cfg(feature = "router")]
-        if core.0.engine.config.node.is_some() && !aggregation.is_empty() {
-            return false;
-        }
         core.0.engine.aggregation.set(aggregation)
     }
 

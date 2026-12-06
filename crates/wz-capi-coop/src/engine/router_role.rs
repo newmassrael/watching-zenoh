@@ -1192,7 +1192,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .filter_map(|(handle, row)| {
                     // Named by the table its declaration answered, as its undeclaration names it.
                     let (kind, table) = match row.callback().kind() {
+                        // A subscriber on an aggregate is heard through the aggregate's row.
+                        #[cfg(feature = "open-plan")]
+                        ListenerKind::Samples if row.untold() => return None,
                         ListenerKind::Samples => (HostAs::Subscriber, DeclaredTable::Subscribers),
+                        #[cfg(feature = "open-plan")]
+                        ListenerKind::Aggregate => (HostAs::Subscriber, DeclaredTable::Aggregates),
                         #[cfg(feature = "queryable")]
                         ListenerKind::Queries => (
                             HostAs::Queryable {
@@ -1938,18 +1943,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         }
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
+        let record = sample.record();
         {
             let Some(held) = self.live() else {
                 return;
             };
-            let Some(call) = tables(&held.0.session.app).begin_entity(row) else {
-                return;
-            };
-            // The room is empty, and holds a call at least.
-            let kept = calls.put(call).is_ok();
-            debug_assert!(kept, "an empty room holds a call");
+            let tables = tables(&held.0.session.app);
+            // An aggregate's row hears for the subscribers on it: each whose key the sample's
+            // reaches is handed it, as upstream's session hands a sample to its subscribers
+            // (`zenoh/src/api/session.rs` @ `&& key_expr.intersects(&sub.key_expr)`). They are
+            // rows of the one table of entities, so the room holds a call on each.
+            #[cfg(feature = "open-plan")]
+            let holders = (row.table == DeclaredTable::Aggregates)
+                .then(|| held.0.engine.aggregation.holders(row));
+            #[cfg(not(feature = "open-plan"))]
+            let holders: Option<&[DeclaredRow]> = None;
+            match holders {
+                Some(holders) => {
+                    for holder in holders {
+                        let reached = holder
+                            .handle()
+                            .and_then(|handle| tables.subscribers().get(handle))
+                            .is_some_and(|sub| {
+                                wz_session_core::keyexpr_match::keyexpr_intersects(
+                                    sub.key().as_str(),
+                                    record.keyexpr,
+                                )
+                            });
+                        if let Some(call) = reached.then(|| tables.begin_entity(*holder)).flatten()
+                        {
+                            let kept = calls.put(call).is_ok();
+                            debug_assert!(kept, "the room holds a call on every subscriber");
+                        }
+                    }
+                }
+                None => {
+                    let Some(call) = tables.begin_entity(row) else {
+                        return;
+                    };
+                    // The room is empty, and holds a call at least.
+                    let kept = calls.put(call).is_ok();
+                    debug_assert!(kept, "an empty room holds a call");
+                }
+            }
         }
-        let record = sample.record();
         let mut fan = PinnedFanOut::local(record.keyexpr);
         self.call_pinned(&mut calls, true, Walk::Sample(&record, &mut fan), false);
     }
