@@ -35,7 +35,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "tls1
 webpki-roots = "1"
 # The stream port the channel runs under (`tls_stream::SealedChannel`, `ChannelPolicy`) and the
 # heap form of its task pool: a rustls session lives on the heap, so the channel has no slot form.
-wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["session-unicast", "alloc"] }
+# Its stream holds records it opened and its session has not read, which a link over it asks of it
+# (`stream-unread`).
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["session-unicast", "alloc", "stream-unread"] }
 # This crate IS a secure channel, so it states one (`secure-channel`, decision D2), and the zid a
 # peer's key names (`credential_identity`).
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["no_std", "secure-channel"] }

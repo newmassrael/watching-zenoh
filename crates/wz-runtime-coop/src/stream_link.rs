@@ -283,7 +283,8 @@ pub trait StreamSocket: Sized {
     /// Whether the stream holds input it took off what it reads and no read has taken yet, where
     /// no wait on [`Self::input_wait`] finds it: a secure channel's records the stream below
     /// delivered and its session did not open, or bytes it opened. A link whose owner waits on
-    /// the stream reads it without a wait then. The provided form holds none.
+    /// the stream reads it without a wait then, in a build that asks (`stream-unread`, which a
+    /// crate that makes such a stream turns on). The provided form holds none.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn holds_unread(&self) -> bool {
         false
@@ -1804,8 +1805,13 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             return true;
         }
         // Input the stream holds unread, which its owner's wait on the socket would not find. A
-        // link that waits in its own loop leaves it to the stream's own wait.
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        // link that waits in its own loop leaves it to the stream's own wait. Only a build that
+        // links a stream holding input of its own asks.
+        #[cfg(all(
+            feature = "stream-unread",
+            feature = "alloc",
+            not(feature = "session-slot")
+        ))]
         if self.owner_waits && self.socket.holds_unread() {
             return true;
         }
@@ -3009,7 +3015,11 @@ mod tests {
         /// read meanwhile; `None` leaves them as they were.
         room_after_wait: Cell<Option<usize>>,
         /// The stream holds input unread where no wait finds it, as a secure channel may.
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        #[cfg(all(
+            feature = "stream-unread",
+            feature = "alloc",
+            not(feature = "session-slot")
+        ))]
         unread: Cell<bool>,
     }
 
@@ -3189,7 +3199,11 @@ mod tests {
     /// left to its own loop does not ask the stream, whose own wait reads it. Turned red by a link
     /// that does not ask the stream (`StreamSocket::holds_unread` unread in
     /// `StreamFlow::input_held`), or an erased socket that does not pass the question on.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[cfg(all(
+        feature = "stream-unread",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
     #[test]
     fn a_link_its_owner_waits_for_holds_what_its_stream_holds_unread() {
         /// The test's pipe, naming its wait and holding unread what its state says.

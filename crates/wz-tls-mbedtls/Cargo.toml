@@ -48,8 +48,9 @@ feature-sets = [
 
 [dependencies]
 # The stream port the channel implements (`stream_link::StreamSocket`, `StreamDial`) and the
-# dial's error (`transport_refusal::LinkOpenError` of wz-session-core).
-wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["session-unicast"] }
+# dial's error (`transport_refusal::LinkOpenError` of wz-session-core). Its stream holds records it
+# opened and its session has not read, which a link over it asks of it (`stream-unread`).
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["session-unicast", "stream-unread"] }
 # This crate IS a secure channel, so it states one: `secure-channel` is the marker the lifecycle
 # verbs need before they compile (decision D2), and a cooperative build gets it from here and
 # from nowhere else.

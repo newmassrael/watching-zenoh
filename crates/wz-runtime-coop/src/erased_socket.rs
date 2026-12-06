@@ -119,7 +119,11 @@ pub struct SocketOps {
     completes_into_buffer: bool,
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     input_wait: unsafe fn(&SocketPlace) -> Option<WaitOn>,
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[cfg(all(
+        feature = "stream-unread",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
     holds_unread: unsafe fn(&SocketPlace) -> bool,
     // A stream's.
     write: unsafe fn(&SocketPlace, &[u8]) -> Result<usize, SocketFault>,
@@ -217,7 +221,11 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             completes_into_buffer: S::COMPLETES_INTO_BUFFER,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             input_wait: stream_input_wait::<S>,
-            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            #[cfg(all(
+                feature = "stream-unread",
+                feature = "alloc",
+                not(feature = "session-slot")
+            ))]
             holds_unread: stream_holds_unread::<S>,
             write: stream_write::<S>,
             #[cfg(feature = "quic")]
@@ -282,7 +290,11 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             completes_into_buffer: S::COMPLETES_INTO_BUFFER,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             input_wait: datagram_input_wait::<S>,
-            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            #[cfg(all(
+                feature = "stream-unread",
+                feature = "alloc",
+                not(feature = "session-slot")
+            ))]
             holds_unread: no_holds_unread,
             write: no_write,
             #[cfg(feature = "quic")]
@@ -350,7 +362,11 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         completes_into_buffer: false,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         input_wait: line_input_wait::<S>,
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        #[cfg(all(
+            feature = "stream-unread",
+            feature = "alloc",
+            not(feature = "session-slot")
+        ))]
         holds_unread: no_holds_unread,
         write: line_write::<S>,
         #[cfg(feature = "quic")]
@@ -582,7 +598,11 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
     }
 
     /// Whether the socket holds input no wait on it finds (`StreamSocket::holds_unread`).
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[cfg(all(
+        feature = "stream-unread",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
     pub fn holds_unread(&self) -> bool {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.ops.holds_unread)(self.place()) }
@@ -847,13 +867,21 @@ unsafe fn stream_input_wait<S: StreamSocket>(place: &SocketPlace) -> Option<Wait
     unsafe { socket::<S>(place) }.input_wait()
 }
 
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[cfg(all(
+    feature = "stream-unread",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
 unsafe fn stream_holds_unread<S: StreamSocket>(place: &SocketPlace) -> bool {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.holds_unread()
 }
 
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[cfg(all(
+    feature = "stream-unread",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
 unsafe fn no_holds_unread(_: &SocketPlace) -> bool {
     false
 }
