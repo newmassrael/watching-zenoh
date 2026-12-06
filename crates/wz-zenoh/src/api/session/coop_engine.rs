@@ -2235,6 +2235,26 @@ mod tests {
             }
         }
 
+        /// Put `payload()` through `publisher` until `told` hears it, and what it heard
+        /// (`put_until_told`).
+        fn publish_until_told(
+            publisher: &crate::api::publisher::Publisher<'_>,
+            payload: impl Fn() -> ZBytes,
+            told: &mpsc::Receiver<Told>,
+        ) -> Told {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                publisher.put(payload()).wait().expect("puts");
+                if let Ok(heard) = told.recv_timeout(Duration::from_millis(200)) {
+                    return heard;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the publisher's put was never heard"
+                );
+            }
+        }
+
         /// Each session's provider, once it is made: a copy is made only into a provider that
         /// is ready, and one is made on the first ask.
         fn providers_ready(sessions: [&crate::Session; 2]) {
@@ -2338,6 +2358,46 @@ mod tests {
                     .recv_timeout(Duration::from_secs(1))
                     .expect("the session's own subscriber was handed the put");
                 assert_eq!(own, (BODY.to_vec(), true), "the put {who} sent, at itself");
+            }
+        }
+
+        /// A declared publisher's put of a buffer of shared memory reaches the other session's
+        /// subscriber as one, and its large plain put, from the threshold the document states, is
+        /// copied into shared memory as a put of the session is: a publisher's data goes by the
+        /// put path's door. Turned red by a publisher's put sent as its bytes, or one the
+        /// session's copy passes over.
+        #[test]
+        fn a_publishers_put_reaches_the_subscriber_in_shared_memory() {
+            const BODY: &[u8] = b"a publisher's put in shared memory";
+            let (listener, dialler) = linked(true, 1024);
+            providers_ready([&listener, &dialler]);
+            let provider = ShmProviderBuilder::default_backend(1usize << 16)
+                .wait()
+                .expect("a provider");
+            let in_shm = || {
+                let mut buffer = provider.alloc(BODY.len()).wait().expect("a buffer");
+                buffer.copy_from_slice(BODY);
+                ZBytes::from(buffer)
+            };
+            let large: Vec<u8> = (0..2048usize).map(|i| (i % 251) as u8).collect();
+            for (what, key, payload, expected) in [
+                (
+                    "a buffer",
+                    "lab/coop/shm/published/buffer",
+                    &in_shm as &dyn Fn() -> ZBytes,
+                    BODY.to_vec(),
+                ),
+                (
+                    "a large plain put",
+                    "lab/coop/shm/published/large",
+                    &|| ZBytes::from(large.clone()),
+                    large.clone(),
+                ),
+            ] {
+                let (_subscriber, told) = telling_subscriber(&listener, key);
+                let publisher = dialler.declare_publisher(key).wait().expect("declares");
+                let heard = publish_until_told(&publisher, payload, &told);
+                assert_eq!(heard, (expected, true), "{what} the publisher put");
             }
         }
 
