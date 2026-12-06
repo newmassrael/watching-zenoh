@@ -7,7 +7,9 @@
 //! crate's. The engines name the same types (`wz-session-core`, `wz-capi-port`), so the one
 //! reading serves both.
 
-use wz_capi_port::{FanoutError, SharedLivelinessFn, SubscriberSink, WireKey};
+use wz_capi_port::{
+    FanoutError, FilterPlane, MatchingSink, SharedLivelinessFn, SubscriberSink, WireKey,
+};
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::InterestAsk;
 #[cfg(feature = "unstable")]
@@ -44,6 +46,7 @@ use crate::api::{
     encoding::Encoding,
     handlers::{Callback, Ordered},
     key_expr::KeyExpr,
+    matching::{MatchingStatus, MatchingStatusType},
     sample::{Locality, QoS, Sample, SampleKind},
 };
 #[cfg(feature = "unstable")]
@@ -261,6 +264,27 @@ pub(super) fn interest_ask(
         suffix,
         aggregate: false,
     })
+}
+
+/// The declarations a matching status of `kind` counts, as the engine names them.
+pub(super) fn plane_of(kind: MatchingStatusType) -> FilterPlane {
+    match kind {
+        MatchingStatusType::Subscribers => FilterPlane::Subscribers,
+        MatchingStatusType::Queryables(complete_required) => {
+            FilterPlane::Queryables { complete_required }
+        }
+    }
+}
+
+/// What the engine hands the verdicts of a matching listener to: the callback, called with
+/// the status each time it changes, from whichever thread the change is seen on. The notifier
+/// is let go with the last hold on it (and with a call that is still running).
+pub(super) fn matching_sink(
+    callback: Callback<MatchingStatus>,
+    notifier: Option<SyncGroupNotifier>,
+) -> MatchingSink {
+    let ordered = Ordered::new(callback, notifier);
+    MatchingSink::shared(move |matching| ordered.deliver(MatchingStatus { matching }))
 }
 
 /// The locality of the engine that is `locality`.

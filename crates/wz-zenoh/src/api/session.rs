@@ -1616,7 +1616,7 @@ impl Engine {
     ) -> ZResult<Id> {
         match self {
             Engine::Router(router) => {
-                let sink = tokio_engine::matching_sink(callback, notifier);
+                let sink = port_glue::matching_sink(callback, notifier);
                 let id = router.node.watch_matching(
                     tokio_engine::router_plane_of(kind),
                     key,
@@ -1633,9 +1633,9 @@ impl Engine {
                     .shared
                     .as_engine()
                     .declare_matching_listener_in(
-                        tokio_engine::plane_of(kind),
+                        port_glue::plane_of(kind),
                         key,
-                        tokio_engine::matching_sink(callback, notifier),
+                        port_glue::matching_sink(callback, notifier),
                         port_glue::engine_locality(destination),
                     )
                     .map_err(|refused| {
@@ -1869,7 +1869,7 @@ impl Engine {
                 .shared
                 .as_engine()
                 .matching_status(
-                    tokio_engine::plane_of(kind),
+                    port_glue::plane_of(kind),
                     key,
                     port_glue::engine_locality(destination),
                 )
@@ -2205,16 +2205,19 @@ impl Engine {
 
     fn declare_matching_listener(
         &self,
-        _kind: MatchingStatusType,
-        _key: &str,
-        _destination: Locality,
-        _callback: Callback<MatchingStatus>,
-        _notifier: Option<SyncGroupNotifier>,
+        kind: MatchingStatusType,
+        key: &str,
+        destination: Locality,
+        callback: Callback<MatchingStatus>,
+        notifier: Option<SyncGroupNotifier>,
     ) -> ZResult<Id> {
-        Err(coop_engine::not_carried("a matching listener"))
+        self.coop()
+            .declare_matching_listener(kind, key, destination, callback, notifier)
     }
 
-    fn undeclare_matching_listener(&self, _id: Id) {}
+    fn undeclare_matching_listener(&self, id: Id) {
+        self.coop().undeclare_matching_listener(id)
+    }
 
     fn declare_liveliness_token(
         &self,
@@ -2244,11 +2247,11 @@ impl Engine {
 
     fn matching_status(
         &self,
-        _kind: MatchingStatusType,
-        _key: &str,
-        _destination: Locality,
+        kind: MatchingStatusType,
+        key: &str,
+        destination: Locality,
     ) -> ZResult<bool> {
-        Err(coop_engine::not_carried("a matching status"))
+        self.coop().matching_status(kind, key, destination)
     }
 }
 
@@ -2625,19 +2628,13 @@ mod tokio_engine {
         qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
         reply_sink::ReplyRef,
     };
-    use wz_capi_port::MatchingSink;
     use zenoh_protocol::core::WhatAmI;
     use zenoh_result::ZResult;
 
     use super::{Arc, Publication, QueryRequest};
     #[cfg(feature = "shared-memory")]
     use crate::api::sample::SampleKind;
-    use crate::api::{
-        cancellation::SyncGroupNotifier,
-        handlers::{Callback, Ordered},
-        matching::{MatchingStatus, MatchingStatusType},
-        Id,
-    };
+    use crate::api::{handlers::Callback, matching::MatchingStatusType, Id};
 
     /// The id the API names an entity of the registry by: the registry names its entities by
     /// their ids ([`wz_capi_port::EntityRow::by_id`]), so a row that names none is not one of its
@@ -3026,16 +3023,6 @@ mod tokio_engine {
         }
     }
 
-    /// The declarations a matching status of `kind` counts, as the engine names them.
-    pub(super) fn plane_of(kind: MatchingStatusType) -> wz_capi_core::faces::FilterPlane {
-        match kind {
-            MatchingStatusType::Subscribers => wz_capi_core::faces::FilterPlane::Subscribers,
-            MatchingStatusType::Queryables(complete_required) => {
-                wz_capi_core::faces::FilterPlane::Queryables { complete_required }
-            }
-        }
-    }
-
     /// What the plane of a router's tables a matching status of `kind` counts.
     pub(super) fn router_plane_of(
         kind: MatchingStatusType,
@@ -3047,17 +3034,6 @@ mod tokio_engine {
                 MatchPlane::Queryables { complete_required }
             }
         }
-    }
-
-    /// What the engine hands the verdicts of a matching listener to: the callback, called with
-    /// the status each time it changes, from whichever thread the change is seen on. The notifier
-    /// is let go with the last hold on it (and with a call that is still running).
-    pub(super) fn matching_sink(
-        callback: Callback<MatchingStatus>,
-        notifier: Option<SyncGroupNotifier>,
-    ) -> MatchingSink {
-        let ordered = Ordered::new(callback, notifier);
-        MatchingSink::shared(move |matching| ordered.deliver(MatchingStatus { matching }))
     }
 
     /// What an open was to do, as far as it says which link failed: the engine says that a link

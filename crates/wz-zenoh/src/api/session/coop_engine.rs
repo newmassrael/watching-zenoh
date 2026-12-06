@@ -29,7 +29,15 @@ use super::{
 };
 #[cfg(feature = "unstable")]
 use crate::api::info::FaceSink;
-use crate::api::{config::Config, key_expr::PrefixHold, sample::Links, Id};
+use crate::api::{
+    cancellation::SyncGroupNotifier,
+    config::Config,
+    handlers::Callback,
+    key_expr::PrefixHold,
+    matching::{MatchingStatus, MatchingStatusType},
+    sample::{Links, Locality},
+    Id,
+};
 
 /// What the host gives the engine: its sockets as the session's links, `tcp/` ones and, where the
 /// build carries them (`transport_udp`), `udp/` ones; the clock that times them; and the random
@@ -370,7 +378,7 @@ impl CoopSession {
                 keyexpr: key,
                 wire: &wire,
                 ask: port_glue::interest_ask(scope, suffix.as_deref(), destination),
-                count_local: destination != crate::api::sample::Locality::Remote,
+                count_local: destination != Locality::Remote,
                 schema: None,
             },
             links,
@@ -384,6 +392,57 @@ impl CoopSession {
     /// the key holds it.
     pub(super) fn undeclare_publisher(&self, id: Id) {
         SessionApi::undeclare_write_filter(self.drive.engine_ref(), id);
+    }
+
+    /// Tell `callback` whether anything `kind` counts matches `key` among the declarations
+    /// `destination` admits, now if it does and each time that changes, until
+    /// [`Self::undeclare_matching_listener`] is called with the id returned. `notifier` is let go
+    /// with the callback.
+    pub(super) fn declare_matching_listener(
+        &self,
+        kind: MatchingStatusType,
+        key: &str,
+        destination: Locality,
+        callback: Callback<MatchingStatus>,
+        notifier: Option<SyncGroupNotifier>,
+    ) -> ZResult<Id> {
+        let id = SessionApi::declare_matching_listener_in(
+            self.drive.engine_ref(),
+            port_glue::plane_of(kind),
+            key,
+            port_glue::matching_sink(callback, notifier),
+            port_glue::engine_locality(destination),
+        )
+        .map_err(|refused| zerror!("the engine refused a matching listener: {refused}"))?;
+        match Id::try_from(id) {
+            Ok(id) => Ok(id),
+            Err(_) => {
+                SessionApi::undeclare_matching_listener(self.drive.engine_ref(), id);
+                bail!("the engine numbered a matching listener {id}, more than an id holds")
+            }
+        }
+    }
+
+    /// Stop the matching listener `id` and let go of its callback.
+    pub(super) fn undeclare_matching_listener(&self, id: Id) {
+        SessionApi::undeclare_matching_listener(self.drive.engine_ref(), u64::from(id));
+    }
+
+    /// Whether anything `kind` counts matches `key` among the declarations `destination`
+    /// admits, read now.
+    pub(super) fn matching_status(
+        &self,
+        kind: MatchingStatusType,
+        key: &str,
+        destination: Locality,
+    ) -> ZResult<bool> {
+        SessionApi::matching_status(
+            self.drive.engine_ref(),
+            port_glue::plane_of(kind),
+            key,
+            port_glue::engine_locality(destination),
+        )
+        .ok_or_else(|| zerror!("the engine has no matching status for {kind:?}").into())
     }
 
     /// Answer the queries for what `queryable` says through the engine, until
@@ -854,6 +913,67 @@ mod tests {
         );
         publisher.undeclare().wait().expect("undeclares");
         local.undeclare().wait().expect("undeclares");
+    }
+
+    /// A publisher's matching listener is told when a peer's subscriber on its key comes and when
+    /// it goes, and its matching status reads the same; a publisher that writes to its peers alone
+    /// does not count its own session's subscriber. Turned red by a matching listener or status the
+    /// engine does not carry, a destination not handed to the engine, or a peer's subscriber not
+    /// counted.
+    #[test]
+    fn a_publishers_matching_follows_the_subscribers_its_destination_counts() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let key = "lab/coop/matched";
+        let publisher = dialler.declare_publisher(key).wait().expect("declares");
+        let matching = |publisher: &crate::pubsub::Publisher<'_>| {
+            publisher
+                .matching_status()
+                .wait()
+                .expect("a matching status")
+                .matching()
+        };
+        assert!(!matching(&publisher), "nothing subscribes yet");
+        let (sender, told) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let _listening = publisher
+            .matching_listener()
+            .callback(move |status: crate::matching::MatchingStatus| {
+                let _ = sender.lock().unwrap().send(status.matching());
+            })
+            .wait()
+            .expect("a matching listener");
+        let subscriber = listener
+            .declare_subscriber(key)
+            .callback(|_| {})
+            .wait()
+            .expect("declares");
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)).ok(), Some(true));
+        assert!(matching(&publisher), "a peer's subscriber matches");
+        subscriber.undeclare().wait().expect("undeclares");
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)).ok(), Some(false));
+        assert!(!matching(&publisher), "the peer's subscriber is gone");
+
+        let remote_only = dialler
+            .declare_publisher(key)
+            .allowed_destination(crate::sample::Locality::Remote)
+            .wait()
+            .expect("declares");
+        let _own = dialler
+            .declare_subscriber(key)
+            .callback(|_| {})
+            .wait()
+            .expect("declares");
+        assert!(matching(&publisher), "the session's own subscriber counts");
+        assert!(
+            !matching(&remote_only),
+            "a publisher to the peers alone counts no subscriber of its own session"
+        );
     }
 
     /// What a subscriber's callback is handed, as `key kind payload`, and the receiver it is sent
