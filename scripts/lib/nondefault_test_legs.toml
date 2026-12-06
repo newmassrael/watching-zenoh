@@ -6011,6 +6011,20 @@
 "zenoh:api::session::span_witness:::e90a09c9 transport_tcp" = ""
 "zenoh:api::session::span_witness:::e90a09c9 unstable" = ""
 
+# The session's tests module on the cooperative engine (`engine-coop`), which a build that also
+# names `engine-tokio` does not run, so the leg builds without the default features; the tokens
+# are the tests' own build: the group's `udp/` links, the configuration's key ids and the
+# `unstable` and `internal` surfaces they read. The default build runs the module on the tokio
+# engine; the filter is the module, so a test added there runs on both. 173 tests, 5 s of tests.
+"zenoh:api::session::tests:::393d45d5" = "zenoh|hook|api::session::tests::|"
+"zenoh:api::session::tests:::393d45d5 -default" = ""
+"zenoh:api::session::tests:::393d45d5 engine-coop" = ""
+"zenoh:api::session::tests:::393d45d5 internal" = ""
+"zenoh:api::session::tests:::393d45d5 shared-key-ids" = ""
+"zenoh:api::session::tests:::393d45d5 transport_tcp" = ""
+"zenoh:api::session::tests:::393d45d5 transport_udp" = ""
+"zenoh:api::session::tests:::393d45d5 unstable" = ""
+
 # The tests of the tokio engine's session that the configuration's `zext/key-ids` are handed to
 # (`shared-key-ids`): a shared link, its literal control, a node's refusal, whose names all begin
 # `the_members_`.
