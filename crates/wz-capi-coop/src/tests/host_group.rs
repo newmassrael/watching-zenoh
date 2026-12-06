@@ -127,9 +127,10 @@ fn open_member_with(
 /// zenoh's but its cap of sessions: zenoh's rule of the JOIN, its QoS lanes, its group batch and
 /// the subscribers it announces on the group. zenoh's cap of 1000 members opens only where the
 /// member table grows past its fixed rows (`grow-with-peers`); a build that holds a group to them
-/// refuses a cap above them as the group is joined. The CONTROL is zenoh-pico's terms. Turned red
-/// by a group whose first step ends its session under any of the terms, or by a cap above the
-/// rows held to them where the table grows.
+/// refuses a cap above them by its name before the group is joined. The CONTROL is zenoh-pico's
+/// terms. Turned red by a group whose first step ends its session under any of the terms, by a
+/// cap above the rows held to them where the table grows, or by a refusal of the cap that names
+/// another reason (the link that did not open, as a session the table never brought up reads).
 #[cfg(target_os = "linux")]
 #[test]
 fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
@@ -199,10 +200,24 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
         max_sessions: Some(1_000),
         ..pico
     };
+    let refused = crate::OpenError::Group(crate::EndpointRefusal::new(
+        crate::EndpointAt::Group(0),
+        crate::Refusal::GroupCapBeyondTable(
+            wz_session_core::transport_refusal::MaxSessionsBeyondTable {
+                stated: 1_000,
+                rows: wz_session_core::caps::MAX_GROUP_MEMBERS,
+            },
+        ),
+    ));
     assert_eq!(
-        open(capped, GroupDeclarations::Entities).is_ok(),
-        cfg!(feature = "grow-with-peers"),
-        "zenoh's cap of sessions opens where the member table grows"
+        open(capped, GroupDeclarations::Entities),
+        if cfg!(feature = "grow-with-peers") {
+            Ok(())
+        } else {
+            Err(refused)
+        },
+        "zenoh's cap of sessions opens where the member table grows, and is refused by its name \
+         where it does not"
     );
 }
 

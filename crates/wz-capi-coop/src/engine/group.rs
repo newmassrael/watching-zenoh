@@ -1319,7 +1319,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
         row: usize,
         column: &mut GroupColumn<'_, super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
     ) -> Result<GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>, super::OpenError> {
-        use super::{EndpointAt, EndpointRefusal, OpenError};
+        use super::{EndpointAt, EndpointRefusal, OpenError, Refusal};
         type Stage<L, C> = GroupCore<super::SinkOf<L>, C, super::GroupOf<L>>;
         #[cfg(all(
             test,
@@ -1349,12 +1349,6 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
                 wz_runtime_core::error::SpawnRefusal::NoTaskCell,
             ));
         };
-        let halves =
-            self.engine.transport.open_group(plan).map_err(|why| {
-                OpenError::Group(EndpointRefusal::new(EndpointAt::Group(row), why))
-            })?;
-        #[cfg(all(test, feature = "std"))]
-        super::seams::group_join_answered(row);
         let limits = *super::resolve_limits(&self.engine.config);
         let params = group.profile.params(
             self.engine.config.whatami,
@@ -1377,6 +1371,23 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
         };
         #[cfg(feature = "link-settings")]
         let initial_sn = stated.and_then(|stated| stated.initial_sn);
+        // A cap the member table cannot hold is refused by its name before the stack is asked to
+        // join, as the table built from the same config would refuse to bring the group up.
+        let members_config = MulticastConfig::of_group(&params, true);
+        members_config
+            .cap_fits::<crate::PeerGrowth>(GROUP_MEMBERS)
+            .map_err(|why| {
+                OpenError::Group(EndpointRefusal::new(
+                    EndpointAt::Group(row),
+                    Refusal::GroupCapBeyondTable(why),
+                ))
+            })?;
+        let halves =
+            self.engine.transport.open_group(plan).map_err(|why| {
+                OpenError::Group(EndpointRefusal::new(EndpointAt::Group(row), why))
+            })?;
+        #[cfg(all(test, feature = "std"))]
+        super::seams::group_join_answered(row);
         let declarations = group.declarations;
         // A member's query is held, and answered, under the group's own generation, as a link's
         // is under its; each join of the group is a generation of its own.
@@ -1418,8 +1429,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
         // task); a group is joined under the session's lock with no step of it under way, so no
         // reference made through a handle of the join before is live.
         // The members the join's table may hold, which its cells keep as many of.
-        let members =
-            MulticastConfig::of_group(&params, true).member_cap::<crate::PeerGrowth>(GROUP_MEMBERS);
+        let members = members_config.member_cap::<crate::PeerGrowth>(GROUP_MEMBERS);
         let (link, tx, shared) = unsafe {
             slot.row().place(
                 transport,

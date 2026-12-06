@@ -264,6 +264,21 @@ impl MulticastConfig {
         }
     }
 
+    /// Whether a table of `fixed` rows that grows as `Grow` says holds the cap this config
+    /// states: `Err` when the config asks for more members than the fixed rows and the table does
+    /// not grow, which no host can honour by any means but a larger build. A config that states no
+    /// cap, or a table that grows, fits. The one rule of [`MulticastDispatcher::stated_cap_fits`]
+    /// and of a host that judges a group before it joins it.
+    pub fn cap_fits<Grow: TableGrowth>(&self, fixed: usize) -> Result<(), MaxSessionsBeyondTable> {
+        match self.max_sessions {
+            Some(stated) if !Grow::GROWS && stated > fixed => Err(MaxSessionsBeyondTable {
+                stated,
+                rows: fixed,
+            }),
+            _ => Ok(()),
+        }
+    }
+
     /// This config with each member's declarations kept apart ([`Self::scope_members`]).
     pub const fn scoping_members(self) -> Self {
         Self {
@@ -291,28 +306,9 @@ impl MulticastConfig {
     }
 }
 
-/// A cap on a group's members that a table which does not grow cannot hold: the configuration
-/// asks for more members than the build gave the table rows
-/// ([`MulticastDispatcher::stated_cap_fits`]). Holding fewer than the configuration states would
-/// be a cap nobody set, so the group is not opened.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MaxSessionsBeyondTable {
-    /// The members the configuration's `transport/multicast/max_sessions` asks the table to hold.
-    pub stated: usize,
-    /// The rows the table has.
-    pub rows: usize,
-}
-
-impl core::fmt::Display for MaxSessionsBeyondTable {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "transport/multicast/max_sessions: {} members asked of a group table of {} rows, \
-             which this build does not grow",
-            self.stated, self.rows
-        )
-    }
-}
+// The refusal is a value of the transport's refusals, which a session's open reports where no
+// group is joined; the dispatcher's readers name it here as before.
+pub use crate::transport_refusal::MaxSessionsBeyondTable;
 
 /// Why the Router refused a Join before admitting a peer (the Join is
 /// dropped; no per-peer FSM is allocated).
@@ -2297,17 +2293,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// members than the table has fixed rows and the table does not grow, which no host can honour
     /// by any means but a larger build. A config that states no cap, or a table that grows, fits.
     pub fn stated_cap_fits(&self) -> Result<(), MaxSessionsBeyondTable> {
-        let Some(stated) = self.config.max_sessions else {
-            return Ok(());
-        };
-        if Grow::GROWS || stated <= MAX_PEERS {
-            Ok(())
-        } else {
-            Err(MaxSessionsBeyondTable {
-                stated,
-                rows: MAX_PEERS,
-            })
-        }
+        self.config.cap_fits::<Grow>(MAX_PEERS)
     }
 
     /// zenoh's order of a Join's judgements: whether the Join from `src` is turned away before its
@@ -3974,6 +3960,30 @@ mod tests {
             assert_eq!(unstated.member_cap::<GrowingTable>(4), 4);
             assert_eq!(stated.member_cap::<GrowingTable>(4), 9);
         }
+    }
+
+    /// A config's cap is judged by the rows and the growth of the table alone, the same for a host
+    /// that judges a group before it joins it as for the table built from the config. Turned red
+    /// by a judgment that refuses a growing table, lets a fixed one hold more than its rows,
+    /// refuses a cap at its rows, or names another count than the config's and the table's.
+    #[test]
+    fn a_configs_cap_is_judged_as_the_table_built_from_it_judges_it() {
+        let config = |cap| MulticastConfig::new(5_000).with_max_sessions(cap);
+        assert_eq!(
+            config(Some(5)).cap_fits::<FixedTable>(4),
+            Err(MaxSessionsBeyondTable { stated: 5, rows: 4 })
+        );
+        assert_eq!(config(Some(4)).cap_fits::<FixedTable>(4), Ok(()));
+        assert_eq!(config(None).cap_fits::<FixedTable>(4), Ok(()));
+        for cap in [None, Some(3), Some(4), Some(5)] {
+            assert_eq!(
+                config(cap).cap_fits::<FixedTable>(4),
+                MulticastDispatcher::<4>::new(config(cap)).stated_cap_fits(),
+                "{cap:?}"
+            );
+        }
+        #[cfg(feature = "alloc")]
+        assert_eq!(config(Some(1_000)).cap_fits::<GrowingTable>(4), Ok(()));
     }
 
     /// zenoh's order: a Join from an address no member holds meets the cap before its terms are

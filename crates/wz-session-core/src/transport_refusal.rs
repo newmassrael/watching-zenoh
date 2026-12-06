@@ -72,6 +72,28 @@ pub struct RefusalRead<'a> {
     why: Refusal,
 }
 
+/// A cap on a group's members that a table which does not grow cannot hold: the configuration
+/// asks for more members than the build gave the table rows. Holding fewer than the configuration
+/// states would be a cap nobody set, so the group is not opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaxSessionsBeyondTable {
+    /// The members the configuration's `transport/multicast/max_sessions` asks the table to hold.
+    pub stated: usize,
+    /// The rows the table has.
+    pub rows: usize,
+}
+
+impl core::fmt::Display for MaxSessionsBeyondTable {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "transport/multicast/max_sessions: {} members asked of a group table of {} rows, \
+             which this build does not grow",
+            self.stated, self.rows
+        )
+    }
+}
+
 /// Why an endpoint could not be used ([`EndpointRefusal`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -109,6 +131,9 @@ pub enum Refusal {
     /// longer than the row a member's link is reported in (`MAX_GROUP_ENDPOINT_LEN` bytes), is no
     /// multicast group, or states a key no group is joined with.
     GroupEndpoint(GroupLocatorError),
+    /// The group's cap on its members is more than its member table holds, and the table does not
+    /// grow: refused before the group is joined.
+    GroupCapBeyondTable(MaxSessionsBeyondTable),
 }
 
 /// The refusal with its endpoint named by its row ([`EndpointAt`]); [`EndpointRefusal::reads_as`]
@@ -171,6 +196,7 @@ impl core::fmt::Display for Refusal {
             }
             Refusal::TextTooLong => f.write_str("the endpoint is longer than MAX_LOCATOR_LEN"),
             Refusal::GroupEndpoint(why) => write!(f, "{why}"),
+            Refusal::GroupCapBeyondTable(why) => write!(f, "{why}"),
         }
     }
 }
@@ -343,6 +369,24 @@ mod tests {
         assert_eq!(
             EndpointRefusal::new(EndpointAt::Unnamed, Refusal::LinkLost).to_string(),
             "the link was lost"
+        );
+    }
+
+    /// A group refused for its cap names the key and both counts. Turned red by a refusal that
+    /// reads as another one, or drops a count.
+    #[test]
+    fn a_group_refused_for_its_cap_names_the_key_and_both_counts() {
+        let refused = EndpointRefusal::new(
+            EndpointAt::Group(0),
+            Refusal::GroupCapBeyondTable(MaxSessionsBeyondTable {
+                stated: 1_000,
+                rows: 8,
+            }),
+        );
+        assert_eq!(
+            refused.to_string(),
+            "group 0: transport/multicast/max_sessions: 1000 members asked of a group table of 8 \
+             rows, which this build does not grow"
         );
     }
 }
