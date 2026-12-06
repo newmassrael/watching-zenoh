@@ -48,14 +48,14 @@
 #![cfg(not(feature = "zenoh-c-no-unstable-api"))]
 #![cfg(feature = "peer")]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
-    z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t, Z_SAMPLE_KIND_DELETE,
-    Z_SAMPLE_KIND_PUT,
+    z_moved_config_t, z_owned_config_t, z_owned_session_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
 use wz_capi_c::abi::{z_moved_string_t, z_owned_string_t};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
@@ -74,7 +74,7 @@ use wz_capi_c::events::{
     z_undeclare_link_events_listener, z_undeclare_transport_events_listener,
 };
 use wz_capi_c::result::Z_OK;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::string::{z_string_drop, z_string_len, z_string_loan};
 use wz_runtime_tokio_test_support::free_port;
 
@@ -134,7 +134,7 @@ unsafe extern "C" fn on_transport(transport: *mut z_loaned_transport_t, ctx: *mu
 
 /// # Safety
 /// `port` must be free; the returned session is the caller's to close.
-unsafe fn open_role(port: u16, key: &str) -> z_owned_session_t {
+unsafe fn open_role(port: u16, key: &str) -> Opened {
     let key = CString::new(key).unwrap();
     let value = CString::new(format!("[\"tcp/127.0.0.1:{port}\"]")).unwrap();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -164,7 +164,7 @@ unsafe fn open_role(port: u16, key: &str) -> z_owned_session_t {
         ),
         Z_OK
     );
-    session
+    Opened::new(session)
 }
 
 /// # Safety
@@ -274,9 +274,9 @@ unsafe fn declare_link_listener(
 
 /// # Safety
 /// `session` must be a live owned session this test opened.
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 /// THE leg: a peer ARRIVING fires a PUT at the C callback, carrying that peer's
@@ -431,7 +431,7 @@ fn info_transports_enumerates_the_established_peer() {
         z_closure_transport(&mut closure, Some(on_transport), None, ctx);
         assert_eq!(
             z_info_transports(
-                z_session_loan(&listener_session),
+                z_session_loan(&*listener_session),
                 (&mut closure as *mut z_owned_closure_transport_t)
                     .cast::<z_moved_closure_transport_t>()
             ),

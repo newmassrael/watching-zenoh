@@ -1,0 +1,77 @@
+# The runtime admin space on the cooperative engine
+
+The cooperative engine answers the runtime admin space with upstream's keys and the same
+characters in each reply, as zenoh 1.10.2 answers it. Its queryable is on `@/<zid>/<whatami>/**`
+(`zenoh/src/net/runtime/adminspace.rs`). The documents come from `wz-admin`. This file states
+how the engine reads them off its tables and where it differs from upstream on purpose.
+
+## Entity legs
+
+The legs are `subscriber`, `queryable`, `token`, `publisher` and `querier`
+(`crates/wz-capi-coop/src/admin_space/entities.rs`). Each key is
+`@/<zid>/<whatami>/<kind>/<key>`. Each reply body is upstream's `Sources` JSON:
+`{"routers":[..],"peers":[..],"clients":[..]}`.
+
+The merge follows upstream's `Tables::sourced_*` (`zenoh/src/net/routing/dispatcher/tables.rs`):
+
+- Each source has a region:
+  - the session's own entities are the `Local` region;
+  - a face's region comes from its peer's role and the bound the peer announced.
+- Each region has a hat, chosen as `zenoh/src/net/routing/gateway.rs` chooses it.
+- Each hat puts a source in its own bucket:
+  - the client hat by the face's role;
+  - the broker hat under `clients`;
+  - the peer hat under `peers`.
+- Regions are merged in their index order. For a south-bound region, each subscriber, queryable
+  and token also gets the node's own zid, in the bucket of the node's mode (`add_north_source`).
+- `publisher` and `querier` list the Interests that each face keeps:
+  - the client hat keeps none;
+  - an Interest from a router, or from a north-bound face that is not a peer, is not kept, as
+    `zenoh/src/net/routing/dispatcher/interests.rs:207-218` refuses both.
+
+## A CURRENT-only Interest in subscribers
+
+Upstream refuses an Interest that asks for the CURRENT subscribers or queryables alone
+(`zenoh/src/net/routing/dispatcher/interests.rs:230-235`). It sends no reply and no
+`DeclareFinal`, and never registers the Interest among a face's remote interests
+(`zenoh/src/net/routing/hat/peer/interests.rs:681`). Its admin space therefore never lists
+such an Interest as a publisher.
+
+The cooperative engine lists it the same way: none. A linked peer's Interest gets a row only
+when it asks for the FUTURE subscribers (`SubscriberPeer::take_link_interest`). A test holds
+this: `a_links_current_only_interest_is_answered_and_listed_by_no_key` in
+`crates/wz-session-core/src/session_tables/tests.rs`.
+
+On the wire the engine still answers such an Interest, with the current declarations and the
+`DeclareFinal`. This difference is deliberate. A zenoh-pico peer that reaches no router asks
+about its write filter's subscribers with a CURRENT-only Interest
+(`vendor/zenoh-pico/src/net/filtering.c:231`). A zenoh-pico peer answers that Interest, so the
+zenoh-pico preset must answer it too. A peer of upstream's zenoh never sends one.
+
+## Not yet listed
+
+These are open parity debts of the zenoh preset, in the order they will be paid:
+
+- the declarations of a group's members;
+- a peer's querier Interests, which the engine keeps no row of;
+- the aggregated keys that `aggregation/subscribers` and `aggregation/publishers` name.
+
+Upstream's router hat is not modelled, because the engine runs no router.
+
+## The session leg
+
+Every open of a build whose own gets reach its queryables (`local-queryable`) declares the two
+queryables upstream's session declares (`zenoh/src/api/admin.rs:164-191`), complete and
+session-local, whatever the document says of `adminspace`. Each answers the session's transports
+and links in upstream's JSON; a link's key is the hash std's `DefaultHasher` gives upstream's
+`Link` (`zenoh/src/api/admin.rs:155-162`, `zenoh/src/api/info.rs:321-333`). A group member's
+link is told by its ends as the session reports them, this node's end being the group's locator,
+as the zenoh-c ABI's link doors report it; upstream's names its own send socket, so a member's
+link key differs from upstream's.
+
+Where the session's own subscribers are delivered its puts (`local-subscriber`), each transport
+that comes is put under its key and then each of its links, and each that goes is deleted, its
+links first, on the session alone, as upstream's session publishes its transport and link events
+(`zenoh/src/api/admin.rs:193-301`). Upstream tells a lost last link and then its transport
+(`io/zenoh-transport/src/unicast/universal/transport.rs:185-219`), but a transport it closes
+alone (`:154-176`). A face's going here does not say which, so both are told.

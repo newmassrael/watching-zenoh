@@ -565,9 +565,18 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "(`ScoutAnswerAsk` is an empty enum of the same name without it, so "
         "`CoopConfig::scout_answer` is named in either build), a capability the zenoh-pico "
         "preset leaves off, which the zenoh-c ABI's peer turns on and the crate's own "
-        "`tests::scout_answer` runs against the engine's own scout over loopback",
+        "`tests::scout_answer` runs against the engine's own scout over loopback; "
+        "`scout-autoconnect` gates `scout::autoconnect`, the faces a peer opens to the nodes "
+        "its scouting finds, which the C ABI crate's `peer` runs and the crate's own "
+        "`tests::scout_autoconnect` runs against a peer that answers over loopback; "
+        "`admin-space` gates `admin_space` (`AdminSpace`, `COMPLETE`), the runtime admin space "
+        "a session answers on `@/<zid>/<whatami>/**`, off by default as upstream's is, which the "
+        "zenoh-c ABI's cooperative session declares at its open where its config enables it, and "
+        "which the crate's own `admin_space` tests and the C ABI crate's admin space tests run "
+        "between a peer and a client over loopback",
         frozenset(
             {
+                "admin-space",
                 "advanced-cache",
                 "app-transport",
                 "auth-pubkey",
@@ -592,6 +601,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "runtime-plan",
                 "scout",
                 "scout-answer",
+                "scout-autoconnect",
                 "scout-datagram",
                 "scout-survey",
                 "serial-host",
@@ -1277,6 +1287,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # public-key authentication (`auth::PubKeyAuth`, `TransportState::pubkey`), the module
         # now gated on either method. `transport-multilink` joins the same way: the multilink
         # extension of a session's links (`pub mod peer_links`, `TransportState::peer_links`).
+        # `growing-chains` joins: chains whose buffers grow to the session's bound
+        # (`reassembly_rx::SESSION_CHAIN_CAP`, `HeapChains::try_growing`), selected by
+        # `wz-capi-coop`'s `grow-with-peers`, the growth of everything a remote peer adds; sites
+        # inside a `pub mod` or an `impl`, the shape `udp-listen`'s have.
         frozenset(
             {
                 "alloc",
@@ -1284,6 +1298,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "auth-pubkey",
                 "auth-usrpwd",
                 "group",
+                "growing-chains",
                 "held-sessions",
                 "link-loss-count",
                 "link-settings",
@@ -2057,6 +2072,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "auth-pubkey",
             "auth-usrpwd",
             "group",
+            "growing-chains",
             "held-sessions",
             "link-loss-count",
             "link-settings",

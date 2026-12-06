@@ -193,13 +193,18 @@ pub enum TlsStreamError<E, C> {
     Transport(E),
     /// The channel failed.
     Tls(C),
+    /// The channel or the stream below answered a length past the buffer it was handed (bytes it
+    /// holds to write, or bytes it read): it broke its contract, and nothing past the buffer is
+    /// read.
+    Overlong,
 }
 
 /// The channel's failure as the channel states it: the stream below failing is its transport's.
 fn tls_error<E, C: ChannelError>(e: TlsStreamError<E, C>) -> C {
     match e {
         TlsStreamError::Tls(e) => e,
-        TlsStreamError::Transport(_) => C::TRANSPORT,
+        // A length past the buffer is the stream the link stands on broken, as a failing one is.
+        TlsStreamError::Transport(_) | TlsStreamError::Overlong => C::TRANSPORT,
     }
 }
 
@@ -292,17 +297,17 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
     /// accept that turns the handshake, beneath which the session's deeper calls run.
     #[inline(never)]
     fn drain(&self) -> Result<bool, TlsStreamError<S::Error, C::Error>> {
-        let mut chunk = [0u8; PUMP_BYTES_MAX];
-        let chunk = &mut chunk[..C::PUMP_BYTES.min(PUMP_BYTES_MAX)];
+        let mut buffer = [0u8; PUMP_BYTES_MAX];
+        let chunk = buffer
+            .get_mut(..C::PUMP_BYTES.min(PUMP_BYTES_MAX))
+            .ok_or(TlsStreamError::Overlong)?;
         loop {
             let held = self.channel.peek_out(chunk).map_err(TlsStreamError::Tls)?;
             if held == 0 {
                 return Ok(true);
             }
-            let taken = self
-                .socket
-                .write(&chunk[..held])
-                .map_err(TlsStreamError::Transport)?;
+            let out = chunk.get(..held).ok_or(TlsStreamError::Overlong)?;
+            let taken = self.socket.write(out).map_err(TlsStreamError::Transport)?;
             if taken == 0 {
                 return Ok(false);
             }
@@ -320,7 +325,9 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
     fn fill(&self) -> Result<bool, TlsStreamError<S::Error, C::Error>> {
         let mut chunk = [0u8; PUMP_BYTES_MAX];
         let room = self.channel.in_room().map_err(TlsStreamError::Tls)?;
-        let into = &mut chunk[..room.min(C::PUMP_BYTES.min(PUMP_BYTES_MAX))];
+        let into = chunk
+            .get_mut(..room.min(C::PUMP_BYTES.min(PUMP_BYTES_MAX)))
+            .ok_or(TlsStreamError::Overlong)?;
         if into.is_empty() {
             return Ok(false);
         }
@@ -335,7 +342,7 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
                 Ok(true)
             }
             Some(n) => {
-                let came = &into[..n];
+                let came = into.get(..n).ok_or(TlsStreamError::Overlong)?;
                 let kept = self.channel.push_in(came).map_err(TlsStreamError::Tls)?;
                 debug_assert_eq!(kept, n, "a read beside the read took the room it was given");
                 Ok(true)
@@ -393,7 +400,9 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     fn lost_cause_of(error: &Self::Error) -> wz_session_core::link::LostCause {
         match error {
             TlsStreamError::Transport(below) => S::lost_cause_of(below),
-            TlsStreamError::Tls(_) => wz_session_core::link::LostCause::OsError(0),
+            TlsStreamError::Tls(_) | TlsStreamError::Overlong => {
+                wz_session_core::link::LostCause::OsError(0)
+            }
         }
     }
 
@@ -714,11 +723,11 @@ where
             match stream.open_turn().map_err(|e| tls_error(e).link_open())? {
                 Step::Done(()) => break,
                 Step::Wait(want) => {
-                    if idle == self.budget.waits {
+                    if idle >= self.budget.waits {
                         stream.socket.shutdown();
                         return Err(LinkOpenError::Refused);
                     }
-                    idle += 1;
+                    idle = idle.saturating_add(1);
                     match want {
                         Want::Read => stream.socket.wait_readable(self.budget.wait_ms),
                         Want::Write => {
@@ -1009,6 +1018,126 @@ mod tests {
             later.now_ms() - clocked.now_ms(),
             41,
             "the time waited is the session clock's"
+        );
+    }
+
+    /// A channel's failure, the one it states.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Fault;
+
+    impl ChannelError for Fault {
+        const TRANSPORT: Self = Fault;
+        const OUT_OF_MEMORY: Self = Fault;
+
+        fn link_open(self) -> LinkOpenError {
+            LinkOpenError::Refused
+        }
+    }
+
+    /// A channel that holds sealed bytes enough to fill any buffer, and answers each buffer it
+    /// fills `.0` bytes past its length.
+    struct Overlong(usize);
+
+    impl SealedChannel for Overlong {
+        type Error = Fault;
+        const PUMP_BYTES: usize = 64;
+
+        fn handshake(&self) -> Result<Step<()>, Fault> {
+            Ok(Step::Done(()))
+        }
+
+        fn seal(&self, _bytes: &[u8], _taken: &mut usize) -> Result<bool, Fault> {
+            Ok(false)
+        }
+
+        fn open(&self, _buf: &mut [u8]) -> Result<Step<usize>, Fault> {
+            Ok(Step::Done(0))
+        }
+
+        fn holds_unread(&self) -> bool {
+            false
+        }
+
+        fn close_notify(&self) {}
+
+        fn peek_out(&self, into: &mut [u8]) -> Result<usize, Fault> {
+            Ok(into.len().saturating_add(self.0))
+        }
+
+        fn consume_out(&self, _n: usize) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        fn in_room(&self) -> Result<usize, Fault> {
+            Ok(8)
+        }
+
+        fn push_in(&self, bytes: &[u8]) -> Result<usize, Fault> {
+            Ok(bytes.len())
+        }
+
+        fn end_in(&self) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        fn peer_zid(&self) -> Result<Zid, Fault> {
+            Err(Fault)
+        }
+
+        fn suite(&self) -> Option<&'static str> {
+            None
+        }
+    }
+
+    /// A stream below with no room to write, that answers each read `.0` bytes past the
+    /// buffer it filled.
+    struct OverlongBelow(usize);
+
+    impl StreamSocket for OverlongBelow {
+        type Error = Fault;
+
+        fn ends(&self) -> StreamEnds<'_> {
+            StreamEnds::Ip {
+                proto: LinkProto::Tcp,
+                local: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40_000),
+                peer: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447),
+            }
+        }
+
+        fn write(&self, _bytes: &[u8]) -> Result<usize, Fault> {
+            Ok(0)
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Fault> {
+            Ok(Some(buf.len().saturating_add(self.0)))
+        }
+
+        fn shutdown(&self) {}
+    }
+
+    /// A length the channel or the stream below answers past the buffer it was handed is the
+    /// stream's failure (`TlsStreamError::Overlong`), and no byte past the buffer is read: the
+    /// sealed bytes a move writes out, and the bytes a read brings in. CONTROL: the same lengths
+    /// within the buffer move as they did. Turned red by a move that slices at the length it was
+    /// answered, which panics, or one that takes it as within the buffer.
+    #[test]
+    fn a_length_past_the_buffer_is_refused_by_name() {
+        fn stream(past: usize) -> TlsStream<OverlongBelow, Overlong> {
+            TlsStream::over(OverlongBelow(past), Overlong(past), false, Opening::Open)
+        }
+        assert_eq!(stream(1).flush(), Err(TlsStreamError::Overlong));
+        assert_eq!(stream(1).fill(), Err(TlsStreamError::Overlong));
+        assert_eq!(
+            stream(0).flush(),
+            Ok(false),
+            "CONTROL: a whole buffer the stream below had no room for"
+        );
+        assert_eq!(
+            stream(0).fill(),
+            Ok(true),
+            "CONTROL: a whole buffer the stream below read"
         );
     }
 }

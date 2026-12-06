@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! Where a session's ports are reached: the locators a Hello names (`scout_answer`) and the ones
+//! the admin space lists (`admin_space`), one reading of the ports for both, as upstream keeps one
+//! list of its listeners' locators for its Hello and its admin space
+//! (`zenoh/src/net/runtime/mod.rs` @ `fn get_locators_noloopback(&self) -> Vec<Locator> {`).
+
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+use core::net::{IpAddr, SocketAddr};
+
+use wz_runtime_coop::session_drive::Locator;
+
+/// The locators a session's ports are reached at: by a node on this host and by one beside it,
+/// which differ by the loopback addresses an unspecified port stands for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Advertised {
+    /// What a node on this host is told.
+    pub(crate) local: Vec<String>,
+    /// What a node on another host is told, upstream's list without the loopback addresses.
+    pub(crate) remote: Vec<String>,
+}
+
+impl Advertised {
+    /// The locators of the ports `listening`, as bound. A port bound to the unspecified address
+    /// stands for the host's addresses (`wz_host_net::link_interfaces::expand_unspecified`), and
+    /// for none when they cannot be read; a locator two ports name is listed once.
+    pub(crate) fn of(listening: impl Iterator<Item = Locator>) -> Self {
+        let listening: Vec<Locator> = listening.collect();
+        let local = if listening
+            .iter()
+            .any(|locator| end_of(*locator).is_some_and(|at| at.ip().is_unspecified()))
+        {
+            wz_host_net::link_interfaces::local_addresses().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let reached = |exclude_loopback: bool| {
+            let mut texts: Vec<String> = Vec::new();
+            for locator in &listening {
+                for text in expanded(*locator, &local, exclude_loopback) {
+                    if !texts.contains(&text) {
+                        texts.push(text);
+                    }
+                }
+            }
+            texts
+        };
+        Self {
+            local: reached(false),
+            remote: reached(true),
+        }
+    }
+}
+
+/// The socket address a locator of an IP end reaches, `None` for one of another kind.
+fn end_of(locator: Locator) -> Option<SocketAddr> {
+    if let Some(ip) = locator.as_ip() {
+        return Some(ip.at);
+    }
+    #[cfg(feature = "quic")]
+    if let Some(quic) = locator.as_quic() {
+        return Some(quic.at);
+    }
+    None
+}
+
+/// The texts `locator` is reached at from a host whose addresses are `local`: one for each
+/// address an unspecified end stands for, and the locator's own text otherwise.
+fn expanded(locator: Locator, local: &[IpAddr], exclude_loopback: bool) -> Vec<String> {
+    let Some(at) = end_of(locator).filter(|at| at.ip().is_unspecified()) else {
+        return vec![locator.to_string()];
+    };
+    wz_host_net::link_interfaces::expand_unspecified(at, local, exclude_loopback)
+        .into_iter()
+        .map(|end| with_end(locator, end).to_string())
+        .collect()
+}
+
+/// `locator` reaching `end` in place of its own end.
+fn with_end(locator: Locator, end: SocketAddr) -> Locator {
+    if let Some(ip) = locator.as_ip() {
+        return Locator::Ip(wz_runtime_coop::session_drive::IpLocator { at: end, ..ip });
+    }
+    #[cfg(feature = "quic")]
+    if let Some(quic) = locator.as_quic() {
+        return Locator::Quic(wz_runtime_coop::session_drive::QuicLocator { at: end, ..quic });
+    }
+    locator
+}

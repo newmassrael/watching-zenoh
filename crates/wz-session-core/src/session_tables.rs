@@ -1740,6 +1740,16 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         self.plane
     }
 
+    /// Whether it is a publisher's or a querier's, and not a matching listener's declared on a
+    /// key, which upstream has no entity for.
+    pub fn is_entitys(&self) -> bool {
+        match self.owner {
+            FilterOwner::Entity => true,
+            #[cfg(feature = "key-matching-listener")]
+            FilterOwner::KeyListener { .. } => false,
+        }
+    }
+
     /// The Interest it holds, `None` when it asks the peers nothing.
     pub fn interest(&self) -> Option<FilterInterest<'_>> {
         let FilterName::Asks(held) = self.named else {

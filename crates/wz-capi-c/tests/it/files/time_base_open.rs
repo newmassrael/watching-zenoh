@@ -22,14 +22,15 @@
 
 #![cfg(feature = "time-base")]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use wz_capi_c::abi::{z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t};
+use wz_capi_c::abi::{z_moved_config_t, z_owned_config_t, z_owned_session_t};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::result::{Z_ENETWORK, Z_OK};
-use wz_capi_c::session::{z_open, z_session_drop};
+use wz_capi_c::session::z_open;
 use wz_capi_c::time_base::{
     wz_capi_c_config_time_base, wz_capi_c_owned_time_base_t, wz_capi_c_time_base_advanced,
     wz_capi_c_time_base_drop, wz_capi_c_time_base_loan, wz_capi_c_time_base_move,
@@ -107,7 +108,7 @@ unsafe fn config_with(
 
 /// Open `cfg`, which the open consumes, returning the result code and the session (its gravestone
 /// when the code is not `Z_OK`).
-fn open(mut cfg: z_owned_config_t) -> (i8, z_owned_session_t) {
+fn open(mut cfg: z_owned_config_t) -> (i8, Opened) {
     // SAFETY: a zeroed owned session is the gravestone the open overwrites; the config is live
     // and is consumed here.
     unsafe {
@@ -117,19 +118,19 @@ fn open(mut cfg: z_owned_config_t) -> (i8, z_owned_session_t) {
             (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
             std::ptr::null(),
         );
-        (rc, session)
+        (rc, Opened::new(session))
     }
 }
 
 /// Close and drop a session; a gravestone drops as a no-op.
-fn close(mut session: z_owned_session_t) {
+fn close(mut session: Opened) {
     // SAFETY: the session is owned here.
     unsafe {
         let _ = wz_capi_c::session::z_close(
-            wz_capi_c::session::z_session_loan_mut(&mut session),
+            wz_capi_c::session::z_session_loan_mut(&mut *session),
             std::ptr::null_mut(),
         );
-        z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        drop(session);
     }
 }
 

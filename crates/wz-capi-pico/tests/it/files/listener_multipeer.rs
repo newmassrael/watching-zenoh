@@ -576,13 +576,14 @@ unsafe fn open_listen_under(port: u16, canon: bool) -> Option<z_owned_session_t>
         ),
         Z_OK
     );
-    #[cfg(feature = "config-policy")]
+    // A build that does not carry the gate has no such policy to state, and `off` alone.
+    #[cfg(all(feature = "config-policy", feature = "outbound-key-canon"))]
     let stated = wz_capi_pico::config_policy::zext_config_set_policy(
         z_config_loan_mut(&mut cfg),
         c"outbound-key-canon".as_ptr(),
         if canon { c"on" } else { c"off" }.as_ptr(),
     ) == Z_OK;
-    #[cfg(not(feature = "config-policy"))]
+    #[cfg(not(all(feature = "config-policy", feature = "outbound-key-canon")))]
     let stated = canon == wz_session_core::policy::SessionPolicy::defaults().outbound_key_canon();
     if !stated {
         wz_capi_pico::z_config_drop(z_config_move(&mut cfg));

@@ -85,7 +85,34 @@ macro_rules! tokio_only {
         ));
     )*};
 }
-tokio_only!("gossip", "multicast-transport", "router-node",);
+tokio_only!("router-node",);
+// The cooperative engine's `serial/` links open the host's ttys, which `wz-runtime-posix` opens on
+// Linux and Android; on another host the build is refused by name rather than by the missing
+// opener of `src/session/coop_engine.rs`.
+#[cfg(all(
+    feature = "transport_serial",
+    feature = "os-host",
+    not(any(target_os = "linux", target_os = "android"))
+))]
+compile_error!(
+    "wz-capi-c: `transport_serial` on the cooperative engine (`os-host`) opens the host's ttys, \
+     which `wz-runtime-posix` opens on Linux and Android only: drop the feature from this \
+     library, or build the tokio engine's"
+);
+// Its `unixpipe/` links open the host's named FIFOs, on Linux and Android too. Another Unix host is
+// refused by name; on a host with no named FIFO (Windows) the feature is inert, as upstream's
+// unixpipe link is (`io/zenoh-links/zenoh-link-unixpipe/src/lib.rs` @ `#[cfg(unix)]`).
+#[cfg(all(
+    feature = "transport_unixpipe",
+    feature = "os-host",
+    unix,
+    not(any(target_os = "linux", target_os = "android"))
+))]
+compile_error!(
+    "wz-capi-c: `transport_unixpipe` on the cooperative engine (`os-host`) opens the host's \
+     named FIFOs, which `wz-runtime-posix` opens on Linux and Android only: drop the feature from \
+     this library, or build the tokio engine's"
+);
 
 pub mod abi;
 // WHERE each footprint in `abi` comes from, as data rather than as a comment.

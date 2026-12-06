@@ -17,7 +17,19 @@ Today `bx --checks ci` runs every lane of `scripts/run-ci.sh` as a fleet unit
 
 ```
 git config core.hooksPath .githooks
+git config merge.wz-ratchet-table.driver \
+  'python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B || { [ $? -eq 2 ] && git merge-file %A %O %B; }'
 ```
+
+The second line registers the merge driver `.gitattributes` names for
+`deploy/tokio_exit_ratchet.json`: it merges the table's rows as sets and
+refuses a scalar both sides changed (`scripts/lib/tokio_exit_ratchet.py`,
+"Merging the table"); the part after `||` gives a branch whose copy of
+that program predates `--merge` git's text merge. A clone without it falls back to git's text merge
+of the table, a conflict wherever both sides moved nearby rows. The landing
+queue's integrator does not read this: bx installs `[land.merge.ratchet-table]`
+of `bx.toml` into its clone as `merge.bx-land-ratchet-table` and its
+`info/attributes` line, which outranks `.gitattributes`.
 
 - **pre-commit** -- seven checks; ~0.35s for a ledger-only commit, plus
   rustfmt when a `.rs` is staged. Checks 5, 6 and 8 refuse an identity or a

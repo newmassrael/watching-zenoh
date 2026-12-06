@@ -4717,6 +4717,23 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         // `z_open` judged the form before this (`crate::key_ids::admit_at_open`), and the engine
         // judges it again with the same rule.
         OpenError::KeyWireForm(_) => crate::result::Z_EINVAL,
+        // Two groups the config states on one port over links that read no datagram's
+        // destination, refused at the later one's join: a statement the session cannot carry
+        // out, as the tokio engine answers it.
+        // Only a build that holds more than one group states them, so no other build reads the
+        // group's reason here; where one does, it is a pattern of the limits' row, which shares
+        // the row's answer where an arm of its own would make one more.
+        #[cfg(feature = "multicast-beside-unicast")]
+        OpenError::Arena(ArenaRefused::Limit { .. })
+        | OpenError::SnResolution(_)
+        | OpenError::Group(wz_capi_coop::EndpointRefusal {
+            why:
+                wz_capi_coop::Refusal::Link(
+                    wz_session_core::transport_refusal::LinkOpenError::GroupPortShared,
+                ),
+            ..
+        }) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
+        #[cfg(not(feature = "multicast-beside-unicast"))]
         OpenError::Arena(ArenaRefused::Limit { .. }) | OpenError::SnResolution(_) => {
             crate::result::Z_ERR_CONFIG_INVALID_VALUE
         }
@@ -4959,6 +4976,30 @@ mod coop_open_refusal_tests {
                 );
             }
         }
+    }
+
+    /// Two groups on one port, refused at the later group's join, are a statement of the config
+    /// the session cannot carry out, as on the tokio engine; any other refusal of a group, a
+    /// group's link the stack refused among them, is a transport that did not open. Red when the
+    /// shared port is answered as a failed transport, or another refused link as the config's.
+    #[cfg(feature = "multicast-beside-unicast")]
+    #[test]
+    fn two_groups_on_one_port_are_an_invalid_config_value() {
+        use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let group = |why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(1), why));
+        assert_eq!(
+            coop_open_refusal(&group(Refusal::Link(LinkOpenError::GroupPortShared))),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+        assert_eq!(
+            coop_open_refusal(&group(Refusal::Link(LinkOpenError::Refused))),
+            Z_ERR_TRANSPORT_OPEN_FAILED
+        );
+        assert_eq!(
+            coop_open_refusal(&group(Refusal::GroupLinkDidNotOpen)),
+            Z_ERR_TRANSPORT_OPEN_FAILED
+        );
     }
 }
 

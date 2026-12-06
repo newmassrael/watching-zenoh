@@ -30,6 +30,12 @@ pub(super) type Engine = CoopEngine<AppLinks, PosixClock>;
 /// The group every member joins. Synthetic: no socket is opened for it.
 pub(super) const GROUP: &str = "udp/239.7.7.7:7447#iface=lan7";
 
+/// [`GROUP`]'s address on `port`: a group of the session's beside [`GROUP`] on a port of its
+/// own, which a session over this stack, which tells no group's datagrams apart, may join.
+pub(super) fn group_on(port: u16) -> String {
+    format!("udp/239.7.7.7:{port}#iface=lan7")
+}
+
 /// The address a member's datagrams come from.
 pub(super) fn source(member: u8) -> String {
     format!("udp/192.0.2.{member}:7447")
@@ -105,8 +111,9 @@ pub(super) struct Joined {
     pub(super) transport: Weak<AppTransport>,
 }
 
-/// One member's stack: it joins [`GROUP`], with whatever keys follow it, and refuses anything
-/// else, and hands what its session sends on the group to every other member, from [`source`].
+/// One member's stack: it joins [`GROUP`]'s address on `lan7` on any port ([`group_on`]), with
+/// whatever keys follow it, and refuses anything else, and hands what its session sends on a group
+/// to every other member's every group, from [`source`].
 pub(super) struct MemberStack {
     pub(super) network: Arc<Network>,
     pub(super) member: u8,
@@ -116,7 +123,10 @@ pub(super) struct MemberStack {
 
 impl AppPort for MemberStack {
     fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
-        if kind != AppLinkKind::Group || !locator.starts_with(GROUP) {
+        if kind != AppLinkKind::Group
+            || !locator.starts_with("udp/239.7.7.7:")
+            || !locator.contains("#iface=lan7")
+        {
             return ProgramOpen::Refused;
         }
         let transport = self.transport.lock().unwrap().clone();
