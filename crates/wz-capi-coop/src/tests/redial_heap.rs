@@ -458,6 +458,7 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
             mtu: 0,
             group: None,
             cause: wz_session_core::link::LinkCause::UNSTATED,
+            closed_whole: false,
         };
         let went = row;
         let mut place = Untold::new();

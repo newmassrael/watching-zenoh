@@ -179,8 +179,9 @@ for the scenarios of the examples bridge (`examples`); each part compiles the fa
 ## A lane a schedule runs
 
 A lane is wired when a step of a hosted workflow runs it, and the hosted workflows are
-`HOSTED_WORKFLOWS`: `ci.yml`, which judges every push, and `mutation.yml`, which runs
-Layer Cmut nightly because no push can wait hours for it. A lane of the nightly
+`HOSTED_WORKFLOWS`: `ci.yml`, which judges every push and, on its daily schedule, the lanes
+whose `cadence` in `scripts/lib/lanes.toml` is nightly, and `mutation.yml`, which runs
+Layer Cmut nightly because no push can wait hours for it (`lanes_gate.py`, CADENCE). A lane of the nightly
 workflow is planned like any other, from the job that runs it there: the fleet judges
 the whole gate, and how often the hosted runner pool can afford a lane is that pool's
 question, not the gate's.
