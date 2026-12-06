@@ -48,6 +48,15 @@ about its write filter's subscribers with a CURRENT-only Interest
 (`vendor/zenoh-pico/src/net/filtering.c:231`). A zenoh-pico peer answers that Interest, so the
 zenoh-pico preset must answer it too. A peer of upstream's zenoh never sends one.
 
+## The zenoh crate's session
+
+The zenoh crate's session on this engine (`engine-coop`) declares the same space where its
+document enables `adminspace`. It answers under what the session's configuration holds at each
+query (`AdminSpace::answer_stated`), as upstream's runtime reads the permission there. A write
+under the space's `config/**`, which the session applies when its document grants the write
+permission (`crates/wz-zenoh/src/api/runtime_admin.rs`), is therefore what the next `config`
+answer reports. The `plugins` key is not answered: this engine runs no plugin.
+
 ## Not yet listed
 
 These are open parity debts of the zenoh preset, in the order they will be paid:

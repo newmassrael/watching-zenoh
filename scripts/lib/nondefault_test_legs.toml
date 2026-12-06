@@ -1354,6 +1354,13 @@
 "wz-capi-coop:tests::host_serial:::b124630a queryable" = ""
 "wz-capi-coop:tests::host_serial:::b124630a serial-host" = ""
 
+# Two sessions over the host's `tls/` link (`tests::host_tls`, which `tls-rustls` builds,
+# `quic` taking it): the listener's read waits on its kept set between puts, and on the socket
+# of a handshake under way, not looking again each millisecond.
+"wz-capi-coop:tests::host_tls:::b127c5cb" = "wz-capi-coop|hook|tests::host_tls::|"
+"wz-capi-coop:tests::host_tls:::b127c5cb listen" = ""
+"wz-capi-coop:tests::host_tls:::b127c5cb quic-datagram" = ""
+
 # The host's FIFOs as every ABI composes them (`unixpipe-host`): two clients of one listener,
 # each over a pair of its own, and the request FIFO's mode. No other row builds the feature.
 "wz-capi-coop:tests::host_unixpipe:::16b630d7" = "wz-capi-coop|hook|tests::host_unixpipe::|"
@@ -1446,6 +1453,13 @@
 "wz-capi-coop:tests::listen_host:::c7670c96 tx-expiry-run" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 tx-fragment-credit" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 tx-held-wait" = ""
+
+# The locators a listening session's ports are reached at through the engine (`host-locators`,
+# `SessionApi::listen_locators`), whose module only that feature compiles
+# (`tests::listen_locators::`): a port named as 0 listed as the one the host chose, a port bound
+# to every address listed at the host's addresses but loopback, and a closed session's none.
+"wz-capi-coop:tests::listen_locators:::7142bed0" = "wz-capi-coop|hook|tests::listen_locators::|"
+"wz-capi-coop:tests::listen_locators:::7142bed0 host-locators" = ""
 "wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb" = "wz-capi-coop|hook|tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer|"
 "wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb local-subscriber" = ""
 "wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb transport-shm" = ""
@@ -3274,6 +3288,10 @@
 # `posted-reads` joins: a read a socket posts into its link's buffer that completes there
 # later, which no stack of the workspace makes yet, is compiled only with it, and so are the
 # test sockets that post (`stream_link::tests`, `udp_link::tests`). NOT YET MEASURED.
+#
+# `secure-stream` joins: a link its owner waits on asks its stream for input of the stream's
+# own (a secure channel's), and a stream port asks its listener whether a handshake is under
+# way, only with it, and so do the test stream that holds some and the test listener.
 "wz-runtime-coop:*:d530eef8" = "wz-runtime-coop|hook||"
 "wz-runtime-coop:*:d530eef8 accept-cookie" = ""
 "wz-runtime-coop:*:d530eef8 alloc" = ""
@@ -3293,6 +3311,7 @@
 "wz-runtime-coop:*:d530eef8 reassembly-slots" = ""
 "wz-runtime-coop:*:d530eef8 resource-snapshot" = ""
 "wz-runtime-coop:*:d530eef8 scouting-static" = ""
+"wz-runtime-coop:*:d530eef8 secure-stream" = ""
 "wz-runtime-coop:*:d530eef8 serial" = ""
 "wz-runtime-coop:*:d530eef8 session-unicast" = ""
 "wz-runtime-coop:*:d530eef8 session-unicast-accept" = ""
@@ -6046,6 +6065,18 @@
 "zenoh:api::session::coop_engine:::c7d90385 targeted-query" = ""
 "zenoh:api::session::coop_engine:::c7d90385 transport_tcp" = ""
 "zenoh:api::session::coop_engine:::c7d90385 transport_udp" = ""
+
+# The cooperative engine's tls/ and quic/ links made of the document's certificate material
+# (`coop_engine::links`): two sessions meet over each, and material that cannot make a channel
+# refuses the open. Its own leg, so the module's wide legs do not build rustls and quinn.
+# MEASURED: 3 passed.
+"zenoh:api::session::coop_engine::links:::17453042" = "zenoh|hook|api::session::coop_engine::links::|"
+"zenoh:api::session::coop_engine::links:::17453042 -default" = ""
+"zenoh:api::session::coop_engine::links:::17453042 engine-coop" = ""
+"zenoh:api::session::coop_engine::links:::17453042 transport_quic" = ""
+"zenoh:api::session::coop_engine::links:::17453042 transport_tcp" = ""
+"zenoh:api::session::coop_engine::links:::17453042 transport_tls" = ""
+"zenoh:api::session::coop_engine::links:::17453042 transport_udp" = ""
 
 # A watch of the faces on the cooperative engine, a door of `unstable`.
 "zenoh:api::session::coop_engine::tests::a_face_:be04c196" = "zenoh|hook|api::session::coop_engine::tests::a_face_|"
