@@ -247,6 +247,7 @@ mod tests {
             is_multicast: false,
             is_shm: false,
             links: alloc::vec![link.clone()],
+            closed_whole: false,
         };
         let member = FaceSnapshot {
             is_multicast: true,

@@ -11439,6 +11439,7 @@ mod tests {
                 is_multicast: false,
                 is_shm: false,
                 links,
+                closed_whole: false,
             }
         }
 
