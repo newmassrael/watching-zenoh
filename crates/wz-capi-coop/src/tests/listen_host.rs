@@ -2017,6 +2017,15 @@ fn two_peers_puts_heard_a_second() {
     }
     let opts = remote().with_congestion_control(CongestionControl::Block);
     let expected = usize::try_from(PUTS).expect("a count") * 2;
+    let takes = &listener.takes;
+    let counted = || {
+        (
+            takes.core.load(Ordering::SeqCst),
+            takes.face_turns.load(Ordering::SeqCst),
+        )
+    };
+    let before = counted();
+    listener.note_lock_sites(true);
     let started = Instant::now();
     std::thread::scope(|scope| {
         for peer in &peers {
@@ -2033,6 +2042,8 @@ fn two_peers_puts_heard_a_second() {
         heard.load(Ordering::Relaxed) >= expected
     });
     let took = started.elapsed();
+    let after = counted();
+    listener.note_lock_sites(false);
     drop(peers);
     assert_eq!(
         heard.load(Ordering::SeqCst),
@@ -2041,6 +2052,14 @@ fn two_peers_puts_heard_a_second() {
     );
     let rate = f64::from(PUTS) * 2.0 / took.as_secs_f64();
     println!("two peers: {expected} puts heard in {took:?}, {rate:.0} msgs/s");
+    println!(
+        "the session's lock taken {} times over {} face turns",
+        after.0 - before.0,
+        after.1 - before.1
+    );
+    for (file, line, count) in listener.lock_sites().into_iter().take(16) {
+        println!("  {count:>7} {file}:{line}");
+    }
 }
 
 /// The callbacks of two peers whose puts the first pass finds both ready run at once with

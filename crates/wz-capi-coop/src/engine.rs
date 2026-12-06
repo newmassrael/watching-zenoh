@@ -3433,6 +3433,32 @@ struct CoreLock<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     ways: FilterWays,
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     due: direct::SessionDue<L, C, Abi>,
+    /// Where the lock was taken from, while a test asks ([`CoopEngine::note_lock_sites`]).
+    #[cfg(all(test, feature = "std"))]
+    sites: LockSites,
+}
+
+/// The sites the session's lock was taken from, each with its count, noted while `on`: what a
+/// measurement of the takes a message costs reads, by the line of the take.
+#[cfg(all(test, feature = "std"))]
+#[derive(Default)]
+struct LockSites {
+    on: AtomicBool,
+    taken: std::sync::Mutex<std::collections::BTreeMap<(&'static str, u32), usize>>,
+}
+
+#[cfg(all(test, feature = "std"))]
+impl LockSites {
+    /// Count a take at the site that called the take, while noting is on.
+    #[track_caller]
+    fn note(&self) {
+        if self.on.load(Ordering::Relaxed) {
+            let at = core::panic::Location::caller();
+            if let Ok(mut taken) = self.taken.lock() {
+                *taken.entry((at.file(), at.line())).or_default() += 1;
+            }
+        }
+    }
 }
 
 /// A value reached through a hold of the lock beside it ([`CoreLock`]).
@@ -3488,6 +3514,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
             addr_of_mut!((*at.as_ptr()).ways).write(FilterWays::new());
             #[cfg(feature = "threads")]
             os::monitor::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).changed)));
+            #[cfg(all(test, feature = "std"))]
+            addr_of_mut!((*at.as_ptr()).sites).write(LockSites::default());
             <SessionMutex<()>>::init_lock_at(NonNull::new_unchecked(addr_of_mut!(
                 (*at.as_ptr()).lock
             )));
@@ -3505,6 +3533,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
     /// The session's lock, its hold made in line: for the paths a message takes (a program's call
     /// through [`CoopEngine::live`], a read's steps and its deliveries). Where threads take the
     /// lock its take is a call of the lock's one body; on one thread it is the flag's, in line.
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn lock(&self) -> CoreGuard<'_, L, C, Abi> {
         self.hold(|lock| lock.lock())
     }
@@ -3515,6 +3544,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
     /// Out of line where threads take the lock: inlined, each site held the hold's mark, rank and
     /// guard as well as the take. On one thread the flag's take is smaller than a call.
     #[cfg_attr(feature = "threads", inline(never))]
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn lock_called(&self) -> CoreGuard<'_, L, C, Abi> {
         self.hold(|lock| lock.lock())
     }
@@ -3523,18 +3553,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
     /// take on the thread that holds the lock already fails a debug build instead of waiting on
     /// itself.
     #[inline(always)]
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn hold<'a>(
         &'a self,
         take: impl FnOnce(&'a SessionMutex<()>) -> SessionGuard<'a, ()>,
     ) -> CoreGuard<'a, L, C, Abi> {
+        #[cfg(all(test, feature = "std"))]
+        self.sites.note();
         let held = wz_platform::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
         let rank = crate::form::rank_waited(HoldRank::Session).naming(self);
         CoreGuard::taken(take(&self.lock), self, held, rank)
     }
 
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn try_lock(&self) -> Option<CoreGuard<'_, L, C, Abi>> {
         // A word handed to a take that waits is refused as a held one: the try never passes it.
         let guard = self.lock.try_lock()?;
+        #[cfg(all(test, feature = "std"))]
+        self.sites.note();
         let held = wz_platform::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
         Some(CoreGuard::taken(
             guard,
@@ -12619,6 +12655,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.core.lock().0.engine.places.counts(kind)
     }
 
+    /// Note the site of each take of the session's lock from here (`on`), or no more, keeping
+    /// what was noted: what the listener's measurement of its fan-in reads (`listen_host`).
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn note_lock_sites(&self, on: bool) {
+        self.core.sites.on.store(on, Ordering::SeqCst);
+    }
+
+    /// The sites the session's lock was taken from while noted, the most taken first.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn lock_sites(&self) -> Vec<(&'static str, u32, usize)> {
+        let taken = self
+            .core
+            .sites
+            .taken
+            .lock()
+            .map(|taken| taken.clone())
+            .unwrap_or_default();
+        let mut sites: Vec<_> = taken
+            .into_iter()
+            .map(|((file, line), count)| (file, line, count))
+            .collect();
+        sites.sort_by(|a, b| b.2.cmp(&a.2));
+        sites
+    }
+
     /// Run `f` while this thread holds the session's lock, as a drop made under it would.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn under_the_lock<R>(&self, f: impl FnOnce() -> R) -> R {
@@ -13498,6 +13573,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: every entry point of the engine takes the session through it, each a copy
     // inlined.
     #[inline(never)]
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn live(&self) -> Option<LiveCore<'_, L, C, Abi>> {
         if self.closed.load(Ordering::Acquire) {
             return None;
@@ -13528,6 +13604,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`), so an undeclaration still reaches
     /// the session (`vendor/zenoh-pico/src/net/session.c` @
     /// `if (!_Z_RC_IS_NULL(&sess_rc) && _z_session_is_closed(_Z_RC_IN_VAL(&sess_rc))) {`).
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn unreleased(&self) -> Option<CoreGuard<'_, L, C, Abi>> {
         let guard = self.core.lock();
         #[cfg(test)]
