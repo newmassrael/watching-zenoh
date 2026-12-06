@@ -409,10 +409,12 @@ mod gossip;
 mod router_role;
 // The router writes the legs of a face's records through the other faces' send places with
 // nothing of the session held (section 2.4 of docs/design/t5-router-on-coop.md); the one-lock
-// form keeps every place under the session's lock, which its read holds across a step.
+// form keeps every place under the session's lock, which its read holds across a step. No
+// feature takes that form beside `router` (`build.rs`): only a target without the faces' locks,
+// or the environment withholding them, does.
 #[cfg(all(feature = "router", wz_one_lock))]
 compile_error!(
-    "the `router` role needs the faces' own locks: a unix or windows host, with      WZ_COOP_VALUE_LOCKS unset"
+    "the `router` role needs the faces' own locks: a unix or windows host, with WZ_COOP_VALUE_LOCKS unset"
 );
 
 mod transport;
@@ -764,7 +766,8 @@ pub struct CoopConfig<E = Vec<String>> {
     /// `transport/unicast/max_links`), `None` for one, upstream's default: each link the session
     /// dials or takes then runs the multilink extension, presenting a key the open makes for the
     /// session and learning its peer's. A host that gives the open no entropy for the key refuses
-    /// it (`OpenError::MultiLinkKey`). Always `None` in a build without `transport-multilink`,
+    /// it (`OpenError::MultiLinkKey`), and a build with the router role refuses any
+    /// (`OpenError::RouterMultiLink`). Always `None` in a build without `transport-multilink`,
     /// whose [`SessionMaxLinks`] has no value.
     pub max_links: Option<SessionMaxLinks>,
     /// The traffic policy of the session's faces (zenoh's `access_control`, `downsampling`,
@@ -1399,6 +1402,11 @@ pub enum OpenError {
     /// gave no entropy for the key the multilink extension presents.
     #[cfg(feature = "transport-multilink")]
     MultiLinkKey,
+    /// The config asks for more than one link to a peer ([`CoopConfig::max_links`]) of a build
+    /// with the router role, whose faces each hold one link: a second link joins its face under
+    /// the session's one lock, which the router's writes of a face's legs are not made under.
+    #[cfg(all(feature = "router", feature = "transport-multilink"))]
+    RouterMultiLink,
     /// The config asks for shared memory ([`CoopConfig::shared_memory`]) and the host could not
     /// make the auth segment its links prove their reach through.
     #[cfg(feature = "transport-shm")]
@@ -11026,6 +11034,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
         #[cfg(not(feature = "shared-key-ids"))]
         key_ids.admit(&policy)?;
+        #[cfg(all(feature = "router", feature = "transport-multilink"))]
+        if config.max_links.is_some() {
+            return Err(OpenError::RouterMultiLink);
+        }
         // The session's multilink key, made after every refusal that costs nothing, as it costs a
         // key's generation.
         #[cfg(feature = "transport-multilink")]

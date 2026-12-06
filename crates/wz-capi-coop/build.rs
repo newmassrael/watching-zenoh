@@ -18,7 +18,10 @@
 //! gives the locks; a leg of the non-default tests gate builds the crate's tests so. A build whose
 //! faces join a second link to their peer (`transport-multilink` with `listen`, the cfg
 //! `wz_face_joins`) takes the one-lock form on any target: the rows of a face's links share the
-//! face's kernel, which no row's own locks guard.
+//! face's kernel, which no row's own locks guard. A build with the router role (`router`) makes
+//! no such joins, as its router writes the legs of a face's records through the other faces' own
+//! send places with nothing of the session held, which the one-lock form has none of: its session
+//! refuses more than one link to a peer at its open (`OpenError::RouterMultiLink`).
 //!
 //! And of how the direct form's sends hold the faces they send on, where the read takes faces
 //! past the dial role's (`listen`, `group`): each face's send place apart, taken before the
@@ -168,7 +171,9 @@ fn main() {
     let threads = set("CARGO_FEATURE_THREADS");
     // A second link to a peer a face is up to joins that face where the session holds faces beside
     // the dial role's: the rows of the link and of the face share the face's kernel.
-    let face_joins = set("CARGO_FEATURE_TRANSPORT_MULTILINK") && set("CARGO_FEATURE_LISTEN");
+    let face_joins = set("CARGO_FEATURE_TRANSPORT_MULTILINK")
+        && set("CARGO_FEATURE_LISTEN")
+        && !set("CARGO_FEATURE_ROUTER");
     if face_joins {
         println!("cargo:rustc-cfg=wz_face_joins");
     }

@@ -209,3 +209,36 @@ fn a_face_with_no_room_holds_back_no_leg_to_another_face() {
         );
     });
 }
+
+/// A build with the router role refuses a session that asks for more than one link to a peer,
+/// whose second link would join its face under the session's one lock, which the router's writes
+/// of a face's legs are not made under; one that asks for one opens, which is the control. Turned
+/// red by an open that takes the count (`CoopEngine::open`).
+#[cfg(feature = "transport-multilink")]
+#[test]
+fn a_router_build_refuses_more_than_one_link_to_a_peer() {
+    use wz_runtime_posix::stream::PosixTcpDial;
+    use wz_runtime_posix::{PosixClock, PosixEntropy};
+
+    let open = |max_links| {
+        super::Engine::open(
+            super::host_links(super::LOOPBACK, PosixTcpDial).waited_by_owner(),
+            PosixClock,
+            PosixEntropy,
+            CoopConfig {
+                listen: vec!["tcp/127.0.0.1:0".to_owned()],
+                max_links,
+                ..client_config()
+            },
+        )
+        .err()
+    };
+    assert_eq!(open(None), None, "CONTROL: one link to a peer opens");
+    assert_eq!(
+        open(Some(
+            crate::SessionMaxLinks::new(2).expect("more than one link")
+        )),
+        Some(crate::OpenError::RouterMultiLink),
+        "more than one link to a peer is refused"
+    );
+}
