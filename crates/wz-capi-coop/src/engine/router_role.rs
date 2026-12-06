@@ -8,7 +8,9 @@
 //! makes of it lends the link's actions through the face's own send place, as a publish's leg is
 //! written: a send waits for the place, a try that finds it held reads as no room, and a face whose
 //! place holds no link reads as one whose transport is gone. What the router is handed of a face's
-//! records is the read's to give it (step R7 of docs/design/t5-router-on-coop.md).
+//! records is the read's to give it: a look of a face hands the router the face's link once it
+//! is up and takes it back once it is not, and the walk of a face whose link the router holds
+//! reads it through the router's read of the face, which routes each record it reads.
 
 use super::*;
 use alloc::sync::Arc;
@@ -381,63 +383,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     CoopEngine<L, C, Abi>
 {
     /// Route between the session's faces: the engine's router, made at the first call as a router
-    /// of the session's zid, holds each face whose link is up now, by its row. Answers how many it
-    /// holds. A face that comes up later, and what each face reads, is handed to it by the read.
+    /// of the session's zid, holds each face whose link is up now, by its row, and each look of a
+    /// face from then on hands it the face's link once that comes up and takes it back once it goes
+    /// (`Self::hold_in_router`). Answers how many links it holds. Each face's read slot is taken in
+    /// turn, waited for while a read holds it, so this is called with nothing of the session held
+    /// and never from a callback a read makes.
     pub fn route_faces(&self) -> usize {
-        let router = self.router.get_or_init(|| {
+        self.router.get_or_init(|| {
             let zid = wz_capi_port::SessionApi::zid(self);
             CoopRouter::new(wz_routing_graph::Zid::from_slice(&zid))
         });
-        let mut held = 0;
-        for face in self.turned() {
-            if face.lend_actions(|actions| actions.handshake_completed()) == Some(true) {
-                RouterInbound::register(router, Self::router_face_id(face), &CoopFace::of(face));
-                held += 1;
-            }
+        self.turned().filter(|face| self.route_face(face)).count()
+    }
+
+    /// Have the router hold `face`'s link while it is `up`, and let go of it once it is not, or
+    /// once the look `brought_up` another link in the face's row: called by the holder of the
+    /// face's read slot with nothing else of the session held, as a look carries out what it came
+    /// to. Nothing while no router is made.
+    pub(super) fn hold_in_router(
+        &self,
+        face: &direct::DirectFace<L, C, Abi>,
+        up: bool,
+        brought_up: bool,
+    ) {
+        let Some(router) = self.router.get() else {
+            return;
+        };
+        let routed = face.routed();
+        let id = Self::router_face_id(face);
+        if routed.load(Ordering::Relaxed) && (!up || brought_up) {
+            RouterInbound::deregister(router, id);
+            routed.store(false, Ordering::Relaxed);
         }
-        held
+        if up && !routed.load(Ordering::Relaxed) {
+            RouterInbound::register(router, id, &CoopFace::of(face));
+            routed.store(true, Ordering::Relaxed);
+        }
     }
 
     /// The id the router holds `face` by: its row.
-    fn router_face_id(face: &direct::DirectFace<L, C, Abi>) -> RouterFaceId {
+    pub(super) fn router_face_id(face: &direct::DirectFace<L, C, Abi>) -> RouterFaceId {
         RouterFaceId(face.row() as u64)
-    }
-
-    /// Hand the router `messages` as one frame the face whose peer is the node `zid` read,
-    /// through the router's read of that face, as the read will hand it a face's records:
-    /// `false` when no face reaches the node or no router is made.
-    #[cfg(test)]
-    pub(crate) fn route_as_read(&self, zid: &[u8], messages: &[NetworkMessage]) -> bool {
-        let Some(router) = self.router.get() else {
-            return false;
-        };
-        let Some(face) = self.turned().find(|face| {
-            face.lend_actions(|actions| actions.peer_zid())
-                .flatten()
-                .is_some_and(|peer| peer == zid)
-        }) else {
-            return false;
-        };
-        let batch: Vec<u8> = messages
-            .iter()
-            .flat_map(|message| {
-                message
-                    .encode_to_vec()
-                    .expect("a message a test writes encodes")
-            })
-            .collect();
-        let mut host = |_: wz_session_core::driver_loop::IterationEvent<'_, '_>| {};
-        RouterInbound::read_unit(router, Self::router_face_id(face), &mut host, &mut |hand| {
-            wz_session_core::driver_loop::lend_batch(
-                wz_session_core::ext_admit::ChainRules::BUILD,
-                &batch,
-                true,
-                0,
-                Priority::DEFAULT,
-                hand,
-            )
-            .expect("the frame walks");
-        });
-        true
     }
 }

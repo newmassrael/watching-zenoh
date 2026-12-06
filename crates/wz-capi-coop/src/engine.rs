@@ -407,6 +407,13 @@ mod gossip;
 // The router role: the router core's router over the session's faces, owned by the engine.
 #[cfg(feature = "router")]
 mod router_role;
+// The router writes the legs of a face's records through the other faces' send places with
+// nothing of the session held (section 2.4 of docs/design/t5-router-on-coop.md); the one-lock
+// form keeps every place under the session's lock, which its read holds across a step.
+#[cfg(all(feature = "router", wz_one_lock))]
+compile_error!(
+    "the `router` role needs the faces' own locks: a unix or windows host, with      WZ_COOP_VALUE_LOCKS unset"
+);
 
 mod transport;
 use transport::TransportState;

@@ -3,18 +3,16 @@
 
 //! The router role on this engine (`router`): the engine's router over two of its faces, a hub
 //! that two clients dial in the simulated world (`tests::sim`), under each seed of its list. What
-//! the router is handed of a face is handed here as the face's read will hand it (step R7 of
-//! docs/design/t5-router-on-coop.md); what it sends goes through the other face's own send place
-//! to the client at its end, whose subscriber hears it.
+//! a client sends reaches the router through the read of the hub's face to it, and what the
+//! router sends goes through the other face's own send place to the client at its end, whose
+//! subscriber hears it.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{SubscriberSink, WireKey};
-use wz_session_core::declare_build::build_declare_subscriber;
 use wz_session_core::locality::Locality;
-use wz_session_core::network_message::NetworkMessage;
-use wz_session_core::push_build::build_push_literal;
+use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -25,14 +23,12 @@ use crate::CoopConfig;
 /// The key the clients' put is routed on.
 const KEY: &str = "demo/routed";
 
+/// The key the clients put on before the hub routes.
+const KEY_BEFORE: &str = "demo/unrouted";
+
 /// The host `10.0.0.{last}` of the world.
 fn host(last: u8) -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
-}
-
-/// The zid of the node a test's session `id` is, as its peer's INIT carries it.
-fn node(id: u8) -> Vec<u8> {
-    config_zid(id).expect("a test's zid").as_slice().to_vec()
 }
 
 /// A peer of the world on `10.0.0.2`, listening on a port the world's stack picks there and
@@ -64,13 +60,13 @@ fn client(sim: &Sim, last: u8, id: u8, hub: &str) -> HandedSession {
     )
 }
 
-/// What `session` hears on [`KEY`], each payload in the order it was handed.
-fn hearing(session: &IpEngine) -> Arc<Mutex<Vec<Vec<u8>>>> {
+/// What `session` hears on `key`, each payload in the order it was handed.
+fn hearing(session: &IpEngine, key: &str) -> Arc<Mutex<Vec<Vec<u8>>>> {
     let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
     let into = heard.clone();
     session
         .declare_entity_on_wire(
-            KEY,
+            key,
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Subscriber {
@@ -84,60 +80,51 @@ fn hearing(session: &IpEngine) -> Arc<Mutex<Vec<Vec<u8>>>> {
     heard
 }
 
-/// A subscriber's declaration of [`KEY`], as a face's peer sends it.
-fn declares_key() -> NetworkMessage {
-    NetworkMessage::Declare(Box::new(
-        build_declare_subscriber(0, 0, Some(KEY)).expect("a declaration a test writes"),
-    ))
+/// `from` puts `payload` on `key` to its links.
+fn put(from: &IpEngine, key: &str, payload: &[u8]) {
+    from.publish_on_wire_all(
+        key,
+        &WireKey::literal(),
+        payload,
+        &PublishOptions::put().with_locality(Locality::Remote),
+    )
+    .expect("a put the links carry");
 }
 
-/// A put of `payload` on [`KEY`], as a face's peer sends it.
-fn puts(payload: &[u8]) -> NetworkMessage {
-    NetworkMessage::Push(Box::new(
-        build_push_literal(KEY, payload).expect("a put a test writes"),
-    ))
-}
-
-/// The hub's router holds the two faces the clients dialled it on, and a put the face to B reads
-/// reaches C once the face to C declared its key: sent by the router through that face's send
-/// place, and heard by C's subscriber. Before the declaration the router sends the put nowhere,
-/// which is the control. Turned red by a face whose send lends nothing of the link
-/// (`CoopFace::send_network_message_qos` and its tries answering without sending), or a router
-/// that holds no face (`CoopEngine::route_faces`).
+/// The hub's router holds the two faces the clients dialled it on, and a put B sends reaches C
+/// once C declared its key: read off the hub's face to B by the walk of that face, routed by the
+/// router, sent through the face to C's send place, and heard by C's subscriber. Before the hub
+/// routes, what B puts on a key C declared reaches C not at all, which is the control. Turned red
+/// by a walk that hands a routed face's records to the session and not the router
+/// (`CoopEngine::walk`), or a look that hands the router no link (`CoopEngine::hold_in_router`).
 #[test]
 fn a_put_one_face_reads_is_routed_to_the_face_that_declared_its_key() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (hub, hub_at) = hub(&sim);
-        let _b = client(&sim, 3, 0xb2, &hub_at);
+        let b = client(&sim, 3, 0xb2, &hub_at);
         let c = client(&sim, 4, 0xc3, &hub_at);
         sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
-        let heard = hearing(&c);
+        let unrouted = hearing(&c, KEY_BEFORE);
+        sim.turns_to_rest();
+        put(&b, KEY_BEFORE, b"unrouted");
         sim.turns_to_rest();
         assert!(
-            !hub.route_as_read(&node(0xb2), &[puts(b"before")]),
-            "no router is made before the faces are routed"
+            unrouted.lock().unwrap().is_empty(),
+            "CONTROL: a hub that routes nothing forwards nothing"
         );
         assert_eq!(hub.route_faces(), 2, "the router holds both faces");
-        assert!(hub.route_as_read(&node(0xb2), &[puts(b"unasked")]));
+        let heard = hearing(&c, KEY);
         sim.turns_to_rest();
-        assert!(
-            heard.lock().unwrap().is_empty(),
-            "CONTROL: a put no face declared the key of is sent nowhere"
-        );
-        assert!(hub.route_as_read(&node(0xc3), &[declares_key()]));
-        assert!(hub.route_as_read(&node(0xb2), &[puts(b"routed")]));
+        put(&b, KEY, b"routed");
         sim.turns_until("C to hear the put the router sent it", || {
             heard.lock().unwrap().iter().any(|got| got == b"routed")
         });
+        sim.turns_to_rest();
         assert_eq!(
             heard.lock().unwrap().as_slice(),
             [b"routed".to_vec()],
-            "C hears the routed put once, and nothing before it"
-        );
-        assert!(
-            !hub.route_as_read(&node(0xee), &[puts(b"nowhere")]),
-            "no face reaches a node the hub holds no link to"
+            "C hears the routed put once"
         );
     });
 }
