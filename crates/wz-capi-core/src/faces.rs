@@ -1881,6 +1881,7 @@ mod face_watch_tests {
             is_multicast: false,
             is_shm: false,
             links: Vec::new(),
+            closed_whole: false,
         };
         shared.fire_face_event(FaceEventKind::Down, &face, step);
         assert_eq!(told(&told_before), [FaceEventKind::Down]);
