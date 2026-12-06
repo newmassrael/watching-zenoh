@@ -4714,12 +4714,15 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         // `z_open` judged the form before this (`crate::key_ids::admit_at_open`), and the engine
         // judges it again with the same rule.
         OpenError::KeyWireForm(_) => crate::result::Z_EINVAL,
-        // Two groups the config states on one port over links that read no datagram's destination
-        // are a statement the session cannot carry out, as the tokio engine answers it; one row of
-        // the value the limits share, so no build carries an arm of its own for it.
-        OpenError::Arena(ArenaRefused::Limit { .. })
-        | OpenError::SnResolution(_)
-        | OpenError::Group(wz_capi_coop::EndpointRefusal {
+        OpenError::Arena(ArenaRefused::Limit { .. }) | OpenError::SnResolution(_) => {
+            crate::result::Z_ERR_CONFIG_INVALID_VALUE
+        }
+        // Two groups the config states on one port over links that read no datagram's
+        // destination: a statement the session cannot carry out, as the tokio engine answers it.
+        // Only a build that holds more than one group states them, so no other build reads the
+        // group's reason here.
+        #[cfg(feature = "multicast-beside-unicast")]
+        OpenError::Group(wz_capi_coop::EndpointRefusal {
             why: wz_capi_coop::Refusal::GroupsNotToldApart { .. },
             ..
         }) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
@@ -4967,6 +4970,7 @@ mod coop_open_refusal_tests {
     /// Two groups on one port are a statement of the config the session cannot carry out, as on
     /// the tokio engine; any other refusal of a group is a transport that did not open. Red when
     /// the shared port is answered as a failed transport.
+    #[cfg(feature = "multicast-beside-unicast")]
     #[test]
     fn two_groups_on_one_port_are_an_invalid_config_value() {
         use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
