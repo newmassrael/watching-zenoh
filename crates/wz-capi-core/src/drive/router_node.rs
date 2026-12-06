@@ -389,7 +389,10 @@ pub struct RouterQueryHolder {
 /// it, which answers on the query's own route and owes its final until dropped. The program's copy
 /// keeps the query's key and parameters itself.
 pub(crate) struct RouterKept {
-    held: wz_runtime_tokio::router_forward::HeldRouterQuery,
+    held: wz_runtime_tokio::router_forward::HeldRouterQuery<
+        wz_runtime_tokio::router_forward::TokioFace,
+        wz_runtime_tokio::sync::PlainLocks,
+    >,
 }
 
 impl RouterQueryHolder {
@@ -435,7 +438,12 @@ impl RouterQueryHolder {
 
 /// A query kept through the forwarder of a router node.
 pub struct RouterHeld {
-    held: Option<wz_runtime_tokio::router_forward::HeldRouterQuery>,
+    held: Option<
+        wz_runtime_tokio::router_forward::HeldRouterQuery<
+            wz_runtime_tokio::router_forward::TokioFace,
+            wz_runtime_tokio::sync::PlainLocks,
+        >,
+    >,
 }
 
 impl RouterHeld {

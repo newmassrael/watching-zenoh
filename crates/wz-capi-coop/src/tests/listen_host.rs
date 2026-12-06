@@ -1800,6 +1800,616 @@ fn two_faces_are_processed_in_parallel() {
     );
 }
 
+/// With `read-team` the read task is two threads that lead and follow each other, so the callbacks
+/// of two peers run at once with no read of the program's: each put's callback waits for the
+/// other's to begin, and the two puts are sent back to back, so one pass may find both faces
+/// ready. CONTROL: both puts heard. Turned red by a team of one thread, or by a pass that claims
+/// both faces while the other thread waits for the seat (`CoopEngine::leaves_to_follower`): one
+/// thread then steps the two faces in turn, each callback waiting out its bound.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[test]
+fn a_read_teams_threads_run_two_peers_callbacks_at_once() {
+    let (listener, endpoint) = listening(|config| {
+        config.max_faces = 2;
+        config.lease_ms = 60_000;
+    });
+    let inside = Arc::new(AtomicUsize::new(0));
+    let (most, heard) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (calls, highest, count) = (inside.clone(), most.clone(), heard.clone());
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                        highest.fetch_max(now, Ordering::SeqCst);
+                        let stalled = Instant::now() + Duration::from_secs(10);
+                        while highest.load(Ordering::SeqCst) < 2 && Instant::now() < stalled {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        calls.fetch_sub(1, Ordering::SeqCst);
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    for peer in &peers {
+        until_known(peer);
+    }
+    put(&peers[0]);
+    put(&peers[1]);
+    until("both puts heard", || heard.load(Ordering::SeqCst) == 2);
+    drop(peers);
+    assert_eq!(heard.load(Ordering::SeqCst), 2, "CONTROL: both puts heard");
+    assert_eq!(
+        most.load(Ordering::SeqCst),
+        2,
+        "the two peers' callbacks ran at once"
+    );
+    assert_eq!(
+        listener.takes.rows_stepped_twice.load(Ordering::SeqCst),
+        0,
+        "no face stepped by two reads at once"
+    );
+}
+
+/// A measurement, not a verdict: how many puts a second a listener hears from two peers that
+/// each put `PUTS` at once on threads of their own, from the first put to the last heard, printed
+/// for a run to compare one build of the read path with another on the same host. CONTROL: every
+/// put heard once.
+#[test]
+#[ignore = "a measurement, run by name with --ignored --nocapture"]
+fn two_peers_puts_heard_a_second() {
+    const PUTS: u32 = 20_000;
+    let (listener, endpoint) = listening(|config| {
+        config.max_faces = 2;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        count.fetch_add(1, Ordering::Relaxed);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    for peer in &peers {
+        until_known(peer);
+    }
+    let opts = remote().with_congestion_control(CongestionControl::Block);
+    let expected = usize::try_from(PUTS).expect("a count") * 2;
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        for peer in &peers {
+            let opts = &opts;
+            scope.spawn(move || {
+                for n in 0..PUTS {
+                    peer.publish_on_wire_all(QUIET, &WireKey::literal(), &n.to_be_bytes(), opts)
+                        .expect("a put the link carries");
+                }
+            });
+        }
+    });
+    until_reporting("every put heard", &[("listener", &*listener)], || {
+        heard.load(Ordering::Relaxed) >= expected
+    });
+    let took = started.elapsed();
+    drop(peers);
+    assert_eq!(
+        heard.load(Ordering::SeqCst),
+        expected,
+        "CONTROL: each put heard once"
+    );
+    let rate = f64::from(PUTS) * 2.0 / took.as_secs_f64();
+    println!("two peers: {expected} puts heard in {took:?}, {rate:.0} msgs/s");
+}
+
+/// The callbacks of two peers whose puts the first pass finds both ready run at once with
+/// `read-team` even when the team's second thread comes to the seat only after the first callback
+/// began: a pass that claimed one face leaves the next to whichever read leads the next pass, so
+/// the thread that comes late steps it. The second thread is held at its start by a gate the first
+/// callback opens, and both puts lie in the listener's links before the team starts. CONTROL: both
+/// puts heard, a team of two threads, and in a build of one read thread (no `read-team`) the two
+/// faces stepped in turn, the first callback waiting out its bound before the second begins.
+/// Turned red by a pass that claims both faces when no read waits for the seat yet
+/// (`CoopEngine::leaves_to_follower`).
+#[cfg(wz_leaders)]
+#[test]
+fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
+    const BOUND: Duration = Duration::from_secs(5);
+    let (listener, endpoint) = listening(|config| {
+        config.max_faces = 2;
+        config.lease_ms = 60_000;
+    });
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let inside = Arc::new(AtomicUsize::new(0));
+    let (most, heard) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (calls, highest, count, open) = (inside.clone(), most.clone(), heard.clone(), gate.clone());
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                        highest.fetch_max(now, Ordering::SeqCst);
+                        open.store(true, Ordering::SeqCst);
+                        let bound = Instant::now() + BOUND;
+                        while highest.load(Ordering::SeqCst) < 2 && Instant::now() < bound {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        calls.fetch_sub(1, Ordering::SeqCst);
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    for peer in &peers {
+        until_known(peer);
+    }
+    SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+    put(&peers[0]);
+    put(&peers[1]);
+    let mut members = 0usize;
+    listener
+        .start_reader(|body| {
+            members += 1;
+            let (late, gate) = (members > 1, gate.clone());
+            wz_platform::os::spawn(move || {
+                let stalled = Instant::now() + STALL;
+                while late && !gate.load(Ordering::SeqCst) && Instant::now() < stalled {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                body.run();
+            })
+        })
+        .expect("the read task starts");
+    until("both puts heard", || heard.load(Ordering::SeqCst) == 2);
+    drop(peers);
+    assert_eq!(heard.load(Ordering::SeqCst), 2, "CONTROL: both puts heard");
+    #[cfg(feature = "read-team")]
+    {
+        assert_eq!(members, 2, "CONTROL: the team is two threads");
+        assert_eq!(
+            most.load(Ordering::SeqCst),
+            2,
+            "the two peers' callbacks ran at once though the second thread came late"
+        );
+    }
+    #[cfg(not(feature = "read-team"))]
+    {
+        assert_eq!(members, 1, "CONTROL: one read thread");
+        assert_eq!(
+            most.load(Ordering::SeqCst),
+            1,
+            "CONTROL: one read thread steps the two faces in turn"
+        );
+    }
+    assert_eq!(
+        listener.takes.rows_stepped_twice.load(Ordering::SeqCst),
+        0,
+        "no face stepped by two reads at once"
+    );
+}
+
+/// With `read-team` the puts of each peer are handed out once each and in the order the peer
+/// made them, while the faces of three peers are stepped by the team's two threads and a pass
+/// leaves faces it owes a turn to the thread waiting for the seat. CONTROL: a pass left a face to
+/// the other thread at least once, so the order is read across the hand-overs. Turned red by a
+/// face stepped by two reads at once, a face left whose input the next pass does not find
+/// (`CoopEngine::leaves_to_follower`'s wake), which stalls or drops the puts behind it, or a pass
+/// that reaches the faces from the first row each time (`KeptWaits::from`): a pass claims one
+/// face, and the third peer's would then be left to no read.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[test]
+fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
+    const PUTS: u16 = 200;
+    let (listener, endpoint) = listening(|config| {
+        config.max_faces = 3;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(std::sync::Mutex::new(Vec::<(u8, u16)>::new()));
+    let into = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        if let [from, high, low] = *sample.payload {
+                            let n = u16::from_be_bytes([high, low]);
+                            into.lock().unwrap().push((from, n));
+                            // A callback that takes a while now and then, so a face's step
+                            // overlaps the next pass.
+                            if n % 16 == 0 {
+                                std::thread::sleep(Duration::from_millis(1));
+                            }
+                        }
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peers = [
+        client(&endpoint, 0xc1),
+        client(&endpoint, 0xc2),
+        client(&endpoint, 0xc3),
+    ];
+    for peer in &peers {
+        until_known(peer);
+    }
+    let opts = remote().with_congestion_control(CongestionControl::Block);
+    for n in 0..PUTS {
+        let [high, low] = n.to_be_bytes();
+        for (from, peer) in (0u8..).zip(&peers) {
+            peer.publish_on_wire_all(QUIET, &WireKey::literal(), &[from, high, low], &opts)
+                .expect("a put the link carries");
+        }
+    }
+    let expected = usize::from(PUTS) * peers.len();
+    until_reporting("every put heard", &[("listener", &*listener)], || {
+        heard.lock().unwrap().len() >= expected
+    });
+    drop(peers);
+    assert!(
+        listener
+            .takes
+            .faces_left_to_followers
+            .load(Ordering::SeqCst)
+            > 0,
+        "CONTROL: a pass left a face to the thread waiting for the seat"
+    );
+    assert_eq!(
+        listener.takes.rows_stepped_twice.load(Ordering::SeqCst),
+        0,
+        "no face stepped by two reads at once"
+    );
+    let heard = heard.lock().unwrap();
+    assert_eq!(heard.len(), expected, "each put heard once");
+    for from in 0u8..3 {
+        let sent: Vec<u16> = heard
+            .iter()
+            .filter(|(by, _)| *by == from)
+            .map(|(_, n)| *n)
+            .collect();
+        assert_eq!(
+            sent,
+            (0..PUTS).collect::<Vec<_>>(),
+            "peer {from}'s puts, each handed out once, in order"
+        );
+    }
+}
+
+/// With `read-team` the stop of the read task ends every thread of its team at once, however long
+/// the session's waits are bounded: the thread in the seat by the stop's wake, and each thread
+/// that sits after it by the run it reads over. CONTROL: the faces were up and the task running.
+/// Turned red by a thread of the team that sits after the stop and waits on the links
+/// (`CoopEngine::run_over`), which holds the stop for the whole wait bound.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[test]
+fn a_read_teams_stop_ends_every_thread_at_once() {
+    let (listener, endpoint) = listening(|config| {
+        config.max_faces = 2;
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 120_000;
+    });
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    until("CONTROL: both faces up", || listener.faces_up() == 2);
+    for _ in 0..3 {
+        assert!(
+            SessionDrive::read_task_is_running(&*listener),
+            "CONTROL: the team runs"
+        );
+        let stopping = Instant::now();
+        SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+        let took = stopping.elapsed();
+        assert!(
+            took < Duration::from_secs(5),
+            "the team's stop took {took:?}, a thread waited on the links past it"
+        );
+        assert!(!SessionDrive::read_task_is_running(&*listener));
+        SessionDrive::start_read_task(&*listener).expect("the team starts again");
+    }
+    drop(peers);
+}
+
+/// A subscriber of the listener's on [`QUIET`] that counts what it hears, its count returned.
+#[cfg(wz_watches)]
+fn hearing(listener: &Engine) -> Arc<AtomicUsize> {
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            },
+        )
+        .expect("the listener declares the subscriber");
+    heard
+}
+
+/// Whether a thread of `session`'s read team watches a face now: the watches begun are read
+/// before those ended, so a watch counted begun and not ended ran across both reads.
+#[cfg(wz_watches)]
+fn watching(session: &Engine) -> bool {
+    let begun = session.takes.faces_watched.load(Ordering::SeqCst);
+    begun > session.takes.watches_ended.load(Ordering::SeqCst)
+}
+
+/// Put from `peer` until a thread of `listener`'s read team watches the face the puts come in
+/// on, each put heard first: the thread that stepped a put watches its face where the team's
+/// other thread sits in the seat as the step ends, which a put may not find.
+#[cfg(wz_watches)]
+fn until_watched(listener: &Engine, peer: &Engine, heard: &AtomicUsize) {
+    let stalled = Instant::now() + STALL;
+    while !watching(listener) {
+        assert!(Instant::now() < stalled, "STALL: a face watched");
+        let before = heard.load(Ordering::SeqCst);
+        put(peer);
+        until("the put heard", || heard.load(Ordering::SeqCst) > before);
+        let looked = Instant::now() + Duration::from_millis(50);
+        while !watching(listener) && Instant::now() < looked {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// A face a thread of the read team watches is given back at its due, which no other read waits
+/// for while the face is lent: a listener whose lease is short and whose wait bound is long keeps
+/// its client's link up across eight KeepAlives from a watch on. CONTROL: a thread watched the
+/// face, and a watch ended since. Turned red by a watch bounded past the face's due
+/// (`CoopEngine::watch`, its bound read off `CoopEngine::row_due_us`), whose keep-alive is then
+/// late past the lease the client holds the listener to.
+#[cfg(wz_watches)]
+#[test]
+fn a_watched_face_is_given_back_at_its_due() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 10_000;
+        config.lease_ms = 1_000;
+    });
+    let heard = hearing(&listener);
+    let peer = client(&endpoint, 0xc1);
+    until_known(&peer);
+    until_watched(&listener, &peer, &heard);
+    let (sent, ended) = (
+        keep_alives(&listener),
+        listener.takes.watches_ended.load(Ordering::SeqCst),
+    );
+    until("eight KeepAlives, or a face lost", || {
+        keep_alives(&listener) >= sent + 8 || listener.faces_up() != 1 || peer.faces_up() != 1
+    });
+    assert_eq!(
+        (listener.faces_up(), peer.faces_up()),
+        (1, 1),
+        "the link went while a thread of the team watched its face"
+    );
+    assert!(
+        listener.takes.watches_ended.load(Ordering::SeqCst) > ended,
+        "CONTROL: the watch ended"
+    );
+}
+
+/// The stop of the read task ends a thread's watch at once and gives its face back: the stop
+/// returns long before the watch's bound, and the team started again hears the face's next put.
+/// CONTROL: a thread watched the face as the stop began. Turned red by a stop that rings no
+/// watcher's wake (`CoopEngine::stop_reader`, `Watches::wake_all`), which holds the stop for the
+/// watch's bound, or by a watch that ends with its face kept (`CoopEngine::back_watched`), whose
+/// input no read of the team started again waits on.
+#[cfg(wz_watches)]
+#[test]
+fn the_read_tasks_stop_ends_a_watch_and_gives_its_face_back() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = hearing(&listener);
+    let peer = client(&endpoint, 0xc1);
+    until_known(&peer);
+    until_watched(&listener, &peer, &heard);
+    assert!(watching(&listener), "CONTROL: a thread watches the face");
+    let stopping = Instant::now();
+    SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+    let took = stopping.elapsed();
+    assert!(
+        took < Duration::from_secs(5),
+        "the stop took {took:?}, a thread watched its face past it"
+    );
+    assert!(!watching(&listener), "the watch ended with the stop");
+    SessionDrive::start_read_task(&*listener).expect("the team starts again");
+    let before = heard.load(Ordering::SeqCst);
+    put(&peer);
+    until("the put heard by the team started again", || {
+        heard.load(Ordering::SeqCst) > before
+    });
+}
+
+/// The close of a session one of whose faces a thread of the read team watches ends that watch at
+/// once: the close stops the read task first, whose stop rings the watcher's wake, and the
+/// watcher reads the session closed. CONTROL: a thread watched the face as the close began.
+/// Turned red by a watcher woken by neither the stop nor the close (`Watches::wake_all`), which
+/// holds the close, joining the team, for the watch's bound.
+#[cfg(wz_watches)]
+#[test]
+fn a_close_ends_a_watch_at_once() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = hearing(&listener);
+    let peer = client(&endpoint, 0xc1);
+    until_known(&peer);
+    until_watched(&listener, &peer, &heard);
+    assert!(watching(&listener), "CONTROL: a thread watches the face");
+    let closing = Instant::now();
+    drop(listener);
+    let took = closing.elapsed();
+    assert!(
+        took < Duration::from_secs(5),
+        "the close took {took:?}, a thread watched its face past it"
+    );
+    drop(peer);
+}
+
+/// With `read-team` a callback refuses to start or stop the read task from any thread of its team,
+/// not only from its first: a stop from a thread of the team would wait for that thread itself.
+/// Two peers put in turn, so the callbacks run on both of the team's threads: one thread steps a
+/// face the other does not hold, whether it leads the pass that claims it or watches it.
+/// CONTROL: callbacks ran on two threads. Turned red by a refusal that reads the first thread alone
+/// (`ReadTask::team_runs_here`).
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[test]
+fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
+    use wz_capi_port::ReadTaskStartRefused;
+
+    let (listener, endpoint) = listening(|config| {
+        config.lease_ms = 60_000;
+    });
+    // The engine outlives every callback: the close joins the team before the engine goes.
+    let at = &*listener as *const Engine as usize;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(usize, bool)>::new()));
+    let into = seen.clone();
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        // SAFETY: the listener's engine, alive while its read task runs.
+                        let engine = unsafe { &*(at as *const Engine) };
+                        let refused = SessionDrive::stop_read_task(engine).is_err()
+                            && SessionDrive::start_read_task(engine)
+                                == Err(ReadTaskStartRefused::CalledFromReadTask);
+                        into.lock()
+                            .unwrap()
+                            .push((wz_platform::os::current_word(), refused));
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    for peer in &peers {
+        until_known(peer);
+    }
+    let threads = || {
+        let mut words: Vec<usize> = seen.lock().unwrap().iter().map(|(word, _)| *word).collect();
+        words.sort_unstable();
+        words.dedup();
+        words.len()
+    };
+    let stalled = Instant::now() + STALL;
+    for peer in peers.iter().cycle() {
+        if threads() >= 2 {
+            break;
+        }
+        assert!(Instant::now() < stalled, "STALL: callbacks on two threads");
+        let before = seen.lock().unwrap().len();
+        put(peer);
+        until("the put heard", || seen.lock().unwrap().len() > before);
+    }
+    drop(peers);
+    assert!(
+        seen.lock().unwrap().iter().all(|(_, refused)| *refused),
+        "every thread of the team refused: {:?}",
+        seen.lock().unwrap()
+    );
+    assert!(SessionDrive::read_task_is_running(&*listener));
+}
+
+/// In the one-lock form `read-team` keeps the read correct and gives no parallel step: the
+/// session's lock is held across each step of a link, so the team's second thread waits for the
+/// reader's seat for the whole run of the first, and two peers' callbacks are handed out one
+/// after the other. Each callback waits a short while for the other's to begin, and both puts
+/// arrive. CONTROL: both puts heard. Turned red by a step of the one-lock form on a second thread
+/// beside the first, or by a team whose second thread takes a face from the first and loses its
+/// input.
+#[cfg(all(wz_one_lock, feature = "read-team"))]
+#[test]
+fn in_the_one_lock_form_a_read_team_hands_two_peers_callbacks_out_in_turn() {
+    let (listener, endpoint) = listening(|config| {
+        config.max_faces = 2;
+        config.lease_ms = 60_000;
+    });
+    let inside = Arc::new(AtomicUsize::new(0));
+    let (most, heard) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (calls, highest, count) = (inside.clone(), most.clone(), heard.clone());
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                        highest.fetch_max(now, Ordering::SeqCst);
+                        let waited = Instant::now() + Duration::from_millis(300);
+                        while highest.load(Ordering::SeqCst) < 2 && Instant::now() < waited {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        calls.fetch_sub(1, Ordering::SeqCst);
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    for peer in &peers {
+        until_known(peer);
+    }
+    put(&peers[0]);
+    put(&peers[1]);
+    until("both puts heard", || heard.load(Ordering::SeqCst) == 2);
+    drop(peers);
+    assert_eq!(heard.load(Ordering::SeqCst), 2, "CONTROL: both puts heard");
+    assert_eq!(
+        most.load(Ordering::SeqCst),
+        1,
+        "the one-lock form hands the two callbacks out one after the other"
+    );
+    let stopping = Instant::now();
+    SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+    assert!(
+        stopping.elapsed() < Duration::from_secs(5),
+        "the team's thread that waits for the seat gives the wait up at the stop"
+    );
+}
+
 /// A peer's write filter on `key`, which holds the peer's writes back until a subscriber of the
 /// other side's on the key is told to it: whether it was told.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]

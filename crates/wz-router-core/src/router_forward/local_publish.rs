@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A put from the node's own session waits for room outside the tables.
+//!
+//! ## The problem
+//!
+//! A put that may not be dropped (congestion control `Block`) waits for room in the destination's
+//! queue, up to `wait_before_close` (5 s), and closes the session as unresponsive when none comes.
+//! The node routes the put with its tables held for reading, and the send was made inside the
+//! route, so the wait was made inside the lock. Everything that changes the node needs the
+//! tables for writing: a face that comes up, a topology list, the tick, the answer of a dial or an
+//! accept. A writer waits for the readers that are in, so while a publisher waited for room the
+//! node could neither take a link up nor answer a handshake, and with a publisher that puts
+//! without pause the queue is full again as soon as it has room, so the wait followed the wait.
+//! Measured on 960 recipes of upstream's routing test, with the publisher a peer: the node's own
+//! write waits ended at 5.0 s each (85 of them in one run), peers that had both dialled each other
+//! never linked, and 14 recipes lost every message. The same recipes with a publisher that
+//! paused a millisecond between puts lost none.
+//!
+//! Upstream's routing core takes its tables, computes the route and lets them go before it sends
+//! (`full_reentrant_route_data`: `drop(tables)` before the faces are written to), so that a sender
+//! that waits stalls itself and nobody else. The credit stage ([`super::egress`]) does the same
+//! for what a face feeds the router; a message that comes from no face could not be gated and
+//! kept the waiting send. This is its other half.
+//!
+//! ## The rule
+//!
+//! The entry points of a local publish open a [`Scope`]. Inside it a push that may not be dropped
+//! is sent with a probe, which asks once and does not wait. What finds room leaves. What does not
+//! is owed: the scope keeps it, whole, and the entry point sends it with the waiting send once the
+//! tables are released, in the order the route produced it. The publisher still waits for the
+//! room, for the time it waited before and with the same close on a deadline; it waits without
+//! the lock.
+//!
+//! A droppable push keeps the send it had: it waits `wait_before_drop` (1 ms) once and is then
+//! dropped, which is not what stalled the node. A push whose payload is in shared memory keeps
+//! it too, as the relay's mapping of the payload for the destination cannot be undone and retried.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::qos::{CongestionControl, Priority};
+use wz_session_core::session_actions::Unsent;
+
+use super::Tables;
+use crate::face_io::FaceIo;
+use crate::router_engine::RouterEngine;
+use crate::router_locks::RouterLocks;
+use crate::tables_hold::TablesHold;
+
+/// A send the publisher still owes: the destination, and the message that found no room.
+pub(super) struct Owed<F: FaceIo> {
+    actions: F,
+    msg: NetworkMessage,
+    reliable: bool,
+    express: bool,
+    priority: Priority,
+}
+
+impl<F: FaceIo> Owed<F> {
+    /// Make the send, waiting for room as long as the message's congestion control allows.
+    pub(super) fn send(self) {
+        let began = std::time::Instant::now();
+        let sent = self.actions.send_network_message_qos(
+            self.msg,
+            self.reliable,
+            self.express,
+            self.priority,
+        );
+        // What it answers is not reported to the publisher: a put does not report a destination
+        // that closed. The wait is what backpressure on a publisher costs it, which is worth a
+        // line when it was long, and a refusal is worth one at any length.
+        let took = began.elapsed();
+        if took >= super::SLOW_TABLES_WAIT || sent.is_err() {
+            log::debug!(
+                "router: a local put waited {took:?} for room on a destination's link and was {}",
+                if sent.is_ok() { "sent" } else { "refused" }
+            );
+        }
+    }
+}
+
+/// A call of the node's own session that a route owes: the program's callback, to be called once
+/// the tables are let go.
+pub(super) enum OwedDelivery<L: RouterLocks> {
+    /// A subscriber: the handler, and the sample it is to be handed.
+    Sample {
+        handler: Arc<super::Hosted<super::HostedSubscriberHandler, L>>,
+        sample: Box<wz_session_core::sample::Sample>,
+    },
+    /// A queryable: the query it is to be handed, and the branch of the query it answers.
+    Query(Box<super::QueryJob<L>>),
+}
+
+thread_local! {
+    /// The sends the publish running on this thread owes, or `None` outside a [`Scope`]: inside
+    /// one, `None` until the first send is owed, then the router's `Vec<Owed<F>>` for the face
+    /// type `F` of the router that owes it. A thread-local cannot be generic, so the list is held
+    /// as `Any`, made on the first send owed so that a publish that owes none allocates nothing.
+    static OWED: RefCell<Option<Option<Box<dyn Any>>>> = const { RefCell::new(None) };
+    /// The deliveries to the node's own subscribers that the route running on this thread owes, or
+    /// `None` outside a [`DeliveryScope`]: inside one, `None` until the first is owed, then the
+    /// router's `Vec<OwedDelivery<L>>` for the lock family `L` of the router that owes them, held
+    /// as `Any` for the reason [`OWED`] is.
+    static DELIVERIES: RefCell<Option<Option<Box<dyn Any>>>> = const { RefCell::new(None) };
+}
+
+/// Owe the delivery of `sample` to `handler` instead of making it, and say whether it is owed:
+/// `false` outside a [`DeliveryScope`], where the caller makes the delivery itself.
+///
+/// A handler of the node's own session is the program's callback, and a callback may use the
+/// session: declare a subscriber, undeclare one, publish. Each of those needs the tables for
+/// writing, which a delivery made inside the route, with the tables held for reading, would wait
+/// for from inside the read it holds (the recursive read of the thread does not let a writer in,
+/// and the writer does not let the read go). The delivery is made once the tables are released.
+pub(super) fn owe_delivery<L: RouterLocks>(
+    handler: &Arc<super::Hosted<super::HostedSubscriberHandler, L>>,
+    sample: impl FnOnce() -> wz_session_core::sample::Sample,
+) -> bool {
+    if DELIVERIES.with(|owed| owed.borrow().is_none()) {
+        return false;
+    }
+    push_delivery(OwedDelivery::Sample {
+        handler: Arc::clone(handler),
+        sample: Box::new(sample()),
+    })
+    .is_ok()
+}
+
+/// Owe `delivery` to the span open on this thread. Given back when no span is open, or when the
+/// span was opened by a router over another lock family, whose list cannot hold it: the caller
+/// then makes it itself, as outside a span.
+fn push_delivery<L: RouterLocks>(delivery: OwedDelivery<L>) -> Result<(), OwedDelivery<L>> {
+    DELIVERIES.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(list) = slot.as_mut() else {
+            return Err(delivery);
+        };
+        match list
+            .get_or_insert_with(|| Box::new(Vec::<OwedDelivery<L>>::new()))
+            .downcast_mut::<Vec<OwedDelivery<L>>>()
+        {
+            Some(list) => {
+                list.push(delivery);
+                Ok(())
+            }
+            None => Err(delivery),
+        }
+    })
+}
+
+/// The span of one route, in which the calls of the node's own session (its subscribers' and
+/// queryables' callbacks) are owed instead of made. Declare it BEFORE the guard of the tables the
+/// route takes, so that it ends after the guard is released: the calls are made then, by
+/// [`DeliveryScope::finish`] or, when the span ends any other way (a message the route skipped),
+/// by the drop.
+///
+/// The route of a query takes the scope as an argument ([`DeliveryScope::owe_query`]), so a
+/// query cannot be routed where no span is open: the queryables it finds are only ever called
+/// once the tables are let go, as upstream's session calls them once its state is
+/// (`zenoh/src/api/session.rs` @ `drop(state);`, before `cb.call(query.clone());`).
+pub(super) struct DeliveryScope<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> {
+    /// The forwarder the calls are made for, which takes the tables again to send what they answer.
+    fwd: &'a super::FaceRouter<F, L, C>,
+    /// Whether this scope opened the span: a route begun from inside a callback joins the outer
+    /// one, which makes what is owed.
+    outermost: bool,
+}
+
+impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> DeliveryScope<'a, F, L, C> {
+    /// Open the span on this thread, or join the one that is open.
+    pub(super) fn enter(fwd: &'a super::FaceRouter<F, L, C>) -> Self {
+        DELIVERIES.with(|owed| {
+            let mut owed = owed.borrow_mut();
+            let outermost = owed.is_none();
+            if outermost {
+                *owed = Some(None);
+            }
+            Self { fwd, outermost }
+        })
+    }
+
+    /// Owe the call of a hosted queryable to this span: it is made, with the query's branch,
+    /// once the outermost scope of the span ends and the tables are let go.
+    pub(super) fn owe_query(&self, job: Box<super::QueryJob<L>>) {
+        // `enter` opened the span or found it open, and only the end of the outermost scope, which
+        // outlives every scope that joined it, closes it: a job given back was owed to a span of a
+        // router over another lock family, and is made now, as outside a span.
+        if let Err(job) = push_delivery(OwedDelivery::Query(job)) {
+            self.fwd.deliver_owed(vec![job]);
+        }
+    }
+
+    /// Whether the span holds a call it owes. A frame's run of reads ends on one, so that the call
+    /// is made before the next message of the frame is routed (`RouterForwarder::forward_frame`).
+    pub(super) fn owes(&self) -> bool {
+        DELIVERIES.with(|owed| owed.borrow().as_ref().is_some_and(Option::is_some))
+    }
+
+    /// Close the span and make the calls it owes. The span is closed first, so that a callback
+    /// that publishes opens one of its own.
+    pub(super) fn finish(mut self) {
+        self.deliver();
+    }
+
+    fn deliver(&mut self) {
+        if !std::mem::take(&mut self.outermost) {
+            return;
+        }
+        let owed = DELIVERIES
+            .with(|owed| owed.borrow_mut().take())
+            .flatten()
+            .and_then(|owed| owed.downcast::<Vec<OwedDelivery<L>>>().ok())
+            .map_or_else(Vec::new, |owed| *owed);
+        self.fwd.deliver_owed(owed);
+    }
+}
+
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> Drop for DeliveryScope<'_, F, L, C> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            // A route that unwinds leaves no span open, and calls no callback while it does.
+            if self.outermost {
+                DELIVERIES.with(|owed| *owed.borrow_mut() = None);
+            }
+            return;
+        }
+        self.deliver();
+    }
+}
+
+/// The span of one local publish in which a send that would have to wait is owed instead.
+pub(super) struct Scope {
+    /// Whether this scope opened the span: a publish made from inside another (a hosted
+    /// subscriber that publishes in its callback) joins the outer one, which sends what is owed.
+    outermost: bool,
+}
+
+impl Scope {
+    /// Open the span on this thread, or join the one that is open.
+    pub(super) fn enter() -> Self {
+        OWED.with(|owed| {
+            let mut owed = owed.borrow_mut();
+            let outermost = owed.is_none();
+            if outermost {
+                *owed = Some(None);
+            }
+            Self { outermost }
+        })
+    }
+
+    /// Close the span and hand over what it owes, to be sent with the tables released. A scope
+    /// that joined another owes nothing: the outer one holds it.
+    pub(super) fn finish<F: FaceIo>(self) -> Vec<Owed<F>> {
+        if !self.outermost {
+            return Vec::new();
+        }
+        OWED.with(|owed| owed.borrow_mut().take())
+            .flatten()
+            .and_then(|owed| owed.downcast::<Vec<Owed<F>>>().ok())
+            .map_or_else(Vec::new, |owed| *owed)
+    }
+}
+
+impl Drop for Scope {
+    /// A publish that unwinds leaves no span open on the thread.
+    fn drop(&mut self) {
+        if self.outermost {
+            OWED.with(|owed| *owed.borrow_mut() = None);
+        }
+    }
+}
+
+/// Send `msg` to `actions` without waiting when it is a local publish that would wait, owing the
+/// rest. `Ok` with whether it was sent (or is owed), or `Err` with the message when this send is
+/// none that is deferred and the caller makes it as it always did.
+pub(super) fn send_or_owe<F: FaceIo>(
+    actions: &F,
+    msg: NetworkMessage,
+    reliable: bool,
+    express: bool,
+    priority: Priority,
+) -> Result<bool, NetworkMessage> {
+    if OWED.with(|owed| owed.borrow().is_none()) {
+        return Err(msg);
+    }
+    let NetworkMessage::Push(push) = &msg else {
+        return Err(msg);
+    };
+    if wz_session_core::declare_ext_qos::read_push_qos(push).congestion() == CongestionControl::Drop
+    {
+        return Err(msg);
+    }
+    #[cfg(feature = "transport-shm")]
+    if let wz_session_core::wire::PushOwnedVariant::CodecZenohMsgPut(put) = &push.body {
+        if !wz_session_core::put_payload::shm_descriptors(put).is_empty() {
+            return Err(msg);
+        }
+    }
+    match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
+        Ok(()) => Ok(true),
+        // No room now, or a chain of fragments, which cannot be sent without waiting between
+        // them: both are sent by the publisher once the tables are free.
+        Err(Unsent::NoRoom | Unsent::Chain) => {
+            let owed = Owed {
+                actions: actions.clone(),
+                msg,
+                reliable,
+                express,
+                priority,
+            };
+            let unowed = OWED.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                let Some(list) = slot.as_mut() else {
+                    return Some(owed);
+                };
+                match list
+                    .get_or_insert_with(|| Box::new(Vec::<Owed<F>>::new()))
+                    .downcast_mut::<Vec<Owed<F>>>()
+                {
+                    Some(list) => {
+                        list.push(owed);
+                        None
+                    }
+                    // The span was opened by a router over faces of another type, whose list
+                    // cannot hold this send: it is made here, waiting, as before a span owed any.
+                    None => Some(owed),
+                }
+            });
+            if let Some(owed) = unowed {
+                owed.send();
+            }
+            Ok(true)
+        }
+        Err(Unsent::Failed(_)) => Ok(false),
+    }
+}

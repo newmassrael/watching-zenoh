@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What the router's own tests run it on: the host's engine with a side of the tests' own
+//! ([`TestLocks`]), and the calls an engine makes with a session's actions ([`SessionFaces`]),
+//! which the router takes as its faces.
+
+use std::io;
+use std::sync::Arc;
+
+use crate::host_router::{HostDial, HostRouter, HostSide};
+use crate::router_engine::RouterEngine;
+use crate::router_inbound::RouterInbound;
+use crate::session_face::SessionFace;
+use crate::tables_hold::TablesHold;
+use wz_runtime_core::TimeSource;
+use wz_session_core::driver_loop::EventSink;
+use wz_session_core::link::SessionRuntime;
+use wz_session_core::region_partition::SouthPartition;
+use wz_session_core::session_actions::SessionLinkActions;
+
+use super::{FaceId, FaceRouter, Tables};
+
+/// The test side of the host's router engine: sessions of the standard library's locks and threads
+/// ([`TestRuntime`](super::test_session::TestRuntime)), a send offloaded to a thread of its own, a
+/// group's publications on a channel, and the process's shared memory.
+pub(crate) enum TestHost {}
+
+impl HostSide for TestHost {
+    type Runtime = super::test_session::TestRuntime;
+    type OffloadRefused = io::Error;
+    #[cfg(feature = "router-multicast-faces")]
+    type GroupTx = std::sync::mpsc::Sender<wz_session_core::owned_send::OwnedSend>;
+
+    // No bound of its own, as a host engine stages what its configuration says.
+    const REASSEMBLY_CHAIN_CAP: usize = usize::MAX;
+
+    fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), io::Error> {
+        std::thread::Builder::new()
+            .name(String::from("wz-test-offload"))
+            .spawn(send)
+            .map(drop)
+    }
+
+    #[cfg(feature = "router-multicast-faces")]
+    fn group_push(
+        tx: &std::sync::mpsc::Sender<wz_session_core::owned_send::OwnedSend>,
+        send: wz_session_core::owned_send::OwnedSend,
+    ) -> bool {
+        tx.send(send).is_ok()
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn shm_resolver() -> Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
+        Arc::new(wz_shm_host::shm_reader::ShmReaderResolver::global())
+    }
+}
+
+/// The engine the router's tests run it on: the host's ([`HostRouter`]), so what a test sees is
+/// what the router does over the engine a host runs it on, and not what one engine's locks add.
+pub(crate) type TestLocks = HostRouter<TestHost>;
+
+/// A node the router names to dial.
+pub(crate) type Dial = HostDial;
+
+/// The calls an engine makes of the router with a session's actions, which the router holds as
+/// the session's face: what the tests drive a router through.
+pub(crate) trait SessionFaces {
+    /// The runtime of the sessions.
+    type Runtime: SessionRuntime;
+    /// The clock of the sessions.
+    type Time: TimeSource;
+    /// The engine the router runs on.
+    type Engine: RouterEngine;
+
+    /// A session's link registered as face `id`.
+    fn register(&self, id: FaceId, actions: &Arc<SessionLinkActions<Self::Runtime, Self::Time>>);
+    /// Face `id` gone.
+    fn deregister(&self, id: FaceId);
+    /// A link joined to face `primary` as `joined`.
+    #[cfg(wz_close_ingress)]
+    fn register_joined(
+        &self,
+        joined: FaceId,
+        primary: FaceId,
+        actions: &Arc<SessionLinkActions<Self::Runtime, Self::Time>>,
+    );
+    /// The joined link `joined` gone.
+    #[cfg(wz_close_ingress)]
+    fn deregister_joined(&self, joined: FaceId);
+    /// Why the router refuses the session, if it does.
+    fn refuses_face(
+        &self,
+        actions: &Arc<SessionLinkActions<Self::Runtime, Self::Time>>,
+    ) -> Option<String>;
+    /// Face `id`'s link read: `read` walks what the link holds into the sink it is handed.
+    fn read_unit(
+        &self,
+        id: FaceId,
+        host: &mut dyn EventSink,
+        read: &mut dyn FnMut(&mut dyn EventSink),
+    );
+    /// The router's periodic work.
+    fn tick(&self);
+    /// The wake face `id`'s read waits on, while it is held.
+    fn read_gate(&self, id: FaceId) -> Option<Arc<<Self::Engine as RouterEngine>::Wake>>;
+    /// What wakes the engine's loop.
+    fn wake_signal(&self) -> Option<Arc<<Self::Engine as RouterEngine>::Wake>>;
+    /// The engine's loop was woken.
+    fn woken(&self);
+    /// Whether the router holds at most one face per peer zid.
+    fn dedups_faces_by_zid(&self) -> bool;
+    /// The second link to a peer, judged.
+    fn judge_second_link(
+        &self,
+        held_dialled: bool,
+        new_dialled: bool,
+        remote_zid: &[u8],
+    ) -> Option<wz_session_core::link_admission::SecondLink>;
+    /// The partition the router's south faces are placed in.
+    fn south_partition(&self) -> SouthPartition;
+}
+
+impl<R, T, L, C> SessionFaces for FaceRouter<SessionFace<R, T>, L, C>
+where
+    R: SessionRuntime + 'static,
+    T: TimeSource + 'static,
+    SessionLinkActions<R, T>: Send + Sync,
+    L: RouterEngine,
+    C: TablesHold<Tables<SessionFace<R, T>, L>>,
+{
+    type Runtime = R;
+    type Time = T;
+    type Engine = L;
+
+    fn register(&self, id: FaceId, actions: &Arc<SessionLinkActions<Self::Runtime, Self::Time>>) {
+        RouterInbound::register(self, id, &SessionFace::new(Arc::clone(actions)));
+    }
+
+    fn deregister(&self, id: FaceId) {
+        RouterInbound::deregister(self, id);
+    }
+
+    #[cfg(wz_close_ingress)]
+    fn register_joined(
+        &self,
+        joined: FaceId,
+        primary: FaceId,
+        actions: &Arc<SessionLinkActions<Self::Runtime, Self::Time>>,
+    ) {
+        RouterInbound::register_joined(
+            self,
+            joined,
+            primary,
+            &SessionFace::new(Arc::clone(actions)),
+        );
+    }
+
+    #[cfg(wz_close_ingress)]
+    fn deregister_joined(&self, joined: FaceId) {
+        RouterInbound::deregister_joined(self, joined);
+    }
+
+    fn refuses_face(
+        &self,
+        actions: &Arc<SessionLinkActions<Self::Runtime, Self::Time>>,
+    ) -> Option<String> {
+        RouterInbound::refuses_face(self, &SessionFace::new(Arc::clone(actions)))
+    }
+
+    fn read_unit(
+        &self,
+        id: FaceId,
+        host: &mut dyn EventSink,
+        read: &mut dyn FnMut(&mut dyn EventSink),
+    ) {
+        RouterInbound::read_unit(self, id, host, read);
+    }
+
+    fn tick(&self) {
+        RouterInbound::tick(self);
+    }
+
+    fn read_gate(&self, id: FaceId) -> Option<Arc<L::Wake>> {
+        RouterInbound::read_gate(self, id)
+    }
+
+    fn wake_signal(&self) -> Option<Arc<L::Wake>> {
+        Some(RouterInbound::wake_signal(self))
+    }
+
+    fn woken(&self) {
+        RouterInbound::woken(self);
+    }
+
+    fn dedups_faces_by_zid(&self) -> bool {
+        true
+    }
+
+    fn judge_second_link(
+        &self,
+        held_dialled: bool,
+        new_dialled: bool,
+        remote_zid: &[u8],
+    ) -> Option<wz_session_core::link_admission::SecondLink> {
+        Some(RouterInbound::judge_second_link(
+            self,
+            held_dialled,
+            new_dialled,
+            remote_zid,
+        ))
+    }
+
+    fn south_partition(&self) -> SouthPartition {
+        RouterInbound::south_partition(self)
+    }
+}

@@ -37,6 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_decl  # noqa: E402
 import lane_graph  # noqa: E402
+import row_table  # noqa: E402
 import runci_plan  # noqa: E402
 from git_tree import Fixture, WorkTree  # noqa: E402
 
@@ -138,9 +139,9 @@ _RUNCI = (
 _DECL = (
     'schema = "wz-lanes/3"\n\n'
     '[[lane]]\nid = "A"\nfn = "layer_a_x"\nclass = "D"\ndecl = ["docs/**"]\npackages = ["crates:app"]\n\n'
-    '[[lane]]\nid = "B"\nfn = "layer_b_y"\nclass = "E"\nreason = "an oracle"\nlegs = "scripts/lib/legs.sh"\n'
+    '[[lane]]\nid = "B"\nfn = "layer_b_y"\nclass = "E"\nreason = "an oracle"\nlegs = "scripts/lib/legs.toml"\n'
 )
-_LEGS = 'LEGS=(\n    "app|hook||"\n    "core|lane|x|"\n)\n'
+_LEGS = row_table.legs_text(["app|hook|y|", "core|lane|x|"])
 
 
 def selftest() -> int:
@@ -153,7 +154,7 @@ def selftest() -> int:
         cases += 1
 
     with Fixture() as fx:
-        fx.commit({**lane_graph.FIXTURE, "scripts/lib/legs.sh": _LEGS, "docs/x.md": "x\n"}, lane_graph.FIXTURE_LINKS)
+        fx.commit({**lane_graph.FIXTURE, "scripts/lib/legs.toml": _LEGS, "docs/x.md": "x\n"}, lane_graph.FIXTURE_LINKS)
         tree = WorkTree(fx.root)
         quiet: dict[str, runci_plan.Hosted] = {"A": runci_plan.Hosted({}), "B": runci_plan.Hosted({})}
         none: dict[str, runci_plan.Asks] = {}
@@ -169,8 +170,8 @@ def selftest() -> int:
             (_RUNCI, _DECL.replace('class = "D"', 'class = "Q"'), quiet, none, "FIELD", "the schema"),
             (_RUNCI, _DECL.replace('"docs/**"', '"nowhere/**"'), quiet, none, "FIELD", "a glob that matches nothing"),
             (_RUNCI, _DECL.replace('"crates:app"', '"crates:ghost"'), quiet, none, "FIELD", "a package no workspace has"),
-            (_RUNCI, _DECL.replace('legs = "scripts/lib/legs.sh"', 'legs = "scripts/lib/gone.sh"'), quiet, none, "FIELD", "a leg table that is not tracked"),
-            (_RUNCI, _DECL.replace('legs = "scripts/lib/legs.sh"', 'legs = "docs/x.md"'), quiet, none, "FIELD", "a leg file with no LEGS table"),
+            (_RUNCI, _DECL.replace('legs = "scripts/lib/legs.toml"', 'legs = "scripts/lib/gone.sh"'), quiet, none, "FIELD", "a leg table that is not tracked"),
+            (_RUNCI, _DECL.replace('legs = "scripts/lib/legs.toml"', 'legs = "docs/x.md"'), quiet, none, "FIELD", "a leg file that is no table of legs"),
             (_RUNCI, _DECL, {"A": runci_plan.Hosted({}, [({}, ["scripts/build-zenohd.sh"])]), "B": runci_plan.Hosted({})}, none, "FIELD", "class D under a provisioning job"),
             (_RUNCI, _DECL, quiet, {"A": runci_plan.Asks(["qemu-system-arm"])}, "FIELD", "class D asking for a program"),
             (_RUNCI, _DECL.replace('class = "E"\nreason = "an oracle"\n', 'class = "S"\nreason = "timed"\nnondet = ["wall-clock"]\n'),
@@ -178,13 +179,13 @@ def selftest() -> int:
         ):
             got = findings(runci, decl, tree, hosted, asks)
             expect(f"refused: {rule}", any(f.startswith(word) for f in got), got)
-        ghost = _LEGS.replace('"core|lane|x|"', '"ghost|lane|x|"')
-        (fx.root / "scripts" / "lib" / "legs.sh").write_text(ghost, encoding="utf-8")
+        ghost = row_table.legs_text(["app|hook|y|", "ghost|lane|x|"])
+        (fx.root / "scripts" / "lib" / "legs.toml").write_text(ghost, encoding="utf-8")
         got = findings(_RUNCI, _DECL, WorkTree(fx.root), quiet, none)
         # Red if the rows of a leg table are not resolved against the workspaces.
         expect("refused: a leg row naming a package no workspace has", any("ghost" in f for f in got), got)
         # The checkout is read from disk, so the clean leg table goes back before the next case.
-        (fx.root / "scripts" / "lib" / "legs.sh").write_text(_LEGS, encoding="utf-8")
+        (fx.root / "scripts" / "lib" / "legs.toml").write_text(_LEGS, encoding="utf-8")
         e_asks = findings(_RUNCI, _DECL, WorkTree(fx.root), quiet, {"B": runci_plan.Asks(["zenohd"])})
         # Red if the class-D machine rule is applied to an E lane too.
         expect("an E lane may ask the machine", e_asks == [], e_asks)

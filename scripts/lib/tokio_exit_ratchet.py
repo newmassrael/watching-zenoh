@@ -59,15 +59,34 @@ features.
      "dependents": {"wz-capi-core": {"<member>": ["<kind>", ...], ...},
                     "wz-runtime-tokio": {...}},
      "features": {"wz-capi-pico": {"activate": ["<feature>", ...], "forward": [...]},
-                  "wz-capi-c": {...}, "zenoh": {...}}}
+                  "wz-capi-c": {...}, "zenoh": {...}},
+     "router_reach": ["<preset>", ...]}
 
 Every list sorted, with no repeat. A row at no member or no feature is locked there.
+
+## The router's reach
+
+The router left the tokio engine for `wz-router-core`, behind its `router` feature, which turns on
+`std` (docs/design/t5-router-on-coop.md). No preset of the pico C library and no MCU image carries
+it: `router_reach` is the presets whose build turns that feature on, and it is held empty. The presets
+are the pico C library's three that ship without the tokio engine (`ROUTER_FREE_CASES`, built as
+`capability_cost_gate.py` builds them: its artifact crate, its features or its default), and every
+MCU image's own workspace under `deploy/` (`MCU_IMAGES`, globs, so an image added there is read
+without a row here), read from its directory so that its configured target is the build's. Whether
+a build turns the feature on is cargo's answer (`feature_closure.closure_by_package`), not a second
+resolver: unlike the features rows, this needs the dependency graph resolved, which is why it is not
+read off `cargo metadata --no-deps`. It is read `--locked`: a gate does not write the tree it
+judges, so an image whose lockfile its manifests have moved past is a FAIL to write the lockfile, not
+a lockfile written, and the FAIL names the command that writes them all (`REFRESH_LOCKS`). A preset that reaches the router is a growth; the list only falls, and is empty.
 
 ## The rules of --check
 
     a member, or a kind of a member, the reading has and the table
     does not                                                       FAIL (grew)
     a feature in a list of the reading and not in the table's      FAIL (grew)
+    a preset whose build turns on wz-router-core/router that the
+    table's router_reach does not name                             FAIL (grew)
+    no preset to read the router's reach of                        FAIL
     a row of the table the reading no longer has                   FAIL (fell: write the table
                                                                    with --fill in that commit)
     a library the workspace has no package for                     FAIL
@@ -78,11 +97,52 @@ A fall fails as a growth does, so the table is always the reading: the commit th
 dependency writes its row out, and a later commit cannot add it back without a row that review
 reads.
 
+## Merging the table
+
+Two branches that each move rows meet in the table, and a text merge of it conflicts wherever
+their rows sit near each other. Writing the table again with --fill is no merge: it would take in,
+unseen, every row the merged manifests grew. The table is merged as what it is, sets of rows,
+value by value:
+
+    a value only one side changed takes that side; both sides alike, either
+    an object merges key by key, a key one side removed is removed
+    a list of names merges as a set: (ours | theirs) - (the ancestor's names
+      either side removed); a member left with no kind leaves its row
+    any other value both sides changed differently (`about`) is refused
+    a copy that is not JSON or not of schema wz-tokio-exit-ratchet/1 (or no
+      ancestor) is refused
+    a merge whose rows make no table (a feature in both lists) is refused
+
+The merge reads the copies by their shape, not by this program's list of keys. git runs the
+driver from one side's tree, so the program that merges can be older or newer than the copy
+that brought a key (`router_reach` reached branches' copies before the program on main knew
+it); such a key merges as its side wrote it, its lists held to sorted names with no repeat.
+
+The result is written in the form --fill writes. A refused merge leaves git's text merge of the
+three copies, conflict markers and all, and exits 1, so the path stays unmerged as it would with
+no driver. The merge judges no manifest: --check on the merged tree does, and a row the merge
+kept that the merged manifests no longer write, or one they write that neither side had, fails
+there, where review reads it.
+
+`--merge` is a git merge driver (`%O %A %B`), declared for the table in `.gitattributes` as
+`merge=wz-ratchet-table`. git config keeps a driver's command, so each clone registers it once:
+
+    git config merge.wz-ratchet-table.driver \
+      'python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B || { [ $? -eq 2 ] && git merge-file %A %O %B; }'
+
+git runs the program of our side's tree, and a branch made before --merge existed has one whose
+argument parser refuses it with status 2 and writes nothing: the second half then gives that
+merge git's text merge, as before, where the plain command would leave a conflict with no
+markers in a file that text merges cleanly. --merge itself ends 0 or 1, never 2. A clone that
+has not registered the driver falls back to git's text merge, as before. The landing queue's
+integrator installs the driver from `[land.merge.ratchet-table]` of bx.toml.
+
 ## Modes
 
     --selftest          every rule driven through a fixture that breaks it, and a clean one
     --check             read this tree's manifests and judge them against the table
     --fill              print the table the manifests write, to commit
+    --merge O A B       merge the ancestor's, our and their copy of the table into A
 
 `--metadata PATH` reads a saved `cargo metadata --no-deps --format-version 1` document in
 place of running cargo; `--table PATH` reads another table than the committed one.
@@ -94,8 +154,12 @@ import argparse
 import json
 import subprocess
 import sys
+import tempfile
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 ROOT = Path(__file__).resolve().parents[2]
 TABLE = Path("deploy/tokio_exit_ratchet.json")
@@ -108,15 +172,31 @@ KINDS = ("normal", "build", "dev")
 # The two lists of a library's features: those that turn the engine on, and those that only hand a
 # feature on to it by the weak form.
 LISTS = ("activate", "forward")
-TABLE_KEYS = {"about", "schema", "dependents", "features"}
+TABLE_KEYS = {"about", "schema", "dependents", "features", "router_reach"}
 ABOUT = ("The tokio engine's exit (docs/design/tokio-engine-exit.md, section 0, A1, A2, A6): the "
          "workspace members that depend on its two crates, and the features of the three libraries "
-         "that reach them, read off the manifests. Held by scripts/lib/tokio_exit_ratchet.py; "
-         "written with its --fill.")
+         "that reach them, read off the manifests; and the presets of the pico C library and the "
+         "MCU images whose build turns on the router (router_reach, held empty). Held by "
+         "scripts/lib/tokio_exit_ratchet.py; written with its --fill.")
+# The router's feature, which needs `std`, by package and name.
+ROUTER = ("wz-router-core", "router")
+# The pico C library's presets that ship without the tokio engine, by `capability_cost_gate`'s case
+# id: the cooperative client without `std`, the crate's default, and the twin of the Windows
+# library without `std`.
+ROUTER_FREE_CASES = ("pico-client-coop-nostd", "pico-default", "pico-api-coop-nostd")
+# The MCU images, each a workspace of its own, as globs from the repository root.
+MCU_IMAGES = ("deploy/mcu-*/Cargo.toml", "deploy/zephyr-*/rust/Cargo.toml")
+# The one command that writes the images' lockfiles as cargo resolves them, which a reading that
+# found one stale names: a change to a dependency of a path crate the images build moves them all.
+REFRESH_LOCKS = "bash scripts/refresh-image-locks.sh"
 
 
 class Malformed(ValueError):
     """A table or a reading that cannot be judged."""
+
+
+class Refused(ValueError):
+    """Three copies of the table that do not merge by their rows."""
 
 
 @dataclass(frozen=True)
@@ -134,6 +214,78 @@ class Package:
     name: str
     deps: tuple[Dep, ...]
     features: dict[str, tuple[str, ...]]
+
+
+@dataclass(frozen=True)
+class Build:
+    """One preset's build, as `feature_closure.closure_by_package` takes it."""
+    package: str | None
+    features: tuple[str, ...]
+    no_default: bool
+    workspace: Path
+
+
+def presets() -> dict[str, Build]:
+    """The builds whose router reach is held, by preset name: the pico cases as the size gate
+    builds them, then each MCU image from its own directory."""
+    import capability_cost_gate as sizes  # the one definition of the pico cases' builds
+
+    out: dict[str, Build] = {}
+    for case_id in ROUTER_FREE_CASES:
+        case = next((c for c in sizes.CASES if c.id == case_id), None)
+        if case is None:
+            raise Malformed(f"the size gate has no case {case_id}: its router reach cannot be read")
+        try:
+            listed = sizes.feature_list(case)
+        except sizes.wz_config.PresetError as err:
+            raise Malformed(f"the features of {case_id} do not resolve, so its router reach "
+                            f"cannot be read: {err}") from None
+        features = (() if listed is None else
+                    tuple(f for f in sizes.artifact_features(case.package, listed).split(",") if f))
+        out[case_id] = Build(sizes.artifact_package(case.package), features, listed is not None,
+                             sizes.CRATES)
+    for pattern in MCU_IMAGES:
+        for manifest in sorted(ROOT.glob(pattern)):
+            image = manifest.parent.relative_to(ROOT).as_posix()
+            out[image] = Build(None, (), False, manifest.parent)
+    return out
+
+
+def router_reach(builds: dict[str, Build],
+                 closure_of: Callable[[Build], Mapping[str, frozenset[str]]]) -> list[str]:
+    """The presets whose build turns on the router's feature, sorted."""
+    if not builds:
+        raise Malformed("no preset to read the router's reach of: a reading of nothing reads clean")
+    package, feature = ROUTER
+    return sorted(name for name, build in builds.items()
+                  if feature in closure_of(build).get(package, frozenset()))
+
+
+def cargo_closure(build: Build) -> Mapping[str, frozenset[str]]:
+    """What cargo turns on in each wz package of `build`, read with the lockfile as it is: a stale
+    one fails the reading rather than being rewritten by it."""
+    import feature_closure  # the one asker of cargo for a build's features
+
+    return read_closure(build, feature_closure.closure_by_package)
+
+
+def read_closure(build: Build, ask: Callable[..., Mapping[str, frozenset[str]]]
+                 ) -> Mapping[str, frozenset[str]]:
+    """`build`'s closure as `ask` (`feature_closure.closure_by_package`) answers it, its failures
+    said as this gate says them."""
+    import feature_closure  # its failures' types
+
+    try:
+        return ask(build.package, build.features, no_default=build.no_default,
+                   workspace=build.workspace, locked=True)
+    except feature_closure.StaleLock as err:
+        where = (build.workspace.relative_to(ROOT).as_posix()
+                 if build.workspace.is_relative_to(ROOT) else build.workspace)
+        raise Malformed(f"the lockfile of {where} is behind its manifests, and a gate "
+                        f"does not write it: run `{REFRESH_LOCKS}` and commit the lockfiles it "
+                        f"writes\n{err}") from None
+    except RuntimeError as err:
+        raise Malformed(str(err)) from None
 
 
 def read_workspace(meta: dict) -> dict[str, Package]:
@@ -232,8 +384,9 @@ class Reach:
         return hit
 
 
-def reading(ws: dict[str, Package]) -> dict:
-    """The table the manifests write."""
+def reading(ws: dict[str, Package], reach: list[str] | None = None) -> dict:
+    """The table the manifests write, with `reach` the presets that reach the router (none when
+    it is not given)."""
     missing = [lib for lib in LIBRARIES if lib not in ws]
     if missing:
         raise Malformed(f"the workspace has no package for {', '.join(missing)}: the library's row "
@@ -255,7 +408,8 @@ def reading(ws: dict[str, Package]) -> dict:
         forward = sorted(f for f in ws[lib].features
                          if weak.feature(lib, f) and f not in activate)
         features[lib] = {"activate": activate, "forward": forward}
-    return {"about": ABOUT, "schema": SCHEMA, "dependents": dependents, "features": features}
+    return {"about": ABOUT, "schema": SCHEMA, "dependents": dependents, "features": features,
+            "router_reach": list(reach or [])}
 
 
 def _sorted_unique(value: object, order: tuple[str, ...] | None = None) -> bool:
@@ -267,12 +421,15 @@ def _sorted_unique(value: object, order: tuple[str, ...] | None = None) -> bool:
     return value == sorted(set(value), key=key)
 
 
-def parse_table(text: str) -> dict:
+def parse_table(text: str, more_keys: bool = False) -> dict:
+    """The table, its shape checked; `more_keys` admits keys besides this program's, as a merge
+    meets the copy of a program that knows more."""
     try:
         table = json.loads(text)
     except json.JSONDecodeError as err:
         raise Malformed(f"the table is not JSON: {err}") from None
-    if not isinstance(table, dict) or set(table) != TABLE_KEYS:
+    if not isinstance(table, dict) or not (
+            TABLE_KEYS <= set(table) if more_keys else TABLE_KEYS == set(table)):
         raise Malformed(f"the table's keys are not {sorted(TABLE_KEYS)}")
     if table["schema"] != SCHEMA:
         raise Malformed(f"the table's schema is {table['schema']!r}, not {SCHEMA!r}")
@@ -296,6 +453,8 @@ def parse_table(text: str) -> dict:
                 raise Malformed(f"`features.{lib}.{which}` is not a sorted list of feature names")
         if set(lists["activate"]) & set(lists["forward"]):
             raise Malformed(f"`features.{lib}` holds a feature in both lists")
+    if not _sorted_unique(table["router_reach"]):
+        raise Malformed("`router_reach` is not a sorted list of preset names")
     return table
 
 
@@ -322,6 +481,14 @@ def judge(table_text: str, read: dict) -> list[str]:
             for f in sorted(was - now):
                 out.append(f"FAIL fell: feature {lib}/{f} is no longer in {which}; write the "
                            "table with --fill in the commit that moved it")
+    now, was = set(read["router_reach"]), set(table["router_reach"])
+    package, feature = ROUTER
+    for name in sorted(now - was):
+        out.append(f"FAIL grew: preset {name} turns on {package}/{feature}, which needs std, and "
+                   "the table's router_reach has no such row")
+    for name in sorted(was - now):
+        out.append(f"FAIL fell: preset {name} no longer turns on {package}/{feature}; write the "
+                   "table with --fill in the commit that moved it")
     return out
 
 
@@ -338,6 +505,9 @@ def summary(ws: dict[str, Package], read: dict) -> list[str]:
             verb = "activate" if which == "activate" else "forward to"
             lines.append(f"  features of {lib} that {verb} the tokio engine: {n}/{total}"
                          + (" (locked)" if not n else ""))
+    reach = read["router_reach"]
+    lines.append(f"  presets that turn on {'/'.join(ROUTER)}: {len(reach)}"
+                 + (" (locked)" if not reach else ""))
     return lines
 
 
@@ -354,6 +524,124 @@ def cargo_metadata() -> dict:
 
 def render(table: dict) -> str:
     return json.dumps(table, indent=2) + "\n"
+
+
+def _three_way(base: set, ours: set, theirs: set) -> set:
+    return (ours | theirs) - ((base - ours) | (base - theirs))
+
+
+# A key or a value a copy does not hold.
+_ABSENT = object()
+
+
+def _merge(path: tuple[str, ...], base, ours, theirs):
+    """The three-way merge of one value of the table, by its shape: an object per key, a list of
+    names as a set, anything else as one value that only one side may change."""
+    if ours == theirs or theirs == base:
+        return ours
+    if ours == base:
+        return theirs
+    present = [v for v in (base, ours, theirs) if v is not _ABSENT]
+    if all(isinstance(v, list) for v in present):
+        if not all(isinstance(n, str) for v in present for n in v):
+            raise Refused(f"`{'.'.join(path)}` holds other than names, and both sides changed it")
+        rows = _three_way(*(set() if v is _ABSENT else set(v) for v in (base, ours, theirs)))
+        # A member's kinds are written in their own order; every other list, sorted.
+        if len(path) == 3 and path[0] == "dependents":
+            if not rows <= set(KINDS):
+                raise Refused(f"`{'.'.join(path)}` holds a kind other than {list(KINDS)}")
+            merged = sorted(rows, key=KINDS.index)
+        else:
+            merged = sorted(rows)
+        # A member row one side removed is a key it removed, not an empty list it wrote.
+        if not merged and _ABSENT in (ours, theirs):
+            return _ABSENT
+        return merged
+    if all(isinstance(v, dict) for v in present):
+        b, o, t = ({} if v is _ABSENT else v for v in (base, ours, theirs))
+        keys = list(o) + [k for k in t if k not in o]
+        # An object written sorted by key on both sides stays so; any other keeps our order,
+        # with their new keys after, where --fill writes a key it gained.
+        if list(o) == sorted(o) and list(t) == sorted(t):
+            keys.sort()
+        out = {}
+        for key in keys:
+            value = _merge(path + (key,), b.get(key, _ABSENT), o.get(key, _ABSENT),
+                           t.get(key, _ABSENT))
+            if value is not _ABSENT:
+                out[key] = value
+        if not out and _ABSENT in (ours, theirs):
+            return _ABSENT
+        return out
+    raise Refused(f"`{'.'.join(path)}` was changed on both sides, differently")
+
+
+def _names_canonical(path: str, value) -> None:
+    """Every list a key this program does not know holds is sorted, with no repeat."""
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            _names_canonical(f"{path}.{key}", inner)
+    elif isinstance(value, list) and not _sorted_unique(value):
+        raise Malformed(f"`{path}` is not a sorted list of names")
+
+
+def merge_tables(base_text: str, ours_text: str, theirs_text: str) -> str:
+    """The table three copies merge to, in the form --fill writes; `Refused` when they do not.
+
+    The merge reads the copies by their shape and not by this program's list of keys: git runs
+    the driver from one side's tree, so the program that merges may be older or newer than the
+    copy that brought a key, and a key one side added merges as that side wrote it."""
+    sides = []
+    for which, text in (("the ancestor's", base_text), ("our", ours_text),
+                        ("their", theirs_text)):
+        try:
+            table = json.loads(text)
+        except json.JSONDecodeError as err:
+            raise Refused(f"{which} copy is not JSON: {err}") from None
+        if not isinstance(table, dict) or table.get("schema") != SCHEMA:
+            raise Refused(f"{which} copy is no table of schema {SCHEMA!r}, the one this program "
+                          "merges")
+        sides.append(table)
+    merged = _merge((), *sides)
+    if merged is _ABSENT:
+        raise Refused("the merge leaves no table")
+    text = render(merged)
+    try:
+        parse_table(text, more_keys=True)
+        for key in sorted(set(merged) - TABLE_KEYS):
+            _names_canonical(key, merged[key])
+    except Malformed as err:
+        raise Refused(f"the merged rows make no table: {err}") from None
+    return text
+
+
+def git_text_merge(label: str, base: Path, ours: Path, theirs: Path) -> None:
+    """git's text merge of the three copies, written into `ours` with its conflict markers."""
+    try:
+        subprocess.run(["git", "merge-file", "-q",
+                        "-L", f"{label} (ours)", "-L", f"{label} (ancestor)",
+                        "-L", f"{label} (theirs)", str(ours), str(base), str(theirs)],
+                       check=False, capture_output=True)
+    except OSError:
+        pass
+
+
+def merge_files(base: Path, ours: Path, theirs: Path,
+                text_merge: Callable[[str, Path, Path, Path], None]) -> tuple[int, str | None]:
+    """A git merge driver's work: the merge written into `ours` and 0, or the text merge of the
+    three copies (`text_merge`, git's as `git_text_merge` makes it) written there and 1 with the
+    reason the rows did not merge."""
+    try:
+        texts = [p.read_bytes().decode("utf-8") for p in (base, ours, theirs)]
+        merged = merge_tables(*texts)
+    except (Refused, OSError, UnicodeDecodeError) as err:
+        label = str(TABLE)
+        text_merge(label, base, ours, theirs)
+        return 1, (f"the rows of {label} do not merge, so it is left as git's text merge "
+                   f"of the three copies: {err}")
+    # Bytes, so no platform turns the table's line ends into its own.
+    ours.write_bytes(merged.encode("utf-8"))
+    return 0, None
 
 
 # --- selftest -------------------------------------------------------------------------------------
@@ -532,6 +820,259 @@ def selftest() -> int:
     expect("a package outside the workspace is not a member",
            "always" not in reading(read_workspace(outsider))["dependents"]["wz-capi-core"])
 
+    # The router's reach, over builds and a closure of the fixture's own: the reading of a control
+    # that reaches nothing is held by the table it writes, and one preset that turns the router on
+    # reds it.
+    router_pkg, router_feature = ROUTER
+    builds = {"pico-a": Build("lib", ("abi/x",), True, Path("/w")),
+              "pico-b": Build("lib", (), False, Path("/w")),
+              "deploy/mcu-z": Build(None, (), False, Path("/w/deploy/mcu-z"))}
+
+    def closure_where(on: set[str]):
+        def closure_of(build: Build) -> Mapping[str, frozenset[str]]:
+            name = next(n for n, b in builds.items() if b == build)
+            seen = {"wz-session-core": frozenset({router_feature})}
+            if name in on:
+                seen[router_pkg] = frozenset({router_feature, "std"})
+            else:
+                seen[router_pkg] = frozenset({"routing-peer"})
+            return seen
+        return closure_of
+
+    quiet = router_reach(builds, closure_where(set()))
+    expect("no preset reaches the router when none turns its feature on, and a feature of the same "
+           "name in another package is not it", quiet == [])
+    held = render(reading(ws, quiet))
+    expect("the router's reach a reading writes holds against that reading",
+           judge(held, reading(ws, quiet)) == [])
+    reached = reading(ws, router_reach(builds, closure_where({"deploy/mcu-z"})))
+    lines = judge(held, reached)
+    expect("a preset that turns the router on fails as a growth",
+           bool(lines) and all(line.startswith("FAIL grew: preset deploy/mcu-z turns on "
+                                               f"{router_pkg}/{router_feature}")
+                               for line in lines))
+    expect("a preset that stops reaching the router fails until the table is written",
+           any("fell: preset deploy/mcu-z no longer turns on" in line
+               for line in judge(render(reached), reading(ws, quiet))))
+    try:
+        router_reach({}, closure_where(set()))
+        empty_refused = False
+    except Malformed:
+        empty_refused = True
+    expect("no preset to read is refused, not read as no reach", empty_refused)
+    bad = json.loads(held)
+    bad["router_reach"] = ["b", "a"]
+    expect("an unsorted router_reach is refused", refused(json.dumps(bad)))
+    bad = json.loads(held)
+    del bad["router_reach"]
+    expect("a table without router_reach is refused", refused(json.dumps(bad)))
+
+    import feature_closure
+
+    def failed_reading(raised: Exception) -> str:
+        def ask(*_args, **_kwargs):
+            raise raised
+        try:
+            read_closure(builds["deploy/mcu-z"], ask)
+            return ""
+        except Malformed as err:
+            return str(err)
+
+    stale = failed_reading(feature_closure.StaleLock("cannot update the lock file"))
+    expect("a stale lockfile fails the reading and names the command that writes the lockfiles",
+           REFRESH_LOCKS in stale and "cannot update the lock file" in stale)
+    other = failed_reading(RuntimeError("no such package"))
+    expect("another failure of cargo fails the reading without sending one to write lockfiles",
+           "no such package" in other and REFRESH_LOCKS not in other)
+
+    # The merge, on copies of the clean table each side edits as --fill would write them.
+    def side(edit) -> str:
+        table = json.loads(clean)
+        edit(table)
+        return render(table)
+
+    def merges(base: str, ours: str, theirs: str) -> str | None:
+        try:
+            return merge_tables(base, ours, theirs)
+        except Refused:
+            return None
+
+    def add_member(t: dict) -> None:
+        t["dependents"]["wz-runtime-tokio"] = dict(sorted(
+            dict(t["dependents"]["wz-runtime-tokio"], newcomer=["normal"]).items()))
+
+    def add_feature(t: dict) -> None:
+        t["features"]["zenoh"]["forward"] = ["late"]
+
+    def both_added(t: dict) -> None:
+        add_member(t)
+        add_feature(t)
+
+    expect("a row each side added lands, both of them",
+           merges(clean, side(add_member), side(add_feature)) == side(both_added))
+
+    def drop_chain(t: dict) -> None:
+        t["features"]["wz-capi-pico"]["activate"] = ["engine-tokio", "opt-always",
+                                                     "through-mid"]
+
+    def drop_member(t: dict) -> None:
+        del t["dependents"]["wz-capi-core"]["always"]
+
+    def dropped(t: dict) -> None:
+        drop_chain(t)
+        drop_member(t)
+
+    expect("a row one side removed stays removed, whichever side removed it",
+           merges(clean, side(drop_chain), side(drop_member)) == side(dropped)
+           and merges(clean, side(drop_member), side(drop_chain)) == side(dropped))
+
+    def add_kind(t: dict) -> None:
+        t["dependents"]["wz-runtime-tokio"]["mid"] = ["normal", "dev"]
+
+    def kind_and_drop(t: dict) -> None:
+        add_kind(t)
+        drop_member(t)
+
+    expect("a member whose last kind one side removed leaves its row, and a kind the other "
+           "side added keeps the order of kinds",
+           merges(clean, side(add_kind), side(drop_member)) == side(kind_and_drop))
+    expect("a row both sides added lands once",
+           merges(clean, side(add_feature), side(add_feature)) == side(add_feature))
+
+    def about(text: str):
+        def edit(t: dict) -> None:
+            t["about"] = text
+        return edit
+
+    expect("a scalar both sides changed differently is refused",
+           merges(clean, side(about("ours")), side(about("theirs"))) is None)
+    expect("a scalar one side changed takes that side",
+           merges(clean, clean, side(about("theirs"))) == side(about("theirs"))
+           and merges(clean, side(about("ours")), clean) == side(about("ours")))
+
+    def to_activate(t: dict) -> None:
+        t["features"]["zenoh"]["activate"] = ["bare-optional", "late"]
+
+    expect("rows that put one feature in both lists are refused",
+           merges(clean, side(add_feature), side(to_activate)) is None)
+    other_schema = json.loads(clean)
+    other_schema["schema"] = "wz-tokio-exit-ratchet/2"
+    expect("a copy of another schema is refused, not merged by a reader of this one",
+           merges(clean, clean, json.dumps(other_schema)) is None)
+    expect("no ancestor (both sides added the file) is refused", merges("", clean, clean) is None)
+    expect("a merge in which nothing moved writes the same bytes",
+           merges(clean, clean, clean) == clean)
+    expect("a merge is written in the form --fill writes, whatever form a side was in",
+           merges(clean, json.dumps(json.loads(clean)), side(add_feature))
+           == render(json.loads(side(add_feature))) == side(add_feature))
+
+    # The merges of 2026-12-06 that git made with no text conflict and a first form of this
+    # driver refused: it read each copy by its own program's list of keys, and the copies were
+    # written by programs that knew different keys. Our side's program knew `router_reach`, and
+    # the ancestor's and their side's did not: our side rewrote `about` and added that key;
+    # their side moved features of wz-capi-c from activate to forward, and in the last three also
+    # stopped wz-capi-pico depending on wz-capi-core and emptied its two lists. Each merge's
+    # result is the one the text merge and the committed merge hold.
+    replayed = (
+        ("341e848227", ("identity-make", "transport_serial", "transport_tls",
+                        "transport_unixpipe", "transport_vsock", "transport_ws"), False),
+        ("6e6caa5938", ("transport_multilink",), False),
+        ("85870e5a3f", ("interest-answer", "interest-future", "peer"), False),
+        ("84fd085fd0", ("interest-answer", "interest-future", "peer"), False),
+        ("db543c60de", ("advanced", "advanced-periodic-at-declare", "auth_pubkey", "group",
+                        "interceptors", "scout", "scout-wildcard-ask",
+                        "transport_unixsock-stream", "zenoh-c-shared-memory"), True),
+        ("c93df42011", ("advanced", "advanced-periodic-at-declare", "auth_pubkey", "group",
+                        "interceptors", "scout", "scout-wildcard-ask",
+                        "transport_unixsock-stream", "zenoh-c-shared-memory"), True),
+        ("0c71296a2b", ("advanced", "advanced-periodic-at-declare", "auth_pubkey", "group",
+                        "interceptors", "scout", "scout-wildcard-ask",
+                        "transport_unixsock-stream", "zenoh-c-shared-memory"), True),
+    )
+    def knows_more(t: dict) -> None:
+        t["about"] = "the table, and the presets that turn the router on"
+        t["router_reach"] = []
+
+    for merge, moved, pico_leaves in replayed:
+        def case_base(t: dict, moved=moved) -> None:
+            del t["router_reach"]
+            t["features"]["wz-capi-c"]["activate"] = sorted({"renamed", *moved})
+
+        def ours_case(t: dict) -> None:
+            case_base(t)
+            knows_more(t)
+
+        def theirs_case(t: dict, moved=moved, pico_leaves=pico_leaves) -> None:
+            del t["router_reach"]
+            t["features"]["wz-capi-c"] = {"activate": ["renamed"], "forward": sorted(moved)}
+            if pico_leaves:
+                del t["dependents"]["wz-capi-core"]["wz-capi-pico"]
+                t["features"]["wz-capi-pico"] = {"activate": [], "forward": []}
+
+        def merged_case(t: dict) -> None:
+            theirs_case(t)
+            knows_more(t)
+
+        expect(f"merge {merge}: a key only our side's copy holds merges as it wrote it, and "
+               "their moved rows land",
+               merges(side(case_base), side(ours_case), side(theirs_case))
+               == side(merged_case))
+    swapped = merges(side(case_base), side(theirs_case), side(ours_case))
+    expect("a key only their side's copy holds lands after ours, where --fill writes it",
+           swapped == side(merged_case)
+           and list(json.loads(swapped or "{}"))[-1:] == ["router_reach"])
+
+    def reach_named(*names: str):
+        def edit(t: dict) -> None:
+            knows_more(t)
+            t["router_reach"] = list(names)
+        return edit
+
+    expect("a list under a key this program does not know merges as a set of names",
+           json.loads(merges(side(reach_named()), side(reach_named("a")),
+                             side(reach_named("b"))) or "{}").get("router_reach") == ["a", "b"]
+           and json.loads(merges(side(reach_named("a", "b")), side(reach_named("a")),
+                                 side(reach_named("b"))) or "{}").get("router_reach") == [])
+
+    # A key no program here knows yet, as a branch's newer program would write it.
+    def later(*names: str):
+        def edit(t: dict) -> None:
+            t["later_rows"] = list(names)
+        return edit
+
+    expect("a key this program does not know merges as a set of names, after ours",
+           list(json.loads(merges(clean, side(later("a")), side(later("b"))) or "{}").items())[-1:]
+           == [("later_rows", ["a", "b"])]
+           and merges(clean, side(later("a")), clean) == side(later("a")))
+    expect("a key this program does not know is still held to sorted names with no repeat",
+           merges(clean, side(later("b", "a")), clean) is None)
+
+    # git's text merge is the host's; the driver is handed one that notes what it was asked.
+    asked: list[tuple] = []
+
+    def text_merge(label: str, base: Path, ours: Path, theirs: Path) -> None:
+        asked.append((label, base, ours, theirs))
+        ours.write_text("<<<<<<< the text merge\n", encoding="utf-8")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        base_p, ours_p, theirs_p = (Path(tmp) / n for n in ("O", "A", "B"))
+        base_p.write_text(clean, encoding="utf-8")
+        ours_p.write_text(side(add_member), encoding="utf-8")
+        theirs_p.write_text(side(add_feature), encoding="utf-8")
+        status, why = merge_files(base_p, ours_p, theirs_p, text_merge)
+        expect("the driver writes the merge into its second copy and exits 0",
+               status == 0 and why is None and asked == []
+               and ours_p.read_bytes() == side(both_added).encode("utf-8"))
+        ours_p.write_text(side(about("ours")), encoding="utf-8")
+        theirs_p.write_text(side(about("theirs")), encoding="utf-8")
+        status, why = merge_files(base_p, ours_p, theirs_p, text_merge)
+        # Red if a refused merge writes rows, or leaves the copy as it was rather than the text
+        # merge of the three, ancestor second as git merge-file takes them.
+        expect("a refused merge exits 1 and leaves the text merge of the three copies",
+               status == 1 and why is not None and "`about`" in why
+               and asked == [(str(TABLE), base_p, ours_p, theirs_p)]
+               and ours_p.read_text(encoding="utf-8") == "<<<<<<< the text merge\n")
+
     if failures:
         for label in failures:
             print(f"tokio_exit_ratchet selftest: FAIL {label}")
@@ -546,21 +1087,27 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--fill", action="store_true")
+    mode.add_argument("--merge", nargs=3, type=Path, metavar=("BASE", "OURS", "THEIRS"))
     parser.add_argument("--metadata", type=Path)
     parser.add_argument("--table", type=Path, default=ROOT / TABLE)
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
+    if args.merge:
+        status, why = merge_files(*args.merge, git_text_merge)
+        if why:
+            print(f"tokio_exit_ratchet: FAIL {why}", file=sys.stderr)
+        return status
     try:
         meta = (json.loads(args.metadata.read_text(encoding="utf-8")) if args.metadata
                 else cargo_metadata())
         ws = read_workspace(meta)
-        read = reading(ws)
+        read = reading(ws, router_reach(presets(), cargo_closure))
         if args.fill:
             sys.stdout.write(render(read))
             return 0
         lines = judge(args.table.read_text(encoding="utf-8"), read)
-    except (Malformed, OSError) as err:
+    except (Malformed, OSError, ImportError) as err:
         print(f"tokio_exit_ratchet: FAIL {err}")
         return 1
     for line in lines:

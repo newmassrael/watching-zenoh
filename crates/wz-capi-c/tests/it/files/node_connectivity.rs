@@ -14,14 +14,14 @@
 // stable but is asserted here beside them, so the whole file follows the unstable arm.
 #![cfg(all(feature = "router-node", not(feature = "zenoh-c-no-unstable-api")))]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
-    z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t, Z_SAMPLE_KIND_DELETE,
-    Z_SAMPLE_KIND_PUT,
+    z_moved_config_t, z_owned_config_t, z_owned_session_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::events::{
@@ -39,7 +39,7 @@ use wz_capi_c::events::{
     z_undeclare_transport_events_listener,
 };
 use wz_capi_c::result::Z_OK;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::zid::{
     z_closure_zid, z_id_t, z_info_peers_zid, z_info_routers_zid, z_info_zid, z_moved_closure_zid_t,
     z_owned_closure_zid_t,
@@ -93,7 +93,7 @@ unsafe extern "C" fn on_zid(zid: *const z_id_t, ctx: *mut c_void) {
     (&*(ctx as *const Seen)).note(Z_SAMPLE_KIND_PUT as u32, (*zid).id);
 }
 
-unsafe fn open_with(entries: &[(&str, String)]) -> z_owned_session_t {
+unsafe fn open_with(entries: &[(&str, String)]) -> Opened {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in entries {
@@ -113,12 +113,12 @@ unsafe fn open_with(entries: &[(&str, String)]) -> z_owned_session_t {
         ),
         Z_OK
     );
-    session
+    Opened::new(session)
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 fn endpoint(port: u16) -> String {
@@ -221,7 +221,7 @@ fn a_node_lists_and_tells_of_the_peer_that_dials_it() {
             ("listen/endpoints", endpoint(port_peer)),
             ("connect/endpoints", endpoint(port_node)),
         ]);
-        let peer_zid = z_info_zid(z_session_loan(&peer)).id;
+        let peer_zid = z_info_zid(z_session_loan(&*peer)).id;
 
         assert!(
             settle(&transports.puts, 1) >= 1,

@@ -23,6 +23,39 @@ use crate::config::{config_state, ConfigState};
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_ENULL, Z_OK};
 
+// Read by the link doors (`crate::events`) and the session's admin space alone.
+#[cfg(any(
+    not(feature = "zenoh-c-no-unstable-api"),
+    all(
+        feature = "os-host",
+        feature = "queryable",
+        feature = "local-queryable"
+    )
+))]
+pub(crate) use udp_mtu::ZENOH_UDP_MTU;
+
+#[cfg(any(
+    not(feature = "zenoh-c-no-unstable-api"),
+    all(
+        feature = "os-host",
+        feature = "queryable",
+        feature = "local-queryable"
+    )
+))]
+mod udp_mtu {
+    /// The MTU zenoh's UDP multicast link reports, by target
+    /// (`io/zenoh-links/zenoh-link-udp/src/lib.rs` @
+    /// `const UDP_MAX_MTU: BatchSize = u16::MAX - 8 - 40;` and the `UDP_MTU_LIMIT` beside it):
+    /// what a group member's link reports as its MTU, in the link doors and in the session's
+    /// admin space.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    pub(crate) const ZENOH_UDP_MTU: u16 = u16::MAX - 8 - 40;
+    #[cfg(target_os = "macos")]
+    pub(crate) const ZENOH_UDP_MTU: u16 = 9_216;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    pub(crate) const ZENOH_UDP_MTU: u16 = 8_192;
+}
+
 // The engine's half of the session: one per build (`lib.rs` refuses a build with none or two).
 #[cfg(feature = "os-host")]
 mod coop_engine;
@@ -141,7 +174,9 @@ fn refusal_code(refusal: OpenRefusal) -> ZResult {
         | OpenRefusal::Policies
         | OpenRefusal::ConnectPastLimit
         | OpenRefusal::ProcessLimitOverBuild { .. }
-        | OpenRefusal::ProcessLimitsTaken => Z_EINVAL,
+        | OpenRefusal::ProcessLimitsTaken
+        | OpenRefusal::GossipNotInBuild
+        | OpenRefusal::EndpointTailsDiffer => Z_EINVAL,
         OpenRefusal::QosWithLowlatency
         | OpenRefusal::GossipTarget
         | OpenRefusal::NothingToDial
@@ -706,6 +741,15 @@ mod tests {
             }),
             Z_EINVAL
         );
+    }
+
+    /// A document that states what the engine cannot hold, gossip in a build without it or
+    /// endpoint tails it cannot run apart, is refused as a value, as a clock the build lacks is.
+    #[test]
+    fn a_stated_key_the_engine_cannot_hold_is_an_invalid_value() {
+        assert_eq!(refusal_code(OpenRefusal::TimestampingNotInBuild), Z_EINVAL);
+        assert_eq!(refusal_code(OpenRefusal::GossipNotInBuild), Z_EINVAL);
+        assert_eq!(refusal_code(OpenRefusal::EndpointTailsDiffer), Z_EINVAL);
     }
 }
 

@@ -1382,7 +1382,6 @@ pub(crate) unsafe fn escape_sample(src: *const z_loaned_sample_t) -> crate::abi:
 /// zenoh-ext querying subscriber is the first such holder: it parks live samples
 /// and replies until the queries in flight have ended.
 #[cfg(all(
-    feature = "engine-tokio",
     feature = "query",
     feature = "queryable",
     not(feature = "zenoh-c-no-unstable-api")
@@ -1393,7 +1392,6 @@ pub(crate) struct EscapedSample(Box<SampleMarshal>);
 // into itself, so moving the value to another thread moves the whole closed
 // object. Whoever holds one reaches it through one lock at a time.
 #[cfg(all(
-    feature = "engine-tokio",
     feature = "query",
     feature = "queryable",
     not(feature = "zenoh-c-no-unstable-api")
@@ -1401,7 +1399,6 @@ pub(crate) struct EscapedSample(Box<SampleMarshal>);
 unsafe impl Send for EscapedSample {}
 
 #[cfg(all(
-    feature = "engine-tokio",
     feature = "query",
     feature = "queryable",
     not(feature = "zenoh-c-no-unstable-api")

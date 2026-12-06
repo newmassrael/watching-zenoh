@@ -3897,6 +3897,7 @@ dependencies = [
  "wz-codecs",
  "wz-session-core",
  "wz-switchboard-schema",
+ "zenoh",
 ]
 
 [[package]]
@@ -3947,6 +3948,7 @@ dependencies = [
  "wz-codegen-build",
  "wz-conformance-build",
  "wz-ext-pubsub",
+ "wz-host-sync",
  "wz-node-time",
  "wz-open-plan",
  "wz-router-core",
@@ -3970,6 +3972,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "sce-forge-runtime",
+ "wz-admin",
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
@@ -3981,6 +3984,7 @@ dependencies = [
  "wz-open-plan",
  "wz-platform",
  "wz-router-core",
+ "wz-routing-graph",
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-runtime-posix",
@@ -4157,6 +4161,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-dgram-dest"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "wz-e2e-admin-probe"
 version = "0.1.0"
 dependencies = [
@@ -4300,6 +4312,7 @@ dependencies = [
  "log",
  "socket2",
  "windows-sys 0.61.2",
+ "wz-dgram-dest",
 ]
 
 [[package]]
@@ -4343,6 +4356,7 @@ dependencies = [
  "wz-session-wire-fixtures",
  "wz-shm-host",
  "wz-storage",
+ "zenoh",
  "zenoh-pico-sys",
 ]
 
@@ -4420,9 +4434,7 @@ name = "wz-mesh-client"
 version = "0.1.0"
 dependencies = [
  "sce-rust-mesh",
- "tokio",
- "wz-runtime-tokio",
- "wz-session-core",
+ "zenoh",
 ]
 
 [[package]]
@@ -4528,23 +4540,30 @@ dependencies = [
  "wz-runtime-tokio",
  "wz-runtime-tokio-test-support",
  "wz-session-core",
+ "zenoh",
 ]
 
 [[package]]
 name = "wz-router-core"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "foldhash 0.1.5",
+ "getrandom 0.2.17",
  "hashbrown 0.15.5",
  "log",
+ "parking_lot",
  "sce-forge-runtime",
  "siphasher",
+ "tracing",
  "wz-access-control",
  "wz-admin",
  "wz-codecs",
+ "wz-node-time",
  "wz-routing-graph",
  "wz-runtime-core",
  "wz-session-core",
+ "wz-shm-host",
 ]
 
 [[package]]
@@ -4595,6 +4614,7 @@ dependencies = [
  "critical-section",
  "libc",
  "windows-sys 0.61.2",
+ "wz-dgram-dest",
  "wz-host-sync",
  "wz-runtime-coop",
  "wz-session-core",
@@ -4605,7 +4625,6 @@ name = "wz-runtime-tokio"
 version = "0.1.0"
 dependencies = [
  "allocator-api2",
- "arc-swap",
  "base64",
  "bytes",
  "dunce",

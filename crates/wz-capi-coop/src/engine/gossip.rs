@@ -115,7 +115,6 @@ impl SessionGossip {
     }
 
     /// The graph this session holds, as the text an admin space answers a `linkstate` query with.
-    #[cfg(test)]
     pub(super) fn graph_text(&self) -> String {
         self.core.graph_text()
     }
@@ -206,6 +205,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         for Outbound { face, oam } in sends {
+            // The router speaks for the session on its faces (`EngineHalf::speaks_on_faces`),
+            // its own gossip among it: the session's lists are not sent.
+            #[cfg(feature = "router")]
+            if self.router().is_some() {
+                continue;
+            }
             let message = NetworkMessage::Oam(oam);
             let send = |actions: &LinkActions<C, SinkOf<L>>| {
                 actions

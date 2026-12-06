@@ -33,6 +33,11 @@ use wz_session_core::group_locator::sent_by_own;
 #[cfg(unix)]
 use crate::net::{PosixNetError, PosixUdpSocket};
 
+/// One datagram a group's socket read, with what the host told of its arrival
+/// (`wz_dgram_dest`, the one reading both engines' group links take).
+#[cfg(feature = "group-destinations")]
+pub(crate) use wz_dgram_dest::Arrival;
+
 /// A host's datagram socket that can be a member of a multicast group: what [`GroupSockets`]
 /// asks of it beyond the link's own seam. Each host answers with its own calls; the rules of the
 /// two sockets and of the join are [`GroupSockets`]'s, written once. A member is opened by its
@@ -65,6 +70,39 @@ pub trait MulticastSocket: DatagramSocket<Net = ()> {
     /// [`Self::found_no_room`] tells apart, where a blocking one would hold the session's step.
     #[cfg(feature = "host-multicast")]
     fn make_nonblocking(&self) -> Result<(), Self::Error>;
+
+    /// Whether this host's sockets tell, with each datagram, the address it was sent to
+    /// ([`Self::receive_destination`]): what lets several group links share a port, each keeping
+    /// its own group's datagrams. A host that does not is one where they may not.
+    #[cfg(feature = "group-destinations")]
+    const GIVES_DESTINATION: bool = false;
+
+    /// Ask the host to tell, with every datagram this socket reads from now on, the address it was
+    /// sent to and the interface it arrived on, and, where the host can, to hand the socket only
+    /// the datagrams of the groups it joined. Asked before the socket joins any group, so none of
+    /// a group's datagrams is read without it. The provided form asks nothing.
+    #[cfg(feature = "group-destinations")]
+    fn receive_destination(&self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// [`DatagramSocket::try_recv`], with what the host told of the datagram's arrival. The
+    /// provided form tells nothing.
+    #[cfg(feature = "group-destinations")]
+    fn try_recv_to(&self, buf: &mut [u8]) -> Result<Option<Arrival>, Self::Error> {
+        Ok(self
+            .try_recv(buf)?
+            .map(|(len, from)| Arrival::untold(len, from)))
+    }
+
+    /// [`DatagramSocket::recv_waiting`], with what the host told of the datagram's arrival. The
+    /// provided form tells nothing.
+    #[cfg(feature = "group-destinations")]
+    fn recv_waiting_to(&self, buf: &mut [u8]) -> Result<Option<Arrival>, Self::Error> {
+        Ok(self
+            .recv_waiting(buf)?
+            .map(|(len, from)| Arrival::untold(len, from)))
+    }
 
     /// Make a receive that passes no flag of its own wait, for at most the socket's receive
     /// timeout, where [`Self::make_nonblocking`] made it return at once; a receive that asks not
@@ -289,6 +327,37 @@ impl MulticastSocket for PosixUdpSocket {
     #[cfg(feature = "host-multicast")]
     fn make_nonblocking(&self) -> Result<(), PosixNetError> {
         PosixUdpSocket::make_nonblocking(self)
+    }
+
+    #[cfg(all(
+        feature = "group-destinations",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    const GIVES_DESTINATION: bool = true;
+
+    #[cfg(all(
+        feature = "group-destinations",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    fn receive_destination(&self) -> Result<(), PosixNetError> {
+        PosixUdpSocket::receive_destination(self)
+    }
+
+    #[cfg(all(
+        feature = "group-destinations",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    fn try_recv_to(&self, buf: &mut [u8]) -> Result<Option<Arrival>, PosixNetError> {
+        self.receive_to(buf, false)
+    }
+
+    // A receive that passes no flag waits for the socket's receive timeout, as `recv_waiting`'s.
+    #[cfg(all(
+        feature = "group-destinations",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    fn recv_waiting_to(&self, buf: &mut [u8]) -> Result<Option<Arrival>, PosixNetError> {
+        self.receive_to(buf, true)
     }
 
     // A receive that asks not to wait passes `MSG_DONTWAIT`, which holds whatever the socket's

@@ -31,6 +31,9 @@ use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::group_transport::GroupInterface;
 use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
 
+#[cfg(feature = "group-destinations")]
+use crate::group::Arrival;
+
 use super::{
     close, in6_addr, in_addr, last_error, name_of, open_socket, poll_readable, set_flag,
     set_option, RawAddr, WindowsNetError,
@@ -51,6 +54,10 @@ pub struct WindowsUdpSocket {
     receive_waits: AtomicBool,
     /// The event a wait names the socket by, associated once a wait names it.
     event: super::SocketEvent,
+    /// The `WSARecvMsg` of the socket's provider as a word, once the destination of each
+    /// datagram was asked for (`receive_destination`); 0 before, when a receive tells none.
+    #[cfg(feature = "group-destinations")]
+    recv_msg: core::sync::atomic::AtomicUsize,
 }
 
 /// Turn off the report of an unreachable port on a datagram socket (`SIO_UDP_CONNRESET`): the
@@ -101,6 +108,8 @@ impl WindowsUdpSocket {
             nonblocking: AtomicBool::new(false),
             receive_waits: AtomicBool::new(false),
             event: super::SocketEvent::new(),
+            #[cfg(feature = "group-destinations")]
+            recv_msg: core::sync::atomic::AtomicUsize::new(0),
         };
         ignore_unreachable_reports(socket).map_err(WindowsNetError::ResetReport)?;
         if shared {
@@ -411,6 +420,50 @@ impl WindowsUdpSocket {
             .to_socket_addr()
             .ok_or(WindowsNetError::Recv(ws::WSAEAFNOSUPPORT))?;
         Ok(Some((got as usize, from)))
+    }
+}
+
+#[cfg(feature = "group-destinations")]
+impl WindowsUdpSocket {
+    /// Ask Winsock for each datagram's destination and arrival interface, and keep the function
+    /// that reads them (`wz_dgram_dest::ask_destination`). Asked before the socket joins any group.
+    pub(crate) fn receive_destination(&self) -> Result<(), WindowsNetError> {
+        let receiver = wz_dgram_dest::ask_destination(self.socket, self.local.is_ipv6())
+            .map_err(WindowsNetError::MulticastOption)?;
+        self.recv_msg.store(receiver.word(), Ordering::Release);
+        Ok(())
+    }
+
+    /// Take one datagram into `buf` with its source and what Winsock's control messages say of
+    /// where it was sent; `wait` as [`DatagramSocket::recv_waiting`] waits, else as
+    /// [`DatagramSocket::try_recv`] does not. A socket that was not asked for destinations reads
+    /// as `recvfrom` does, telling none.
+    pub(crate) fn receive_to(
+        &self,
+        buf: &mut [u8],
+        wait: bool,
+    ) -> Result<Option<Arrival>, WindowsNetError> {
+        let ready = if wait {
+            self.waits_in_receive()
+                || poll_readable(self.socket, self.wait_ms.load(Ordering::Relaxed))
+        } else {
+            self.nonblocking.load(Ordering::Relaxed) || poll_readable(self.socket, 0)
+        };
+        if !ready {
+            return Ok(None);
+        }
+        // SAFETY: the word is 0 or the one `receive_destination` stored from a receiver.
+        let receiver =
+            unsafe { wz_dgram_dest::Receiver::from_word(self.recv_msg.load(Ordering::Acquire)) };
+        let Some(receiver) = receiver else {
+            return Ok(self
+                .receive(buf)?
+                .map(|(len, from)| Arrival::untold(len, from)));
+        };
+        self.event.before_read();
+        receiver
+            .recv(self.socket, buf, wait)
+            .map_err(WindowsNetError::Recv)
     }
 }
 
