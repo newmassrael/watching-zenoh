@@ -443,6 +443,9 @@ mod lease_task;
 mod driven;
 #[cfg(all(feature = "lease-beside-read", feature = "std"))]
 pub use lease_task::LeaseTask;
+// The turns' decision and their driver, which the tests drive on the simulated world's clock.
+#[cfg(all(test, feature = "lease-beside-read", feature = "std"))]
+pub(crate) use lease_task::{run_turns, TurnsHost};
 
 /// The engine's hold of the place of the column that owns a periodic job ([`Tick::owner`]), kept in
 /// the job's row and let go of with the row, after the job's last run: a build without columns
@@ -762,8 +765,8 @@ pub struct CoopConfig<E = Vec<String>> {
     /// (zenoh's `transport/unicast/compression/enabled`, off by default): a link whose peer
     /// offered it too writes each batch behind a header of one byte, its payload lz4-compressed
     /// where that is shorter, and inflates each batch it reads. A build that sends only from the
-    /// slots its links lend (`tx-lend-only`) refuses it at the open
-    /// (`OpenError::CompressionLendOnly`). Always `None` in a build without
+    /// slots its links lend (`tx-lend-only`) refuses it at the open, as it does a group whose
+    /// profile compresses (`OpenError::CompressionLendOnly`). Always `None` in a build without
     /// `transport-compression`, whose [`SessionCompression`] has no value.
     pub compression: Option<SessionCompression>,
     /// The user-password authentication of the session's links (zenoh's
@@ -1562,10 +1565,10 @@ pub enum OpenError {
     /// engine does not carry, named with the feature that would carry it.
     #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
     TransportMode(UnsupportedCapability),
-    /// The config asks for compression ([`CoopConfig::compression`]) of a build that sends only
-    /// from the slots its links lend (`tx-lend-only`): a compressed batch is a copy built on the
-    /// heap, which that build does not take, so every frame of a link that compresses would be
-    /// refused.
+    /// The config asks for compression ([`CoopConfig::compression`], or a group whose profile
+    /// compresses) of a build that sends only from the slots its links lend (`tx-lend-only`): a
+    /// compressed batch is a copy built on the heap, which that build does not take, so every frame
+    /// of a link or a group that compresses would be refused.
     #[cfg(all(feature = "transport-compression", feature = "tx-lend-only"))]
     CompressionLendOnly,
     /// The config asks for more than one link to a peer ([`CoopConfig::max_links`]) and the host
@@ -6557,6 +6560,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// Whether a reader sits in the session's reader's seat, and how many wait for it
     /// ([`seat::SeatMark`]): the seat's one mark, under the session's lock.
     seat: seat::SeatMark,
+    /// The wake of the thread that writes what the session's senders leave in the windows they
+    /// pace (`CoopEngine::pace_batches`), given to each link as it comes up: `None` while no such
+    /// thread runs, or where the session's queue does not batch.
+    #[cfg(feature = "lease-beside-read")]
+    paced_wake: Option<alloc::sync::Arc<dyn Fn() + Send + Sync>>,
     /// The session's own due as the last hold that read it left it, with what it was read off
     /// (`Core::left_dues`): a hold that changed none of that leaves the same due unread again.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -12132,7 +12140,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
         admit_transport_mode(config.transport_mode)?;
         #[cfg(all(feature = "transport-compression", feature = "tx-lend-only"))]
-        if config.compression.is_some() {
+        if config.compression.is_some()
+            || config.groups.iter().any(|group| group.profile.compression)
+        {
             return Err(OpenError::CompressionLendOnly);
         }
         #[cfg(any(
@@ -12648,6 +12658,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.aggregation).write(aggregation::Aggregation::default());
             addr_of_mut!((*at).engine.released).write(false);
             addr_of_mut!((*at).engine.seat).write(seat::SeatMark::new());
+            #[cfg(feature = "lease-beside-read")]
+            addr_of_mut!((*at).engine.paced_wake).write(None);
             #[cfg(all(feature = "resource-snapshot", feature = "group"))]
             addr_of_mut!((*at).engine.retired_groups)
                 .write(wz_session_core::resource_snapshot::BuildReceiveLedger::new());
@@ -12791,6 +12803,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "listen")]
                             besides: _,
                         seat: _,
+                        #[cfg(feature = "lease-beside-read")]
+                            paced_wake: _,
                         #[cfg(test)]
                             services: _,
                         #[cfg(test)]

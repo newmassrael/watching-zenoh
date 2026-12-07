@@ -1,0 +1,14 @@
+summary = '''
+A session on the cooperative engine whose config joins a multicast group and states
+`transport/multicast/compression/enabled: true` opens in a build with `transport_compression`,
+and each batch of the group goes behind the lz4 wrap the unicast links use, the JOIN and the Close
+among them, as zenoh-c's group does. Before, `z_open` refused that config by its key on the
+cooperative engine in every build; a build without `transport_compression` still refuses it so,
+and the disposition door (`wz_capi_c_config_disposition`) answers the key as the build carries
+it. It rests on no wz extension: the key and the wrap are upstream's, and `transport_compression`
+is in zenoh-c's default build.
+'''
+change = "meaning"
+family = "capi-c"
+reason = "the cooperative engine carries what zenoh-c's group does for a key it refused before"
+approved_by = "owner 2026-12-07"
