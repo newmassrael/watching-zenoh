@@ -349,8 +349,10 @@ Usage:
                                read each case (or the named ones), grade every area against its row
     size_ledger_gate.py --measure [--shards N --shard K | --part P] [ID...]
                                read the same and print each table and the rows to commit
-    size_ledger_gate.py --explain [--shards N --shard K | --part P] [ID...]
-                               --measure, then what holds each area's bytes, kept as JSON
+    size_ledger_gate.py --explain [--shards N --shard K | --part P] [--bodies RE] [ID...]
+                               --measure, then what holds each area's bytes, kept as JSON; with
+                               --bodies, every body an owner or the demangled name of matches,
+                               whole: its bytes, its owners' and its name uncut
     size_ledger_gate.py --landing ID...
                                --explain of the named cases, each job graded against its ceiling
                                and the reading printed on one line
@@ -4421,9 +4423,11 @@ def count_case(read: CaseRead, table: dict, prefixes: build_normalization.Prefix
                    wz_source_origins(sources["wz"], reader))
 
 
-def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str] = ()) -> int:
+def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str] = (),
+            bodies: re.Pattern[str] | None = None) -> int:
     """`mode` is check, measure or explain; only check grades the rows. `only` names the cases
-    of the ledger to read, every case when it names none."""
+    of the ledger to read, every case when it names none; `bodies` the bodies explain lists
+    whole (`matching_bodies`)."""
     measure_only = mode != "check"
     table = load_ledger()
     blocking = rule_findings(table, pico_case_ids())
@@ -4478,13 +4482,14 @@ def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str] = ()) 
     by_id = {c.id: c for c in cost.CASES}
     for case_id in chosen:
         rows = cases[case_id] if isinstance(cases[case_id], dict) else {}
-        rc = max(rc, run_case(mode, by_id[case_id], rows, table, env, prefixes, linker, today))
+        rc = max(rc, run_case(mode, by_id[case_id], rows, table, env, prefixes, linker, today,
+                              bodies))
     return rc
 
 
 def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict,
              env: Mapping[str, str], prefixes: build_normalization.Prefixes, linker: str,
-             today: str) -> int:
+             today: str, bodies: re.Pattern[str] | None = None) -> int:
     """Read one case of the ledger and print its areas and the rows it reads; in check mode grade
     each area against its row of `rows` and each job against its ceiling, in landing mode each job
     alone, printing the reading on one line (`LANDING_LINE`), and in explain and landing mode say
@@ -4599,7 +4604,7 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
               f"within {unlined} bytes on each side")
     if mode in ("explain", "landing"):
         rc = max(rc, explain_case(case.id, read, areas, counted.pieces, counted.by_symbol,
-                                  counted.sources, counted.origins, today))
+                                  counted.sources, counted.origins, today, bodies))
     return rc
 
 
@@ -4643,8 +4648,10 @@ def cmd_ceilings(base: str, head: str) -> int:
 def explain_case(case_id: str, read: CaseRead, areas: list[str],
                  pieces: Mapping[str, list[Piece]], by_symbol: Mapping[str, Tally],
                  sources: Mapping[str, Mapping[str, tuple[str | None, str | None]]],
-                 origins: Mapping[str, str], date: str) -> int:
-    """Print what holds each area's bytes and keep the whole report as JSON (`--explain`)."""
+                 origins: Mapping[str, str], date: str,
+                 bodies: re.Pattern[str] | None = None) -> int:
+    """Print what holds each area's bytes and keep the whole report as JSON (`--explain`), and
+    with `bodies` every body it matches, whole (`--bodies`)."""
     demangled, notes = demangle_names(p.body.lead.name for p in pieces["wz"])
     for note in notes:
         print(f"  size-ledger: note: {note}")
@@ -4662,7 +4669,42 @@ def explain_case(case_id: str, read: CaseRead, areas: list[str],
     kept = (f", the one it replaced at {path.with_suffix('.previous.json')}"
             if previous is not None else "")
     print(f"  size-ledger: every row of these lists is at {path}{kept}")
+    if bodies is not None:
+        for side in SIDES:
+            for line in body_lines(side, bodies, matching_bodies(pieces[side], demangled, bodies)):
+                print(line)
     return 0
+
+
+def matching_bodies(pieces: Iterable[Piece], demangled: Mapping[str, str],
+                    pattern: re.Pattern[str]) -> list[dict]:
+    """Each body of a side whose demangled name or one of whose owner labels `pattern` matches,
+    over every area: its bytes, its owners by their bytes in it (`piece_label`), largest first,
+    and its demangled name, largest body first. What a function's work costs, its own and what
+    was inlined into it, is read from here whole, as the area tables cut each list and name."""
+    held: dict[int, tuple[Body, dict[str, int]]] = {}
+    for piece in pieces:
+        by_owner = held.setdefault(piece.body.address, (piece.body, {}))[1]
+        label = piece_label(piece)
+        by_owner[label] = by_owner.get(label, 0) + piece.size
+    rows = []
+    for body, by_owner in held.values():
+        name = demangled.get(body.lead.name, body.lead.name)
+        if pattern.search(name) or any(pattern.search(owner) for owner in by_owner):
+            rows.append({"bytes": sum(by_owner.values()), "name": name,
+                         "owners": sorted(by_owner.items(), key=lambda kv: (-kv[1], kv[0]))})
+    rows.sort(key=lambda row: (-row["bytes"], row["name"]))
+    return rows
+
+
+def body_lines(side: str, pattern: re.Pattern[str], rows: list[dict]) -> list[str]:
+    """`matching_bodies` of a side, one line a body, nothing cut."""
+    lines = [f"  size-ledger bodies: {side}: {len(rows)} bodies whose owner or name matches "
+             f"{pattern.pattern!r}, {sum(row['bytes'] for row in rows)} B"]
+    for row in rows:
+        owners = " + ".join(f"{owner} {size}" for owner, size in row["owners"])
+        lines.append(f"    {row['bytes']:>8}  {owners}  {row['name']}")
+    return lines
 
 
 # ── a Windows DLL by area: --explain --dll ──────────────────────────────────────────────────────
@@ -7441,6 +7483,29 @@ def cmd_selftest() -> int:
         symbol = Symbol(0, size, name, (owner_,))
         return Piece(Body(0, size, (symbol,), "doors", symbol), size, "/x.rs", owner_, "doors")
 
+    def body_piece(address: int, owner_: str, name: str, size: int) -> Piece:
+        symbol = Symbol(address, size, name, (owner_,))
+        return Piece(Body(address, size, (symbol,), "driver", symbol), size, "/x.rs", owner_,
+                     "driver")
+
+    long_ = "<a::State<" + "b::Face<c::Links>, " * 20 + ">>::open_group"
+    found_ = matching_bodies(
+        [body_piece(1, "a::state", "_Rx", 30), body_piece(1, "b::other", "_Rx", 50),
+         body_piece(2, "a::faces", "_Ry", 7), body_piece(3, "c::codec", "_Rz", 9)],
+        {"_Rx": long_, "_Ry": "a::faces::step"}, re.compile(r"open_group|^a::faces$"))
+    shown_ = body_lines("wz", re.compile("x"), found_)
+    expect("--bodies lists every body an owner or its demangled name matches, its bytes over "
+           "every owner, its owners largest first, and its name uncut",
+           [(row["bytes"], row["owners"], row["name"]) for row in found_]
+           == [(80, [("b::other", 50), ("a::state", 30)], long_),
+               (7, [("a::faces", 7)], "a::faces::step")]
+           and shown_[0].endswith("2 bodies whose owner or name matches 'x', 87 B")
+           and shown_[1] == f"          80  b::other 50 + a::state 30  {long_}")
+    expect("--bodies goes with --explain of a case's library alone, and as a regular expression",
+           main(["g", "--check", "--bodies", "a"]) == 2
+           and main(["g", "--explain", "--bodies", "("]) == 2
+           and main(["g", "--explain", "--dll", "x.dll", "--bodies", "a", "c"]) == 2)
+
     by_job_ = job_bytes([job_piece("a::cells", "c", 4), job_piece("a::b", "z_bytes_len", 5),
                          job_piece("a::b", "z_put", 6), job_piece("b::c", "y", 7)],
                         job_rows_, families_, job_keys_)
@@ -7695,11 +7760,23 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--dll")
     parser.add_argument("--pdb")
     parser.add_argument("--twin")
+    parser.add_argument("--bodies")
     parser.add_argument("ids", nargs="*")
     try:
         args = parser.parse_intermixed_args(argv[2:])
     except SystemExit:
         return 2
+    bodies = None
+    if args.bodies is not None:
+        if argv[1] != "--explain" or args.dll is not None:
+            print("  size-ledger: --bodies is read by --explain of a case's library",
+                  file=sys.stderr)
+            return 2
+        try:
+            bodies = re.compile(args.bodies)
+        except re.error as e:
+            print(f"  size-ledger: --bodies is no regular expression ({e})", file=sys.stderr)
+            return 2
     if args.dll is None and (args.pdb is not None or args.twin is not None):
         print("  size-ledger: --pdb and --twin go with --dll", file=sys.stderr)
         return 2
@@ -7739,7 +7816,7 @@ def main(argv: list[str]) -> int:
     sys.stdout.reconfigure(line_buffering=True)
     if argv[1] == "--per-feature":
         return cmd_per_feature(args.ids)
-    return cmd_run(mode=argv[1][2:], shard=shard, only=args.ids)
+    return cmd_run(mode=argv[1][2:], shard=shard, only=args.ids, bodies=bodies)
 
 
 if __name__ == "__main__":
