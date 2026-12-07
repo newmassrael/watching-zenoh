@@ -20,11 +20,14 @@ use zenoh_config::wrappers::{EntityGlobalId, ZenohId};
 use zenoh_protocol::core::CongestionControl;
 use zenoh_result::ZResult;
 
-use super::{port_glue, Engine, Session, SessionClosedError};
+use super::{port_glue, Engine, Session, SessionClosedError, WeakSession};
 use crate::api::{
+    cancellation::SyncGroup,
     encoding::Encoding,
+    key_expr::KeyExpr,
     publisher::Priority,
     sample::{Locality, Sample, SourceInfo},
+    subscriber::{HostRetraction, Subscriber, SubscriberInner, SubscriberKind},
     timestamp_stack::TimestampSource,
 };
 
@@ -131,6 +134,32 @@ impl SampleReader {
 /// miss it tells are given as. Refused for a zid no session has.
 pub fn entity_global_id(id: &EngineEntityId) -> ZResult<EntityGlobalId> {
     Ok(EntityGlobalId::new(ZenohId::try_from(id.zid())?, id.eid()))
+}
+
+/// A subscriber of this crate that stands for the entity `id` hosted on `session` and is
+/// undeclared by `retract`, the host's undeclaration of it, where the session's own would run:
+/// what a hosted subscriber's undeclaration resolves through, as upstream's advanced subscriber's
+/// resolves through its plain subscriber's (`zenoh-ext/src/advanced_subscriber.rs` @
+/// `pub fn undeclare(self) -> SubscriberUndeclaration<()> {`). Dropped unresolved, it undeclares,
+/// as a subscriber does.
+pub fn hosted_subscriber(
+    session: &WeakSession,
+    id: &EntityGlobalId,
+    key_expr: KeyExpr<'static>,
+    retract: impl FnOnce() -> ZResult<()> + Send + 'static,
+) -> Subscriber<()> {
+    Subscriber {
+        inner: SubscriberInner {
+            session: session.clone(),
+            id: id.eid(),
+            key_expr,
+            kind: SubscriberKind::Subscriber,
+            undeclare_on_drop: true,
+            retraction: Some(HostRetraction::new(retract)),
+        },
+        handler: (),
+        callback_sync_group: SyncGroup::default(),
+    }
 }
 
 /// The engine's locality for `locality`.

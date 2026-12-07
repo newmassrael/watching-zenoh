@@ -9,8 +9,18 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::{CongestionControl as EngineCongestion, Priority as EnginePriority};
 use zenoh_protocol::core::CongestionControl;
 
-use super::{engine_congestion, engine_priority, entity_global_id, stamps_of, SessionHost};
-use crate::{api::publisher::Priority, open, Config, Wait};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+
+use zenoh_config::wrappers::EntityGlobalId;
+use zenoh_result::zerror;
+
+use super::{
+    engine_congestion, engine_priority, entity_global_id, hosted_subscriber, stamps_of, SessionHost,
+};
+use crate::{api::publisher::Priority, key_expr::KeyExpr, open, Config, Wait};
 
 fn session(mode: &str, stamping: bool) -> crate::Session {
     let config = Config::from_json5(&format!(
@@ -93,4 +103,57 @@ fn an_engines_identity_reads_as_the_same_zid_and_entity() {
     assert_eq!(id.eid(), 9);
     let zero = wz_session_core::sample::EntityGlobalId::new(&[0, 0], 1).expect("two bytes");
     assert!(entity_global_id(&zero).is_err(), "no session has the zid 0");
+}
+
+/// What a hosted subscriber of `session` counts its retractions in, and the subscriber.
+fn hosted(
+    session: &crate::Session,
+    eid: u32,
+    answer: fn() -> zenoh_result::ZResult<()>,
+) -> (crate::pubsub::Subscriber<()>, Arc<AtomicUsize>) {
+    let retractions = Arc::new(AtomicUsize::new(0));
+    let counted = retractions.clone();
+    let subscriber = hosted_subscriber(
+        &session.downgrade(),
+        &EntityGlobalId::new(session.zid(), eid),
+        KeyExpr::try_from("hosted/subscriber").expect("a key expression"),
+        move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            answer()
+        },
+    );
+    (subscriber, retractions)
+}
+
+#[test]
+fn a_hosted_subscriber_is_undeclared_by_its_host_once() {
+    let session = session("peer", false);
+    let (subscriber, retractions) = hosted(&session, 7, || Ok(()));
+    assert_eq!(subscriber.key_expr().as_str(), "hosted/subscriber");
+    assert_eq!(subscriber.id().eid(), 7);
+    subscriber
+        .undeclare()
+        .wait_callbacks()
+        .wait()
+        .expect("the host's retraction answers");
+    assert_eq!(retractions.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_hosted_subscriber_dropped_unresolved_is_still_undeclared_by_its_host() {
+    let session = session("peer", false);
+    let (subscriber, retractions) = hosted(&session, 8, || Ok(()));
+    drop(subscriber.undeclare());
+    assert_eq!(retractions.load(Ordering::SeqCst), 1);
+    let (subscriber, retractions) = hosted(&session, 9, || Ok(()));
+    drop(subscriber);
+    assert_eq!(retractions.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_hosted_subscriber_answers_with_the_hosts_refusal() {
+    let session = session("peer", false);
+    let (subscriber, retractions) = hosted(&session, 10, || Err(zerror!("refused").into()));
+    assert!(subscriber.undeclare().wait().is_err());
+    assert_eq!(retractions.load(Ordering::SeqCst), 1);
 }

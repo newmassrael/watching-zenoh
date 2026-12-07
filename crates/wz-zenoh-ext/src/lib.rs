@@ -68,9 +68,8 @@ pub use crate::{
         AdvancedPublisherDeleteBuilder, AdvancedPublisherPutBuilder, MissDetectionConfig,
     },
     advanced_subscriber::{
-        AdvancedSubscriber, AdvancedSubscriberBuilder, AdvancedSubscriberUndeclaration,
-        HistoryConfig, Miss, RecoveryConfig, SampleMissHandlerUndeclaration, SampleMissListener,
-        SampleMissListenerBuilder,
+        AdvancedSubscriber, AdvancedSubscriberBuilder, HistoryConfig, Miss, RecoveryConfig,
+        SampleMissHandlerUndeclaration, SampleMissListener, SampleMissListenerBuilder,
     },
     publisher_ext::AdvancedPublisherBuilderExt,
     subscriber_ext::AdvancedSubscriberBuilderExt,

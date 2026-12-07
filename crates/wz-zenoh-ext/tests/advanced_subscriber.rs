@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use wz_runtime_tokio_test_support::unbound_unautoselected;
 use zenoh::{
     handlers::FifoChannelHandler,
+    pubsub::SubscriberUndeclaration,
     query::{ConsolidationMode, ReplyKeyExpr},
     sample::{Sample, SourceInfo},
     session::EntityGlobalId,
@@ -288,10 +289,37 @@ fn a_detectable_subscriber_holds_its_token_until_it_is_undeclared() {
         (!found.is_empty()).then_some(found)
     });
     assert_eq!(found, [expected]);
-    subscriber.undeclare().wait().expect("undeclare");
+    // Upstream's type, the plain subscriber's undeclaration.
+    let undeclaration: SubscriberUndeclaration<()> = subscriber.undeclare();
+    undeclaration.wait_callbacks().wait().expect("undeclare");
     until("the token's retraction", || {
         tokens().is_empty().then_some(())
     });
+}
+
+#[test]
+fn an_undeclaration_dropped_unresolved_still_retracts_the_subscriber() {
+    let (writer, reader) = pair();
+    let key = "zext/sub/dropped";
+    let subscriber = reader
+        .declare_subscriber(key)
+        .subscriber_detection()
+        .wait()
+        .expect("a detectable subscriber is declared");
+    let tokens = || -> usize {
+        writer
+            .liveliness()
+            .get(format!("{key}/@adv/**"))
+            .timeout(Duration::from_secs(2))
+            .wait()
+            .expect("the get is sent")
+            .iter()
+            .filter(|reply| reply.result().is_ok())
+            .count()
+    };
+    until("the subscriber's token", || (tokens() == 1).then_some(()));
+    drop(subscriber.undeclare());
+    until("the token's retraction", || (tokens() == 0).then_some(()));
 }
 
 #[test]

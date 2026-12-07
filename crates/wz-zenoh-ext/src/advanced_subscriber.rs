@@ -18,7 +18,7 @@
 // upstream's items and documentation; the ordering, the history and the recovery are
 // `wz-ext-pubsub`'s, declared on the session's engine by the host the C ABIs run, so their rules
 // are written once (docs/design/zenoh-ext-on-the-session-engine.md, section 5.2). The subscriber's
-// undeclaration is a type of this crate, as its plain subscriber is the host's.
+// undeclaration is the zenoh crate's, of a subscriber that stands for the host's.
 
 use std::{
     fmt,
@@ -34,12 +34,14 @@ use wz_ext_pubsub::advanced_subscriber::{
 use zenoh::{
     handlers::{locked, Callback, CallbackParameter, DefaultHandler, IntoHandler},
     internal::{
-        advanced_host::{engine_locality, entity_global_id, EngineHold, SessionHost},
+        advanced_host::{
+            engine_locality, entity_global_id, hosted_subscriber, EngineHold, SessionHost,
+        },
         zerror,
     },
     key_expr::KeyExpr,
     liveliness::LivelinessSubscriberBuilder,
-    pubsub::SubscriberBuilder,
+    pubsub::{SubscriberBuilder, SubscriberUndeclaration},
     sample::{Locality, Sample},
     session::{EntityGlobalId, WeakSession},
     Resolvable, Result as ZResult, Session, Wait, KE_ADV_PREFIX, KE_PUB, KE_STARSTAR,
@@ -624,10 +626,21 @@ impl<Handler> AdvancedSubscriber<Handler> {
     /// Undeclares this AdvancedSubscriber
     #[inline]
     #[zenoh_macros::unstable]
-    pub fn undeclare(mut self) -> AdvancedSubscriberUndeclaration {
-        AdvancedSubscriberUndeclaration {
-            subscriber: self.subscriber.take(),
-        }
+    pub fn undeclare(mut self) -> SubscriberUndeclaration<()> {
+        tracing::debug!(
+            "AdvancedSubscriber{{key_expr: {}}}: Undeclare",
+            self.key_expr()
+        );
+        let subscriber = self.subscriber.take();
+        hosted_subscriber(&self.session, &self.id, self.key_expr.clone(), move || {
+            if let Some(subscriber) = subscriber {
+                // A close of the session had already retracted it, which is no error, as
+                // upstream's undeclaration of a subscriber of a closed session is none.
+                let _ = subscriber.undeclare();
+            }
+            Ok(())
+        })
+        .undeclare()
     }
 
     fn set_background_impl(&mut self, background: bool) {
@@ -650,60 +663,6 @@ impl<Handler> Drop for AdvancedSubscriber<Handler> {
                 subscriber.background();
             }
         }
-    }
-}
-
-/// A [`Resolvable`] returned by [`AdvancedSubscriber::undeclare`].
-///
-/// What the subscriber declared is retracted, and the callbacks it made have returned, once it
-/// resolves.
-#[zenoh_macros::unstable]
-pub struct AdvancedSubscriberUndeclaration {
-    subscriber: Option<EngineSubscriber<EngineHold>>,
-}
-
-#[zenoh_macros::unstable]
-impl fmt::Debug for AdvancedSubscriberUndeclaration {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AdvancedSubscriberUndeclaration")
-            .finish_non_exhaustive()
-    }
-}
-
-#[zenoh_macros::unstable]
-impl AdvancedSubscriberUndeclaration {
-    /// Block in undeclare operation until all currently running instances of subscriber callbacks (if any) return.
-    ///
-    /// The host's undeclaration returns once its callbacks have, so this asks nothing more.
-    pub fn wait_callbacks(self) -> Self {
-        self
-    }
-}
-
-#[zenoh_macros::unstable]
-impl Resolvable for AdvancedSubscriberUndeclaration {
-    type To = ZResult<()>;
-}
-
-#[zenoh_macros::unstable]
-impl Wait for AdvancedSubscriberUndeclaration {
-    fn wait(mut self) -> <Self as Resolvable>::To {
-        if let Some(subscriber) = self.subscriber.take() {
-            // A close of the session had already retracted it, which is no error, as upstream's
-            // undeclaration of a subscriber of a closed session is none.
-            let _ = subscriber.undeclare();
-        }
-        Ok(())
-    }
-}
-
-#[zenoh_macros::unstable]
-impl IntoFuture for AdvancedSubscriberUndeclaration {
-    type Output = <Self as Resolvable>::To;
-    type IntoFuture = Ready<<Self as Resolvable>::To>;
-
-    fn into_future(self) -> Self::IntoFuture {
-        std::future::ready(self.wait())
     }
 }
 

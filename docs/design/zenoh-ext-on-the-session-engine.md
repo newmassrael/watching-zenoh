@@ -78,6 +78,14 @@ A hidden module, `zenoh::internal::advanced_host`, under `internal` and a new fe
   record on an instrumented sample included; it holds nothing of the engine, so the callback the
   engine keeps may hold it. `entity_global_id` reads the engine's identity of an entity into this
   crate's, and `engine_locality` an origin. These came with step (3).
+- `hosted_subscriber(&WeakSession, &EntityGlobalId, KeyExpr<'static>, retract) -> Subscriber<()>`:
+  a subscriber of the zenoh crate that stands for an entity hosted on the session and is undeclared
+  by the host's retraction where the session's own would run (`SubscriberInner::retraction`). It is
+  what `AdvancedSubscriber::undeclare` resolves through, so that it returns the type upstream's
+  does, its plain subscriber's `SubscriberUndeclaration<()>`
+  (`zenoh-ext/src/advanced_subscriber.rs` @ `pub fn undeclare(self) -> SubscriberUndeclaration<()> {`):
+  the plain subscription is the host's, so the zenoh crate has no subscriber of its own to
+  undeclare there. Dropped unresolved it undeclares, as a subscriber does.
 
 `advanced-host` turns on `internal` and, on the engine the build takes, what the zenoh-c ABI's
 `advanced` turns on for it (`crates/wz-capi-c/Cargo.toml:330-356`): the engine's `advanced`, its
@@ -121,7 +129,7 @@ Carried (all `unstable`, as upstream's):
 | `AdvancedPublisherBuilderExt` on `PublisherBuilder` | `zenoh-ext/src/publisher_ext.rs:20` | the same four methods |
 | `HistoryConfig`, `RecoveryConfig<CONFIGURED>` | `zenoh-ext/src/advanced_subscriber.rs:60`, `zenoh-ext/src/advanced_subscriber.rs:101` | upstream's builders over `wz-ext-pubsub`'s options |
 | `AdvancedSubscriberBuilder` and its setters, `callback`, `callback_mut`, `with`, `background` | `zenoh-ext/src/advanced_subscriber.rs:161` | section 5.2 |
-| `AdvancedSubscriber`: `id`, `key_expr`, `handler`, `handler_mut`, `sample_miss_listener`, `detect_publishers`, `undeclare`, `set_background`, `Deref` to its receiver | `zenoh-ext/src/advanced_subscriber.rs:568`, `:1455`, `:1467`, `:1477`, `:1496` | section 5.2; `undeclare` resolves through `AdvancedSubscriberUndeclaration` (section 5.3) |
+| `AdvancedSubscriber`: `id`, `key_expr`, `handler`, `handler_mut`, `sample_miss_listener`, `detect_publishers`, `undeclare`, `set_background`, `Deref` to its receiver | `zenoh-ext/src/advanced_subscriber.rs:568`, `:1455`, `:1467`, `:1477`, `:1496` | section 5.2; `undeclare` returns upstream's `SubscriberUndeclaration<()>` (section 3) |
 | `Miss`, `SampleMissListener`, `SampleMissListenerBuilder`, `SampleMissHandlerUndeclaration` | `zenoh-ext/src/advanced_subscriber.rs:1663`, `:1693`, `:1818`, `:1772` | over the host's miss listeners |
 | `AdvancedSubscriberBuilderExt` on `SubscriberBuilder` | `zenoh-ext/src/subscriber_ext.rs:136` | the same four methods |
 
@@ -184,11 +192,6 @@ crate's own, the heartbeat's and the history age's:
 - An entity the session's engine refuses at declaration is reported by its name ("the session's
   engine refused its liveliness token"), as the host names it, where upstream returns the error of the
   declaration that failed.
-- `AdvancedSubscriber::undeclare` returns this crate's `AdvancedSubscriberUndeclaration`, where
-  upstream's returns its plain subscriber's `SubscriberUndeclaration<()>`
-  (`zenoh-ext/src/advanced_subscriber.rs` @ `pub fn undeclare(self) -> SubscriberUndeclaration<()> {`):
-  the plain subscription is the host's, so there is no plain subscriber to undeclare. It resolves
-  the same way (`Wait`, `IntoFuture`, `wait_callbacks`) to `ZResult<()>`.
 - A subscriber whose heartbeat recovery the host could not subscribe is refused, its entities
   undeclared, where the host leaves the heartbeat out and stands
   (`EngineSubscriber::heartbeat_channel_is_live`): upstream's declaration fails when its heartbeat
