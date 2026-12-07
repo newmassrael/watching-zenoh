@@ -106,6 +106,164 @@ impl<T: TextOut + ?Sized> PieceOut for T {
     }
 }
 
+/// A value written as the pieces of its text, in place of an argument of `core::fmt`: what a
+/// sentence a node hands out is made of (a refusal's reason, with the name and the numbers it
+/// states), so the image that says it links no formatter for it. Text is one piece as it is, a
+/// number its decimal digits as `{n}` prints it, and a type with a text of its own puts its
+/// pieces in order, which is also what its `Display` writes ([`show`]).
+pub trait Pieces {
+    /// Put this value's text to `out`, piece after piece.
+    fn put_to(&self, out: &mut dyn PieceOut);
+}
+
+impl Pieces for str {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        out.put(self);
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl Pieces for alloc::string::String {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        out.put(self);
+    }
+}
+
+impl<T: Pieces + ?Sized> Pieces for &T {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        (**self).put_to(out);
+    }
+}
+
+macro_rules! pieces_of_narrower {
+    ($($int:ty),*) => {$(
+        impl Pieces for $int {
+            fn put_to(&self, out: &mut dyn PieceOut) {
+                put_number(out, u64::from(*self));
+            }
+        }
+    )*};
+}
+
+pieces_of_narrower!(u8, u16, u32);
+
+impl Pieces for u64 {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        put_number(out, *self);
+    }
+}
+
+impl Pieces for usize {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        // A `usize` is at most 64 bits on every target this builds for.
+        put_number(out, *self as u64);
+    }
+}
+
+/// `n` put to `out` in decimal, one piece. Out of line: a sentence that states a number carries
+/// a call of this and not the digits' buffer.
+#[inline(never)]
+fn put_number(out: &mut dyn PieceOut, n: u64) {
+    let mut digits = [0u8; 20];
+    out.put(decimal(n, &mut digits));
+}
+
+/// A number written as `{n:#x}` prints it: `0x` and its lowercase hexadecimal digits, with no
+/// leading zeros.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hex(pub u64);
+
+impl Pieces for Hex {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        let mut nibbles = [0u8; 32];
+        out.put("0x");
+        out.put(hexadecimal(u128::from(self.0), &mut nibbles));
+    }
+}
+
+/// A character written as `{c:?}` prints it: between single quotes, escaped as `char`'s `Debug`
+/// escapes it, so a sentence that shows the character a text may not hold shows a control
+/// character by its escape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CharDebug(pub char);
+
+impl Pieces for CharDebug {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        out.put("'");
+        if self.0 == '"' {
+            // `char::escape_debug` escapes a double quote, which a `char`'s `Debug` leaves.
+            out.put("\"");
+        } else {
+            let mut utf8 = [0u8; 4];
+            for c in self.0.escape_debug() {
+                out.put(c.encode_utf8(&mut utf8));
+            }
+        }
+        out.put("'");
+    }
+}
+
+/// Put `parts` to `out` in order: the sentence they make. One body for every sentence, so a
+/// place that says one carries the list of its pieces and a call.
+#[inline(never)]
+pub fn put_all(out: &mut dyn PieceOut, parts: &[&dyn Pieces]) {
+    for part in parts {
+        part.put_to(out);
+    }
+}
+
+/// The sentence `parts` make, on the heap: the text `format!` builds of the same pieces.
+#[cfg(feature = "alloc")]
+#[inline(never)]
+pub fn text_of(parts: &[&dyn Pieces]) -> alloc::string::String {
+    let mut text = alloc::string::String::new();
+    put_all(&mut text, parts);
+    text
+}
+
+/// `value` written to a formatter: the `Display` of a type that puts its own pieces, so one body
+/// says its text to a sink and to a `write!`. Width and alignment flags are not applied.
+pub fn show(value: &dyn Pieces, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let mut shown = Shown { f, result: Ok(()) };
+    value.put_to(&mut shown);
+    shown.result
+}
+
+/// A formatter as a sink of pieces: it keeps the first refusal of its formatter and puts nothing
+/// after it.
+struct Shown<'a, 'f> {
+    f: &'a mut fmt::Formatter<'f>,
+    result: fmt::Result,
+}
+
+impl PieceOut for Shown<'_, '_> {
+    fn put(&mut self, piece: &str) {
+        if self.result.is_ok() {
+            self.result = self.f.write_str(piece);
+        }
+    }
+}
+
+/// The sentence its pieces make, on the heap ([`crate::text_out::text_of`]): what `format!`
+/// builds of the same text, with no `core::fmt`. Each piece is a [`crate::text_out::Pieces`]:
+/// `sentence!["the key `", key, "` appears twice"]`.
+#[cfg(feature = "alloc")]
+#[macro_export]
+macro_rules! sentence {
+    ($($piece:expr),+ $(,)?) => {
+        $crate::text_out::text_of(&[$(&$piece as &dyn $crate::text_out::Pieces),+])
+    };
+}
+
+/// Its pieces put to a sink in order ([`crate::text_out::put_all`]), as `write!` writes the same
+/// text: `put_pieces!(out; "at byte ", offset)`.
+#[macro_export]
+macro_rules! put_pieces {
+    ($out:expr; $($piece:expr),+ $(,)?) => {
+        $crate::text_out::put_all($out, &[$(&$piece as &dyn $crate::text_out::Pieces),+])
+    };
+}
+
 /// `at` as `{at}` prints it ([`TextOut::push_socket_addr`]), written at the front of `text`: the
 /// text, for a writer that puts it into a sink as one piece.
 pub fn socket_addr_text(at: SocketAddr, text: &mut [u8; SOCKET_ADDR_TEXT_LEN]) -> &str {
@@ -963,5 +1121,71 @@ mod tests {
         let mut f: FixedText<16> = FixedText::new();
         document(&mut f);
         assert_eq!(f.finish(), Ok(s.as_str()));
+    }
+
+    /// A number is put as `{n}` prints it and a `Hex` as `{n:#x}` does, at the ends of each
+    /// width. Turned red by a digit dropped or a prefix left out in `put_number` or `Hex`.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_number_piece_is_what_the_formatter_prints() {
+        for n in [0u64, 1, 9, 10, 0x1f, 1 << 32, u64::MAX - 1, u64::MAX] {
+            assert_eq!(crate::sentence![n], std::format!("{n}"));
+            assert_eq!(crate::sentence![Hex(n)], std::format!("{n:#x}"));
+        }
+        assert_eq!(crate::sentence![u8::MAX], "255");
+        assert_eq!(crate::sentence![u16::MAX], "65535");
+        assert_eq!(crate::sentence![u32::MAX], "4294967295");
+        assert_eq!(crate::sentence![usize::MAX], std::format!("{}", usize::MAX));
+    }
+
+    /// Every character is shown as its `Debug` shows it. Turned red by taking the double quote
+    /// through `escape_debug`, which escapes it where `Debug` does not.
+    #[test]
+    fn a_character_is_shown_as_its_debug_shows_it() {
+        for c in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
+            let mut shown: FixedText<16> = FixedText::new();
+            CharDebug(c).put_to(&mut shown);
+            assert_eq!(shown.finish(), Ok(std::format!("{c:?}").as_str()));
+        }
+    }
+
+    /// A type that puts its own pieces: a name between two texts and a count.
+    struct Named<'a>(&'a str, u32);
+
+    impl Pieces for Named<'_> {
+        fn put_to(&self, out: &mut dyn PieceOut) {
+            crate::put_pieces!(out; "the field `", self.0, "` holds ", self.1);
+        }
+    }
+
+    impl fmt::Display for Named<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            show(self, f)
+        }
+    }
+
+    /// A sentence is the text `format!` builds of the same pieces, a type's own pieces among
+    /// them, borrowed or owned. Turned red by a piece put out of order in `put_all`.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_sentence_is_the_text_the_formatter_builds() {
+        let name = std::string::String::from("id");
+        let named = Named(&name, 7);
+        assert_eq!(std::format!("{named}"), "the field `id` holds 7");
+        assert_eq!(
+            crate::sentence!["values: ", named, " (", name, ", ", &name, ")"],
+            std::format!("values: {named} ({name}, {name})")
+        );
+    }
+
+    /// A formatter that refuses a piece ends the `Display` with its refusal, and nothing is put
+    /// after the piece it refused. Turned red by a `Shown` that keeps putting past a refusal.
+    #[test]
+    fn a_display_of_pieces_stops_at_its_formatters_refusal() {
+        use core::fmt::Write as _;
+        let mut short: FixedText<12> = FixedText::new();
+        assert!(write!(short, "{}", Named("id", 7)).is_err());
+        assert_eq!(short.prefix(), "the field `");
+        assert_eq!(short.demanded(), "the field `".len() + "id".len());
     }
 }
