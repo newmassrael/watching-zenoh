@@ -5235,8 +5235,9 @@ impl LinkLeg<'_> {
     /// [`Self::send_to`] under the name the link's sends are made under. A link that does not
     /// take the plain form (one that rewrites the keys the session originates) is sent the owned
     /// message in its place.
-    // Inlined into its one caller, so the leg's send is one body.
-    #[inline(always)]
+    // Out of line: the session's sends are inlined into this one body, and each caller pays only
+    // the call and the name set around it.
+    #[inline(never)]
     fn send_as<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,

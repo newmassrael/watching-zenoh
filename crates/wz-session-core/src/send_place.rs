@@ -562,20 +562,90 @@ struct KeptChain {
 }
 
 /// The digest of the bytes `body` writes (FNV-1a, 64 bits), zero for a body that refuses its
-/// message: what a kept chain tells its message by (`KeptChain`). Written into the heap's
-/// vector, which only a kept chain's sender pays, once as it is kept and once as it comes back.
+/// message: what a kept chain tells its message by (`KeptChain`), taken once as it is kept and
+/// once as its sender comes back.
 #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
 // Out of line: the chain that keeps its message and the return that asks for it each take the
-// digest, and the encode into the heap's vector inlined at both cost more than the call.
+// digest, and the encode inlined at both cost more than the call.
 #[inline(never)]
 fn message_digest(body: &dyn WireWrite) -> u64 {
-    let mut bytes = alloc::vec::Vec::new();
-    if body.write_body(&mut TxSink::new(&mut bytes)).is_err() {
-        return 0;
+    // A build whose encoders write the heap's vector has nothing else to write them into.
+    #[cfg(not(feature = "transport-tx-lend"))]
+    {
+        let mut bytes = alloc::vec::Vec::new();
+        if body.write_body(&mut TxSink::new(&mut bytes)).is_err() {
+            return 0;
+        }
+        digest_on(DIGEST_START, &bytes)
     }
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |digest, byte| {
+    #[cfg(feature = "transport-tx-lend")]
+    {
+        let mut digest = MessageDigest {
+            len: 0,
+            digest: DIGEST_START,
+        };
+        if body.write_body(&mut TxSink::new(&mut digest)).is_err() {
+            return 0;
+        }
+        digest.digest
+    }
+}
+
+/// The digest of no bytes (`message_digest`).
+#[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+const DIGEST_START: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// `digest` gone on over `bytes` (`message_digest`).
+#[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+fn digest_on(digest: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(digest, |digest, byte| {
         (digest ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
     })
+}
+
+/// The digest of what is written through it, as it is written (`message_digest`): a lending
+/// build's encoders write through `dyn TxBuf`, so the message is digested without being held,
+/// and the build keeps no heap vector's writer for it. Written only through a `TxSink`, which
+/// neither reads the bytes back nor rolls them back, as a fragment's window is
+/// (`crate::frame_encode::write_fragment`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "transport-fragmentation",
+    feature = "transport-tx-lend"
+))]
+struct MessageDigest {
+    /// Bytes digested so far: the message position the encoder reads back.
+    len: usize,
+    digest: u64,
+}
+
+#[cfg(all(
+    feature = "alloc",
+    feature = "transport-fragmentation",
+    feature = "transport-tx-lend"
+))]
+impl crate::tx_buf::TxBuf for MessageDigest {
+    type Error = CodecError;
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        &[]
+    }
+
+    fn truncate(&mut self, _len: usize) {}
+
+    fn append(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
+        self.len = self.len.saturating_add(bytes.len());
+        self.digest = digest_on(self.digest, bytes);
+        Ok(())
+    }
+
+    fn append_byte(&mut self, byte: u8) -> Result<(), CodecError> {
+        self.append(&[byte])
+    }
 }
 
 /// A send place's lender and wire for one call, as the place's one body reaches them: what lets
@@ -3424,6 +3494,32 @@ mod tests {
             ),
             Ok(PushOutcome::Pushed)
         );
+    }
+
+    /// A message's digest is that of the bytes it writes, however the encoder hands them over
+    /// (several pieces, single bytes), so the same message digests the same on each pass; other
+    /// bytes, here one byte changed, digest otherwise, and a body that refuses its message
+    /// digests as zero. Turned red by a lending build's digest that drops the bytes of one way of
+    /// writing them, or one taken over the bytes' count alone.
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn a_message_is_digested_by_the_bytes_it_writes() {
+        use super::{digest_on, message_digest, DIGEST_START};
+
+        let pieces = |sink: &mut TxSink<'_>| -> Result<(), CodecError> {
+            sink.write_bytes(b"0123")?;
+            sink.write_u8(b'4')?;
+            sink.write_bytes(b"56789")
+        };
+        let whole = body(b"0123456789");
+        let other = body(b"0123456780");
+        let refused =
+            |_: &mut TxSink<'_>| -> Result<(), CodecError> { Err(CodecError::BufferOverflow) };
+        let want = digest_on(DIGEST_START, b"0123456789");
+        assert_eq!(message_digest(&whole as &dyn WireWrite), want);
+        assert_eq!(message_digest(&pieces as &dyn WireWrite), want);
+        assert_ne!(message_digest(&other as &dyn WireWrite), want);
+        assert_eq!(message_digest(&refused as &dyn WireWrite), 0);
     }
 
     /// The sender of a kept chain that comes back with another message, here one of the same
