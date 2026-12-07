@@ -1266,6 +1266,10 @@ pub(super) struct Peers<'a> {
     /// ([`Self::routed`]).
     #[cfg(feature = "router")]
     routed: Option<&'a super::router_role::RoutedMatches>,
+    /// Whether a listener on a key counts a peer's queryable only where its key includes the
+    /// listener's ([`Self::including`]); an entity's write filter never reads it.
+    #[cfg(feature = "key-matching-listener")]
+    includes: bool,
     /// Where the tests count each search.
     #[cfg(test)]
     looks: &'a core::cell::Cell<usize>,
@@ -1284,9 +1288,21 @@ impl<'a> Peers<'a> {
             nodes: None,
             #[cfg(feature = "router")]
             routed: None,
+            #[cfg(feature = "key-matching-listener")]
+            includes: false,
             #[cfg(test)]
             looks: &state.delivery.counts.peer_looks,
         }
+    }
+
+    /// These peers, a matching status of a querier counting each one's queryables as the
+    /// session's `querier-matching-includes` policy says: with `includes` only a queryable whose
+    /// key includes the querier's, as zenoh's tables count them
+    /// (`zenoh/src/net/routing/hat/broker/queries.rs` @ `ke.includes(key_expr)`), and without it
+    /// every queryable a get on the key is sent to, as zenoh-pico's filter does.
+    #[cfg(feature = "key-matching-listener")]
+    pub(super) fn including(self, includes: bool) -> Self {
+        Self { includes, ..self }
     }
 
     /// These peers as the router answers for them (`router_role::RoutedMatches`): the faces' peers
@@ -1347,8 +1363,50 @@ impl PeerDeclarations for Peers<'_> {
         false
     }
 
+    #[cfg(feature = "key-matching-listener")]
+    fn matching_declares(&self, plane: Plane, key: &str) -> bool {
+        // The subscribers are counted one way under either value.
+        let (true, Plane::Queryables { complete_required }) = (self.includes, plane) else {
+            return self.declares(plane, key);
+        };
+        // The router's own tables answer by its rule once it speaks for the session.
+        #[cfg(feature = "router")]
+        if self.routed.is_some() {
+            return self.declares(plane, key);
+        }
+        #[cfg(test)]
+        self.looks.set(self.looks.get() + 1);
+        let mut declared = false;
+        self.faces.each(&mut |_, face| {
+            declared = declared || face_includes(face, key, complete_required);
+        });
+        declared
+    }
+
     fn written(&self) -> u64 {
         self.matching.written()
+    }
+}
+
+/// Whether the peer of the face whose row is `face` declared a queryable whose key includes
+/// `keyexpr`, a complete one where `complete_required`: what a querier's matching status counts
+/// under `querier-matching-includes` ([`Peers::including`]).
+#[cfg(feature = "key-matching-listener")]
+fn face_includes(face: &FaceRow, keyexpr: &str, complete_required: bool) -> bool {
+    #[cfg(any(feature = "query", feature = "queryable"))]
+    {
+        face.peer.remote_queryables().has_matching_at(
+            keyexpr,
+            wz_session_core::locality::Locality::Remote,
+            complete_required,
+            true,
+        )
+    }
+    // A build without a querier or a queryable holds no queryable a peer declared.
+    #[cfg(not(any(feature = "query", feature = "queryable")))]
+    {
+        let _ = (face, keyexpr, complete_required);
+        false
     }
 }
 

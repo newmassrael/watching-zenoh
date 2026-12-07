@@ -201,6 +201,9 @@ struct Peers {
     /// The one node whose face declared, by the one byte of its identity: what an ask of one
     /// node's face answers by; `None` for no node's.
     declared_by: Cell<Option<u8>>,
+    /// What a listener on a key is answered where that is not what a write filter is: `None`
+    /// answers both alike.
+    on_key: Cell<Option<bool>>,
     written: Cell<u64>,
     asked: Cell<u32>,
 }
@@ -209,6 +212,16 @@ impl PeerDeclarations for Peers {
     fn declares(&self, _plane: Plane, _key: &str) -> bool {
         self.asked.set(self.asked.get() + 1);
         self.declares.get()
+    }
+
+    fn matching_declares(&self, plane: Plane, key: &str) -> bool {
+        match self.on_key.get() {
+            Some(answer) => {
+                self.asked.set(self.asked.get() + 1);
+                answer
+            }
+            None => self.declares(plane, key),
+        }
     }
 
     fn declares_at(&self, _plane: Plane, _key: &str, node: &[u8]) -> bool {
@@ -6858,6 +6871,46 @@ fn a_listeners_own_filter_is_no_entitys() {
     assert!(!listeners.is_entitys());
     let publishers = tables.write_filters().get(filter.handle).unwrap();
     assert!(publishers.is_entitys());
+}
+
+/// A listener on a key counts the peers by the rule of a matching status
+/// (`PeerDeclarations::matching_declares`) and an entity's filter on the same key by where its
+/// writes go (`PeerDeclarations::declares`), each keeping its own answer while the peers' tables
+/// stand. Turned red by `SessionTables::write_filter_row_open` asking `declares` for a listener's
+/// filter, or `matching_declares` for an entity's.
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_listener_on_a_key_counts_the_peers_by_the_matching_rule() {
+    let queryables = Plane::Queryables {
+        complete_required: false,
+    };
+    let mut tables = Tables::new();
+    let listener = tables
+        .declare_matching_listener_on(queryables, "m", false, 6)
+        .unwrap();
+    let own = tables
+        .matching_listeners()
+        .get(listener.handle)
+        .unwrap()
+        .filter();
+    let entity = tables
+        .declare_write_filter(queryables, "m", false)
+        .unwrap()
+        .handle;
+    // A peer's queryable the get reaches and the status does not count.
+    let peers = Peers::default();
+    peers.declares.set(true);
+    peers.on_key.set(Some(false));
+    assert_eq!(tables.write_filter_open(own, &peers), Some(false));
+    assert_eq!(tables.write_filter_open(entity, &peers), Some(true));
+    // Each row keeps the answer it was given until the peers' tables move.
+    peers.on_key.set(Some(true));
+    peers.declares.set(false);
+    assert_eq!(tables.write_filter_open(own, &peers), Some(false));
+    assert_eq!(tables.write_filter_open(entity, &peers), Some(true));
+    peers.written.set(1);
+    assert_eq!(tables.write_filter_open(own, &peers), Some(true));
+    assert_eq!(tables.write_filter_open(entity, &peers), Some(false));
 }
 
 /// A matching listener declared on a key judges through a filter of its own, held to the key

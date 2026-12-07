@@ -8905,19 +8905,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
     /// so a filter addressed to one node reads that node's face alone (`Peers::declares_at`); in
     /// a build that sends no addressed write no face is any node's.
     fn peers(&self) -> Peers<'_> {
+        let peers = Peers::of(&self.session);
+        // A matching status of a querier counts the peers' queryables as the session's policy
+        // says, which a listener on a key and a status read by key ask (`Peers::including`).
+        #[cfg(feature = "key-matching-listener")]
+        let peers = peers.including(self.engine.policy.querier_matching_includes());
         // The faces' peers declare to the router once it speaks for the session, and the router
         // answers for them.
         #[cfg(feature = "router")]
         if let Some(routed) = self.engine.routed_matches.as_deref() {
-            return Peers::of(&self.session).routed(routed);
+            return peers.routed(routed);
         }
         #[cfg(feature = "publish-target")]
         {
-            Peers::of(&self.session).naming(&self.session.faces)
+            peers.naming(&self.session.faces)
         }
         #[cfg(not(feature = "publish-target"))]
         {
-            Peers::of(&self.session)
+            peers
         }
     }
 
@@ -19664,7 +19669,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(remote) = routed {
             return Some(own || remote);
         }
-        Some(own || (locality.allows_remote() && core.peers().declares(plane_of(plane), keyexpr)))
+        Some(
+            own || (locality.allows_remote()
+                && core.peers().matching_declares(plane_of(plane), keyexpr)),
+        )
     }
 
     /// The session's [`SessionApi::declare_filter_matching_listener`].

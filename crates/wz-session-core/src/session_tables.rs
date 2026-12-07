@@ -778,6 +778,15 @@ pub trait PeerDeclarations {
     /// that node, or where the faces' peers said nothing of who they are.
     fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool;
 
+    /// [`Self::declares`] as a matching listener on a key counts the peers' entities
+    /// (`SessionTables::declare_matching_listener_on`): the same answer unless the session reads
+    /// a matching status by another rule than the one its writes are sent by (the
+    /// `querier-matching-includes` policy). A write filter of an entity asks
+    /// [`Self::declares`], which is where its put or its get goes.
+    fn matching_declares(&self, plane: Plane, key: &str) -> bool {
+        self.declares(plane, key)
+    }
+
     /// A count that moves whenever any face's peer tables change: an answer of [`Self::declares`]
     /// taken while this read the same still holds.
     fn written(&self) -> u64;
@@ -5748,17 +5757,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // A listener on a key reads what zenoh's matching status reads: the session's own
         // entities whatever their origin, and the peers' only where it counts them.
         #[cfg(feature = "key-matching-listener")]
-        let (local, asks_peers) = match row.owner {
+        let (local, asks_peers, on_key) = match row.owner {
             FilterOwner::KeyListener { peers: counted } => (
                 row.count_local && self.local_matches(row.plane, key),
                 counted,
+                true,
             ),
-            FilterOwner::Entity => (entity_local(self), true),
+            FilterOwner::Entity => (entity_local(self), true, false),
             #[cfg(feature = "declaration-aggregation")]
-            FilterOwner::Aggregate => (false, true),
+            FilterOwner::Aggregate => (false, true, false),
         };
         #[cfg(not(feature = "key-matching-listener"))]
-        let (local, asks_peers) = (entity_local(self), true);
+        let (local, asks_peers, on_key) = (entity_local(self), true, false);
         if local {
             return true;
         }
@@ -5771,6 +5781,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             _ => {
                 let verdict = match &node {
                     Some(node) => peers.declares_at(row.plane, key, node.as_slice()),
+                    // A listener on a key holds no write back, so it counts the peers by the
+                    // rule of a matching status, which is not always where a write goes.
+                    None if on_key => peers.matching_declares(row.plane, key),
                     None => peers.declares(row.plane, key),
                 };
                 row.verdict.set(Some((written, verdict)));

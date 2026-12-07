@@ -7505,6 +7505,38 @@ deployment whose peers declare nothing.
 '''
 
 [[policy]]
+id = "querier-matching-includes"
+kind = "bool"
+kconfig = "WZ_POLICY_QUERIER_MATCHING_INCLUDES"
+default = "off"
+upstream = "zenoh-pico counts a peer's queryable toward a querier's matching status when the peer declared it in answer to the querier's Interest on its key, which a queryable whose key meets the querier's is, a complete one only where the querier asks for complete ones (`vendor/zenoh-pico/src/net/filtering.c` @ `(!ctx->is_complete ||`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: the matching status is the session's own reading of what its peers declared.
+wire = "none"
+since = 2
+help = '''
+Which queryables of a peer a matching status read by key, or a matching
+listener declared on a key, counts for a querier. Off, as zenoh-pico, a
+queryable whose key meets the querier's counts, and for a querier that asks for
+complete queryables only a complete one whose key includes the querier's. On,
+as zenoh's and zenoh-c's sessions, only a queryable whose key includes the
+querier's counts, complete or not, so a narrower queryable that answers part of
+the key does not. Where a get is sent is the same under either value, and so is
+the status a querier reads off its own write filter. The cooperative engine
+reads the policy; on the tokio engine each ABI's own door fixes the rule,
+zenoh-pico's the first and zenoh's and zenoh-c's the second.
+'''
+
+[policy.original_default]
+# zenoh's matching of a querier counts a queryable whose key includes the querier's
+# (`zenoh/src/net/routing/hat/broker/queries.rs` @ `ke.includes(key_expr)`), and zenoh-c's session
+# is zenoh's.
+zenoh = "on"
+zenoh-c = "on"
+
+[[policy]]
 id = "multicast-declarations"
 kind = "bool"
 kconfig = "WZ_POLICY_MULTICAST_DECLARATIONS"
@@ -8157,6 +8189,7 @@ handshake-cookie = "stateless"
 key-wire-form = "declared"
 held-publish-drop = "held-faces"
 write-filter-scope = "session"
+querier-matching-includes = "off"
 multicast-declarations = "off"
 local-subscriber = "off"
 local-queryable = "off"
@@ -8233,6 +8266,7 @@ handshake-cookie = "fixed"
 key-wire-form = "shared"
 held-publish-drop = "held-faces"
 write-filter-scope = "off"
+querier-matching-includes = "off"
 multicast-declarations = "off"
 local-subscriber = "off"
 local-queryable = "off"
@@ -8306,6 +8340,7 @@ handshake-cookie = "stateless"
 key-wire-form = "declared"
 held-publish-drop = "held-faces"
 write-filter-scope = "session"
+querier-matching-includes = "off"
 multicast-declarations = "on"
 local-subscriber = "on"
 local-queryable = "on"
