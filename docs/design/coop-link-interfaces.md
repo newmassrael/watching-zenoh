@@ -82,7 +82,7 @@ would pull a host crate under the engine's links.
    (`Session::set_group_link_subject`, `wz-runtime-tokio/src/session/mod.rs`, a method of its
    session and not of the session core) because its `govern_multicast` opt-in judges a group's
    traffic by it. The group subject from `#iface=` comes to the cooperative engine with a
-   govern-multicast lane of its own, the one that reads it. A member's link reports no NIC,
+   govern-multicast lane of its own, the one that reads it (section 5). A member's link reports no NIC,
    `Some([])`, on both engines, as upstream reports a multicast link
    (`io/zenoh-link-commons/src/lib.rs` @ `pub fn new_multicast(link: &LinkMulticast) -> Self {`,
    `interfaces: vec![]`), whatever `#iface=` the group was joined on.
@@ -104,3 +104,125 @@ and a build without `alloc` keeps no subject.
 
 i1 comes first since i2 calls its constructors; i3 and i4 are independent of each other
 after i2; i6 needs i3.
+
+## 5. Governing a group
+
+The lane 3.5 names: a session's traffic policy held to its groups, by a group subject made from
+`#iface=`. A design only; each step in 5.4 is a branch once it is approved.
+
+### 5.1 What upstream does
+
+- The routing layer asks every interceptor factory for a group's chains, as it asks for a
+  unicast transport's: an egress chain for the group's sender and an ingress chain for the face
+  of each member (`zenoh/src/net/routing/dispatcher/face.rs` @
+  `.filter_map(|itor| itor.new_transport_multicast(&mux.handler))` and
+  `.filter_map(|itor| itor.new_peer_multicast(transport))`). The seam exists; only the debug
+  logger answers it (`zenoh/src/net/routing/interceptor/mod.rs` @
+  `tracing::debug!("New peer multicast {:?}", transport);`), and it is commented out of the list.
+- The four factories a configuration makes (`mod.rs` @
+  `res.extend(acl_interceptor_factories(config.access_control())?);` and the three beside it)
+  answer `None` to both: access control (`access_control.rs` @
+  `Transport Multicast is disabled in interceptor` and `Peer Multicast is disabled in interceptor`),
+  downsampling, low-pass and the QoS overwrite (`downsampling.rs`, `low_pass.rs`,
+  `qos_overwrite.rs`, each @
+  `fn new_peer_multicast(&self, _transport: &TransportMulticast) -> Option<IngressInterceptor> {`
+  returning `None`, and its `fn new_transport_multicast` the same).
+- So a zenoh 1.10.2 node that states `access_control`, `downsampling`, `low_pass_filter` or
+  `qos/network` holds none of them to a multicast group, in either direction, and says so at
+  debug level only. Its rules could not name a group by its NIC either: a multicast link's
+  `interfaces` is `vec![]` (`io/zenoh-link-commons/src/lib.rs` @
+  `pub fn new_multicast(link: &LinkMulticast) -> Self {`). zenoh-c's policy is zenoh's;
+  zenoh-pico has none.
+
+Holding a group to the policy is therefore wz beyond upstream, and its default is upstream's:
+off. The tokio engine has it as a host opt-in (`InterceptorConfig::govern_multicast` under
+`access-acl-multicast`, `wz-runtime-tokio/src/session/mod.rs` @
+`let config = if Tp::acl_group_link(&self.transport).is_some() && !config.govern_multicast {`).
+This is the cooperative engine's, stated as a policy of the catalogue (5.3), not as a field of
+one engine's config.
+
+### 5.2 The group subject and where it is judged
+
+The subject:
+
+- A group is judged by the link it runs over, as on the tokio engine:
+  `LinkSubject::group(LinkKind::Udp, group.iface(), resolve)` (i1): kind `udp`, the NIC an
+  `#iface=` names as written, the NICs that hold an address it names, and `None`
+  (undetermined, so every rule narrowed by `interfaces` applies) where the locator names none,
+  since the kernel's route chooses then and nothing here reads it.
+- It has no zid, user or certificate. A member's zid is the one its JOIN states and no
+  handshake checks, so a rule naming it would admit or deny by a claim; a rule scoped by a zid,
+  a user or a certificate never matches a group, as on the tokio engine.
+- The address is resolved by the transport: `GroupTransport`
+  (`wz-runtime-coop/src/group_transport.rs`) gains `interfaces_of(&self, address, each) -> bool`,
+  provided `false`, as the socket traits did in i2. `HostGroupTransport` answers with its
+  socket's (`DatagramSocket::interfaces_of`, the host's walk, i3), an image's group transport
+  from its netif (i4). `false` leaves the address undetermined.
+- It is made at each join of the group, when the transport is seated, and kept in the group's
+  row beside the join's cells, so a rule reads a field per message; a rejoin makes it again, as
+  each link makes its own (3.3). A build without the capability keeps none, as now.
+- It is the group's subject, not a member's: a member's link snapshot still reports `Some([])`
+  (3.5), which is what an ABI lists of the member, as upstream lists a multicast link.
+
+Where it is judged, each at the point a unicast face already has:
+
+- Ingress: a member's record is judged under the session's lock by the session's ingress rules,
+  where a link's is (`DirectSink::admit`, `ingress::admission`). `DirectSink::judges` answers
+  for a governed group as for a link, and `GroupReplies::ingress_peer` lends a peer whose zid
+  and user are none and whose link subject is the group's. The key is resolved over the group
+  face's tables (`governed_key`); one that does not resolve is denied, as on a link.
+- Rate limits: one chain for the group, kept in its row, and not one per member: a sender that
+  states a new zid is a new member, so a limit per member would be one its sender chooses.
+- Egress: the group's send part (`GroupTx`) is given a chain of the egress rules at the join,
+  as each link is given its gate at its making (`LinkMaking::tell_made`, `egress::gate`), and
+  every send it writes asks it before it reaches the stage: a put (`GroupTx::publish`), a query
+  (`GroupFace::ask`), a reply (`StageReplies`), and the Declare and Interest the session tells
+  the group. The QoS overwrite rewrites a put and a query there. A refused send is not written,
+  and is answered as a link's gate refusal is.
+- A node: its router holds no group face yet (`engine/router_role.rs` @
+  `type GroupTx = Infallible;`, `docs/design/t5-router-on-coop.md` section 2), so no point
+  judges its groups. An open of a node that states the policy on and joins a group is refused,
+  until the router holds group faces, rather than opening a node that enforces nothing where it
+  was told to.
+
+### 5.3 The policy
+
+| field | value |
+|---|---|
+| id | `govern-multicast` (`CONFIG_WZ_POLICY_GOVERN_MULTICAST`) |
+| kind, default | bool; `off` on every original, as no upstream installs a policy on a group |
+| capability | `access-acl-multicast`: implies `interceptors` and `multicast-transport`, ABIs core and c, default off, off upstream. Without it the policy has only `off`, and a document that states `on` is refused by its key |
+| scope, binding, mutability | `session`, `open`, `fixed`: every group of the session, decided at its open |
+| wire | `visible`: a governed group is not sent what the egress rules refuse |
+| upstream | Installs no access control, downsampling, low-pass or QoS overwrite on a multicast group, in either direction (`zenoh/src/net/routing/interceptor/access_control.rs` @ `fn new_transport_multicast`), so a policy written for a node's unicast sessions leaves its groups alone. |
+
+Off, a group's records are handed unjudged and its sends ask nothing, as today. On, the
+session's traffic policy holds its groups by the subject of 5.2; on with no rule stated, there
+is nothing to judge and no chain is made.
+
+The cooperative engine reads one value, the session policy (`SessionPolicy::govern_multicast`),
+stated where every catalogue policy is: the document's policies, the image's Kconfig, the ABI's
+config. `InterceptorConfig::govern_multicast` stays the tokio engine's field until T9 removes
+that engine; an open on the cooperative engine whose traffic policy sets it while the session
+policy is off is refused, so one statement is not read by one engine and dropped by the other.
+A session that states rules and joins a group it does not govern says so once at its open
+(`diag_warn!`), from the decision the tokio engine prints (`group_policy_notice`,
+`wz-router-core/src/interceptor/mod.rs`), with the policy's name in its text.
+
+The cargo feature is `wz-capi-coop`'s `access-acl-multicast` (`interceptors`, `group` and
+`wz-router-core/access-acl-multicast`); the c ABI's feature of the capability forwards to it.
+Everything it adds is under that feature, so a build without it compiles none of 5.2.
+
+### 5.4 Steps and tests
+
+| step | what | tests |
+|---|---|---|
+| g1 | the policy and the capability in `deploy/wz-config.toml`, generated; the feature | `the_govern_multicast_policy_is_off_on_every_original` (`SessionPolicy::of_original` of each); `a_document_that_governs_groups_is_read_into_the_session_policy`; without the feature, `a_build_without_group_governance_refuses_a_document_that_asks_for_it`, by its key |
+| g2 | the group subject: `GroupTransport::interfaces_of`, its host and netif answers, the row keeping the subject of each join | `a_group_joined_on_a_named_nic_is_judged_on_that_nic` (`#iface=lo`); `a_group_joined_on_an_address_is_judged_on_the_nics_that_hold_it`; `a_group_joined_without_an_iface_is_on_an_undetermined_nic` (`None`); `a_transport_that_cannot_answer_leaves_an_address_undetermined`; i5's member snapshot test unchanged |
+| g3 | ingress: `judges`, `ingress_peer`, the group's rate chain | over a loopback group: `a_policy_does_not_govern_a_group_unless_the_session_asks`; `a_governed_group_drops_a_denied_inbound_key` (an allowed key still heard); `a_rule_scoped_to_udp_governs_the_group_and_one_scoped_to_tcp_does_not`; `a_rule_narrowed_to_the_groups_nic_governs_it_and_one_narrowed_to_another_does_not`; `a_rule_naming_a_members_zid_never_matches_the_group`; `a_governed_groups_rate_limit_is_the_groups_not_each_members`; `a_unicast_face_beside_a_governed_group_is_judged_as_before` |
+| g4 | egress: the chain of `GroupTx` | `a_governed_group_is_not_sent_a_denied_key`; `a_governed_group_is_not_asked_a_denied_query`; `a_reply_on_a_denied_key_is_not_sent_to_the_group`; `a_denied_declaration_is_not_told_to_the_group` (under `multicast-declarations` on); `an_ungoverned_group_is_sent_what_the_egress_rules_deny`; with `access-qos-overwrite`, `a_put_the_overwrite_governs_leaves_on_the_group_with_the_qos_it_gives` |
+| g5 | the open: refusals and the notice | `a_node_that_governs_its_groups_is_refused_until_its_router_holds_them`; `a_traffic_policy_that_governs_groups_under_a_session_policy_that_does_not_is_refused`; `a_policy_left_off_beside_a_group_is_said_once` (the decision, by its inputs) |
+
+g1 comes first since every other step reads the policy; g2 before g3 and g4, which read the
+subject; g5 last. g3 and g4 run in the forms `interceptors` with and without
+`access-acl-multicast`, so the refused and the ungoverned cases are each a build's own.
