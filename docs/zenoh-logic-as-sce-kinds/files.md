@@ -1443,17 +1443,17 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-spi-scb/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-statechart-bridge/src/lib.rs` | S9 | |
 | `crates/wz-storage-host/src/aligner.rs` | S6 | |
-| `crates/wz-storage-host/src/aligner/tests.rs` | excluded: test | Test-only file by its name. | |
+| `crates/wz-storage-host/src/aligner/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-storage-host/src/garbage_collector.rs` | S6 | |
 | `crates/wz-storage-host/src/lib.rs` | S6 | |
 | `crates/wz-storage-host/src/manager.rs` | S6 | |
-| `crates/wz-storage-host/src/manager/tests.rs` | excluded: test | Test-only file by its name. | |
+| `crates/wz-storage-host/src/manager/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-storage-host/src/periodic.rs` | S6 | |
 | `crates/wz-storage-host/src/plugin.rs` | S6 | |
-| `crates/wz-storage-host/src/plugin/tests.rs` | excluded: test | Test-only file by its name. | |
+| `crates/wz-storage-host/src/plugin/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-storage-host/src/replication.rs` | S6 | |
-| `crates/wz-storage-host/src/replication/tests.rs` | excluded: test | Test-only file by its name. | |
-| `crates/wz-storage-host/src/tests.rs` | excluded: test | Test-only file by its name. | |
+| `crates/wz-storage-host/src/replication/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-storage-host/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-storage/src/lib.rs` | S6 | |
 | `crates/wz-storage/src/replica_exchange.rs` | S6 | |
 | `crates/wz-storage/src/replica_exchange/tests.rs` | excluded: test | Test-only file by its name. |
