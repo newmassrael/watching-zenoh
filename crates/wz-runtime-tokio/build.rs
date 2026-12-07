@@ -10,6 +10,10 @@
 //! `transport-unicast` stays off. A feature of this crate therefore cannot say whether the
 //! items are declared; the session core's build script says it (`links = "wz_session_core"`),
 //! and Cargo hands what it says to this direct dependent as `DEP_WZ_SESSION_CORE_<KEY>`.
+//!
+//! It also hands rustc the long version the compiled plugin registry states
+//! (`compiled_plugins`), in a build that has the registry alone, so that no other build is made
+//! again when the tree's history moves.
 
 /// The session core's metadata variable for each fact, and the cfg this crate reads it as.
 const FACTS: [(&str, &str); 2] = [
@@ -30,5 +34,8 @@ fn main() {
         if std::env::var(var).is_ok_and(|declared| declared == "1") {
             println!("cargo:rustc-cfg={cfg}");
         }
+    }
+    if std::env::var_os("CARGO_FEATURE_ADMINSPACE_PLUGINS_HANDLERS").is_some() {
+        wz_codegen_build::emit_plugin_long_version();
     }
 }

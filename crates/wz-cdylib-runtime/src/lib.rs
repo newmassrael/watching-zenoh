@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What the library links in `std`'s place on a host (`os-host`): the global allocator, the C
-//! library the platform exports forward to, and the abort a panic ends in. The allocator and the
-//! panic handler are defined by the C library's artifact (`c_library_runtime!`), not by this rlib.
+//! What a C library written in Rust links in `std`'s place on a host: the global allocator, the C
+//! library its calls forward to, the report a panic writes and the abort it ends in. The allocator
+//! and the panic handler are defined by the library's last crate, which expands
+//! [`c_library_runtime!`], not by this rlib: the pico C library (`wz-capi-pico-lib`, through the
+//! ABI crate's macro of the same name) and the library of its additional doors
+//! (`wz-capi-pico-ext`), which reaches the first through C alone and so cannot take these from
+//! it (docs/capi-pico-additional-library.md). Each library that expands the macro has its own
+//! allocator static and its own panic handler, over the host's one heap.
 //!
 //! On a POSIX host the heap is the process's own `malloc`, the one zenoh-pico allocates from and
-//! the one `z_malloc` hands a program (`os::malloc`), so the library adds no allocator of its own
-//! to the process. A block whose alignment `malloc` does not promise is taken with
+//! the one `z_malloc` hands a program (`wz-capi-pico`'s `os::malloc`), so a library adds no
+//! allocator of its own to the process. A block whose alignment `malloc` does not promise is taken with
 //! `posix_memalign`, whose blocks `free` releases; which call a block came from is read again
 //! from its layout when it is released, the rule the standard library's own allocator over the C
 //! library keeps.
@@ -19,7 +24,7 @@
 //! `HeapAlloc` does not promise is taken larger and aligned inside it, with the address
 //! `HeapAlloc` gave kept in the word before the block, from which it is released.
 //!
-//! On either host the heap holds what the library reserves before a session's traffic: its process
+//! On either host the heap holds what the pico library reserves before a session's traffic: its process
 //! pools and each session's arena, taken by the open. The host layer under the engine takes none of
 //! it after the open: a lock and a condition variable are a word of their owner's, a thread the
 //! library starts lies in a record of `wz-host-sync`'s static pool, a program's task is started
@@ -32,6 +37,11 @@
 //! the build that formats a report its message, are written to standard error first, and on Windows to a debugger, from a buffer on the stack. The
 //! personality routine the toolchain's prebuilt `core` names on a POSIX host is answered here too,
 //! and it aborts.
+//!
+//! `host-std`: the library that links this crate is a host's with `std`, whose C runtime is
+//! `std`'s, so the one an MSVC target links in Visual Studio's place is not loaded beside it.
+
+#![cfg_attr(not(test), no_std)]
 
 /// The C library's heap, the global allocator of a POSIX host's library.
 #[cfg(unix)]
@@ -265,7 +275,7 @@ mod process_heap {
     }
 }
 
-// The C library the library calls (its heap, threads, clocks and sockets), named for the linker.
+// The C library a library calls (its heap, threads, clocks and sockets), named for the linker.
 // A program with `std` has it named through `std`; the `libc` crate names none on a host outside
 // `std`'s own build (on GNU/Linux only as `std`'s dependency, on any host not with its `std`
 // feature, which this graph turns on). Unnamed, the library carries no DT_NEEDED for it and each
@@ -274,40 +284,35 @@ mod process_heap {
 // object, so `z_condvar_init` failed and a timed wait returned at once (measured on the first
 // build). Named here, the link records the C library and the default version of every symbol.
 // `pthread` is its own library before glibc 2.34; the linker drops a library nothing needs.
-#[cfg(all(feature = "os-host", target_os = "linux", target_env = "gnu"))]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[link(name = "pthread")]
 #[link(name = "c")]
 extern "C" {}
 // Every other POSIX host keeps its threads in its C library.
-#[cfg(all(
-    feature = "os-host",
-    unix,
-    not(all(target_os = "linux", target_env = "gnu"))
-))]
+#[cfg(all(unix, not(all(target_os = "linux", target_env = "gnu"))))]
 #[link(name = "c")]
 extern "C" {}
 // Windows names no library of Visual Studio. What the compiler's own code calls of the C runtime on
 // an MSVC target (`memcpy` and its kin, the stack probe, a 32-bit build's 64-bit division, the
-// DLL's entry, `_fltused`, the frame handler the prebuilt `core` names) is defined by the C
-// library's artifact (`wz-msvc-runtime`, linked by `wz-capi-pico-lib`); the C runtime's heap that
-// `z_malloc` hands a program is imported from the system's runtime DLL by name
-// (`src/os/windows.rs`); and every system call of this crate and its dependencies names its DLL
-// itself (`windows-sys`'s `raw-dylib` imports). So the library links without Visual Studio, and
-// its DLL imports no C runtime DLL of Visual Studio's (`VCRUNTIME140.dll`) for a program's machine
-// to carry.
+// DLL's entry, `_fltused`, the frame handler the prebuilt `core` names) is defined by
+// `wz-msvc-runtime`, loaded below; the C runtime's heap that `z_malloc` hands a program is imported
+// from the system's runtime DLL by name (`wz-capi-pico`'s `src/os/windows.rs`); and every system
+// call of this crate names its DLL itself (`windows-sys`'s `raw-dylib` imports). So a library
+// links without Visual Studio, and its DLL imports no C runtime DLL of Visual Studio's
+// (`VCRUNTIME140.dll`) for a program's machine to carry.
 
 // The heap a library without `std` allocates from, the global allocator of the C library's
 // artifact (`c_library_runtime!`).
-#[cfg(all(feature = "os-host", unix))]
+#[cfg(unix)]
 pub use c_heap::CHeap as Heap;
-#[cfg(all(feature = "os-host", windows))]
+#[cfg(windows)]
 pub use process_heap::ProcessHeap as Heap;
 
 /// Ends the process: where a panic of the C library ends (`c_library_runtime!`), and the
 /// personality routine's answer if it were ever reached, since nothing unwinds. The prebuilt
 /// `core`'s unwind tables name that routine on a POSIX host; an MSVC build's name the C runtime's
 /// `__CxxFrameHandler3` instead.
-#[cfg(all(feature = "os-host", unix))]
+#[cfg(unix)]
 pub fn abort() -> ! {
     // SAFETY: ends the process; nothing returns.
     unsafe { libc::abort() }
@@ -316,7 +321,7 @@ pub fn abort() -> ! {
 /// Ends the process as the C runtime's `abort` does on Windows with no handler to call:
 /// `__fastfail(FAST_FAIL_FATAL_APP_EXIT)`, which the system ends the process on at once, with the
 /// code a crash report names, and which nothing in the process can intercept.
-#[cfg(all(feature = "os-host", windows))]
+#[cfg(windows)]
 pub fn abort() -> ! {
     const FAST_FAIL_FATAL_APP_EXIT: u32 = 7;
     // SAFETY: the fast-fail interrupt ends the process; nothing returns.
@@ -496,8 +501,8 @@ impl core::fmt::Write for PanicReport {
     }
 }
 
-/// Where a panic's report stands: none begun, one being written, or one written.
-#[cfg(feature = "os-host")]
+/// Where a panic's report stands: none begun, one being written, or one written. The latch of
+/// the library this crate is linked into: two libraries of a process each have their own.
 static PANIC_REPORTED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
 /// End the process for a panic of the C library (`c_library_runtime!`), its report written
@@ -505,7 +510,6 @@ static PANIC_REPORTED: core::sync::atomic::AtomicU8 = core::sync::atomic::Atomic
 /// alone: the panic's information, which holds its arguments, reaches no call, and no panic of the
 /// image keeps the code that would format them. The build that formats a report
 /// (`panic-report-formatted`) hands its message on as well.
-#[cfg(feature = "os-host")]
 #[inline(always)]
 pub fn panicked(info: &core::panic::PanicInfo<'_>) -> ! {
     #[cfg(not(feature = "panic-report-formatted"))]
@@ -519,7 +523,7 @@ pub fn panicked(info: &core::panic::PanicInfo<'_>) -> ! {
 }
 
 /// The report of a panic raised at `place` written, then the process ended.
-#[cfg(all(feature = "os-host", not(feature = "panic-report-formatted")))]
+#[cfg(not(feature = "panic-report-formatted"))]
 #[cold]
 #[inline(never)]
 fn reported_at(place: Option<&core::panic::Location<'_>>) -> ! {
@@ -527,7 +531,7 @@ fn reported_at(place: Option<&core::panic::Location<'_>>) -> ! {
 }
 
 /// The report of a panic written with its message after its place, then the process ended.
-#[cfg(all(feature = "os-host", feature = "panic-report-formatted"))]
+#[cfg(feature = "panic-report-formatted")]
 #[cold]
 #[inline(never)]
 fn reported_formatted(info: &core::panic::PanicInfo<'_>) -> ! {
@@ -539,7 +543,6 @@ fn reported_formatted(info: &core::panic::PanicInfo<'_>) -> ! {
 /// without a console still shows it. The report is made on the stack. A panic raised while a
 /// report is written, on another thread or by the report's own formatting, writes none: it waits a
 /// bounded while for the first to be written, then ends the process.
-#[cfg(feature = "os-host")]
 #[inline(always)]
 fn end_reported(report: impl FnOnce() -> PanicReport) -> ! {
     use core::sync::atomic::Ordering;
@@ -571,7 +574,7 @@ fn end_reported(report: impl FnOnce() -> PanicReport) -> ! {
 }
 
 /// Write `bytes` to the process's standard error, as far as it takes them.
-#[cfg(all(feature = "os-host", unix))]
+#[cfg(unix)]
 fn to_stderr(mut bytes: &[u8]) {
     while !bytes.is_empty() {
         // SAFETY: `bytes` is readable for its length.
@@ -585,7 +588,7 @@ fn to_stderr(mut bytes: &[u8]) {
 
 /// Write `bytes` to the process's standard error, where it has one: a program without a console
 /// has none, and is told through the debugger alone.
-#[cfg(all(feature = "os-host", windows))]
+#[cfg(windows)]
 fn to_stderr(bytes: &[u8]) {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::WriteFile;
@@ -614,7 +617,7 @@ fn to_stderr(bytes: &[u8]) {
 
 /// Hand `line` to a debugger of the process, which shows it whether or not the program has a
 /// console; nothing where none is attached.
-#[cfg(all(feature = "os-host", windows))]
+#[cfg(windows)]
 fn to_debugger(line: &core::ffi::CStr) {
     // SAFETY: `line` is a C string, read until its NUL.
     unsafe {
@@ -622,15 +625,15 @@ fn to_debugger(line: &core::ffi::CStr) {
     }
 }
 
-// The C runtime of an MSVC target for the library without `std`, loaded in the build that does not
+// The C runtime of an MSVC target for a library without `std`, loaded in the build that does not
 // unwind, which is the build whose last crate expands `c_library_runtime!` below: loading it here
 // links it into that library through this crate, and a build with `std` (every test and Rust
-// program of this rlib, which unwind) never loads it beside `std`'s own C runtime.
+// program that links this rlib, which unwind, and a host library with `std`, `host-std`) never
+// loads it beside `std`'s own C runtime.
 #[cfg(all(
     windows,
     target_env = "msvc",
     panic = "abort",
-    feature = "os-host",
     not(feature = "host-std")
 ))]
 extern crate wz_msvc_runtime;
@@ -642,36 +645,35 @@ extern crate wz_msvc_runtime;
 /// host the personality routine the toolchain's prebuilt `core` names in its unwind tables, which
 /// nothing calls because nothing unwinds, and on Linux with the GNU C
 /// library the unwinder's `_Unwind_Resume` its cleanup paths name, for the same reason. Expanded
-/// once, by the C library's artifact `wz-capi-pico-lib` in a build that does not unwind, never in this rlib, so
+/// once in a library, by its last crate in a build that does not unwind (`wz-capi-pico-lib` through
+/// `wz-capi-pico`'s macro of this name, `wz-capi-pico-ext` by this one), never in an rlib, so
 /// a Rust program or test that links this crate keeps `std`'s own. The C runtime an MSVC
 /// target links in Visual Studio's place (`wz-msvc-runtime`) is not named here: this crate loads it
 /// in the build that expands this macro (`wz_msvc_runtime` above), so the library's last crate needs
 /// no dependency of its own on it, and a build with `std` takes the C runtime from `std`.
 ///
-/// Empty in a build without `os-host`: the tokio engine's library links `std`, which defines every
-/// one of these (a second panic handler or C runtime beside its own is refused at the link), and a
-/// Zephyr image's C seams and board define them. Empty too in a host build with `std` (`host-std`),
-/// whose runtime is `std`'s (`src/lib.rs`'s macro of that build).
+/// Two libraries of one process that each expand it (the pico library's core and its additional
+/// library) each have their own allocator static and their own handler; both statics are over the
+/// host's one heap, and a block is still released by the library that took it, with the layout it
+/// was taken with.
 ///
-/// Defined beside the heap it names: the allocator's entry points the compiler makes from the
-/// `#[global_allocator]` static are code of this file, so what each allocation site keeps of them
-/// is the host's heap's, not the C ABI's.
-#[cfg(all(feature = "os-host", not(feature = "host-std")))]
+/// Defined beside the heap it names, and named through `$crate`, so the library's last crate
+/// depends on this crate through whichever crate hands it the macro.
 #[macro_export]
 macro_rules! c_library_runtime {
     () => {
         #[global_allocator]
-        static HEAP: $crate::c_runtime::Heap = $crate::c_runtime::Heap;
+        static HEAP: $crate::Heap = $crate::Heap;
 
         #[panic_handler]
         fn panic(info: &::core::panic::PanicInfo<'_>) -> ! {
-            $crate::c_runtime::panicked(info)
+            $crate::panicked(info)
         }
 
         #[cfg(unix)]
         #[no_mangle]
         extern "C" fn rust_eh_personality() -> ! {
-            $crate::c_runtime::abort()
+            $crate::abort()
         }
 
         // The prebuilt `core`'s and `alloc`'s cleanup paths call the unwinder's resume, which
@@ -684,7 +686,7 @@ macro_rules! c_library_runtime {
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         #[allow(dead_code)]
         extern "C" fn unwind_resume_unreached() -> ! {
-            $crate::c_runtime::abort()
+            $crate::abort()
         }
 
         #[cfg(all(target_os = "linux", target_env = "gnu"))]

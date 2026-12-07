@@ -162,10 +162,13 @@ PUSH_MINUTES_CEILING = 60
 #: GitHub's `timeout-minutes` of a job that declares none.
 DEFAULT_JOB_MINUTES = 360
 #: How a job's `if` names its run in a workflow a push and a schedule both start, in the words
-#: `lanes_gate.py` (CADENCE) holds it to: a push job, a push-only job, a job of the scheduled run.
-PUSH_RUN = "github.event_name != 'schedule'"
+#: `lanes_gate.py` (CADENCE) holds it to: a push job (which the record run of main runs too), a
+#: push-only job, a job of the night. The same text as there, which the selftest holds.
+NIGHTLY_CRON = "13 12 * * *"
+RECORD_CRON = "47 */3 * * *"
+PUSH_RUN = f"(github.event_name != 'schedule' || github.event.schedule == '{RECORD_CRON}')"
 PUSH_ONLY = "github.event_name == 'push'"
-NIGHTLY_RUN = "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"
+NIGHTLY_RUN = f"(github.event.schedule == '{NIGHTLY_CRON}' || github.event_name == 'workflow_dispatch')"
 SOON_DAYS = 14
 MIN_PROSE = 20
 GH_TIMEOUT_S = 120
@@ -1566,6 +1569,12 @@ def _selftest_static(say) -> None:
         got == ([], 6, 60),
         got,
     )
+    import lanes_gate  # the words of a run a job's `if` holds are lanes_gate's (CADENCE)
+
+    say("the words of each run are lanes_gate's, its crons too",
+        (PUSH_RUN, PUSH_ONLY, NIGHTLY_RUN, NIGHTLY_CRON, RECORD_CRON)
+        == (lanes_gate.PUSH_RUN, lanes_gate.PUSH_ONLY, lanes_gate.NIGHTLY_RUN, lanes_gate.NIGHTLY_CRON,
+            lanes_gate.RECORD_CRON))
     nightly_too = "  push:\n    branches: [main]\n  schedule:\n    - cron: \"13 12 * * *\"\n"
     got = push_load({px: _push_wf(base + [_push_job("h", 30, cond=NIGHTLY_RUN)], on=nightly_too)})
     say("control: a job of the scheduled run alone is not counted", got == ([], 6, 40), got)

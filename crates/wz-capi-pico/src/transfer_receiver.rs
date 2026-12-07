@@ -20,6 +20,7 @@ use alloc::format;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 
+use wz_app_frame::e2e_frame;
 use wz_app_frame::e2e_receiver::{Receiver, Status};
 use wz_app_frame::segment_profile::{roles, SegmentProfile};
 use wz_app_frame::transfer_reassembly::{
@@ -554,11 +555,12 @@ impl State {
                 receipt.outcome = ZEXT_TRANSFER_UNSLOTTED;
             }
             _ => {
-                let payload = verdict
-                    .payload_offset
-                    .checked_add(verdict.payload_bytes)
-                    .and_then(|end| frame.get(verdict.payload_offset..end));
-                let read = payload.and_then(|payload| roles(&self.profile, payload));
+                // The whole body, the bytes a profile places before the header included: a
+                // segment is what the protection protects, wherever its header sits.
+                let payload = e2e_frame::body(self.protection.profile(), frame);
+                let read = payload
+                    .as_deref()
+                    .and_then(|payload| roles(&self.profile, payload));
                 // The protection's streams are the joining states', which `new_in` held equal.
                 match (read, self.streams.get_mut(joined_in)) {
                     (Some(read), Some(joining)) => {

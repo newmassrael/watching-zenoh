@@ -130,13 +130,15 @@ impl SessionGossip {
 }
 
 impl UpFacts {
-    /// The identity the face's handshake gave it, as the gossip core reads a face.
-    pub(super) fn gossip_identity(&self) -> FaceIdentity {
-        FaceIdentity {
+    /// The identity the face's handshake gave it, as the gossip core reads a face: `None` for a
+    /// face the core does not take (a client's, `GossipCore::takes_face_of`), of which nothing is
+    /// built, so a client that comes up takes no memory of the heap for gossip.
+    pub(super) fn gossip_identity(&self) -> Option<FaceIdentity> {
+        GossipCore::takes_face_of(self.whatami).then(|| FaceIdentity {
             zid: self.peer.map(|zid| zid.to_vec()),
             whatami_wire: self.whatami,
             remote_bound: self.remote_bound,
-        }
+        })
     }
 }
 
