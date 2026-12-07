@@ -506,10 +506,12 @@ mod tests {
     /// A face's buffers, two chains open at most, each in a buffer of [`CAP`] bytes.
     type Face = FaceRejoin<2, CAP, LentStaging<2, CAP>>;
 
-    /// A session's table of `N` chain buffers: its record and its bytes, in the test's frame.
+    /// A session's table of `N` chain buffers: its record, the flags of at most a record's bytes
+    /// of buffers and its bytes, in the test's frame.
     #[repr(C, align(4))]
     struct Table<const N: usize> {
         record: [u8; LentByteCells::RECORD_BYTES],
+        flags: [u8; LentByteCells::RECORD_BYTES],
         bytes: [[u8; CAP]; N],
     }
 
@@ -517,13 +519,20 @@ mod tests {
         fn new() -> Self {
             Self {
                 record: [0; LentByteCells::RECORD_BYTES],
+                flags: [0; LentByteCells::RECORD_BYTES],
                 bytes: [[0; CAP]; N],
             }
         }
 
         /// The table laid over this memory, once: a second lay would free what the first lent.
         fn cells(&mut self) -> LentByteCells {
-            // SAFETY: a record and N zeroed cells of CAP bytes after it, aligned to a `u32`, all in
+            const {
+                assert!(
+                    LentByteCells::head_bytes(N) <= 2 * LentByteCells::RECORD_BYTES,
+                    "the flags fit their field"
+                )
+            };
+            // SAFETY: a record, N zeroed flags and N zeroed cells of CAP bytes after it, aligned to a `u32`, all in
             // the test's frame, which outlives the table's handle and every buffer it lends.
             unsafe { LentByteCells::over(NonNull::from(&mut *self).cast::<u8>(), CAP, N) }
         }

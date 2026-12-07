@@ -164,7 +164,6 @@ use wz_session_core::bounded::{Arena, LendRefused, ARENA_ALIGN};
 #[cfg(any(wz_on_use, feature = "grow-with-peers"))]
 use wz_session_core::byte_cells::HeapByteCells;
 use wz_session_core::byte_cells::LentByteCells;
-use wz_session_core::chunks::LINK_BYTES;
 
 // A table's record takes whole spans of the arena, so its two rows take the one span the arena
 // lends the table.
@@ -2637,8 +2636,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     }
 
     /// Add the two rows of a table of `count` entries of `entry_bytes`, the parts `record` and
-    /// `entries`: its record, then its entries, each at least a link long, as an arena lends a
-    /// table of cells in one span (`Arena::byte_cells_bytes`). A table of no entry takes neither.
+    /// `entries`: its record and its entries' flags, then its entries, as an arena lends a table
+    /// of cells in one span (`Arena::byte_cells_bytes`). A table of no entry takes neither.
     #[inline(never)]
     const fn put_table(
         &mut self,
@@ -2646,12 +2645,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         count: usize,
         entry_bytes: usize,
     ) {
-        let entry_bytes = if entry_bytes < LINK_BYTES {
-            LINK_BYTES
-        } else {
-            entry_bytes
-        };
-        self.put(record, (count != 0) as usize, LentByteCells::RECORD_BYTES);
+        self.put(
+            record,
+            (count != 0) as usize,
+            LentByteCells::head_bytes(count),
+        );
         self.put(entries, count, entry_bytes);
     }
 
@@ -4563,9 +4561,9 @@ mod tests {
     }
 
     /// The caches' span is claimed as its table lent it and written by nothing more: bytes put in
-    /// the table's one buffer before the claim are still there after it, past the link its give
-    /// back wrote (a buffer of a fresh table is lent zero, which the claim then keeps). Turned red
-    /// by a claim that writes the span over.
+    /// the table's one buffer before the claim are still there after it, its give back writing
+    /// none of them (a buffer of a fresh table is lent zero, which the claim then keeps). Turned
+    /// red by a claim or a give back that writes the span.
     #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
     #[test]
     fn the_caches_span_is_claimed_as_its_table_lent_it() {
@@ -4582,10 +4580,7 @@ mod tests {
         // SAFETY: the span is this test's alone, and the arena it lies in stands past its use.
         let bytes = unsafe { span.bytes() };
         assert_eq!(bytes.len(), 64, "the table's one buffer");
-        assert!(
-            bytes[LINK_BYTES..].iter().all(|b| *b == MARK),
-            "the claim wrote the span"
-        );
+        assert!(bytes.iter().all(|b| *b == MARK), "the claim wrote the span");
     }
 
     /// A plan lays out `ARENA_ROWS` rows and refuses the one past them, keeping those it holds.
