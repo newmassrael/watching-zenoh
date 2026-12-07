@@ -165,7 +165,7 @@ const NONCE: [u8; IV_LEN] = hex("e0459b3474bdd0e46d417eb0");
 ///
 /// On the first value that is not the appendix's, naming its section, and on a call the library
 /// refuses.
-pub(crate) fn rfc9001<C: Crypto>(crypto: &C) {
+pub fn rfc9001<C: Crypto>(crypto: &C) {
     let secrets = initial_secrets(crypto, &DESTINATION).expect("A.1: the Initial secrets");
     assert!(
         secrets.dialer == DIALER_SECRET,
