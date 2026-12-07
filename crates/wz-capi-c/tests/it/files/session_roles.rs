@@ -404,7 +404,7 @@ fn a_node_counts_the_messages_its_faces_received_for_a_snapshot() {
         assert_eq!(rc, Z_OK, "a peer dials the node");
 
         assert_eq!(
-            wz_capi_c_snapshot_poll(z_session_loan(&node)),
+            wz_capi_c_snapshot_poll(z_session_loan(&*node)),
             1,
             "the first poll of a node takes a snapshot"
         );
@@ -435,7 +435,7 @@ fn a_node_counts_the_messages_its_faces_received_for_a_snapshot() {
         for round in 1..=3 {
             std::thread::sleep(Duration::from_millis(SNAPSHOT_PERIOD_MS as u64 + 100));
             assert_eq!(
-                wz_capi_c_snapshot_poll(z_session_loan(&node)),
+                wz_capi_c_snapshot_poll(z_session_loan(&*node)),
                 1,
                 "a period after the last, a poll takes a snapshot (round {round})"
             );
