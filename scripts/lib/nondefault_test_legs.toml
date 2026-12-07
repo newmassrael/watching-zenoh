@@ -6214,7 +6214,7 @@
 # (`coop_engine::links`): two sessions meet over each, and material that cannot make a channel
 # refuses the open. Its own leg, so the module's wide legs do not build rustls and quinn. Built
 # with `unstable`, so the engine's type the doors of that feature name is checked against these
-# links too. MEASURED: 3 passed.
+# links too. MEASURED: 11 passed, two of them the refusals of `links::family_tests`.
 "zenoh:api::session::coop_engine::links:::17453042" = "zenoh|hook|api::session::coop_engine::links::|"
 "zenoh:api::session::coop_engine::links:::17453042 -default" = ""
 "zenoh:api::session::coop_engine::links:::17453042 engine-coop" = ""
@@ -6223,6 +6223,16 @@
 "zenoh:api::session::coop_engine::links:::17453042 transport_tls" = ""
 "zenoh:api::session::coop_engine::links:::17453042 transport_udp" = ""
 "zenoh:api::session::coop_engine::links:::17453042 unstable" = ""
+
+# The cooperative engine's `unixsock-stream/` links (`transport_unixsock-stream`): a put crosses
+# one each way between a peer and a client; the same module's refusal of a `vsock/` endpoint
+# runs here too on Linux. The `vsock/` link needs the kernel's loopback transport and runs in
+# `bx vsock-loopback`. MEASURED: 2 passed.
+"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f" = "zenoh|hook|api::session::coop_engine::links::family_tests::|"
+"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f -default" = ""
+"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f engine-coop" = ""
+"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f transport_tcp" = ""
+"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f transport_unixsock-stream" = ""
 
 # A watch of the faces on the cooperative engine, a door of `unstable`.
 "zenoh:api::session::coop_engine::tests::a_face_:be04c196" = "zenoh|hook|api::session::coop_engine::tests::a_face_|"
