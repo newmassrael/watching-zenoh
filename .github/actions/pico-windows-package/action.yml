@@ -3,8 +3,9 @@
 #
 # The Windows package of the pico C ABI library for one width and one form, built and then tested
 # from its own zip (scripts/lib/pico_windows_package.py --build, then --test). The Platform
-# workflow's `package-windows` job and the release workflow's `windows-packages` job both run it, so
-# a package a release attaches is made and tested by the steps the Platform lane reads every push.
+# workflow's `package-windows` job (every night), ci.yml's `release-dll-windows` (every push, the x64
+# release package) and the release workflow's `windows-packages` job all run it, so a package a
+# release attaches is made and tested by the steps a push and the night read.
 # The caller checks the repository out first, with its submodules (a local action is read from the
 # checkout), and uploads `outputs.directory`, which holds the zip and its `.zip.sha256`, and
 # `outputs.symbols`, the symbols of the package's DLLs kept apart from it.

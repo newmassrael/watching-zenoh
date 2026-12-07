@@ -1068,11 +1068,10 @@ impl<G: GroupTransport, R: GroupReceive> GroupTransport for GroupSide<G, R> {
         self.link.open()
     }
 
-    // Where the read steps the group's session itself, the send half is the row's send place's,
-    // let go of under that place, by the stop's own sends or as the read reads the session's end
+    // The read steps the group's session itself: the send half is the row's send place's, let go
+    // of under that place, by the stop's own sends or as the read reads the session's end
     // (`GroupTx::close_link`); the end is marked on it at once, so whatever holds the place
-    // meanwhile sends nothing more (`GroupLink::end`). Where the session is a task, its step lets
-    // it go.
+    // meanwhile sends nothing more (`GroupLink::end`).
     fn close(&mut self) {
         self.link.end();
         self.rx.close();
@@ -2062,12 +2061,10 @@ impl<
 
     /// When the group's session is next due with nothing arriving on it, on the session's clock in
     /// microseconds, as its last step held it: the word of the group's row of the read slots,
-    /// which the session holds its due in (`GroupRun::due`), or, where the session is a task, what
-    /// the task published. `None` until the session has a word, or stepped: due at once.
+    /// which the session holds its due in (`GroupRun::due`). `None` until the session has a word,
+    /// or stepped: due at once.
     fn session_due_us(&self) -> Option<u64> {
-        {
-            self.cells().row_due.get().map(|row| row.due_us())
-        }
+        self.cells().row_due.get().map(|row| row.due_us())
     }
 
     /// Ask the group's session to stop: at its next step it tells the group it leaves and lets
@@ -2076,16 +2073,15 @@ impl<
         self.cells().stop.set(true);
     }
 
-    /// The group's member table, which this face holds and the group's session is stepped over,
-    /// by the read or as a task; `None` before a session built it.
+    /// The group's member table, which this face holds and the group's session is stepped over by
+    /// the read; `None` before a session built it.
     #[cfg(feature = "query")]
     fn table(&self) -> Option<&MemberTable> {
-        // SAFETY: a face of the group is read under the session's lock. Where the read steps the
-        // group's session, a step holds that lock whenever it changes the table's rows, and one
-        // that hands a record out holds the table shared, so the reference made here is a shared
-        // one beside another (`TableRef`); where the session is a task, the tasks are run under
-        // the session's state, so no step of it is under way while a face is read. The reference
-        // is let go of before this face's caller lets the lock go.
+        // SAFETY: a face of the group is read under the session's lock. The read that steps the
+        // group's session holds that lock whenever it changes the table's rows, and one that hands
+        // a record out holds the table shared, so the reference made here is a shared one beside
+        // another (`TableRef`). The reference is let go of before this face's caller lets the lock
+        // go.
         unsafe { self.slot.members().read() }
     }
 
@@ -2140,7 +2136,7 @@ impl<
     /// its members' keyexprs, owed again here where the group is told keyexprs, and what the
     /// caller asks once this answers `true`, the tokens of the session's liveliness subscribers
     /// and the declarations its write filters ask for. Asked ahead of the asks, by the read's
-    /// turn (`Core::ask_group`) or the round's bookkeeping (`Core::ask_group_for_keyexprs`).
+    /// turn (`Core::ask_group`).
     pub(super) fn renew_asks(&self) -> bool {
         if !self.cells().asks_again.replace(false) {
             return false;
@@ -2170,10 +2166,9 @@ impl<
 
 /// The send part of a group's row (`direct::RowTx`): a handle on the group's transmit state,
 /// which lies in the group's row of the table of groups for the session's life, and what the
-/// session tells the group of its declarations, which a put's key is named by. Where the read
-/// steps each group's session itself, the row's send place owns it and is the one reach of the
-/// transmit state, so one thread at a time reaches that state, with no other lock; where each
-/// face's session is a task, it is reached under the session's lock.
+/// session tells the group of its declarations, which a put's key is named by. The read steps
+/// each group's session itself: the row's send place owns it and is the one reach of the transmit
+/// state, so one thread at a time reaches that state, with no other lock.
 pub(super) struct GroupTx<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     stage: GroupStage<K, C, G>,
     declarations: GroupDeclarations,
