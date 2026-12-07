@@ -993,8 +993,10 @@ byte is the case that matters for interoperation. zenoh numbers `Auto` 0 and `No
 `Z_CONSOLIDATION_MODE_LATEST = 2,`). The pico preset writes and reads pico's numbers and the
 zenoh and zenoh-c presets zenoh's, so a pico-preset node and a zenoh peer read one another's
 consolidation exactly as stock zenoh-pico and zenoh do: one mode off, `Latest` asked by pico read
-as `Monotonic` by zenoh. The query Final's QoS extension (pico writes none) and the liveliness
-Interest a peer sends on each new link (a pico peer sends none) follow the same dialect.
+as `Monotonic` by zenoh. The query Final's QoS extension (pico writes none), the liveliness
+Interest a peer sends on each new link (a pico peer sends none), the Close a session's close
+writes on its links (pico writes none) and the initial `DeclareFinal` over a peer's first
+transport (pico pushes nothing to it) follow the same dialect.
 
 ## 8. Limits of an original, measured on wz
 
