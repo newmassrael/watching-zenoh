@@ -6140,3 +6140,13 @@
 # `the_members_`.
 "zenoh:api::session::tests::the_members_:821ad718" = "zenoh|hook|api::session::tests::the_members_|"
 "zenoh:api::session::tests::the_members_:821ad718 shared-key-ids" = ""
+
+# A session's read team on the cooperative engine with only its transports beside it, the form
+# no policy feature changes: two peers' callbacks at once, and a get refused by name, an
+# undeclaration and a close each returning when called inside one. The legs of the module turn
+# the policies on; this one holds the calls in the build a program takes. MEASURED: 4 passed.
+"zenoh:read_teams:d7d4e010" = "zenoh|hook|read_teams|"
+"zenoh:read_teams:d7d4e010 -default" = ""
+"zenoh:read_teams:d7d4e010 engine-coop" = ""
+"zenoh:read_teams:d7d4e010 transport_tcp" = ""
+"zenoh:read_teams:d7d4e010 transport_udp" = ""
