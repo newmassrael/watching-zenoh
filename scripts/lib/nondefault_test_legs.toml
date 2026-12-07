@@ -1600,10 +1600,10 @@
 # holds the two clients that dial it and routes a put between them, over `tcp/`, a
 # `unixsock-stream/` path, `udp/` (`udp-listen`) and `quic/`, streamed and of datagrams alone
 # (`quic-datagram`), each session stepped by its read task.
-"wz-capi-coop:tests::router_links:::5751e1c4" = "wz-capi-coop|hook|tests::router_links::|"
-"wz-capi-coop:tests::router_links:::5751e1c4 quic-datagram" = ""
-"wz-capi-coop:tests::router_links:::5751e1c4 router" = ""
-"wz-capi-coop:tests::router_links:::5751e1c4 udp-listen" = ""
+"wz-capi-coop:tests::router_links:::025a8c60" = "wz-capi-coop|hook|tests::router_links::|"
+"wz-capi-coop:tests::router_links:::025a8c60 quic-datagram" = ""
+"wz-capi-coop:tests::router_links:::025a8c60 router" = ""
+"wz-capi-coop:tests::router_links:::025a8c60 udp-listen" = ""
 
 # The router role (`router`, which brings `listen` and `threads`): the engine's router over the
 # faces clients dial a hub on in the simulated world, with the program's session as its local
