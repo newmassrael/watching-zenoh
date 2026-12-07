@@ -3217,12 +3217,20 @@ class JobReading:
     placing: frozenset[int]
 
 
+# What a demangler writes where the source has no name: a closure, a shim, a constant
+# (`{closure#0}`, `{shim:vtable#0}`; `{{closure}}` in the legacy form).
+_DEMANGLER_TAG = re.compile(r"\{[a-z]+(?::[a-z]+)?#\d+\}|\{\{[a-z]+\}\}")
+
+
 def job_names(body: Body, demangled: Mapping[str, str]) -> tuple[str, ...]:
     """The names of `body` a job row's `name` reads: each symbol's function (`clone_base`) as
     `--bodies` shows it, demangled (`demangled`; a name it does not hold, a C name among them,
-    stands for itself). A v0 mangling writes an identifier after its length (`10open_group`), so a
-    pattern written against the source's names would not match the mangled text."""
-    return tuple(sorted({demangled.get(base, base)
+    stands for itself), less the tags the demangler writes for what has no name in the source
+    (`_DEMANGLER_TAG`). A v0 mangling writes an identifier after its length (`10open_group`), so
+    a pattern written against the source's names would not match the mangled text; a tag is no
+    such name, and `{closure#0}` would place every closure's bytes by the word `closure`. The
+    generic arguments stay: the bytes of `drop_glue::<T>` are T's, as the mangling names T."""
+    return tuple(sorted({_DEMANGLER_TAG.sub("", demangled.get(base, base))
                          for base in (clone_base(symbol.name) for symbol in body.names)}))
 
 
@@ -7758,6 +7766,20 @@ def cmd_selftest() -> int:
            group_read_.jobs == {"multicast": 9, "tasks": 0, "other": 0}
            and group_read_.placing == frozenset({0})
            and group_unread_.jobs == {"multicast": 0, "tasks": 9, "other": 0})
+    tag_rows_ = {"jobs": {"wz": [
+        {"job": "doors", "family": "ownership", "owner": "^a$", "name": "closure|_drop"},
+        {"job": "doors", "owner": "^a$"}]}}
+    tag_names_ = {"_Rc": "<a::Answerer>::answer::{closure#0}",
+                  "_Rs": "<a::make::{closure#1} as core::ops::FnOnce>::call_once::{shim:vtable#0}",
+                  "_Rd": "a::closure_drop",
+                  "_Rg": "core::ptr::drop_glue::<a::closures::Held>"}
+    tag_read_ = job_bytes([job_piece("a", "_Rc", 1), job_piece("a", "_Rs", 2),
+                           job_piece("a", "_Rd", 4), job_piece("a", "_Rg", 8)],
+                          job_rows(tag_rows_, "wz"), {"doors": ["ownership"]},
+                          ["doors", "doors/ownership", "doors/other", "other"], tag_names_)
+    expect("a demangler's tag for what has no name in the source ({closure#0}, {shim:vtable#0}) "
+           "matches no row's name, where a name of the source and a generic argument do",
+           tag_read_.jobs == {"doors": 15, "doors/ownership": 12, "doors/other": 3, "other": 0})
     expect("a row that states a name and placed no byte is named, a row of an owner alone is not",
            idle_name_rows(group_rows_, "wz", group_unread_.placing)
            == ['wz row 1 {"job": "multicast", "name": "\\\\bopen_group\\\\b", '
