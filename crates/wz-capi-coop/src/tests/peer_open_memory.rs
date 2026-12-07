@@ -47,6 +47,7 @@ fn planned(connect: &[&str], listen: &[&str]) -> PlannedOpen {
         idle_wait_ms: 100,
         initial_interest: true,
         reply_keys: ReplyKeyDialect::Zenoh,
+        wire_dialect: wz_session_core::wire_dialect::WireDialect::Zenoh,
         liveliness_to_self: None,
         clock_moves: None,
         lease_beside_read: None,

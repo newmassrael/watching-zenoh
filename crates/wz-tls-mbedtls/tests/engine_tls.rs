@@ -94,6 +94,7 @@ fn base_config() -> CoopConfig {
         limits: wz_session_core::limits::SessionLimits::defaults(),
         initial_interest: false,
         reply_keys: Default::default(),
+        wire_dialect: Default::default(),
         liveliness_to_self: None,
         namespace: None,
         gossip: None,

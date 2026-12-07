@@ -114,6 +114,7 @@ use wz_session_core::slot_map::Handle;
 use wz_session_core::transport_mode::SessionOffer;
 #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
 use wz_session_core::transport_mode::{TransportMode, UnsupportedCapability};
+use wz_session_core::wire_dialect::WireDialect;
 
 use wz_capi_port::EntityRow;
 use wz_capi_port::{
@@ -707,6 +708,10 @@ pub struct CoopConfig<E = Vec<String>> {
     /// snapshots and its queryables' replies alike: the dialect of the API the session is opened
     /// through, which the ABI states and no configuration moves.
     pub reply_keys: ReplyKeyDialect,
+    /// The wire the session writes where zenoh and zenoh-pico write the same act apart (a
+    /// query's Final, among them): the dialect of the API the session is opened through, which
+    /// the ABI states and no configuration moves, as it states [`Self::reply_keys`].
+    pub wire_dialect: WireDialect,
     /// Whether the session's own tokens are told to its own liveliness subscribers, as they are
     /// declared and retracted and in a history, and answer its own liveliness gets, where a
     /// snapshot holds a leg on the session itself beside its legs to the peers, which hands it each
@@ -874,6 +879,7 @@ impl CoopConfig {
             limits,
             initial_interest,
             reply_keys,
+            wire_dialect,
             liveliness_to_self,
             namespace,
             gossip,
@@ -914,6 +920,7 @@ impl CoopConfig {
             limits,
             initial_interest,
             reply_keys,
+            wire_dialect,
             liveliness_to_self,
             namespace,
             gossip,
@@ -2230,7 +2237,10 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     // The queries the session's queryables are asked wait for their callbacks here, and the
     // Finals of them are held here, in rows the plan counts.
     #[cfg(feature = "queryable")]
-    let final_holds = query::FinalHolds::keeping(held_finals, query::Kept::over(kept_answers));
+    let mut final_holds = query::FinalHolds::keeping(held_finals, query::Kept::over(kept_answers));
+    // Each Final is owed in the ABI's dialect: zenoh-pico's carries no QoS of its query's.
+    #[cfg(feature = "queryable")]
+    final_holds.write_finals_in(config.wire_dialect);
     // SAFETY: as above, for the queryables' field.
     #[cfg(feature = "queryable")]
     let plane = unsafe { StatePlaces::queries(region_places, final_holds) };
