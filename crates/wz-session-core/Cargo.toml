@@ -67,6 +67,7 @@ feature-sets = [
         "session-fixed-storage",
         "session-keeps-keyexprs",
         "limits-lent-at-open",
+        "heap-tables-refused",
         "no_std",
     ] },
     # The slot profile, with every other feature beside it: the build `--all-features` makes.
@@ -727,6 +728,16 @@ session-fixed-storage = []
 # its one link and reads its own aliases from that link's table; `wz-runtime-tokio` asserts at
 # build time that it is off (`declared_keyexprs::SESSION_KEEPS_KEYEXPRS`).
 session-keeps-keyexprs = []
+# No table of the growable policy (`bounded::Heap`) is built: its rows' column, chunks that are only
+# ever added (`slot_map::Chunked`), is not compiled, so where a row lies is one place and every
+# table's inlined row access reads it without asking whether the column is chunked. A table of that
+# policy is refused by the compiler where the build makes one (`slot_map::HeapRowsRefused`). A
+# SELECTOR, named by the final build of a C library on the cooperative engine (`wz-capi-pico`'s
+# `os-host`, `os-zephyr`), whose tables are of the lent, region and on-use policies, and by no
+# dependency line: the AP engine and the zenoh-c ABI's faces keep their tables on the growable
+# policy, and a crate whose tables are of it refuses a graph that unified the selector in
+# (`slot_map::HEAP_TABLES_REFUSED`).
+heap-tables-refused = []
 codec-push = ["codec-frame", "wz-codecs/codec-push", "wz-codecs-test-support/codec-push"]
 codec-request = ["codec-frame", "wz-codecs/codec-request", "wz-codecs-test-support/codec-request"]
 codec-response = ["codec-frame", "wz-codecs/codec-response", "wz-codecs-test-support/codec-response"]
