@@ -423,7 +423,8 @@ ws = ["wz/locator-ws"]
 # the unixsock cross-impl legs can dial `--connect unixsock-stream/<path>`
 # against zenohd's `unixsock-stream/` listener (zenoh-pico has no unixsock link,
 # so pico dials TCP and zenohd routes between the two).
-unixsock = ["wz/locator-unixsock"]
+# The zenoh crate's `unixsock-stream/` link too, for the reason `tls` names it.
+unixsock = ["wz/locator-unixsock", "wz/zenoh-transport-unixsock-stream"]
 # R311y400 — opt-in `vsock/` (AF_VSOCK) transport, forwarding the wz facade's
 # `locator-vsock` (which pulls `transport-link-vsock`; the facade closure
 # `locator-vsock = ["transport-link-vsock"]` means eliding vsock needs BOTH dropped).
@@ -435,7 +436,8 @@ unixsock = ["wz/locator-unixsock"]
 # AF_VSOCK loopback is Linux + kernel-module-gated (vsock_loopback), so the leg
 # runs only on a vsock-capable host — unlike the ws/tls/unixsock/udp acceptor legs it
 # does NOT run on hosted CI (the runner has no vsock_loopback).
-vsock = ["wz/locator-vsock"]
+# The zenoh crate's `vsock/` link too, for the reason `tls` names it.
+vsock = ["wz/locator-vsock", "wz/zenoh-transport-vsock"]
 # R311y390 (CALLER fail-fast slice) — opt-in `unixpipe/` (Unix named-pipe)
 # ACCEPT transport, forwarding the wz facade's `transport-link-unixpipe`. Unlike
 # the dial-side `ws`/`unixsock`/`tls`/`quic` passthroughs above, its ONLY purpose

@@ -1308,6 +1308,10 @@ zenoh-unstable = ["zenoh?/unstable"]
 # engine's own links where it carries the zenoh crate.
 zenoh-transport-tls = ["zenoh?/transport_tls"]
 zenoh-transport-quic = ["zenoh?/transport_quic"]
+# Upstream's `transport_unixsock-stream` and `transport_vsock` on that crate: its links over the
+# host's Unix-domain stream sockets and vsock sockets, selected as the two above are.
+zenoh-transport-unixsock-stream = ["zenoh?/transport_unixsock-stream"]
+zenoh-transport-vsock = ["zenoh?/transport_vsock"]
 # R311y498 — api-compat-c BUILT (slice 1: upstream's own z_put.c links and runs
 # against the wz cdylib). Pulls the wz-capi-c cdylib and the tokio runtime it
 # wraps, rather than the no-op `= []` facade it was — the

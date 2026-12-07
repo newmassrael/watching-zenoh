@@ -83,6 +83,8 @@ pub const FEATURES: &str = zenoh_util::concat_enabled_features!(
         "transport_tcp",
         "transport_tls",
         "transport_udp",
+        "transport_unixsock-stream",
+        "transport_vsock",
         "unstable",
         "engine-tokio",
         "engine-coop",
