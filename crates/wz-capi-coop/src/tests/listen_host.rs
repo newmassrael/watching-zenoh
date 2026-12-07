@@ -31,12 +31,14 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::get::{ask, remote_get};
-#[cfg(wz_leaders)]
+#[cfg(any(wz_leaders, feature = "reassembly-router"))]
 use super::open_with_policy;
 use super::{client_config, config_zid, open_with, Engine};
 use crate::{CoopConfig, EngineHold};
 #[cfg(wz_leaders)]
-use wz_session_core::policy::{ConcurrentReads, SessionPolicy};
+use wz_session_core::policy::ConcurrentReads;
+#[cfg(any(wz_leaders, feature = "reassembly-router"))]
+use wz_session_core::policy::SessionPolicy;
 
 /// A session whose read task is running, closed when it is let go of: a test's session is stepped
 /// by a thread of its own, and one never closed would keep its port and its task.
@@ -210,7 +212,7 @@ fn listening(tune: impl FnOnce(&mut CoopConfig)) -> (Stepped, String) {
 }
 
 /// [`listening`] under `policy`, the snapshot of the session's policies a test selected.
-#[cfg(all(wz_leaders, not(wz_owners)))]
+#[cfg(any(all(wz_leaders, not(wz_owners)), feature = "reassembly-router"))]
 fn listening_under(policy: SessionPolicy, tune: impl FnOnce(&mut CoopConfig)) -> (Stepped, String) {
     stepped_listener(open_with_policy(listener_config(tune), policy))
 }
@@ -379,10 +381,11 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
     use wz_session_core::reassembly_dispatch::Fragment;
 
     const PUTS: usize = 40;
-    let (listener, endpoint) = listening(|config| {
-        config.idle_wait_ms = 1_000;
-        config.lease_ms = 60_000;
-    });
+    let (listener, endpoint) =
+        listening_under(super::in_routers(SessionPolicy::defaults()), |config| {
+            config.idle_wait_ms = 1_000;
+            config.lease_ms = 60_000;
+        });
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     listener
@@ -468,10 +471,11 @@ fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
     use wz_session_core::qos::Priority;
     use wz_session_core::reassembly_dispatch::{Fragment, IngestOutcome};
 
-    let (listener, endpoint) = listening(|config| {
-        config.idle_wait_ms = 1_000;
-        config.lease_ms = 60_000;
-    });
+    let (listener, endpoint) =
+        listening_under(super::in_routers(SessionPolicy::defaults()), |config| {
+            config.idle_wait_ms = 1_000;
+            config.lease_ms = 60_000;
+        });
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     listener

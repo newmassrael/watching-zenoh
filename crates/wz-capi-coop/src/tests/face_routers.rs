@@ -15,18 +15,28 @@ use crate::{CoopConfig, EngineHold};
 /// The simulation's seed: the session here draws nothing it reads, so any seed is the run.
 const SEED: u64 = 0xa6;
 
+/// The session `config` opens on `sim`, its links' fragments rejoined in its faces' Routers
+/// (`reassembly-router` on), which these tests are about.
+fn routed(sim: &Sim, config: CoopConfig) -> EngineHold<SimEngine> {
+    let policy = super::in_routers(crate::engine::resolve_policy(&config));
+    sim.open_under(config, policy)
+}
+
 /// A peer that dials the router stand-in, opened in the simulated world and not stepped past its
 /// open: a build that takes faces beside the dial role's lays its face table out for the faces
 /// its config allows, so the table holds the dial role's row and one row for each face it may
 /// take beside it, each row's read slot made, as where the tables take their memory on use each
 /// is at its first face.
 fn peer(sim: &Sim) -> EngineHold<SimEngine> {
-    let engine = sim.open(CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa6),
-        max_faces: 2,
-        ..sim.config()
-    });
+    let engine = routed(
+        sim,
+        CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa6),
+            max_faces: 2,
+            ..sim.config()
+        },
+    );
     #[cfg(any(wz_on_use, wz_face_spans))]
     engine.make_every_face();
     engine
@@ -279,11 +289,14 @@ fn two_faces(
 
     let first = sim.stand_in(CatchAll::None);
     let second = sim.stand_in_as(SECOND_AT, 0xc6, CatchAll::None);
-    let engine = sim.open(CoopConfig {
-        limits,
-        max_faces: 2,
-        ..sim.config()
-    });
+    let engine = routed(
+        sim,
+        CoopConfig {
+            limits,
+            max_faces: 2,
+            ..sim.config()
+        },
+    );
     engine
         .attach_face(&format!("udp/{SECOND_AT}"))
         .expect("the second stand-in is dialled");

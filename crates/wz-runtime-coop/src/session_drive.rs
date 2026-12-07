@@ -3496,6 +3496,20 @@ where
     }
 }
 
+/// A stage its session chose at its open (`wz_session_core::unicast_rx::ChosenStage`) is its own
+/// maker, as each stage it may hold is: the pump holds it as the receive's stage.
+#[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
+impl<R, O> MakeRouter<wz_session_core::unicast_rx::ChosenStage<R, O>>
+    for wz_session_core::unicast_rx::ChosenStage<R, O>
+{
+    fn make_in(
+        self,
+        place: &mut MaybeUninit<wz_session_core::unicast_rx::ChosenStage<R, O>>,
+    ) -> &mut wz_session_core::unicast_rx::ChosenStage<R, O> {
+        place.write(self)
+    }
+}
+
 /// A session's task over a reassembly Router its maker builds: a session whose fragment chains
 /// stage into buffers its session's arena lent.
 ///

@@ -2240,6 +2240,43 @@ config WZ_POLICY_QUERY_REPLIES_WITH_FINAL_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_REASSEMBLY_ROUTER
+	bool "reassembly-router"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_REASSEMBLY_ROUTER
+	help
+	  Where a session's links rejoin their fragmented messages. Off, as zenoh-pico,
+	  each link rejoins its messages in one buffer for each reliability, claimed of
+	  the session's chain buffers at a message's first fragment, with no quota and no
+	  deadline, and a first fragment that finds none free closes the session; a
+	  group's members rejoin theirs in buffers of their own in the group's row. On,
+	  each face's reassembly Router rejoins them: the session's chain buffers shared
+	  by its faces, a quota of chains a face, a deadline a chain, and a reliable first
+	  fragment that finds no buffer free left unread on its link until one is given
+	  back. A build without the reassembly-router capability has only off.
+	  Upstream: zenoh-pico rejoins a peer's fragmented messages in one buffer for
+	  each reliability, allocated at a message's first fragment, with no quota, no
+	  deadline and no wait for a buffer, and drops the peer whose buffer it cannot
+	  allocate (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+	  `static z_result_t _z_unicast_handle_fragment_inner(`).
+
+config WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_OFF
+	bool "reassembly-router allows off" if WZ_POLICY_REASSEMBLY_ROUTER
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_ON
+	bool "reassembly-router allows on" if !WZ_POLICY_REASSEMBLY_ROUTER
+	default y
+	depends on WZ_CAP_REASSEMBLY_ROUTER
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_MULTICAST_SEND_HOLD
 	bool "multicast-send-hold"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION

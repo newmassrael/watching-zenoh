@@ -470,6 +470,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-listen-in-background",
             "carries-accept-pending-close",
             "carries-concurrent-reads",
+            "carries-reassembly-router",
         )
     },
     "wz-runtime-tokio": {

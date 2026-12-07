@@ -870,6 +870,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "reassembly-router",
+        "WZ_POLICY_REASSEMBLY_ROUTER",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "multicast-send-hold",
         "WZ_POLICY_MULTICAST_SEND_HOLD",
         &["off", "on"],
@@ -934,6 +940,7 @@ pub const CARRIED: &[(&str, &str)] = &[
         "WZ_POLICY_QUERY_REPLIES_WITH_FINAL",
         "query-replies-with-final",
     ),
+    ("WZ_POLICY_REASSEMBLY_ROUTER", "reassembly-router"),
     ("WZ_POLICY_MULTICAST_SEND_HOLD", "multicast-send-hold"),
     ("WZ_POLICY_LINK_ADMISSION", "link-admission"),
     ("WZ_POLICY_HANDSHAKE_REGIONS", "handshake-regions"),

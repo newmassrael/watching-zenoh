@@ -855,7 +855,7 @@ config WZ_LIMIT_REASSEMBLY_CHAINS
 	  session's memory at open: one pool for the session, whatever its faces. A
 	  chain holds one from its first fragment until it ends, and the message it
 	  rejoined keeps it until its records are handed out. With the reassembly
-	  Router (capability reassembly-router), a reliable first fragment that
+	  Router (policy reassembly-router), a reliable first fragment that
 	  finds none free is left unread on its link until a buffer is given back; a
 	  best-effort one is refused and counted, and its message is dropped; the
 	  link stays up either way. Without it, as zenoh-pico, which ends the link

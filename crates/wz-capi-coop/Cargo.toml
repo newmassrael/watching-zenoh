@@ -242,9 +242,12 @@ concurrent-reads = ["threads", "wz-session-core/carries-concurrent-reads"]
 # `static z_result_t _z_unicast_handle_fragment_inner(`), a link's receive rejoins them in two
 # buffers of its own, one for each reliability (`wz_session_core::face_rejoin`), claimed of the
 # session's chain buffers at a message's first fragment: no quota, no deadline, and a first
-# fragment that finds no buffer free closes the session. The pico ABI's capability of the same
-# name (deploy/wz-config.toml) turns it on, which the zenoh-pico preset leaves off.
-reassembly-router = []
+# fragment that finds no buffer free closes the session. A build with the Router carries both
+# stages and each session takes the one its policy of the same name chooses at its open, off by
+# default (`wz-session-core`'s `carries-reassembly-router` puts `on` in the policy's domain).
+# The pico ABI's capability of the same name (deploy/wz-config.toml) turns it on, which the
+# zenoh-pico preset leaves off.
+reassembly-router = ["wz-session-core/carries-reassembly-router"]
 # `grow-with-peers`: what a remote peer adds to the session grows on the allocator past the rows
 # the build fixes, up to the bound the session states, whatever policy the tables are of (one
 # choice, `crate::PeerGrowth`, since the peers add them all). The reassembly chains take their

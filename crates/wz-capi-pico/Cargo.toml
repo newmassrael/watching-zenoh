@@ -1158,8 +1158,9 @@ concurrent-reads = [
 # (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
 # `static z_result_t _z_unicast_handle_fragment_inner(`), a link rejoins them in two buffers of its
 # own claimed of the session's chain buffers, with no quota and no deadline, and a first fragment
-# that finds no buffer free closes the session.
-reassembly-router = ["wz-capi-coop?/reassembly-router"]
+# that finds no buffer free closes the session. A session takes the Router only where its policy
+# of the same name is on, which a build with the capability admits.
+reassembly-router = ["wz-capi-coop?/reassembly-router", "wz-session-core/carries-reassembly-router"]
 # `config-document`: `zext_config_apply_document`, the door that hands a config the zenoh JSON5 document
 # the zenoh-c ABI reads, so one document states both ABIs' policies. Off by default: zenoh-pico's
 # config is a set of numbered keys and reads no document, and the door links a JSON5 reader a

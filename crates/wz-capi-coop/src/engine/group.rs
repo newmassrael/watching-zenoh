@@ -126,11 +126,11 @@ type MemberPlace =
     wz_session_core::multicast_dispatch::TablePlace<GROUP_MEMBERS, crate::PeerGrowth>;
 
 /// The buffers a group's members' fragments rejoin in where they do not rejoin in the Router of
-/// the group's face (`reassembly-router` off): two for each row of the member table, one for each
-/// reliability, claimed of the session's chain buffers at a message's first fragment, as each of
-/// zenoh-pico's member entries holds its own. They lie in the group's row of the session's table of
-/// groups beside its member table, whose rows they follow, across the group's joins.
-#[cfg(not(feature = "reassembly-router"))]
+/// the group's face (`reassembly-router` off, or its policy off): two for each row of the member
+/// table, one for each reliability, claimed of the session's chain buffers at a message's first
+/// fragment, as each of zenoh-pico's member entries holds its own. They lie in the group's row of
+/// the session's table of groups beside its member table, whose rows they follow, across the
+/// group's joins.
 type MemberRejoin = wz_runtime_coop::reassembly_rx::SessionMemberRejoin<
     GROUP_MEMBERS,
     <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore>::Chains,
@@ -160,7 +160,6 @@ pub(super) struct GroupSlot<
     members: MemberPlace,
     /// The buffers the members' fragments rejoin in, which the group's read slot alone reaches,
     /// as it does the place.
-    #[cfg(not(feature = "reassembly-router"))]
     rejoin: core::cell::UnsafeCell<MemberRejoin>,
     /// The send place of the group's row in the face table, which the read's turn that seats a
     /// join names (`CoopEngine::group_look`): what the group's replies are tried through
@@ -187,12 +186,8 @@ impl<
 {
     /// A row that holds no join, made in `slot`, where it stays: the member table's room is left
     /// as it is, so a row of kilobytes is made with no copy of them in a frame. Its members'
-    /// buffers, where they are the row's (`reassembly-router` off), are claimed of `chains`, made
-    /// where they lie too.
-    fn init_in(
-        slot: &mut core::mem::MaybeUninit<Self>,
-        #[cfg(not(feature = "reassembly-router"))] chains: &super::ChainSource,
-    ) {
+    /// buffers are claimed of `chains`, made where they lie too.
+    fn init_in(slot: &mut core::mem::MaybeUninit<Self>, chains: &super::ChainSource) {
         let at = slot.as_mut_ptr();
         // SAFETY: `at` is storage for one row, each field written once here; the member table's
         // place is made where it lies, as a `MaybeUninit` of its own type.
@@ -208,7 +203,6 @@ impl<
                     .cast::<core::mem::MaybeUninit<MemberPlace>>(),
             );
             // An `UnsafeCell` lies as the value it holds.
-            #[cfg(not(feature = "reassembly-router"))]
             MemberRejoin::init_in(
                 &mut *core::ptr::addr_of_mut!((*at).rejoin)
                     .cast::<core::mem::MaybeUninit<MemberRejoin>>(),
@@ -294,7 +288,6 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
     }
 
     /// The buffers the members' fragments rejoin in, which the group's read slot alone reaches.
-    #[cfg(not(feature = "reassembly-router"))]
     fn member_rejoin(&self) -> core::ptr::NonNull<MemberRejoin> {
         // SAFETY: an `UnsafeCell`'s pointer is never null.
         unsafe { core::ptr::NonNull::new_unchecked(self.slot().rejoin.get()) }
@@ -396,30 +389,17 @@ impl<
     pub(super) fn lent_in(
         arena: &mut Arena,
         rows: usize,
-        #[cfg(not(feature = "reassembly-router"))] chains: &super::ChainSource,
+        chains: &super::ChainSource,
     ) -> Result<Self, LendRefused> {
         let table = arena.lend(rows)?;
-        Ok(Self::filled(
-            table,
-            rows,
-            #[cfg(not(feature = "reassembly-router"))]
-            chains,
-        ))
+        Ok(Self::filled(table, rows, chains))
     }
 
     /// The table of `rows` groups' rows, taken of the allocator now, each made where it lies.
     /// Refused when the allocator has no room for them.
     #[cfg(wz_on_use)]
-    pub(super) fn counted(
-        rows: usize,
-        #[cfg(not(feature = "reassembly-router"))] chains: &super::ChainSource,
-    ) -> Result<Self, ArenaRefused> {
-        let table = Self::filled(
-            BoundedVec::counted(rows),
-            rows,
-            #[cfg(not(feature = "reassembly-router"))]
-            chains,
-        );
+    pub(super) fn counted(rows: usize, chains: &super::ChainSource) -> Result<Self, ArenaRefused> {
+        let table = Self::filled(BoundedVec::counted(rows), rows, chains);
         if table.rows.len() < rows {
             return Err(ArenaRefused::NoMemory {
                 bytes: rows.saturating_mul(core::mem::size_of::<GroupSlot<K, C, G, Abi>>()),
@@ -429,20 +409,15 @@ impl<
     }
 
     /// `rows` rows made in `table`, as many as it takes and the build's groups count
-    /// (`GROUP_FACES`), its members' buffers claimed of `chains` where they are the row's
-    /// (`reassembly-router` off).
+    /// (`GROUP_FACES`), its members' buffers claimed of `chains`.
     fn filled(
         mut table: GroupSlots<K, C, G, Abi>,
         rows: usize,
-        #[cfg(not(feature = "reassembly-router"))] chains: &super::ChainSource,
+        chains: &super::ChainSource,
     ) -> Self {
         for _ in 0..rows.min(crate::arena::GROUP_FACES) {
             let made = |slot: &mut core::mem::MaybeUninit<GroupSlot<K, C, G, Abi>>| {
-                GroupSlot::init_in(
-                    slot,
-                    #[cfg(not(feature = "reassembly-router"))]
-                    chains,
-                );
+                GroupSlot::init_in(slot, chains);
             };
             // SAFETY: `init_in` leaves a whole row in the place it is handed, and does not unwind.
             if unsafe { table.push_in_place(made) }.is_none() {
@@ -3261,13 +3236,13 @@ impl<
     /// the socket then maybe holding more, and cleared where they ended on a receive that found
     /// none. Whether the session ended at this step, its end left for the session to read. The
     /// members' chains are staged in `reasm`, the Router of the group's face
-    /// (`reassembly-router`), or else in the members' own buffers in the group's row. The step's
-    /// own sends leave through `held`, the hold of the group's row's send place the read took for them,
+    /// (`reassembly-router`, its policy on), or else in the members' own buffers in the group's
+    /// row. The step's own sends leave through `held`, the hold of the group's row's send place the read took for them,
     /// let go of once they are made; with none, through a try of that place.
     pub(super) fn run<H: HeldRow<K, C, G>, D: StepReader + ?Sized>(
         self,
         reader: &mut D,
-        #[cfg(feature = "reassembly-router")] reasm: &mut SessionReassembly,
+        #[cfg(feature = "reassembly-router")] reasm: Option<&mut SessionReassembly>,
         most: core::num::NonZeroUsize,
         now_us: u64,
         held: Option<H>,
@@ -3277,20 +3252,31 @@ impl<
             place,
             reads,
         } = self;
-        // SAFETY: the buffers lie in the group's row, which outlives the step, apart from the
-        // place; the holder of the group's read slot alone reaches them, as it does the place.
-        #[cfg(not(feature = "reassembly-router"))]
-        let reasm = unsafe { reads.slot.member_rejoin().as_mut() };
+        let mut rejoin = reads.slot.member_rejoin();
         let mut host = SendsHost(RowSends {
             held,
             row: reads.slot.row_place(),
             shared: reads.cells(),
         });
+        #[cfg(feature = "reassembly-router")]
+        let ended = match reasm {
+            Some(reasm) => place.step(clock, most, now_us, &mut host, reasm, reader),
+            None => {
+                // SAFETY: the buffers lie in the group's row, which outlives the step, apart from
+                // the place; the holder of the group's read slot alone reaches them, as it does
+                // the place.
+                let rejoin = unsafe { rejoin.as_mut() };
+                place.step(clock, most, now_us, &mut host, rejoin, reader)
+            }
+        };
+        #[cfg(not(feature = "reassembly-router"))]
+        let ended = {
+            // SAFETY: as above.
+            let rejoin = unsafe { rejoin.as_mut() };
+            place.step(clock, most, now_us, &mut host, rejoin, reader)
+        };
         // An ended session's step left its end in the join's cells for the face to read.
-        if place
-            .step(clock, most, now_us, &mut host, reasm, reader)
-            .is_some()
-        {
+        if ended.is_some() {
             return true;
         }
         reads.cells().took.set(place.read_to_bound());
@@ -3569,15 +3555,15 @@ impl<
 
     /// End the group's session: its stop asked, and its last step taken, which tells the group it
     /// leaves and ends its members' chains in `reasm`, the Router of the group's face
-    /// (`reassembly-router`), or else in the members' own buffers in the group's row. A stopped
-    /// session's step sends its Close and reads nothing, so it is handed no sink of records. A
+    /// (`reassembly-router`, its policy on), or else in the members' own buffers in the group's
+    /// row. A stopped session's step sends its Close and reads nothing, so it is handed no sink of records. A
     /// slot whose session ended already has nothing to tell. The stop's own sends (a batch
     /// window's open frames, then the Close) leave through `held`, the hold of the group's row's
     /// send place its caller took before the session's lock; with none, the place holds no
     /// group's send part, and a try of it finds none either.
     pub(super) fn leave<H: HeldRow<K, C, G>>(
         mut self,
-        #[cfg(feature = "reassembly-router")] reasm: &mut SessionReassembly,
+        #[cfg(feature = "reassembly-router")] reasm: Option<&mut SessionReassembly>,
         held: Option<H>,
     ) {
         if !self.holds_session() {
@@ -3593,19 +3579,28 @@ impl<
         // A stopped step reads nothing: its sink adds no record walk to the sink table's.
         // SAFETY: as `Self::place_mut`; the turn borrows the slot's other fields alone.
         let place = unsafe { self.row.place.as_mut() };
-        // SAFETY: as `GroupStep::run`'s, the buffers apart from the place in the group's row.
-        #[cfg(not(feature = "reassembly-router"))]
-        let reasm = unsafe { self.row.slot.member_rejoin().as_mut() };
+        let mut rejoin = self.row.slot.member_rejoin();
+        let clock = &self.row.clock;
+        let most = core::num::NonZeroUsize::MIN;
+        let unread = &mut wz_session_core::driver_loop::Unread;
         // The end the step answers is not read here: the step left it in the join's cells, where the
         // face takes it (`GroupFace::take_outcome`).
-        let _ = place.step(
-            &self.row.clock,
-            core::num::NonZeroUsize::MIN,
-            now_us,
-            &mut host,
-            reasm,
-            &mut wz_session_core::driver_loop::Unread,
-        );
+        #[cfg(feature = "reassembly-router")]
+        let _ = match reasm {
+            Some(reasm) => place.step(clock, most, now_us, &mut host, reasm, unread),
+            None => {
+                // SAFETY: as `GroupStep::run`'s, the buffers apart from the place in the group's
+                // row.
+                let rejoin = unsafe { rejoin.as_mut() };
+                place.step(clock, most, now_us, &mut host, rejoin, unread)
+            }
+        };
+        #[cfg(not(feature = "reassembly-router"))]
+        let _ = {
+            // SAFETY: as `GroupStep::run`'s, the buffers apart from the place in the group's row.
+            let rejoin = unsafe { rejoin.as_mut() };
+            place.step(clock, most, now_us, &mut host, rejoin, unread)
+        };
         self.take_due_back();
     }
 }
@@ -5959,8 +5954,7 @@ mod place_tests {
             )
             .expect("within the address space");
             // Room for a table of one chain buffer too, which the rows' members' buffers are
-            // claimed of where they are the rows' (`reassembly-router` off).
-            #[cfg(not(feature = "reassembly-router"))]
+            // claimed of.
             let bytes = bytes.saturating_add(256);
             let region: &'static mut [Block] =
                 alloc::vec![Block([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
@@ -5968,34 +5962,23 @@ mod place_tests {
             // leaked, so nothing else uses it and it outlives every table lent from it.
             let mut arena =
                 unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
-            #[cfg(all(not(feature = "reassembly-router"), not(feature = "grow-with-peers")))]
+            #[cfg(not(feature = "grow-with-peers"))]
             let chains = wz_runtime_coop::reassembly_rx::LentChainTable::over(
                 arena
                     .lend_byte_cells(16, 1)
                     .expect("the arena holds the chain table"),
                 1,
             );
-            #[cfg(all(not(feature = "reassembly-router"), feature = "grow-with-peers"))]
+            #[cfg(feature = "grow-with-peers")]
             let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
                 .expect("the allocator has the chain table's count");
-            Table::lent_in(
-                &mut arena,
-                2,
-                #[cfg(not(feature = "reassembly-router"))]
-                &chains,
-            )
-            .expect("the arena holds both rows")
+            Table::lent_in(&mut arena, 2, &chains).expect("the arena holds both rows")
         };
-        #[cfg(all(wz_on_use, not(feature = "reassembly-router")))]
+        #[cfg(wz_on_use)]
         let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
             .expect("the allocator has the chain table's count");
         #[cfg(wz_on_use)]
-        let mut table = Table::counted(
-            2,
-            #[cfg(not(feature = "reassembly-router"))]
-            &chains,
-        )
-        .expect("the allocator holds both rows");
+        let mut table = Table::counted(2, &chains).expect("the allocator holds both rows");
         let first = table.slot(0).expect("the first group's row");
         #[cfg(feature = "multicast-beside-unicast")]
         assert!(table.slot(1).is_some(), "the second group's row");

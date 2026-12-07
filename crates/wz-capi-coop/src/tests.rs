@@ -1653,6 +1653,19 @@ fn open_with(config: CoopConfig) -> EngineHold<Engine> {
     open_with_policy(config, policy)
 }
 
+/// `policy` with its session's links' fragments rejoined in their faces' reassembly Routers
+/// (`reassembly-router` on), which a build carrying the Router admits and upstream leaves off: how
+/// a test of the Routers opens its session.
+#[cfg(feature = "reassembly-router")]
+fn in_routers(
+    mut policy: wz_session_core::policy::SessionPolicy,
+) -> wz_session_core::policy::SessionPolicy {
+    policy
+        .select_reassembly_router(wz_session_core::policy::ReassemblyRouter::On)
+        .expect("a build carrying reassembly-router admits it on");
+    policy
+}
+
 /// [`open_with`] under `policy`, the snapshot of the session's policies a test selected.
 fn open_with_policy(
     config: CoopConfig,
@@ -2315,7 +2328,9 @@ fn the_sessions_step_ends_a_chain_past_its_deadline() {
     use wz_session_core::reassembly_dispatch::{Fragment, IngestOutcome};
 
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let config = config(&router);
+    let policy = in_routers(crate::engine::resolve_policy(&config));
+    let engine = open_with_policy(config, policy);
     let begun = engine.with_chain_router(|reassembly, now_ms| {
         reassembly.ingest(
             Fragment {

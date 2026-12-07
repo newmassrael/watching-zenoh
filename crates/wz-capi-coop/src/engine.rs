@@ -229,7 +229,7 @@ use wz_session_core::sn::sn_resolution_admitted;
 use wz_session_core::step_lend::LendCell;
 use wz_session_core::timestamp_visibility::exposed_by;
 #[cfg(feature = "reassembly-router")]
-use wz_session_core::unicast_rx::RouterLend;
+use wz_session_core::unicast_rx::{ChosenStage, RouterLend};
 use wz_session_core::wire_id::{EntityId, ExprId};
 use wz_session_core::WhatAmI;
 #[cfg(feature = "queryable")]
@@ -1820,12 +1820,12 @@ struct LentBeside {
     #[cfg(not(wz_on_use))]
     cells: Option<wz_session_core::byte_cells::LentByteCells<crate::arena::LinkCellFlag>>,
     /// The Router of the dial role's link, which the read steps itself (`direct`), where its row
-    /// lies inline in the engine's place.
+    /// lies inline in the engine's place and the session's policy rejoins in Routers.
     #[cfg(all(
         not(any(feature = "listen", feature = "group")),
         feature = "reassembly-router"
     ))]
-    router: SessionReassembly,
+    router: Option<SessionReassembly>,
     /// The rows of the faces' read slots and send places the plan laid out, the dial role's
     /// first (`ArenaPlan::lay_direct_faces`), which the open lends and makes.
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -1974,11 +1974,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core::mem::ManuallyDrop::drop(&mut self.beside);
             let transport = addr_of_mut!((*core).engine.transport);
             let session = addr_of_mut!((*core).session);
-            #[cfg(any(
-                feature = "listen",
-                feature = "group",
-                not(feature = "reassembly-router")
-            ))]
             core::ptr::drop_in_place(addr_of_mut!((*core).engine.face_chains));
             core::ptr::drop_in_place(addr_of_mut!((*transport).endpoints));
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -2354,22 +2349,9 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
         groups,
         #[cfg(not(wz_on_use))]
         cells,
-        // The faces' rows are lent their Routers over the session's chain buffers, which the
-        // engine keeps where those rows lie apart from its state (`face_chains`); elsewhere each
-        // Router made above holds a handle of its own, and the session's is let go of with the
-        // tables' rest at the end of this body.
-        #[cfg(any(
-            feature = "listen",
-            feature = "group",
-            not(feature = "reassembly-router")
-        ))]
+        // The faces' rows are lent their Routers, or their links their own buffers, over the
+        // session's chain buffers, which the engine keeps apart from its state (`face_chains`).
         reassembly,
-        #[cfg(not(any(
-            feature = "listen",
-            feature = "group",
-            not(feature = "reassembly-router")
-        )))]
-            reassembly: _,
         endpoints,
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
         handed,
@@ -2382,11 +2364,6 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     unsafe {
         let transport = addr_of_mut!((*core).engine.transport);
         let session = addr_of_mut!((*core).session);
-        #[cfg(any(
-            feature = "listen",
-            feature = "group",
-            not(feature = "reassembly-router")
-        ))]
         addr_of_mut!((*core).engine.face_chains).write(reassembly);
         addr_of_mut!((*transport).endpoints).write(endpoints);
         // A lock that holds the table, made where it stays; dropped whole, with the table, by a
@@ -6220,10 +6197,14 @@ pub(crate) type SessionReassembly = wz_runtime_coop::reassembly_rx::SessionReass
 /// most chains one Router holds open at once.
 pub(crate) type ChainSource = <crate::ChainPolicy as ChainStore>::Source;
 
-/// A reassembly Router of the session under `policy`, its chains staged as `chains` says.
+/// The reassembly Router of a face of a session under `policy`, its chains staged as `chains`
+/// says, where the session's policy rejoins its links' fragments in Routers (`reassembly-router`
+/// on); `None` where they rejoin in each link's own buffers, as zenoh-pico's do.
 #[cfg(feature = "reassembly-router")]
-fn chain_router(policy: &SessionPolicy, chains: &ChainSource) -> SessionReassembly {
-    session_reassembly(policy, <crate::ChainPolicy as ChainStore>::chains(chains))
+fn chain_router(policy: &SessionPolicy, chains: &ChainSource) -> Option<SessionReassembly> {
+    policy
+        .reassembly_router()
+        .then(|| session_reassembly(policy, <crate::ChainPolicy as ChainStore>::chains(chains)))
 }
 
 /// The handle on the cell a face's row lends its reassembly Router in to its link's receive for
@@ -6231,17 +6212,22 @@ fn chain_router(policy: &SessionPolicy, chains: &ChainSource) -> SessionReassemb
 #[cfg(feature = "reassembly-router")]
 type RouterPlace = PlacedRef<LendCell<SessionReassembly>>;
 
-/// What the receive of a face's link stages its fragments in (`TransportFaces::LinkStage`): the
-/// face's Router, lent through the face's own cell for each step of the link's pump.
-#[cfg(feature = "reassembly-router")]
-type LinkStage = RouterLend<SessionReassembly, RouterPlace>;
+/// The link's own buffers a face's link may stage its fragments in, one for each reliability,
+/// claimed of the session's chain buffers, as zenoh-pico rejoins a peer's messages in a buffer for
+/// each reliability.
+type OwnStage =
+    wz_runtime_coop::reassembly_rx::SessionFaceRejoin<<crate::ChainPolicy as ChainStore>::Chains>;
 
 /// What the receive of a face's link stages its fragments in (`TransportFaces::LinkStage`): the
-/// link's own buffers, one for each reliability, claimed of the session's chain buffers, as
-/// zenoh-pico rejoins a peer's messages in a buffer for each reliability.
+/// face's Router, lent through the face's own cell for each step of the link's pump, where the
+/// face holds one, or else the link's own buffers, as the session's policy chose at its open.
+#[cfg(feature = "reassembly-router")]
+type LinkStage = ChosenStage<RouterLend<SessionReassembly, RouterPlace>, OwnStage>;
+
+/// What the receive of a face's link stages its fragments in (`TransportFaces::LinkStage`): the
+/// link's own buffers.
 #[cfg(not(feature = "reassembly-router"))]
-type LinkStage =
-    wz_runtime_coop::reassembly_rx::SessionFaceRejoin<<crate::ChainPolicy as ChainStore>::Chains>;
+type LinkStage = OwnStage;
 
 /// The session's state, held: what [`CoopEngine::live`] hands a caller that may act on it.
 struct LiveCore<'a, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
@@ -6711,12 +6697,8 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// What the Routers of the faces past the dial role's stage their chains as: a face's read slot
     /// is made at its place's first face or its group's join (`direct`'s `make_face_row`), its
     /// Router over this, as the open made the dial role's. Where a link's fragments rejoin in the
-    /// link's own buffers (`reassembly-router` off), what every link's receive claims them of.
-    #[cfg(any(
-        feature = "listen",
-        feature = "group",
-        not(feature = "reassembly-router")
-    ))]
+    /// link's own buffers (`reassembly-router` off, or its policy off), what every link's receive
+    /// claims them of.
     face_chains: ChainSource,
     /// The session's gossip (`gossip::SessionGossip`), told of each face as it comes up and goes
     /// and of each OAM a face reads, and what it answered, carried out by the session's turn:
@@ -12373,14 +12355,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // tables take their memory on use, the allocator's, taken now.
         #[cfg(all(feature = "group", not(wz_on_use)))]
         let group_rows = {
-            #[cfg(feature = "reassembly-router")]
-            let arena = held.arena();
-            #[cfg(not(feature = "reassembly-router"))]
             let (arena, chains) = held.arena_and_chains();
             group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::lent_in(
                 arena.arena_mut(),
                 crate::arena::group_rows(config.groups.len()),
-                #[cfg(not(feature = "reassembly-router"))]
                 chains,
             )
         }
@@ -12388,7 +12366,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "group", wz_on_use))]
         let group_rows = group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::counted(
             crate::arena::group_rows(config.groups.len()),
-            #[cfg(not(feature = "reassembly-router"))]
             held.chains(),
         )?;
         let wait_room = read_wait_room(&config);
@@ -12865,12 +12842,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "ticker")]
                             tickers: _,
                         places: _,
-                        #[cfg(any(
-                            feature = "listen",
-                            feature = "group",
-                            not(feature = "reassembly-router")
-                        ))]
-                            face_chains: _,
+                        face_chains: _,
                         #[cfg(feature = "gossip")]
                             gossip: _,
                         #[cfg(feature = "router")]
@@ -12944,7 +12916,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             not(any(feature = "listen", feature = "group")),
             feature = "reassembly-router"
         ))]
-        router: SessionReassembly,
+        router: Option<SessionReassembly>,
         #[cfg(feature = "node-clock")] node_clock: wz_node_time::node_clock::PlacedNodeHlc,
         #[cfg(any(feature = "listen", feature = "group"))] taken: direct::FaceSlots<L, C, Abi>,
         #[cfg(any(feature = "engine-rows", test))] row: RowClaim,

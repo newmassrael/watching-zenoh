@@ -719,6 +719,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
             },
+            "reassembly-router": {
+              "description": "Where a session's links rejoin their fragmented messages.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "multicast-send-hold": {
               "description": "What a group's send does when its socket has no room for a datagram.",
               "enum": [

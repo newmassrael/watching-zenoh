@@ -2709,13 +2709,13 @@ kconfig = "WZ_CAP_REASSEMBLY_ROUTER"
 # for a buffer, and drops the peer whose buffer it cannot allocate. The Router is a stronger
 # guarantee than that and is off in that preset, the preset's contract being zenoh-pico's
 # (docs/design/d1-10-pico-face-reassembly.md). A behaviour of the cooperative engine
-# (wz-capi-coop's feature of the same name). The tokio engine's runtime keeps its Router whatever
-# is named.
+# (wz-capi-coop's feature of the same name), chosen at a session's open, which a session turns on
+# with its policy of the same name. The tokio engine's runtime keeps its Router whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back (wz-own). Off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session."
+help = "A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session."
 
 [[capability]]
 id = "handshake-regions"
@@ -5379,7 +5379,7 @@ share to rejoin fragmented messages in when its engine lends them from the
 session's memory at open: one pool for the session, whatever its faces. A
 chain holds one from its first fragment until it ends, and the message it
 rejoined keeps it until its records are handed out. With the reassembly
-Router (capability reassembly-router), a reliable first fragment that
+Router (policy reassembly-router), a reliable first fragment that
 finds none free is left unread on its link until a buffer is given back; a
 best-effort one is refused and counted, and its message is dropped; the
 link stays up either way. Without it, as zenoh-pico, which ends the link
@@ -8049,6 +8049,32 @@ face's open frame and leave with the Final in one send. A build without the
 query-replies-with-final capability has only off.
 '''
 
+[[policy]]
+id = "reassembly-router"
+kind = "bool"
+kconfig = "WZ_POLICY_REASSEMBLY_ROUTER"
+default = "off"
+capability = "reassembly-router"
+upstream = "zenoh-pico rejoins a peer's fragmented messages in one buffer for each reliability, allocated at a message's first fragment, with no quota, no deadline and no wait for a buffer, and drops the peer whose buffer it cannot allocate (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `static z_result_t _z_unicast_handle_fragment_inner(`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: off, a first fragment that finds no buffer free closes the session, which its
+# peer is told; on, the fragment is left unread on its link and the session stays.
+wire = "visible"
+since = 2
+help = '''
+Where a session's links rejoin their fragmented messages. Off, as zenoh-pico,
+each link rejoins its messages in one buffer for each reliability, claimed of
+the session's chain buffers at a message's first fragment, with no quota and no
+deadline, and a first fragment that finds none free closes the session; a
+group's members rejoin theirs in buffers of their own in the group's row. On,
+each face's reassembly Router rejoins them: the session's chain buffers shared
+by its faces, a quota of chains a face, a deadline a chain, and a reliable first
+fragment that finds no buffer free left unread on its link until one is given
+back. A build without the reassembly-router capability has only off.
+'''
+
 
 [[policy]]
 id = "multicast-send-hold"
@@ -8236,6 +8262,7 @@ accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
 multicast-send-hold = "off"
+reassembly-router = "off"
 link-admission = "off"
 handshake-regions = "off"
 ext-body-rules = "off"
@@ -8314,6 +8341,7 @@ accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
 multicast-send-hold = "off"
+reassembly-router = "off"
 link-admission = "off"
 handshake-regions = "off"
 ext-body-rules = "off"
@@ -8389,6 +8417,7 @@ accept-pending-close = "on"
 concurrent-reads = "on"
 query-replies-with-final = "on"
 multicast-send-hold = "on"
+reassembly-router = "on"
 link-admission = "on"
 handshake-regions = "on"
 ext-body-rules = "on"

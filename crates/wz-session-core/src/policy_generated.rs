@@ -1408,6 +1408,12 @@ pub struct SessionPolicy {
     /// `query-replies-with-final`. Upstream: zenoh-pico sends each reply as its queryable's
     /// callback makes it and the Final after the callbacks, each a send of its own.
     query_replies_with_final: QueryRepliesWithFinalBound,
+    /// `reassembly-router`. Upstream: zenoh-pico rejoins a peer's fragmented messages in
+    /// one buffer for each reliability, allocated at a message's first fragment, with no
+    /// quota, no deadline and no wait for a buffer, and drops the peer whose buffer it
+    /// cannot allocate (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+    /// `static z_result_t _z_unicast_handle_fragment_inner(`).
+    reassembly_router: ReassemblyRouterBound,
     /// `multicast-send-hold`. Upstream: zenoh-pico's group send writes each datagram on its
     /// blocking socket and returns once the socket took it
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
@@ -1499,6 +1505,7 @@ impl SessionPolicy {
             accept_pending_close: Bound::build_default(),
             concurrent_reads: Bound::build_default(),
             query_replies_with_final: Bound::build_default(),
+            reassembly_router: Bound::build_default(),
             multicast_send_hold: Bound::build_default(),
             link_admission: Bound::build_default(),
             handshake_regions: Bound::build_default(),
@@ -2326,6 +2333,20 @@ impl SessionPolicy {
         value: QueryRepliesWithFinal,
     ) -> Result<(), OutsideDomain<QueryRepliesWithFinal>> {
         self.query_replies_with_final = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `reassembly-router` as this snapshot holds it: `true` for `on`.
+    pub const fn reassembly_router(&self) -> bool {
+        self.reassembly_router.get().is_on()
+    }
+
+    /// Selects `reassembly-router`, when the build's domain holds `value`.
+    pub fn select_reassembly_router(
+        &mut self,
+        value: ReassemblyRouter,
+    ) -> Result<(), OutsideDomain<ReassemblyRouter>> {
+        self.reassembly_router = Bound::select(value)?;
         Ok(())
     }
 
@@ -7834,6 +7855,128 @@ impl PolicyField for QueryRepliesWithFinal {
     }
 }
 
+/// `reassembly-router` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReassemblyRouter {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl ReassemblyRouter {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_REASSEMBLY_ROUTER");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for ReassemblyRouter {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<ReassemblyRouter> for bool {
+    fn from(value: ReassemblyRouter) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for ReassemblyRouter {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `reassembly-router` is held: in no byte when its domain is one value.
+type ReassemblyRouterBound = Bound<ReassemblyRouter, { ReassemblyRouter::HELD }>;
+
+impl PolicyValue for ReassemblyRouter {
+    const POLICY: &'static str = "reassembly-router";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "reassembly-router\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-reassembly-router"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ReassemblyRouter {
+    /// The domain the build states of `reassembly-router`, read as though it carried
+    /// `carries-reassembly-router`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    ReassemblyRouter::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ReassemblyRouter>(ReassemblyRouter::DEFAULT as usize),
+    "the default of reassembly-router is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ReassemblyRouter {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_reassembly_router(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.reassembly_router.get()
+    }
+}
+
 /// `multicast-send-hold` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MulticastSendHold {
@@ -8446,7 +8589,7 @@ impl PolicyField for OutboundKeyCanon {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 26] = [
+const CARRIED: [bool; 27] = [
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -8468,6 +8611,7 @@ const CARRIED: [bool; 26] = [
     cfg!(feature = "carries-accept-pending-close"),
     cfg!(feature = "carries-concurrent-reads"),
     cfg!(feature = "carries-query-replies-with-final"),
+    cfg!(feature = "carries-reassembly-router"),
     cfg!(feature = "carries-multicast-send-hold"),
     cfg!(feature = "carries-link-admission"),
     cfg!(feature = "carries-handshake-regions"),
@@ -8574,6 +8718,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<ConcurrentReads>(),
     #[cfg(feature = "carries-query-replies-with-final")]
     PolicyEntry::of::<QueryRepliesWithFinal>(),
+    #[cfg(feature = "carries-reassembly-router")]
+    PolicyEntry::of::<ReassemblyRouter>(),
     #[cfg(feature = "carries-multicast-send-hold")]
     PolicyEntry::of::<MulticastSendHold>(),
     #[cfg(feature = "carries-link-admission")]
@@ -8671,6 +8817,8 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("concurrent-reads", "off"),
         #[cfg(feature = "carries-query-replies-with-final")]
         Statement::new("query-replies-with-final", "off"),
+        #[cfg(feature = "carries-reassembly-router")]
+        Statement::new("reassembly-router", "off"),
         #[cfg(feature = "carries-multicast-send-hold")]
         Statement::new("multicast-send-hold", "off"),
         #[cfg(feature = "carries-link-admission")]
@@ -8775,6 +8923,8 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("concurrent-reads", "off"),
         #[cfg(feature = "carries-query-replies-with-final")]
         Statement::new("query-replies-with-final", "off"),
+        #[cfg(feature = "carries-reassembly-router")]
+        Statement::new("reassembly-router", "off"),
         #[cfg(feature = "carries-multicast-send-hold")]
         Statement::new("multicast-send-hold", "off"),
         #[cfg(feature = "carries-link-admission")]
@@ -8875,6 +9025,8 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("concurrent-reads", "on"),
         #[cfg(feature = "carries-query-replies-with-final")]
         Statement::new("query-replies-with-final", "on"),
+        #[cfg(feature = "carries-reassembly-router")]
+        Statement::new("reassembly-router", "on"),
         #[cfg(feature = "carries-multicast-send-hold")]
         Statement::new("multicast-send-hold", "on"),
         #[cfg(feature = "carries-link-admission")]
