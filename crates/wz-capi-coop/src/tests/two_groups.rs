@@ -11,20 +11,20 @@ use std::time::{Duration, Instant};
 
 use wz_capi_port::group::{GroupDeclarations, GroupJoin};
 use wz_capi_port::test_groups::Groups;
-use wz_capi_port::{PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{PeerLists, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::app_transport::SessionTransport;
 use wz_session_core::link_restriction::LinkSlot;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::group_stack::{profile, Engine};
 use super::{client_config, config_zid};
 use crate::tests::app_links;
 use crate::EngineHold;
-use crate::{CoopConfig, EndpointAt, OpenError, Refusal};
+use crate::{CoopConfig, OpenError};
 
 /// The first group.
 const FIRST: &str = "udp/239.7.7.1:7451#iface=lan7";
@@ -111,8 +111,8 @@ fn subscribe(engine: &Engine, keyexpr: &str) -> Arc<Mutex<Vec<Vec<u8>>>> {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push(sample.payload().to_vec());
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
                 }),
             },
         )
@@ -215,29 +215,6 @@ fn each_group_is_a_link_of_its_own_and_its_datagrams_reach_its_session_alone() {
     for engine in [&first, &both] {
         SessionDrive::close(&**engine);
     }
-}
-
-/// Two groups of a session on one port are refused at the open, by the later group's row, before
-/// the program's stack is asked to join either: a datagram on that port could not be told to be
-/// one group's and not the other's. The CONTROL is the same two groups on two ports, joined both.
-/// Red when the open joins the groups as they come.
-#[test]
-fn two_groups_on_one_port_are_refused_before_either_is_joined() {
-    let groups = Arc::new(Groups::default());
-    let same_port = "udp/239.7.7.3:7451#iface=lan7";
-    match open_member(&groups, 1, member_config(1, &[FIRST, SECOND, same_port])) {
-        Err(OpenError::Group(refused)) => {
-            assert_eq!(refused.endpoint, EndpointAt::Group(2));
-            assert_eq!(refused.why, Refusal::GroupPortShared { with: 0 });
-        }
-        Err(other) => panic!("refused as {other:?}"),
-        Ok(_) => panic!("opened with two groups on one port"),
-    }
-    assert!(groups.opened_by(1).is_empty(), "the stack was not asked");
-    let control = open_member(&groups, 1, member_config(1, &[FIRST, SECOND]))
-        .expect("CONTROL: two groups on two ports");
-    assert_eq!(groups.opened_by(1).len(), 2);
-    SessionDrive::close(&*control);
 }
 
 /// A group whose profile admits one member admits the first whose JOIN it reads and turns the

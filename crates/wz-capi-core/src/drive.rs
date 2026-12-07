@@ -7013,10 +7013,10 @@ mod tests {
         use std::sync::{Arc, Mutex};
         use std::time::{Duration, Instant};
         use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
-        use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
+        use wz_capi_port::{SessionApi, SubscriberSink, WireKey};
         use wz_session_core::locality::Locality;
         use wz_session_core::publish_options::PublishOptions;
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
 
         const FIRST: &str = "udp/239.7.7.1:7451#iface=lan7";
         const SECOND: &str = "udp/239.7.7.2:7452#iface=lan7";
@@ -7043,7 +7043,7 @@ mod tests {
             open_blocking(
                 Vec::new(),
                 Vec::new(),
-                CapiTlsConfig::default(),
+                SessionTls::default(),
                 WhatAmI::Peer,
                 DialPhase::ONCE,
                 OpenStance {
@@ -7079,8 +7079,8 @@ mod tests {
                     None,
                     wz_capi_port::EntityOrder::Subscriber {
                         allowed_origin: Locality::Any,
-                        sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                            into.lock().unwrap().push(sample.payload().to_vec());
+                        sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap().push(sample.payload.to_vec());
                         }),
                     },
                 )
