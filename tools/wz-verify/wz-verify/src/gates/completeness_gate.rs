@@ -562,8 +562,8 @@ pub const CONTRACTS: [Contract; 4] = [
     Contract {
         key: "layer-direction",
         gates: &[cg(
-            "tools/wz-verify/wz-verify/src/gates/layer_direction_gate.rs",
-            "scripts/wz-verify.sh layer_direction_gate --check",
+            "scripts/lib/layer_direction_gate.py",
+            "scripts/lib/layer_direction_gate.py --check",
         )],
     },
     Contract {

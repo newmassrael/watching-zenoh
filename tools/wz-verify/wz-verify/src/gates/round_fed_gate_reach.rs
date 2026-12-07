@@ -5,25 +5,11 @@
 //! corpus) must run where the round is judged, in a lane of `scripts/run-ci.sh`, which hosted CI
 //! runs on every push to main, or say in `DEFERRED` why not.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
-//! round_fed_gate_reach`. It is the port of the script of the same name, whose output it gave byte
-//! for byte; that script is deleted, and the rule is this file's.
-//! `DEFERRED` is the table of deferrals the hook does not run, each with its measured reason.
+//! The port of `scripts/lib/round_fed_gate_reach.py`, whose docstring states the seed rules,
+//! the closure and why each deferral is measured. `DEFERRED` is that script's table, row for
+//! row.
 //!
-//! # The rule
-//!
-//! A gate fed by what a round changes, the atomic store or the tracked corpus, must run where the
-//! round happens, in the pre-push hook, or say in `DEFERRED` why not. The population is derived
-//! from the Python modules under `scripts/lib`: a module whose code names the store, or enumerates
-//! the tracked corpus (`git ls-files`, or a glob under a tracked top-level directory named in it),
-//! plus whatever imports one, transitively. A module is run by the hook when the hook names it on
-//! an invocation line or bare in a `*_gates=( .. )` list, when a library the hook sources or runs
-//! names it, or when a module the hook runs calls it through `subprocess`, a string reaching the
-//! call's arguments; a mention is not a call. A member neither run nor deferred is a finding, and
-//! so is a `DEFERRED` row whose module left the population or that the hook runs. A ported gate is
-//! run through `scripts/wz-verify.sh` and has no script left in the population.
-//!
-//! # Differences from the script
+//! Differences:
 //! 1. The gate population is the corpus's `scripts/lib/*.py`, where the script globs the
 //!    directory: an ignored file there (none is a `.py`) would be read by the script only.
 //! 2. The tracked paths and directories (`git ls-files`) are the corpus's entries, which add a
@@ -1148,10 +1134,6 @@ impl Gate for RoundFedGateReach {
         "scripts/lib/round_fed_gate_reach.py"
     }
 
-    fn wired(&self) -> bool {
-        true
-    }
-
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -1188,12 +1170,6 @@ impl Gate for RoundFedGateReach {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
-        assert!(super::GATE.wired());
-        assert_eq!(super::GATE.name(), "round_fed_gate_reach");
-    }
 
     fn holds(arms: Vec<Arm>) {
         let failed: Vec<String> = arms

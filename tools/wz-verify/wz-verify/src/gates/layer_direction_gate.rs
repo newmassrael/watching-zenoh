@@ -4,20 +4,11 @@
 //! `layer-direction`: the server layer sits above the session engine, never below it, and the
 //! extension doors of the pico C ABI reach its core only as a library of their own could.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
-//! layer_direction_gate`. It is the port of the script of the same name, whose output it gave byte
-//! for byte; that script is deleted, and the rule is this file's.
+//! The port of `scripts/lib/layer_direction_gate.py`, whose docstring states the nine rules, the
+//! tables they read and why. Its output is that script's, byte for byte, on a tree where the two
+//! readers agree.
 //!
-//! # The rule
-//!
-//! The server layer sits above the session engine, never below it, and the extension doors of the
-//! pico C ABI reach its core only as a library of their own could. A server-layer module
-//! (`storage_*`, `admin*`, `extauth_*`) in `crates/wz-session-core/src` is a finding; the core, and
-//! every crate the server layer is built on, names none of the server-layer crates (`wz-storage`,
-//! `wz-admin`, `wz-auth`, `wz-app-frame`, `wz-app-schema`) as a dependency or by path in its
-//! source; and the tables the rules read are held to the tree in both directions.
-//!
-//! # Differences from the script
+//! Deliberate differences:
 //!
 //! 1. Comments and literal bodies are blanked by the language's lexer (`SourceFile::stripped`),
 //!    not by `rust_comments.strip_comments`. Lines agree.
@@ -1286,10 +1277,6 @@ impl Gate for LayerDirection {
         "scripts/lib/layer_direction_gate.py"
     }
 
-    fn wired(&self) -> bool {
-        true
-    }
-
     fn check(&self, cx: &Context) -> Report {
         check(cx)
     }
@@ -2199,12 +2186,6 @@ fn selftest() -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
-        assert!(super::GATE.wired());
-        assert_eq!(super::GATE.name(), "layer_direction_gate");
-    }
 
     #[test]
     fn layer_direction_gate_graph_and_source_rows_hold() {

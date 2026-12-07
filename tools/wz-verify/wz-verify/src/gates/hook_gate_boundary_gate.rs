@@ -4,19 +4,10 @@
 //! `hook-gate-boundary`: every gate section of `.githooks/pre-push` owns its own refusals,
 //! names itself in their messages and declares the surface its verdict reads.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
-//! hook_gate_boundary_gate`. It is the port of the script of the same name, whose output it gave
-//! byte for byte; that script is deleted, and the rule is this file's.
+//! The port of `scripts/lib/hook_gate_boundary_gate.py`, whose docstring states the three arms
+//! and the surface vocabulary. Its output is that script's, byte for byte.
 //!
-//! # The rule
-//!
-//! Every gate section of `.githooks/pre-push` owns its own refusals, names itself in their messages
-//! and declares the surface its verdict reads. Sections are cut at the hook's own `# ─── ` headers,
-//! and a section is a gate when its header opens `gate <N>`: each gate section must hold at least
-//! one `exit 1`, each refusal must name the gate it belongs to, and each must carry a `# grades:`
-//! line from the surface vocabulary that agrees with what its code reads.
-//!
-//! # Differences from the script
+//! Deliberate differences:
 //!
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -637,10 +628,6 @@ impl Gate for HookGateBoundary {
         "scripts/lib/hook_gate_boundary_gate.py"
     }
 
-    fn wired(&self) -> bool {
-        true
-    }
-
     fn check(&self, cx: &Context) -> Report {
         let text = match cx.corpus().map(|c| c.text(HOOK)) {
             Ok(Ok(Some(text))) => py::universal_newlines(text),
@@ -720,12 +707,6 @@ impl Gate for HookGateBoundary {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
-        assert!(super::GATE.wired());
-        assert_eq!(super::GATE.name(), "hook_gate_boundary_gate");
-    }
 
     #[test]
     fn hook_gate_boundary_gate_every_selftest_case_holds() {

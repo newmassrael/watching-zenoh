@@ -347,8 +347,8 @@ CONTRACTS: tuple[Contract, ...] = (
     Contract("layer-direction",
              "the session core names no crate above it, and the pico ABI's core none of its "
              "extension doors",
-             (Gate("tools/wz-verify/wz-verify/src/gates/layer_direction_gate.rs",
-                   "scripts/wz-verify.sh layer_direction_gate --check"),)),
+             (Gate("scripts/lib/layer_direction_gate.py",
+                   "scripts/lib/layer_direction_gate.py --check"),)),
     Contract("hourglass-c-abi",
              "each C ABI crate exports a C surface only, its symbol set graded against the "
              "upstream library and its ABI pinned",

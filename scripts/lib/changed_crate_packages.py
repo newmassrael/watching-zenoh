@@ -13,10 +13,10 @@ not this: 742 says so itself -- "the same subject, but that record covers only
 gate 3's changed-crate derivation, and re-measured that is one of 43".
 
 `.githooks/pre-push` computes that set INLINE, in shell, for gate 3
-(changed-crate tests) and again -- expanded through the `doclink_dependents`
-gate -- for gate 4 (Layer C1bz doc links). Until this module there was no
-entry point for it, so anyone preparing a push had to RE-DERIVE the set by
-hand, and the hand derivation is what keeps being wrong.
+(changed-crate tests) and again -- expanded through `doclink_dependents.py` --
+for gate 4 (Layer C1bz doc links). Until this module there was no entry point
+for it, so anyone preparing a push had to RE-DERIVE the set by hand, and the
+hand derivation is what keeps being wrong.
 
 ## The measurements this is built on, in the order they were taken
 
@@ -82,7 +82,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CRATES = REPO_ROOT / "crates"
-WZ_VERIFY = REPO_ROOT / "scripts" / "wz-verify.sh"
+DOCLINK = Path(__file__).resolve().parent / "doclink_dependents.py"
 
 # `crates/<dir>/<anything>` -- the hook's own spelling, kept identical so the
 # two cannot drift while both exist.
@@ -189,7 +189,7 @@ def packages_for_dirs(dirs, crates_root=None, notes=None):
 def doc_link_expansion(pkgs):
     """Expand to every crate whose DOCS link into one of `pkgs`.
 
-    Shells out to the `doclink_dependents` gate rather than reimplementing it, for
+    Shells out to `doclink_dependents.py` rather than reimplementing it, for
     this module's own reason: a second implementation of a population is the
     defect. Returns None when that gate could not be run at all.
     """
@@ -197,7 +197,7 @@ def doc_link_expansion(pkgs):
         return []
     try:
         out = subprocess.run(
-            ["bash", str(WZ_VERIFY), "doclink_dependents", *pkgs],
+            [sys.executable, str(DOCLINK), *pkgs],
             capture_output=True,
             text=True,
             check=False,
@@ -275,7 +275,7 @@ def main(argv=None):
     expanded = doc_link_expansion(pkgs)
     if expanded is None:
         print(
-            "changed-crate-packages: the doclink_dependents gate could not be run — "
+            "changed-crate-packages: doclink_dependents.py could not be run — "
             "refusing to print a doc-link population nothing computed.",
             file=sys.stderr,
         )

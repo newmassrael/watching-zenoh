@@ -2556,8 +2556,8 @@ layer_c0_test_discipline() {
     # helpers it takes from another test module, unless its row of
     # docs/deterministic-tests/system-layer.tsv declares it with a reason. A row whose module
     # moved to the simulated world is stale.
-    _runci_leg deterministic_test_layer_gate.selftest -- bash scripts/wz-verify.sh deterministic_test_layer_gate --selftest
-    _runci_leg deterministic_test_layer_gate --after deterministic_test_layer_gate.selftest -- bash scripts/wz-verify.sh deterministic_test_layer_gate --check
+    _runci_leg deterministic_test_layer_gate.selftest -- python3 scripts/lib/deterministic_test_layer_gate.py --selftest
+    _runci_leg deterministic_test_layer_gate --after deterministic_test_layer_gate.selftest -- python3 scripts/lib/deterministic_test_layer_gate.py --check
     # The emulator's clock (docs/deterministic-tests.md section 12): QEMU starts only through
     # scripts/qemu-arm.sh, which runs a guest with no host peer on a clock that counts its
     # instructions and keeps a guest with one from running ahead of the host's clock.
@@ -2567,8 +2567,8 @@ layer_c0_test_discipline() {
     # reaches no wall clock, process, socket, thread of its own or unseeded randomness, through
     # its own functions or the scripts/lib modules it imports, unless its row of
     # docs/deterministic-tests/python-system-layer.tsv declares it with a reason.
-    _runci_leg python_selftest_layer_gate.selftest -- bash scripts/wz-verify.sh python_selftest_layer_gate --selftest
-    _runci_leg python_selftest_layer_gate --after python_selftest_layer_gate.selftest -- bash scripts/wz-verify.sh python_selftest_layer_gate --check
+    _runci_leg python_selftest_layer_gate.selftest -- python3 scripts/lib/python_selftest_layer_gate.py --selftest
+    _runci_leg python_selftest_layer_gate --after python_selftest_layer_gate.selftest -- python3 scripts/lib/python_selftest_layer_gate.py --check
     # Every Python selftest run twice (section 9) is Layer C0det, judged once a night.
     # The completeness scoreboard (docs/completeness-scoreboard.md): four criteria by which wz is
     # held to be more complete than zenoh-pico, each a figure read from the gate or the lane that
@@ -3044,9 +3044,9 @@ layer_c0_test_discipline() {
     _runci_leg runci_leg_ledger_gate --after runci_leg_ledger_gate.selftest -- bash scripts/wz-verify.sh runci_leg_ledger_gate --check
     # Every script under scripts/ is run by a lane, selftested by one, imported by a script that
     # is, or declared with the reason no lane runs it and the owner action that does
-    # (tools/wz-verify/wz-verify/src/gates/script_exercise_census.rs). A tool no lane ran rotted for a day unseen.
-    _runci_leg script_exercise_census.selftest -- bash scripts/wz-verify.sh script_exercise_census --selftest
-    _runci_leg script_exercise_census --after script_exercise_census.selftest -- bash scripts/wz-verify.sh script_exercise_census --check
+    # (scripts/lib/script_exercise_census.py). A tool no lane ran rotted for a day unseen.
+    _runci_leg script_exercise_census.selftest -- python3 scripts/lib/script_exercise_census.py --selftest
+    _runci_leg script_exercise_census --after script_exercise_census.selftest -- python3 scripts/lib/script_exercise_census.py --check
     # The selftests of the tools that census found run by hand, by a hook or by another tool and
     # by no lane: each drives its rules on synthetic input, a text read with no build. The
     # message catalog's selftest ends by checking the fixture's tables are current.
@@ -3354,13 +3354,13 @@ layer_c0_test_discipline() {
     # a refusal outside a gate is a gate nobody named — and then the surface,
     # in a vocabulary that is NOT the commit hook's: `pre-commit`'s four values
     # cannot cover a gate that reads no file (gate 0p reads the clone's config).
-    _runci_leg hook_gate_boundary_gate.selftest -- bash scripts/wz-verify.sh hook_gate_boundary_gate --selftest
-    _runci_leg hook_gate_boundary_gate --after hook_gate_boundary_gate.selftest -- bash scripts/wz-verify.sh hook_gate_boundary_gate --check
+    _runci_leg hook_gate_boundary_gate.selftest -- python3 scripts/lib/hook_gate_boundary_gate.py --selftest
+    _runci_leg hook_gate_boundary_gate --after hook_gate_boundary_gate.selftest -- python3 scripts/lib/hook_gate_boundary_gate.py --check
     # R3150 (open-debt item 897) — which checks every push runs and which are
     # left to hosted CI, with the lane each is left to (owner decision 2026-12-05:
     # the hook keeps the publication, pin and SSOT gates and has no opt-in sweep).
-    _runci_leg hook_default_region_gate.selftest -- bash scripts/wz-verify.sh hook_default_region_gate --selftest
-    _runci_leg hook_default_region_gate --after hook_default_region_gate.selftest -- bash scripts/wz-verify.sh hook_default_region_gate
+    _runci_leg hook_default_region_gate.selftest -- python3 scripts/lib/hook_default_region_gate.py --selftest
+    _runci_leg hook_default_region_gate --after hook_default_region_gate.selftest -- python3 scripts/lib/hook_default_region_gate.py
     # Pre-push gate 0m: a merge is git's re-merge of its parents outside its conflict regions.
     # The selftest judges fixture merges (one that drops, one that is clean, one that resolves a
     # true conflict), and the history's own where the clone holds it.
@@ -3551,8 +3551,8 @@ layer_c0_test_discipline() {
     # Population DERIVED from the code (those seed rules plus the transitive
     # importers), deferrals carry a measured reason and are PRINTED, and an
     # empty population is a FAILURE.
-    _runci_leg round_fed_gate_reach.selftest -- bash scripts/wz-verify.sh round_fed_gate_reach --selftest >/dev/null
-    _runci_leg round_fed_gate_reach --after round_fed_gate_reach.selftest -- bash scripts/wz-verify.sh round_fed_gate_reach
+    _runci_leg round_fed_gate_reach.selftest -- python3 scripts/lib/round_fed_gate_reach.py --selftest >/dev/null
+    _runci_leg round_fed_gate_reach --after round_fed_gate_reach.selftest -- python3 scripts/lib/round_fed_gate_reach.py
     # R2582 — the membership rule behind pre-push gate 5b, which runs a changed
     # gate's OWN `--selftest`. Only the rule's selftest belongs here: the gate
     # itself needs a push's diff range and hosted CI already runs every selftest
@@ -3603,8 +3603,8 @@ layer_c0_test_discipline() {
     # The atomic store counts as PROSE here, deliberately: it is a ledger of
     # sentences in a JSON wrapper, and counted as code this round's own entry
     # would resolve the name the round was opened to remove.
-    _runci_leg prose_named_identifier_gate.selftest -- bash scripts/wz-verify.sh prose_named_identifier_gate --selftest
-    _runci_leg prose_named_identifier_gate --after prose_named_identifier_gate.selftest -- bash scripts/wz-verify.sh prose_named_identifier_gate --check
+    _runci_leg prose_named_identifier_gate.selftest -- python3 scripts/lib/prose_named_identifier_gate.py --selftest
+    _runci_leg prose_named_identifier_gate --after prose_named_identifier_gate.selftest -- python3 scripts/lib/prose_named_identifier_gate.py --check
     # R2250b (open-debt item 603) — the SELFTEST only. `debt_plane_census.py`
     # reads an agent-memory register no runner carries, so its `--check` cannot
     # be a lane; its own docstring says the split exists precisely so the RULES
@@ -4050,7 +4050,7 @@ layer_c0_test_discipline() {
     # literal, and comparing them costs ~1s with nothing built. It ran in
     # `.githooks/pre-push` too until the owner decision of 2026-12-05 left every
     # check but the publication, pin and SSOT gates to hosted CI; this lane is it.
-    _runci_leg config_key_fixture_gate -- bash scripts/wz-verify.sh config_key_fixture_gate
+    _runci_leg config_key_fixture_gate -- python3 scripts/lib/config_key_fixture_gate.py
     # R2546 — the ATTACHMENT CAPACITY WITNESS gate, closing the last clause of
     # the `attachment-bytes` atom. `sce:max-size="32"` on the ext-zbuf body is
     # the heap-free profile's capacity and is ADVISORY under `alloc`; that is
@@ -4194,8 +4194,8 @@ layer_c0_test_discipline() {
     # script comment resolves; append-round.sh runs the --prose half on a
     # round's ledger prose, and round_prose_shape refuses a hard-wrapped
     # bullet file there (item 182).
-    _runci_leg tree_citation_gate.selftest -- bash scripts/wz-verify.sh tree_citation_gate --selftest
-    _runci_leg tree_citation_gate --after tree_citation_gate.selftest -- bash scripts/wz-verify.sh tree_citation_gate --check
+    _runci_leg tree_citation_gate.selftest -- python3 scripts/lib/tree_citation_gate.py --selftest
+    _runci_leg tree_citation_gate --after tree_citation_gate.selftest -- python3 scripts/lib/tree_citation_gate.py --check
     _runci_leg round_prose_shape.selftest -- bash scripts/wz-verify.sh round_prose_shape --selftest
     # R3182 (open-debt item 756) -- the citation gate above says a cited file
     # still resolves, not that the sentence citing it is still true. This pins
@@ -4311,13 +4311,13 @@ layer_c0_test_discipline() {
     # A machine reads a policy from the snapshot its creator hands it, never from the build: every
     # read of the build defaults is at a site the gate's list allows, with its reason, and a listed
     # site that stopped reading is refused too. The selftest drives each rule over a fixture tree.
-    _runci_leg policy_read_gate.selftest -- bash scripts/wz-verify.sh policy_read_gate --selftest
-    _runci_leg policy_read_gate --after policy_read_gate.selftest -- bash scripts/wz-verify.sh policy_read_gate --check
+    _runci_leg policy_read_gate.selftest -- python3 scripts/lib/policy_read_gate.py --selftest
+    _runci_leg policy_read_gate --after policy_read_gate.selftest -- python3 scripts/lib/policy_read_gate.py --check
     # The same rule for the limits: a table reads its limit from the snapshot its creator hands
     # it and the build's constant only to size storage. The pending limits (readers not moved
     # yet) and the allowed sites are held to the code both ways.
-    _runci_leg limit_read_gate.selftest -- bash scripts/wz-verify.sh limit_read_gate --selftest
-    _runci_leg limit_read_gate --after limit_read_gate.selftest -- bash scripts/wz-verify.sh limit_read_gate --check
+    _runci_leg limit_read_gate.selftest -- python3 scripts/lib/limit_read_gate.py --selftest
+    _runci_leg limit_read_gate --after limit_read_gate.selftest -- python3 scripts/lib/limit_read_gate.py --check
     # A crate on the cooperative runtime enters a critical section only through the runtime's
     # door (`wz_runtime_coop::cs::with`), which a host build makes the runtime's own lock: a
     # section past it leaves a name no host library defines, which only the Windows linker refuses.
@@ -4335,8 +4335,8 @@ layer_c0_test_discipline() {
     # facade back in the cooperative library without `std`, which its size case refuses. The host
     # crates exempt are listed, each held outside that library's graph. The selftest drives each
     # rule over a fixture workspace.
-    _runci_leg log_facade_gate.selftest -- bash scripts/wz-verify.sh log_facade_gate --selftest
-    _runci_leg log_facade_gate --after log_facade_gate.selftest -- bash scripts/wz-verify.sh log_facade_gate --check
+    _runci_leg log_facade_gate.selftest -- python3 scripts/lib/log_facade_gate.py --selftest
+    _runci_leg log_facade_gate --after log_facade_gate.selftest -- python3 scripts/lib/log_facade_gate.py --check
     # The release code of the C ABI library's core crates is total (docs/c-abi-architecture.md P6):
     # each crate denies the totality lints outside a test build, and a module still allowed them
     # is a row of the register in that document's section 7, which only shrinks. The selftest
@@ -4435,8 +4435,8 @@ layer_c0_test_discipline() {
     # names no upper crate and the list of server modules not yet moved out of it only shrinks.
     # The pico ABI's extension doors sit above its core the same way: they reach it through the
     # C ABI and the versioned extension interface only, and the core names none of them.
-    _runci_leg layer_direction_gate.selftest -- bash scripts/wz-verify.sh layer_direction_gate --selftest
-    _runci_leg layer_direction_gate --after layer_direction_gate.selftest -- bash scripts/wz-verify.sh layer_direction_gate --check
+    _runci_leg layer_direction_gate.selftest -- python3 scripts/lib/layer_direction_gate.py --selftest
+    _runci_leg layer_direction_gate --after layer_direction_gate.selftest -- python3 scripts/lib/layer_direction_gate.py --check
     # Every fact the dissection has published to a selector stays published: the registry
     # crates/wz-session-core/src/published_selector_paths.txt only grows, and a line
     # origin/main holds that this tree lost or changed is refused (a moved field is renamed in
@@ -4481,8 +4481,8 @@ layer_c0_test_discipline() {
     # Layer C1cn's two halves (the census shards and the builds job) are one fact
     # in two places: a builds job dropped from the workflow leaves every job green
     # and the crates uncompiled with their features.
-    _runci_leg c1cn_part_binding.selftest -- bash scripts/wz-verify.sh c1cn_part_binding --selftest
-    _runci_leg c1cn_part_binding --after c1cn_part_binding.selftest -- bash scripts/wz-verify.sh c1cn_part_binding
+    _runci_leg c1cn_part_binding.selftest -- python3 scripts/lib/c1cn_part_binding.py --selftest
+    _runci_leg c1cn_part_binding --after c1cn_part_binding.selftest -- python3 scripts/lib/c1cn_part_binding.py
     # The census shards' plan: a partition of the members dealt by measured cost.
     # The selftest holds the partition property and reads the committed weights.
     _runci_leg census_shard_plan.selftest -- bash scripts/wz-verify.sh census_shard_plan --selftest
@@ -4730,8 +4730,8 @@ layer_c0_test_discipline() {
     # to join `target/mbedtls/include` itself reds it with that route UNCHECKED.
     # The selftest additionally drives the two population-zero refusals, which
     # a live tree cannot produce on demand.
-    _runci_leg oracle_provenance_gate.selftest -- bash scripts/wz-verify.sh oracle_provenance_gate --selftest
-    _runci_leg oracle_provenance_gate --after oracle_provenance_gate.selftest -- bash scripts/wz-verify.sh oracle_provenance_gate --check
+    _runci_leg oracle_provenance_gate.selftest -- python3 scripts/lib/oracle_provenance_gate.py --selftest
+    _runci_leg oracle_provenance_gate --after oracle_provenance_gate.selftest -- python3 scripts/lib/oracle_provenance_gate.py --check
     # R2327 (unregistered open-debt item 11) — several guarded calls run the
     # SAME cargo-test filter under DIFFERENT feature unions, and nothing
     # required their asserted counts to be consistent with each other. R311y772
@@ -6541,8 +6541,8 @@ EOF
 # back alone. A widener that always returned the workspace would pass the
 # positive case and make the hook cost the full lane every time.
 layer_c0d_doclink_dependents() {
-    local out
-    out="$(bash scripts/wz-verify.sh doclink_dependents wz-session-core)" || {
+    local script="scripts/lib/doclink_dependents.py" out
+    out="$(python3 "$script" wz-session-core)" || {
         echo "  Layer C0d FAIL: the expander exited non-zero on a real crate" >&2
         return 1
     }
@@ -6587,7 +6587,7 @@ layer_c0d_doclink_dependents() {
     # which binds names this reader cannot enumerate, so the import ITSELF is the
     # edge. Asserted from the other direction on purpose: it is the test-support
     # crate that must pull wz-session-core in.
-    out="$(bash scripts/wz-verify.sh doclink_dependents wz-session-core-test-support)" || return 1
+    out="$(python3 "$script" wz-session-core-test-support)" || return 1
     grep -qx "wz-session-core" <<<"$out" || {
         echo "  Layer C0d FAIL: wz-session-core is absent from" \
             "wz-session-core-test-support's expansion, though it glob-imports it --" \
@@ -6596,14 +6596,14 @@ layer_c0d_doclink_dependents() {
         return 1
     }
 
-    out="$(bash scripts/wz-verify.sh doclink_dependents wz-ap-demo)" || return 1
+    out="$(python3 "$script" wz-ap-demo)" || return 1
     if [[ "$out" != "wz-ap-demo" ]]; then
         echo "  Layer C0d FAIL: wz-ap-demo is a leaf nothing links INTO and must expand" \
             "to itself alone; got: $(tr '\n' ' ' <<<"$out")" >&2
         return 1
     fi
 
-    if bash scripts/wz-verify.sh doclink_dependents >/dev/null 2>&1; then
+    if python3 "$script" >/dev/null 2>&1; then
         echo "  Layer C0d FAIL: an EMPTY crate set was accepted" >&2
         return 1
     fi
@@ -6618,12 +6618,12 @@ layer_c0d_doclink_dependents() {
     # The reader of macro bodies is itself witnessed: it once ended a macro at
     # the first column-0 `}`, so an INDENTED macro swallowed the doc comments
     # after it and the pin above reported links no macro emits.
-    if ! bash scripts/wz-verify.sh doclink_dependents --selftest; then
+    if ! python3 "$script" --selftest; then
         echo "  Layer C0d FAIL: the macro-body reader mis-closes an indented macro" >&2
         return 1
     fi
 
-    if ! bash scripts/wz-verify.sh doclink_dependents --check-blind-spots; then
+    if ! python3 "$script" --check-blind-spots; then
         echo "  Layer C0d FAIL: the expander's blind spot is no longer empty (above)" >&2
         return 1
     fi
@@ -6822,7 +6822,7 @@ layer_c1_cargo_test() {
     # Session API (gated `not(transport-unicast)`), which the workspace's
     # transport-unicast feature unification would gate out; excluded here and
     # tested ISOLATED in C1s.
-    # R2940 — the no_std-forcing set is DERIVED (`nostd_workspace_members`:
+    # R2940 — the no_std-forcing set is DERIVED (`nostd_workspace_members.py`:
     # a member whose own build switches `sce-rust-runtime/no_std` on). It was
     # this hand list, twice (here and C2), and R2916 gave wz-runtime-zephyr a
     # no_std `wz-session-core` without adding it, so C1 did not compile at all
@@ -6836,7 +6836,7 @@ layer_c1_cargo_test() {
     # them are members that CANNOT join the workspace build, which a shard can.
     local nostd excludes=()
     local -a sharded_out=(--exclude wz-capture)
-    nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
+    nostd="$(python3 scripts/lib/nostd_workspace_members.py)" || return 1
     for member in $nostd; do excludes+=(--exclude "$member"); done
     (cd crates && cargo test --workspace "${excludes[@]}" "${sharded_out[@]}" \
         --exclude wz-runtime-tokio-multicast-tests --quiet)
@@ -6874,7 +6874,7 @@ layer_c1_cargo_test() {
 layer_c1cap_capture_shard() {
     local nostd feats="" member
     local -a selection=()
-    nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
+    nostd="$(python3 scripts/lib/nostd_workspace_members.py)" || return 1
     for member in $nostd; do selection+=(--exclude "$member"); done
     # Layer C1's own selection: the same derived no_std set and the same named
     # exclusion. Its shard exclusion is what this lane is about, so it is not
@@ -16226,7 +16226,7 @@ layer_c1r_mcu_multicast_e2e() {
 # ─── Layer C1ns — every no_std-forcing member, tested isolated ─────
 #
 # R2948. R2940 DERIVED the set C1 and C2 leave out of the workspace
-# (`nostd_workspace_members`), which fixed C1's compile; what it did not do
+# (`nostd_workspace_members.py`), which fixed C1's compile; what it did not do
 # is test the member that brought the fix about. `wz-runtime-zephyr` joined the
 # no_std set at R2916, left C1 at R2940, and has no lane of its own the way
 # C1m / C1n / C1r are the other three's, so its host tests ran nowhere.
@@ -16267,7 +16267,7 @@ layer_c1r_mcu_multicast_e2e() {
 # in a host build at the default `alloc`.
 layer_c1ns_nostd_members_isolated() {
     local nostd
-    nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
+    nostd="$(python3 scripts/lib/nostd_workspace_members.py)" || return 1
     for member in $nostd; do
         (cd crates && cargo test -p "$member" --quiet) || return 1
     done
@@ -19443,7 +19443,7 @@ layer_c2_cargo_clippy() {
     # feature-unification reason (isolated clippy in C1s). Same rationale as
     # the C1 exclude, and since R2940 the same derived no_std set.
     local nostd excludes=()
-    nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
+    nostd="$(python3 scripts/lib/nostd_workspace_members.py)" || return 1
     for member in $nostd; do excludes+=(--exclude "$member"); done
     (cd crates && cargo clippy --workspace --all-targets "${excludes[@]}" \
         --exclude wz-runtime-tokio-multicast-tests --quiet -- -D warnings) || return 1

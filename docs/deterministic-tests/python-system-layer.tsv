@@ -1,6 +1,5 @@
 # The system layer of the Python selftests the Python selftest layer gate covers
-# (tools/wz-verify/wz-verify/src/gates/python_selftest_layer_gate.rs; docs/deterministic-tests.md
-# section 10).
+# (scripts/lib/python_selftest_layer_gate.py; docs/deterministic-tests.md section 10).
 # One row per script whose selftest reaches a source a unit selftest may not: kind pending is
 # owed a seam between its judgement and its fact-gathering, and its row goes when it has one;
 # kind system has the host as its subject. The gate holds each row to the sources its script
@@ -41,11 +40,13 @@ scripts/lib/merge_keeps_parents_gate.py	system	process	its subject is git's own 
 scripts/lib/message_catalog_map.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/no_allocator_link_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/oracle_pin_gate.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/oracle_provenance_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/oracle_store.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/lib/pico_option_field_reader_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/pico_windows_package.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/pinned_library_gate.py	system	process	its subject is git's snapshot of a repository and its submodules: the selftest runs git over a fixture repository it makes
 scripts/lib/platform_surface_matrix.py	pending	clock,thread,process	census 2026-11-28: reached before the gate
+scripts/lib/prose_named_identifier_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/python_selftest_determinism.py	system	clock,process	its subject is running a selftest as a process twice and its stall guard; the fixtures it runs are scripts it writes
 scripts/lib/reason_citation_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/red_lanes.py	system	process	its subject is a landing range as git gives it: the selftest reads main's rows at the base, the trailers of every commit of the range and the paths it changes from a fixture repository it makes; whether a unit moved it hands

@@ -1,6 +1,5 @@
 # The system layer of the test modules of every crate under crates/ (the deterministic test layer
-# gate, tools/wz-verify/wz-verify/src/gates/deterministic_test_layer_gate.rs;
-# docs/deterministic-tests.md sections 4 to 6).
+# gate, scripts/lib/deterministic_test_layer_gate.py; docs/deterministic-tests.md sections 4 to 6).
 # One row per module that reaches a source a unit test may not: kind pending is owed a move to the
 # simulated world and its row goes when it moves; kind system has the host as its subject. The
 # gate holds each row to the sources its module reaches, both ways. Every crate is covered: the

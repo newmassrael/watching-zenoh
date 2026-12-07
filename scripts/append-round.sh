@@ -239,7 +239,7 @@ if (( check_only == 0 )) || (( ${#prose_files[@]} > 0 )); then
     # round's prose must name a line the tree has; a carry that points the
     # next round at a range that is not the code it means sends it to do work
     # that is not there.
-    if ! bash "$repo_root/scripts/wz-verify.sh" tree_citation_gate --prose \
+    if ! python3 "$repo_root/scripts/lib/tree_citation_gate.py" --prose \
         ${prose_files[@]+"${prose_files[@]}"}; then
         echo "" >&2
         echo "append-round: the entry was NOT appended; fix the citation in the prose file." >&2

@@ -3,22 +3,11 @@
 
 //! `tree-citation`: a `path:LINE` citation of this tree must name a line the tree has.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
-//! tree_citation_gate`. It is the port of the script of the same name, whose output it gave byte
-//! for byte; that script is deleted, and the rule is this file's. Docstrings are read from the
-//! Python syntax (`wz_corpus::pyparse`). `scripts/append-round.sh` runs `--prose` on a round's
-//! prose files before the entry is appended.
+//! The port of `scripts/lib/tree_citation_gate.py`, whose docstring states what a citation is,
+//! what is not graded and the two modes. Docstrings are read from the Python syntax
+//! (`wz_corpus::pyparse`).
 //!
-//! # The rule
-//!
-//! A `path:LINE` citation of this tree names a line the tree has. A citation is a path whose first
-//! segment is a top-level directory of the tracked files, then `:LINE` or `:FIRST-LAST`; it must
-//! name a tracked file and its last line must be inside it. A path inside a submodule, one whose
-//! first two segments name nothing tracked, and a bare file name are not graded. `--check` reads
-//! the comments of the tracked sources, scripts and hooks, not their code or Markdown; `--prose`
-//! reads the files it is handed, a round's prose before it freezes.
-//!
-//! # Differences from the script
+//! Deliberate differences:
 //!
 //! 1. The tree is the corpus's: tracked files and the untracked ones git does not ignore, where
 //!    the script lists `git ls-files -s`.
@@ -535,10 +524,6 @@ impl Gate for TreeCitation {
         "scripts/lib/tree_citation_gate.py"
     }
 
-    fn wired(&self) -> bool {
-        true
-    }
-
     fn check(&self, cx: &Context) -> Report {
         self.main(cx, &["--check".to_string()])
     }
@@ -588,12 +573,6 @@ mod tests {
         check, citations, comment_lines, docstrings, fixture, judge, selftest_cases, CASES,
     };
     use wz_corpus::Corpus;
-
-    #[test]
-    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
-        assert!(super::GATE.wired());
-        assert_eq!(super::GATE.name(), "tree_citation_gate");
-    }
 
     #[test]
     fn tree_citation_gate_judges_every_selftest_case() {

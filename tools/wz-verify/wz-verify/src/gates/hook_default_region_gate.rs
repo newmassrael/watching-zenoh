@@ -3,27 +3,11 @@
 
 //! `hook-default-region`: what an ordinary push runs, as a list that can fail.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
-//! hook_default_region_gate`. It is the port of the script of the same name, whose output it gave
-//! byte for byte; that script is deleted, and the rule is this file's.
+//! The port of `scripts/lib/hook_default_region_gate.py`, whose docstring states the checks
+//! every push through `.githooks/pre-push` must run, the ones that stay hosted, and how the
+//! hook's text is read. Its output is that script's, byte for byte.
 //!
-//! # The rule
-//!
-//! The pre-push hook has two regions: everything above its policy boundary (`if [[
-//! "${WZ_PREPUSH_EXTENDED:-0}" != "1" ]]; then`) runs on every push, everything below only when
-//! `WZ_PREPUSH_EXTENDED=1` is set. `REQUIRED` names the checks an ordinary push must run, each with
-//! the seconds it was measured at and why, and `DEFERRED` the checks that stay hosted, each with
-//! its reason; both are printed on every run. Read over the hook's code lines, a
-//! backslash-continued command as one line, a comment and a message that only names a command as
-//! nothing: a required check missing from the default region is a finding, named as the shape this
-//! gate exists for when it appears only below the boundary; a default-region run of a deferred
-//! check is a stale deferral; `guarded_count_gate.py` runs above the boundary only with
-//! `--count-only` or `--cached-only`; a row that judges must keep its exit status (`|| true` makes
-//! it a report); and a hook with no boundary, or two, has not been graded. The table does not claim
-//! the listed checks are sufficient: an unlisted check is not deferred, and the round-fed reach
-//! gate still grades it in the extended sweep.
-//!
-//! # Differences from the script
+//! Deliberate differences:
 //!
 //! 1. A hook that cannot be read ends with `hook-default-region: FAIL -- cannot read
 //!    .githooks/pre-push: <why>`, as the script's does, but `<why>` is the corpus's sentence
@@ -191,7 +175,7 @@ const DEFERRED: &[Deferred] = &[
         needle: "scripts/wz-verify.sh prose_feature_gate",
         why: SELDOM,
         lane: Some("C0"),
-        runs: "prose_feature_gate.py",
+        runs: "prose_feature_gate",
     },
     Deferred {
         needle: "scripts/run-ci.sh --layer C0e",
@@ -215,10 +199,10 @@ const DEFERRED: &[Deferred] = &[
         needle: "scripts/wz-verify.sh build_evidence_lint",
         why: SELDOM,
         lane: Some("C0"),
-        runs: "build_evidence_lint.py",
+        runs: "build_evidence_lint",
     },
     Deferred {
-        needle: "scripts/wz-verify.sh hook_default_region_gate",
+        needle: "scripts/lib/hook_default_region_gate.py",
         why: "this gate grades the hook's TEXT, so only a change to the hook can move its \
               verdict; hosted Layer C0 runs it on every push (owner decision 2026-10-27)",
         lane: Some("C0"),
@@ -917,10 +901,6 @@ impl Gate for HookDefaultRegion {
         "scripts/lib/hook_default_region_gate.py"
     }
 
-    fn wired(&self) -> bool {
-        true
-    }
-
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -967,12 +947,6 @@ impl Gate for HookDefaultRegion {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
-        assert!(super::GATE.wired());
-        assert_eq!(super::GATE.name(), "hook_default_region_gate");
-    }
 
     fn holds(label: &str) {
         let row = rows().into_iter().find(|r| r.0 == label).unwrap();
