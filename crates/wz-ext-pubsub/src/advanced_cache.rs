@@ -835,6 +835,9 @@ impl CacheRows {
     }
 
     /// [`Self::withdraw`] in `table`.
+    // Out of line: a cache in the session's table and one in lent bytes withdraw through this one
+    // body.
+    #[inline(never)]
     fn withdraw_in(&self, table: &mut CacheTable, room: CacheRoom) {
         if let Some(reserved) = room.0 {
             self.queue.withdraw(table, reserved);

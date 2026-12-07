@@ -340,6 +340,9 @@ impl ChunkQueue {
     }
 
     /// Let every sample go and give the queue's chunk back: the cache's publisher is retracted.
+    // Out of line: a cache in the session's table and one in lent bytes are retracted through this
+    // one body.
+    #[inline(never)]
     pub(crate) fn retract(self, table: &mut CacheTable) {
         while self.evict_oldest(table) {}
         table.give(self.queue);
@@ -357,6 +360,9 @@ impl ChunkQueue {
     /// [`Overflow::EvictOldest`] when the free chunks and the queue's own would still be too few.
     /// Otherwise the queue's own oldest samples go until the chain is free: never another
     /// queue's.
+    // Out of line: a put's admission and a keep of a room that reserved nothing admit through this
+    // one body.
+    #[inline(never)]
     pub(crate) fn admit(
         &self,
         table: &mut CacheTable,
@@ -604,6 +610,8 @@ struct Stream {
 impl Stream {
     /// Write `from` here and move past it, across as many chunks as it takes: the chain was taken
     /// for the whole stream, so it ends where the stream does.
+    // Out of line: a sample's schema, payload and attachment are written through this one body.
+    #[inline(never)]
     fn put(&mut self, table: &mut CacheTable, mut from: &[u8]) {
         while !from.is_empty() {
             let Some(id) = self.at else {
@@ -766,6 +774,8 @@ impl<'t> ChainRun<'t> {
     }
 
     /// The run as a reply carries it: lent whole where it lies in one chunk, else walked.
+    // Out of line: an answer reads a sample's schema, payload and attachment through this one body.
+    #[inline(never)]
     pub(crate) fn as_run(&self) -> RunRef<'_> {
         match self.flat() {
             Some(bytes) => RunRef::Flat(bytes),
@@ -774,6 +784,8 @@ impl<'t> ChainRun<'t> {
     }
 
     /// Call `each` with each slice in order: one for a part that lies in one chunk.
+    // Out of line: a run is lent, tested for one chunk and walked through this one body.
+    #[inline(never)]
     pub(crate) fn each(&self, each: &mut dyn FnMut(&'t [u8])) {
         let (mut at, mut skip, mut left) = (Some(self.head), self.start, self.len);
         while left != 0 {

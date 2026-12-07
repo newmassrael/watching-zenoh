@@ -36,6 +36,8 @@ impl<'a> RunRef<'a> {
     pub const EMPTY: Self = Self::Flat(&[]);
 
     /// The bytes of the run.
+    // Out of line: every reader asks a run its length, most of them for several runs.
+    #[inline(never)]
     pub fn len(&self) -> usize {
         match self {
             Self::Flat(bytes) => bytes.len(),
