@@ -9798,45 +9798,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !face_ended(stands, established) {
             return;
         }
-        let Some(place) = self
+        if let Some(facts) = self
             .engine
             .transport
             .links
-            .place_mut(&mut self.session.faces, at)
-        else {
-            return;
-        };
-        let Some(facts) = place.face.up.facts.as_mut() else {
-            return;
-        };
-        facts.ended = true;
-        // The face's departure tells why: what the session was told its link ended for.
-        #[cfg(feature = "connectivity")]
-        if let Some(row) = facts.row.as_mut() {
-            row.cause = cause;
-            #[cfg(feature = "transport-closed-whole")]
-            {
-                row.closed_whole = closed_whole;
+            .face_mut(&mut self.session.faces, at)
+            .and_then(|face| face.up.facts.as_mut())
+        {
+            facts.ended = true;
+            // The face's departure tells why: what the session was told its link ended for.
+            #[cfg(feature = "connectivity")]
+            if let Some(row) = facts.row.as_mut() {
+                row.cause = cause;
+                #[cfg(feature = "transport-closed-whole")]
+                {
+                    row.closed_whole = closed_whole;
+                }
             }
+            #[cfg(not(feature = "connectivity"))]
+            let _ = cause;
+            #[cfg(not(feature = "transport-closed-whole"))]
+            let _ = closed_whole;
         }
-        #[cfg(not(feature = "transport-closed-whole"))]
-        let _ = closed_whole;
-        // The library's log tells each end of a link with its cause, the link named by its peer's
-        // locator where the build keeps the link's row; the record is kept, not handed on, here
-        // under the session's lock.
-        #[cfg(feature = "connectivity")]
-        match facts.row.as_ref() {
-            Some(row) => wz_session_core::diag_warn!(
-                target: wz_session_core::diag::LINK_TARGET,
-                "link to {} ended: {cause}",
-                row.dst_locator(&place.up.names)
-            ),
-            None => {
-                wz_session_core::diag_warn!(target: wz_session_core::diag::LINK_TARGET, "a link ended: {cause}")
-            }
-        }
-        #[cfg(not(feature = "connectivity"))]
-        wz_session_core::diag_warn!(target: wz_session_core::diag::LINK_TARGET, "a link ended: {cause}");
     }
 
     /// Tell the peer of every face whose link is up everything the session holds again, as a link
@@ -11768,10 +11751,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         told: wz_session_core::link::LinkCause,
         closed_whole: bool,
     ) {
-        #[cfg(not(feature = "connectivity"))]
-        let _ = told;
         #[cfg(not(feature = "transport-closed-whole"))]
         let _ = closed_whole;
+        // The library's log tells the end of each link that came up, with why it ended, the link
+        // named by its peer's locator where the build keeps the link's row. Every lost link's face
+        // comes here, whether or not a read saw its session end first; the record is kept, not
+        // handed on, under the session's lock.
+        if let Some(place) = self.transport.links.place_mut(&mut session.faces, at) {
+            #[cfg(feature = "connectivity")]
+            if let Some(facts) = place.face.up.facts.as_ref() {
+                // What the caller read off the link's session, else what the read that saw its
+                // session end told the row (`Core::end_closed_facts`).
+                let row = facts.row.as_ref();
+                let cause = match row {
+                    Some(row) if !told.is_stated() => row.cause,
+                    _ => told,
+                };
+                match row {
+                    Some(row) => wz_session_core::diag_warn!(
+                        target: wz_session_core::diag::LINK_TARGET,
+                        "link to {} ended: {cause}",
+                        row.dst_locator(&place.up.names)
+                    ),
+                    None => wz_session_core::diag_warn!(
+                        target: wz_session_core::diag::LINK_TARGET,
+                        "a link ended: {cause}"
+                    ),
+                }
+            }
+            #[cfg(not(feature = "connectivity"))]
+            if place.face.up.facts.is_some() {
+                wz_session_core::diag_warn!(
+                    target: wz_session_core::diag::LINK_TARGET,
+                    "a link ended: {told}"
+                );
+            }
+        }
         // The face is read before its facts go: what it was is what a watcher is told, its row
         // moved out of the facts, which go below, into the face's place, held untold there and
         // handed out once the session is let go of. Read whether or not the link's session was
