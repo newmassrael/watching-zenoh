@@ -72,7 +72,13 @@ fn face(peer: Zid, wire_whatami: u8) -> (Arc<SessionLinkActions>, Arc<RecordingL
 /// inbound neighbour is the source).
 fn declare_sub(keyexpr: &str) -> NetworkMessage {
     NetworkMessage::Declare(Box::new(
-        build_declare_subscriber(0, 0, Some(keyexpr)).expect("build declare"),
+        build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            0,
+            0,
+            Some(keyexpr),
+        )
+        .expect("build declare"),
     ))
 }
 

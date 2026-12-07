@@ -15670,9 +15670,17 @@ mod face_match_tests {
                         return;
                     }
                     let pushed = [
-                        build_declare_subscriber_reply_with_id(0, 1, "demo/example/**")
-                            .expect("the pushed subscriber encodes"),
-                        build_declare_final_reply(0),
+                        build_declare_subscriber_reply_with_id(
+                            wz_session_core::policy::DeclareQosExt::Stamped,
+                            0,
+                            1,
+                            "demo/example/**",
+                        )
+                        .expect("the pushed subscriber encodes"),
+                        build_declare_final_reply(
+                            wz_session_core::policy::DeclareQosExt::Stamped,
+                            0,
+                        ),
                     ];
                     for declare in pushed {
                         peer.send_network_message(

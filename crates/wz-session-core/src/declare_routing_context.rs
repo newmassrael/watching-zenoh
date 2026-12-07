@@ -78,7 +78,13 @@ mod tests {
     /// A sourced literal-keyexpr DeclareSubscriber (`id == 0`, the zenoh
     /// sourced-subscription sentinel; literal keyexpr via mapping id 0).
     fn declare_sub() -> DeclareOwned {
-        build_declare_subscriber(0, 0, Some("demo/sub")).expect("build declare sub")
+        build_declare_subscriber(
+            crate::policy::DeclareQosExt::Stamped,
+            0,
+            0,
+            Some("demo/sub"),
+        )
+        .expect("build declare sub")
     }
 
     /// A non-nodeid ext (id 0x1, Z64) to exercise chain coexistence — a
@@ -131,7 +137,7 @@ mod tests {
         // not silently take the rest of the chain with it.
         assert_eq!(d.extensions.as_option().map(|e| e.len()), Some(1));
         assert_eq!(
-            crate::declare_ext_qos::read_declare_qos(&d),
+            crate::declare_ext_qos::read_declare_qos(&d, crate::policy::DeclareQosExt::Stamped),
             crate::declare_ext_qos::QOS_DECLARE,
         );
         assert_eq!(
@@ -230,7 +236,13 @@ mod tests {
         use crate::declare_build::build_declare_subscriber;
         use wz_codecs_test_support::TestWire;
 
-        let mut d = build_declare_subscriber(0, 0, Some("demo/sub")).expect("build declare sub");
+        let mut d = build_declare_subscriber(
+            crate::policy::DeclareQosExt::Stamped,
+            0,
+            0,
+            Some("demo/sub"),
+        )
+        .expect("build declare sub");
         set_declare_source(&mut d, 7).unwrap();
         let mut expected = vec![
             0x9E, // Declare header: N_MID_DECLARE 0x1E | Z 0x80 (ext chain present)

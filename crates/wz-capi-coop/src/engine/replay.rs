@@ -1734,17 +1734,21 @@ impl InterestAnswer for MemberAnswer<'_, '_> {
     }
 
     fn keyexpr(&mut self, id: ExprId, key: &str) {
+        let form = self.answering.form.get();
         let asks = self.asked.keyexprs && self.answering.told.declares_keyexprs();
         // A keyexpr the wire cannot carry is answered with nothing, as it was announced.
         let carried = core::num::NonZero::new(id).filter(|&mapping_id| {
-            asks && self.asked.meets(key) && declare_kexpr(mapping_id, key).is_ok()
+            asks && self.asked.meets(key) && declare_kexpr(form, mapping_id, key).is_ok()
         });
         if let Some(mapping_id) = carried {
-            self.reply(MulticastReply::Declaration(DeclarationReply::Keyexpr {
-                interest_id: self.asked.id,
-                mapping_id,
-                keyexpr: key,
-            }));
+            self.reply(MulticastReply::Declaration(
+                DeclarationReply::Keyexpr {
+                    interest_id: self.asked.id,
+                    mapping_id,
+                    keyexpr: key,
+                },
+                form,
+            ));
         }
     }
 
@@ -1757,50 +1761,65 @@ impl InterestAnswer for MemberAnswer<'_, '_> {
             .answering
             .told
             .announced_id(what, met.id, met.origin)
-            .and_then(|announced| entity_reply(what, announced, met.key, self.asked.id));
+            .and_then(|announced| {
+                entity_reply(
+                    self.answering.form.get(),
+                    what,
+                    announced,
+                    met.key,
+                    self.asked.id,
+                )
+            });
         if let Some(reply) = reply {
             self.reply(reply);
         }
     }
 
     fn end(&mut self) {
-        self.reply(MulticastReply::Declaration(DeclarationReply::Final {
-            interest_id: self.asked.id,
-        }));
+        self.reply(MulticastReply::Declaration(
+            DeclarationReply::Final {
+                interest_id: self.asked.id,
+            },
+            self.answering.form.get(),
+        ));
     }
 }
 
 /// The answer to Interest `interest_id` that declares the entity a group is told as `what`, by
-/// `id` on `keyexpr`: `None` for a kind this build keeps no row of.
+/// `id` on `keyexpr`, written in `form`: `None` for a kind this build keeps no row of.
 #[cfg(feature = "group")]
 fn entity_reply(
+    form: wz_session_core::policy::DeclareQosExt,
     what: GroupDeclaration,
     id: u64,
     keyexpr: &str,
     interest_id: u64,
 ) -> Option<MulticastReply<'_>> {
     match what {
-        GroupDeclaration::Subscriber => {
-            Some(MulticastReply::Declaration(DeclarationReply::Subscriber {
+        GroupDeclaration::Subscriber => Some(MulticastReply::Declaration(
+            DeclarationReply::Subscriber {
                 interest_id,
                 subscriber_id: id,
                 keyexpr,
-            }))
-        }
+            },
+            form,
+        )),
         #[cfg(feature = "queryable")]
-        GroupDeclaration::Queryable { complete } => {
-            Some(MulticastReply::Declaration(DeclarationReply::Queryable {
+        GroupDeclaration::Queryable { complete } => Some(MulticastReply::Declaration(
+            DeclarationReply::Queryable {
                 interest_id,
                 queryable_id: id,
                 keyexpr,
                 complete,
-            }))
-        }
+            },
+            form,
+        )),
         #[cfg(feature = "liveliness")]
         GroupDeclaration::Token => Some(MulticastReply::Token {
             token_id: id,
             keyexpr,
             interest_id,
+            form,
         }),
         #[cfg(not(all(feature = "queryable", feature = "liveliness")))]
         _ => None,
@@ -3457,7 +3476,10 @@ mod tests {
                 tables,
                 &asked,
                 FaceLink::UNNAMED,
-                &MulticastReplySink::new(&link_written),
+                &MulticastReplySink::new(
+                    &link_written,
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                ),
             );
             let member_written = Written::default();
             let asked = MemberAsk {
@@ -3474,6 +3496,9 @@ mod tests {
                 super::super::group::Answering {
                     row: 0,
                     told: GroupDeclarations::Entities,
+                    form: wz_session_core::declare_ext_qos::DeclareForm::of(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                    ),
                 },
                 &member_written,
             ));
@@ -3491,12 +3516,15 @@ mod tests {
     #[cfg(all(feature = "group", not(wz_on_use)))]
     fn answer_line(reply: MulticastReply<'_>) -> alloc::string::String {
         match reply {
-            MulticastReply::Declaration(DeclarationReply::Subscriber {
-                interest_id,
-                subscriber_id,
-                keyexpr,
-            }) => alloc::format!("subscriber {subscriber_id} {keyexpr} {interest_id}"),
-            MulticastReply::Declaration(DeclarationReply::Final { interest_id }) => {
+            MulticastReply::Declaration(
+                DeclarationReply::Subscriber {
+                    interest_id,
+                    subscriber_id,
+                    keyexpr,
+                },
+                _,
+            ) => alloc::format!("subscriber {subscriber_id} {keyexpr} {interest_id}"),
+            MulticastReply::Declaration(DeclarationReply::Final { interest_id }, _) => {
                 alloc::format!("final {interest_id}")
             }
             _ => alloc::string::String::from("other"),
@@ -3563,6 +3591,9 @@ mod tests {
             let answering = super::super::group::Answering {
                 row: 0,
                 told: GroupDeclarations::Entities,
+                form: wz_session_core::declare_ext_qos::DeclareForm::of(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                ),
             };
             let key = String::from("demo/*");
             let asked = MemberAsk {

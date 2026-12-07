@@ -115,8 +115,13 @@ fn a_put_on_a_joined_link_is_routed_as_the_primary_faces() {
     });
     client.fact_peer_whatami(|s| *s = Some(0b10));
     fwd.register(FaceId(1), &client);
-    let subscribe = wz_session_core::declare_build::build_declare_subscriber(1, 0, Some("demo/**"))
-        .expect("declare");
+    let subscribe = wz_session_core::declare_build::build_declare_subscriber(
+        wz_session_core::policy::DeclareQosExt::Stamped,
+        1,
+        0,
+        Some("demo/**"),
+    )
+    .expect("declare");
     deliver(
         &fwd,
         FaceId(1),

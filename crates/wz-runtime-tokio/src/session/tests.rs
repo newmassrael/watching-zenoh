@@ -9222,7 +9222,10 @@ fn peer_ends_initial_declarations(session: &TokioSession) {
     use wz_session_core::extbound::INITIAL_INTEREST_ID;
     use wz_session_core::network_message::NetworkMessage;
     let messages = [NetworkMessage::Declare(Box::new(
-        build_declare_final_reply(INITIAL_INTEREST_ID),
+        build_declare_final_reply(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            INITIAL_INTEREST_ID,
+        ),
     ))];
     session
         .observer()
@@ -10191,11 +10194,16 @@ fn a_token_row_outlives_what_its_link_was_told_of_it() {
         .announce_token_row(&row, 0, None)
         .expect("the test link takes the declaration");
     assert_eq!(driver.frame_count(), 1, "one declaration for the row");
-    let declared = build_declare_token(7, /*mapping_id=*/ 0, Some("liveliness/row"))
-        .unwrap()
-        .try_as_borrowed()
-        .expect("test: <=N exts by construction")
-        .encode_to_vec();
+    let declared = build_declare_token(
+        wz_session_core::policy::DeclareQosExt::Stamped,
+        7,
+        /*mapping_id=*/ 0,
+        Some("liveliness/row"),
+    )
+    .unwrap()
+    .try_as_borrowed()
+    .expect("test: <=N exts by construction")
+    .encode_to_vec();
     assert!(
         driver
             .frame_bytes(0)
@@ -10205,7 +10213,7 @@ fn a_token_row_outlives_what_its_link_was_told_of_it() {
     );
     drop(told);
     assert_eq!(driver.frame_count(), 2, "the announcement's drop retracts");
-    let retracted = build_undeclare_token(7)
+    let retracted = build_undeclare_token(wz_session_core::policy::DeclareQosExt::Stamped, 7)
         .try_as_borrowed()
         .expect("test: <=N exts by construction")
         .encode_to_vec();
@@ -10937,11 +10945,16 @@ fn subscribers_under_one_aggregate_put_one_declaration_on_the_wire() {
         1,
         "the first subscriber declares the aggregate"
     );
-    let wanted = build_declare_subscriber(first.id().as_u64(), 0, Some("home/**"))
-        .unwrap()
-        .try_as_borrowed()
-        .expect("test: <=N exts by construction")
-        .encode_to_vec();
+    let wanted = build_declare_subscriber(
+        wz_session_core::policy::DeclareQosExt::Stamped,
+        first.id().as_u64(),
+        0,
+        Some("home/**"),
+    )
+    .unwrap()
+    .try_as_borrowed()
+    .expect("test: <=N exts by construction")
+    .encode_to_vec();
     assert!(
         driver
             .frame_bytes(0)
@@ -10980,11 +10993,16 @@ fn subscribers_under_one_aggregate_put_one_declaration_on_the_wire() {
         2,
         "a key no aggregate includes is declared itself"
     );
-    let wanted = build_declare_subscriber(outside.id().as_u64(), 0, Some("garden/soil"))
-        .unwrap()
-        .try_as_borrowed()
-        .expect("test: <=N exts by construction")
-        .encode_to_vec();
+    let wanted = build_declare_subscriber(
+        wz_session_core::policy::DeclareQosExt::Stamped,
+        outside.id().as_u64(),
+        0,
+        Some("garden/soil"),
+    )
+    .unwrap()
+    .try_as_borrowed()
+    .expect("test: <=N exts by construction")
+    .encode_to_vec();
     assert!(driver
         .frame_bytes(1)
         .windows(wanted.len())
@@ -11005,10 +11023,11 @@ fn subscribers_under_one_aggregate_put_one_declaration_on_the_wire() {
         3,
         "the last subscriber under it retracts it"
     );
-    let wanted = build_undeclare_subscriber(first_id)
-        .try_as_borrowed()
-        .expect("test: <=N exts by construction")
-        .encode_to_vec();
+    let wanted =
+        build_undeclare_subscriber(wz_session_core::policy::DeclareQosExt::Stamped, first_id)
+            .try_as_borrowed()
+            .expect("test: <=N exts by construction")
+            .encode_to_vec();
     assert!(
         driver
             .frame_bytes(2)
@@ -12038,9 +12057,15 @@ fn a_token_retraction_names_its_key_only_when_the_declaring_abi_asks() {
         assert_eq!(driver.frame_count(), before + 1, "one retraction frame");
         let frame = driver.frame_bytes(before);
         let declare = if names_the_key {
-            build_undeclare_token_on_wire(id, 7, "").expect("alloc carrier")
+            build_undeclare_token_on_wire(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+                7,
+                "",
+            )
+            .expect("alloc carrier")
         } else {
-            build_undeclare_token(id)
+            build_undeclare_token(wz_session_core::policy::DeclareQosExt::Stamped, id)
         };
         let expected = declare
             .try_as_borrowed()
@@ -12096,9 +12121,14 @@ fn a_subscriber_retraction_names_its_key_only_when_the_declaring_abi_asks() {
         assert_eq!(driver.frame_count(), before + 1, "one retraction frame");
         let frame = driver.frame_bytes(before);
         let declare = match &named {
-            Some(key) => build_undeclare_subscriber_on_wire(id, key.mapping_id, &key.suffix)
-                .expect("alloc carrier"),
-            None => build_undeclare_subscriber(id),
+            Some(key) => build_undeclare_subscriber_on_wire(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+                key.mapping_id,
+                &key.suffix,
+            )
+            .expect("alloc carrier"),
+            None => build_undeclare_subscriber(wz_session_core::policy::DeclareQosExt::Stamped, id),
         };
         let expected = declare
             .try_as_borrowed()
@@ -12149,9 +12179,14 @@ fn a_queryable_retraction_names_its_key_only_when_the_declaring_abi_asks() {
         assert_eq!(driver.frame_count(), before + 1, "one retraction frame");
         let frame = driver.frame_bytes(before);
         let declare = match &named {
-            Some(key) => build_undeclare_queryable_on_wire(id, key.mapping_id, &key.suffix)
-                .expect("alloc carrier"),
-            None => build_undeclare_queryable(id),
+            Some(key) => build_undeclare_queryable_on_wire(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+                key.mapping_id,
+                &key.suffix,
+            )
+            .expect("alloc carrier"),
+            None => build_undeclare_queryable(wz_session_core::policy::DeclareQosExt::Stamped, id),
         };
         let expected = declare
             .try_as_borrowed()
@@ -13013,11 +13048,16 @@ fn declare_token_wire_frame_contains_decl_token_bytes() {
         .expect("hardcoded canonical literal keyexpr");
 
     // The session's first token id is 1 (0 is a router's).
-    let expected = build_declare_token(1, /*mapping_id=*/ 0, Some("liveliness/devA"))
-        .unwrap()
-        .try_as_borrowed()
-        .expect("test: <=N exts by construction")
-        .encode_to_vec();
+    let expected = build_declare_token(
+        wz_session_core::policy::DeclareQosExt::Stamped,
+        1,
+        /*mapping_id=*/ 0,
+        Some("liveliness/devA"),
+    )
+    .unwrap()
+    .try_as_borrowed()
+    .expect("test: <=N exts by construction")
+    .encode_to_vec();
     let frame = driver.frame_bytes(0);
     assert!(
         frame.windows(expected.len()).any(|w| w == expected),
@@ -13078,7 +13118,7 @@ fn liveliness_token_drop_wire_frame_contains_undecl_token_bytes() {
             .expect("hardcoded canonical literal keyexpr");
         // Token id 1 was just allocated; drop will retract it.
     }
-    let expected = build_undeclare_token(1)
+    let expected = build_undeclare_token(wz_session_core::policy::DeclareQosExt::Stamped, 1)
         .try_as_borrowed()
         .expect("test: <=N exts by construction")
         .encode_to_vec();
@@ -13391,6 +13431,7 @@ fn declare_token_aliased_wire_frame_uses_alias_form() {
         "aliased declare emits exactly one Declare(DeclToken) frame",
     );
     let expected = build_declare_token(
+        wz_session_core::policy::DeclareQosExt::Stamped,
         /*token_id=*/ 1,
         /*mapping_id=*/ 7,
         Some("/sensor"),

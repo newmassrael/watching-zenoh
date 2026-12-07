@@ -1109,6 +1109,50 @@ impl Default for WriteFilterScope {
     }
 }
 
+/// `declare-qos-ext`: How a session's Declares state their QoS. `stamped` is upstream's:
+/// every Declare the session writes carries the QoS extension of a declaration, control
+/// priority and blocking, and a Declare that arrives without one is read at the default
+/// QoS. `implied`, as zenoh-pico, writes no QoS extension on a Declare, so its bytes are
+/// zenoh-pico's, and a Declare that arrives without one is read as a declaration's QoS, as
+/// zenoh-pico sends its own. Either way the session sends its own Declares at control
+/// priority and blocking.
+/// Upstream: Makes each Declare with the QoS of a declaration, control priority and
+/// blocking, which its codec writes as the QoS extension because it is not the default
+/// (`commons/zenoh-codec/src/network/declare.rs` @
+/// `if ext_qos != &declare::ext::QoSType::DEFAULT {`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclareQosExt {
+    /// `stamped`.
+    Stamped,
+    /// `implied`.
+    Implied,
+}
+
+impl DeclareQosExt {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Stamped => "stamped",
+            Self::Implied => "implied",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["stamped", "implied"];
+    const ALL: [Self; 2] = [Self::Stamped, Self::Implied];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_DECLARE_QOS_EXT");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Stamped)
+    }
+}
+
+impl Default for DeclareQosExt {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
 /// that implementation's own behaviour ([`SessionPolicy::of_original`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1151,6 +1195,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("listen-in-background", Original::Zenoh, "on"),
     ("accept-pending-close", Original::ZenohC, "on"),
     ("accept-pending-close", Original::Zenoh, "on"),
+    ("declare-qos-ext", Original::ZenohPico, "implied"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -1422,6 +1467,11 @@ pub struct SessionPolicy {
     /// `_z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);`) and
     /// checks canon form only where its view of a key is made.
     outbound_key_canon: OutboundKeyCanonBound,
+    /// `declare-qos-ext`. Upstream: Makes each Declare with the QoS of a declaration,
+    /// control priority and blocking, which its codec writes as the QoS extension because
+    /// it is not the default (`commons/zenoh-codec/src/network/declare.rs` @
+    /// `if ext_qos != &declare::ext::QoSType::DEFAULT {`).
+    declare_qos_ext: DeclareQosExtBound,
 }
 
 impl SessionPolicy {
@@ -1489,6 +1539,7 @@ impl SessionPolicy {
             handshake_regions: Bound::build_default(),
             ext_body_rules: Bound::build_default(),
             outbound_key_canon: Bound::build_default(),
+            declare_qos_ext: Bound::build_default(),
         }
     }
 
@@ -1512,6 +1563,7 @@ impl SessionPolicy {
             interest_answer: Bound::inside(InterestAnswer::of_original(original)),
             listen_in_background: Bound::inside(ListenInBackground::of_original(original)),
             accept_pending_close: Bound::inside(AcceptPendingClose::of_original(original)),
+            declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -2350,6 +2402,20 @@ impl SessionPolicy {
         value: OutboundKeyCanon,
     ) -> Result<(), OutsideDomain<OutboundKeyCanon>> {
         self.outbound_key_canon = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `declare-qos-ext` as this snapshot holds it.
+    pub const fn declare_qos_ext(&self) -> DeclareQosExt {
+        self.declare_qos_ext.get()
+    }
+
+    /// Selects `declare-qos-ext`, when the build's domain holds `value`.
+    pub fn select_declare_qos_ext(
+        &mut self,
+        value: DeclareQosExt,
+    ) -> Result<(), OutsideDomain<DeclareQosExt>> {
+        self.declare_qos_ext = Bound::select(value)?;
         Ok(())
     }
 }
@@ -8146,6 +8212,78 @@ impl PolicyField for OutboundKeyCanon {
     }
 }
 
+/// How `declare-qos-ext` is held: in no byte when its domain is one value.
+type DeclareQosExtBound = Bound<DeclareQosExt, { DeclareQosExt::HELD }>;
+
+impl PolicyValue for DeclareQosExt {
+    const POLICY: &'static str = "declare-qos-ext";
+    const ALL: &'static [Self] = &[Self::Stamped, Self::Implied];
+    const IDS: &'static [&'static str] = &["stamped", "implied"];
+    const NAMES: &'static str = "declare-qos-ext\0stamped\0implied";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_STAMPED"),
+            option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Stamped,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl DeclareQosExt {
+    /// Whether the build's environment states `declare-qos-ext` (`WZ_POLICY_DECLARE_QOS_EXT`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_DECLARE_QOS_EXT").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::Implied,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+}
+
+const _: () = assert!(
+    DeclareQosExt::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<DeclareQosExt>(DeclareQosExt::DEFAULT as usize),
+    "the default of declare-qos-ext is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for DeclareQosExt {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_declare_qos_ext(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.declare_qos_ext.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
 const CARRIED: [bool; 25] = [
@@ -8192,7 +8330,7 @@ const fn count_set(flags: &[bool]) -> usize {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 35 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 36 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -8282,6 +8420,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<ExtBodyRules>(),
     #[cfg(feature = "carries-outbound-key-canon")]
     PolicyEntry::of::<OutboundKeyCanon>(),
+    PolicyEntry::of::<DeclareQosExt>(),
 ];
 
 /// The profile `standard`: Every policy at upstream's behaviour, stated explicitly, so a
@@ -8376,11 +8515,12 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("ext-body-rules", "off"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "off"),
+        Statement::new("declare-qos-ext", "stamped"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 35 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 36 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -8477,11 +8617,12 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("ext-body-rules", "off"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "off"),
+        Statement::new("declare-qos-ext", "stamped"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 35 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 36 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -8574,11 +8715,12 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("ext-body-rules", "on"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "on"),
+        Statement::new("declare-qos-ext", "stamped"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 35 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 36 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

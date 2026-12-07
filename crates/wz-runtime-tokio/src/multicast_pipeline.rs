@@ -783,7 +783,11 @@ impl Link {
         use wz_session_core::multicast_tx::multicast_tx_frames;
         let item = self.namespaced(item)?;
         // A message no owned framing carries (an undecoded body) reaches no lane.
-        let Some(message) = wz_session_core::owned_send::with_send(&item, |m| m.outbound) else {
+        let Some(message) = wz_session_core::owned_send::with_send(
+            &item,
+            self.params.policy.declare_qos_ext(),
+            |m| m.outbound,
+        ) else {
             return Ok(None);
         };
         let datagrams = multicast_tx_frames(&item, &self.params);
@@ -817,17 +821,21 @@ impl Link {
         use wz_session_core::tx_deadline::PushOutcome;
         // Framed as a link frames its owned sends. A message no owned framing carries (an
         // undecoded body) is refused as a body its codec refuses is.
-        wz_session_core::owned_send::with_send(item, |message| {
-            let outcome =
-                send(&self.tx, message.outbound, message.body).unwrap_or(PushOutcome::Pushed);
-            #[cfg(feature = "transport-stats")]
-            self.count(
-                self.tx.conduit_of(message.outbound.conduit.priority),
-                &message.count,
-                outcome,
-            );
-            outcome
-        })
+        wz_session_core::owned_send::with_send(
+            item,
+            self.params.policy.declare_qos_ext(),
+            |message| {
+                let outcome =
+                    send(&self.tx, message.outbound, message.body).unwrap_or(PushOutcome::Pushed);
+                #[cfg(feature = "transport-stats")]
+                self.count(
+                    self.tx.conduit_of(message.outbound.conduit.priority),
+                    &message.count,
+                    outcome,
+                );
+                outcome
+            },
+        )
         .unwrap_or(PushOutcome::Refused(
             sce_forge_runtime::codec::CodecError::UndeclaredEnumValue,
         ))

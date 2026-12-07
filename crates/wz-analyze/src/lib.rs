@@ -7523,12 +7523,16 @@ mod tests {
     /// wz emits rather than what a fixture author believed the layout to be.
     #[test]
     fn a_declared_subscriber_and_the_traffic_nobody_asked_for_both_reach_the_cli() {
-        let declare =
-            wz_session_core::declare_build::build_declare_subscriber(1, 0, Some("demo/**"))
-                .expect("the production builder")
-                .try_as_borrowed()
-                .expect("re-borrow")
-                .encode_to_vec();
+        let declare = wz_session_core::declare_build::build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("demo/**"),
+        )
+        .expect("the production builder")
+        .try_as_borrowed()
+        .expect("re-borrow")
+        .encode_to_vec();
         let put = |key: &str, payload: &[u8]| {
             wz_codecs::lent::Push {
                 header: wz_codecs::lent::Push::default().header
@@ -7661,19 +7665,26 @@ mod tests {
         };
         let reply = |id: u64, ke: &str| {
             frame_carrying(
-                &wz_session_core::declare_build::build_declare_subscriber_reply(id, ke)
-                    .expect("the production reply builder")
-                    .try_as_borrowed()
-                    .expect("re-borrow")
-                    .encode_to_vec(),
+                &wz_session_core::declare_build::build_declare_subscriber_reply(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    ke,
+                )
+                .expect("the production reply builder")
+                .try_as_borrowed()
+                .expect("re-borrow")
+                .encode_to_vec(),
             )
         };
         let closed = |id: u64| {
             frame_carrying(
-                &wz_session_core::declare_build::build_declare_final_reply(id)
-                    .try_as_borrowed()
-                    .expect("re-borrow")
-                    .encode_to_vec(),
+                &wz_session_core::declare_build::build_declare_final_reply(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                )
+                .try_as_borrowed()
+                .expect("re-borrow")
+                .encode_to_vec(),
             )
         };
         let packets = [

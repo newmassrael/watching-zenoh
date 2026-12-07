@@ -3702,8 +3702,13 @@ mod tests {
     ))]
     fn ns_decl_sub(keyexpr: &str, id: u64) -> crate::network_message::NetworkMessage {
         crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_declare_subscriber(id, 0, Some(keyexpr))
-                .expect("the subscriber builds"),
+            crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+                0,
+                Some(keyexpr),
+            )
+            .expect("the subscriber builds"),
         ))
     }
 
@@ -3719,7 +3724,10 @@ mod tests {
     ))]
     fn ns_undecl_sub(id: u64) -> crate::network_message::NetworkMessage {
         crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_undeclare_subscriber(id),
+            crate::declare_build::build_undeclare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+            ),
         ))
     }
 
@@ -5672,7 +5680,10 @@ mod tests {
             &mut d,
             SRC_A,
             &[
-                NetworkMessage::Declare(Box::new(build_declare_kexpr(5, "demo/keyexpr").unwrap())),
+                NetworkMessage::Declare(Box::new(
+                    build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 5, "demo/keyexpr")
+                        .unwrap(),
+                )),
                 NetworkMessage::Push(Box::new(build_push_aliased(5, None, b"payload").unwrap())),
             ],
         );
@@ -5743,8 +5754,13 @@ mod tests {
         assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
         let mut named = |src, key: &str| -> Vec<Option<String>> {
             let messages = [
-                NetworkMessage::Declare(Box::new(build_declare_kexpr(2, key).unwrap())),
-                NetworkMessage::Declare(Box::new(build_declare_queryable(3, 2, None).unwrap())),
+                NetworkMessage::Declare(Box::new(
+                    build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 2, key).unwrap(),
+                )),
+                NetworkMessage::Declare(Box::new(
+                    build_declare_queryable(crate::policy::DeclareQosExt::Stamped, 3, 2, None)
+                        .unwrap(),
+                )),
                 NetworkMessage::Request(Box::new(
                     build_request_query(
                         1,
@@ -5801,7 +5817,8 @@ mod tests {
             &mut d,
             SRC_A,
             &[NetworkMessage::Declare(Box::new(
-                build_declare_kexpr(5, "demo/keyexpr").unwrap(),
+                build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 5, "demo/keyexpr")
+                    .unwrap(),
             ))],
         );
         assert!(d.close_by_src(SRC_A), "peer A must evict");
@@ -5848,7 +5865,12 @@ mod tests {
         let mut fill = vec![];
         for id in 1..=MAX_ALIASES_PER_PEER as crate::wire_id::ExprId {
             fill.push(NetworkMessage::Declare(Box::new(
-                build_declare_kexpr(id, &format!("demo/{id}")).unwrap(),
+                build_declare_kexpr(
+                    crate::policy::DeclareQosExt::Stamped,
+                    id,
+                    &format!("demo/{id}"),
+                )
+                .unwrap(),
             )));
         }
         let _ = lent_from(&mut d, SRC_A, &fill);
@@ -5861,7 +5883,12 @@ mod tests {
             SRC_A,
             &[
                 NetworkMessage::Declare(Box::new(
-                    build_declare_kexpr(over, "demo/overflow").unwrap(),
+                    build_declare_kexpr(
+                        crate::policy::DeclareQosExt::Stamped,
+                        over,
+                        "demo/overflow",
+                    )
+                    .unwrap(),
                 )),
                 NetworkMessage::Push(Box::new(build_push_aliased(over, None, b"x").unwrap())),
                 NetworkMessage::Push(Box::new(build_push_aliased(1, None, b"x").unwrap())),
@@ -5972,8 +5999,13 @@ mod tests {
     ))]
     fn decl_sub_literal(id: u64, ke: &str) -> crate::network_message::NetworkMessage {
         crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_declare_subscriber(id, 0, Some(ke))
-                .expect("the subscriber builds"),
+            crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+                0,
+                Some(ke),
+            )
+            .expect("the subscriber builds"),
         ))
     }
 
@@ -5992,8 +6024,13 @@ mod tests {
         suffix: Option<&str>,
     ) -> crate::network_message::NetworkMessage {
         crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_declare_subscriber(id, alias_id, suffix)
-                .expect("the subscriber builds"),
+            crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+                alias_id,
+                suffix,
+            )
+            .expect("the subscriber builds"),
         ))
     }
 
@@ -6007,7 +6044,10 @@ mod tests {
     ))]
     fn undecl_sub(id: u64) -> crate::network_message::NetworkMessage {
         crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_undeclare_subscriber(id),
+            crate::declare_build::build_undeclare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+            ),
         ))
     }
 
@@ -6069,7 +6109,8 @@ mod tests {
             SRC_A,
             alloc::vec![
                 crate::network_message::NetworkMessage::Declare(Box::new(
-                    build_declare_kexpr(7, "demo/data").unwrap(),
+                    build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 7, "demo/data")
+                        .unwrap(),
                 )),
                 decl_sub_aliased(3, 7, None),
             ],
@@ -6158,7 +6199,8 @@ mod tests {
             SRC_A,
             alloc::vec![
                 crate::network_message::NetworkMessage::Declare(Box::new(
-                    build_declare_kexpr(7, "demo/aliased").unwrap(),
+                    build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 7, "demo/aliased")
+                        .unwrap(),
                 )),
                 decl_sub_literal(3, "demo/data"),
             ],
@@ -6404,11 +6446,16 @@ mod tests {
         }
         let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let mut member = crate::multicast_member_scope::MemberTags::new().admit();
-        let wire = crate::declare_build::build_declare_subscriber(2, 0, Some("demo/mc/a"))
-            .expect("the subscriber builds")
-            .try_as_borrowed()
-            .expect("a view")
-            .encode_to_vec();
+        let wire = crate::declare_build::build_declare_subscriber(
+            crate::policy::DeclareQosExt::Stamped,
+            2,
+            0,
+            Some("demo/mc/a"),
+        )
+        .expect("the subscriber builds")
+        .try_as_borrowed()
+        .expect("a view")
+        .encode_to_vec();
         let declare = wz_codecs::declare::DeclareView::decode(
             &mut sce_forge_runtime::codec::SceCursor::new(&wire),
         )

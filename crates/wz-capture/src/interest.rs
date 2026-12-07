@@ -1505,11 +1505,16 @@ mod tests {
     }
 
     fn declare_sub(id: u64, keyexpr: &str) -> Vec<u8> {
-        declare_build::build_declare_subscriber(id, 0, Some(keyexpr))
-            .expect("the production builder must build a subscriber")
-            .try_as_borrowed()
-            .expect("and it must re-borrow")
-            .encode_to_vec()
+        declare_build::build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            id,
+            0,
+            Some(keyexpr),
+        )
+        .expect("the production builder must build a subscriber")
+        .try_as_borrowed()
+        .expect("and it must re-borrow")
+        .encode_to_vec()
     }
 
     fn declare_sub_aliased(
@@ -1517,34 +1522,52 @@ mod tests {
         mapping: wz_session_core::wire_id::ExprId,
         suffix: Option<&str>,
     ) -> Vec<u8> {
-        declare_build::build_declare_subscriber(id, mapping, suffix)
-            .expect("the production builder must build a subscriber")
-            .try_as_borrowed()
-            .expect("and it must re-borrow")
-            .encode_to_vec()
+        declare_build::build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            id,
+            mapping,
+            suffix,
+        )
+        .expect("the production builder must build a subscriber")
+        .try_as_borrowed()
+        .expect("and it must re-borrow")
+        .encode_to_vec()
     }
 
     fn declare_qbl(id: u64, keyexpr: &str) -> Vec<u8> {
-        declare_build::build_declare_queryable(id, 0, Some(keyexpr))
-            .expect("the production builder must build a queryable")
-            .try_as_borrowed()
-            .expect("and it must re-borrow")
-            .encode_to_vec()
+        declare_build::build_declare_queryable(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            id,
+            0,
+            Some(keyexpr),
+        )
+        .expect("the production builder must build a queryable")
+        .try_as_borrowed()
+        .expect("and it must re-borrow")
+        .encode_to_vec()
     }
 
     fn declare_token(id: u64, keyexpr: &str) -> Vec<u8> {
-        declare_build::build_declare_token(id, 0, Some(keyexpr))
-            .expect("the production builder must build a token")
-            .try_as_borrowed()
-            .expect("and it must re-borrow")
-            .encode_to_vec()
+        declare_build::build_declare_token(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            id,
+            0,
+            Some(keyexpr),
+        )
+        .expect("the production builder must build a token")
+        .try_as_borrowed()
+        .expect("and it must re-borrow")
+        .encode_to_vec()
     }
 
     fn undeclare_sub(id: u64) -> Vec<u8> {
-        declare_build::build_undeclare_subscriber(id)
-            .try_as_borrowed()
-            .expect("re-borrow")
-            .encode_to_vec()
+        declare_build::build_undeclare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            id,
+        )
+        .try_as_borrowed()
+        .expect("re-borrow")
+        .encode_to_vec()
     }
 
     /// Gated on the union of its CONSUMERS' cfgs rather than silenced with
@@ -1552,11 +1575,15 @@ mod tests {
     /// which needs a matcher to assert coverage.
     #[cfg(feature = "filter-wildcards")]
     fn declare_kexpr(id: wz_session_core::wire_id::ExprId, suffix: &str) -> Vec<u8> {
-        declare_build::build_declare_kexpr(id, suffix)
-            .expect("the production builder must build a kexpr binding")
-            .try_as_borrowed()
-            .expect("and it must re-borrow")
-            .encode_to_vec()
+        declare_build::build_declare_kexpr(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            id,
+            suffix,
+        )
+        .expect("the production builder must build a kexpr binding")
+        .try_as_borrowed()
+        .expect("and it must re-borrow")
+        .encode_to_vec()
     }
 
     /// R311y869 — THE DEFECT, end to end. A subscriber declaring the ordinary
@@ -2102,8 +2129,13 @@ mod tests {
     /// the spec, so this fixture and the parser it drives cannot disagree about
     /// which bit it is.
     fn declare_sub_solicited(id: u64, keyexpr: &str, interest_id: u64) -> Vec<u8> {
-        let mut declare = declare_build::build_declare_subscriber(id, 0, Some(keyexpr))
-            .expect("the production builder must build a subscriber");
+        let mut declare = declare_build::build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            id,
+            0,
+            Some(keyexpr),
+        )
+        .expect("the production builder must build a subscriber");
         declare.header |= 0x20;
         declare.interest_id = Some(interest_id).into();
         let borrowed = declare.try_as_borrowed().expect("and it must re-borrow");
@@ -2118,18 +2150,25 @@ mod tests {
     }
 
     fn sub_reply(interest_id: u64, keyexpr: &str) -> Vec<u8> {
-        declare_build::build_declare_subscriber_reply(interest_id, keyexpr)
-            .expect("the production reply builder")
-            .try_as_borrowed()
-            .expect("re-borrow")
-            .encode_to_vec()
+        declare_build::build_declare_subscriber_reply(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            interest_id,
+            keyexpr,
+        )
+        .expect("the production reply builder")
+        .try_as_borrowed()
+        .expect("re-borrow")
+        .encode_to_vec()
     }
 
     fn final_reply(interest_id: u64) -> Vec<u8> {
-        declare_build::build_declare_final_reply(interest_id)
-            .try_as_borrowed()
-            .expect("re-borrow")
-            .encode_to_vec()
+        declare_build::build_declare_final_reply(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            interest_id,
+        )
+        .try_as_borrowed()
+        .expect("re-borrow")
+        .encode_to_vec()
     }
 
     /// R311y870 — THE PAIR, and the assertion that the correlation crosses the
@@ -2475,6 +2514,7 @@ mod tests {
 
     fn qbl_reply(interest_id: u64, keyexpr: &str) -> Vec<u8> {
         declare_build::build_declare_queryable_reply(
+            wz_session_core::policy::DeclareQosExt::Stamped,
             interest_id,
             keyexpr,
             wz_session_core::queryable_info::QueryableInfo::DEFAULT,
@@ -2719,11 +2759,15 @@ mod tests {
         );
         let mut receiver_mapped = sender_mapped.clone();
         receiver_mapped[2] &= !0x40;
-        let bound_by_the_receiver = declare_build::build_declare_kexpr(7, "demo")
-            .expect("the production builder must build a kexpr binding")
-            .try_as_borrowed()
-            .expect("and it must re-borrow")
-            .encode_to_vec();
+        let bound_by_the_receiver = declare_build::build_declare_kexpr(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            7,
+            "demo",
+        )
+        .expect("the production builder must build a kexpr binding")
+        .try_as_borrowed()
+        .expect("and it must re-borrow")
+        .encode_to_vec();
 
         for (ask, want_key, want_unresolved) in [
             (&receiver_mapped, Some("demo/tail"), None),
@@ -2792,8 +2836,13 @@ mod tests {
             // Alias 9, never bound by a `DeclKexpr`, cited as an answer the
             // way `declare_sub_solicited` cites one.
             (false, {
-                let mut declare = declare_build::build_declare_subscriber(0, 9, Some("tail"))
-                    .expect("the production builder must build a subscriber");
+                let mut declare = declare_build::build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    0,
+                    9,
+                    Some("tail"),
+                )
+                .expect("the production builder must build a subscriber");
                 declare.header |= 0x20;
                 declare.interest_id = Some(15).into();
                 let view = declare.try_as_borrowed().expect("re-borrow");
@@ -2846,12 +2895,16 @@ mod no_wildcard_tests {
     /// without saying so.
     #[test]
     fn a_wildcard_this_build_cannot_evaluate_is_undecidable_rather_than_silent() {
-        let declare =
-            wz_session_core::declare_build::build_declare_subscriber(1, 0, Some("robot/**"))
-                .expect("the production builder")
-                .try_as_borrowed()
-                .expect("re-borrow")
-                .encode_to_vec();
+        let declare = wz_session_core::declare_build::build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("robot/**"),
+        )
+        .expect("the production builder")
+        .try_as_borrowed()
+        .expect("re-borrow")
+        .encode_to_vec();
         let mut d = Dissection::new();
         let unit = frame_carrying(&declare);
         d.push_packet(
@@ -2910,11 +2963,15 @@ mod no_wildcard_tests {
         .try_as_borrowed()
         .expect("re-borrow")
         .encode_to_vec();
-        let reply = wz_session_core::declare_build::build_declare_subscriber_reply(21, "demo/a")
-            .expect("the production reply builder")
-            .try_as_borrowed()
-            .expect("re-borrow")
-            .encode_to_vec();
+        let reply = wz_session_core::declare_build::build_declare_subscriber_reply(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            21,
+            "demo/a",
+        )
+        .expect("the production reply builder")
+        .try_as_borrowed()
+        .expect("re-borrow")
+        .encode_to_vec();
         let mut d = Dissection::new();
         let unit = frame_carrying(&interest);
         d.push_packet(

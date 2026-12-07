@@ -1243,8 +1243,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 );
             }
             Command::DeclareKeyexpr(id, key) => {
-                let declare = wz_session_core::declare_build::build_declare_kexpr(id, key)
-                    .expect("a declaration");
+                let declare = wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    key,
+                )
+                .expect("a declaration");
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(declare)),
                     true,
@@ -1264,8 +1268,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             .expect("a Push naming an id"),
                     ))
                 };
-                let declare = wz_session_core::declare_build::build_declare_kexpr(id, key)
-                    .expect("a declaration");
+                let declare = wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    key,
+                )
+                .expect("a declaration");
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(declare)),
@@ -1288,7 +1296,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             .expect("a Push naming an id"),
                     ))
                 };
-                let undeclare = wz_session_core::declare_build::build_undeclare_kexpr(id);
+                let undeclare = wz_session_core::declare_build::build_undeclare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                );
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(aliased(), true, false);
                 let _ = self.actions.send_network_message(

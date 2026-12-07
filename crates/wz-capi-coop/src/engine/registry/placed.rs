@@ -571,7 +571,13 @@ mod tests {
             use wz_session_core::declare_build::build_declare_subscriber;
             // SAFETY: the row's peer's tables are whole, reached by this call alone.
             let peer = unsafe { FaceRow::peer_at(row) };
-            let declare = build_declare_subscriber(sub, 0, Some(key)).expect("a declaration");
+            let declare = build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                sub,
+                0,
+                Some(key),
+            )
+            .expect("a declaration");
             let views = peer.views_mut();
             self.app.remote_subscribers.dispatch_declare(
                 views.remote.into_subscribers(),

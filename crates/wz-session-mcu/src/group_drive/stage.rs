@@ -143,7 +143,9 @@ impl<T: GroupTransport + 'static, P: GroupTxPace + 'static> ReadyDriver<T, P> {
 impl<R: SessionRuntime, D: PlaceWire> MulticastReplyEnqueue for GroupTxCore<R, D> {
     // Framed as a link frames its owned sends (`owned_send::with_send`).
     fn enqueue(&self, send: OwnedSend) {
-        let _ = with_send(&send, |message| self.admit_reply(&message));
+        let _ = with_send(&send, self.declare_form(), |message| {
+            self.admit_reply(&message)
+        });
     }
 
     // Written from where the reply lies into the frame by the writer of its kind, as a link's
@@ -764,7 +766,11 @@ mod tests {
         let stage_placed = joined(&wire, &SessionLimits::defaults());
         let stage = &stage_placed.core;
         let first = put("first");
-        let offer = || with_send(&first, |message| stage.offer_reply(&message));
+        let offer = || {
+            with_send(&first, stage.declare_form(), |message| {
+                stage.offer_reply(&message)
+            })
+        };
         assert_eq!(offer(), Some(ReplyOffer::Refused));
         assert!(wire.borrow().seen.is_empty(), "nothing written");
         assert_eq!(stage.dropped(), 0, "a refused offer is no drop");
@@ -812,11 +818,12 @@ mod tests {
         use wz_session_core::owned_send::OwnedSend;
 
         let reply = DeclarationReply::Final { interest_id: 3 };
-        let owned = reply.owned().expect("a final has its owned Declare");
         let lent_wire = wire(8);
         let lent_placed = joined(&lent_wire, &SessionLimits::defaults());
         let lent = &lent_placed.core;
-        lent.enqueue_reply(MulticastReply::Declaration(reply));
+        let form = lent.declare_form();
+        let owned = reply.owned(form).expect("a final has its owned Declare");
+        lent.enqueue_reply(MulticastReply::Declaration(reply, form));
         let owned_wire = wire(8);
         let by_owned_placed = joined(&owned_wire, &SessionLimits::defaults());
         let by_owned = &by_owned_placed.core;

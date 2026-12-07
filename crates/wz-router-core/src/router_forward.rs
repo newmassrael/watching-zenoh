@@ -384,6 +384,7 @@ use wz_session_core::linkstate_oam::{
 use wz_session_core::network_message::NetworkMessage;
 #[cfg(feature = "router-multicast-faces")]
 use wz_session_core::owned_send::OwnedSend;
+use wz_session_core::policy::DeclareQosExt;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 #[cfg(test)]
 use wz_session_core::push_routing_context::read_push_source;
@@ -1518,9 +1519,13 @@ trait DeclPlane {
         keyexpr: &str,
     ) -> Option<Self::Value>;
     /// The self-sourced declaration carrying `value`.
-    fn declare(keyexpr: &str, value: Self::Value) -> Result<DeclareOwned, CodecError>;
+    fn declare(
+        form: DeclareQosExt,
+        keyexpr: &str,
+        value: Self::Value,
+    ) -> Result<DeclareOwned, CodecError>;
     /// The self-sourced retraction.
-    fn undeclare(keyexpr: &str) -> Result<DeclareOwned, CodecError>;
+    fn undeclare(form: DeclareQosExt, keyexpr: &str) -> Result<DeclareOwned, CodecError>;
     /// What self has already advertised into `target` for `keyexpr`, given `derived`, the fold
     /// read before the mutation. For a plane whose fold depends on the held declarations alone,
     /// the fold read before the mutation is what was advertised, because every earlier change
@@ -1652,11 +1657,11 @@ impl DeclPlane for SubPlane {
     ) -> Option<()> {
         fwd.self_advertises_sub_into(target, keyexpr).then_some(())
     }
-    fn declare(keyexpr: &str, (): ()) -> Result<DeclareOwned, CodecError> {
-        build_declare_subscriber(0, 0, Some(keyexpr))
+    fn declare(form: DeclareQosExt, keyexpr: &str, (): ()) -> Result<DeclareOwned, CodecError> {
+        build_declare_subscriber(form, 0, 0, Some(keyexpr))
     }
-    fn undeclare(keyexpr: &str) -> Result<DeclareOwned, CodecError> {
-        build_undeclare_subscriber_with_keyexpr(keyexpr)
+    fn undeclare(form: DeclareQosExt, keyexpr: &str) -> Result<DeclareOwned, CodecError> {
+        build_undeclare_subscriber_with_keyexpr(form, keyexpr)
     }
     const ASKED_FOR: bool = true;
     fn push_asked<
@@ -1722,11 +1727,15 @@ impl DeclPlane for QablPlane {
     ) -> Option<QueryableInfo> {
         fwd.derived_cross_tier_qabl_info(target, keyexpr)
     }
-    fn declare(keyexpr: &str, info: QueryableInfo) -> Result<DeclareOwned, CodecError> {
-        build_declare_queryable_with_info(keyexpr, info)
+    fn declare(
+        form: DeclareQosExt,
+        keyexpr: &str,
+        info: QueryableInfo,
+    ) -> Result<DeclareOwned, CodecError> {
+        build_declare_queryable_with_info(form, keyexpr, info)
     }
-    fn undeclare(keyexpr: &str) -> Result<DeclareOwned, CodecError> {
-        build_undeclare_queryable_with_keyexpr(keyexpr)
+    fn undeclare(form: DeclareQosExt, keyexpr: &str) -> Result<DeclareOwned, CodecError> {
+        build_undeclare_queryable_with_keyexpr(form, keyexpr)
     }
     const ASKED_FOR: bool = true;
     fn push_asked<
@@ -1776,11 +1785,11 @@ impl DeclPlane for TokenPlane {
         fwd.self_advertises_token_into(target, keyexpr)
             .then_some(())
     }
-    fn declare(keyexpr: &str, (): ()) -> Result<DeclareOwned, CodecError> {
-        build_declare_token(0, 0, Some(keyexpr))
+    fn declare(form: DeclareQosExt, keyexpr: &str, (): ()) -> Result<DeclareOwned, CodecError> {
+        build_declare_token(form, 0, 0, Some(keyexpr))
     }
-    fn undeclare(keyexpr: &str) -> Result<DeclareOwned, CodecError> {
-        build_undeclare_token_with_keyexpr(keyexpr)
+    fn undeclare(form: DeclareQosExt, keyexpr: &str) -> Result<DeclareOwned, CodecError> {
+        build_undeclare_token_with_keyexpr(form, keyexpr)
     }
     const ASKED_FOR: bool = true;
     fn push_asked<
@@ -5325,6 +5334,12 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         &self.policy
     }
 
+    /// The form this node writes its Declares in and reads an unstamped one by: its snapshot's
+    /// `declare-qos-ext`.
+    pub(crate) fn declare_form(&self) -> DeclareQosExt {
+        self.policy.declare_qos_ext()
+    }
+
     /// Whether the node's own session reaches its own entities of `plane`, and counts them where a
     /// matching status of its own face is asked: its `local-subscriber` and `local-queryable`
     /// policies, read by its publications, its queries and its matching alike so that what is
@@ -8338,6 +8353,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         // Upstream's `register_subscriber` of a hat is an instrumented function, and a test of
         // upstream counts the events it makes (`routing_spans`).
         let span = routing_spans::register_subscriber(&region, declared.keyexpr());
@@ -8349,7 +8365,7 @@ impl<
                 sourced,
                 MeshHat::subs_mut,
                 (),
-                |ke| build_declare_subscriber(0, 0, Some(ke)),
+                |ke| build_declare_subscriber(form, 0, 0, Some(ke)),
             ),
             Declared::Face(keyexpr) => {
                 let store = self.tables.owner_broker_mut(region).subs_mut();
@@ -8425,6 +8441,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         match declared {
             Declared::Sourced(sourced) => self.commit_withdraw(
                 inbound,
@@ -8432,7 +8449,7 @@ impl<
                 reliable,
                 sourced,
                 MeshHat::subs_mut,
-                build_undeclare_subscriber_with_keyexpr,
+                |ke| build_undeclare_subscriber_with_keyexpr(form, ke),
             ),
             Declared::Face(_) => self
                 .tables
@@ -8506,6 +8523,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         // The queryable twin of the span `register_subscriber` opens.
         let span = routing_spans::register_queryable(&region, declared.keyexpr());
         let registered = self.moving_queryables(|this| match declared {
@@ -8516,7 +8534,7 @@ impl<
                 sourced,
                 MeshHat::qabls_mut,
                 info,
-                move |ke| build_declare_queryable_with_info(ke, info),
+                move |ke| build_declare_queryable_with_info(form, ke, info),
             ),
             Declared::Face(keyexpr) => {
                 let store = this.tables.owner_broker_mut(region).qabls_mut();
@@ -8591,6 +8609,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         self.moving_queryables(|this| match declared {
             Declared::Sourced(sourced) => this.commit_withdraw(
                 inbound,
@@ -8598,7 +8617,7 @@ impl<
                 reliable,
                 sourced,
                 MeshHat::qabls_mut,
-                build_undeclare_queryable_with_keyexpr,
+                |ke| build_undeclare_queryable_with_keyexpr(form, ke),
             ),
             Declared::Face(keyexpr) => {
                 let store = this.tables.owner_broker_mut(region).qabls_mut();
@@ -8722,6 +8741,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         match declared {
             Declared::Sourced(sourced) => self.commit_register(
                 inbound,
@@ -8730,7 +8750,7 @@ impl<
                 sourced,
                 MeshHat::tokens_mut,
                 (),
-                |ke| build_declare_token(0, 0, Some(ke)),
+                |ke| build_declare_token(form, 0, 0, Some(ke)),
             ),
             Declared::Face(keyexpr) => {
                 // A same-id/same-ke re-declare changes nothing, so it is answered before the
@@ -8838,6 +8858,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         match declared {
             Declared::Sourced(sourced) => self.commit_withdraw(
                 inbound,
@@ -8845,7 +8866,7 @@ impl<
                 reliable,
                 sourced,
                 MeshHat::tokens_mut,
-                build_undeclare_token_with_keyexpr,
+                |ke| build_undeclare_token_with_keyexpr(form, ke),
             ),
             Declared::Face(_) => self
                 .tables
@@ -8878,6 +8899,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         // Interest(Final) (`!c && !f`): a client CANCELLING a prior interest. pico
         // sends one on every publisher/querier drop (`net/primitives.c:
         // _z_remove_interest`, client-gated), so the stored FUTURE interest for
@@ -8936,6 +8958,7 @@ impl<
                             self.send_one_to_face(
                                 inbound,
                                 NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                                    form,
                                     interest_id,
                                 ))),
                             );
@@ -9149,7 +9172,7 @@ impl<
             }
             self.send_one_to_face(
                 inbound,
-                NetworkMessage::Declare(Box::new(build_declare_final_reply(interest_id))),
+                NetworkMessage::Declare(Box::new(build_declare_final_reply(form, interest_id))),
             );
         } else if interest.f() {
             // A FUTURE-only interest has nothing to answer now, and is routed to the gateways in
@@ -9303,6 +9326,7 @@ impl<
     ) where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         // `target: None` is an UNRESTRICTED interest (see `dump_interest_tokens`): upstream's
         // matcher admits every subscriber for an absent resource
         // (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `res.is_none_or`).
@@ -9377,9 +9401,9 @@ impl<
                         self.tables
                             .future_subs_mut()
                             .intern_current_reply(inbound, ke, ());
-                    build_declare_subscriber_reply_with_id(id, sub_id, ke)
+                    build_declare_subscriber_reply_with_id(form, id, sub_id, ke)
                 } else {
-                    build_declare_subscriber_reply(id, ke)
+                    build_declare_subscriber_reply(form, id, ke)
                 }
             },
             |msg| replies.push(msg),
@@ -9409,6 +9433,7 @@ impl<
     ) where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         // `target: None` is an UNRESTRICTED interest (see `dump_interest_tokens`): upstream's
         // matcher admits every queryable for an absent resource
         // (`zenoh/src/net/routing/hat/peer/queries.rs` @ `res.is_none_or`).
@@ -9461,9 +9486,9 @@ impl<
                         .tables
                         .future_qabls_mut()
                         .intern_current_reply(inbound, ke, info);
-                    build_declare_queryable_reply_with_id(id, qabl_id, ke, info)
+                    build_declare_queryable_reply_with_id(form, id, qabl_id, ke, info)
                 } else {
-                    build_declare_queryable_reply(id, ke, info)
+                    build_declare_queryable_reply(form, id, ke, info)
                 }
             },
             |msg| replies.push(msg),
@@ -9500,6 +9525,7 @@ impl<
     ) where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let per_ke = self.interest_token_keys(inbound, target, self_zid);
         // An unrestricted interest cannot aggregate: the aggregate reply is keyed on the
         // interest's own keyexpr, which it does not carry. Upstream never aggregates a token
@@ -9522,9 +9548,9 @@ impl<
                         self.tables
                             .future_tokens_mut()
                             .intern_current_reply(inbound, ke, ());
-                    build_declare_token_reply_with_id(id, token_id, ke)
+                    build_declare_token_reply_with_id(form, id, token_id, ke)
                 } else {
-                    build_declare_token_reply(id, ke)
+                    build_declare_token_reply(form, id, ke)
                 }
             },
             |msg| replies.push(msg),
@@ -10718,6 +10744,7 @@ impl<
     /// The native re-advertise of [`recompute_and_advertise_tier`](Self::recompute_and_advertise_tier):
     /// every source's declarations in `tier`, to the tier's new tree children.
     fn re_advertise_natives_into(&self, tier: Region, new_children: &[(Zid, Vec<Zid>)]) {
+        let form = self.declare_form();
         let Some(hat) = self.mesh_hat(tier) else {
             return;
         };
@@ -10730,14 +10757,14 @@ impl<
             psid_of,
             hat.subs.entries(),
             new_children,
-            |ke, _: &()| build_declare_subscriber(0, 0, Some(ke)),
+            |ke, _: &()| build_declare_subscriber(form, 0, 0, Some(ke)),
             |children, declare| self.flood_delta_tier(tier, children, declare),
         );
         re_advertise_interest_into(
             psid_of,
             hat.qabls.entries(),
             new_children,
-            |ke, info: &QueryableInfo| build_declare_queryable_with_info(ke, *info),
+            |ke, info: &QueryableInfo| build_declare_queryable_with_info(form, ke, *info),
             |children, declare| self.flood_delta_tier(tier, children, declare),
         );
         // §5.21 routing-token-tables (slice-2) — re-advertise the native tokens to
@@ -10750,7 +10777,7 @@ impl<
                 psid_of,
                 hat.tokens.entries(),
                 new_children,
-                |ke, _: &()| build_declare_token(0, 0, Some(ke)),
+                |ke, _: &()| build_declare_token(form, 0, 0, Some(ke)),
                 |children, declare| self.flood_delta_tier(tier, children, declare),
             );
         }
@@ -10778,6 +10805,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let origin_tier = tables.faces.get(&origin).map(|s| s.tier);
         let faces = &tables.faces;
@@ -10790,7 +10818,7 @@ impl<
             |_, _, _| (),
         );
         for (face, reply_ke, id, ()) in pushes {
-            match build_declare_subscriber(id, 0, Some(&reply_ke)) {
+            match build_declare_subscriber(form, id, 0, Some(&reply_ke)) {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_pushes.bump();
@@ -10820,6 +10848,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         // A face of a south peer-hat region is offered every registration of a token another
         // region holds, whether or not what self advertises into its region moved, and is told
         // the token if it asked and was not told it yet: the pin propagates each registration to
@@ -10852,7 +10881,7 @@ impl<
             |_, _, _| (),
         );
         for (face, reply_ke, id, ()) in pushes {
-            match build_declare_token(id, 0, Some(&reply_ke)) {
+            match build_declare_token(form, id, 0, Some(&reply_ke)) {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_token_pushes.bump();
@@ -10876,6 +10905,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let self_zid = *self.north_net().self_zid();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let origin_tier = tables.faces.get(&origin).map(|s| s.tier);
@@ -10892,7 +10922,7 @@ impl<
             },
         );
         for (face, reply_ke, id, info) in pushes {
-            match build_declare_queryable_with_id_info(id, &reply_ke, info) {
+            match build_declare_queryable_with_id_info(form, id, &reply_ke, info) {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_qabl_pushes.bump();
@@ -10915,6 +10945,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let hats = &tables.hats;
         let forgets = Arc::make_mut(&mut tables.future_subs)
@@ -10924,7 +10955,7 @@ impl<
         for (face, reply_ke, id) in forgets {
             self.send_one_to_face_about(
                 face,
-                NetworkMessage::Declare(Box::new(build_undeclare_subscriber(id))),
+                NetworkMessage::Declare(Box::new(build_undeclare_subscriber(form, id))),
                 &reply_ke,
             );
         }
@@ -10955,6 +10986,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let self_zid = *self.north_net().self_zid();
         let (forgets, re_pushes) = {
             let tables: &mut Tables<F, L> = &mut self.tables;
@@ -10971,12 +11003,12 @@ impl<
         for (face, reply_ke, id) in forgets {
             self.send_one_to_face_about(
                 face,
-                NetworkMessage::Declare(Box::new(build_undeclare_queryable(id))),
+                NetworkMessage::Declare(Box::new(build_undeclare_queryable(form, id))),
                 &reply_ke,
             );
         }
         for (face, reply_ke, id, info) in re_pushes {
-            match build_declare_queryable_with_id_info(id, &reply_ke, info) {
+            match build_declare_queryable_with_id_info(form, id, &reply_ke, info) {
                 Ok(decl) => self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl))),
                 Err(e) => wz_session_core::diag_warn!(
                     "router forward: qabl downgrade re-push build failed for {reply_ke:?}: {e:?}"
@@ -11291,9 +11323,12 @@ impl<
         keyexpr: &str,
         after: Option<P::Value>,
     ) {
+        let form = self.declare_form();
         match after {
-            Some(value) => self.flood_self_sourced(target, keyexpr, |ke| P::declare(ke, value)),
-            None => self.flood_self_sourced(target, keyexpr, P::undeclare),
+            Some(value) => {
+                self.flood_self_sourced(target, keyexpr, |ke| P::declare(form, ke, value))
+            }
+            None => self.flood_self_sourced(target, keyexpr, |ke| P::undeclare(form, ke)),
         }
     }
 
@@ -11306,6 +11341,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let pushes = Arc::make_mut(&mut tables.future_subs).pushes_for_new_in(
@@ -11315,7 +11351,7 @@ impl<
             |_, _, _| (),
         );
         for (face, reply_ke, id, ()) in pushes {
-            match build_declare_subscriber(id, 0, Some(&reply_ke)) {
+            match build_declare_subscriber(form, id, 0, Some(&reply_ke)) {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_pushes.bump();
@@ -11334,6 +11370,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let self_zid = *self.north_net().self_zid();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
@@ -11351,7 +11388,7 @@ impl<
             },
         );
         for (face, reply_ke, id, info) in pushes {
-            match build_declare_queryable_with_id_info(id, &reply_ke, info) {
+            match build_declare_queryable_with_id_info(form, id, &reply_ke, info) {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_qabl_pushes.bump();
@@ -11371,6 +11408,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let forgets = Arc::make_mut(&mut tables.future_subs).forgets_for_withdrawn_in(
@@ -11381,7 +11419,7 @@ impl<
         for (face, reply_ke, id) in forgets {
             self.send_one_to_face_about(
                 face,
-                NetworkMessage::Declare(Box::new(build_undeclare_subscriber(id))),
+                NetworkMessage::Declare(Box::new(build_undeclare_subscriber(form, id))),
                 &reply_ke,
             );
         }
@@ -11393,6 +11431,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let forgets = Arc::make_mut(&mut tables.future_qabls).forgets_for_withdrawn_in(
@@ -11403,7 +11442,7 @@ impl<
         for (face, reply_ke, id) in forgets {
             self.send_one_to_face_about(
                 face,
-                NetworkMessage::Declare(Box::new(build_undeclare_queryable(id))),
+                NetworkMessage::Declare(Box::new(build_undeclare_queryable(form, id))),
                 &reply_ke,
             );
         }
@@ -11418,6 +11457,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let pushes = Arc::make_mut(&mut tables.future_tokens).pushes_for_new_in(
@@ -11427,7 +11467,7 @@ impl<
             |_, _, _| (),
         );
         for (face, reply_ke, id, ()) in pushes {
-            match build_declare_token(id, 0, Some(&reply_ke)) {
+            match build_declare_token(form, id, 0, Some(&reply_ke)) {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_token_pushes.bump();
@@ -11449,6 +11489,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let forgets = Arc::make_mut(&mut tables.future_tokens).forgets_for_withdrawn_in(
@@ -11476,7 +11517,7 @@ impl<
             .map(|(face, reply_ke, _)| (face, reply_ke))
             .chain(told.into_iter().map(|face| (face, keyexpr.to_owned())));
         for (face, reply_ke) in withdrawals {
-            if let Ok(undeclare) = build_undeclare_token_with_keyexpr(&reply_ke) {
+            if let Ok(undeclare) = build_undeclare_token_with_keyexpr(form, &reply_ke) {
                 self.send_one_to_face(face, NetworkMessage::Declare(Box::new(undeclare)));
             }
         }
@@ -11773,6 +11814,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         // A face of a south peer-hat region is told the withdrawal of what self advertised into
         // its region ([`retract_token_from_asking`](Self::retract_token_from_asking)), and not
@@ -11793,7 +11835,7 @@ impl<
         for (face, reply_ke, id) in forgets {
             self.send_one_to_face_about(
                 face,
-                NetworkMessage::Declare(Box::new(build_undeclare_token(id))),
+                NetworkMessage::Declare(Box::new(build_undeclare_token(form, id))),
                 &reply_ke,
             );
         }
@@ -11810,7 +11852,7 @@ impl<
             .future_tokens
             .unannounced_withdrawals(withdrawn_ke, &announced);
         for face in told {
-            if let Ok(undeclare) = build_undeclare_token_with_keyexpr(withdrawn_ke) {
+            if let Ok(undeclare) = build_undeclare_token_with_keyexpr(form, withdrawn_ke) {
                 self.send_one_to_face(face, NetworkMessage::Declare(Box::new(undeclare)));
             }
         }
@@ -11951,6 +11993,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let Some(net) = self.plane(tier) else {
             return;
         };
@@ -11962,7 +12005,7 @@ impl<
             return;
         }
         for keyexpr in self.derived_cross_tier_subs_into(tier) {
-            let Ok(declare) = build_declare_subscriber(0, 0, Some(&keyexpr)) else {
+            let Ok(declare) = build_declare_subscriber(form, 0, 0, Some(&keyexpr)) else {
                 continue;
             };
             self.flood_delta_tier(tier, self_delta, &declare);
@@ -11971,7 +12014,7 @@ impl<
             let Some(info) = self.derived_cross_tier_qabl_info(tier, &keyexpr) else {
                 continue;
             };
-            let Ok(declare) = build_declare_queryable_with_info(&keyexpr, info) else {
+            let Ok(declare) = build_declare_queryable_with_info(form, &keyexpr, info) else {
                 continue;
             };
             self.flood_delta_tier(tier, self_delta, &declare);
@@ -11981,7 +12024,7 @@ impl<
         // self's derived cross-tier tokens to self's NEW tree children.
         #[cfg(feature = "routing-token-tables")]
         for keyexpr in self.derived_cross_tier_tokens_into(tier) {
-            let Ok(declare) = build_declare_token(0, 0, Some(&keyexpr)) else {
+            let Ok(declare) = build_declare_token(form, 0, 0, Some(&keyexpr)) else {
                 continue;
             };
             TokenPlane::remember(self, tier, &keyexpr, Some(()));
@@ -14981,6 +15024,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         // Not in a hat running wz's link-state peer extension: the replay
         // answers a remote that does not speak link-state (a zenoh-pico peer in
         // peer-to-peer mode), and a subsystem running the extension has none,
@@ -15029,7 +15073,7 @@ impl<
             self.derived_cross_tier_subs_into(tier)
         };
         for keyexpr in subscribers {
-            match build_declare_subscriber(0, 0, Some(&keyexpr)) {
+            match build_declare_subscriber(form, 0, 0, Some(&keyexpr)) {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.face_up_replays.bump();
@@ -15052,7 +15096,7 @@ impl<
             let Some(info) = self.derived_cross_tier_qabl_info(tier, &keyexpr) else {
                 continue;
             };
-            match build_declare_queryable_with_info(&keyexpr, info) {
+            match build_declare_queryable_with_info(form, &keyexpr, info) {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.face_up_replays.bump();
@@ -15114,7 +15158,7 @@ impl<
         #[cfg(feature = "routing-token-tables")]
         if !is_leaf(tier, self.tables.node_mode) && !told_what_it_asks {
             for keyexpr in self.derived_cross_tier_tokens_into(tier) {
-                match build_declare_token(0, 0, Some(&keyexpr)) {
+                match build_declare_token(form, 0, 0, Some(&keyexpr)) {
                     Ok(decl) => {
                         TokenPlane::remember(self, tier, &keyexpr, Some(()));
                         self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
@@ -15143,6 +15187,7 @@ impl<
     /// remote), so it ends nothing, and a router, a client and a pair that is not mutually
     /// north-bound are in pull mode, where the remote asks and is answered.
     fn end_initial_declarations(&self, face: FaceId, tier: Region) {
+        let form = self.declare_form();
         let Some(state) = self.tables.faces.get(&face) else {
             return;
         };
@@ -15151,7 +15196,10 @@ impl<
         }
         self.send_one_to_face(
             face,
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(INITIAL_INTEREST_ID))),
+            NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                form,
+                INITIAL_INTEREST_ID,
+            ))),
         );
     }
 
@@ -15434,6 +15482,7 @@ impl<
     /// answers it (`zenoh/src/net/primitives/demux.rs` @
     /// `request was blocked by an interceptor, we need to send response final to avoid timeout error`).
     fn end_refused_ask(&self, id: FaceId, message: &NetworkMessage) {
+        let form = self.declare_form();
         match message {
             NetworkMessage::Request(request) => {
                 let closing = wz_session_core::response_final_build::build_response_final(
@@ -15446,6 +15495,7 @@ impl<
                 self.send_one_to_face(
                     id,
                     NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                        form,
                         interest.interest_id,
                     ))),
                 );
@@ -17834,7 +17884,13 @@ mod tests {
     /// inbound neighbour is the source).
     fn declare_sub(keyexpr: &str) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
-            build_declare_subscriber(0, 0, Some(keyexpr)).expect("build declare"),
+            build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                0,
+                0,
+                Some(keyexpr),
+            )
+            .expect("build declare"),
         ))
     }
 
@@ -18233,7 +18289,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(2),
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(7))),
+            NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                7,
+            ))),
         );
         assert_eq!(
             fwd.initial_declares_pending(),
@@ -18244,7 +18303,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(2),
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(INITIAL_INTEREST_ID))),
+            NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                INITIAL_INTEREST_ID,
+            ))),
         );
         assert_eq!(fwd.initial_declares_pending(), 0, "the end came in");
 
@@ -20647,7 +20709,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(0),
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(copy.interest_id))),
+            NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                copy.interest_id,
+            ))),
         );
         assert_eq!(fwd.pending_interests_len(), 0, "the entry is retired");
         assert_eq!(
@@ -21074,7 +21139,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(0),
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(copy.interest_id))),
+            NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                copy.interest_id,
+            ))),
         );
         sink_gateway.reset();
 
@@ -21119,7 +21187,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(0),
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(copy.interest_id))),
+            NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                copy.interest_id,
+            ))),
         );
         client_puts(&fwd, "demo/a");
         assert_eq!(
@@ -21163,7 +21234,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(0),
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(copy.interest_id))),
+            NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                copy.interest_id,
+            ))),
         );
         sink_gateway.reset();
         client_puts(&fwd, "demo/a");
@@ -21203,7 +21277,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(0),
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(copy.interest_id))),
+            NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                copy.interest_id,
+            ))),
         );
         // A second copy of the same resource, never answered.
         let second =
@@ -22463,7 +22540,12 @@ mod tests {
             &fwd,
             publisher,
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(5, "demo/fan").expect("kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    5,
+                    "demo/fan",
+                )
+                .expect("kexpr"),
             )),
         );
         let aliased = wz_session_core::push_build::build_push_aliased(5, None, FAN_PAYLOAD)
@@ -22531,7 +22613,12 @@ mod tests {
             &fwd,
             publisher,
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(5, "demo/fan").expect("kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    5,
+                    "demo/fan",
+                )
+                .expect("kexpr"),
             )),
         );
         for sink in &sinks {
@@ -22605,7 +22692,12 @@ mod tests {
             &fwd,
             publisher,
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(5, "demo/fan").expect("kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    5,
+                    "demo/fan",
+                )
+                .expect("kexpr"),
             )),
         );
         for sink in &sinks {
@@ -22665,7 +22757,12 @@ mod tests {
         let (fwd, sinks, publisher) = clients_subscribed_to("demo/fan", 2);
         let alias = |keyexpr: &str| {
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(5, keyexpr).expect("kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    5,
+                    keyexpr,
+                )
+                .expect("kexpr"),
             ))
         };
         let aliased_put = || {
@@ -23451,14 +23548,25 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(3, "demo").expect("kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    3,
+                    "demo",
+                )
+                .expect("kexpr"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(0, 3, Some("/**")).expect("compound aliased sub"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    0,
+                    3,
+                    Some("/**"),
+                )
+                .expect("compound aliased sub"),
             )),
         );
         assert_eq!(
@@ -23703,9 +23811,20 @@ mod tests {
             let (f, _sink) = face(zid(0xAA), wire);
             fwd.register(FaceId(0), &f);
             let declare = if stamped {
-                build_declare_token_reply(3, "live/k").expect("token answer")
+                build_declare_token_reply(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    3,
+                    "live/k",
+                )
+                .expect("token answer")
             } else {
-                build_declare_token(0, 0, Some("live/k")).expect("token")
+                build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    0,
+                    0,
+                    Some("live/k"),
+                )
+                .expect("token")
             };
             forward_one(&fwd, FaceId(0), NetworkMessage::Declare(Box::new(declare)));
             let on = fwd.on_tables();
@@ -24299,7 +24418,13 @@ mod tests {
         );
         sink_c.reset(); // clear the empty-dump DeclareFinal
                         // A router-native sub for demo/** sourced from the DISTANT router Rd (node_id 7).
-        let mut decl = build_declare_subscriber(0, 0, Some("demo/**")).expect("build");
+        let mut decl = build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            0,
+            0,
+            Some("demo/**"),
+        )
+        .expect("build");
         set_declare_source(&mut decl, 7).expect("within the bound");
         forward_one(&fwd, FaceId(0), NetworkMessage::Declare(Box::new(decl)));
         assert_eq!(
@@ -24769,14 +24894,26 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_token(3, 0, Some("ext/ns/zenoh/t")).expect("token"),
+                build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    3,
+                    0,
+                    Some("ext/ns/zenoh/t"),
+                )
+                .expect("token"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_token(4, 0, Some("other/zenoh/t")).expect("token"),
+                build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    4,
+                    0,
+                    Some("other/zenoh/t"),
+                )
+                .expect("token"),
             )),
         );
         let told = told.lock().unwrap();
@@ -24816,7 +24953,13 @@ mod tests {
                 &fwd,
                 FaceId(0),
                 NetworkMessage::Declare(Box::new(
-                    build_declare_token(id, 0, Some(key)).expect("token"),
+                    build_declare_token(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        0,
+                        Some(key),
+                    )
+                    .expect("token"),
                 )),
             );
         };
@@ -24863,7 +25006,13 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_token(3, 0, Some("demo/t/x")).expect("token"),
+                build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    3,
+                    0,
+                    Some("demo/t/x"),
+                )
+                .expect("token"),
             )),
         );
         let pushes = told
@@ -24898,7 +25047,13 @@ mod tests {
                 &fwd,
                 FaceId(face),
                 NetworkMessage::Declare(Box::new(
-                    build_declare_token(id, 0, Some(key)).expect("token"),
+                    build_declare_token(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        0,
+                        Some(key),
+                    )
+                    .expect("token"),
                 )),
             );
         };
@@ -24934,7 +25089,13 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_token(3, 0, Some("demo/t/x")).expect("token"),
+                build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    3,
+                    0,
+                    Some("demo/t/x"),
+                )
+                .expect("token"),
             )),
         );
         assert!(told.lock().unwrap().is_empty());
@@ -24954,7 +25115,13 @@ mod tests {
                 &fwd,
                 FaceId(0),
                 NetworkMessage::Declare(Box::new(
-                    build_declare_token(id, 0, Some(key)).expect("token"),
+                    build_declare_token(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        0,
+                        Some(key),
+                    )
+                    .expect("token"),
                 )),
             );
         }
@@ -24990,6 +25157,7 @@ mod tests {
         let declare = |id: u64, key: &str, complete: bool| {
             NetworkMessage::Declare(Box::new(
                 build_declare_queryable_with_id_info(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
                     id,
                     key,
                     QueryableInfo {
@@ -25007,7 +25175,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(1),
-            NetworkMessage::Declare(Box::new(build_undeclare_queryable(4))),
+            NetworkMessage::Declare(Box::new(build_undeclare_queryable(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                4,
+            ))),
         );
         // What the waiting client holds, built as the client builds it from what it was sent: a
         // declaration binds its id to its completeness, in place, and an undeclaration drops it.
@@ -25039,7 +25210,10 @@ mod tests {
             forward_one(
                 &fwd,
                 FaceId(1),
-                NetworkMessage::Declare(Box::new(build_undeclare_queryable(id))),
+                NetworkMessage::Declare(Box::new(build_undeclare_queryable(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                ))),
             );
         }
         let mut held = std::collections::BTreeMap::new();
@@ -25662,7 +25836,11 @@ mod tests {
     /// A literal `UndeclareSubscriber` carrying `keyexpr` in its ext_keyexpr.
     fn undeclare_sub(keyexpr: &str) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
-            build_undeclare_subscriber_with_keyexpr(keyexpr).expect("build undeclare"),
+            build_undeclare_subscriber_with_keyexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                keyexpr,
+            )
+            .expect("build undeclare"),
         ))
     }
 
@@ -25918,12 +26096,18 @@ mod tests {
         advertise_link_back(&fwd, FaceId(1), 0x01, 0xBB, 5);
         fwd.tick();
         let kexpr = NetworkMessage::Declare(Box::new(
-            wz_session_core::declare_build::build_declare_kexpr(7, "demo/aliased").expect("kexpr"),
+            wz_session_core::declare_build::build_declare_kexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                7,
+                "demo/aliased",
+            )
+            .expect("kexpr"),
         ));
         forward_one(&fwd, FaceId(0), kexpr);
         sink_p.reset();
         let aliased = NetworkMessage::Declare(Box::new(
-            build_declare_subscriber(0, 7, None).expect("aliased sub"),
+            build_declare_subscriber(wz_session_core::policy::DeclareQosExt::Stamped, 0, 7, None)
+                .expect("aliased sub"),
         ));
         forward_one(&fwd, FaceId(0), aliased);
         assert_eq!(
@@ -25990,12 +26174,18 @@ mod tests {
                 Some((keyexpr, true)) => (
                     keyexpr,
                     true,
-                    NetworkMessage::Declare(Box::new(build_undeclare_queryable(id))),
+                    NetworkMessage::Declare(Box::new(build_undeclare_queryable(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                    ))),
                 ),
                 Some((keyexpr, false)) => (
                     keyexpr,
                     false,
-                    NetworkMessage::Declare(Box::new(build_undeclare_subscriber(id))),
+                    NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                    ))),
                 ),
                 None => {
                     let keyexpr = KEYS[(next() % 2) as usize];
@@ -26006,9 +26196,19 @@ mod tests {
                             complete: next() % 2 == 0,
                             distance: (next() % 3) as u16,
                         };
-                        build_declare_queryable_with_id_info(id, keyexpr, info)
+                        build_declare_queryable_with_id_info(
+                            wz_session_core::policy::DeclareQosExt::Stamped,
+                            id,
+                            keyexpr,
+                            info,
+                        )
                     } else {
-                        build_declare_subscriber(id, 0, Some(keyexpr))
+                        build_declare_subscriber(
+                            wz_session_core::policy::DeclareQosExt::Stamped,
+                            id,
+                            0,
+                            Some(keyexpr),
+                        )
                     };
                     (
                         keyexpr,
@@ -26147,13 +26347,22 @@ mod tests {
             &fwd,
             FaceId(1),
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(7, 0, Some("demo/data")).expect("declare"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    7,
+                    0,
+                    Some("demo/data"),
+                )
+                .expect("declare"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(1),
-            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(7))),
+            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                7,
+            ))),
         );
         sink_c2.reset();
         let push = wz_session_core::push_build::build_push_literal("demo/data", b"payload")
@@ -26187,7 +26396,13 @@ mod tests {
                 &fwd,
                 FaceId(face),
                 NetworkMessage::Declare(Box::new(
-                    build_declare_subscriber(id, 0, Some("demo/data")).expect("declare"),
+                    build_declare_subscriber(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        0,
+                        Some("demo/data"),
+                    )
+                    .expect("declare"),
                 )),
             );
         };
@@ -26225,7 +26440,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(1),
-            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(7))),
+            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                7,
+            ))),
         );
         sink_c2.reset();
         put();
@@ -26339,7 +26557,13 @@ mod tests {
                 &fwd,
                 FaceId(1),
                 NetworkMessage::Declare(Box::new(
-                    build_declare_subscriber(id, 0, Some("demo/data")).expect("declare"),
+                    build_declare_subscriber(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        0,
+                        Some("demo/data"),
+                    )
+                    .expect("declare"),
                 )),
             );
         }
@@ -26352,7 +26576,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(1),
-            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(3))),
+            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                3,
+            ))),
         );
         assert_eq!(
             sink_p.frame_count(),
@@ -26366,7 +26593,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(1),
-            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(4))),
+            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                4,
+            ))),
         );
         assert!(
             sink_p.frame_count() > 0,
@@ -27098,7 +27328,13 @@ mod tests {
         fwd.tick();
         // The distant node 0xDD subscribes demo/data (a sourced DeclareSubscriber
         // whose node_id 7 resolves via the inbound link's psid map to 0xDD).
-        let mut decl = build_declare_subscriber(0, 0, Some("demo/data")).expect("build");
+        let mut decl = build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            0,
+            0,
+            Some("demo/data"),
+        )
+        .expect("build");
         set_declare_source(&mut decl, 7).expect("within the bound");
         forward_one(&fwd, FaceId(1), NetworkMessage::Declare(Box::new(decl)));
         assert_eq!(
@@ -27463,7 +27699,13 @@ mod tests {
         discover_via(&fwd, FaceId(0), 0x01, 0xAA, 0xBB, 7, 5); // Rd(0xBB) via A, psid 7
         fwd.tick();
         // A router-native sub for K sourced from the DISTANT router Rd (node_id 7).
-        let mut decl = build_declare_subscriber(0, 0, Some("demo/data")).expect("build");
+        let mut decl = build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            0,
+            0,
+            Some("demo/data"),
+        )
+        .expect("build");
         set_declare_source(&mut decl, 7).expect("within the bound");
         forward_one(&fwd, FaceId(0), NetworkMessage::Declare(Box::new(decl)));
         assert_eq!(
@@ -27551,7 +27793,11 @@ mod tests {
             vec![zid(0xAA)]
         );
         let undecl = NetworkMessage::Declare(Box::new(
-            build_undeclare_subscriber_with_keyexpr("demo/data").expect("undecl"),
+            build_undeclare_subscriber_with_keyexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                "demo/data",
+            )
+            .expect("undecl"),
         ));
         forward_one(&fwd, FaceId(0), undecl);
         assert!(
@@ -27595,7 +27841,13 @@ mod tests {
     #[cfg(feature = "routing-token-tables")]
     fn declare_token_msg(keyexpr: &str) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
-            build_declare_token(0, 0, Some(keyexpr)).expect("build declare token"),
+            build_declare_token(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                0,
+                0,
+                Some(keyexpr),
+            )
+            .expect("build declare token"),
         ))
     }
 
@@ -27867,14 +28119,26 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_token(7, 0, Some("live/data")).expect("declare token"),
+                build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    7,
+                    0,
+                    Some("live/data"),
+                )
+                .expect("declare token"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(8, 0, Some("live/sub")).expect("declare subscriber"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    8,
+                    0,
+                    Some("live/sub"),
+                )
+                .expect("declare subscriber"),
             )),
         );
         assert_eq!(
@@ -27889,16 +28153,26 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_undeclare_token_on_wire(7, 0, "")
-                    .expect("undeclare token"),
+                wz_session_core::declare_build::build_undeclare_token_on_wire(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    7,
+                    0,
+                    "",
+                )
+                .expect("undeclare token"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_undeclare_subscriber_on_wire(8, 0, "")
-                    .expect("undeclare subscriber"),
+                wz_session_core::declare_build::build_undeclare_subscriber_on_wire(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    8,
+                    0,
+                    "",
+                )
+                .expect("undeclare subscriber"),
             )),
         );
         assert!(
@@ -28066,7 +28340,11 @@ mod tests {
     #[cfg(feature = "routing-token-tables")]
     fn undeclare_token_msg(keyexpr: &str) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
-            build_undeclare_token_with_keyexpr(keyexpr).expect("build undeclare token"),
+            build_undeclare_token_with_keyexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                keyexpr,
+            )
+            .expect("build undeclare token"),
         ))
     }
 
@@ -28464,7 +28742,13 @@ mod tests {
     #[cfg(feature = "routing-token-tables")]
     fn declare_client_token_msg(id: u64, keyexpr: &str) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
-            build_declare_token(id, 0, Some(keyexpr)).expect("build client declare token"),
+            build_declare_token(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+                0,
+                Some(keyexpr),
+            )
+            .expect("build client declare token"),
         ))
     }
 
@@ -28474,7 +28758,10 @@ mod tests {
     #[cfg(feature = "routing-token-tables")]
     fn undeclare_client_token_msg(id: u64) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
-            wz_session_core::declare_build::build_undeclare_token(id),
+            wz_session_core::declare_build::build_undeclare_token(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+            ),
         ))
     }
 
@@ -29673,6 +29960,7 @@ mod tests {
     fn declare_qabl(keyexpr: &str, complete: bool) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
             build_declare_queryable_with_info(
+                wz_session_core::policy::DeclareQosExt::Stamped,
                 keyexpr,
                 QueryableInfo {
                     complete,
@@ -29685,7 +29973,11 @@ mod tests {
 
     fn undeclare_qabl(keyexpr: &str) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
-            build_undeclare_queryable_with_keyexpr(keyexpr).expect("build undeclare qabl"),
+            build_undeclare_queryable_with_keyexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                keyexpr,
+            )
+            .expect("build undeclare qabl"),
         ))
     }
 
@@ -29797,7 +30089,11 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_undeclare_queryable_with_keyexpr("demo/q").expect("undecl"),
+                build_undeclare_queryable_with_keyexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    "demo/q",
+                )
+                .expect("undecl"),
             )),
         );
         assert!(
@@ -30220,7 +30516,10 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_undeclare_queryable(0),
+                wz_session_core::declare_build::build_undeclare_queryable(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    0,
+                ),
             )),
         );
         assert_eq!(
@@ -30251,7 +30550,11 @@ mod tests {
             vec![zid(0xAA)]
         );
         let undecl = NetworkMessage::Declare(Box::new(
-            build_undeclare_queryable_with_keyexpr("demo/q").expect("undecl"),
+            build_undeclare_queryable_with_keyexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                "demo/q",
+            )
+            .expect("undecl"),
         ));
         forward_one(&fwd, FaceId(0), undecl);
         assert!(
@@ -30351,11 +30654,17 @@ mod tests {
         let (a, _sink) = face(zid(0xAA), WIRE_ROUTER);
         fwd.register(FaceId(0), &a);
         let kexpr = NetworkMessage::Declare(Box::new(
-            wz_session_core::declare_build::build_declare_kexpr(7, "demo/aliased").expect("kexpr"),
+            wz_session_core::declare_build::build_declare_kexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                7,
+                "demo/aliased",
+            )
+            .expect("kexpr"),
         ));
         forward_one(&fwd, FaceId(0), kexpr);
         let aliased = NetworkMessage::Declare(Box::new(
-            build_declare_subscriber(0, 7, None).expect("aliased sub"),
+            build_declare_subscriber(wz_session_core::policy::DeclareQosExt::Stamped, 0, 7, None)
+                .expect("aliased sub"),
         ));
         forward_one(&fwd, FaceId(0), aliased);
         assert_eq!(
@@ -30421,8 +30730,12 @@ mod tests {
                 &fwd,
                 FaceId(0),
                 NetworkMessage::Declare(Box::new(
-                    wz_session_core::declare_build::build_declare_kexpr(id, keyexpr)
-                        .expect("build kexpr"),
+                    wz_session_core::declare_build::build_declare_kexpr(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        keyexpr,
+                    )
+                    .expect("build kexpr"),
                 )),
             );
         }
@@ -30438,23 +30751,39 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_token(0, 7, None)
-                    .expect("aliased token"),
+                wz_session_core::declare_build::build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    0,
+                    7,
+                    None,
+                )
+                .expect("aliased token"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_queryable(0, 8, None)
-                    .expect("aliased queryable"),
+                wz_session_core::declare_build::build_declare_queryable(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    0,
+                    8,
+                    None,
+                )
+                .expect("aliased queryable"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(0, 9, None).expect("aliased sub"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    0,
+                    9,
+                    None,
+                )
+                .expect("aliased sub"),
             )),
         );
         forward_one(
@@ -30515,7 +30844,13 @@ mod tests {
         let (a, _sink) = face(zid(0xAA), WIRE_ROUTER);
         fwd.register(FaceId(0), &a);
         discover_via(&fwd, FaceId(0), 0x01, 0xAA, 0xBB, 7, 5); // psid 7 = 0xBB on A's link
-        let mut decl = build_declare_subscriber(0, 0, Some("demo/sub")).expect("build");
+        let mut decl = build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            0,
+            0,
+            Some("demo/sub"),
+        )
+        .expect("build");
         set_declare_source(&mut decl, 7).expect("within the bound"); // node_id 7 = A's psid for B
         forward_one(&fwd, FaceId(0), NetworkMessage::Declare(Box::new(decl)));
         assert_eq!(
@@ -30545,7 +30880,11 @@ mod tests {
         sink_a.reset();
         sink_c.reset();
         let undecl = NetworkMessage::Declare(Box::new(
-            build_undeclare_subscriber_with_keyexpr("demo/sub").expect("undecl"),
+            build_undeclare_subscriber_with_keyexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                "demo/sub",
+            )
+            .expect("undecl"),
         ));
         forward_one(&fwd, FaceId(0), undecl);
         assert!(
@@ -30613,7 +30952,11 @@ mod tests {
         fwd.register(FaceId(0), &a);
         sink_a.reset();
         let undecl = NetworkMessage::Declare(Box::new(
-            build_undeclare_subscriber_with_keyexpr("never/declared").expect("undecl"),
+            build_undeclare_subscriber_with_keyexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                "never/declared",
+            )
+            .expect("undecl"),
         ));
         forward_one(&fwd, FaceId(0), undecl);
         assert!(fwd
@@ -30635,22 +30978,35 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(7, "demo/aliased")
-                    .expect("kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    7,
+                    "demo/aliased",
+                )
+                .expect("kexpr"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_undeclare_kexpr(7),
+                wz_session_core::declare_build::build_undeclare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    7,
+                ),
             )),
         );
         forward_one(
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(0, 7, None).expect("aliased"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    0,
+                    7,
+                    None,
+                )
+                .expect("aliased"),
             )),
         );
         assert!(
@@ -31134,13 +31490,22 @@ mod tests {
             &fwd,
             FaceId(1),
             NetworkMessage::Declare(Box::new(
-                build_declare_queryable_with_id_info(5, "demo/q", info).expect("declare"),
+                build_declare_queryable_with_id_info(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    5,
+                    "demo/q",
+                    info,
+                )
+                .expect("declare"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(1),
-            NetworkMessage::Declare(Box::new(build_undeclare_queryable(5))),
+            NetworkMessage::Declare(Box::new(build_undeclare_queryable(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                5,
+            ))),
         );
         sink_q.reset();
         sink_h.reset();
@@ -31183,7 +31548,13 @@ mod tests {
                 &fwd,
                 FaceId(face),
                 NetworkMessage::Declare(Box::new(
-                    build_declare_queryable_with_id_info(id, "demo/q", info).expect("declare"),
+                    build_declare_queryable_with_id_info(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        "demo/q",
+                        info,
+                    )
+                    .expect("declare"),
                 )),
             );
         };
@@ -31219,7 +31590,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(1),
-            NetworkMessage::Declare(Box::new(build_undeclare_queryable(5))),
+            NetworkMessage::Declare(Box::new(build_undeclare_queryable(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                5,
+            ))),
         );
         sink_h1.reset();
         query();
@@ -32338,7 +32712,13 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(7, 0, Some("demo/s/*")).expect("build"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    7,
+                    0,
+                    Some("demo/s/*"),
+                )
+                .expect("build"),
             )),
         );
         forward_one(
@@ -32346,6 +32726,7 @@ mod tests {
             FaceId(0),
             NetworkMessage::Declare(Box::new(
                 build_declare_queryable_with_id_info(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
                     9,
                     "demo/q",
                     QueryableInfo {
@@ -32362,12 +32743,18 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(0),
-            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(7))),
+            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                7,
+            ))),
         );
         forward_one(
             &fwd,
             FaceId(0),
-            NetworkMessage::Declare(Box::new(build_undeclare_queryable(9))),
+            NetworkMessage::Declare(Box::new(build_undeclare_queryable(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                9,
+            ))),
         );
         assert!(!fwd.matching(MatchPlane::Subscribers, "demo/s/x", Locality::Any));
         assert!(!fwd.matching(queryables, "demo/q", Locality::Any));
@@ -33341,7 +33728,12 @@ mod tests {
         // The inbound face declares an expr-id alias 7 -> "demo/data" (the wire's
         // bandwidth-efficient shape), populating the face's keyexpr_table.
         let kexpr = NetworkMessage::Declare(Box::new(
-            wz_session_core::declare_build::build_declare_kexpr(7, "demo/data").expect("kexpr"),
+            wz_session_core::declare_build::build_declare_kexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                7,
+                "demo/data",
+            )
+            .expect("kexpr"),
         ));
         forward_one(&fwd, FaceId(0), kexpr);
         let (tx, mut rx) = group_tap();
@@ -34016,7 +34408,13 @@ mod tests {
             fwd,
             FaceId(face),
             NetworkMessage::Declare(Box::new(
-                build_declare_queryable_with_id_info(id, keyexpr, info).expect("declare qabl"),
+                build_declare_queryable_with_id_info(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    keyexpr,
+                    info,
+                )
+                .expect("declare qabl"),
             )),
         );
     }
@@ -34114,7 +34512,13 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(1, 0, Some("home/**")).expect("declare"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    1,
+                    0,
+                    Some("home/**"),
+                )
+                .expect("declare"),
             )),
         );
         let put = |ke: &str| {
@@ -34147,8 +34551,12 @@ mod tests {
             &fwd,
             FaceId(1),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(9, "demo/example")
-                    .expect("decl kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    9,
+                    "demo/example",
+                )
+                .expect("decl kexpr"),
             )),
         );
         sink_h.reset();
@@ -34207,7 +34615,10 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_undeclare_queryable(8),
+                wz_session_core::declare_build::build_undeclare_queryable(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    8,
+                ),
             )),
         );
         assert_eq!(fwd.queryables_seen(), 2, "the withdrawn one is gone");
@@ -34290,7 +34701,13 @@ mod tests {
             fwd,
             FaceId(face),
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(id, 0, Some(keyexpr)).expect("declare subscriber"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    0,
+                    Some(keyexpr),
+                )
+                .expect("declare subscriber"),
             )),
         );
     }
@@ -34640,8 +35057,12 @@ mod tests {
             &fwd,
             FaceId(1),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(9, "home/temp")
-                    .expect("declare kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    9,
+                    "home/temp",
+                )
+                .expect("declare kexpr"),
             )),
         );
         let push = wz_session_core::push_build::build_push_aliased(9, None, b"payload")
@@ -34664,8 +35085,12 @@ mod tests {
             &fwd,
             FaceId(1),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(9, "home")
-                    .expect("declare kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    9,
+                    "home",
+                )
+                .expect("declare kexpr"),
             )),
         );
         let push = wz_session_core::push_build::build_push_aliased(9, Some("/temp"), b"payload")
@@ -34687,15 +35112,22 @@ mod tests {
             &fwd,
             FaceId(1),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(9, "home/temp")
-                    .expect("declare kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    9,
+                    "home/temp",
+                )
+                .expect("declare kexpr"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(1),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_undeclare_kexpr(9),
+                wz_session_core::declare_build::build_undeclare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    9,
+                ),
             )),
         );
         let push = wz_session_core::push_build::build_push_aliased(9, None, b"payload")

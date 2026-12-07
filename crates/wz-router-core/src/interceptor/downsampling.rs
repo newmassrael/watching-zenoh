@@ -836,8 +836,13 @@ mod tests {
         );
 
         let declare = NetworkMessage::Declare(Box::new(
-            wz_session_core::declare_build::build_declare_queryable(0, 0, Some("demo/q"))
-                .expect("build decl queryable"),
+            wz_session_core::declare_build::build_declare_queryable(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                0,
+                0,
+                Some("demo/q"),
+            )
+            .expect("build decl queryable"),
         ));
         assert!(
             message_kinds(&JudgedFacts::of_message(&declare, true)).is_empty(),

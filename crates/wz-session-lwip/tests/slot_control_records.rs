@@ -352,29 +352,51 @@ mod record {
 
     /// A `DeclKexpr` binding `id` to `suffix`.
     pub fn alias(id: ExprId, suffix: &str) -> Vec<u8> {
-        declare_bytes(&build_declare_kexpr(id, suffix).expect("a DeclKexpr"))
+        declare_bytes(
+            &build_declare_kexpr(wz_session_core::policy::DeclareQosExt::Stamped, id, suffix)
+                .expect("a DeclKexpr"),
+        )
     }
 
     /// A `DeclSubscriber` of `id` on the literal `suffix`.
     pub fn subscriber(id: u64, suffix: &str) -> Vec<u8> {
-        declare_bytes(&build_declare_subscriber(id, 0, Some(suffix)).expect("a DeclSubscriber"))
+        declare_bytes(
+            &build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+                0,
+                Some(suffix),
+            )
+            .expect("a DeclSubscriber"),
+        )
     }
 
     /// A `DeclSubscriber` of `id` on `suffix` under the alias `mapping`.
     pub fn subscriber_on_alias(id: u64, mapping: ExprId, suffix: &str) -> Vec<u8> {
         declare_bytes(
-            &build_declare_subscriber(id, mapping, Some(suffix)).expect("a DeclSubscriber"),
+            &build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+                mapping,
+                Some(suffix),
+            )
+            .expect("a DeclSubscriber"),
         )
     }
 
     /// An `UndeclSubscriber` of `id`.
     pub fn undeclare_subscriber(id: u64) -> Vec<u8> {
-        declare_bytes(&build_undeclare_subscriber(id))
+        declare_bytes(&build_undeclare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            id,
+        ))
     }
 
     /// A `DeclFinal`.
     pub fn declare_final() -> Vec<u8> {
-        declare_bytes(&build_declare_final())
+        declare_bytes(&build_declare_final(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+        ))
     }
 
     /// A subscriber `Interest` on the literal `suffix`, for the current

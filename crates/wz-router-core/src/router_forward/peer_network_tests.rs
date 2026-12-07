@@ -305,15 +305,23 @@ impl Network {
                 self.declarations += 1;
                 self.declared
                     .insert((*name, keyexpr, "subscriber"), self.declarations);
-                let declare =
-                    build_declare_subscriber(self.declarations, 0, Some(keyexpr)).expect("declare");
+                let declare = build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    self.declarations,
+                    0,
+                    Some(keyexpr),
+                )
+                .expect("declare");
                 self.inject(*name, NetworkMessage::Declare(Box::new(declare)));
             }
             NetStep::Unsubscribe(name, keyexpr) => {
                 // The retraction carries the id AND the key, as zenoh-pico sends it.
                 let declared = self.declared_id(*name, keyexpr, "subscriber");
                 let undeclare = wz_session_core::declare_build::build_undeclare_subscriber_on_wire(
-                    declared, 0, keyexpr,
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    declared,
+                    0,
+                    keyexpr,
                 )
                 .expect("undeclare");
                 self.inject(*name, NetworkMessage::Declare(Box::new(undeclare)));
@@ -340,6 +348,7 @@ impl Network {
                 self.declared
                     .insert((*name, keyexpr, "token"), self.declarations);
                 let declare = wz_session_core::declare_build::build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
                     self.declarations,
                     0,
                     Some(keyexpr),
@@ -351,7 +360,10 @@ impl Network {
             NetStep::Untoken(name, keyexpr) => {
                 let declared = self.declared_id(*name, keyexpr, "token");
                 let undeclare = wz_session_core::declare_build::build_undeclare_token_on_wire(
-                    declared, 0, keyexpr,
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    declared,
+                    0,
+                    keyexpr,
                 )
                 .expect("undeclare token");
                 self.inject(*name, NetworkMessage::Declare(Box::new(undeclare)));
@@ -386,6 +398,7 @@ impl Network {
             }
             NetStep::Queryable(name, keyexpr, complete) => {
                 let declare = build_declare_queryable_with_info(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
                     keyexpr,
                     QueryableInfo {
                         complete: *complete,

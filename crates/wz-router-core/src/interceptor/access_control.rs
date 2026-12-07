@@ -538,7 +538,13 @@ mod tests {
         );
 
         let decl_qabl = NetworkMessage::Declare(Box::new(
-            build_declare_queryable(0, 0, Some("demo/q")).expect("build decl queryable"),
+            build_declare_queryable(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                0,
+                0,
+                Some("demo/q"),
+            )
+            .expect("build decl queryable"),
         ));
         assert_eq!(
             acl_action(&JudgedFacts::of_message(&decl_qabl, true)),
@@ -929,7 +935,11 @@ mod tests {
         let acl = AclInterceptor::new(deny_admin_liveliness_policy(), AclFlow::Ingress);
         let ctx = MockCtx::with_subject(Some(Zid::from_slice(&[0x0A])));
 
-        let denied = build_undeclare_subscriber_with_keyexpr("admin/secret").expect("build");
+        let denied = build_undeclare_subscriber_with_keyexpr(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            "admin/secret",
+        )
+        .expect("build");
         let denied = NetworkMessage::Declare(Box::new(denied));
         assert_eq!(
             acl_action(&JudgedFacts::of_message(&denied, true)),
@@ -947,7 +957,11 @@ mod tests {
             "admin/** undeclare is denied"
         );
 
-        let allowed = build_undeclare_subscriber_with_keyexpr("demo/data").expect("build");
+        let allowed = build_undeclare_subscriber_with_keyexpr(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            "demo/data",
+        )
+        .expect("build");
         let allowed = NetworkMessage::Declare(Box::new(allowed));
         assert!(
             acl.intercept(&ctx, &JudgedFacts::of_message(&allowed, true)),
@@ -964,7 +978,10 @@ mod tests {
         // the declaration it retracts was denied.
         let acl = AclInterceptor::new(deny_admin_liveliness_policy(), AclFlow::Ingress);
         let ctx = MockCtx::with_subject(Some(Zid::from_slice(&[0x0A])));
-        let undecl = NetworkMessage::Declare(Box::new(build_undeclare_subscriber(7)));
+        let undecl = NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            7,
+        )));
         assert_eq!(
             acl_action(&JudgedFacts::of_message(&undecl, true)),
             Some(GovernedAction::undecl(AclMessage::DeclareSubscriber)),
@@ -990,7 +1007,10 @@ mod tests {
         // flow differs between this test and the one above.
         let acl = AclInterceptor::new(deny_admin_liveliness_policy(), AclFlow::Egress);
         let ctx = MockCtx::with_subject(Some(Zid::from_slice(&[0x0A])));
-        let undecl = NetworkMessage::Declare(Box::new(build_undeclare_subscriber(7)));
+        let undecl = NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            7,
+        )));
         assert!(
             !acl.intercept(&ctx, &JudgedFacts::of_message(&undecl, true)),
             "an egress undeclare with no ext_wire_expr is denied"
@@ -1005,7 +1025,13 @@ mod tests {
         let ctx = MockCtx::with_subject(Some(Zid::from_slice(&[0x0A])));
 
         let denied = NetworkMessage::Declare(Box::new(
-            build_declare_token(1, 0, Some("admin/secret")).expect("build decl token"),
+            build_declare_token(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                1,
+                0,
+                Some("admin/secret"),
+            )
+            .expect("build decl token"),
         ));
         assert_eq!(
             acl_action(&JudgedFacts::of_message(&denied, true)),
@@ -1017,14 +1043,24 @@ mod tests {
         );
 
         let allowed = NetworkMessage::Declare(Box::new(
-            build_declare_token(1, 0, Some("demo/alive")).expect("build decl token"),
+            build_declare_token(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                1,
+                0,
+                Some("demo/alive"),
+            )
+            .expect("build decl token"),
         ));
         assert!(
             acl.intercept(&ctx, &JudgedFacts::of_message(&allowed, true)),
             "demo/alive token is admitted"
         );
 
-        let undecl = build_undeclare_token_with_keyexpr("admin/secret").expect("build");
+        let undecl = build_undeclare_token_with_keyexpr(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            "admin/secret",
+        )
+        .expect("build");
         let undecl = NetworkMessage::Declare(Box::new(undecl));
         assert_eq!(
             acl_action(&JudgedFacts::of_message(&undecl, true)),
@@ -1182,7 +1218,13 @@ mod tests {
             (
                 "governed token declare",
                 NetworkMessage::Declare(Box::new(
-                    build_declare_token(1, 0, Some("admin/tok")).expect("build token"),
+                    build_declare_token(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        1,
+                        0,
+                        Some("admin/tok"),
+                    )
+                    .expect("build token"),
                 )),
             ),
             (

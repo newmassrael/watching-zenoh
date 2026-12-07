@@ -360,15 +360,23 @@ impl Node {
             Step::Subscribe(id, keyexpr) => {
                 let declared = self.declaration_id();
                 self.declared.insert((*id, keyexpr, "subscriber"), declared);
-                let declare =
-                    build_declare_subscriber(declared, 0, Some(keyexpr)).expect("declare");
+                let declare = build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    declared,
+                    0,
+                    Some(keyexpr),
+                )
+                .expect("declare");
                 self.deliver(*id, NetworkMessage::Declare(Box::new(declare)));
             }
             Step::Unsubscribe(id, keyexpr) => {
                 // The retraction carries the id AND the key, as zenoh-pico sends it.
                 let declared = self.declared_id(*id, keyexpr, "subscriber");
                 let undeclare = wz_session_core::declare_build::build_undeclare_subscriber_on_wire(
-                    declared, 0, keyexpr,
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    declared,
+                    0,
+                    keyexpr,
                 )
                 .expect("undeclare");
                 self.deliver(*id, NetworkMessage::Declare(Box::new(undeclare)));
@@ -398,22 +406,30 @@ impl Node {
             Step::Token(id, keyexpr) => {
                 let declared = self.declaration_id();
                 self.declared.insert((*id, keyexpr, "token"), declared);
-                let declare =
-                    wz_session_core::declare_build::build_declare_token(declared, 0, Some(keyexpr))
-                        .expect("declare token");
+                let declare = wz_session_core::declare_build::build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    declared,
+                    0,
+                    Some(keyexpr),
+                )
+                .expect("declare token");
                 self.deliver(*id, NetworkMessage::Declare(Box::new(declare)));
             }
             #[cfg(feature = "routing-token-tables")]
             Step::Untoken(id, keyexpr) => {
                 let declared = self.declared_id(*id, keyexpr, "token");
                 let undeclare = wz_session_core::declare_build::build_undeclare_token_on_wire(
-                    declared, 0, keyexpr,
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    declared,
+                    0,
+                    keyexpr,
                 )
                 .expect("undeclare token");
                 self.deliver(*id, NetworkMessage::Declare(Box::new(undeclare)));
             }
             Step::Queryable(id, keyexpr, complete) => {
                 let declare = build_declare_queryable_with_info(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
                     keyexpr,
                     QueryableInfo {
                         complete: *complete,

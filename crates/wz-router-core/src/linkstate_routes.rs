@@ -756,10 +756,11 @@ fn is_child(children: &[Zid], zid: Zid) -> bool {
 /// increment (BestMatching reads `net.distances`, not the carried distance).
 /// DEFAULT / incomplete omits the ext (byte-identical to the prior clean re-flood).
 pub fn build_declare_queryable_with_info(
+    form: wz_session_core::policy::DeclareQosExt,
     keyexpr: &str,
     info: QueryableInfo,
 ) -> Result<DeclareOwned, CodecError> {
-    let mut declare = build_declare_queryable(0, 0, Some(keyexpr))?;
+    let mut declare = build_declare_queryable(form, 0, 0, Some(keyexpr))?;
     set_declare_queryable_info(&mut declare, info)?;
     Ok(declare)
 }
@@ -953,7 +954,12 @@ mod tests {
             |interest_id, ke, value| {
                 assert_eq!(interest_id, 7, "each reply answers the interest");
                 built.push((String::from(ke), value));
-                build_declare_queryable(0, 0, Some(ke))
+                build_declare_queryable(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    0,
+                    0,
+                    Some(ke),
+                )
             },
             |_| sent += 1,
         );

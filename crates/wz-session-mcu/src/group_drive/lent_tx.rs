@@ -246,7 +246,9 @@ impl<C: ClockSource> GroupTransmit<C> {
     ))]
     pub fn send<T: GroupTransport>(&self, transport: &mut T, offer: &MulticastTxOffer<'_>) {
         self.lend(transport, |core| {
-            let _ = multicast_tx_offer_encoded(offer, |message| core.admit_reply(message));
+            let _ = multicast_tx_offer_encoded(offer, core.declare_form(), |message| {
+                core.admit_reply(message)
+            });
         });
     }
 

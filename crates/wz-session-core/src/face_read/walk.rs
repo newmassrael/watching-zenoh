@@ -973,11 +973,16 @@ mod tests {
             sink: &mut F,
         ) {
             use sce_forge_runtime::codec::SceCursor;
-            let wire = crate::declare_build::build_declare_subscriber(9, 0, Some("home/sub"))
-                .expect("build")
-                .try_as_borrowed()
-                .expect("a borrowed view")
-                .encode_to_vec();
+            let wire = crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                9,
+                0,
+                Some("home/sub"),
+            )
+            .expect("build")
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec();
             let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire))
                 .expect("it decodes");
             crate::driver_loop::report_lent_record(

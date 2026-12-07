@@ -431,8 +431,13 @@ mod tests {
         // returns `Ok(())` for Declare / Interest / OAM / ResponseFinal
         // (`low_pass.rs:346-349`).
         let declare = NetworkMessage::Declare(Box::new(
-            wz_session_core::declare_build::build_declare_queryable(0, 0, Some("demo/q"))
-                .expect("build decl queryable"),
+            wz_session_core::declare_build::build_declare_queryable(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                0,
+                0,
+                Some("demo/q"),
+            )
+            .expect("build decl queryable"),
         ));
         assert_eq!(message_size(&JudgedFacts::of_message(&declare, true)), None);
     }

@@ -5766,7 +5766,10 @@ mod tests {
         // pushes each drained reply onto the pipeline the loop attached, and
         // the transmit task writes it to the group (the A1c TX seam, R2937).
         let producer = MulticastTxProducer::new();
-        let sink = MulticastReplySink::new(TokioReplyBacking::new(producer.clone()));
+        let sink = MulticastReplySink::new(
+            TokioReplyBacking::new(producer.clone()),
+            wz_session_core::policy::DeclareQosExt::Stamped,
+        );
 
         let outcome = drive_multicast_session(
             &mut dispatcher,
@@ -5877,7 +5880,10 @@ mod tests {
         });
 
         let producer = MulticastTxProducer::new();
-        let sink = MulticastReplySink::new(TokioReplyBacking::new(producer.clone()));
+        let sink = MulticastReplySink::new(
+            TokioReplyBacking::new(producer.clone()),
+            wz_session_core::policy::DeclareQosExt::Stamped,
+        );
 
         let outcome = drive_multicast_session(
             &mut dispatcher,
@@ -5989,7 +5995,10 @@ mod tests {
         // writes the declare interest-response onto the attached
         // pipeline, one `Declare` per frame (the A1c TX seam, R2937).
         let producer = MulticastTxProducer::new();
-        let sink = MulticastReplySink::new(TokioReplyBacking::new(producer.clone()));
+        let sink = MulticastReplySink::new(
+            TokioReplyBacking::new(producer.clone()),
+            wz_session_core::policy::DeclareQosExt::Stamped,
+        );
 
         let outcome = drive_multicast_session(
             &mut dispatcher,

@@ -66,20 +66,23 @@ pub fn multicast_tx_interest<R>(
 
 /// `f` handed the answer to a member's interest in liveliness tokens for one held token, written
 /// from its parts by the group's one writer of its declarations ([`GroupDeclare::TokenReply`]) as
-/// a message lent for the call: framed as the owned reply is, which carries no `ext_qos`. `None`
-/// when its writer refuses it (a keyexpr past the protocol's bound), with `f` not called.
+/// a message lent for the call: framed as the owned reply is, which carries no `ext_qos` and is
+/// read as a session of `form` reads an unstamped Declare. `None` when its writer refuses it (a
+/// keyexpr past the protocol's bound), with `f` not called.
 #[cfg(all(
     feature = "alloc",
     feature = "codec-push",
     feature = "liveliness-token"
 ))]
 pub fn multicast_tx_token_reply<R>(
+    form: crate::policy::DeclareQosExt,
     token_id: u64,
     keyexpr: &str,
     interest_id: u64,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
     multicast_tx_declaration(
+        form,
         GroupDeclare::TokenReply {
             token_id,
             keyexpr,
@@ -152,19 +155,30 @@ pub enum DeclarationReply<'a> {
     any(feature = "liveliness-token", feature = "declare-subscriber")
 ))]
 impl DeclarationReply<'_> {
-    /// The owned `Declare` of the reply, as a backing that queues owned items keeps it: `None` for
-    /// a keyexpr past the protocol's bound, which the wire cannot carry.
-    pub fn owned(self) -> Option<crate::transport_profile::owned::DeclareOwned> {
+    /// The owned `Declare` of the reply as a session of `form` writes it, as a backing that queues
+    /// owned items keeps it: `None` for a keyexpr past the protocol's bound, which the wire cannot
+    /// carry.
+    pub fn owned(
+        self,
+        form: crate::policy::DeclareQosExt,
+    ) -> Option<crate::transport_profile::owned::DeclareOwned> {
         use crate::declare_build as build;
         match self {
-            Self::Final { interest_id } => Some(build::build_declare_final_reply(interest_id)),
+            Self::Final { interest_id } => {
+                Some(build::build_declare_final_reply(form, interest_id))
+            }
             #[cfg(feature = "declare-subscriber")]
             Self::Subscriber {
                 interest_id,
                 subscriber_id,
                 keyexpr,
-            } => build::build_declare_subscriber_reply_with_id(interest_id, subscriber_id, keyexpr)
-                .ok(),
+            } => build::build_declare_subscriber_reply_with_id(
+                form,
+                interest_id,
+                subscriber_id,
+                keyexpr,
+            )
+            .ok(),
             #[cfg(feature = "declare-queryable")]
             Self::Queryable {
                 interest_id,
@@ -172,6 +186,7 @@ impl DeclarationReply<'_> {
                 keyexpr,
                 complete,
             } => build::build_declare_queryable_reply_with_id(
+                form,
                 interest_id,
                 queryable_id,
                 keyexpr,
@@ -180,13 +195,15 @@ impl DeclarationReply<'_> {
             .ok(),
             #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
             Self::UndeclareSubscriber { subscriber_id } => {
-                Some(build::build_undeclare_subscriber(subscriber_id))
+                Some(build::build_undeclare_subscriber(form, subscriber_id))
             }
             Self::Keyexpr {
                 interest_id,
                 mapping_id,
                 keyexpr,
-            } => build::build_declare_kexpr_reply(interest_id, mapping_id.get(), keyexpr).ok(),
+            } => {
+                build::build_declare_kexpr_reply(form, interest_id, mapping_id.get(), keyexpr).ok()
+            }
         }
     }
 }
@@ -390,29 +407,31 @@ impl<'a> GroupDeclare<'a> {
     }
 }
 
-/// `f` handed `declaration`, written from its parts by the one writer of the declarations a link
-/// and a group send ([`crate::lent_control::LentDeclaration`]), as a message lent for the call:
+/// `f` handed `declaration`, written in `form` from its parts by the one writer of the declarations
+/// a link and a group send ([`crate::lent_control::LentDeclaration`]), as a message lent for the call:
 /// framed and counted as its owned `Declare` is, on the band its own `ext_qos` names. `None`
 /// when its writer refuses it (a keyexpr past the protocol's bound) or this build has no plane of
 /// its kind, with `f` not called.
 #[cfg(all(feature = "alloc", feature = "codec-push", feature = "codec-declare"))]
 pub fn multicast_tx_declaration<R>(
+    form: crate::policy::DeclareQosExt,
     declaration: GroupDeclare<'_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
     let declaration = declaration.parts()?;
-    let size = encoded_size(&declaration)?;
-    let qos = declaration.qos();
+    let written = declaration.written_as(form);
+    let size = encoded_size(&written)?;
+    let qos = written.qos();
     Some(f(&crate::transport_tx::OutboundMessage::declaration(
         qos,
         true,
         crate::transport_tx::size_hint(|| size),
-        &declaration,
+        &written,
     )))
 }
 
-/// `f` handed `reply`, written from its parts by the writer of its kind, as a message lent for
-/// the call: framed and counted as its owned `Declare` ([`DeclarationReply::owned`]) is. `None`
+/// `f` handed `reply`, written in `form` from its parts by the writer of its kind, as a message
+/// lent for the call: framed and counted as its owned `Declare` ([`DeclarationReply::owned`]) is. `None`
 /// when its writer refuses it (a keyexpr past the protocol's bound), with `f` not called.
 #[cfg(all(
     feature = "alloc",
@@ -420,10 +439,11 @@ pub fn multicast_tx_declaration<R>(
     any(feature = "liveliness-token", feature = "declare-subscriber")
 ))]
 pub fn multicast_tx_declaration_reply<R>(
+    form: crate::policy::DeclareQosExt,
     reply: DeclarationReply<'_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
-    multicast_tx_declaration(GroupDeclare::Reply(reply), f)
+    multicast_tx_declaration(form, GroupDeclare::Reply(reply), f)
 }
 
 /// `f` handed the final of the replies to `request_id`, written from its two numbers as a link's
@@ -502,13 +522,14 @@ pub fn multicast_tx_request<R>(
     )))
 }
 
-/// [`crate::declare_build::build_group_announcement`] written from its parts
+/// [`crate::declare_build::build_group_announcement`] written in `form` from its parts
 /// ([`GroupDeclare::Announcement`]) and handed to `f` as a message lent for the call
 /// ([`multicast_tx_declaration`]); refused with `LengthOutOfRange` for a key past the protocol's
 /// bound, as the builder refuses it, and `FeatureDisabled` for a kind this build has no
 /// declaration plane of.
 #[cfg(all(feature = "alloc", feature = "codec-push", feature = "codec-declare"))]
 pub fn multicast_tx_group_announcement<R>(
+    form: crate::policy::DeclareQosExt,
     what: crate::declare_form::GroupDeclaration,
     id: u64,
     key: crate::declare_form::GroupKey<'_>,
@@ -518,17 +539,18 @@ pub fn multicast_tx_group_announcement<R>(
     if !has_plane_of(what) {
         return Err(SendWireError::FeatureDisabled);
     }
-    multicast_tx_declaration(GroupDeclare::Announcement { what, id, key }, f).ok_or(
+    multicast_tx_declaration(form, GroupDeclare::Announcement { what, id, key }, f).ok_or(
         SendWireError::Codec(sce_forge_runtime::codec::CodecError::LengthOutOfRange),
     )
 }
 
-/// [`crate::declare_build::build_group_retraction`] written from its parts
+/// [`crate::declare_build::build_group_retraction`] written in `form` from its parts
 /// ([`GroupDeclare::Retraction`]), its key's `ext_keyexpr` body on the stack, and handed to `f`
 /// as a message lent for the call; refused with `LengthOutOfRange` for a key past the build's
 /// longest, and `FeatureDisabled` for a kind this build has no declaration plane of.
 #[cfg(all(feature = "alloc", feature = "codec-push", feature = "codec-declare"))]
 pub fn multicast_tx_group_retraction<R>(
+    form: crate::policy::DeclareQosExt,
     what: crate::declare_form::GroupDeclaration,
     id: u64,
     key: crate::declare_form::GroupKey<'_>,
@@ -550,6 +572,7 @@ pub fn multicast_tx_group_retraction<R>(
         return Err(SendWireError::FeatureDisabled);
     }
     multicast_tx_declaration(
+        form,
         GroupDeclare::Retraction {
             what,
             id,
@@ -661,7 +684,7 @@ pub fn multicast_tx_frames(
 ) -> usize {
     #[cfg(feature = "transport-fragmentation")]
     {
-        crate::owned_send::with_send(send, |message| {
+        crate::owned_send::with_send(send, params.policy.declare_qos_ext(), |message| {
             #[cfg(feature = "transport-tx-lend")]
             let body_len = crate::tx_buf::try_encoded_len(message.body);
             #[cfg(not(feature = "transport-tx-lend"))]
@@ -837,7 +860,7 @@ pub fn multicast_tx_offer_put_literal<'a>(
 /// `f` handed `offer`, what a group's pull seam yields, as a message lent for the call, which a
 /// group's transmit state sends as it sends every message (`transport_tx::GroupTx::send_at_once`):
 /// the owned message of the heap profile framed as a link frames its owned sends
-/// (`owned_send::with_send`), or on a build with no allocator the borrowed Put, a publication on
+/// (`owned_send::with_send`, a Declare read as a session of `form` reads it), or on a build with no allocator the borrowed Put, a publication on
 /// its band and channel with the default QoS a literal Put carries, written from the `Push` over
 /// the caller's key and bytes (`lent_push::literal_put`). `None` when the message does not frame
 /// (an undecoded body, a Put whose key is past the protocol's `u16` length), with `f` not called.
@@ -852,11 +875,12 @@ pub fn multicast_tx_offer_put_literal<'a>(
 ))]
 pub fn multicast_tx_offer_encoded<R>(
     offer: &MulticastTxOffer<'_>,
+    form: crate::policy::DeclareQosExt,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
     #[cfg(feature = "alloc")]
     {
-        crate::owned_send::with_send(offer, |message| f(&message))
+        crate::owned_send::with_send(offer, form, |message| f(&message))
     }
     #[cfg(all(
         not(feature = "alloc"),
@@ -864,6 +888,8 @@ pub fn multicast_tx_offer_encoded<R>(
         feature = "transport-tx-lend"
     ))]
     {
+        // A borrowed offer is a Put, which no form reads.
+        let _ = form;
         let push = crate::lent_push::literal_put(offer.keyexpr, offer.payload).ok()?;
         let body = |sink: &mut crate::tx_buf::TxSink<'_>| push.encode(sink);
         let size = crate::tx_buf::encoded_len(&body);
@@ -882,7 +908,7 @@ pub fn multicast_tx_offer_encoded<R>(
         not(all(feature = "codec-push", feature = "transport-tx-lend"))
     ))]
     {
-        let _ = f;
+        let _ = (form, f);
         match *offer {}
     }
 }
@@ -934,9 +960,17 @@ mod qos_framing_tests {
     #[test]
     fn a_declaration_rides_the_control_band_the_groups_conduits_map() {
         let send = OwnedSend::reliable(NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_declare_kexpr(7, "demo/test").unwrap(),
+            crate::declare_build::build_declare_kexpr(
+                crate::policy::DeclareQosExt::Stamped,
+                7,
+                "demo/test",
+            )
+            .unwrap(),
         )));
-        let message = with_send(&send, |message| message.outbound).expect("a declaration");
+        let message = with_send(&send, crate::policy::DeclareQosExt::Stamped, |message| {
+            message.outbound
+        })
+        .expect("a declaration");
         assert!(message.conduit.reliable);
         assert_eq!(
             GroupTxLimits::of_group(&params(true)).conduit_of(message.conduit.priority),
@@ -1013,6 +1047,7 @@ mod push_tests {
         let qos = crate::declare_ext_qos::read_push_qos(&push);
         let framed = with_send(
             &OwnedSend::publication(push, false, Priority::DataHigh),
+            crate::policy::DeclareQosExt::Stamped,
             |m| m.outbound,
         )
         .expect("a publication");
@@ -1028,7 +1063,8 @@ mod push_tests {
             let last = OwnedSend::reliable(NetworkMessage::ResponseFinal(
                 crate::response_final_build::build_response_final(7, qos),
             ));
-            let framed = with_send(&last, |m| m.outbound).expect("a final");
+            let framed = with_send(&last, crate::policy::DeclareQosExt::Stamped, |m| m.outbound)
+                .expect("a final");
             assert_eq!(
                 (framed.conduit, framed.qos),
                 (Conduit::new(Priority::DataHigh, true), qos)
@@ -1038,11 +1074,20 @@ mod push_tests {
         }
         #[cfg(feature = "codec-declare")]
         {
-            let declare = crate::declare_build::build_declare_kexpr(7, "demo/test").unwrap();
-            let qos = crate::declare_ext_qos::read_declare_qos(&declare);
+            let declare = crate::declare_build::build_declare_kexpr(
+                crate::policy::DeclareQosExt::Stamped,
+                7,
+                "demo/test",
+            )
+            .unwrap();
+            let qos = crate::declare_ext_qos::read_declare_qos(
+                &declare,
+                crate::policy::DeclareQosExt::Stamped,
+            );
             let send =
                 OwnedSend::reliable(NetworkMessage::Declare(alloc::boxed::Box::new(declare)));
-            let framed = with_send(&send, |m| m.outbound).expect("a declaration");
+            let framed = with_send(&send, crate::policy::DeclareQosExt::Stamped, |m| m.outbound)
+                .expect("a declaration");
             assert_eq!(
                 (framed.conduit, framed.qos),
                 (Conduit::new(Priority::Control, true), qos)
@@ -1073,13 +1118,21 @@ mod push_tests {
             assert!(relayed.message().is_none(), "a relayed Push is bytes");
             assert!(!relayed.is_reply());
             assert_eq!(
-                with_send(&relayed, |m| m.outbound),
-                with_send(&owned, |m| m.outbound),
+                with_send(&relayed, crate::policy::DeclareQosExt::Stamped, |m| m
+                    .outbound),
+                with_send(&owned, crate::policy::DeclareQosExt::Stamped, |m| m
+                    .outbound),
                 "reliable {reliable}"
             );
             assert_eq!(
-                with_send(&relayed, |m| written(m.body)),
-                with_send(&owned, |m| written(m.body)),
+                with_send(
+                    &relayed,
+                    crate::policy::DeclareQosExt::Stamped,
+                    |m| written(m.body)
+                ),
+                with_send(&owned, crate::policy::DeclareQosExt::Stamped, |m| written(
+                    m.body
+                )),
                 "reliable {reliable}"
             );
         }
@@ -1120,7 +1173,12 @@ mod push_tests {
         push.encode(&mut crate::tx_buf::TxSink::new(&mut own))
             .expect("the message encodes");
         assert!(!own.is_empty(), "CONTROL: the Put has bytes");
-        assert_eq!(with_send(&send, |m| written(m.body)), Some(own));
+        assert_eq!(
+            with_send(&send, crate::policy::DeclareQosExt::Stamped, |m| written(
+                m.body
+            )),
+            Some(own)
+        );
         #[cfg(feature = "codec-response-final")]
         {
             let qos = crate::sample::QosLevel::DEFAULT;
@@ -1130,7 +1188,12 @@ mod push_tests {
                 .encode(&mut crate::tx_buf::TxSink::new(&mut own))
                 .expect("the message encodes");
             let last = OwnedSend::reliable(NetworkMessage::ResponseFinal(response_final));
-            assert_eq!(with_send(&last, |m| written(m.body)), Some(own));
+            assert_eq!(
+                with_send(&last, crate::policy::DeclareQosExt::Stamped, |m| written(
+                    m.body
+                )),
+                Some(own)
+            );
         }
     }
 
@@ -1140,11 +1203,20 @@ mod push_tests {
     #[cfg(not(feature = "tx-lend-only"))]
     #[test]
     fn an_owned_message_is_bounded_by_what_it_encodes_to() {
-        let bound = |send: &OwnedSend| with_send(send, |m| m.outbound.size).expect("framed");
+        let bound = |send: &OwnedSend| {
+            with_send(send, crate::policy::DeclareQosExt::Stamped, |m| {
+                m.outbound.size
+            })
+            .expect("framed")
+        };
         let small = put(true, b"v");
         assert_eq!(
             bound(&small),
-            with_send(&small, |m| written(m.body).len()).expect("written")
+            with_send(&small, crate::policy::DeclareQosExt::Stamped, |m| written(
+                m.body
+            )
+            .len())
+            .expect("written")
         );
         let large = bound(&put(true, &[7u8; 300]));
         assert!(
@@ -1216,10 +1288,15 @@ mod push_tests {
             let owned = OwnedSend::reliable(NetworkMessage::ResponseFinal(
                 crate::response_final_build::build_response_final(7, qos),
             ));
-            let by_owned =
-                with_send(&owned, |m| (m.outbound, written(m.body))).expect("the owned final");
+            let by_owned = with_send(&owned, crate::policy::DeclareQosExt::Stamped, |m| {
+                (m.outbound, written(m.body))
+            })
+            .expect("the owned final");
             #[cfg(feature = "transport-stats")]
-            let owned_class = with_send(&owned, |m| *m.count.class()).expect("the owned final");
+            let owned_class = with_send(&owned, crate::policy::DeclareQosExt::Stamped, |m| {
+                *m.count.class()
+            })
+            .expect("the owned final");
             let by_lent = multicast_tx_response_final(7, qos, |lent| {
                 #[cfg(feature = "transport-stats")]
                 assert_eq!(*lent.count.class(), owned_class);
@@ -1336,17 +1413,30 @@ mod group_declarations_written_from_parts {
         let mut compared = 0usize;
         for what in kinds() {
             for key in keys() {
-                let owned = crate::declare_build::build_group_retraction(what, 5, key)
-                    .expect("an owned retraction");
+                let owned = crate::declare_build::build_group_retraction(
+                    crate::policy::DeclareQosExt::Stamped,
+                    what,
+                    5,
+                    key,
+                )
+                .expect("an owned retraction");
                 let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
-                let (bytes, framing) =
-                    multicast_tx_group_retraction(what, 5, key, |m| (written(m.body), m.outbound))
-                        .expect("a retraction written from its parts");
+                let (bytes, framing) = multicast_tx_group_retraction(
+                    crate::policy::DeclareQosExt::Stamped,
+                    what,
+                    5,
+                    key,
+                    |m| (written(m.body), m.outbound),
+                )
+                .expect("a retraction written from its parts");
                 assert_eq!(bytes, expected, "{what:?} on {key:?}");
                 assert_eq!(
                     framing,
                     crate::transport_tx::Outbound::control(
-                        crate::declare_ext_qos::read_declare_qos(&owned),
+                        crate::declare_ext_qos::read_declare_qos(
+                            &owned,
+                            crate::policy::DeclareQosExt::Stamped
+                        ),
                         true,
                         crate::transport_tx::size_hint(|| expected.len()),
                     )
@@ -1364,11 +1454,22 @@ mod group_declarations_written_from_parts {
         let mut compared = 0usize;
         for what in kinds() {
             for key in keys() {
-                let owned = crate::declare_build::build_group_announcement(what, 5, key)
-                    .expect("an owned announcement");
+                let owned = crate::declare_build::build_group_announcement(
+                    crate::policy::DeclareQosExt::Stamped,
+                    what,
+                    5,
+                    key,
+                )
+                .expect("an owned announcement");
                 let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
-                let bytes = multicast_tx_group_announcement(what, 5, key, |m| written(m.body))
-                    .expect("an announcement written from its parts");
+                let bytes = multicast_tx_group_announcement(
+                    crate::policy::DeclareQosExt::Stamped,
+                    what,
+                    5,
+                    key,
+                    |m| written(m.body),
+                )
+                .expect("an announcement written from its parts");
                 assert_eq!(bytes, expected, "{what:?} on {key:?}");
                 compared += 1;
             }
@@ -1394,23 +1495,37 @@ mod group_declarations_written_from_parts {
                         mapping_id,
                         keyexpr,
                     },
-                    crate::declare_build::build_declare_kexpr(id, keyexpr).expect("an owned one"),
+                    crate::declare_build::build_declare_kexpr(
+                        crate::policy::DeclareQosExt::Stamped,
+                        id,
+                        keyexpr,
+                    )
+                    .expect("an owned one"),
                 ),
                 (
                     GroupDeclare::UndeclareKeyexpr { mapping_id: id },
-                    crate::declare_build::build_undeclare_kexpr(id),
+                    crate::declare_build::build_undeclare_kexpr(
+                        crate::policy::DeclareQosExt::Stamped,
+                        id,
+                    ),
                 ),
             ];
             for (declaration, owned) in cases {
                 let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
-                let (bytes, framing) =
-                    multicast_tx_declaration(declaration, |m| (written(m.body), m.outbound))
-                        .expect("a declaration written from its parts");
+                let (bytes, framing) = multicast_tx_declaration(
+                    crate::policy::DeclareQosExt::Stamped,
+                    declaration,
+                    |m| (written(m.body), m.outbound),
+                )
+                .expect("a declaration written from its parts");
                 assert_eq!(bytes, expected, "{id} {keyexpr:?}");
                 assert_eq!(
                     framing,
                     crate::transport_tx::Outbound::control(
-                        crate::declare_ext_qos::read_declare_qos(&owned),
+                        crate::declare_ext_qos::read_declare_qos(
+                            &owned,
+                            crate::policy::DeclareQosExt::Stamped
+                        ),
                         true,
                         crate::transport_tx::size_hint(|| expected.len()),
                     )
@@ -1426,7 +1541,11 @@ mod group_declarations_written_from_parts {
             keyexpr: &past,
         };
         let mut called = false;
-        assert!(multicast_tx_declaration(refused, |_| called = true).is_none());
+        assert!(
+            multicast_tx_declaration(crate::policy::DeclareQosExt::Stamped, refused, |_| called =
+                true)
+            .is_none()
+        );
         assert!(!called, "a refused declaration is handed to nobody");
     }
 
@@ -1459,12 +1578,26 @@ mod group_declarations_written_from_parts {
             for key in keys() {
                 let mut called = false;
                 assert_eq!(
-                    multicast_tx_group_announcement(what, 5, key, |_| called = true).err(),
+                    multicast_tx_group_announcement(
+                        crate::policy::DeclareQosExt::Stamped,
+                        what,
+                        5,
+                        key,
+                        |_| called = true
+                    )
+                    .err(),
                     Some(SendWireError::FeatureDisabled),
                     "{what:?} on {key:?}"
                 );
                 assert_eq!(
-                    multicast_tx_group_retraction(what, 5, key, |_| called = true).err(),
+                    multicast_tx_group_retraction(
+                        crate::policy::DeclareQosExt::Stamped,
+                        what,
+                        5,
+                        key,
+                        |_| called = true
+                    )
+                    .err(),
                     Some(SendWireError::FeatureDisabled),
                     "{what:?} on {key:?}"
                 );
@@ -1472,6 +1605,7 @@ mod group_declarations_written_from_parts {
             }
             let mut called = false;
             assert!(multicast_tx_declaration(
+                crate::policy::DeclareQosExt::Stamped,
                 GroupDeclare::Announcement {
                     what,
                     id: 5,
@@ -1481,6 +1615,7 @@ mod group_declarations_written_from_parts {
             )
             .is_none());
             assert!(multicast_tx_declaration(
+                crate::policy::DeclareQosExt::Stamped,
                 GroupDeclare::Retraction {
                     what,
                     id: 5,
@@ -1515,23 +1650,36 @@ mod group_declarations_written_from_parts {
                     })
                     .expect("an owned reply");
             let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
-            let (bytes, framing) = multicast_tx_token_reply(token_id, keyexpr, interest_id, |m| {
-                (written(m.body), m.outbound)
-            })
-            .expect("a reply written from the borrowed one");
-            assert_eq!(bytes, expected, "token {token_id} on {keyexpr}");
-            assert_eq!(
-                framing,
-                crate::transport_tx::Outbound::control(
-                    crate::declare_ext_qos::read_declare_qos(&owned),
-                    true,
-                    crate::transport_tx::size_hint(|| expected.len()),
-                )
-            );
+            for form in [
+                crate::policy::DeclareQosExt::Stamped,
+                crate::policy::DeclareQosExt::Implied,
+            ] {
+                let (bytes, framing) =
+                    multicast_tx_token_reply(form, token_id, keyexpr, interest_id, |m| {
+                        (written(m.body), m.outbound)
+                    })
+                    .expect("a reply written from the borrowed one");
+                assert_eq!(bytes, expected, "token {token_id} on {keyexpr}");
+                assert_eq!(
+                    framing,
+                    crate::transport_tx::Outbound::control(
+                        crate::declare_ext_qos::read_declare_qos(&owned, form),
+                        true,
+                        crate::transport_tx::size_hint(|| expected.len()),
+                    )
+                );
+            }
         }
         let past = "k".repeat(usize::from(u16::MAX) + 1);
         let mut called = false;
-        assert!(multicast_tx_token_reply(1, &past, 2, |_| called = true).is_none());
+        assert!(multicast_tx_token_reply(
+            crate::policy::DeclareQosExt::Stamped,
+            1,
+            &past,
+            2,
+            |_| called = true
+        )
+        .is_none());
         assert!(!called, "a refused reply is handed to nobody");
     }
 
@@ -1590,16 +1738,23 @@ mod group_declarations_written_from_parts {
         let long = "k".repeat(300);
         let mut compared = 0usize;
         for reply in answers(&long) {
-            let owned = reply.owned().expect("an owned reply");
+            let owned = reply
+                .owned(crate::policy::DeclareQosExt::Stamped)
+                .expect("an owned reply");
             let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
             let (bytes, framing) =
-                multicast_tx_declaration_reply(reply, |m| (written(m.body), m.outbound))
-                    .expect("an answer written from its parts");
+                multicast_tx_declaration_reply(crate::policy::DeclareQosExt::Stamped, reply, |m| {
+                    (written(m.body), m.outbound)
+                })
+                .expect("an answer written from its parts");
             assert_eq!(bytes, expected, "{reply:?}");
             assert_eq!(
                 framing,
                 crate::transport_tx::Outbound::control(
-                    crate::declare_ext_qos::read_declare_qos(&owned),
+                    crate::declare_ext_qos::read_declare_qos(
+                        &owned,
+                        crate::policy::DeclareQosExt::Stamped
+                    ),
                     true,
                     crate::transport_tx::size_hint(|| expected.len()),
                 ),
@@ -1607,14 +1762,23 @@ mod group_declarations_written_from_parts {
             );
             #[cfg(feature = "transport-stats")]
             {
-                let tally = multicast_tx_declaration_reply(reply, |m| m.count).expect("an answer");
+                let tally = multicast_tx_declaration_reply(
+                    crate::policy::DeclareQosExt::Stamped,
+                    reply,
+                    |m| m.count,
+                )
+                .expect("an answer");
                 let owned_send = crate::owned_send::OwnedSend::reliable(
                     crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
                         owned.clone(),
                     )),
                 );
-                let of_owned =
-                    crate::owned_send::with_send(&owned_send, |m| m.count).expect("framed");
+                let of_owned = crate::owned_send::with_send(
+                    &owned_send,
+                    crate::policy::DeclareQosExt::Stamped,
+                    |m| m.count,
+                )
+                .expect("framed");
                 assert_eq!(*tally.class(), *of_owned.class(), "{reply:?}");
             }
             compared += 1;
@@ -1627,9 +1791,19 @@ mod group_declarations_written_from_parts {
             mapping_id: core::num::NonZero::new(5).expect("a declared id"),
             keyexpr: &past,
         };
-        assert!(refused.owned().is_none(), "the owned form refuses it too");
+        assert!(
+            refused
+                .owned(crate::policy::DeclareQosExt::Stamped)
+                .is_none(),
+            "the owned form refuses it too"
+        );
         let mut called = false;
-        assert!(multicast_tx_declaration_reply(refused, |_| called = true).is_none());
+        assert!(multicast_tx_declaration_reply(
+            crate::policy::DeclareQosExt::Stamped,
+            refused,
+            |_| called = true
+        )
+        .is_none());
         assert!(!called, "a refused answer is handed to nobody");
     }
 
@@ -1645,8 +1819,14 @@ mod group_declarations_written_from_parts {
         let mut compared = 0usize;
         for what in kinds() {
             for key in keys() {
-                let tally = multicast_tx_group_announcement(what, 5, key, |m| m.count)
-                    .expect("an announcement written from its parts");
+                let tally = multicast_tx_group_announcement(
+                    crate::policy::DeclareQosExt::Stamped,
+                    what,
+                    5,
+                    key,
+                    |m| m.count,
+                )
+                .expect("an announcement written from its parts");
                 assert_eq!(*tally.class(), declare, "{what:?} on {key:?}");
                 compared += 1;
             }
@@ -1662,8 +1842,14 @@ mod group_declarations_written_from_parts {
 
         #[cfg(feature = "liveliness-token")]
         {
-            let tally =
-                multicast_tx_token_reply(9, "demo/token", 42, |m| m.count).expect("a reply");
+            let tally = multicast_tx_token_reply(
+                crate::policy::DeclareQosExt::Stamped,
+                9,
+                "demo/token",
+                42,
+                |m| m.count,
+            )
+            .expect("a reply");
             assert_eq!(*tally.class(), declare);
         }
     }
@@ -1808,6 +1994,7 @@ mod group_publications_written_from_parts {
         read(
             &crate::owned_send::with_send(
                 &crate::owned_send::OwnedSend::publication(push, true, Priority::DataHigh),
+                crate::policy::DeclareQosExt::Stamped,
                 |m| m.count,
             )
             .expect("framed"),
@@ -1961,6 +2148,7 @@ mod lent_get_tallies {
                                     alloc::boxed::Box::new(parts.owned_request().expect("built")),
                                 ),
                             ),
+                            crate::policy::DeclareQosExt::Stamped,
                             |m| m.count,
                         )
                         .expect("framed");
@@ -2037,6 +2225,7 @@ mod reply_tallies {
                         response,
                     )),
                 ),
+                crate::policy::DeclareQosExt::Stamped,
                 |m| m.count,
             )
             .expect("framed"),
@@ -2122,12 +2311,19 @@ mod reply_tallies {
     fn a_declare_reply_is_counted_as_a_control_declaration() {
         let send = crate::owned_send::OwnedSend::reliable(
             crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-                crate::declare_build::build_declare_final_reply(7),
+                crate::declare_build::build_declare_final_reply(
+                    crate::policy::DeclareQosExt::Stamped,
+                    7,
+                ),
             )),
         );
         assert!(send.is_reply(), "the final of an interest's answer");
         assert_eq!(
-            read(&crate::owned_send::with_send(&send, |m| m.count).expect("framed")),
+            read(
+                &crate::owned_send::with_send(&send, crate::policy::DeclareQosExt::Stamped, |m| m
+                    .count)
+                .expect("framed")
+            ),
             NetworkStatsClass::control(MessageLabel::Declare)
         );
     }

@@ -153,10 +153,11 @@ fn interest_kinds_of(body: &InterestBodyOwned) -> Option<InterestKinds> {
 ///
 /// Subscriber and queryable answers never reach this: they are ingested rather than relayed.
 ///
-/// `None` is a token whose keyexpr cannot be resolved; it is dropped rather than forwarded with
+/// The reply is written in `form`, the node's own. `None` is a token whose keyexpr cannot be resolved; it is dropped rather than forwarded with
 /// a scope the client would resolve wrongly. A body with no keyexpr of its own is relayed as it
 /// came, under the client's id.
 fn relay_answer_for_client(
+    form: wz_session_core::policy::DeclareQosExt,
     declare: &DeclareOwned,
     upstream_aliases: &hashbrown::HashMap<u64, String>,
     client_interest_id: u64,
@@ -164,6 +165,7 @@ fn relay_answer_for_client(
     let rebuilt = match &declare.body {
         DeclareOwnedVariant::CodecZenohDeclToken(t) => {
             wz_session_core::declare_build::build_declare_token_reply_with_id(
+                form,
                 client_interest_id,
                 t.id,
                 &resolve_wireexpr(&t.keyexpr.body, upstream_aliases)?,
@@ -623,7 +625,12 @@ impl<
         // Rebuilt for the client's link, not cloned (see `relay_answer_for_client`). Consumed
         // either way, since an answer addressed to a client is never a topology change.
         let relayed = self.tables.faces.get(&upstream).and_then(|state| {
-            relay_answer_for_client(declare, &state.keyexpr_table, interest.src_interest_id)
+            relay_answer_for_client(
+                self.declare_form(),
+                declare,
+                &state.keyexpr_table,
+                interest.src_interest_id,
+            )
         });
         if let Some(relayed) = relayed {
             self.send_one_to_face(
@@ -647,6 +654,7 @@ impl<
         self.send_one_to_face(
             interest.src_face,
             NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                self.declare_form(),
                 interest.src_interest_id,
             ))),
         );

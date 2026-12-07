@@ -8099,6 +8099,35 @@ made, and so is a key a zenoh-pico peer's canonizer aborts on, before anything
 is declared. A build without the outbound-key-canon capability has only off.
 '''
 
+[[policy]]
+id = "declare-qos-ext"
+kind = "choice"
+kconfig = "WZ_POLICY_DECLARE_QOS_EXT"
+choices = ["stamped", "implied"]
+default = "stamped"
+upstream = "Makes each Declare with the QoS of a declaration, control priority and blocking, which its codec writes as the QoS extension because it is not the default (`commons/zenoh-codec/src/network/declare.rs` @ `if ext_qos != &declare::ext::QoSType::DEFAULT {`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: a Declare carries the QoS extension or does not.
+wire = "visible"
+since = 2
+help = '''
+How a session's Declares state their QoS. `stamped` is upstream's: every
+Declare the session writes carries the QoS extension of a declaration, control
+priority and blocking, and a Declare that arrives without one is read at the
+default QoS. `implied`, as zenoh-pico, writes no QoS extension on a Declare,
+so its bytes are zenoh-pico's, and a Declare that arrives without one is read as
+a declaration's QoS, as zenoh-pico sends its own. Either way the session sends
+its own Declares at control priority and blocking.
+'''
+
+[policy.original_default]
+# zenoh-pico makes each Declare at the default QoS (`vendor/zenoh-pico/src/protocol/definitions/network.c`
+# @ `msg->_body._declare._ext_qos = _Z_N_QOS_DEFAULT;`), so its encoder writes no QoS extension, and
+# sends it blocking (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_send_declare`).
+zenoh-pico = "implied"
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and
@@ -8182,6 +8211,7 @@ link-admission = "off"
 handshake-regions = "off"
 ext-body-rules = "off"
 outbound-key-canon = "off"
+declare-qos-ext = "stamped"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
 # and send no declarations needs, each argued in docs/design/fixed-keys-profile.md.
@@ -8258,6 +8288,7 @@ link-admission = "off"
 handshake-regions = "off"
 ext-body-rules = "off"
 outbound-key-canon = "off"
+declare-qos-ext = "stamped"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
 # on wz's own behaviours in one line. A build that leaves out one of those capabilities refuses the
@@ -8331,6 +8362,7 @@ link-admission = "on"
 handshake-regions = "on"
 ext-body-rules = "on"
 outbound-key-canon = "on"
+declare-qos-ext = "stamped"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────
 #

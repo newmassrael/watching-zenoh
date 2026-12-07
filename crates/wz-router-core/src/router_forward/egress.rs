@@ -628,7 +628,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             NetworkMessage::Push(push) => push,
             NetworkMessage::Declare(declare) => {
                 return Self::held_unless_droppable(
-                    wz_session_core::declare_ext_qos::read_declare_qos(declare),
+                    wz_session_core::declare_ext_qos::read_declare_qos(
+                        declare,
+                        self.declare_form(),
+                    ),
                 )
             }
             NetworkMessage::Interest(interest) => {

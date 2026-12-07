@@ -2336,4 +2336,44 @@ config WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_DECLARE_QOS_EXT
+	prompt "declare-qos-ext"
+	default WZ_POLICY_DECLARE_QOS_EXT_STAMPED
+	help
+	  How a session's Declares state their QoS. `stamped` is upstream's: every
+	  Declare the session writes carries the QoS extension of a declaration, control
+	  priority and blocking, and a Declare that arrives without one is read at the
+	  default QoS. `implied`, as zenoh-pico, writes no QoS extension on a Declare,
+	  so its bytes are zenoh-pico's, and a Declare that arrives without one is read as
+	  a declaration's QoS, as zenoh-pico sends its own. Either way the session sends
+	  its own Declares at control priority and blocking.
+	  Upstream: Makes each Declare with the QoS of a declaration, control priority
+	  and blocking, which its codec writes as the QoS extension because it is not
+	  the default (`commons/zenoh-codec/src/network/declare.rs` @
+	  `if ext_qos != &declare::ext::QoSType::DEFAULT {`).
+
+config WZ_POLICY_DECLARE_QOS_EXT_STAMPED
+	bool "stamped"
+
+config WZ_POLICY_DECLARE_QOS_EXT_IMPLIED
+	bool "implied"
+
+endchoice
+
+config WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_STAMPED
+	bool "declare-qos-ext allows stamped" if !WZ_POLICY_DECLARE_QOS_EXT_STAMPED
+	default y
+	help
+	  Whether `stamped` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED
+	bool "declare-qos-ext allows implied" if !WZ_POLICY_DECLARE_QOS_EXT_IMPLIED
+	default y
+	help
+	  Whether `implied` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 endmenu

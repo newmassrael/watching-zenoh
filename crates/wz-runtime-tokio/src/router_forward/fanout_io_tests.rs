@@ -280,7 +280,13 @@ fn a_router_fan_out_is_written_by_the_faces_writers_and_not_by_the_routing_threa
             &fwd,
             face,
             vec![NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(7, 0, Some("demo/x")).expect("declare subscriber"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    7,
+                    0,
+                    Some("demo/x"),
+                )
+                .expect("declare subscriber"),
             ))],
         );
         wires.push(wire);

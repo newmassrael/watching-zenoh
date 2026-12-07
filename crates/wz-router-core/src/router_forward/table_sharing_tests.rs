@@ -96,13 +96,23 @@ fn bring_records(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessa
 
 fn declare_sub(keyexpr: &str) -> NetworkMessage {
     NetworkMessage::Declare(Box::new(
-        build_declare_subscriber(0, 0, Some(keyexpr)).expect("build declare"),
+        build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            0,
+            0,
+            Some(keyexpr),
+        )
+        .expect("build declare"),
     ))
 }
 
 fn undeclare_sub(keyexpr: &str) -> NetworkMessage {
     NetworkMessage::Declare(Box::new(
-        build_undeclare_subscriber_with_keyexpr(keyexpr).expect("build undeclare"),
+        build_undeclare_subscriber_with_keyexpr(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            keyexpr,
+        )
+        .expect("build undeclare"),
     ))
 }
 
@@ -391,8 +401,12 @@ fn the_writes_of_an_admission_measured_against_the_faces_already_up() {
         )
         .expect("build interest");
         waits[2].time(|| bring(&fwd, face, NetworkMessage::Interest(interest)));
-        let queryable = build_declare_queryable_with_info(&own, QueryableInfo::local(true))
-            .expect("build queryable");
+        let queryable = build_declare_queryable_with_info(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            &own,
+            QueryableInfo::local(true),
+        )
+        .expect("build queryable");
         waits[3].time(|| bring(&fwd, face, NetworkMessage::Declare(Box::new(queryable))));
         let interest = wz_session_core::interest_build::build_interest_queryables(
             2,
@@ -405,7 +419,13 @@ fn the_writes_of_an_admission_measured_against_the_faces_already_up() {
         waits[4].time(|| bring(&fwd, face, NetworkMessage::Interest(interest)));
         #[cfg(feature = "routing-token-tables")]
         {
-            let token = build_declare_token(1, 0, Some(&own)).expect("build token");
+            let token = build_declare_token(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                1,
+                0,
+                Some(&own),
+            )
+            .expect("build token");
             waits[5].time(|| bring(&fwd, face, NetworkMessage::Declare(Box::new(token))));
         }
         held.push((actions, sink));
@@ -1061,12 +1081,19 @@ fn the_declarations_of_one_face_measured_against_their_count() {
             for _ in 0..total / 2 {
                 last_id += 1;
                 let declare = build_declare_queryable_with_id_info(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
                     last_id,
                     "demo/beside/admin",
                     QueryableInfo::local(false),
                 )
                 .expect("build queryable");
-                for message in [declare, build_undeclare_queryable(last_id)] {
+                for message in [
+                    declare,
+                    build_undeclare_queryable(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        last_id,
+                    ),
+                ] {
                     frame.push(NetworkMessage::Declare(Box::new(message)));
                     if frame.len() == per_frame {
                         bring_frame(&fwd, face, std::mem::take(&mut frame));
@@ -1129,10 +1156,21 @@ fn subscriber_and_publisher() -> (
 fn declarations_in_order() -> Vec<NetworkMessage> {
     let declare = |id: u64, keyexpr: &str| {
         NetworkMessage::Declare(Box::new(
-            build_declare_subscriber(id, 0, Some(keyexpr)).expect("build declare"),
+            build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+                0,
+                Some(keyexpr),
+            )
+            .expect("build declare"),
         ))
     };
-    let undeclare = |id: u64| NetworkMessage::Declare(Box::new(build_undeclare_subscriber(id)));
+    let undeclare = |id: u64| {
+        NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            id,
+        )))
+    };
     vec![
         declare(1, "demo/a"),
         declare(2, "demo/b"),
@@ -1213,8 +1251,13 @@ fn a_frame_of_more_declarations_than_a_write_holds_is_published_once_per_bound()
     let frame = (1..=count as u64)
         .map(|id| {
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(id, 0, Some(format!("demo/bound/{id}").as_str()))
-                    .expect("build declare"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    0,
+                    Some(format!("demo/bound/{id}").as_str()),
+                )
+                .expect("build declare"),
             ))
         })
         .collect();
@@ -1241,7 +1284,12 @@ fn a_put_between_declarations_of_one_frame_is_routed_by_the_one_before_it() {
     sink.reset();
     let alias = |id: wz_session_core::wire_id::ExprId, keyexpr: &str| {
         NetworkMessage::Declare(Box::new(
-            wz_session_core::declare_build::build_declare_kexpr(id, keyexpr).expect("kexpr"),
+            wz_session_core::declare_build::build_declare_kexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+                keyexpr,
+            )
+            .expect("kexpr"),
         ))
     };
     let put =
@@ -1325,7 +1373,12 @@ fn a_declaration_between_puts_of_one_frame_ends_the_read() {
     bring(&fwd, SUBSCRIBER, declare_sub("demo/a"));
     let (reads, sent) = (fwd.frame_table_reads(), fwd.data_sent());
     let alias = NetworkMessage::Declare(Box::new(
-        wz_session_core::declare_build::build_declare_kexpr(5, "demo/a").expect("kexpr"),
+        wz_session_core::declare_build::build_declare_kexpr(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            5,
+            "demo/a",
+        )
+        .expect("kexpr"),
     ));
     let aliased = NetworkMessage::Push(Box::new(
         wz_session_core::push_build::build_push_aliased(5, None, b"x").expect("aliased push"),

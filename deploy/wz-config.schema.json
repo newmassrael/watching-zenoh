@@ -754,6 +754,18 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
+            },
+            "declare-qos-ext": {
+              "description": "How a session's Declares state their QoS.",
+              "enum": [
+                "stamped",
+                "implied"
+              ],
+              "default": "stamped",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             }
           },
           "additionalProperties": false
