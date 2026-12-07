@@ -1371,4 +1371,31 @@ mod tests {
         assert_eq!(refusal.kind, RefusalKind::DuplicateKeyExpr);
         assert_eq!(refusal.path, "/messages/1/key_expr");
     }
+
+    /// Two refusals no case of the reader's corpus reaches, in their words at their place.
+    /// Turned red by a word of either changed.
+    #[test]
+    fn the_refusals_the_corpus_does_not_reach_are_said_in_these_words() {
+        let unsigned = "{nodes: [{name: 'north'}], messages: [{key_expr: 'k', id: true, \
+             publishers: ['north'], subscribers: []}]}";
+        let refusal = read(unsigned, &ACCEPTS).expect_err("refused");
+        assert_eq!(refusal.path, "/messages/0/id");
+        assert_eq!(
+            refusal.reason,
+            alloc::format!(
+                "expected an unsigned integer (a number, or a string of decimal or 0x hex \
+                 digits), found {}",
+                crate::json_doc::describe(&Json5Value::Bool(true))
+            )
+        );
+
+        let sender = "{nodes: [{name: 'north'}], e2e_profiles: {p: {}}, messages: [{key_expr: \
+             'k', id: 1, publishers: ['north'], subscribers: [], protection: {profile: 'p', \
+             values: {}}, senders: [{node: 'nobody', id: 1}]}]}";
+        let refusal = read(sender, &ACCEPTS).expect_err("refused");
+        assert_eq!(
+            (refusal.path.as_str(), refusal.reason.as_str()),
+            ("/messages/0/senders/0/node", "no node is named `nobody`")
+        );
+    }
 }
