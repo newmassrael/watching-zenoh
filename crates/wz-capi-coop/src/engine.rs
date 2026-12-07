@@ -2680,6 +2680,9 @@ pub struct CoopEngine<
     rooms: PlacedRef<LinkRooms<L::Waits>>,
     wait_before_drop_us: u64,
     held_drop: HeldDrop,
+    /// The count the name of each send that waits for room with nothing held is taken from
+    /// (`Self::chain_sender`).
+    chain_senders: AtomicU64,
     /// Whether the session's own put reaches its own subscribers, as the `local-subscriber` policy
     /// it opened under says: read with no take of its lock, so a put of a session whose policy is
     /// off, as upstream's, takes the lock no more often than in a build without the delivery.
@@ -4895,6 +4898,8 @@ struct Fan<'s> {
     again: Option<&'s DroppedOn>,
     /// Where each face this pass finds no room on is put, which the pass's wait is for.
     no_room: Option<&'s mut DroppedOn>,
+    /// The name each face's send is made under (`CoopEngine::chain_sender`), zero for none.
+    sender: u64,
 }
 
 #[cfg(not(wz_face_places))]
@@ -4907,6 +4912,7 @@ impl Fan<'_> {
             skip: None,
             again: None,
             no_room: None,
+            sender: 0,
         }
     }
 }
@@ -5208,9 +5214,28 @@ impl LinkLeg<'_> {
     }
 
     /// Send the put over the link of `actions`, as `how` says it is sent
-    /// ([`CoopEngine::send_on_links`]). A link that does not take the plain form (one that
-    /// rewrites the keys the session originates) is sent the owned message in its place.
+    /// ([`CoopEngine::send_on_links`]), under the name `sender` where it names one
+    /// (`CoopEngine::chain_sender`); one that names none is made under the name its caller set,
+    /// if any.
     fn send_to<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+        how: FaceSend,
+        sender: u64,
+    ) -> LegSent {
+        if sender == 0 {
+            return self.send_as(actions, how);
+        }
+        let named = actions.set_chain_sender(sender);
+        let sent = self.send_as(actions, how);
+        actions.set_chain_sender(named);
+        sent
+    }
+
+    /// [`Self::send_to`] under the name the link's sends are made under. A link that does not
+    /// take the plain form (one that rewrites the keys the session originates) is sent the owned
+    /// message in its place.
+    fn send_as<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,
         how: FaceSend,
@@ -5311,10 +5336,11 @@ fn publish_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     tx: LinkTxOf<'_, C, L>,
     leg: &LinkLeg<'_>,
     how: FaceSend,
+    sender: u64,
 ) -> Option<LegSent> {
     match tx.held_wire(wire) {
-        Some(held) => held.map(|held| leg.send_to(&held.actions, how)),
-        None => publish_on(wire, leg, how),
+        Some(held) => held.map(|held| leg.send_to(&held.actions, how, sender)),
+        None => publish_on(wire, leg, how, sender),
     }
 }
 
@@ -5325,8 +5351,9 @@ fn publish_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     wire: &impl LendsSession<Session = LinkSession<C, D>>,
     leg: &LinkLeg<'_>,
     how: FaceSend,
+    sender: u64,
 ) -> Option<LegSent> {
-    let lent = wire.try_session(|session| leg.send_to(&session.actions, how));
+    let lent = wire.try_session(|session| leg.send_to(&session.actions, how, sender));
     found_held(&lent);
     match lent {
         Lend::Lent(sent) => Some(sent),
@@ -12652,6 +12679,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).rooms).write(rooms);
             addr_of_mut!((*at).wait_before_drop_us).write(wait_before_drop_us);
             addr_of_mut!((*at).held_drop).write(held_drop);
+            addr_of_mut!((*at).chain_senders).write(AtomicU64::new(0));
             #[cfg(feature = "local-subscriber")]
             addr_of_mut!((*at).local_subscribers).write(local_subscribers);
             #[cfg(feature = "local-queryable")]
@@ -12764,6 +12792,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 rooms: _,
                 wait_before_drop_us: _,
                 held_drop: _,
+                chain_senders: _,
                 #[cfg(feature = "local-subscriber")]
                     local_subscribers: _,
                 #[cfg(feature = "local-queryable")]
@@ -15521,6 +15550,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_face_places)]
     fn legs_unheld(&self, leg: &LinkLeg<'_>, take: u64) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
+        let sender = self.chain_sender();
         self.until_room(
             take,
             |spent, again, no_room| {
@@ -15534,7 +15564,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         return Ok(0);
                     };
                     let mut sent = Ok(0);
-                    if self.send_alone(leg, alone, how, &mut sent) {
+                    if self.send_alone(leg, alone, how, sender, &mut sent) {
                         no_room.insert(tx.leg_place().unwrap_or(0));
                     }
                     sent
@@ -15789,6 +15819,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut held = Some(core);
         let mut first = first;
         let mut outcome = Ok(0);
+        let sender = self.chain_sender();
         self.until_room(
             0,
             |spent, again, no_room| {
@@ -15817,6 +15848,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             skip: None,
                             again,
                             no_room: Some(no_room),
+                            sender,
                         };
                         self.fan_out_leg(&mut core.0, put, leg, fan, tx)
                     }
@@ -16026,21 +16058,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut outcome: Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
         if up {
-            self.send_alone(leg, alone, FaceSend::Send, &mut outcome);
+            self.send_alone(leg, alone, FaceSend::Send, 0, &mut outcome);
         }
         outcome
     }
 
-    /// Send `leg` over `alone` as `how` says, with nothing of the session held, the failure kept
-    /// in `outcome`: whether the link had no room for a send that waits for none.
+    /// Send `leg` over `alone` as `how` says, under the name `sender` (`Self::chain_sender`),
+    /// with nothing of the session held, the failure kept in `outcome`: whether the link had no
+    /// room for a send that waits for none.
     fn send_alone(
         &self,
         leg: &LinkLeg<'_>,
         alone: &WireOf<C, L>,
         how: FaceSend,
+        sender: u64,
         outcome: &mut Result<usize, FanoutError>,
     ) -> bool {
-        let sent = leg.send_to(&alone.actions, how);
+        let sent = leg.send_to(&alone.actions, how, sender);
         #[cfg(test)]
         if sent.planned {
             self.takes.planned.fetch_add(1, Ordering::Relaxed);
@@ -16103,7 +16137,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(test, feature = "std"))]
             self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
             // A link not lent to the put skips it, as a link that is down does.
-            let Some(sent) = publish_through(&wire, tx, leg, fan.how) else {
+            let Some(sent) = publish_through(&wire, tx, leg, fan.how, fan.sender) else {
                 continue;
             };
             #[cfg(test)]
