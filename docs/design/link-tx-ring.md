@@ -60,8 +60,9 @@ as today (`begin_frame` at the frame's open); no reserved header room or late pa
 5. **Full is `WouldBlock`.** A reservation the ring has no room for is answered before anything is
    numbered: a droppable message is dropped as congested, a blocking one waits outside every lock of the
    session for the writable signal, as `wait_for_room` does today.
-6. **One contract for every engine.** The reader side is a span API, `published() -> &[u8]` (the
-   contiguous published bytes) and `consume(n)`: the coop links write it to their sockets; the tokio
+6. **One contract for every engine.** The reader side is a span API, `take_published(|span| written)`
+   (the contiguous published bytes, and how many of them the wire took), or `take_record` for a
+   datagram link; one writer and one reader share the ring, on one thread or two: the coop links write it to their sockets; the tokio
    pipelines' writer tasks drain it in place of their queues of lent slots; lwIP, whose link copies each
    datagram into a pbuf by `sendto` today (`crates/wz-session-lwip/src/datagram.rs` 24), sends the span
    and may later hand it as a referenced pbuf for a send with no copy.
