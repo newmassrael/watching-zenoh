@@ -96,43 +96,34 @@ impl EngineBuild for ZenohCoop {
 /// source a zid is minted from.
 #[cfg(not(windows))]
 mod posix_host {
-    use wz_capi_coop::endpoint_tails::{EndpointDials, SocketSizes};
     use wz_capi_coop::ComposedLinks;
 
-    /// The host's dial of a TCP stream, its sockets given the buffers it is made with.
-    pub(super) type HostDial =
-        wz_runtime_posix::stream::PosixTcpDial<wz_runtime_posix::SocketBuffers>;
-    /// [`HostDial`] for every endpoint, made with the buffers each states of its own.
-    pub(super) type TcpDial = EndpointDials<HostDial>;
-    /// The host's links over [`TcpDial`], counted as `N` says.
     #[cfg(feature = "transport_udp")]
-    type Made<N> = wz_runtime_posix::links::PosixLinks<N, TcpDial>;
+    type Made = wz_runtime_posix::links::PosixLinks;
     #[cfg(not(feature = "transport_udp"))]
-    type Made<N> = wz_runtime_posix::links::PosixStreamLinks<N, TcpDial>;
+    type Made = wz_runtime_posix::links::PosixStreamLinks;
     /// [`Made`], counted as the engine's sessions count the parts of a link.
-    pub(super) type Counted = Made<wz_capi_coop::LinkCount>;
+    #[cfg(feature = "transport_udp")]
+    pub(super) type Counted = wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount>;
+    #[cfg(not(feature = "transport_udp"))]
+    pub(super) type Counted = wz_runtime_posix::links::PosixStreamLinks<wz_capi_coop::LinkCount>;
     pub(super) type Links = <super::group::Joined as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::PosixClock;
     /// The host's datagram socket a scout asks and listens on, and a group is joined on.
     pub(super) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
 
-    /// Links bound on every IPv4 interface of the host, their `tcp/` streams dialled by `dial`,
-    /// joining the session's groups under `policy`; a dial to an IPv6 locator binds the
-    /// unspecified IPv6 address, so both families are reached.
-    pub(super) fn links(dial: TcpDial, policy: &wz_session_core::policy::SessionPolicy) -> Links {
-        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, dial)
-            .counted_by::<wz_capi_coop::LinkCount>();
+    /// Links bound on every IPv4 interface of the host, joining the session's groups under
+    /// `policy`; a dial to an IPv6 locator binds the unspecified IPv6 address, so both families
+    /// are reached.
+    pub(super) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Links {
+        let counted = Made::new(
+            core::net::Ipv4Addr::UNSPECIFIED,
+            wz_runtime_posix::stream::PosixTcpDial,
+        )
+        .counted_by::<wz_capi_coop::LinkCount>();
         super::group::joined(counted, policy)
             .closed()
             .waited_by_owner()
-    }
-
-    /// The host's dial of a TCP stream, its sockets given `sizes`.
-    pub(super) fn tcp_dial(sizes: SocketSizes) -> HostDial {
-        HostDial::with_buffers(wz_runtime_posix::SocketBuffers {
-            send: sizes.send,
-            receive: sizes.receive,
-        })
     }
 
     pub(super) fn clock() -> Clock {
@@ -148,39 +139,33 @@ mod posix_host {
 /// performance counter and the system's generator.
 #[cfg(windows)]
 mod windows_host {
-    use wz_capi_coop::endpoint_tails::{EndpointDials, SocketSizes};
     use wz_capi_coop::ComposedLinks;
 
-    /// See the POSIX host's.
-    pub(super) type HostDial =
-        wz_runtime_posix::windows::stream::WindowsTcpDial<wz_runtime_posix::SocketBuffers>;
-    /// See the POSIX host's.
-    pub(super) type TcpDial = EndpointDials<HostDial>;
     #[cfg(feature = "transport_udp")]
-    type Made<N> = wz_runtime_posix::windows::links::WindowsLinks<N, TcpDial>;
+    type Made = wz_runtime_posix::windows::links::WindowsLinks;
     #[cfg(not(feature = "transport_udp"))]
-    type Made<N> = wz_runtime_posix::windows::links::WindowsStreamLinks<N, TcpDial>;
-    pub(super) type Counted = Made<wz_capi_coop::LinkCount>;
+    type Made = wz_runtime_posix::windows::links::WindowsStreamLinks;
+    #[cfg(feature = "transport_udp")]
+    pub(super) type Counted =
+        wz_runtime_posix::windows::links::WindowsLinks<wz_capi_coop::LinkCount>;
+    #[cfg(not(feature = "transport_udp"))]
+    pub(super) type Counted =
+        wz_runtime_posix::windows::links::WindowsStreamLinks<wz_capi_coop::LinkCount>;
     pub(super) type Links = <super::group::Joined as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::windows::WindowsClock;
     /// The host's datagram socket a scout asks and listens on, and a group is joined on.
     pub(super) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
 
     /// See the POSIX host's.
-    pub(super) fn links(dial: TcpDial, policy: &wz_session_core::policy::SessionPolicy) -> Links {
-        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, dial)
-            .counted_by::<wz_capi_coop::LinkCount>();
+    pub(super) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Links {
+        let counted = Made::new(
+            core::net::Ipv4Addr::UNSPECIFIED,
+            wz_runtime_posix::windows::stream::WindowsTcpDial,
+        )
+        .counted_by::<wz_capi_coop::LinkCount>();
         super::group::joined(counted, policy)
             .closed()
             .waited_by_owner()
-    }
-
-    /// See the POSIX host's.
-    pub(super) fn tcp_dial(sizes: SocketSizes) -> HostDial {
-        HostDial::with_buffers(wz_runtime_posix::SocketBuffers {
-            send: sizes.send,
-            receive: sizes.receive,
-        })
     }
 
     pub(super) fn clock() -> Clock {
@@ -1772,24 +1757,14 @@ mod tests {
     }
 
     /// A document that states a key this engine does not act on is refused by the key, where the
-    /// same peer without it opens (the CONTROL); a `tcp/` link's socket buffers, which the engine
-    /// gives the sockets of its dial and its listener, open as the peer without them does. Turned
-    /// red by an open that reads a key and leaves it undone (`refuse_unmapped` handed another
-    /// engine's carriage, or `resolve` leaving the key out of `ignored`), or by the engine
-    /// refusing the buffers it gives.
+    /// same peer without it opens (the CONTROL). Turned red by an open that reads a key and leaves
+    /// it undone (`refuse_unmapped` handed another engine's carriage, or `resolve` leaving the key
+    /// out of `ignored`).
     #[test]
-    fn a_key_the_engine_does_not_act_on_refuses_the_open_and_a_socket_buffer_opens() {
+    fn a_key_the_engine_does_not_act_on_refuses_the_open() {
         let opened = crate::open(peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), ""))
             .wait()
             .expect("CONTROL: the peer opens");
-        drop(opened);
-        let mut buffered = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
-        buffered
-            .insert_json5("transport/link/tcp/so_rcvbuf", "65536")
-            .expect("a key zenoh reads");
-        let opened = crate::open(buffered)
-            .wait()
-            .expect("a socket buffer the engine gives opens");
         drop(opened);
         const NOT_ACTED_ON: &str = "routing/interests/timeout";
         let mut config = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
@@ -1803,27 +1778,27 @@ mod tests {
         assert!(refused.to_string().contains(NOT_ACTED_ON), "{refused}");
     }
 
-    /// Two sessions whose endpoints state socket buffers in their `#` config open over them and see
-    /// each other, as the same pair without the config does (the CONTROL,
-    /// `two_sessions_of_the_engine_open_and_see_each_other`); an endpoint key upstream's link acts
-    /// on and this engine's links do not refuses the open by its name. Turned red by the config
-    /// handed to the engine, whose reader refuses the endpoint, or a key the links would drop let
-    /// through.
+    /// Two sessions whose endpoints state connection keys in their `#` config, which the open
+    /// reads, open over them and see each other, as the same pair without the config does (the
+    /// CONTROL, `two_sessions_of_the_engine_open_and_see_each_other`); an endpoint key upstream's
+    /// link acts on and this engine's links do not refuses the open by its name. Turned red by a
+    /// key the open reads handed to the engine, whose reader refuses the endpoint, or a key the
+    /// links would drop let through.
     #[test]
-    fn an_endpoints_socket_buffers_open_and_a_key_its_links_drop_refuses_the_open() {
+    fn an_endpoints_connection_keys_open_and_a_key_its_links_drop_refuses_the_open() {
         let port = free_port();
         let listener = crate::open(peer(
-            &format!(r#""tcp/127.0.0.1:{port}#so_rcvbuf=65536;so_sndbuf=65536""#),
+            &format!(r#""tcp/127.0.0.1:{port}#retry_period_init_ms=250""#),
             "",
         ))
         .wait()
-        .expect("a listener whose endpoint states its buffers opens");
+        .expect("a listener whose endpoint states connection keys opens");
         let dialler = crate::open(peer(
             "",
-            &format!(r#""tcp/127.0.0.1:{port}#so_sndbuf=65536""#),
+            &format!(r#""tcp/127.0.0.1:{port}#retry_period_max_ms=4000""#),
         ))
         .wait()
-        .expect("a dial whose endpoint states its buffers opens");
+        .expect("a dial whose endpoint states connection keys opens");
         assert_eq!(peers_of(&dialler).len(), 1, "the dial reaches the listener");
         drop(dialler);
         drop(listener);

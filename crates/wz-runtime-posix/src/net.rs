@@ -90,9 +90,6 @@ pub enum PosixNetError {
     Connect(c_int),
     /// `setsockopt(TCP_NODELAY)` failed with this `errno`.
     NoDelay(c_int),
-    /// `setsockopt(SO_SNDBUF)` or `setsockopt(SO_RCVBUF)` of a stream socket, before it connects
-    /// or listens, failed with this `errno`.
-    Buffer(c_int),
     /// `getpeername` failed with this `errno`.
     PeerName(c_int),
     /// A stream's `sendmsg` failed with this `errno`.
@@ -121,7 +118,6 @@ impl PosixNetError {
             | Self::Recv(errno)
             | Self::Connect(errno)
             | Self::NoDelay(errno)
-            | Self::Buffer(errno)
             | Self::PeerName(errno)
             | Self::Write(errno)
             | Self::Buffer(errno) => Some(errno),

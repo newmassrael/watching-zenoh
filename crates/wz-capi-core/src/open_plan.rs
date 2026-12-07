@@ -48,7 +48,6 @@ impl EngineBuild for TokioEngine {
         shared_memory: cfg!(feature = "transport-shm"),
         // The runtime lays a link kind's keys under its locators where its session's config is
         // given them (`LinkDefaults`), and the arguments of an open give it none.
-        link_socket_buffers: false,
         link_expiry: false,
         unixpipe_mode: false,
         // Stated as this engine was read before they were named, and not checked against its

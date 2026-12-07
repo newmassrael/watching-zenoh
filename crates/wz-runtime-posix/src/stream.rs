@@ -46,7 +46,6 @@ use crate::net::{
     call_at, errno, family_of, name_of, open_socket, poll_writable, set_close_on_exec, set_flag,
     set_nonblocking, set_option, PosixNetError,
 };
-use crate::{KernelBuffers, SocketBuffers, StreamBuffers};
 
 /// One connected TCP socket on the host, of the family of the address it connected to.
 pub struct PosixTcpSocket {
@@ -120,7 +119,6 @@ impl PosixTcpSocket {
         };
         size_buffers(fd, buffers)?;
         set_flag(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY).map_err(PosixNetError::NoDelay)?;
-        give_buffers(fd, buffers)?;
         call_at(fd, to, libc::connect).map_err(PosixNetError::Connect)?;
         set_nonblocking(fd, true).map_err(PosixNetError::NonBlocking)?;
         this.learn_ends()?;
@@ -168,7 +166,6 @@ impl PosixTcpSocket {
         };
         size_buffers(fd, buffers)?;
         set_flag(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY).map_err(PosixNetError::NoDelay)?;
-        give_buffers(fd, buffers)?;
         set_nonblocking(fd, true).map_err(PosixNetError::NonBlocking)?;
         match call_at(fd, to, libc::connect) {
             // Under way, which `connected` reads; a signal does not stop it either.
@@ -200,43 +197,19 @@ impl PosixTcpSocket {
 }
 
 /// The host's TCP connect as a stack's dial: the stream a `tcp/` link runs over is a plain
-/// connection, and every socket it dials or listens on is given its buffers `B`: the kernel's
-/// own by default, or the [`SocketBuffers`] a document states.
+/// connection.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct PosixTcpDial<B = KernelBuffers> {
-    buffers: B,
-}
+pub struct PosixTcpDial;
 
-impl PosixTcpDial {
-    /// The dial whose sockets keep the kernel's own buffers.
-    pub const DEFAULT: Self = Self {
-        buffers: KernelBuffers,
-    };
-}
-
-impl PosixTcpDial<SocketBuffers> {
-    /// The dial whose sockets, dialled or listening, are given `buffers`.
-    pub const fn with_buffers(buffers: SocketBuffers) -> Self {
-        Self { buffers }
-    }
-}
-
-impl<B: StreamBuffers> PosixTcpDial<B> {
-    /// The buffers its sockets are given.
-    pub fn buffers(&self) -> SocketBuffers {
-        self.buffers.asked()
-    }
-}
-
-impl<B: StreamBuffers> StreamDial for PosixTcpDial<B> {
+impl StreamDial for PosixTcpDial {
     type Stream = PosixTcpSocket;
 
     fn dial(&self, to: SocketAddr) -> Result<PosixTcpSocket, LinkOpenError> {
-        PosixTcpSocket::connect(to, self.buffers).map_err(open_refused)
+        PosixTcpSocket::connect(to).map_err(open_refused)
     }
 
     fn dial_started(&self, to: SocketAddr) -> Result<PosixTcpSocket, LinkOpenError> {
-        PosixTcpSocket::connect_started(to, self.buffers).map_err(open_refused)
+        PosixTcpSocket::connect_started(to).map_err(open_refused)
     }
 
     // The socket is sized as the endpoint states.
@@ -332,7 +305,6 @@ impl PosixTcpListener {
         // The listener never waits: a pass of the node's loop asks, and nothing queued is an answer.
         set_nonblocking(fd, true).map_err(PosixNetError::NonBlocking)?;
         set_flag(fd, libc::SOL_SOCKET, libc::SO_REUSEADDR).map_err(PosixNetError::ReuseAddr)?;
-        give_buffers(fd, buffers)?;
         call_at(fd, at, libc::bind).map_err(PosixNetError::Bind)?;
         // SAFETY: plain system call with value arguments.
         if unsafe { libc::listen(fd, Self::BACKLOG) } != 0 {
@@ -695,121 +667,11 @@ mod tests {
         );
     }
 
-    /// The size the kernel reports for the buffer `option` (`SO_SNDBUF`, `SO_RCVBUF`) of `fd`.
-    fn buffer_of(fd: c_int, option: c_int) -> c_int {
-        let mut bytes: c_int = 0;
-        let mut len = size_of::<c_int>() as libc::socklen_t;
-        // SAFETY: `bytes` and `len` are live and writable, and `len` is `bytes`' size.
-        let rc = unsafe {
-            libc::getsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                option,
-                (&mut bytes as *mut c_int).cast(),
-                &mut len,
-            )
-        };
-        assert_eq!(rc, 0, "the kernel reports the buffer");
-        bytes
-    }
-
-    /// Whether the kernel holds `reported` bytes for a buffer of `asked`: at least what was
-    /// asked and at most twice it, as Linux keeps double the value for its own bookkeeping.
-    fn holds_asked(reported: c_int, asked: u32) -> bool {
-        let asked = c_int::try_from(asked).expect("a small size");
-        (asked..=2 * asked).contains(&reported)
-    }
-
-    /// The sizes the buffer tests ask for: below what the kernel gives a stream of its own, so
-    /// the CONTROL tells them apart.
-    const SMALL: SocketBuffers = SocketBuffers {
-        send: Some(6144),
-        receive: Some(6144),
-    };
-
-    /// A dial given buffers dials and begins its connections over sockets the kernel holds those
-    /// buffers for, both of them. CONTROL: the dial with the kernel's own gives its sockets
-    /// buffers larger than those. Turned red by `give_buffers` not called before the connect, or
-    /// by a dial that drops its buffers.
-    #[test]
-    fn a_dial_given_buffers_connects_over_sockets_that_hold_them() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
-        let to = listener.local_addr().expect("its port");
-        let plain = PosixTcpDial::DEFAULT
-            .dial(to)
-            .expect("CONTROL: a connection");
-        assert!(
-            !holds_asked(buffer_of(plain.fd, libc::SO_SNDBUF), 6144)
-                && !holds_asked(buffer_of(plain.fd, libc::SO_RCVBUF), 6144),
-            "CONTROL: the kernel's own buffers are larger"
-        );
-        let dial = PosixTcpDial::with_buffers(SMALL);
-        assert_eq!(dial.buffers(), SMALL);
-        let made = dial.dial(to).expect("a connection");
-        let begun = dial.dial_started(to).expect("a connect begun");
-        for stream in [&made, &begun] {
-            for option in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
-                let held = buffer_of(stream.fd, option);
-                assert!(holds_asked(held, 6144), "the kernel holds {held} bytes");
-            }
-        }
-    }
-
-    /// A listener given buffers hands over connections that hold them, as zenoh's listening
-    /// socket gives its own to each it accepts. CONTROL: a listener with the kernel's own hands
-    /// over connections with larger ones. Turned red by `give_buffers` not called on the
-    /// listening socket.
-    #[test]
-    fn a_listener_given_buffers_hands_over_connections_that_hold_them() {
-        let accepted = |buffers: SocketBuffers| {
-            let listener = PosixTcpListener::bind(at(0), buffers).expect("a listener");
-            let _dialler = TcpStream::connect(listener.local()).expect("a connection");
-            loop {
-                if let Some(stream) = listener.accept().expect("an accept") {
-                    break stream;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-        };
-        let plain = accepted(SocketBuffers::DEFAULT);
-        assert!(
-            !holds_asked(buffer_of(plain.fd, libc::SO_RCVBUF), 6144),
-            "CONTROL: the kernel's own buffer is larger"
-        );
-        let held = accepted(SMALL);
-        for option in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
-            let bytes = buffer_of(held.fd, option);
-            assert!(holds_asked(bytes, 6144), "the kernel holds {bytes} bytes");
-        }
-    }
-
-    /// A dial of stated sizes carries them (the CONTROL); a dial of the kernel's own carries no
-    /// sizes and asks for none, so an ABI whose sessions state none, as zenoh-pico's, pays nothing
-    /// for them. Turned red by a default dial that holds a field, or `KernelBuffers` asking.
-    #[test]
-    fn a_dial_of_the_kernels_own_buffers_carries_nothing() {
-        assert_eq!(
-            PosixTcpDial::with_buffers(SMALL).buffers(),
-            SMALL,
-            "CONTROL"
-        );
-        assert_eq!(size_of::<PosixTcpDial>(), 0);
-        assert!(!<KernelBuffers as StreamBuffers>::ASKS);
-        assert_eq!(PosixTcpDial::DEFAULT.buffers(), SocketBuffers::DEFAULT);
-    }
-
-    /// A size past the option's `int` asks for the largest it holds, not a negative size.
-    #[test]
-    fn a_size_past_the_options_int_asks_for_the_largest_it_holds() {
-        assert_eq!(SocketBuffers::option_value(6144), 6144, "CONTROL");
-        assert_eq!(SocketBuffers::option_value(u32::MAX), i32::MAX);
-    }
-
     /// A connection: this crate's socket, and the far end as std accepted it.
     fn pair() -> (PosixTcpSocket, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
         let port = listener.local_addr().expect("its port").port();
-        let near = PosixTcpSocket::connect(at(port), SocketBuffers::DEFAULT).expect("a connection");
+        let near = PosixTcpSocket::connect(at(port)).expect("a connection");
         let (far, _) = listener.accept().expect("the far end");
         (near, far)
     }
@@ -840,18 +702,14 @@ mod tests {
     #[test]
     fn an_ipv6_connection_and_listener_name_their_ends_in_their_family() {
         let far = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).expect("an IPv6 listener");
-        let near = PosixTcpSocket::connect(far.local_addr().unwrap(), SocketBuffers::DEFAULT)
-            .expect("a connection");
+        let near = PosixTcpSocket::connect(far.local_addr().unwrap()).expect("a connection");
         let (taken, from) = far.accept().expect("the far end");
         assert_eq!(ip_ends(&near).1, far.local_addr().unwrap());
         assert_eq!(ip_ends(&near).0, from);
         assert_eq!(taken.local_addr().unwrap(), ip_ends(&near).1);
 
-        let listener = PosixTcpListener::bind(
-            SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
-            SocketBuffers::DEFAULT,
-        )
-        .expect("a listener");
+        let listener =
+            PosixTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).expect("a listener");
         assert!(listener.local().is_ipv6());
         assert_ne!(listener.local().port(), 0);
         let dialler = TcpStream::connect(listener.local()).expect("a connection");
@@ -980,11 +838,8 @@ mod tests {
         assert!(non_blocking(near.fd), "a dialled stream");
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
-        let mut made = PosixTcpSocket::connect_started(
-            listener.local_addr().expect("its port"),
-            SocketBuffers::DEFAULT,
-        )
-        .expect("a connect begun");
+        let mut made = PosixTcpSocket::connect_started(listener.local_addr().expect("its port"))
+            .expect("a connect begun");
         let until = Instant::now() + Duration::from_secs(5);
         while !made.connected().expect("the connect is not refused") {
             assert!(Instant::now() < until, "the connect was never made");
@@ -1313,8 +1168,7 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
         let port = listener.local_addr().expect("its port").port();
-        let mut near = PosixTcpSocket::connect_started(at(port), SocketBuffers::DEFAULT)
-            .expect("a connect begun");
+        let mut near = PosixTcpSocket::connect_started(at(port)).expect("a connect begun");
         let until = Instant::now() + Duration::from_secs(5);
         while !near.connected().expect("the connect is not refused") {
             assert!(Instant::now() < until, "the connect was never made");
@@ -1330,7 +1184,7 @@ mod tests {
         assert_eq!(&got, b"made");
 
         let held = RefusingPort::hold();
-        match PosixTcpSocket::connect_started(at(held.port), SocketBuffers::DEFAULT) {
+        match PosixTcpSocket::connect_started(at(held.port)) {
             Err(PosixNetError::Connect(e)) => assert_eq!(e, libc::ECONNREFUSED),
             Err(other) => panic!("a different error: {other:?}"),
             Ok(mut refused) => {
@@ -1366,7 +1220,7 @@ mod tests {
         );
         // SAFETY: `other` is this test's own descriptor, closed exactly once.
         unsafe { libc::close(other) };
-        match PosixTcpSocket::connect(at(held.port), SocketBuffers::DEFAULT) {
+        match PosixTcpSocket::connect(at(held.port)) {
             Err(PosixNetError::Connect(e)) => assert_eq!(e, libc::ECONNREFUSED),
             Err(other) => panic!("a different error: {other:?}"),
             Ok(_) => panic!("nothing listens there"),
@@ -1492,7 +1346,7 @@ mod tests {
 
     /// A listener on a port the kernel picked, and that port.
     fn listening() -> (PosixTcpListener, u16) {
-        let listener = PosixTcpListener::bind(at(0), SocketBuffers::DEFAULT).expect("a listener");
+        let listener = PosixTcpListener::bind(at(0)).expect("a listener");
         let local = listener.local();
         assert_eq!(local.ip(), LOOPBACK);
         assert_ne!(local.port(), 0, "the kernel's choice is read back");
@@ -1573,7 +1427,7 @@ mod tests {
     #[test]
     fn a_port_already_listened_on_is_a_bind_error_not_a_second_listener() {
         let (_held, port) = listening();
-        match PosixTcpListener::bind(at(port), SocketBuffers::DEFAULT) {
+        match PosixTcpListener::bind(at(port)) {
             Err(PosixNetError::Bind(e)) => assert_eq!(e, libc::EADDRINUSE),
             Err(other) => panic!("a different error: {other:?}"),
             Ok(_) => panic!("the port is taken"),
@@ -1588,7 +1442,7 @@ mod tests {
         drop(listener);
         drop(near);
         drop(far);
-        PosixTcpListener::bind(at(port), SocketBuffers::DEFAULT)
+        PosixTcpListener::bind(at(port))
             .expect("SO_REUSEADDR: the closed connections do not hold the port");
     }
 

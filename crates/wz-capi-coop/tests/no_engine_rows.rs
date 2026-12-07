@@ -106,7 +106,7 @@ fn assembled(region: &'static OpenRegion) -> EngineHold<Engine> {
     config
         .open_with(|input| {
             Engine::assemble(
-                wz_runtime_posix::links::PosixLinks::new(LOOPBACK, PosixTcpDial::DEFAULT)
+                wz_runtime_posix::links::PosixLinks::new(LOOPBACK, PosixTcpDial)
                     .counted_by::<wz_capi_coop::LinkCount>()
                     .waited_by_owner()
                     .closed(),
