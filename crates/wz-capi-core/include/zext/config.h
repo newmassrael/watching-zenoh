@@ -115,12 +115,13 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * of connect/endpoints is a value of Z_CONFIG_CONNECT_KEY in place of those
  * the key held, dialled in the order the list names them; listen/endpoints
  * names one. A member zenoh has and a zenoh-pico session has no counterpart
- * of is stepped over. A name zenoh's config does not have, a member stated
- * twice, mode "router", more than one locator of listen/endpoints, an id or a
- * namespace other than null and a scouting interface other than "auto"
- * answer ZEXT_ERR_CONFIG_INVALID_VALUE, values the config's keys have no room
- * for ZEXT_ERR_CONFIG_FAILED_INSERT, and the config is left as it was. In a
- * build with the shared-key-ids capability the
+ * of is stepped over. A name zenoh's config does not have, a value of a form
+ * it does not take (null for an object such as connect or scouting among
+ * them), a member stated twice, mode "router", more than one locator of
+ * listen/endpoints, an id or a namespace other than null and a scouting
+ * interface other than "auto" answer ZEXT_ERR_CONFIG_INVALID_VALUE, values
+ * the config's keys have no room for ZEXT_ERR_CONFIG_FAILED_INSERT, and the
+ * config is left as it was. In a build with the shared-key-ids capability the
  * member's zext/key-ids states the key ids every node shares (dictionary, a
  * list of { id, key }, and links, a list of { locator, form }), under what
  * zext_config_set_key_ids and zext_config_set_key_wire_form state; a build

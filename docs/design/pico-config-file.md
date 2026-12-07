@@ -73,7 +73,9 @@ reader keeps where it starts and reads it again when it writes the keys, so its 
 by the config's rows (`CONFIG_ENTRIES`) and nothing else.
 
 Refused, not stepped over, because a session would open on something other than what the document
-states: `mode: "router"` (pico has no router role); two or more endpoints in the `listen` list of
+states: a value of a form zenoh's config does not take, `null` for an object member (`connect`,
+`scouting`, ...) among them, which zenoh's JSON5 reader hands a struct as a unit and the struct
+refuses; `mode: "router"` (pico has no router role); two or more endpoints in the `listen` list of
 the session's mode (this config holds one listen endpoint); an `id` other than `null` (the zenoh id form
 and the pico key's UUID form are not mapped yet); a `namespace` other than `null` (it would
 prefix every key the session names); a `scouting/multicast/interface` other than `"auto"` (the scouting group's

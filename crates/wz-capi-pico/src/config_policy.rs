@@ -1492,7 +1492,8 @@ pub unsafe extern "C" fn zext_config_set_profile(
 /// value of `Z_CONFIG_CONNECT_KEY` in place of those it held, which the open dials in the order
 /// the list names them; a member zenoh has and a pico session has
 /// no counterpart of is stepped over, so the document a zenoh-c program opens with configures
-/// these sessions alike. A name zenoh's config does not have, a member stated twice, `mode`
+/// these sessions alike. A name zenoh's config does not have, a value of a form it does not take
+/// (`null` for an object such as `connect` or `scouting` among them), a member stated twice, `mode`
 /// `router`, more than one locator of `listen/endpoints` for the session's mode, an `id` or a `namespace` other than
 /// `null` and a scouting interface other than `auto` are refused with
 /// `Z_ERR_CONFIG_INVALID_VALUE`; values the config's keys have no room for are refused with
@@ -3233,9 +3234,9 @@ mod tests {
             );
         }
 
-        /// `null` states nothing, for a key and for a row; a target table of no `to_` member gives
-        /// every target the default; an empty list names no role. Turned red by a reader that takes
-        /// `null` for a value or refuses it.
+        /// `null` states nothing, for a key, for a row and for `gossip` itself; a target table of no
+        /// `to_` member gives every target the default; an empty list names no role. Turned red by a
+        /// reader that takes `null` for a value or refuses it.
         #[test]
         fn null_states_nothing_and_an_empty_list_names_no_role() {
             let mut config = Config::new();
@@ -3266,7 +3267,7 @@ mod tests {
                 }
             );
             let mut silent = Config::new();
-            assert_eq!(silent.document(r#"{ scouting: null }"#), Z_OK);
+            assert_eq!(silent.document(r#"{ scouting: { gossip: null } }"#), Z_OK);
             assert_eq!(gossip_of(&silent), DocumentGossip::default());
         }
 
@@ -3570,6 +3571,8 @@ mod tests {
             r#"{ connect: { timeout_ms: { peer: 1, peer: 2 } } }"#,
             r#"{ connect: { exit_on_failure: "true" } }"#,
             r#"{ connect: null }"#,
+            r#"{ scouting: null }"#,
+            r#"{ timestamping: null }"#,
             r#"{ scouting: { timeout: -1 } }"#,
             r#"{ scouting: { multicast: { interface: "eth0" } } }"#,
             r#"{ scouting: { multicast: { address: 7446 } } }"#,
