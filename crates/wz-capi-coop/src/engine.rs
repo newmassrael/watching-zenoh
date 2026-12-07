@@ -14296,7 +14296,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .into_iter()
             .map(|((file, line), count)| (file, line, count))
             .collect();
-        sites.sort_by(|a, b| b.2.cmp(&a.2));
+        sites.sort_by_key(|site| core::cmp::Reverse(site.2));
         sites
     }
 

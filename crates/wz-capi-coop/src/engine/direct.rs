@@ -6324,15 +6324,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // A port's refusal that ends the session closes it, which the read answers as it ends
         // (`Self::read_ends`), the faces claimed turned and given back first.
-        let _ = self.end_pass(
-            &mut own.room,
-            wait,
-            false,
-            None,
-            &own.kept,
-            Some(&pass),
-            left,
-        );
+        let _ = self.end_pass(own, wait, false, None, Some(&pass), left);
         let led = LedPass {
             number: own.kept.passes,
             now_us: pass.now_us,
@@ -6900,26 +6892,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             return false;
         }
-        let given = self.pool().give(
-            self.pooled_at(),
-            run,
-            at,
-            on,
-            &self.owners,
-            &|| {
-                self.hold().map(|engine| {
-                    alloc::sync::Arc::new(engine)
-                        as alloc::sync::Arc<dyn super::owners::PooledSession>
-                })
-            },
-            &|| wz_runtime_coop::session_drive::LinkWaits::ready_set(self.rooms.waits()),
-        );
+        let given = self.reached(|of| self.pool().give(of, run, at, on, &self.owners));
         drop(reader);
         #[cfg(test)]
         if given {
             self.takes.faces_owned.fetch_add(1, Ordering::Relaxed);
         }
         given
+    }
+
+    /// `with` this session as the pool reaches it: held by a hold of the engine, and an owner made
+    /// for it given a set of the session's stack.
+    #[cfg(wz_owners)]
+    fn reached<R>(&self, with: impl FnOnce(super::owners::SessionReach<'_>) -> R) -> R {
+        let reach = || {
+            self.hold().map(|engine| {
+                alloc::sync::Arc::new(engine) as alloc::sync::Arc<dyn super::owners::PooledSession>
+            })
+        };
+        let made = || wz_runtime_coop::session_drive::LinkWaits::ready_set(self.rooms.waits());
+        with(super::owners::SessionReach {
+            session: self.pooled_at(),
+            reach: &reach,
+            made: &made,
+        })
     }
 
     /// The calls `calls` a pass left that this thread makes: none where an owner of the pool takes
@@ -6955,16 +6951,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         self.owners.owe(calls);
-        let owed = self.pool().owe(
-            self.pooled_at(),
-            &|| {
-                self.hold().map(|engine| {
-                    alloc::sync::Arc::new(engine)
-                        as alloc::sync::Arc<dyn super::owners::PooledSession>
-                })
-            },
-            &|| wz_runtime_coop::session_drive::LinkWaits::ready_set(self.rooms.waits()),
-        );
+        let owed = self.reached(|of| self.pool().owe(of));
         drop(reader);
         #[cfg(test)]
         if owed {
@@ -7748,12 +7735,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             if read.is_ok() {
                 read = self.end_pass(
-                    &mut own.room,
+                    own,
                     wait,
                     told,
                     read_us.get(),
-                    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-                    &own.kept,
                     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                     pass.as_ref(),
                 );
@@ -7843,13 +7828,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if steady {
             kept.set = wait.take();
         }
-        let read = self.end_pass(&mut own.room, wait, false, None, &own.kept, Some(&pass));
+        let read = self.end_pass(own, wait, false, None, Some(&pass));
         (read.and_then(|()| self.read_nothing()), again)
     }
 
     /// The end of a read's pass (`Self::turn_rows`, `Self::kept_turn`), its faces turned and what
-    /// they read handed out: the buffer of the pass's wait `wait` put back in the reader's room
-    /// `room`, and the session's own entry served (`Self::session_turn`) where what the wait found
+    /// they read handed out: the buffer of the pass's wait `wait` put back in the room of
+    /// `own`, the reader's, and the session's own entry served (`Self::session_turn`) where what the wait found
     /// is still to be told (no look of the pass told it: `told`), where the buffer the pass keeps
     /// found an entry no face it stepped owns (a port, the session's wake), or where the
     /// session's due came by the pass's reading (`pass`), as the session's last hold left it
@@ -7860,17 +7845,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(feature = "listen", feature = "group"))]
     fn end_pass(
         &self,
-        room: &mut WaitRoom,
+        own: &mut ReaderOwn,
         wait: Option<IdleWait>,
         told: bool,
         read_us: Option<u64>,
-        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        kept: &KeptWaits,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))] pass: Option<
             &QuietPass<'_>,
         >,
         #[cfg(wz_leaders)] left: &mut SeatCalls,
     ) -> Result<(), SessionClosed> {
+        let ReaderOwn {
+            room,
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+            kept,
+            ..
+        } = own;
         let back = wait.filter(|wait| matches!(wait, IdleWait::Input { .. }));
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         {
