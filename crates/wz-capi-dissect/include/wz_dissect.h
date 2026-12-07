@@ -2323,7 +2323,7 @@ extern "C" {
  * calls the function, and refuses when the two disagree.
  *
  * @unknown ABI not-an-enumeration */
-#define WZ_DISSECT_ABI_REVISION 70
+#define WZ_DISSECT_ABI_REVISION 71
 
 /* Symbol/memory-contract revision. Not a JSON-shape revision. This is the
  * revision the LOADED library reports; the block above says why it exists
@@ -8184,6 +8184,40 @@ int wz_dissect_live_drain(wz_dissect_live *h, wz_dissect_record *out,
  * a bounded read that could not say so would be reporting a floor as a
  * total. `0` for a null handle. */
 uint64_t wz_dissect_live_lost(const wz_dissect_live *h);
+
+/* (ABI 71) -- THE SETTLED INSTANT: before it, the handle hands out no further
+ * record.
+ *
+ *     uint64_t settled;
+ *     do {
+ *         wz_dissect_live_drain(h, buf, 256, &n);
+ *         keep(buf, n);
+ *     } while (n == 256);
+ *     wz_dissect_live_settled_ns(h, &settled);
+ *     // every record you hold with ts_ns < settled can take its place in
+ *     // time order now: no record drained later sorts before it.
+ *
+ * `*settled_ns` is an instant on the clock of a record's `ts_ns`: the
+ * instant of the packet that carried the first byte of the earliest message
+ * still being assembled -- a message split across packets, a segment held
+ * ahead of a hole, a record or a WebSocket message still arriving -- or, when
+ * no message is in progress, the latest instant you pushed.
+ * WZ_DISSECT_NO_TIMESTAMP until a packet carried an instant.
+ *
+ * Read it after a drain that returned fewer records than its buffer holds:
+ * every record with an earlier `ts_ns` has been handed out by then. It holds
+ * for packets pushed in the order of their instants, each with one. Outside
+ * that it can be passed: a packet pushed with WZ_DISSECT_NO_TIMESTAMP is
+ * stamped by its flow's clock, an earlier packet pushed late by its own
+ * instant, and a record opened by a key handed in later
+ * (wz_dissect_live_add_keylog) by the packet that carried it.
+ *
+ * WHAT IT COSTS. A pass over the flows the handle holds and, in each, over
+ * the packets of the bytes not yet read into a message. Once per drain.
+ *
+ * WZ_DISSECT_ERR_INVALID_ARG for a null argument, and `*settled_ns` is not
+ * written. */
+int wz_dissect_live_settled_ns(const wz_dissect_live *h, uint64_t *settled_ns);
 
 /* ── R2205 (ABI 14) — THE BYTES UNDER THE DESCRIPTION ────────────────────
  *

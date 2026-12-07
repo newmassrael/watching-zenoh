@@ -2520,6 +2520,23 @@ impl FlowDissection {
 }
 
 impl DatagramDissection {
+    /// The earliest capture instant a message this flow has not read yet can
+    /// still be stamped with, or `None` when there is none.
+    ///
+    /// A datagram is read whole as it arrives, so what is left to read is the
+    /// recovered QUIC streams' unframed tails, and those messages are stamped
+    /// by their observer's clock, which is what each answers by.
+    fn earliest_unread_ns(&self) -> Option<u64> {
+        self.quic_streams
+            .iter()
+            .filter(|stream| {
+                stream.session.buffered(Direction::A) > 0
+                    || stream.session.buffered(Direction::B) > 0
+            })
+            .filter_map(|stream| stream.session.observed_at_nanos())
+            .min()
+    }
+
     /// Add what this flow holds to `into`.
     fn add_memory(&self, into: &mut DissectionMemory) {
         into.lists = into
@@ -3506,6 +3523,54 @@ impl FlowDissection {
             container: lent_bytes(lent),
             plaintext: plaintext.as_deref(),
         })
+    }
+
+    /// The earliest capture instant a message this flow has not read yet can
+    /// still be stamped with, over both directions, or `None` when no byte the
+    /// flow holds is still to be read into a message.
+    ///
+    /// Each framing says where in a direction's stream its unread bytes begin:
+    /// the bytes held while the flow is undecided, the tail the observer has not
+    /// framed, the message a WebSocket deframer is assembling, the TLS record
+    /// not yet complete. A decrypted flow's observer frames plaintext, whose
+    /// messages are stamped by the records it came out of, so what it holds
+    /// unframed answers by those records' instants. A record kept because no
+    /// key opened it is not counted: it is read only if a key arrives, and the
+    /// message it opens into is stamped with its own packet's instant whenever
+    /// that is.
+    fn earliest_unread_ns(&self) -> Option<u64> {
+        let clock = self.session.observed_at_nanos();
+        let mut earliest: Option<u64> = None;
+        let mut offer = |at: Option<u64>| {
+            if let Some(at) = at {
+                earliest = Some(earliest.map_or(at, |seen| seen.min(at)));
+            }
+        };
+        for direction in [Direction::A, Direction::B] {
+            let side = dir_index(direction);
+            let assembler = self.assembler(direction);
+            let end = assembler.len();
+            let from = match &self.framing {
+                Framing::Undecided | Framing::OpeningLost => {
+                    end.saturating_sub(self.held[side].len())
+                }
+                Framing::Stream => end.saturating_sub(self.session.buffered(direction)),
+                Framing::WebSocket { a, b } => match direction {
+                    Direction::A => a.unread_from(),
+                    Direction::B => b.unread_from(),
+                },
+                Framing::Encrypted(state) => {
+                    if self.session.buffered(direction) > 0 {
+                        for at in &state.opened_records[side].instants {
+                            offer(at.or(clock));
+                        }
+                    }
+                    state.partial_record_from(side).unwrap_or(end)
+                }
+            };
+            offer(assembler.earliest_unread_instant(from, clock));
+        }
+        earliest
     }
 
     /// Release the bytes of `direction`'s stream before absolute `offset`,
@@ -5763,6 +5828,8 @@ mod message_list_census {
             // The container the flows' bytes are read from, not a list.
             lent: _,
             capture_origin_ms: _,
+            // An instant, not a list.
+            newest_ns: _,
             abandoned_chains: _,
             // The census OF discarded messages, which is the opposite of a list
             // a plane should walk: these are gone.
@@ -7122,6 +7189,11 @@ pub struct Dissection {
     /// first 200 packets are someone else's traffic did not start at record
     /// one.
     capture_origin_ms: Option<u64>,
+    /// The latest capture instant this dissection was shown, in nanoseconds,
+    /// over every packet whatever it decoded to: what [`Self::settled_ns`]
+    /// answers when nothing is still being read. The maximum and not the last
+    /// one handed in, so the answer never moves back.
+    newest_ns: Option<u64>,
     /// R311y655 (§1.1f) — chains still OPEN when the caller said the capture
     /// had ended, abandoned by [`Self::finish`].
     ///
@@ -7272,6 +7344,7 @@ impl Default for Dissection {
             keep: Keep::Entries,
             lent: None,
             capture_origin_ms: None,
+            newest_ns: None,
             abandoned_chains: 0,
             dropped_frames: DroppedFrameCensus::default(),
             released: ContainersReleased::default(),
@@ -7882,6 +7955,45 @@ impl Dissection {
     /// instead of being applied inside the planes.
     pub fn capture_origin_ms(&self) -> Option<u64> {
         self.capture_origin_ms
+    }
+
+    /// The instant, in nanoseconds, before which this dissection will decode
+    /// no further message: the earliest instant a message it has not read yet
+    /// can still be stamped with ([`wz_session_core::passive::PassiveFrame::observed_at_ns`]),
+    /// or the latest instant it was shown when nothing is left to read. `None`
+    /// until a packet carried an instant.
+    ///
+    /// Bytes still to be read are the tail of a message being assembled across
+    /// packets, segments held ahead of a hole, and what each flow's framing
+    /// holds back, which each flow answers for itself. Every
+    /// message that began before the instant has been decoded already, so a
+    /// reader ordering messages by time may place every one before it.
+    ///
+    /// It holds for packets fed in the order of their instants, each with one.
+    /// A packet with none is stamped by its flow's clock, which can stand
+    /// before the instant if another flow moved since; an earlier packet fed
+    /// late is stamped by itself. Records opened by a key that arrives later
+    /// are stamped by their packets too.
+    pub fn settled_ns(&self) -> Option<u64> {
+        let newest = self.newest_ns?;
+        // The serial line's messages are stamped by its observer's clock, which
+        // stands for every one still to come off the line.
+        let serial = self
+            .serial
+            .as_ref()
+            .and_then(|_| self.serial_session.observed_at_nanos());
+        let unread = self
+            .flows
+            .iter()
+            .filter_map(FlowDissection::earliest_unread_ns)
+            .chain(
+                self.datagram_flows
+                    .iter()
+                    .filter_map(DatagramDissection::earliest_unread_ns),
+            )
+            .chain(serial)
+            .min();
+        Some(unread.map_or(newest, |at| at.min(newest)))
     }
 
     pub fn limits(&self) -> DissectionLimits {
@@ -9915,6 +10027,9 @@ impl Dissection {
                 Some(earliest) => earliest.min(ts),
                 None => ts,
             });
+        }
+        if let Some(ns) = ts_nanos {
+            self.newest_ns = Some(self.newest_ns.map_or(ns, |newest| newest.max(ns)));
         }
         let mut segment = match link::decapsulate(link_type, packet_index, bytes) {
             Ok(Transport::Tcp(s)) => s,
