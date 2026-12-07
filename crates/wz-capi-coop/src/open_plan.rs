@@ -358,10 +358,6 @@ fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
     if !plan.groups.is_empty() {
         return Some("a multicast group");
     }
-    // The router names keys as upstream's does and reads no id of a dictionary.
-    if plan.session_policy.key_wire_form() != wz_session_core::policy::KeyWireForm::Declared {
-        return Some("a `key-wire-form` other than `declared`");
-    }
     None
 }
 

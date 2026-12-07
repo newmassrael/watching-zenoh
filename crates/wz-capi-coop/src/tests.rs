@@ -300,6 +300,10 @@ enum Command {
     Close,
     /// Ask a query of request id `.0` on the key.
     Query(wz_session_core::wire_id::RequestId, &'static str),
+    /// Ask `.1` queries on the key in one batch window, so that one frame carries them all; their
+    /// request ids count up from `.0`.
+    #[cfg(feature = "queryable")]
+    QueryBatch(wz_session_core::wire_id::RequestId, u8, &'static str),
     /// In one batch window, so that one frame carries all three: push on the key `.0`, ask a
     /// query of request id `.1` on the key `.2`, and push on `.0` again.
     #[cfg(feature = "queryable")]
@@ -418,12 +422,12 @@ struct Seen {
     /// (the direct read's tests read it).
     undeclared_subscribers: Vec<u64>,
     /// The id of each key expression the router was declared, in the order the declarations
-    /// arrived (the link sets' tests read it).
-    #[cfg(feature = "link-sets")]
+    /// arrived (the link sets' and the shared key ids' tests read it).
+    #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
     keyexprs: Vec<u64>,
     /// The id of each key expression the router was told went, in the order the retractions
     /// arrived.
-    #[cfg(feature = "link-sets")]
+    #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
     undeclared_keyexprs: Vec<u64>,
     interests: usize,
     /// The Interest each subscriber declaration that answers one names, in the order they arrived.
@@ -900,9 +904,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(key) => {
                                 seen.declared_kinds.push("keyexpr");
-                                #[cfg(feature = "link-sets")]
+                                #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
                                 seen.keyexprs.push(key.id);
-                                #[cfg(not(feature = "link-sets"))]
+                                #[cfg(not(any(
+                                    feature = "link-sets",
+                                    feature = "shared-key-ids"
+                                )))]
                                 let _ = key;
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclSubscriber(
@@ -910,7 +917,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             ) => {
                                 seen.undeclared_subscribers.push(gone.id);
                             }
-                            #[cfg(feature = "link-sets")]
+                            #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
                                 seen.undeclared_keyexprs.push(gone.id);
                             }
@@ -1315,6 +1322,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             Command::Query(rid, key) => {
                 let _ = self.actions.send_request_query(rid, 0, Some(key));
+            }
+            #[cfg(feature = "queryable")]
+            Command::QueryBatch(first, count, key) => {
+                let _ = self.actions.batch_start();
+                for index in 0..count {
+                    let rid = first + wz_session_core::wire_id::RequestId::from(index);
+                    let _ = self.actions.send_request_query(rid, 0, Some(key));
+                }
+                let _ = self.actions.batch_stop();
             }
             #[cfg(feature = "queryable")]
             Command::QueryBetweenPushes(pushed, rid, asked) => {
@@ -5637,6 +5653,9 @@ mod get;
 // A peer's gossip: two peers that each dial a third come to hold a face to each other.
 #[cfg(feature = "gossip")]
 mod gossip;
+// The router role over each link of the host a node listens on, each session stepped by its task.
+#[cfg(feature = "router")]
+mod router_links;
 // The router role: the engine's router over two faces routes a put one reads to the other.
 #[cfg(feature = "router")]
 mod router_role;
@@ -5747,6 +5766,9 @@ mod listen_locators;
     feature = "threads"
 ))]
 mod listen_host;
+// A listening session read by a driver of the program's executor, turn by turn, on the wall clock.
+#[cfg(all(feature = "driven-reader", feature = "listen"))]
+mod driven_host;
 #[cfg(feature = "liveliness")]
 mod liveliness;
 #[cfg(feature = "local-subscriber")]

@@ -946,25 +946,57 @@ impl NotOpened {
     }
 }
 
-/// Declare `space` on the session `engine` holds: its queryable, incomplete as upstream's
-/// runtime declares it, answering each query with what the session stands on as it is asked. The
-/// session is held weakly, as the queryable lives in it: a strong hold would keep it standing
-/// through its own declaration.
+/// Declare the admin space of the session `engine` holds, opened as `whatami` under `statement`:
+/// its queryable, incomplete as upstream's runtime declares it, answering each query with what the
+/// session stands on as it is asked, under what the configuration states at that query; and the
+/// subscriber of its `config/**`, whose writes change that configuration, as upstream's runtime
+/// declares it beside the queryable (`zenoh/src/net/runtime/adminspace.rs` @
+/// `wire_expr: [&root_key, "/config/**"]`). The session is held weakly, as the queryable lives in
+/// it: a strong hold would keep it standing through its own declaration.
 #[cfg(feature = "queryable")]
 fn declare_admin_space(
     engine: &EngineHold,
-    space: wz_capi_coop::admin_space::AdminSpace,
+    zid: [u8; 16],
+    whatami: wz_session_core::WhatAmI,
+    statement: wz_open_plan::open_plan::AdminSpaceStatement,
 ) -> Result<(), NotOpened> {
-    use wz_capi_port::{EngineHolder, EntityOrder, QueryRow, QueryableSink, WireKey};
+    use std::sync::{Arc, Mutex, PoisonError};
+    use wz_capi_coop::admin_space::config::AdminConfig;
+    use wz_capi_coop::admin_space::{AdminSpace, AdminStated};
+    use wz_capi_port::{
+        EngineHolder, EntityOrder, QueryRow, QueryableSink, SubscriberSink, WireKey,
+    };
     use wz_session_core::locality::Locality;
     use wz_session_core::query_sink::QueryRef;
+    use wz_session_core::sink::SampleRef;
 
+    let space = AdminSpace::new(
+        zid,
+        whatami,
+        env!("CARGO_PKG_VERSION"),
+        statement.read,
+        statement.metadata_json.as_str(),
+        statement.config_json.as_str(),
+    );
+    let config = Arc::new(Mutex::new(AdminConfig::new(&space, statement)));
     let key = space.queryable_key();
+    let writes_key = config
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .subscription_key()
+        .to_owned();
     let session = <EngineHold as EngineHolder>::downgrade(engine);
+    let answered = Arc::clone(&config);
     let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
         // A session that is gone answers nothing.
         if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
-            let _ = space.answer(&*engine, query, row);
+            // Taken apart from the configuration, so a write that arrives while the answer is
+            // sent waits for no reply.
+            let stated = answered
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .statement();
+            let _ = space.answer_stated(&*engine, query, row, AdminStated::of(&stated));
         }
     });
     engine
@@ -975,6 +1007,23 @@ fn declare_admin_space(
             EntityOrder::Queryable {
                 history: false,
                 complete: wz_capi_coop::admin_space::COMPLETE,
+                allowed_origin: Locality::Any,
+                sink,
+            },
+        )
+        .map_err(|_| NotOpened::AdminSpace)?;
+    let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+        let _ = config
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .write_sample(sample);
+    });
+    engine
+        .declare_entity_on_wire(
+            &writes_key,
+            WireKey::literal(),
+            None,
+            EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink,
             },
@@ -1473,15 +1522,7 @@ fn open_planned(
         .transpose()?;
     #[cfg(feature = "queryable")]
     if let Some(statement) = admin_space {
-        let space = wz_capi_coop::admin_space::AdminSpace::new(
-            drive.zid(),
-            whatami,
-            env!("CARGO_PKG_VERSION"),
-            statement.read,
-            statement.metadata_json,
-            statement.config_json,
-        );
-        declare_admin_space(drive.engine_hold(), space)?;
+        declare_admin_space(drive.engine_hold(), drive.zid(), whatami, statement)?;
     }
     #[cfg(all(feature = "queryable", feature = "local-queryable"))]
     declare_session_admin(drive.engine_hold(), &drive.zid());
@@ -5000,6 +5041,164 @@ mod tests {
                 z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
                 z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
             }
+        }
+    }
+
+    /// Put the text `text` on `key` from `session`, and the code the put answered.
+    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
+    unsafe fn put_text(session: &z_owned_session_t, key: &str, text: &str) -> ZResult {
+        use crate::abi::{z_moved_bytes_t, z_owned_bytes_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let key = CString::new(key).unwrap();
+        let text = CString::new(text).unwrap();
+        // SAFETY: the view and the payload are locals handed on; the session is the caller's.
+        unsafe {
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut payload: z_owned_bytes_t = std::mem::zeroed();
+            assert_eq!(
+                crate::bytes::z_bytes_copy_from_str(&mut payload, text.as_ptr()),
+                Z_OK
+            );
+            crate::put::z_put(
+                z_session_loan(session),
+                z_view_keyexpr_loan(&view),
+                (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+                std::ptr::null_mut(),
+            )
+        }
+    }
+
+    /// The metadata a peer's admin space is opened with, and the one a client writes to it.
+    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
+    const METADATA_BEFORE: &str = r#"{"name":"before"}"#;
+    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
+    const METADATA_AFTER: &str = r#"{"name":"after"}"#;
+
+    /// A peer whose config grants its admin space's write takes a client's put under its
+    /// `config/**`: the next get of its root reports the metadata written and its `config` leg
+    /// the document written, while a put of a key the reader does not know, sent before it, is
+    /// left out. Turned red by an open that declares no subscriber of the space's `config/**`, a
+    /// space that answers under its open's statement, or a write kept before the reader's verdict.
+    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
+    #[test]
+    fn a_peers_admin_space_takes_a_config_write_it_permits() {
+        use crate::abi::z_moved_session_t;
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+                ("adminspace/enabled", "true".to_owned()),
+                ("adminspace/permissions/write", "true".to_owned()),
+                ("metadata", METADATA_BEFORE.to_owned()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens with a writable admin space");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let root = format!("@/{}/peer", zid_text(&peer));
+            let written = format!("\"metadata\":{METADATA_AFTER}");
+            let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let mut answered = Vec::new();
+            while std::time::Instant::now() < stall {
+                assert_eq!(
+                    put_text(&client, &format!("{root}/config/no_such/key"), "1"),
+                    Z_OK
+                );
+                assert_eq!(
+                    put_text(&client, &format!("{root}/config/metadata"), METADATA_AFTER),
+                    Z_OK
+                );
+                answered = texts_of_get(&client, &root);
+                if answered.iter().any(|document| document.contains(&written)) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(
+                answered.iter().any(|document| document.contains(&written)),
+                "{answered:?}"
+            );
+            let config = texts_of_get(&client, &format!("{root}/config"));
+            assert_eq!(config.len(), 1, "{config:?}");
+            assert!(config[0].contains(&written), "{config:?}");
+            assert!(!config[0].contains("no_such"), "{config:?}");
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A peer whose config leaves its admin space's write off takes no put under its
+    /// `config/**`: a put on an ordinary key, sent after it on the same link, is heard by the
+    /// peer's subscriber, and the root still reports the metadata the open stated. Turned red by a
+    /// write taken without the permission.
+    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
+    #[test]
+    fn a_peers_admin_space_takes_no_config_write_without_the_permission() {
+        use crate::abi::{z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move;
+        // the context is 'static.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+                ("adminspace/enabled", "true".to_owned()),
+                ("metadata", METADATA_BEFORE.to_owned()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens with its admin space");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let after = "wz/coop/admin/after";
+            let key = CString::new(after).unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut at_peer = subscribe(&peer, z_view_keyexpr_loan(&view), heard);
+            let root = format!("@/{}/peer", zid_text(&peer));
+            assert!(
+                send_until_heard(heard, || {
+                    let code =
+                        put_text(&client, &format!("{root}/config/metadata"), METADATA_AFTER);
+                    if code != Z_OK {
+                        return code;
+                    }
+                    put_text(&client, after, "x")
+                }),
+                "the put after the write reached the peer"
+            );
+            let answered = texts_of_get(&client, &root);
+            assert_eq!(answered.len(), 1, "{answered:?}");
+            assert!(
+                answered[0].contains(&format!("\"metadata\":{METADATA_BEFORE}")),
+                "{answered:?}"
+            );
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_peer as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
     }
 
@@ -9411,8 +9610,14 @@ mod tests {
     /// `connect`), and the code it answered.
     #[cfg(any(
         feature = "transport_ws",
-        all(feature = "transport_unixpipe", target_os = "linux"),
-        all(feature = "transport_serial", target_os = "linux")
+        all(
+            feature = "transport_unixpipe",
+            any(target_os = "linux", target_os = "macos")
+        ),
+        all(
+            feature = "transport_serial",
+            any(target_os = "linux", target_os = "macos")
+        )
     ))]
     unsafe fn open_on(mode: &str, role: &str, endpoint: &str) -> (ZResult, z_owned_session_t) {
         // SAFETY: the caller's.
@@ -9480,10 +9685,14 @@ mod tests {
     }
 
     /// A peer listening on the slave end of a pseudo-terminal opens, its `serial/` link holding the
-    /// line, and one listening on a path that is no terminal is refused. Turned red by links built
-    /// without the host's serial lines (the endpoint is a scheme the stack does not carry and the
-    /// listen fails), or by a line opened on what is no tty.
-    #[cfg(all(feature = "transport_serial", target_os = "linux"))]
+    /// line, and one listening on a path that is no terminal is refused, on each POSIX host whose
+    /// ttys the links open. Turned red by links built without the host's serial lines (the
+    /// endpoint is a scheme the stack does not carry and the listen fails), or by a line opened on
+    /// what is no tty.
+    #[cfg(all(
+        feature = "transport_serial",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     #[test]
     fn a_serial_listener_opens_on_a_tty_and_refuses_what_is_none() {
         use crate::abi::z_moved_session_t;
@@ -9494,13 +9703,7 @@ mod tests {
             assert!(master >= 0, "a pseudo-terminal");
             assert_eq!(libc::grantpt(master), 0);
             assert_eq!(libc::unlockpt(master), 0);
-            let mut name = [0 as libc::c_char; 128];
-            assert_eq!(libc::ptsname_r(master, name.as_mut_ptr(), name.len()), 0);
-            let slave = std::ffi::CStr::from_ptr(name.as_ptr())
-                .to_str()
-                .expect("a UTF-8 path")
-                .to_owned();
-            (master, slave)
+            (master, slave_name(master))
         };
         // SAFETY: each session is a local of the test's, dropped by move.
         unsafe {
@@ -9521,8 +9724,73 @@ mod tests {
         }
     }
 
+    /// The path of the slave end of the pseudo-terminal whose master is `master`.
+    ///
+    /// # Safety
+    /// `master` is the master of a pseudo-terminal that was granted and unlocked.
+    #[cfg(all(feature = "transport_serial", target_os = "linux"))]
+    unsafe fn slave_name(master: libc::c_int) -> String {
+        let mut name = [0 as libc::c_char; 128];
+        // SAFETY: a buffer of its length, which `ptsname_r` writes a NUL-terminated path into.
+        let path = unsafe {
+            assert_eq!(libc::ptsname_r(master, name.as_mut_ptr(), name.len()), 0);
+            std::ffi::CStr::from_ptr(name.as_ptr())
+        };
+        path.to_str().expect("a UTF-8 path").to_owned()
+    }
+
+    /// [`slave_name`] on macOS, whose C library has no `ptsname_r` in the `libc` crate: the path
+    /// `ptsname` answers in its own buffer, copied before any other call of the thread.
+    ///
+    /// # Safety
+    /// `master` is the master of a pseudo-terminal that was granted and unlocked.
+    #[cfg(all(feature = "transport_serial", target_os = "macos"))]
+    unsafe fn slave_name(master: libc::c_int) -> String {
+        // SAFETY: the caller's; `ptsname` answers a NUL-terminated path, read before it is reused.
+        let path = unsafe {
+            let name = libc::ptsname(master);
+            assert!(!name.is_null(), "the slave's path");
+            std::ffi::CStr::from_ptr(name)
+        };
+        path.to_str().expect("a UTF-8 path").to_owned()
+    }
+
+    /// A `serial/` listener on a COM port the host does not have is refused as a line that did not
+    /// open (`LinkOpenError::Refused`, a port that may be plugged in later), not as a scheme the
+    /// build's links do not carry: the build reaches the host's COM ports. The CONTROL of the
+    /// scheme's refusal is the build without serial links
+    /// (`a_build_without_serial_refuses_a_serial_endpoint`). Turned red by links built without the
+    /// host's serial lines on Windows, under which the scheme itself is refused.
+    #[cfg(all(feature = "transport_serial", windows))]
+    #[test]
+    fn a_serial_listener_on_a_port_the_host_has_not_is_refused_as_a_line() {
+        use wz_session_core::transport_refusal::{EndpointRefusal, LinkOpenError, Refusal};
+
+        let refused = open_config(
+            stating(&[
+                ("mode", "\"peer\""),
+                ("listen/endpoints", "[\"serial/COM250#baudrate=115200\"]"),
+            ]),
+            NO_SHM_CLIENTS,
+        )
+        .err();
+        assert!(
+            matches!(
+                &refused,
+                Some(NotOpened::Engine(OpenError::Listen(EndpointRefusal {
+                    why: Refusal::Link(LinkOpenError::Refused),
+                    ..
+                })))
+            ),
+            "{refused:?}"
+        );
+    }
+
     /// A base path for a `unixpipe/` listener no other test of this process uses.
-    #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
+    #[cfg(all(
+        feature = "transport_unixpipe",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     fn pipe_base() -> String {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -9533,7 +9801,10 @@ mod tests {
     /// its own, and its put arrives whole at the peer's subscriber. Turned red by links built
     /// without the host's FIFOs (the endpoint is a scheme the stack does not carry and the listen
     /// fails), or by FIFOs that drop or alter what they carry.
-    #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
+    #[cfg(all(
+        feature = "transport_unixpipe",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     #[test]
     fn a_client_reaches_a_peer_over_unixpipe() {
         use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t};

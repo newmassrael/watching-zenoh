@@ -72,6 +72,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-frame/src/e2e_crc.rs` | S10 | |
 | `crates/wz-app-frame/src/e2e_frame.rs` | S10 | |
 | `crates/wz-app-frame/src/e2e_judge.rs` | S10, S11 | |
+| `crates/wz-app-frame/src/e2e_optional_rules_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-frame/src/e2e_receiver.rs` | S11 | |
 | `crates/wz-app-frame/src/e2e_rules_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-frame/src/e2e_stream_sender.rs` | S11 | |
@@ -191,6 +192,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/decl_watch.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/deliveries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/driven.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/egress.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/faces_added.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/filter_scope.rs` | S7 | |
@@ -267,6 +269,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/decl_watch.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests/dial_in_flight.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/direct_receive.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/driven_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/ended_session.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/entity_tables.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/face_order.rs` | excluded: test | Test-only file by its name. |
@@ -540,6 +543,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-dgram-dest/src/lib.rs` | S9 | |
 | `crates/wz-dgram-dest/src/posix.rs` | S9 | |
 | `crates/wz-dgram-dest/src/windows.rs` | S9 | |
+| `crates/wz-driver-tokio/src/lib.rs` | S7 | |
 | `crates/wz-eth-lan865x/src/an1760.rs` | S9 | |
 | `crates/wz-eth-lan865x/src/config.rs` | S9 | |
 | `crates/wz-eth-lan865x/src/identity.rs` | S9 | |
@@ -709,6 +713,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/router_forward/declaration_ids.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/egress.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/egress_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/face_key_form.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/face_key_form_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/face_rates.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/face_runtime.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/face_table.rs` | S4 | |
@@ -1737,6 +1743,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/session/coop_engine.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/coop_engine/links.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/port_glue.rs` | S6 | |
+| `crates/wz-zenoh/src/api/session/publication_stamps.rs` | excluded: test | The timestamp tests both engines' session tests share; reached only by `mod publication_stamps` under `all(test, wz_engine)` (`session.rs`). |
 | `crates/wz-zenoh/src/api/session/query_glue.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/span_witness.rs` | excluded: test | The recorder and the span test both engines' session tests share; reached only by `mod span_witness` under `all(test, wz_engine)` (`session.rs`). |
 | `crates/wz-zenoh/src/api/shm.rs` | S6 | |

@@ -941,6 +941,27 @@ impl StreamFraming {
         matches!(self, Self::LengthPrefix)
     }
 
+    /// Whether the link awaits the answer to the opening request its end wrote, before which it
+    /// writes nothing of its own (a WebSocket client's, `crate::ws_link::WsFraming::opening`).
+    #[inline(always)]
+    fn opening(&self) -> bool {
+        #[cfg(feature = "ws")]
+        if let Self::Ws(ws) = self {
+            return ws.opening();
+        }
+        false
+    }
+
+    /// Read the answer to the opening request at the front of `held`, the bytes the link read so
+    /// far (`crate::ws_link::WsFraming::open`); `None` on a framing that awaits none.
+    #[cfg(feature = "ws")]
+    fn open(&self, held: &[u8]) -> Option<Result<usize, ()>> {
+        match self {
+            Self::Ws(ws) => ws.open(held),
+            _ => None,
+        }
+    }
+
     /// Read the unit at the front of `held`, the bytes a buffer of `capacity` bytes read. With
     /// `consume` the unit is the receive's to hand over, and the framing may change its bytes
     /// where they lie (unmask them, join the parts of a message); without it the receive only asks
@@ -1842,16 +1863,19 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
 
     /// Read the stream into `room`, the buffer behind the part of a batch the link holds, as its
     /// stack reads: what is queued now, or, for a stream whose reads complete into the buffer, a
-    /// read posted there and taken once it completed.
+    /// read posted there and taken once it completed. A buffer of a pool (`pooled`) is read in
+    /// the call: a read posted into it would keep it the link's for as long as its peer is quiet,
+    /// so a pool smaller than its links would leave the rest none to read their peers with.
     #[inline(always)]
-    fn read_room(&self, room: &mut [u8]) -> Result<Option<usize>, SocketFault> {
-        if self.socket.completes_into_buffer() {
-            // SAFETY: a read is posted only here, by the receive's read for the rest of a batch,
-            // after the part was moved to the front of the buffer, and the receive then ends on
-            // that part (`Behind::part`) with nothing spent before it; so the next receive goes
-            // straight to this read again, moves nothing (nothing lies before the part) and hands it
-            // the same room of the same buffer (its end fixed by the part, `Self::room_end`), which it neither gives back while the read is
-            // posted (`Self::read_is_posted`) nor lends, since no batch lies in it. The receive
+    fn read_room(&self, room: &mut [u8], pooled: bool) -> Result<Option<usize>, SocketFault> {
+        if self.socket.completes_into_buffer() && !pooled {
+            // SAFETY: a read is posted only here, into a buffer of the link's own, which it never
+            // gives back, by the receive's read for the rest of a batch, after the part was moved
+            // to the front of the buffer, and the receive then ends on that part (`Behind::part`)
+            // with nothing spent before it; so the next receive goes straight to this read again,
+            // moves nothing (nothing lies before the part) and hands it the same room of the same
+            // buffer (its end fixed by the part, `Self::room_end`), which it does not lend, since
+            // no batch lies in it. The receive
             // buffer is dropped after the stream (the field order of `StreamFlow`), and the
             // stack that made the link lent a buffer that lies apart from it
             // (`StreamSocket::COMPLETES_INTO_BUFFER`).
@@ -1887,13 +1911,6 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         bytes.len()
     }
 
-    /// Whether the stream has a read posted into the buffer, completed or not: what keeps a
-    /// pooled buffer the link's while it holds nothing else.
-    #[inline(always)]
-    fn read_is_posted(&self) -> bool {
-        self.socket.completes_into_buffer() && self.socket.posted_read() != PostedRead::None
-    }
-
     /// Hand the next whole batch to `f` where the buffer holds it, reading the socket until there
     /// is one or nothing more is queued; `false` when there is none. An empty batch is passed
     /// over. The batch stays where it lies after `f` returns, until the next receive: the bytes
@@ -1923,6 +1940,13 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         };
         let mut start = self.rx.spent.get();
         let mut held = self.rx.held.get();
+        // A link whose end awaits the answer to its opening request reads it first, where its
+        // frames will lie; nothing is handed over until it upgraded the connection.
+        #[cfg(feature = "ws")]
+        if self.framing.opening() && !self.open(bytes, &mut held) {
+            self.rx.held.set(held);
+            return false;
+        }
         // Once a batch is lent, the front is read once more and only to say what lies behind it
         // for the next receive (`behind`): one reading of the front serves both. The part of a
         // batch the last receive found there is what a reading would find again, nothing having
@@ -2013,7 +2037,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                         start = 0;
                     }
                     let room = self.room_end(bytes, held, pooled);
-                    match self.read_room(bytes.get_mut(held..room).unwrap_or_default()) {
+                    match self.read_room(bytes.get_mut(held..room).unwrap_or_default(), pooled) {
                         Ok(Some(0)) => {
                             self.end(LostCause::PeerClosed);
                             break Behind::UNREAD;
@@ -2043,14 +2067,64 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.rx.behind.set(behind);
         // Nothing of the link's own is left in the buffer, no part of a batch and no batch kept:
         // a pooled buffer goes back for any link to read into. The facts of a part of a batch are
-        // this link's (`held`, `spent`), so its buffer stays its own while one is there, and so
-        // does a buffer a read is posted into, which the stack may still write.
-        if pooled && start == held && !self.read_is_posted() {
+        // this link's (`held`, `spent`), so its buffer stays its own while one is there; no read
+        // is posted into it (`Self::read_room`).
+        if pooled && start == held {
             self.rx.spent.set(0);
             self.rx.held.set(0);
             buf.idle();
         }
         lent
+    }
+
+    /// Read the answer to the opening request the framing awaits into `bytes`, the receive buffer,
+    /// behind the `held` bytes read before, without waiting: `true` once it upgraded the
+    /// connection, what followed its head moved to the front and counted in `held`, and what the
+    /// link owes written behind it. An answer that refuses the upgrade or does not fit the buffer,
+    /// and a stream that ended or failed, end the link. Nothing was spent before the answer, so it
+    /// lies at the front, and a read posted into the room behind it is handed the same room again.
+    #[cfg(feature = "ws")]
+    #[inline(never)]
+    fn open(&self, bytes: &mut [u8], held: &mut usize) -> bool {
+        loop {
+            match self.framing.open(bytes.get(..*held).unwrap_or_default()) {
+                Some(Ok(head_len)) => {
+                    if let Some(answered) = bytes.get_mut(..*held) {
+                        if head_len <= answered.len() {
+                            answered.copy_within(head_len.., 0);
+                        }
+                    }
+                    *held = held.saturating_sub(head_len);
+                    if let Some(tx) = self.tx.try_hold() {
+                        self.write_owed(&tx);
+                    }
+                    return true;
+                }
+                Some(Err(())) => {
+                    self.end(LostCause::PeerClosed);
+                    return false;
+                }
+                None => {}
+            }
+            let room = bytes.get_mut(*held..).unwrap_or_default();
+            if room.is_empty() {
+                self.end(LostCause::PeerClosed);
+                return false;
+            }
+            match self.read_room(room) {
+                Ok(Some(0)) => {
+                    self.end(LostCause::PeerClosed);
+                    return false;
+                }
+                Ok(Some(n)) => *held = held.saturating_add(n),
+                Ok(None) => return false,
+                Err(e) => {
+                    self.error.set(e);
+                    self.end(e.cause());
+                    return false;
+                }
+            }
+        }
     }
 
     /// The unit at the front of what the buffer holds from `start` to `held`, as the framing reads
@@ -2143,9 +2217,10 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     /// Whether a write to the stream returns without waiting for it: always for a stream that
     /// writes without waiting ([`StreamSocket::WRITES_NOW`]), and for one that does not only while
     /// it says it has room now. A write is made under the holds a send is made under, so one that
-    /// could wait for the peer is left owed for the next step instead.
+    /// could wait for the peer is left owed for the next step instead. Never while the link awaits
+    /// the answer to its opening request: what it is handed is owed until the answer upgrades it.
     fn may_write(&self) -> bool {
-        self.socket.writes_now() || self.socket.wait_writable(0).0
+        !self.framing.opening() && (self.socket.writes_now() || self.socket.wait_writable(0).0)
     }
 
     /// Write the framing's own units, once no frame is owed before them: `true` once nothing
@@ -2682,7 +2757,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         // here. A link that still owes the stream waits its
         // tick for room instead of for input, and writes on when it has some.
         if self.lost.get().is_none() && !self.input_held() && !self.owner_waits_input() {
-            if !self.owes() {
+            // A link that awaits its opening answer writes nothing until it arrives.
+            if !self.owes() || self.framing.opening() {
                 self.socket.wait_readable(SERVICE_WAIT_MS);
             } else if self.socket.wait_writable(SERVICE_WAIT_US).0 {
                 if let Some(tx) = self.tx.try_hold() {
@@ -2706,12 +2782,18 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.rx.buf.try_borrow().is_ok_and(|buf| buf.starved())
     }
 
+    // A link that awaits the answer to its opening request writes nothing whatever room the
+    // stream has, so what it owes is no reason to wait for room: a wait on room would end at
+    // once, and again, until the answer its receive reads (`Self::open`) arrived.
     pub(crate) fn owes_write(&self) -> bool {
-        self.owes()
+        !self.framing.opening() && self.owes()
     }
 
     // A send half another holder has is that holder's to tell of as it lets go.
     pub(crate) fn owes_write_if_free(&self) -> Option<bool> {
+        if self.framing.opening() {
+            return Some(false);
+        }
         self.tx.try_hold().map(|tx| self.owes_held(&tx))
     }
 
@@ -4051,7 +4133,8 @@ mod tests {
     /// A stream whose reads are posted into the buffer they are given and complete there later, as
     /// a socket's on a completion port do: bytes the test queues (`arriving`) are written into a
     /// read posted only when the test completes it ([`Posting::complete`]), or in the call that
-    /// posts it when they are queued already, a completion in place.
+    /// posts it when they are queued already, a completion in place. A read in the call takes what
+    /// is queued, and is counted.
     #[cfg(feature = "posted-reads")]
     #[derive(Default)]
     struct Posting {
@@ -4062,6 +4145,8 @@ mod tests {
         posts: Cell<u32>,
         /// The calls handed a room other than the one a read is posted into.
         moved_under: Cell<u32>,
+        /// The reads in the call.
+        in_call: Cell<u32>,
     }
 
     #[cfg(feature = "posted-reads")]
@@ -4110,8 +4195,9 @@ mod tests {
 
         fn wait_readable(&self, _timeout_ms: c_int) {}
 
-        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, Broken> {
-            unreachable!("a stream whose reads complete into the buffer is read by posting")
+        fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+            self.in_call.set(self.in_call.get() + 1);
+            Ok(Some(self.fill(buf)).filter(|&n| n > 0))
         }
 
         unsafe fn read_posted(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
@@ -4244,35 +4330,48 @@ mod tests {
         assert!(!link.holds_input());
     }
 
-    /// A pooled buffer a read is posted into stays the link's though nothing else of its is in it,
-    /// and goes back to the pool once the read completed and its batch was lent. CONTROL: a link
-    /// over a stream that reads what is queued gives its buffer back at once when it found
-    /// nothing. Turned red by a receive that gives the buffer back with a read posted into it
-    /// (`read_is_posted` not asked), which another link of the pool would then read into.
+    /// A pooled buffer is read in the call, never posted into, so it goes back to the pool when
+    /// nothing came and a second link of a pool of one reads its peer through it. CONTROL: a link
+    /// over the same stream with a buffer of its own posts its read. Turned red by a pooled
+    /// receive that posts (`!pooled` dropped from `read_room`), which keeps the pool's one buffer
+    /// the first link's while its peer is quiet and leaves the second none to read with.
     #[cfg(all(feature = "session-unicast-accept", feature = "posted-reads"))]
     #[test]
-    fn a_pooled_buffer_stays_the_links_while_a_read_is_posted_into_it() {
-        let pool = pool(2);
-        let control = pooled(pool);
-        assert_eq!(received(&control), None);
+    fn a_pooled_buffer_is_read_in_the_call_and_goes_back_when_nothing_came() {
+        let own = posting();
+        assert_eq!(posting_received(&own), None);
         assert_eq!(
-            pool.in_use(),
-            0,
-            "CONTROL: nothing posted, the buffer went back"
+            (
+                own.held::<Posting>().posts.get(),
+                own.held::<Posting>().in_call.get()
+            ),
+            (1, 0),
+            "CONTROL: a buffer of the link's own is posted into"
         );
 
-        let link: StreamFlow =
+        let pool = pool(1);
+        let quiet: StreamFlow =
             StreamFlow::over(Posting::default(), RxRegion::pooled(pool), slots());
-        assert_eq!(posting_received(&link), None);
-        assert_eq!(link.held::<Posting>().posted_read(), PostedRead::Pending);
-        assert_eq!(pool.in_use(), 1, "the buffer a read is posted into is held");
-        link.held::<Posting>()
+        let talking: StreamFlow =
+            StreamFlow::over(Posting::default(), RxRegion::pooled(pool), slots());
+        assert_eq!(posting_received(&quiet), None, "nothing arrived");
+        assert_eq!(quiet.held::<Posting>().posts.get(), 0, "nothing posted");
+        assert_eq!(quiet.held::<Posting>().in_call.get(), 1, "read in the call");
+        assert_eq!(quiet.held::<Posting>().posted_read(), PostedRead::None);
+        assert_eq!(pool.in_use(), 0, "the buffer went back");
+
+        talking
+            .held::<Posting>()
             .arriving
             .borrow_mut()
             .extend(batch(b"one"));
-        link.held::<Posting>().complete();
-        assert_eq!(posting_received(&link).as_deref(), Some(&b"one"[..]));
-        assert_eq!(pool.in_use(), 0, "and goes back once nothing is left in it");
+        assert_eq!(
+            posting_received(&talking).as_deref(),
+            Some(&b"one"[..]),
+            "the second link reads through the pool's one buffer"
+        );
+        assert_eq!(talking.held::<Posting>().posts.get(), 0);
+        assert_eq!(pool.in_use(), 0, "and gives it back");
     }
 
     /// A receive asked from inside the lend finds the buffer lent and reads nothing, and the batch

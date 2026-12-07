@@ -435,6 +435,9 @@ pub use lease_turn::{LeaseTurn, LeaseTurnRefused};
 // The thread an ABI runs those turns on, where the host has `std`'s threads.
 #[cfg(all(feature = "lease-beside-read", feature = "std"))]
 mod lease_task;
+// The read a driver of the program's executor makes, turn by turn, in place of a read task.
+#[cfg(feature = "driven-reader")]
+mod driven;
 #[cfg(all(feature = "lease-beside-read", feature = "std"))]
 pub use lease_task::LeaseTask;
 
@@ -739,10 +742,10 @@ pub struct CoopConfig<E = Vec<String>> {
     /// The node the session is (`router`): a session that holds one routes between its faces as
     /// a node of its role (`whatami`), its router made by the open before anything is bound,
     /// joined or dialled, so that the router speaks for the session on every face it ever holds
-    /// (`CoopEngine::route_faces`). A session handed key ids every node shares, or a key-wire form
-    /// other than `declared`, is refused one (`OpenError::NodeKeyIds`). `None` for a session
-    /// that routes between none of its faces, and always in a build without `router`, whose
-    /// [`NodeAsk`] has no value.
+    /// (`CoopEngine::route_faces`), and naming each key it sends a face as that face's link names
+    /// keys, by the key ids every node shares where the link's form is `shared`. `None` for a
+    /// session that routes between none of its faces, and always in a build without `router`,
+    /// whose [`NodeAsk`] has no value.
     pub node: Option<NodeAsk>,
     /// The unicast transport every link of the session offers in its handshake, `None` for the
     /// universal one: the QoS transport (zenoh's `transport/unicast/qos/enabled`, a conduit for
@@ -1552,14 +1555,6 @@ pub enum OpenError {
     /// a peer's id of the dictionary for a key inside it.
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
     NamespaceKeyIds,
-    /// A session that states a node ([`CoopConfig::node`]) handed key ids every node of the
-    /// deployment shares or a key-wire form other than `declared` ([`OpenKeyIds`], the policy's
-    /// `key-wire-form`). A node's faces are read and written by its router, which resolves a key
-    /// in the spaces its faces declared and names a key as upstream does: an id of the dictionary
-    /// a peer sent would be routed nowhere, and a form the session asked for would not be the
-    /// one its faces send. The tokio engine's node refuses the same.
-    #[cfg(all(feature = "router", feature = "shared-key-ids"))]
-    NodeKeyIds,
     /// The config's transport mode ([`CoopConfig::transport_mode`]) is one this build of the
     /// engine does not carry, named with the feature that would carry it.
     #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
@@ -1704,12 +1699,6 @@ impl OpenKeyIds {
     #[cfg(all(feature = "shared-key-ids", feature = "routing-namespace"))]
     fn holds_dictionary(&self) -> bool {
         self.at_open.ids.is_some()
-    }
-
-    /// Whether the open states anything of the key ids, a dictionary or an endpoint's own form.
-    #[cfg(all(feature = "shared-key-ids", feature = "router"))]
-    fn states_any(&self) -> bool {
-        self.at_open != KeyIdsAtOpen::default()
     }
 
     /// Whether a session may open under `policy`'s key-wire form: only `declared`, which names a
@@ -6000,6 +5989,12 @@ enum ReadTask {
     Armed { run: usize },
     /// Running on the program's thread `id`.
     Running { run: usize, id: ThreadId },
+    /// Made by a driver of the program's executor, turn by turn ([`CoopEngine::arm_driven_reader`]),
+    /// in the run current when it was armed: a stop waits until the driver ends it. `on` is the
+    /// thread a turn runs on while one runs, so a stop or a close from a callback of the turn is
+    /// told it was made from the read task, as one from the library's thread is.
+    #[cfg(feature = "driven-reader")]
+    Driven { run: usize, on: Option<ThreadId> },
 }
 
 #[cfg(feature = "threads")]
@@ -6009,6 +6004,8 @@ impl ReadTask {
         match self {
             Self::Own { id, .. } | Self::Running { id, .. } => Some(*id),
             Self::Armed { .. } => None,
+            #[cfg(feature = "driven-reader")]
+            Self::Driven { on, .. } => *on,
         }
     }
 
@@ -6019,13 +6016,17 @@ impl ReadTask {
         match self {
             Self::Own { team, .. } => team.iter().flatten().any(|(_, id)| *id == here),
             Self::Armed { .. } | Self::Running { .. } => false,
+            #[cfg(feature = "driven-reader")]
+            Self::Driven { .. } => false,
         }
     }
 
-    /// The run of a task of the program's.
+    /// The run of a task of the program's, a driven one among them.
     fn program_run(&self) -> Option<usize> {
         match self {
             Self::Armed { run } | Self::Running { run, .. } => Some(*run),
+            #[cfg(feature = "driven-reader")]
+            Self::Driven { run, .. } => Some(*run),
             Self::Own { .. } => None,
         }
     }
@@ -11325,9 +11326,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let told = facts.row.is_some() && session.faces_watched();
         #[cfg(wz_initial_final)]
         let peer_hat = facts.peer_hat;
-        // What the gossip of the session is told of the face, read before the facts are kept.
+        // What the gossip of the session is told of the face, read before the facts are kept:
+        // nothing for a session that does not gossip or a face its gossip does not take.
         #[cfg(feature = "gossip")]
-        let gossip_identity = facts.gossip_identity();
+        let gossip_identity = self.gossip.as_ref().and_then(|_| facts.gossip_identity());
         if let Some(place) = self.transport.links.place_mut(&mut session.faces, at) {
             // The names the row names are the face's from here on, kept with its place.
             #[cfg(feature = "connectivity")]
@@ -11341,8 +11343,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "listen")]
         self.note_besides_up(session, at);
         #[cfg(feature = "gossip")]
-        if let Some(id) = session.faces.get(at).map(|place| place.row.id) {
-            self.gossip_face_up(id, &gossip_identity);
+        if let (Some(id), Some(who)) = (
+            session.faces.get(at).map(|place| place.row.id),
+            gossip_identity,
+        ) {
+            self.gossip_face_up(id, &who);
         }
         #[cfg(wz_initial_final)]
         self.owe_link_initial_final(session, at, peer_hat);
@@ -11801,12 +11806,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         admit_carrier(&config)?;
-        #[cfg(all(feature = "router", feature = "shared-key-ids"))]
-        if config.node.is_some()
-            && (key_ids.states_any() || policy.key_wire_form() != KeyWireForm::Declared)
-        {
-            return Err(OpenError::NodeKeyIds);
-        }
         #[cfg(feature = "shared-key-ids")]
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
         #[cfg(not(feature = "shared-key-ids"))]
@@ -20461,6 +20460,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         lock(&self.reader).as_ref().is_some_and(|task| match task {
             ReadTask::Own { thread, .. } => !thread.is_finished(),
             ReadTask::Armed { .. } | ReadTask::Running { .. } => true,
+            #[cfg(feature = "driven-reader")]
+            ReadTask::Driven { .. } => true,
         })
     }
 
@@ -20470,8 +20471,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         false
     }
 
-    /// The session's [`SessionDrive::read`].
+    /// The session's [`SessionDrive::read`]. Beside a driven read it reads nothing, as a read that
+    /// finds the reader's seat taken does: the driven read is the session's only one, so no link
+    /// goes between two of its turns while its driver waits on the link's handle
+    /// (`wz_capi_port::DrivenSession::turn`).
     pub fn read(&self, _single: bool) -> Result<(), SessionClosed> {
+        #[cfg(feature = "driven-reader")]
+        if self.driven_read_armed() {
+            return if CoopEngine::is_closed(self) {
+                Err(SessionClosed)
+            } else {
+                Ok(())
+            };
+        }
         self.read_within(NO_STEP_BOUND_MS)
     }
 
