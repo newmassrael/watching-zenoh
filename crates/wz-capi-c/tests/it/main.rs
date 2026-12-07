@@ -21,3 +21,8 @@ mod opened;
 // it does not call; a file that moves to it widens the gate to its own.
 #[cfg(all(feature = "interceptors", feature = "peer"))]
 mod listening;
+
+// The node that answers a Scout with a Hello of the test's choosing, which the scouting files
+// share. Gated as they are.
+#[cfg(all(feature = "peer", feature = "scout"))]
+mod scout_stand_in;

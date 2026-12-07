@@ -9,7 +9,7 @@
 //! it, and the key as the only thing that differs, so that what is measured is whether the config
 //! reaches the policy the session scouts under.
 //!
-//! The node that answers is the runtime's bare responder, naming a wz session that listens and
+//! The node that answers is a bare responder (`scout_stand_in`), naming a wz session that listens and
 //! does not scout itself, so no path other than the scouting peer's own dial can connect the two:
 //! a sample the listener publishes reaches the peer only if the peer dialled it.
 //!
@@ -42,9 +42,9 @@ use wz_capi_c::result::Z_OK;
 use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber};
 use wz_capi_c::zid::z_info_zid;
-use wz_runtime_tokio::scouting_responder::{serve, ResponderIdentity, ScoutingResponder};
-use wz_runtime_tokio::{McastSocketConfig, UdpDriver};
 use wz_runtime_tokio_test_support::free_port;
+
+use crate::scout_stand_in::Responder;
 
 const KEYEXPR: &str = "wz/scouting-autoconnect/demo";
 
@@ -139,63 +139,6 @@ unsafe fn put_for(publisher: &z_owned_session_t, hits: &Arc<AtomicUsize>, span: 
         std::thread::sleep(Duration::from_millis(50));
     }
     hits.load(Ordering::SeqCst) > 0
-}
-
-/// A responder on `group` that answers every Scout with the Hello of the node `zid` listening at
-/// `locator`, until dropped. It is the runtime's own, on a runtime of its own thread.
-struct Responder {
-    stop: Option<tokio::sync::oneshot::Sender<()>>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Responder {
-    fn start(group: Ipv4Addr, port: u16, zid: Vec<u8>, locator: String) -> Self {
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let (ready_tx, ready) = std::sync::mpsc::channel::<()>();
-        let thread = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("a runtime for the responder");
-            runtime.block_on(async move {
-                let socket = McastSocketConfig::of_policy(
-                    &wz_runtime_tokio::policy::SessionPolicy::defaults(),
-                );
-                let driver = UdpDriver::bind_multicast(group, port, socket)
-                    .await
-                    .expect("the responder joins its group");
-                let identity = ResponderIdentity::try_new(
-                    wz_runtime_tokio::session_glue::WhatAmI::Peer,
-                    zid,
-                    vec![locator],
-                )
-                .expect("a responder identity");
-                let responder = ScoutingResponder::new(driver, identity);
-                // The group is joined: a Scout sent from here on is heard.
-                let _ = ready_tx.send(());
-                tokio::select! {
-                    _ = serve(responder, |_| {}) => {}
-                    _ = stopped => {}
-                }
-            });
-        });
-        ready.recv().expect("the responder is up");
-        Self {
-            stop: Some(stop),
-            thread: Some(thread),
-        }
-    }
-}
-
-impl Drop for Responder {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
 }
 
 /// A peer that scouts opens a session to the node that answers its Scout unless

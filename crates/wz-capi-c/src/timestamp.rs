@@ -280,7 +280,7 @@ mod tests {
     fn a_trusted_only_node_gives_a_program_the_time_of_the_clock_it_stamps_data_with() {
         use wz_node_time::node_clock::{NodeHlc, TimestampingEnabled};
         use wz_node_time::timestamp_source::SystemEpoch;
-        use wz_runtime_tokio::session_glue::WhatAmI;
+        use wz_session_core::WhatAmI;
 
         let zid = [0x5a; Z_ID_SIZE];
         let hlc = NodeHlc::for_node_over_source_by(

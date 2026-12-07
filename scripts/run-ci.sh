@@ -25068,8 +25068,21 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     # Raises 2 -> 3 for the differential leg: the same dictionary file handed to a zenohd
     # listener first (it must admit the right password and refuse the wrong one) and then to
     # the C listener, held to the same two answers.
+    # 3 -> 6: the legs that judged the C ABI by a peer of wz's own runtime moved here, with a zenohd
+    # on the other end: the differential leg adds a dialer with no authentication, a C client
+    # presents the credential its config states to a zenohd listener, and with `auth_pubkey` a C
+    # listener with an identity admits no zenohd as a zenohd listener with one admits none, and a
+    # C client presents the identity its config states (zenohd logs the key it refused).
+    # Run on each engine: the default build's tokio one, then the default's features on the
+    # cooperative one (`wz_config.py --default-on-engine c coop`). 6 each.
     wz_test_args wz-capi-c listener_auth_zenohd_interop
-    _runci_guarded_test Z 3 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c \
+    _runci_guarded_test Z 6 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        || return 1
+    local z_capi_coop
+    z_capi_coop="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
+    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+    _runci_guarded_test Z 6 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c $z_capi_coop \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
     # The READ direction, which is the one that bears on replacement: an operator

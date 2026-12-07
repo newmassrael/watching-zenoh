@@ -1826,8 +1826,10 @@ pub unsafe extern "C" fn z_internal_bytes_writer_null(
 
 /// R3124 -- a payload that arrived as several slices kept apart is several slices to the C
 /// iterator, each the page it lies in, as upstream's `z_bytes_slice_iterator` walks a `ZBytes`
-/// built from a `ZBuf`.
-#[cfg(test)]
+/// built from a `ZBuf`. Only the tokio engine reads into storage a payload shares
+/// (`wz-session-core`'s `rx-shared-bytes`, which its runtime turns on); the cooperative engine
+/// hands a payload up owned, so it keeps no slices apart to iterate.
+#[cfg(all(test, feature = "engine-tokio"))]
 mod received_slices_tests {
     use super::*;
     use std::sync::Arc;
