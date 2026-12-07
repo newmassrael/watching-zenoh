@@ -2705,6 +2705,16 @@ impl StandIn {
         self.send(Command::Push(key, value));
     }
 
+    /// Whether the stand-in's session has ended: over a datagram link, by the session's Close alone,
+    /// as the stand-in's own lease is counted on the clock the test moves.
+    pub(super) fn ended(&self) -> bool {
+        match &*self.inner.link.borrow() {
+            StandInLink::Running(running) => running.ended(),
+            StandInLink::Listening(_) => false,
+            StandInLink::Closed => true,
+        }
+    }
+
     /// Read nothing and send nothing from now on, the end held until the stand-in is let go of,
     /// as a node that hangs: only the session's lease can end the link.
     pub(super) fn freeze(&self) {

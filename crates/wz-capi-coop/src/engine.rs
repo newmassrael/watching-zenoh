@@ -10913,8 +10913,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         while self.engine.groups.let_go_next().is_some() {}
     }
 
-    /// End every face's link, whatever it is doing, telling an established peer so. The dial
-    /// role's face stays, with no link and no redial; the others go.
+    /// End every face's link, whatever it is doing, telling an established peer so where the
+    /// session's dialect does ([`WireDialect::tells_peers_of_a_close`]). The dial role's face
+    /// stays, with no link and no redial; the others go.
     fn end_links(&mut self) {
         #[cfg(test)]
         self.engine
@@ -10932,10 +10933,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The ports go with the links, not with the engine: an entity the program keeps past the
         // close holds the engine, and a port held for it would refuse the next bind of its address.
+        // Whether an established peer is told with a Close is the dialect's.
+        let tells_peers = self.engine.config.wire_dialect.tells_peers_of_a_close();
         self.engine
             .transport
             .links
-            .end_faces(&mut self.session.faces, |face| {
+            .end_faces(&mut self.session.faces, tells_peers, |face| {
                 face.up.replay.discard();
                 // The link a dial made and no handshake took goes with the dial.
                 face.let_go_opened();

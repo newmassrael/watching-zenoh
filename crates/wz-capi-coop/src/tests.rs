@@ -5772,6 +5772,8 @@ mod listen;
 // A session's ports end at its close, not with its engine.
 #[cfg(all(feature = "listen", feature = "std"))]
 mod close_ports;
+// What a session's close tells the peer of each of its links.
+mod close_tells;
 // The locators a listening session's ports are reached at.
 #[cfg(feature = "host-locators")]
 mod listen_locators;

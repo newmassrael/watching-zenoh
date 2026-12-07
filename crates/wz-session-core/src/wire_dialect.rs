@@ -113,6 +113,18 @@ impl WireDialect {
             Self::Pico => client,
         }
     }
+
+    /// Whether a session's close tells the peer of each of its links that it ends, with a Close.
+    /// zenoh's tells each link (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+    /// `let msg: TransportMessage = Close {`). zenoh-pico's close writes nothing on its transport
+    /// (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`),
+    /// its one unicast Close being a lease's expiry (`vendor/zenoh-pico/src/transport/unicast/lease.c`
+    /// @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`), and its peer reads the end of the
+    /// link alone, as the session is let go of (`vendor/zenoh-pico/src/transport/common/transport.c`
+    /// @ `_z_link_free(&ztc->_link);`).
+    pub const fn tells_peers_of_a_close(self) -> bool {
+        matches!(self, Self::Zenoh)
+    }
 }
 
 #[cfg(test)]
@@ -190,6 +202,17 @@ mod tests {
     /// zenoh asks every new link again for what its liveliness subscribers hear, and zenoh-pico
     /// only as a client, whose reopen sends its Interests again. Turned red by a pico peer that
     /// asks a new link, or a pico client or a zenoh node that does not.
+    /// A close tells the peers of the session's links in zenoh's dialect alone. The CONTROL is
+    /// zenoh's. Turned red by the two answers swapped, or one dialect's answer given for both.
+    #[test]
+    fn only_zenohs_close_tells_the_peers_of_its_links() {
+        assert!(
+            WireDialect::Zenoh.tells_peers_of_a_close(),
+            "CONTROL: zenoh's tells"
+        );
+        assert!(!WireDialect::Pico.tells_peers_of_a_close());
+    }
+
     #[test]
     fn only_a_pico_peer_asks_a_new_link_nothing() {
         assert!(WireDialect::Zenoh.asks_each_new_link(false));

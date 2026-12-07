@@ -4553,12 +4553,14 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// deletes each listener before it closes its transports
     /// (`io/zenoh-transport/src/unicast/manager.rs` @ `let _ = pl.del_listener(ep).await;`), so
     /// a closed session is reached at none whatever still holds it; then every face's link,
-    /// whatever it is doing, telling an established peer so, after `each` is shown the face. Each
-    /// face's life is closed, which lets go of what it held; the dial role's face stays, with no
-    /// link and no redial; the others go.
+    /// whatever it is doing, after `each` is shown the face, telling an established peer so where
+    /// `tells_peers` says (`FaceWire::close`): a session whose original closes with nothing said
+    /// leaves its peers to read the end of the link. Each face's life is closed, which lets go of
+    /// what it held; the dial role's face stays, with no link and no redial; the others go.
     pub fn end_faces<P: FacePlaces<F, N, Dial = L::Dial>>(
         &mut self,
         faces: &mut P,
+        tells_peers: bool,
         mut each: impl FnMut(&mut F),
     ) {
         self.regenerated();
@@ -4581,7 +4583,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 let _ = life.input(LinkInput::Close, 0);
             }
             if let Some(wire) = face.link().wire() {
-                wire.close();
+                if tells_peers {
+                    wire.close();
+                }
                 wire.abort();
             }
             let link = core::mem::replace(face.link_mut(), Link::Idle);
@@ -5011,8 +5015,8 @@ mod tests {
             self.links.end_dials_and_ports(&mut self.table);
         }
 
-        fn end_faces(&mut self, _: &mut (), each: impl FnMut(&mut F)) {
-            self.links.end_faces(&mut self.table, each);
+        fn end_faces(&mut self, _: &mut (), tells_peers: bool, each: impl FnMut(&mut F)) {
+            self.links.end_faces(&mut self.table, tells_peers, each);
         }
 
         #[cfg(feature = "resource-snapshot")]
@@ -6699,8 +6703,40 @@ mod tests {
         let read = faces.read_face(&(), 0, 100, 0, &mut answer, &mut dialled);
         assert!(read.input == LinkInput::Ended, "the handle's end read");
         assert_eq!(aborted.get(), 0, "CONTROL: nothing ended the link yet");
-        faces.end_faces(&mut (), |_| {});
+        faces.end_faces(&mut (), true, |_| {});
         assert_eq!(aborted.get(), 1, "the handle ended the link");
+    }
+
+    /// An end of the faces that tells no peer aborts each link as one that tells does, and tells
+    /// its established session nothing, as zenoh-pico's close writes nothing on its links. The
+    /// CONTROL is the end that tells, whose link is told once. Turned red by an end that tells a
+    /// link it was asked not to, or one that leaves a link it tells nothing unaborted.
+    #[test]
+    fn an_end_that_tells_no_peer_aborts_each_link_and_tells_it_nothing() {
+        for (tells_peers, told) in [(true, 1), (false, 0)] {
+            let aborted = Rc::new(Cell::new(0));
+            let ended = alloc::sync::Arc::<core::sync::atomic::AtomicU32>::default();
+            let dial = ApartFace {
+                id: 100,
+                link: Link::Placed(ApartWire {
+                    holds: false,
+                    owes: false,
+                    finished: false,
+                    aborted: Rc::clone(&aborted),
+                    ended: alloc::sync::Arc::clone(&ended),
+                }),
+                life: idle_life(),
+            };
+            let mut faces: Supervised<Net, ApartFace> =
+                Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
+            faces.end_faces(&mut (), tells_peers, |_| {});
+            assert_eq!(aborted.get(), 1, "tells {tells_peers}: the link aborted");
+            assert_eq!(
+                ended.load(Ordering::SeqCst),
+                told,
+                "tells {tells_peers}: the ends the link was told"
+            );
+        }
     }
 
     /// The faces owe a write while a face's link owes its stack the rest of a frame, and not once
@@ -6728,7 +6764,7 @@ mod tests {
         assert!(faces.owes_write(), "the link's write owed read");
         faces.put_link(0, Link::Placed(apart(false)));
         assert!(!faces.owes_write(), "a link that owes nothing again");
-        faces.end_faces(&mut (), |_| {});
+        faces.end_faces(&mut (), true, |_| {});
     }
 
     /// The owner of what a confined face's place holds in the tests below: one test's thread.
@@ -8102,7 +8138,7 @@ mod tests {
                 });
             });
             taken.wait();
-            faces.end_faces(&mut (), |_| {});
+            faces.end_faces(&mut (), true, |_| {});
             assert!(end.aborted.get(), "the link aborted at once, with no lend");
             assert_eq!(
                 ended.load(Ordering::SeqCst),
@@ -8151,7 +8187,7 @@ mod tests {
         faces.put_link(0, Link::Idle);
         let first_reads = first.reads.get();
         faces.put_link(0, placed_from(second));
-        faces.end_faces(&mut (), |_| {});
+        faces.end_faces(&mut (), true, |_| {});
         assert!(second_end.aborted.get(), "the link placed again is ended");
         assert!(
             !first_end.aborted.get(),
@@ -8261,7 +8297,7 @@ mod tests {
             "so its link is not retired beside being held"
         );
 
-        faces.end_faces(&mut (), |_| {});
+        faces.end_faces(&mut (), true, |_| {});
         assert!(faces.faces().all(|face| face.link().placed().is_none()));
         assert_eq!(
             faces.message_reading().messages,
@@ -8305,7 +8341,7 @@ mod tests {
         moved(&faces, "a face placed");
         assert_eq!(faces.drop_face(&(), 1), Some(1));
         moved(&faces, "a face dropped");
-        faces.end_faces(&mut (), |_| {});
+        faces.end_faces(&mut (), true, |_| {});
         moved(&faces, "the links ended");
     }
 
@@ -10187,7 +10223,7 @@ mod tests {
         let open = Rc::new(Cell::new(PortOpen::Listening));
         let (mut faces, _asked) = late_port(&open);
         assert!(faces.listens(), "CONTROL: the port is held");
-        faces.end_faces(&mut (), |_| {});
+        faces.end_faces(&mut (), true, |_| {});
         assert!(!faces.listens(), "the port went with the links");
         assert!(faces.accept_at(0).is_none(), "no port is asked");
 
@@ -10200,7 +10236,7 @@ mod tests {
             );
             faces.links.listen_again_at(1, pace, 100);
             assert!(faces.listens(), "CONTROL: a port kept to listen on again");
-            faces.end_faces(&mut (), |_| {});
+            faces.end_faces(&mut (), true, |_| {});
             assert!(!faces.listens(), "the port kept apart went too");
             assert_eq!(faces.links.ports_again_us(), None);
         }
@@ -10510,7 +10546,7 @@ mod tests {
         };
         assert!(faces.place_face(1, other).is_ok());
         let mut shown = 0;
-        faces.end_faces(&mut (), |_| shown += 1);
+        faces.end_faces(&mut (), true, |_| shown += 1);
         assert_eq!(shown, 2);
         assert_eq!(up_ended.get(), 1, "an established peer is told");
         assert_eq!(opening_ended.get(), 0, "a handshake under way is not");
@@ -10520,7 +10556,7 @@ mod tests {
         assert!(matches!(dial(&faces).link, Link::Idle));
 
         faces.put_dial(0, dialing(None));
-        faces.end_faces(&mut (), |_| {});
+        faces.end_faces(&mut (), true, |_| {});
         assert!(
             faces.face_dial(0).is_none(),
             "the dial role's dial goes as its face is ended"
