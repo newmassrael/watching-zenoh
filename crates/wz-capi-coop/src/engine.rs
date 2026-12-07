@@ -7695,6 +7695,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
     fn lost_frames(&self) -> Option<u64> {
         self.actions.link_lost_frames_at(0)
     }
+
+    fn offer_kept(&self) {
+        self.actions.offer_kept();
+    }
 }
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> TransportSession<C, SessionLock, D>
@@ -14279,7 +14283,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many of the session's links owe their stack the rest of a frame it took only in part,
-    /// each holding an outbound slot for it. Compiled where its readers are (`tests::tx_pool`).
+    /// each keeping it in its own place where it has one. Compiled where its readers are (`tests::tx_pool`).
     #[cfg(all(test, feature = "std", feature = "listen"))]
     pub(crate) fn links_owing(&self) -> usize {
         self.live().map_or(0, |core| {
