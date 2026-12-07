@@ -226,7 +226,10 @@ poll before the read.
 - **Truncation, close and errors.** A datagram longer than the buffer completes with
   `WSAEMSGSIZE` and the buffer's length, read as the receive reads it now. A socket closed with a
   receive posted completes it as aborted; the row's link is dropped only once that completion is
-  dequeued or the generation has moved, so the kernel never writes a buffer a new link holds.
+  dequeued or the generation has moved, so the kernel never writes a buffer a new link holds. The
+  status in the `OVERLAPPED` of a socket associated with a port may be written only as its packet
+  is dequeued, so a socket's drop dequeues the port, or waits for the thread that does, rather than
+  look at that status alone.
   `SIO_UDP_CONNRESET` stays off on every datagram socket.
 - **The receive pool.** A posted receive holds one buffer of the session's pool from post to
   completion. The pool holds one a socket the read task reads, plus the spares a kept payload uses
