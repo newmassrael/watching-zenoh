@@ -12,6 +12,7 @@ width of Windows: x64 and x86.
                             --spdx-id EXPRESSION --copyright TEXT
     pico_windows_package.py --build OUT --profile-file PATH [the options of --profile ID]
     pico_windows_package.py --build OUT --preset ORIGINAL [--with FEATURE] [--arch x64|x86] [--form single]
+    pico_windows_package.py --type-check ID [ID ...] [--arch x64|x86] [--form single|split]
     pico_windows_package.py --measure [--arch x64|x86]
     pico_windows_package.py --size-plan ZIP PLAN
     pico_windows_package.py --size-judge ZIP READING-DIR
@@ -38,6 +39,15 @@ The builds write in cargo's target directory of the building workspace (`CARGO_T
 is set), under `pico-nostd` and `pico-split`; one whose deepest path, a CMake check under the OUT_DIR
 of a crate that builds C with CMake, would pass Windows' limit of 260 characters is refused before
 it starts (`path_budget_refusal`), naming the directory: set `CARGO_TARGET_DIR` to a shorter one.
+
+`--type-check ID [ID ...]` compiles, without linking and on any host, what `--build` would build of
+each registered profile for each width `--arch` names in each form `--form` names (both when
+it names none): `cargo check` of each library of the form, for the debug and the release build, with
+the profile's features and environment, the library's profile and configuration, and every warning
+of the library's own crates an error (`type_check_commands`). A width is checked where the
+toolchain has its standard library (`rust-toolchain.toml` `targets`), so a Windows compile error
+of a package is found on a Linux host before a Windows runner builds it. One verdict line each;
+exit 1 when any failed.
 
 `--build OUT --preset ORIGINAL` makes the same package of ORIGINAL's own default build in wz in the
 place of a profile's: its defconfig alone (`configs/<ORIGINAL>_defconfig`, resolved by the same
@@ -2831,6 +2841,76 @@ def merged_metadata(*metadatas: dict) -> dict:
     return {**metadatas[0], "packages": list(packages.values()), "workspace_members": members}
 
 
+# What `--type-check` adds to each build's configuration: every warning of the library's own crates
+# is an error. A key of the configuration's and not `RUSTFLAGS`: cargo joins the flags of every
+# table that matches the target, so these join the configuration's own (the split form's cfg
+# among them), where `RUSTFLAGS` would replace them all.
+TYPE_CHECK_CONFIG = "target.'cfg(windows)'.rustflags = ['-D', 'warnings']"
+# The directory under cargo's target directory the type checks write in, apart from the builds.
+TYPE_CHECK_DIR = "pico-type-check"
+
+
+def type_check_commands(features: list[str], env: dict[str, str], ext_declared: set[str], target: str,
+                        form: str, target_root: pathlib.Path) -> list[tuple[str, list[str], dict[str, str]]]:
+    """The cargo checks `--type-check` runs of a profile's build for `target` in `form`: each build
+    of `NOSTD_BUILDS` of each library of the form, composed as `build` composes that library's
+    link (`capi_library_build.cargo_command`: the profile, the configuration, the profile's feature
+    list and its environment `env`, the debug build's own beside it), with `cargo check` in the
+    place of the link and `TYPE_CHECK_CONFIG` after the configuration; the additional library takes
+    the features of the list it declares (`ext_declared`). The ship rule's configuration is left
+    out: it maps the paths a build writes, which no check reads. Each check is (what it checks, the
+    command, its environment over the caller's)."""
+    lib_args = library_args(features)
+    ext_list = ext_features(features, ext_declared)
+    ext_args = ["--no-default-features"] + (["--features", ",".join(ext_list)] if ext_list else [])
+    crates = [(LIB_CRATE, lib_args)] + ([(EXT_CRATE, ext_args)] if form == "split" else [])
+    configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG,
+                                         *([APART_CONFIG] if form == "split" else []), TYPE_CHECK_CONFIG]
+    checks = []
+    for where, profile_args in NOSTD_BUILDS:
+        profile = profile_args[profile_args.index("--profile") + 1] if "--profile" in profile_args else None
+        build_env = {**env, **NOSTD_DEBUG_ENV} if where == "debug" else dict(env)
+        for crate, args in crates:
+            checks.append((f"{crate} {where}", capi_library_build.cargo_command(
+                CRATES / "Cargo.toml", crate, target, list(configs), args, profile=profile, tool="check",
+                target_dir=target_root / TYPE_CHECK_DIR), build_env))
+    return checks
+
+
+def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
+    """`--type-check`: every check `type_check_commands` composes of each registered profile of
+    `profiles` for each width of `arches` in each form of `forms`, on any host the target's
+    standard library is installed on, each with its verdict line; 1 when any failed. The profile
+    is resolved as `build` resolves it, and an environment that states a limit or a policy is
+    refused as there."""
+    stated = stated_in_environment(dict(os.environ))
+    if stated:
+        raise Refusal(f"the environment states {', '.join(stated)}; the package's build is its profile's "
+                      "alone, so unset them")
+    decl = wz_config.load_decl()
+    table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+    metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--no-deps",
+                               "--manifest-path", str(CRATES / "Cargo.toml")], CRATES))
+    ext = next((p for p in metadata["packages"] if p["name"] == EXT_CRATE), None)
+    if ext is None:
+        raise Refusal(f"{EXT_CRATE} is no package of the crates workspace")
+    declared = set(ext["features"]) - {"default"}
+    target_root = pathlib.Path(metadata["target_directory"])
+    failed = 0
+    for name in profiles:
+        plan = resolve_build(decl, "--profile", name)
+        features = library_features(plan["features"], table)
+        for arch in arches:
+            for form in forms:
+                for what, cmd, env in type_check_commands(features, plan["env"], declared, ARCHES[arch][0],
+                                                          form, target_root):
+                    print("+ " + " ".join(cmd), flush=True)
+                    code = subprocess.run(cmd, cwd=CRATES, env={**os.environ, **env}).returncode
+                    failed += code != 0
+                    say(f"pico-type-check: {name} {arch} {form}: {what}: {'OK' if code == 0 else 'FAIL'}")
+    return 1 if failed else 0
+
+
 def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
           with_features: tuple[str, ...] = (), naming: Naming = Naming(), *,
           licensing: Licensing) -> pathlib.Path:
@@ -4548,6 +4628,42 @@ def selftest() -> int:
     except Refusal:
         pass
 
+    # A profile's type checks: each build of each library of the form, composed as its link is.
+    root = pathlib.Path("/t")
+    single = type_check_commands(["os-host", "door"], {"WZ_LIMIT_X": "3"}, {"door"}, "i686-pc-windows-msvc",
+                                 "single", root)
+    expect("the single form is checked once for each build, the core alone",
+           [what for what, _, _ in single] == [f"{LIB_CRATE} {where}" for where, _ in NOSTD_BUILDS])
+    checked = {what: (cmd, env) for what, cmd, env in single}
+    release_cmd, release_env = checked[f"{LIB_CRATE} release"]
+    debug_cmd, debug_env = checked[f"{LIB_CRATE} debug"]
+    expect("the release check is the library's build command with check in the place of the link",
+           release_cmd == capi_library_build.cargo_command(
+               CRATES / "Cargo.toml", LIB_CRATE, "i686-pc-windows-msvc",
+               [capi_library_build.NOSTD_CONFIG, TYPE_CHECK_CONFIG], library_args(["os-host", "door"]),
+               profile=NOSTD_PROFILE, tool="check", target_dir=root / TYPE_CHECK_DIR))
+    expect("the debug check names no profile, the dev one, and aborts as the debug build does",
+           "--profile" not in debug_cmd and debug_cmd[1] == "check"
+           and debug_env == {"WZ_LIMIT_X": "3", **NOSTD_DEBUG_ENV})
+    expect("the release check carries the profile's environment and nothing of the debug build's",
+           release_env == {"WZ_LIMIT_X": "3"})
+    expect("a warning is an error by a configuration key, so no RUSTFLAGS replaces the configuration's flags",
+           all(TYPE_CHECK_CONFIG in cmd and "RUSTFLAGS" not in env for _, cmd, env in single)
+           and "'-D', 'warnings'" in TYPE_CHECK_CONFIG)
+    split = type_check_commands(["os-host", "door"], {}, {"door"}, "x86_64-pc-windows-msvc", "split", root)
+    expect("the split form checks the core and the additional library in each build",
+           [what for what, _, _ in split] == [f"{crate} {where}" for where, _ in NOSTD_BUILDS
+                                              for crate in (LIB_CRATE, EXT_CRATE)])
+    expect("the split form's core and additional library are checked with its cfg",
+           all(APART_CONFIG in cmd for _, cmd, _ in split) and all(APART_CONFIG not in cmd for _, cmd, _ in single))
+    ext_cmd = next(cmd for what, cmd, _ in split if what == f"{EXT_CRATE} release")
+    expect("the additional library is checked with the list's features it declares alone",
+           ext_cmd[ext_cmd.index("--features") + 1] == "door" and "--no-default-features" in ext_cmd)
+    bare = type_check_commands(["os-host"], {}, {"door"}, "x86_64-pc-windows-msvc", "split", root)
+    expect("an additional library that declares none of the list's features is checked with none",
+           "--features" not in next(cmd for what, cmd, _ in bare if what == f"{EXT_CRATE} release"))
+    expect("a type check that names no profile is refused", main(["p", "--type-check", "--arch", "x86"]) == 2)
+
     expect("a package is made as the preset of the original a bench measures, the pico ABI's alone",
            PRESETS == ("zenoh-pico",) and wz_config.PICO_BENCH_ORIGINAL in PRESETS
            and BUILD_OPTIONS == ("--profile", "--profile-file", "--preset"))
@@ -6020,6 +6136,16 @@ def main(argv: list[str]) -> int:
                 for form in forms:
                     build(out, argv[3], argv[4], arch, form, added, naming, licensing=licensing)
             return 0
+        if len(argv) >= 3 and argv[1] == "--type-check":
+            names: list[str] = []
+            for word in argv[2:]:
+                if word.startswith("--"):
+                    break
+                names.append(word)
+            if not names:
+                raise Refusal("--type-check names at least one registered profile")
+            arches, forms = build_selection(argv[2 + len(names):])
+            return type_check(names, arches, forms)
         if len(argv) >= 2 and argv[1] == "--measure":
             for arch in measure_selection(argv[2:]):
                 measure(arch)
