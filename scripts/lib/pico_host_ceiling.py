@@ -13,7 +13,7 @@ cdylib of each pico case, and `pico_windows_package.py --size-judge` (the Platfo
 Windows package job), the DLL a release ships, for each width of Windows. A row means the same in
 both. A case held to WIN (`TARGET_WIN`) is locked at WIN, or a ratchet set from a stated reading
 under the open-debt item the case is registered with, moving only down. A case with no win target
-(`TARGET_RATCHET`: the release DLL whole, `pico-default` and each of wz's behaviours over the
+(`TARGET_RATCHET`: the release DLL whole, `pico-peer-all` and each of wz's behaviours over the
 like-for-like library, which carry work zenoh-pico does not) is a ratchet set from a stated reading
 and nothing more: it refuses growth, owes no debt and is
 never locked. A door over the like-for-like library (`TARGET_BUDGET`) has no win target either: it
@@ -69,7 +69,7 @@ READING_KEYS = ("date", "wz_text", "pico_text", "pico_pin", "toolchain")
 DOOR_BYTES = "door_bytes"
 # What a case is held to (docs/upstream-parity.md D9 rule 10; owner, 2026-11-28). The win target is
 # zenoh-pico's own preset bundle compared like for like. A library that does work zenoh-pico does
-# not (the release DLL whole, `pico-default`, which carries every door, and each of wz's own
+# not (the release DLL whole, `pico-peer-all`, which carries every extension, and each of wz's own
 # behaviours over the like-for-like library, D-API-1) has none, and its row only refuses growth. A door over the like-for-like library has none either: it is held to a size
 # budget of its own, the bytes it may add over that library, proposed with the reasons of what its
 # work costs and approved by the owner. Until a door reaches its budget its row is a ratchet at its

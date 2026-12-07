@@ -22,6 +22,9 @@ pico-client-coop-scout 41
 pico-peer-coop 38
 pico-peer 70
 pico-default 111
+# The control of the extensions: the seconds the default read while it carried them, until a
+# shard's lines are read.
+pico-peer-all 111
 capic-client 54
 capic-client-small 52
 capic-scout 55

@@ -137,8 +137,9 @@ the reference's, by its row in `deploy/pico_host_ceiling.json`:
   `pico_host_ceiling.py`'s, which both lanes import; this gate holds the table to the population
   of both, each case with the target its lane holds it to (`ceiling_cases`), so a Windows row is
   checked for its shape on every tree, wherever it is graded.
-- TARGETS. Every case of this gate but `pico-default` is held to WIN as above (`Case.ceiling_target`).
-  `pico-default` carries every extension door and the release DLL whole carries work zenoh-pico
+- TARGETS. Every case of this gate but `pico-peer-all` is held to WIN as above
+  (`Case.ceiling_target`), the crate's default among them, which is zenoh-pico's own default build.
+  `pico-peer-all` carries every extension and the release DLL whole carries work zenoh-pico
   does not, so neither has a win target: each row is a ratchet that only refuses growth, with no
   debt and no lock. Each door over the like-for-like library has none either: it is held to a size
   budget of its own the owner approves, the bytes it adds over that library, by a ratchet at its
@@ -508,8 +509,6 @@ PORT_SINKS = (r"wz_capi_port::(query::)?(SubscriberSink|QueryableSink|Liveliness
 # case it was removed from (`REMOVED`). A pattern leaves this table in the commit that adds its
 # control.
 CONTROL_PENDING: dict[str, str] = {
-    POOL_COUNTS: "no case builds the pico library with `object-pool`, the doors that report the "
-                 "pools: the first such case requires the counting body",
     PACED_TRANSFER: "no case builds the pico library with `declaration-sync-pacing` on, the pace "
                     "a transfer reaches: the first such case requires the cursor",
     PORT_SINKS: "no reading yet names the case of the Rust or zenoh-c ABI whose image links a "
@@ -611,7 +610,7 @@ class Removed:
 REMOVED: Mapping[str, Removed] = types.MappingProxyType({
     LINK_TURN: Removed("pico-client-coop-nostd", r"\bfn\s+link_turn\b"),
     ONE_FACE: Removed("pico-client-coop-nostd", r"\bstruct\s+OneFace\b"),
-    HAND_BACK: Removed("pico-default", r"\bstruct\s+HandBack\b"),
+    HAND_BACK: Removed("pico-peer-all", r"\bstruct\s+HandBack\b"),
     HAND_OUT_ENTERED: Removed("pico-api-coop-nostd", r"\bfn\s+hand_out_entered\b"),
     HELD_OPERATION: Removed("pico-peer-coop", r"\b(?:struct|enum|trait|type|union)\s+"
                                               r"(?:HeldOperation|UnderHeldFaces)\b"),
@@ -1576,111 +1575,54 @@ CASES: tuple[Case, ...] = (
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          note="peer implies scout and with it the UDP group"),
-    # 2026-11-03, the SCE pins -- 4,356,318 on hosted run 41589047498 (4,355,414 on hkl001 at the
-    # head), the growth pico-client-coop's note of this day attributes; that and 3,500.
-    # 2026-11-05 -- 4,373,066 on hosted run 41884918361 (`82d5bf1e71`), 20,852 over its reading at
-    # `d20e5e2bd2`; on pc3 4,348,530 -> 4,369,394 from the crates of the two. The symbol diff:
-    # wz-capi-core's multicast faces from `5f69859f65` (a group liveliness subscriber declared on
-    # the wire and replayed to a face that comes up: `declare_liveliness_subscriber_on_wire`
-    # +6,034, `mcast_face_up` +3,235, `faces::multicast::listen_on` +1,594, the subscriber map's
-    # sort and B-tree), the same commit's release latches and advanced miss listeners (the coop
-    # note above), and `436683e036`'s open handoff (`handoff::Reporter`) and runtime pool. Chosen
-    # growth, so the budget is the hosted reading and 3,500, to the hundred.
-    # 2026-11-15 -- the loops' heartbeats and their watcher, as `pico-peer`'s note of this day
-    # takes apart: 4,420,270 -> 4,451,052 on pc2 (+30,782). Chosen; the hosted reading at
-    # `c42ab17ced` (4,423,858) and that growth, 4,454,640, and 3,500, to the hundred.
-    # 2026-11-17 -- hosted run 43914611055 (`65ec9acd16`) read 4,592,024, 1,124 over. On pc2 the
-    # budget's own tree (`4ef678910d`) reads 4,583,800 and `65ec9acd16` 4,588,276 (+4,476). The
-    # symbol diff by owning module: the dialled handshake held to `open_timeout` alone
-    # (`wz_capi_core::drive` +2,703, `accept_loop::dial_face` +897), the receive pool's settle
-    # (`frame_arena` +842), the handshake ext chains staged in upstream's order (`ext_chain`
-    # +522); the multicast member table's strategy type nets to nothing (`multicast_glue`
-    # +1,564, `multicast_dispatch` -1,606). Chosen growth; the hosted reading and 3,500.
-    # 2026-11-19 -- step 3b, as pico-client's note of this day says: +26,704 on pc2.
-    # 2026-11-20 -- the three pico internals clang emits calls to into every program of the unstable
-    # arm (`header_internals`): +465 of text on pc2 (`2df58c881` 4,681,351 against the fix's
-    # 4,681,816), and the symbol diff is those three functions alone (+149: `_z_cancellation_
-    # token_clear` 123, `_remove_on_cancel_handler` 14, `_z_sync_group_notifier_drop` 12). Chosen
-    # growth; the budget moves by it, to the hundred.
-    # 2026-11-20 -- step 4b round 2a, as pico-client's note of this day says: +1,372 on pc2.
-    # 2026-11-20 -- step 4b round 2b, as pico-client's note of this day says: +1,948 on pc2.
-    # 2026-11-20 -- the hosted reading again, as pico-client's note of this day says: 4,685,692
-    # at `cd240d4b4` and +26,144 since.
-    # 2026-11-21 -- step 4b rounds 2 to 4, as pico-client's note of this day says: +17,224 on
-    # one machine.
-    # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
-    # this day says: -12,768 on one machine; the budget moves by it and keeps its headroom.
-    Case("pico-default", "wz-capi-pico", "libwz_capi_pico.so", None, 4_739_032,
-         # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
-         # 4,740,260 hosted, +8,024 on one machine.
-         # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
-         # docs/c-abi-engine-and-memory.md): this case builds on it, and its budget and row are the
-         # tokio engine's until the first reading on it moves them.
-         # Gossip is off in the preset (decision Q7), and the tokio engine's own planes (its
-         # accept loop, responder and scouting glue) are not linked.
+    # The crate's default: zenoh-pico's own default build and nothing beyond it (owner, 2026-12-07;
+    # `wz_config.default_build_findings` holds the manifest to it), so the case is that bundle
+    # like for like and is held to WIN as the client and peer cases are.
+    Case("pico-default", "wz-capi-pico", "libwz_capi_pico.so", None, None,
+         # No extension of wz's is on, so none of the planes `pico-peer-all` is the control of is
+         # linked, nor the port's shared callbacks and the paced transfer, which the like-for-like
+         # library leaves out with more on than this one; nor the advanced plane and the
+         # connectivity doors, switches of zenoh-pico's own that its default build leaves off. The
+         # tokio engine's planes (its accept loop, responder, scouting glue and gossip plane) are
+         # in no library of this ABI.
+         forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
+                 STD_RUNTIME, ADVANCED, CONNECTIVITY, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS,
+                 POOL_COUNTS, PACED_TRANSFER, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, PORT_SINKS,
+                 *COOP_REMOVED),
+         # Its tables take their memory at their first row, as zenoh-pico's do (`tables-on-use`).
+         require=(UDP, THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, ON_USE_ROWS),
+         profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         note="zenoh-pico's default build: the peer role, the multicast transport, the query and "
+              "liveliness planes and the multi-threaded arm, with none of wz's extensions. No "
+              "budget, export count or ceiling reading until the first run: --measure prints them"),
+    # The control of wz's own planes of the pico ABI. The crate's default was their control while it
+    # turned them on; a build that has them is named now: `host-peer-all`, the registered profile
+    # with every extension of this ABI on, of which a library a repository ships turns on a part.
+    # Without it each `forbid` of those planes above would be held to no symbol that exists.
+    Case("pico-peer-all", "wz-capi-pico", "libwz_capi_pico.so", None, None,
+         # The tokio engine's planes are in no library of this ABI: the gossip this build runs is
+         # the cooperative engine's, over the sans-I/O core, not that engine's plane.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME,
                  *COOP_REMOVED),
-         # The crate's defaults state a session's limits through the key (`config-limits`),
-         # read from several threads at once (`concurrent-reads`), rejoin fragments in each
-         # face's Router (`reassembly-router`) and exclude a destination that refuses a change
-         # (`declaration-refusal-excludes`): the controls that hold every other case's absence
-         # of the key's reader, of the reads that lead and follow each other, of the Router and of
-         # the exclusion to a symbol that exists.
+         # A session's limits stated through the key (`config-limits`), read from several threads
+         # at once (`concurrent-reads`), fragments rejoined in each face's Router
+         # (`reassembly-router`), a destination that refuses a change excluded
+         # (`declaration-refusal-excludes`), the pools' takes counted (`object-pool`) and the
+         # connectivity doors: the controls that hold every other case's absence of the key's
+         # reader, of the reads that lead and follow each other, of the Router, of the exclusion
+         # and of the counting body to a symbol that exists.
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS,
-                  CONCURRENT_READS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER),
+                  CONCURRENT_READS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, POOL_COUNTS),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
-         # Every extension door is on, so the case is no zenoh-pico bundle and has no win target:
-         # it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
+         features_from="host-peer-all",
+         # It carries work zenoh-pico has no switch of, so it is no zenoh-pico bundle and has no
+         # win target: it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
          ceiling_target=TARGET_RATCHET,
-         # 834 exports: twenty doors added, each declared in `zext/`, less the two that went. The
-         # advanced entities' lent bytes and options (`zext_declare_advanced_publisher`,
-         # `zext_declare_advanced_subscriber`, `zext_advanced_publisher_options_default`,
-         # `zext_advanced_subscriber_options_default`, `zext_history_storage_size`,
-         # `zext_advanced_subscriber_storage_size`, `zext_session_set_history_clock`;
-         # 19edab96b7, 76d421a924, final names 6578de06ed) and a subscriber's losses
-         # (`zext_advanced_subscriber_get_losses`, e4b0927875); one entity told again
-         # (`zext_subscriber_redeclare`, `zext_queryable_redeclare`,
-         # `zext_liveliness_token_redeclare`, 875a40e4ca); the read task on the program's thread
-         # (`zext_session_task_arm`, `_run`, `_cancel`, `zext_session_get_task_count`,
-         # `_get_task_name`, d2959b3142, final names 49cfdb9242); the history caches' rows
-         # (`zext_session_set_history_queryables`, d976d57048); a get that tells how it ended
-         # (`zext_get`, `zext_get_options_default`, fc63db038b); and the version
-         # (`zext_version_info`, 072e24acd7). `zext_session_step_report` went (49cfdb9242) and
-         # `zext_get_to_peer` became a field of `zext_get`'s options (5ad63a0197). Six doors
-         # took their final names in place, with no old name left exported:
-         # `zext_config_set_drive` (49cfdb9242), `zext_config_set_policy`,
-         # `zext_config_set_profile`, `zext_config_get_device_requires` (5abec6052c),
-         # `zext_callbacks_get_refused` (94fe7d68ef), `zext_session_redeclare` (24f6993cb5).
-         # 816 with `zext_session_step_report` and `zext_config_set_drive`, the report of a step
-         # and the drive a config chooses (docs/design/app-driven-session.md), which the
-         # multi-threaded arm has. 814 with `zext_session_step`, the step of a session opened
-         # without its read task, which the multi-threaded arm has. 813 with `zext_callbacks_refused` (d80d315d1) and
-         # `rust_eh_personality`, which the library without `std` defines (pico-client-coop-nostd's
-         # note).
-         exports=834,
-         note="every capability on: the symbol count is the drop-in's. 811 with the three pico "
-              "internals clang emits calls to into every program of the unstable arm "
-              "(`header_internals`: `_z_cancellation_token_clear`, "
-              "`_z_cancellation_token_remove_on_cancel_handler`, `_z_sync_group_notifier_drop`). "
-              "808 with the config "
-              "doors of the open's policies (`zext_config_set_policy`, `zext_config_set_profile`; "
-              "`zext_config_apply_document` is behind `config-document`, off). 806 with the door that "
-              "tells a session's peers its declarations again (`zext_session_redeclare`, unstable "
-              "surface). 809 -> 802 when the "
-              "seven single-threaded entry points left the multi-threaded arm; 804 with the "
-              "conformance digest's door (`zext_conformance_digest`, decision C15); 803 with the "
-              "door that answers what a configuration asks of the operating system "
-              "(`zext_config_get_device_requires`); 805 with the get addressed to one node "
-              "(`zext_get_to_peer`, in every build with the query plane). 4,216,542 "
-              "measured with the multicast transport pico's default has (open-debt item 913), "
-              "3,790,610 without it. 4,301,320 measured locally on the head of the round that "
-              "ends the queries pending on a face with it (1,320 over 4,300,000), the growth "
-              "pico-client-small's note states: the budget is that reading and 3,500, rounded "
-              "up to the hundred. 4,340,654 on hosted CI on 2026-10-29 (head `017e3c711`) and "
-              "4,343,962 on a build machine on the tree of round 3939: the local readings run "
-              "under the hosted ones (capic-default's note), so the budget is the build "
-              "machine's reading and 3,500, to the hundred"),
+         note="pico-default's form with the features of the profile that turns every extension "
+              "on, resolved when it is built, and the limits of the ABI's own preset as every "
+              "size case. No budget, export count or ceiling reading until the first run: "
+              "--measure prints them"),
     # 2026-11-21 -- step 4b rounds 2 to 4, as pico-client's note of this day says: +18,362 on
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
@@ -4530,6 +4472,20 @@ def cmd_selftest() -> int:
            == (release.package, release.lib, release.profile, release.cargo_configs)
            and all(getattr(case, name) == value for case in (twin, release)
                    for name, value in NOSTD_RELEASE_FORM.items()))
+    # The control of wz's own planes: the crate's default with every extension over it.
+    control = by_id["pico-peer-all"]
+    expect("the control of wz's own planes reads its features from the profile that turns every "
+           "extension on and is built in the default case's form",
+           control.features is None and control.features_from == "host-peer-all"
+           and (control.package, control.lib, control.profile, control.cargo_configs)
+           == tuple(getattr(by_id["pico-default"], name)
+                    for name in ("package", "lib", "profile", "cargo_configs")))
+    if wz_config.kconfiglib_module() is not None:
+        expect("the control has what the crate's default has, but for the moment its tables take "
+               "their memory, and the digest's door over it",
+               case_features(by_id["pico-default"]) - case_features(control)
+               == {"default", "tables-on-use"}
+               and digest_door(control, case_features(control)))
     expect("only a pico case reads its features from a profile, and it states none of its own",
            all(c.package == "wz-capi-pico" and c.features is None
                for c in CASES if c.features_from is not None))
@@ -4587,7 +4543,7 @@ def cmd_selftest() -> int:
     expect("the digest's door is a capability of the pico ABI and not of the zenoh-c one, so a "
            "pico case's features decide it and every zenoh-c case has it",
            "pico" in digest_cap.get("abis", []) and "c" not in digest_cap.get("abis", [])
-           and digest_door(by_id["pico-default"], case_features(by_id["pico-default"]))
+           and not digest_door(by_id["pico-default"], case_features(by_id["pico-default"]))
            and not digest_door(by_id["pico-client"], case_features(by_id["pico-client"]))
            and digest_door(by_id["capic-client"], case_features(by_id["capic-client"]))
            and all(digest_door(s, case_features(s)) for s in STATEMENT_CASES))
@@ -4833,9 +4789,9 @@ def cmd_selftest() -> int:
            ))
            and row_findings("t", {**held, "budget": 1}, TARGET_RATCHET) != []
            and row_findings("t", {**ratchet, "budget": 1}, TARGET_WIN) != [])
-    expect("pico-default carries every door and is held to a growth-only ratchet, the other cases "
-           "of this gate to WIN",
-           all(target == (TARGET_RATCHET if case_id == "pico-default" else TARGET_WIN)
+    expect("pico-peer-all carries every extension and is held to a growth-only ratchet, the other "
+           "cases of this gate to WIN, the crate's default among them",
+           all(target == (TARGET_RATCHET if case_id == "pico-peer-all" else TARGET_WIN)
                for case_id, target in ceiling_cases().items()
                if case_id in {c.id for c in CASES}))
     # A ratio is read only from two libraries that hold no build path.
