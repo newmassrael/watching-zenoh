@@ -77,16 +77,18 @@ struct Seen {
 
 impl Seen {
     /// The count `turns` seen at `now_ns`: whether the turn it is in (an odd count) has been
-    /// seen for [`STUCK_NS`] at least, a count that moved seen from here on.
-    fn look(&mut self, turns: u64, now_ns: u64) -> bool {
+    /// seen for [`STUCK_NS`] at least, or its owner is marked blocked (`blocked`,
+    /// `OwnerPool::block_here`), which is stuck at once; a count that moved seen from here on.
+    fn look(&mut self, turns: u64, now_ns: u64, blocked: bool) -> bool {
+        let in_turn = turns % 2 == 1;
         if turns != self.turns {
             *self = Self {
                 turns,
                 since_ns: now_ns,
             };
-            return false;
+            return in_turn && blocked;
         }
-        turns % 2 == 1 && now_ns.saturating_sub(self.since_ns) >= STUCK_NS
+        in_turn && (blocked || now_ns.saturating_sub(self.since_ns) >= STUCK_NS)
     }
 }
 
@@ -906,9 +908,10 @@ impl OwnerPool {
         let mut any = false;
         let now_ns = wz_host_sync::monotonic_ns();
         for (member, (seen, turns)) in seen.iter_mut().zip(&self.turns).enumerate() {
-            // A turn marked blocked is stuck at once; the look still records the count.
-            let looked = seen.look(turns.load(Ordering::Acquire), now_ns);
-            if (looked || self.blocked(member)) && member != me && self.alive(member) {
+            if seen.look(turns.load(Ordering::Acquire), now_ns, self.blocked(member))
+                && member != me
+                && self.alive(member)
+            {
                 if let Some(stuck) = stuck.get_mut(member) {
                     *stuck = true;
                     any = true;
@@ -1512,33 +1515,51 @@ mod tests {
     /// A turn is stuck once it has been seen at one count for two of the watchers' waits, on the
     /// clock and not by how many looks saw it: an owner holding faces looks at every wake of its
     /// own, and two such looks within a short turn judge nothing. A count that moved is seen
-    /// afresh, and a count between turns (even) is never stuck. CONTROL: the same turn seen past
-    /// the bound is stuck. Turned red by a judgement by looks (two at one count) or by a bound
-    /// read from the first look of an earlier count (`Seen::look`).
+    /// afresh, and a count between turns (even) is never stuck. A turn whose owner a callback
+    /// marked blocked is stuck at its first look, an owner between turns never, marked or not.
+    /// CONTROL: the same turn seen past the bound is stuck. Turned red by a judgement by looks
+    /// (two at one count), by a bound read from the first look of an earlier count, or by a mark
+    /// the look does not read (`Seen::look`).
     #[test]
     fn a_turn_is_stuck_by_the_time_it_was_seen_not_the_looks_that_saw_it() {
         let mut seen = Seen::default();
-        assert!(!seen.look(3, 1_000), "a turn first seen is not stuck");
         assert!(
-            !seen.look(3, 1_000 + STUCK_NS / 4),
+            !seen.look(3, 1_000, false),
+            "a turn first seen is not stuck"
+        );
+        assert!(
+            !seen.look(3, 1_000 + STUCK_NS / 4, false),
             "two looks within a short turn judge nothing"
         );
         assert!(
-            seen.look(3, 1_000 + STUCK_NS),
+            seen.look(3, 1_000 + STUCK_NS, false),
             "CONTROL: the same turn seen for the bound is stuck"
         );
         assert!(
-            !seen.look(5, 2 * STUCK_NS),
+            !seen.look(5, 2 * STUCK_NS, false),
             "a count that moved is seen afresh"
         );
         assert!(
-            !seen.look(5, 2 * STUCK_NS + STUCK_NS / 2),
+            !seen.look(5, 2 * STUCK_NS + STUCK_NS / 2, false),
             "its bound is counted from when it moved"
         );
-        assert!(!seen.look(6, 10 * STUCK_NS), "a count between turns");
+        assert!(!seen.look(6, 10 * STUCK_NS, false), "a count between turns");
         assert!(
-            !seen.look(6, 20 * STUCK_NS),
+            !seen.look(6, 20 * STUCK_NS, false),
             "an owner between turns is never stuck"
+        );
+        let mut marked = Seen::default();
+        assert!(
+            marked.look(7, 1_000, true),
+            "a turn marked blocked is stuck at its first look"
+        );
+        assert!(
+            marked.look(7, 1_000 + STUCK_NS / 4, true),
+            "and at every look within the bound"
+        );
+        assert!(
+            !marked.look(8, 1_000, true),
+            "an owner between turns is never stuck, marked or not"
         );
     }
 
@@ -1552,9 +1573,10 @@ mod tests {
     /// read with no time for the clock to judge, and the blocked owner is not counted in the
     /// width. The mark is the calling owner's alone and held once: none on a thread that is no
     /// owner, none from a turn of another session, none nested; and it is let go of with its
-    /// guard. CONTROL: before the mark one thread turns both sessions. Turned red by a mark that
-    /// `OwnerPool::take_stuck` does not read, or a blocked owner counted in the width
-    /// (`OwnerPool::active`): no owner more is made, and the other face never moves.
+    /// guard. CONTROL: before the mark one thread turns both sessions. Turned red by a blocked
+    /// owner counted in the width (`OwnerPool::active`): no owner more is made, and the other
+    /// face never moves. That the mark is read at once, not after the clock's bound, is
+    /// `a_turn_is_stuck_by_the_time_it_was_seen_not_the_looks_that_saw_it`'s.
     #[test]
     fn a_callback_that_marks_its_owner_blocked_has_its_other_faces_taken_at_once() {
         let pool = pool(1);

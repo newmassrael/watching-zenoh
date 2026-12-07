@@ -3047,9 +3047,8 @@ fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
 /// owner holds to another thread at once, in a pool one owner wide: the first peer's callback
 /// waits for the second's, which runs on an owner the pool made past its width for the blocked
 /// one. CONTROL: both puts heard, and the mark holds nothing on the test's thread and an owner on
-/// the callback's. Turned red by a mark the pool does not read (`OwnerPool::take_stuck`) or a
-/// blocked owner counted in the width (`OwnerPool::active`): the second face then waits out the
-/// first callback's bound on the one owner.
+/// the callback's. Turned red by a blocked owner counted in the width (`OwnerPool::active`): no
+/// owner more is made, and the second face waits out the first callback's bound on the one owner.
 #[cfg(wz_owners)]
 #[test]
 fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
