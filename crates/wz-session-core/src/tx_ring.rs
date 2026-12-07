@@ -117,6 +117,7 @@ impl Book {
     }
 
     /// Whether `reservation` names a record the writer holds.
+    #[inline(never)]
     fn holds(&self, reservation: &Reservation) -> bool {
         self.live(reservation.index)
             && self.record(reservation.index).is_some_and(|record| {
@@ -128,6 +129,7 @@ impl Book {
 
     /// Records whose bytes nothing reads any more give them back: from the oldest end, and from
     /// the newest, which nothing lies behind.
+    #[inline(never)]
     fn settle(&mut self) {
         while self
             .oldest()
@@ -156,6 +158,7 @@ impl Book {
     /// where the bytes there hold it, at the front where they do not and the front holds it before
     /// the oldest record; at the front of an empty ring; `None` otherwise, and where every place
     /// of the book holds a record.
+    #[inline(never)]
     fn place(&self, len: usize, need: usize) -> Option<usize> {
         if need > len || self.count >= RING_RECORDS {
             return None;
@@ -177,6 +180,120 @@ impl Book {
         } else {
             (tail.checked_sub(head)? >= need).then_some(head)
         }
+    }
+
+    /// Whether no record is published, waiting for the reader.
+    #[inline(never)]
+    fn none_published(&self) -> bool {
+        (0..self.count).all(|nth| {
+            !self
+                .record(self.index(nth))
+                .is_some_and(|record| matches!(record.state, State::Published { .. }))
+        })
+    }
+
+    /// Whether the writer holds a reserved record.
+    #[inline(never)]
+    fn any_reserved(&self) -> bool {
+        (0..self.count).any(|nth| {
+            self.record(self.index(nth))
+                .is_some_and(|record| record.state == State::Reserved)
+        })
+    }
+
+    /// Book a record of `want` bytes in a ring of `len`: its place and where it starts.
+    #[inline(never)]
+    fn reserve(&mut self, len: usize, want: usize) -> Option<(usize, usize)> {
+        self.settle();
+        let at = self.place(len, want)?;
+        let index = self.index(self.count);
+        *self.records.get_mut(index)? = Record {
+            at,
+            room: want,
+            mark: 0,
+            state: State::Reserved,
+        };
+        self.count = self.count.saturating_add(1);
+        Some((index, at))
+    }
+
+    /// Where the reserved record at place `index` starts and how long it is.
+    #[inline(never)]
+    fn reserved(&self, index: usize) -> Option<(usize, usize)> {
+        let record = self.record(index)?;
+        (self.live(index) && record.state == State::Reserved).then_some((record.at, record.room))
+    }
+
+    /// Whether `reservation` is the oldest record.
+    #[inline(never)]
+    fn leads(&mut self, reservation: &Reservation) -> bool {
+        self.settle();
+        self.count > 0 && self.first == reservation.index && self.holds(reservation)
+    }
+
+    /// The mark of the oldest record, where it is published.
+    #[inline(never)]
+    fn first_mark(&mut self) -> Option<u8> {
+        self.settle();
+        self.oldest()
+            .filter(|record| matches!(record.state, State::Published { .. }))
+            .map(|record| record.mark)
+    }
+
+    /// `reservation` published as the wire bytes `from .. end`, marked `mark`: the bytes
+    /// published, none for a reservation the writer does not hold.
+    #[inline(never)]
+    fn publish(&mut self, reservation: &Reservation, from: usize, end: usize, mark: u8) -> usize {
+        let index = reservation.index;
+        if !self.holds(reservation) {
+            return 0;
+        }
+        let newest = self.newest_index() == Some(index);
+        if let Some(record) = self.records.get_mut(index) {
+            record.state = State::Published { from, end };
+            record.mark = mark;
+            if newest {
+                record.room = end;
+            }
+        }
+        end.saturating_sub(from)
+    }
+
+    /// The record of `reservation` is gone, where the writer holds it.
+    #[inline(never)]
+    fn forget(&mut self, reservation: &Reservation) {
+        if self.holds(reservation) {
+            self.set(reservation.index, State::Gone);
+            self.settle();
+        }
+    }
+
+    /// Where what is left of the oldest record's wire bytes lies, and how many of them the
+    /// reader has taken, where it is published.
+    #[inline(never)]
+    fn first_published(&mut self) -> Option<(usize, usize, usize)> {
+        self.settle();
+        let record = self.oldest()?;
+        match record.state {
+            State::Published { from, end } => Some((
+                record.at.saturating_add(from).saturating_add(self.part),
+                record.at.saturating_add(end),
+                self.part,
+            )),
+            _ => None,
+        }
+    }
+
+    /// The reader took `taken` more bytes of the oldest record, `whole` where that is the rest.
+    #[inline(never)]
+    fn took(&mut self, taken: usize, whole: bool) {
+        if whole {
+            self.set(self.first, State::Gone);
+            self.part = 0;
+        } else {
+            self.part = self.part.saturating_add(taken);
+        }
+        self.settle();
     }
 }
 
@@ -279,23 +396,12 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
 
     /// Nothing published is left to take.
     pub fn is_empty(&self) -> bool {
-        self.with_book(|book| {
-            (0..book.count).all(|nth| {
-                !book
-                    .record(book.index(nth))
-                    .is_some_and(|record| matches!(record.state, State::Published { .. }))
-            })
-        })
+        self.with_book(|book| book.none_published())
     }
 
     /// Whether the writer holds a reservation.
     pub fn holds_reservation(&self) -> bool {
-        self.with_book(|book| {
-            (0..book.count).any(|nth| {
-                book.record(book.index(nth))
-                    .is_some_and(|record| record.state == State::Reserved)
-            })
-        })
+        self.with_book(|book| book.any_reserved())
     }
 
     /// Whether a reservation of `want` bytes would be granted now. Changes nothing.
@@ -353,24 +459,12 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
             return None;
         }
         let len = self.len;
-        let ring = self.address();
-        self.with_book(|book| {
-            book.settle();
-            let at = book.place(len, want)?;
-            let index = book.index(book.count);
-            *book.records.get_mut(index)? = Record {
-                at,
-                room: want,
-                mark: 0,
-                state: State::Reserved,
-            };
-            book.count = book.count.saturating_add(1);
-            Some(Reservation {
-                ring,
-                index,
-                at,
-                room: want,
-            })
+        let (index, at) = self.with_book(|book| book.reserve(len, want))?;
+        Some(Reservation {
+            ring: self.address(),
+            index,
+            at,
+            room: want,
         })
     }
 
@@ -383,15 +477,12 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     /// No other [`Reservation`] of that record lives: the one the writer was given was handed
     /// back by the name it was lent under, and is not used again.
     pub unsafe fn resume(&self, index: usize) -> Option<Reservation> {
-        let ring = self.address();
-        self.with_book(|book| {
-            let record = book.record(index)?;
-            (book.live(index) && record.state == State::Reserved).then_some(Reservation {
-                ring,
-                index,
-                at: record.at,
-                room: record.room,
-            })
+        let (at, room) = self.with_book(|book| book.reserved(index))?;
+        Some(Reservation {
+            ring: self.address(),
+            index,
+            at,
+            room,
         })
     }
 
@@ -431,22 +522,13 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     /// Whether `reservation` is the oldest record, which nothing reserved before it holds back: a
     /// record published now leaves first.
     pub fn leads(&self, reservation: &Reservation) -> bool {
-        reservation.ring == self.address()
-            && self.with_book(|book| {
-                book.settle();
-                book.count > 0 && book.first == reservation.index && book.holds(reservation)
-            })
+        reservation.ring == self.address() && self.with_book(|book| book.leads(reservation))
     }
 
     /// The mark of the first record, where it is published: what its writer marked it with
     /// ([`Self::publish_marked`]), read before it is taken.
     pub fn first_mark(&self) -> Option<u8> {
-        self.with_book(|book| {
-            book.settle();
-            book.oldest()
-                .filter(|record| matches!(record.state, State::Published { .. }))
-                .map(|record| record.mark)
-        })
+        self.with_book(|book| book.first_mark())
     }
 
     /// Publish the first `len` bytes of `reservation`: [`Self::publish`] from its first byte.
@@ -482,21 +564,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         if reservation.ring != self.address() {
             return 0;
         }
-        self.with_book(|book| {
-            let index = reservation.index;
-            if !book.holds(&reservation) {
-                return 0;
-            }
-            let newest = book.newest_index() == Some(index);
-            if let Some(record) = book.records.get_mut(index) {
-                record.state = State::Published { from, end };
-                record.mark = mark;
-                if newest {
-                    record.room = end;
-                }
-            }
-            end.saturating_sub(from)
-        })
+        self.with_book(|book| book.publish(&reservation, from, end, mark))
     }
 
     /// Let `reservation` go, publishing nothing of it.
@@ -532,12 +600,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         if reservation.ring != self.address() {
             return;
         }
-        self.with_book(|book| {
-            if book.holds(reservation) {
-                book.set(reservation.index, State::Gone);
-                book.settle();
-            }
-        });
+        self.with_book(|book| book.forget(reservation));
     }
 
     /// Hand `send` the wire bytes of the first record, where it is published and the reader has
@@ -567,33 +630,14 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         if !self.reading.take() {
             return 0;
         }
-        let first = self.with_book(|book| {
-            book.settle();
-            let record = book.oldest()?;
-            match record.state {
-                State::Published { from, end } => Some((
-                    record.at.saturating_add(from).saturating_add(book.part),
-                    record.at.saturating_add(end),
-                    book.part,
-                )),
-                _ => None,
-            }
-        });
+        let first = self.with_book(|book| book.first_published());
         let taken = first.map_or(0, |(from, to, part)| {
             // SAFETY: the record is published and the oldest: the writer reaches none of it, and
             // `reading` makes this the one reader until it is let go below.
             let rest: &[u8] = unsafe { self.part(from, to) };
             let taken = min(f(rest, part), rest.len());
             let whole = taken == rest.len();
-            self.with_book(|book| {
-                if whole {
-                    book.set(book.first, State::Gone);
-                    book.part = 0;
-                } else {
-                    book.part = book.part.saturating_add(taken);
-                }
-                book.settle();
-            });
+            self.with_book(|book| book.took(taken, whole));
             taken
         });
         self.reading.store(false, Ordering::Release);
