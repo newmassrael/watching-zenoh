@@ -3225,6 +3225,15 @@
 "wz-rest:*:8749a640 adminspace-plugins-handlers" = ""
 "wz-rest:*:8749a640 rest-sse-subscribe" = ""
 
+# The interceptor chain with its three enforcers and no router under it (`access-acl`,
+# `access-downsampling`, `access-quota`, without `routing-peer`): the session core is built there
+# with the admission of replies and no session's link, so nothing that only a link's send calls
+# may be compiled. No other leg builds that form. The whole crate at it.
+"wz-router-core:*:9f6de73e" = "wz-router-core|hook||"
+"wz-router-core:*:9f6de73e access-acl" = ""
+"wz-router-core:*:9f6de73e access-downsampling" = ""
+"wz-router-core:*:9f6de73e access-quota" = ""
+
 # The router itself (`router`, its tables, routes and egress over the test engine) with every
 # part an engine's features turn on in it: its unit tests, which no build without `router`
 # compiles. `lane`, as the engine's wide leg is: hundreds of tests, not one module. The whole
