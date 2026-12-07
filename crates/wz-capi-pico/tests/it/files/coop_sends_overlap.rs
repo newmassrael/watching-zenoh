@@ -212,8 +212,8 @@ struct Heard {
     /// When the threads began to put, once they have.
     began: OnceLock<Instant>,
     /// By the session a sample came from: when the last one was heard (milliseconds since the
-    /// threads began, `0` for none yet), and the longest stretch between two heard while the
-    /// threads put.
+    /// threads began, `0` for none yet), and the longest stretch of the run with none heard
+    /// after one was ([`Heard::silent`]).
     last_from_ms: [AtomicU64; NODES],
     longest_silence_ms: [AtomicU64; NODES],
 }
@@ -227,6 +227,27 @@ impl Heard {
             .iter()
             .filter(|put| put.node == node && put.putter == putter)
             .map(|put| put.seq)
+            .collect()
+    }
+
+    /// Count the stretch from `last` to `until` (milliseconds since the threads began) in which
+    /// no sample of `from` was heard, as far as it lies in the run: one that ends past the run's
+    /// end, or is still open there, is a silence of the run up to that end, where a stretch
+    /// counted only once it closed within the run would leave a link unread for the rest of the
+    /// run uncounted.
+    fn silent(&self, from: usize, last: u64, until: u64) {
+        let until = until.min(u64::try_from(RUN.as_millis()).unwrap_or(u64::MAX));
+        if last != 0 && until > last {
+            self.longest_silence_ms[from].fetch_max(until - last, Ordering::SeqCst);
+        }
+    }
+
+    /// When this subscriber last heard each session, milliseconds since the threads began (`0`
+    /// for none yet).
+    fn last_heard(&self) -> Vec<u64> {
+        self.last_from_ms
+            .iter()
+            .map(|ms| ms.load(Ordering::SeqCst))
             .collect()
     }
 }
@@ -319,9 +340,7 @@ unsafe extern "C" fn heard_sample(sample: *const z_loaned_sample_t, context: *mu
             .unwrap_or(u64::MAX)
             .max(1);
         let last = heard.last_from_ms[from].swap(now, Ordering::SeqCst);
-        if last != 0 && Duration::from_millis(now) <= RUN {
-            heard.longest_silence_ms[from].fetch_max(now - last, Ordering::SeqCst);
-        }
+        heard.silent(from, last, now);
     }
     if let Some(put) = blocking_put(&bytes) {
         if let Ok(mut puts) = heard.puts.lock() {
@@ -725,9 +744,18 @@ fn putter(run: &Run, node: usize, putter: usize) -> Putted {
         if block {
             let took = called.elapsed();
             longest = longest.max(took);
+            // Its peers' side of the wait, beside its own: a peer that last heard this session
+            // when the put began to wait did not read its link since, and one that heard it
+            // through the wait read a link that still took nothing.
             assert_eq!(
-                rc, Z_OK,
-                "node {node} putter {putter}: the put {blocked} that blocks ({call:?}), answered after {took:?}"
+                rc,
+                Z_OK,
+                "node {node} putter {putter}: the put {blocked} that blocks ({call:?}), answered after {took:?}, {:?} into the run; when each node last heard this one, ms into the run (0 for never): {:?}",
+                run.started.elapsed(),
+                run.nodes
+                    .iter()
+                    .map(|peer| peer.heard.last_from_ms[node].load(Ordering::SeqCst))
+                    .collect::<Vec<u64>>()
             );
             blocked += 1;
         } else {
@@ -891,7 +919,21 @@ fn sends_that_overlap_on_a_sessions_faces_each_reach_their_peer() {
         .map(|(node, at, thread)| (node, at, thread.join()))
         .collect();
     // What each session went without from each of its senders, and how long each put that
-    // blocks waited.
+    // blocks waited. A sender not heard since some moment of the run was not heard up to its end.
+    let run_end_ms = u64::try_from(RUN.as_millis()).unwrap_or(u64::MAX);
+    let last_heard: Vec<Vec<u64>> = run
+        .nodes
+        .iter()
+        .map(|node| node.heard.last_heard())
+        .collect();
+    for (node, lasts) in run.nodes.iter().zip(&last_heard) {
+        for (from, &last) in lasts.iter().enumerate() {
+            node.heard.silent(from, last, run_end_ms);
+        }
+    }
+    eprintln!(
+        "when each node last heard each sender, ms into the run (0 for never): {last_heard:?}"
+    );
     let silences: Vec<Vec<u64>> = run
         .nodes
         .iter()
