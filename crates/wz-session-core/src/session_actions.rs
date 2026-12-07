@@ -1099,6 +1099,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// sender that answers no error of its own (a reply's) leaves its owner this to learn it by.
     #[cfg(feature = "alloc")]
     room_refused: R::Flag,
+    /// The sender a send of the caller's own under [`RoomAsk::Tries`] or [`RoomAsk::Spent`] names
+    /// ([`SessionLinkActions::set_chain_sender`]), zero for none: written and read as `room_once`
+    /// is.
+    #[cfg(feature = "alloc")]
+    chain_sender: R::Word,
     /// The last answer this session sent in its establishment (the acceptor's InitAck, the
     /// initiator's OpenSyn), as the bytes that went out, for `handshake-stray-message =
     /// ignore-and-replay` to send again when the peer repeats the step it answers. The bytes and
@@ -1155,8 +1160,13 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// Default EMPTY, which emits nothing at all: a deploy opts in by installing
     /// an authenticator ([`SessionLinkActions::install_shm_auth`]), exactly as
     /// zenoh's `auth_shm` is `None` unless the manager was configured with SHM.
+    ///
+    /// A lock of its own ([`crate::link::OwnLocked`]): the handshake advances it from the read's
+    /// step, and a send of a buffer asks it the peer's protocols from whichever holder sends, the
+    /// face's send place or the session's lock, which share no lock where several threads drive
+    /// the faces.
     #[cfg(feature = "session-extshm")]
-    pub shm_auth: R::Mutex<crate::extshm::ShmAuthDispatch>,
+    pub shm_auth: R::OwnLock<crate::extshm::ShmAuthDispatch>,
     /// Whether the peer's `DeclareFinal` of the initial interest has arrived on
     /// this session: the one fact the RX SN gate needs from the declaration
     /// plane, which sits after the gate and cannot be asked from it. Read by the
@@ -1169,6 +1179,12 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// departure tells a program of why its link went. Cleared by
     /// [`SessionLinkActions::reset_for_reopen`].
     end_cause: AtomicU64,
+    /// Whether the session's transport was closed whole rather than lost with its link
+    /// ([`SessionLinkActions::note_closed_whole`]): which of upstream's two ends a face's
+    /// departure is. Cleared by [`SessionLinkActions::reset_for_reopen`]. Only a build whose
+    /// ABI tells the two ends apart (`transport-closed-whole`) keeps it.
+    #[cfg(feature = "transport-closed-whole")]
+    closed_whole: core::sync::atomic::AtomicBool,
     /// When the peer's last declaration arrived on this session, for the no-progress watch of its
     /// initial declarations (`DECLARATION_SYNC_RX_NO_PROGRESS_MS`): `0` while it has sent none,
     /// and `u64::MAX` while no engine has noted the session's inbound events
@@ -3512,6 +3528,12 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
     #[inline(never)]
     fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
+        // A buffer of shared memory goes as its descriptor where the face can read it; the lent
+        // writer below writes a reply's bytes.
+        #[cfg(all(feature = "transport-shm", feature = "codec-response"))]
+        if self.send_reply_as_descriptor(&parts) {
+            return;
+        }
         #[cfg(feature = "alloc")]
         if !self.reply_can_be_written_from_parts() {
             if let Ok(response) = crate::query::QueryReply::from_parts(&parts).into_response() {
@@ -4456,6 +4478,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 room_spent: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(feature = "alloc")]
                 room_refused: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+                #[cfg(feature = "alloc")]
+                chain_sender: <R::Word as crate::runtime_cell::WordCell>::new(0),
                 #[cfg(wz_held_answer)]
                 held_answer: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
                 clock: clock,
@@ -4465,9 +4489,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 auth: R::new_mutex(AuthDispatch::default()),
                 // session-extshm — no authenticator until the AP installs one.
                 #[cfg(feature = "session-extshm")]
-                shm_auth: R::new_mutex(crate::extshm::ShmAuthDispatch::empty()),
+                shm_auth: R::own_lock(crate::extshm::ShmAuthDispatch::empty()),
                 peer_declarations_final: core::sync::atomic::AtomicBool::new(false),
                 end_cause: AtomicU64::new(0),
+                #[cfg(feature = "transport-closed-whole")]
+                closed_whole: core::sync::atomic::AtomicBool::new(false),
                 #[cfg(feature = "declaration-sync-watch")]
                 peer_declaration_progress_ms: AtomicU64::new(u64::MAX),
                 #[cfg(feature = "alloc")]
@@ -6782,6 +6808,47 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             crate::runtime_cell::FlagCell::store(&self.room_refused, false, Ordering::Relaxed);
         }
         refused
+    }
+
+    /// Name the sender that makes each send of the caller's own on this session from now on, and
+    /// answer the one named before; zero names none, as a session starts. A sender that asks its
+    /// link for room once ([`RoomAsk::Tries`], or a probe of its own, `probe_push_qos`), and once
+    /// it found none lets the send place go to wait for room and sends the same message again
+    /// under the same name, has a blocking message's chain whose fragment past its first found no
+    /// room kept for it on the place and gone on with when it comes back, the chain waiting for
+    /// room within the message's one deadline with nothing held
+    /// (`crate::tx_deadline::PushDeadline::of_sender`). Its name tells it from every other sender
+    /// of the session while the chain is kept; the chain goes on only with the message it was cut
+    /// from, byte for byte, and one the sender comes back with otherwise has it cut and is sent as
+    /// a chain of its own. It comes back to the place before it ends
+    /// (`RoomAsk::Spent`). The session's reader, which does not come back, names none. Named
+    /// under the lock the way is named under ([`Self::set_room_ask`]).
+    #[cfg(feature = "alloc")]
+    pub fn set_chain_sender(&self, sender: u64) -> u64 {
+        let before = crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed);
+        crate::runtime_cell::WordCell::store(&self.chain_sender, sender, Ordering::Relaxed);
+        before
+    }
+
+    /// The sender named for the caller's own sends ([`Self::set_chain_sender`]). Read only by
+    /// the network dispatch, so compiled where it is.
+    #[cfg(all(
+        feature = "alloc",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    fn chain_sender(&self) -> u64 {
+        crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed)
     }
 
     /// How a send of the caller's own on this session asks its link for room
@@ -9308,13 +9375,48 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(feature = "session-extshm")]
         {
-            R::with_mutex_mut(&self.shm_auth, |d| d.peer_supports_protocol(protocol))
+            R::with_own_lock(&self.shm_auth, |d| d.peer_supports_protocol(protocol))
         }
         #[cfg(not(feature = "session-extshm"))]
         {
             let _ = protocol;
             true
         }
+    }
+
+    /// Send the reply `parts` describes as the descriptor of the buffer of shared memory its
+    /// payload is, when it is one whose protocol the face admits, and say whether it was one: the
+    /// caller writes any other as its bytes. The reference taken for the receiver is committed
+    /// once the link took the frame, and given back by the reservation's drop when the policy
+    /// denies the reply or the link refuses it.
+    #[cfg(all(feature = "transport-shm", feature = "codec-response"))]
+    fn send_reply_as_descriptor(&self, parts: &crate::reply_stage::ReplyParts<'_>) -> bool {
+        let crate::reply_stage::PartsKind::Reply {
+            body: crate::reply_stage::PartsBody::Shared(handle),
+            ..
+        } = &parts.kind
+        else {
+            return false;
+        };
+        if !self.shm_admits(handle.protocol()) {
+            return false;
+        }
+        let Ok((response, reservation)) = crate::query::QueryReply::from_parts(parts)
+            .into_response_shm(|protocol| self.shm_admits(protocol))
+        else {
+            return true;
+        };
+        // Asked before the send, which reports a denied reply as taken: the reservation is
+        // dropped with a reply the policy denies.
+        let Some(response) = self.reply_egress_verdict(response) else {
+            return true;
+        };
+        #[cfg(feature = "shared-key-ids")]
+        let response = self.mirror_reply_key(response);
+        if let (Ok(()), Some(reservation)) = (self.send_response_admitted(response), reservation) {
+            reservation.commit();
+        }
+        true
     }
 
     /// transport-shm -- acknowledge one shared-memory slice this peer sent, of priority `band`,
@@ -9519,7 +9621,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         authenticator: alloc::boxed::Box<dyn crate::extshm::ShmAuthenticator + Send + Sync>,
     ) {
-        R::with_mutex_mut(&self.shm_auth, |d| {
+        R::with_own_lock(&self.shm_auth, |d| {
             *d = crate::extshm::ShmAuthDispatch::install(authenticator)
         });
     }
@@ -9529,13 +9631,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// deploy without one keeps the pre-R311y507 wire.
     #[cfg(feature = "session-extshm")]
     pub fn shm_auth_installed(&self) -> bool {
-        R::with_mutex_mut(&self.shm_auth, |d| d.is_installed())
+        R::with_own_lock(&self.shm_auth, |d| d.is_installed())
     }
 
     /// Step 1 (INITIATOR) — the `init::ext::Shm` for our InitSyn: our segment id.
     #[cfg(feature = "session-extshm")]
     pub fn shm_send_init_syn(&self) -> Option<ExtEntryOwned> {
-        R::with_mutex_mut(&self.shm_auth, |d| d.send_init_syn())
+        R::with_own_lock(&self.shm_auth, |d| d.send_init_syn())
     }
 
     /// Step 2a (ACCEPTOR) — map the initiator's segment and remember its
@@ -9543,7 +9645,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// 1.10.x ignores it.
     #[cfg(feature = "session-extshm")]
     pub fn shm_recv_init_syn(&self, extensions: &[ExtEntryOwned]) {
-        R::with_mutex_mut(&self.shm_auth, |d| d.recv_init_syn(extensions));
+        R::with_own_lock(&self.shm_auth, |d| d.recv_init_syn(extensions));
         // R3123 -- a new establishment is a new peer: this link lets go of the handoff it opened
         // from the last one, so nothing is written to counters that are no longer in play.
         self.withdraw_shm_rx();
@@ -9559,7 +9661,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Step 2b (ACCEPTOR) — echo the initiator's challenge plus our segment id.
     #[cfg(feature = "session-extshm")]
     pub fn shm_send_init_ack(&self) -> Option<ExtEntryOwned> {
-        R::with_mutex_mut(&self.shm_auth, |d| d.send_init_ack())
+        R::with_own_lock(&self.shm_auth, |d| d.send_init_ack())
     }
 
     /// Step 3a (INITIATOR) — validate the echo against our own challenge, then
@@ -9572,7 +9674,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // complete, and clearing on that would tear the SHM capability off every
         // deploy still using the UNIT offer/reflect. Measured — it broke the
         // pre-R311y507 wz<->wz SHM e2e, which is what the guard is here for.
-        let (installed, proved) = R::with_mutex_mut(&self.shm_auth, |d| {
+        let (installed, proved) = R::with_own_lock(&self.shm_auth, |d| {
             (d.is_installed(), d.recv_init_ack(extensions))
         });
         // R3123 -- the same withdrawal as the acceptor's InitSyn: a new establishment.
@@ -9587,7 +9689,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "session-extshm")]
     pub fn shm_send_open_syn(&self) -> Option<ExtEntryOwned> {
         let reliable = self.link.is_reliable_by_protocol();
-        let declaration = R::with_mutex_mut(&self.shm_auth, |d| d.send_open_syn(reliable))?;
+        let declaration = R::with_own_lock(&self.shm_auth, |d| d.send_open_syn(reliable))?;
         Some(self.keep_declared_handoff(declaration))
     }
 
@@ -9600,7 +9702,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         declaration: crate::extshm::ShmOpenDeclaration,
     ) -> ExtEntryOwned {
         let crate::extshm::ShmOpenDeclaration { ext, tx } = declaration;
-        let previous = R::with_mutex_mut(&self.link.tx.shm_tx, |slot| core::mem::replace(slot, tx));
+        let previous = self.link.tx.replace_shm_handoff(tx);
         // Dropped after the lock is released: a handoff that drops gives its counters back and
         // lets go of every chunk it kept.
         drop(previous);
@@ -9620,7 +9722,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         extensions: &[ExtEntryOwned],
     ) -> Result<(), crate::extshm::ShmAuthError> {
-        let (installed, received) = R::with_mutex_mut(&self.shm_auth, |d| {
+        let (installed, received) = R::with_own_lock(&self.shm_auth, |d| {
             (d.is_installed(), d.recv_open_syn(extensions))
         });
         // R3123 -- the handoff opened from the counters the peer named is kept by THIS link.
@@ -9638,7 +9740,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let negotiated = self.is_shm();
         let reliable = self.link.is_reliable_by_protocol();
         let declaration =
-            R::with_mutex_mut(&self.shm_auth, |d| d.send_open_ack(negotiated, reliable))?;
+            R::with_own_lock(&self.shm_auth, |d| d.send_open_ack(negotiated, reliable))?;
         Some(self.keep_declared_handoff(declaration))
     }
 
@@ -9653,7 +9755,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         extensions: &[ExtEntryOwned],
     ) -> Result<(), crate::extshm::ShmAuthError> {
-        let (installed, received) = R::with_mutex_mut(&self.shm_auth, |d| {
+        let (installed, received) = R::with_own_lock(&self.shm_auth, |d| {
             (d.is_installed(), d.recv_open_ack(extensions))
         });
         // R3123 -- kept by THIS link, as the acceptor's is.
@@ -10717,6 +10819,31 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .unwrap_or(crate::link::LinkCause::UNSTATED)
     }
 
+    /// The session's transport is closed whole: by this side, by the peer's Close of the
+    /// session, or by a sender that found no room. Upstream closes such a transport without
+    /// deleting its links (`io/zenoh-transport/src/unicast/universal/transport.rs:154-176`),
+    /// where a link that is lost is deleted before the transport its loss ends (`:185-219`).
+    /// A build that does not tell the two ends apart (`transport-closed-whole` off) keeps
+    /// nothing.
+    pub fn note_closed_whole(&self) {
+        #[cfg(feature = "transport-closed-whole")]
+        self.closed_whole.store(true, Ordering::Release);
+    }
+
+    /// Whether the session's transport was closed whole ([`Self::note_closed_whole`]) rather
+    /// than lost with its link; `false` while it stands, and always in a build that does not
+    /// tell the two ends apart, where every departure is a lost link's.
+    pub fn closed_whole(&self) -> bool {
+        #[cfg(feature = "transport-closed-whole")]
+        {
+            self.closed_whole.load(Ordering::Acquire)
+        }
+        #[cfg(not(feature = "transport-closed-whole"))]
+        {
+            false
+        }
+    }
+
     /// Whether the peer's initial declarations have all arrived on this session
     /// ([`Self::note_peer_declarations_final`]). `false` before, and again after
     /// a reopen.
@@ -11295,6 +11422,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             PushDeadline::new(droppable, &self.params.tx_queue)
         };
+        // Named in one place for every way of asking: only a probe keeps a chain by the name and
+        // only a spent send cuts another's by it, and a send that waits goes on with its own.
         #[cfg(feature = "alloc")]
         let deadline = if probing {
             PushDeadline::probe(droppable, &self.params.tx_queue)
@@ -11302,7 +11431,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             PushDeadline::spent(droppable, &self.params.tx_queue)
         } else {
             deadline
-        };
+        }
+        .of_sender(self.chain_sender());
         // Room is asked where a frame opens (`TxRoute::write`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).
@@ -11503,6 +11633,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Err(SendWireError::HeldConduit);
                 }
                 if !droppable && self.settle_blocking_expiry() == TxExpiry::Kept {
+                    return Err(SendWireError::Expired);
+                }
+                Ok(Dispatched::Sent)
+            }
+            // A blocking chain cut once some of it left is the message's expiry whatever the
+            // stage: a probe's chain waited as the message does past its first fragment, and what
+            // left of it is not sent again.
+            Pushed::Written(Ok(PushOutcome::ChainExpired)) => {
+                #[cfg(feature = "transport-stats")]
+                self.count_congestion_drop(wire_reliability, priority, _count.class());
+                if self.settle_blocking_expiry() == TxExpiry::Kept {
                     return Err(SendWireError::Expired);
                 }
                 Ok(Dispatched::Sent)
@@ -12921,7 +13062,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let handoff = self.route().with_conduit_link(
             crate::reliability::Reliability::from_reliable_bool(reliable),
             self.conduit_priority(route),
-            |link| R::with_mutex_mut(&link.shm_tx, |slot| slot.clone()),
+            |link| link.shm_handoff(),
         )?;
         let mut transaction = handoff.begin(crate::put_payload::priority_band(extensions));
         for descriptor in descriptors {
@@ -17843,6 +17984,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // Why the closed transport's link ended is the closed transport's: the replacement's
             // next end is told anew.
             self.end_cause.store(0, Ordering::Release);
+            #[cfg(feature = "transport-closed-whole")]
+            self.closed_whole.store(false, Ordering::Release);
             #[cfg(feature = "declaration-sync-watch")]
             self.peer_declaration_progress_ms
                 .store(u64::MAX, core::sync::atomic::Ordering::Release);

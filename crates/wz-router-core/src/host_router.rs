@@ -214,9 +214,40 @@ pub struct HostDial {
     pub locators: Vec<String>,
 }
 
+/// Where the router puts the nodes it names to dial ([`RouterEngine::DialQueue`]): a channel the
+/// engine drains, and the wake of an engine whose step waits on its router's wake, rung after each
+/// node is queued. The router names a node while it reads a face, where nothing else wakes that
+/// step, so a node queued without it would wait for whatever wakes the engine next.
+pub struct HostDialQueue {
+    tx: mpsc::Sender<HostDial>,
+    wake: Option<std::sync::Arc<HostWake>>,
+}
+
+impl HostDialQueue {
+    /// A queue into `tx` that rings `wake` after each node it is handed.
+    pub fn waking(tx: mpsc::Sender<HostDial>, wake: std::sync::Arc<HostWake>) -> Self {
+        Self {
+            tx,
+            wake: Some(wake),
+        }
+    }
+
+    /// Queue `dial`, then ring the wake: `false`, with nothing rung, when the end that drains
+    /// the queue is gone.
+    pub fn send(&self, dial: HostDial) -> bool {
+        if self.tx.send(dial).is_err() {
+            return false;
+        }
+        if let Some(wake) = &self.wake {
+            wake.wake();
+        }
+        true
+    }
+}
+
 impl<S: HostSide> RouterEngine for HostRouter<S> {
     type Wake = HostWake;
-    type DialQueue = mpsc::Sender<HostDial>;
+    type DialQueue = HostDialQueue;
     type DialDrain = mpsc::Receiver<HostDial>;
     type OffloadRefused = S::OffloadRefused;
     #[cfg(feature = "router-multicast-faces")]
@@ -255,12 +286,13 @@ impl<S: HostSide> RouterEngine for HostRouter<S> {
         wake.wake();
     }
 
-    fn dial(queue: &mpsc::Sender<HostDial>, zid: Vec<u8>, locators: Vec<String>) -> bool {
-        queue.send(HostDial { zid, locators }).is_ok()
+    fn dial(queue: &HostDialQueue, zid: Vec<u8>, locators: Vec<String>) -> bool {
+        queue.send(HostDial { zid, locators })
     }
 
-    fn dial_queue() -> (mpsc::Sender<HostDial>, mpsc::Receiver<HostDial>) {
-        mpsc::channel()
+    fn dial_queue() -> (HostDialQueue, mpsc::Receiver<HostDial>) {
+        let (tx, rx) = mpsc::channel();
+        (HostDialQueue { tx, wake: None }, rx)
     }
 
     fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), S::OffloadRefused> {
@@ -356,5 +388,32 @@ mod tests {
             wake.take(Duration::ZERO),
             "CONTROL: the wake is still kept for its waiter"
         );
+    }
+
+    /// A node queued on a waking queue is there to drain and rings the queue's wake; one queued
+    /// once the draining end is gone is refused and rings nothing. The CONTROL is a queue with no
+    /// wake, as `RouterEngine::dial_queue` makes one, which queues the node all the same. Turned red by a queue that
+    /// rings before the node is there, rings for a refused one, or does not ring.
+    #[test]
+    fn a_node_queued_to_dial_rings_the_queues_wake() {
+        let dial = |at: u8| HostDial {
+            zid: vec![at],
+            locators: vec![format!("tcp/10.0.0.{at}:7447")],
+        };
+        let wake = std::sync::Arc::new(HostWake::default());
+        let (tx, rx) = mpsc::channel();
+        let queue = HostDialQueue::waking(tx, std::sync::Arc::clone(&wake));
+        assert!(!wake.take(Duration::ZERO), "CONTROL: nothing rang yet");
+        assert!(queue.send(dial(2)));
+        assert!(wake.take(Duration::ZERO), "the queued node rang the wake");
+        assert_eq!(rx.try_recv().map(|queued| queued.zid), Ok(vec![2]));
+        drop(rx);
+        assert!(!queue.send(dial(3)), "the draining end is gone");
+        assert!(!wake.take(Duration::ZERO), "a refused node rings nothing");
+
+        let (tx, rx) = mpsc::channel();
+        let plain = HostDialQueue { tx, wake: None };
+        assert!(plain.send(dial(4)), "CONTROL: a queue with no wake queues");
+        assert_eq!(rx.try_recv().map(|queued| queued.zid), Ok(vec![4]));
     }
 }

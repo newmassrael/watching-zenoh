@@ -21,6 +21,17 @@ declaration nothing reads. Findings, each a word the reader can grep:
               job provisions something before it or the lane asks the machine for a program or a
               package (`runci_plan.py`'s requirements): such a verdict depends on the machine, which
               a D key does not hold (RFC 0001 5.5)
+  CADENCE     a job of a hosted workflow runs a lane on another run than the lane's `cadence`
+              says (a nightly lane on the push run, a push lane on the scheduled run only), or a
+              job of a workflow that both a push and a schedule start does not say in its `if`
+              which of the two runs it belongs to (`PUSH_RUN` or `NIGHTLY_RUN`), so the
+              scheduled run would repeat it or the push run would carry a nightly lane; or such
+              a workflow's crons are not the night's and the record run's (`NIGHTLY_CRON`,
+              `RECORD_CRON`), so a scheduled run would run what no `if` names
+
+A nightly lane's verdict reaches the push runs too: ci.yml's `nightly-verdict` job prints each
+failed job of the newest finished scheduled run on the push run that follows it, so a nightly red
+is seen by whoever reads only the push runs.
 
 It reads the checkout (the index's paths, the files on disk), so it judges what a commit would
 carry. It prints the lanes by class; how many of them are opaque is `lane_digest.py --check`'s.
@@ -42,6 +53,19 @@ import runci_plan  # noqa: E402
 from git_tree import Fixture, WorkTree  # noqa: E402
 
 RUNCI = "scripts/run-ci.sh"
+
+#: The two scheduled runs of a workflow a push and a schedule both start, by their cron: the night,
+#: which runs the nightly lanes, and the record run of main, which runs the push run's jobs on the
+#: commit main is at, every three hours, so main has a run no landing replaces (ci.yml, RECORD RUN).
+NIGHTLY_CRON = "13 12 * * *"
+RECORD_CRON = "47 */3 * * *"
+#: What the `if` of a job holds when its workflow is started by a push and by a schedule: the
+#: push run's jobs run on every run but the night, the record run among them, and the nightly
+#: run's jobs run on the night and on a manual dispatch, which therefore runs everything.
+#: `github.event_name == 'push'` is a push job too, which runs on no scheduled run.
+PUSH_RUN = f"(github.event_name != 'schedule' || github.event.schedule == '{RECORD_CRON}')"
+PUSH_ONLY = "github.event_name == 'push'"
+NIGHTLY_RUN = f"(github.event.schedule == '{NIGHTLY_CRON}' || github.event_name == 'workflow_dispatch')"
 
 
 def findings(runci_text: str, decl_text: str, tree, hosted: dict[str, runci_plan.Hosted],
@@ -99,6 +123,92 @@ def findings(runci_text: str, decl_text: str, tree, hosted: dict[str, runci_plan
     return out
 
 
+def _triggers(doc: dict) -> set[str]:
+    """The events that start a workflow. PyYAML reads the key `on` as the boolean True."""
+    on = doc.get("on", doc.get(True))
+    if isinstance(on, str):
+        return {on}
+    if isinstance(on, (list, dict)):
+        return {str(event) for event in on}
+    return set()
+
+
+def _crons(doc: dict) -> list[str]:
+    """The crons of a workflow's `on.schedule`, in their order."""
+    on = doc.get("on", doc.get(True))
+    schedule = on.get("schedule") if isinstance(on, dict) else None
+    if not isinstance(schedule, list):
+        return []
+    return [str(entry.get("cron")) for entry in schedule if isinstance(entry, dict)]
+
+
+def job_cadence(triggers: set[str], job: dict) -> str | None:
+    """The run a job of a workflow started by `triggers` belongs to, "push" or "nightly"; None when
+    the job does not say and its workflow does not either (a push and a schedule both start it)."""
+    pushed, scheduled = "push" in triggers, "schedule" in triggers
+    if not scheduled:
+        return "push" if pushed else None
+    if not pushed:
+        return "nightly"
+    cond = str(job.get("if") or "")
+    push = PUSH_RUN in cond or PUSH_ONLY in cond
+    nightly = NIGHTLY_RUN in cond
+    if push == nightly:
+        return None
+    return "push" if push else "nightly"
+
+
+def _job_lanes(job: dict) -> list[str]:
+    """The lanes a job's steps run, in the one form `runci_plan.LANE` reads."""
+    out: list[str] = []
+    for step in job.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        for raw in str(step.get("run") or "").splitlines():
+            m = runci_plan.LANE.match(raw.strip())
+            if m and m.group(1) not in out:
+                out.append(m.group(1))
+    return out
+
+
+def cadence_findings(entries: list[lane_decl.LaneDecl], workflows: dict[str, dict]) -> list[str]:
+    """CADENCE findings of the hosted workflows (by path) against the lanes' declared cadence."""
+    declared = {e.id: e.cadence for e in entries}
+    out: list[str] = []
+    for path, doc in workflows.items():
+        triggers = _triggers(doc)
+        if {"push", "schedule"} <= triggers and sorted(_crons(doc)) != sorted([NIGHTLY_CRON, RECORD_CRON]):
+            out.append(f"CADENCE {path}: a push and a schedule both start the workflow, and its crons "
+                       f"{_crons(doc)} are not the night's {NIGHTLY_CRON!r} and the record run's "
+                       f"{RECORD_CRON!r}, which the jobs' `if` name")
+        for name, job in (doc.get("jobs") or {}).items():
+            if not isinstance(job, dict):
+                continue
+            cadence = job_cadence(triggers, job)
+            if cadence is None:
+                out.append(f"CADENCE {path} [{name}]: a push and a schedule both start the workflow, and the "
+                           f"job's `if` holds neither {PUSH_RUN!r} nor {NIGHTLY_RUN!r}, so it says no run it "
+                           "belongs to")
+                continue
+            for lane in _job_lanes(job):
+                want = declared.get(lane)
+                if want is not None and want != cadence:
+                    out.append(f"CADENCE {path} [{name}]: runs lane {lane} on the {cadence} run, and "
+                               f"{lane_decl.DECL_PATH} declares it {want}")
+    return out
+
+
+def _workflows(tree) -> dict[str, dict]:
+    import yaml  # the planner reads the workflows with PyYAML too
+
+    out: dict[str, dict] = {}
+    for p in runci_plan.HOSTED_WORKFLOWS:
+        text = tree.text(str(p))
+        if text is not None:
+            out[str(p)] = yaml.safe_load(text) or {}
+    return out
+
+
 def _hosted(tree) -> dict[str, runci_plan.Hosted]:
     import yaml  # the planner reads the workflows with PyYAML too
 
@@ -115,16 +225,18 @@ def check(root: Path) -> int:
         print(f"lanes_gate: FAIL -- {RUNCI} or {lane_decl.DECL_PATH} is not a tracked file", file=sys.stderr)
         return 1
     asks = runci_plan.lane_asks(runci_text, runci_plan.lane_commands(), runci_plan.LANE_PACKAGES)
+    entries, _ = lane_decl.parse(decl_text)
     found = findings(runci_text, decl_text, tree, _hosted(tree), asks)
+    found += cadence_findings(entries, _workflows(tree))
     for f in found:
         print(f"lanes_gate: {f}", file=sys.stderr)
     if found:
         print(f"lanes_gate: FAIL -- {len(found)} finding(s)", file=sys.stderr)
         return 1
-    entries, _ = lane_decl.parse(decl_text)
     by = {c: sum(1 for e in entries if e.cls == c) for c in lane_decl.CLASSES}
     print(f"lanes_gate: OK -- {len(entries)} lane(s) declared, one per dispatch line: "
-          + ", ".join(f"{n} {c}" for c, n in by.items()))
+          + ", ".join(f"{n} {c}" for c, n in by.items())
+          + f"; {sum(1 for e in entries if e.cadence == 'nightly')} judged nightly")
     return 0
 
 
@@ -137,7 +249,7 @@ _RUNCI = (
     "run_layer B layer_b_y || overall=1\n"
 )
 _DECL = (
-    'schema = "wz-lanes/3"\n\n'
+    'schema = "wz-lanes/4"\n\n'
     '[[lane]]\nid = "A"\nfn = "layer_a_x"\nclass = "D"\ndecl = ["docs/**"]\npackages = ["crates:app"]\n\n'
     '[[lane]]\nid = "B"\nfn = "layer_b_y"\nclass = "E"\nreason = "an oracle"\nlegs = "scripts/lib/legs.toml"\n'
 )
@@ -194,8 +306,69 @@ def selftest() -> int:
         got = findings(_RUNCI, sampled, WorkTree(fx.root), quiet, none)
         # Red if the sample check refuses an S lane that writes its sample out.
         expect("an S lane that writes out its sample has no finding", got == [], got)
+    cases += _selftest_cadence()
     print(f"lanes_gate selftest: {cases} cases pass")
     return 0
+
+
+def _selftest_cadence() -> int:
+    """The CADENCE rule over workflow fixtures; the number of cases."""
+    decl = (
+        'schema = "wz-lanes/4"\n\n'
+        '[[lane]]\nid = "A"\nfn = "layer_a_x"\nclass = "D"\ntier = "postsubmit"\n\n'
+        '[[lane]]\nid = "B"\nfn = "layer_b_y"\nclass = "D"\ntier = "postsubmit"\ncadence = "nightly"\n'
+    )
+    entries, bad = lane_decl.parse(decl)
+    assert bad == [], bad
+
+    def job(lane: str | None, cond: str | None = None) -> dict:
+        j: dict = {"steps": [{"run": f"bash scripts/run-ci.sh --layer {lane}" if lane else "true"}]}
+        if cond is not None:
+            j["if"] = cond
+        return j
+
+    both = {"push": {"branches": ["main"]}, "schedule": [{"cron": NIGHTLY_CRON}, {"cron": RECORD_CRON}],
+            "workflow_dispatch": None}
+    clean = {"on": both, "jobs": {
+        "a": job("A", PUSH_RUN),
+        "b": job("B", NIGHTLY_RUN),
+        "settle": job(None, f"always() && {NIGHTLY_RUN}"),
+        "report": job(None, f"{PUSH_ONLY} && github.ref == 'refs/heads/main'"),
+    }}
+    cases = 0
+    # Each case: the workflows, whether a CADENCE finding is wanted, and the rule it exercises.
+    for flows, want, rule in (
+        ({"ci.yml": clean}, False, "push and nightly jobs that say their run, each running its own lanes"),
+        # Red if the boolean key PyYAML gives `on` is not read as the triggers.
+        ({"ci.yml": {True: both, "jobs": clean["jobs"]}}, False, "the triggers under PyYAML's key for `on`"),
+        ({"mutation.yml": {"on": {"schedule": None}, "jobs": {"b": job("B")}}}, False,
+         "a nightly lane in a workflow only a schedule starts"),
+        ({"ci.yml": {"on": {"push": None}, "jobs": {"a": job("A")}}}, False,
+         "a push lane in a workflow only a push starts"),
+        ({"ci.yml": {**clean, "jobs": {**clean["jobs"], "b": job("B")}}}, True,
+         "a job of a push-and-schedule workflow whose `if` says no run"),
+        ({"ci.yml": {**clean, "jobs": {**clean["jobs"], "b": job("B", PUSH_RUN)}}}, True,
+         "a nightly lane on the push run"),
+        ({"ci.yml": {**clean, "jobs": {**clean["jobs"], "a": job("A", NIGHTLY_RUN)}}}, True,
+         "a push lane on the scheduled run only"),
+        ({"ci.yml": {"on": {"push": None}, "jobs": {"b": job("B")}}}, True,
+         "a nightly lane in a workflow only a push starts"),
+        ({"mutation.yml": {"on": {"schedule": None}, "jobs": {"a": job("A")}}}, True,
+         "a push lane in a workflow only a schedule starts"),
+        ({"ci.yml": {**clean, "jobs": {**clean["jobs"], "a": job("A", f"{PUSH_RUN} && {NIGHTLY_RUN}")}}}, True,
+         "a job whose `if` claims both runs"),
+        ({"ci.yml": {**clean, "on": {**both, "schedule": [{"cron": NIGHTLY_CRON}]}}}, True,
+         "a push-and-schedule workflow with no record run"),
+        ({"ci.yml": {**clean, "on": {**both, "schedule": [{"cron": "13 0 * * *"}, {"cron": RECORD_CRON}]}}}, True,
+         "a night on a cron no nightly job's `if` names"),
+        ({"mutation.yml": {"on": {"schedule": [{"cron": "41 4 * * *"}]}, "jobs": {"b": job("B")}}}, False,
+         "a workflow only a schedule starts keeps its own cron"),
+    ):
+        got = cadence_findings(entries, flows)
+        if want != any(f.startswith("CADENCE") for f in got):
+            raise AssertionError(f"lanes_gate selftest: cadence, {rule}: FAILED {got}")
+        cases += 1
+    return cases
 
 
 def main(argv: list[str]) -> int:

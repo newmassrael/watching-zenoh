@@ -45,6 +45,15 @@ impl Stepped {
     }
 }
 
+/// Sets its flag as it is let go of, an unwind among the ways.
+struct Ending<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 impl Deref for Stepped {
     type Target = Engine;
 
@@ -177,6 +186,7 @@ fn remote() -> PublishOptions<'static> {
 }
 
 /// Whether the read task of `session` waits in a quiet read now.
+#[cfg(not(wz_owners))]
 fn in_quiet_wait(session: &Engine) -> bool {
     // The begun ones read first: a wait counted in them and not yet in the ended ones read after
     // was still under way when those were read.
@@ -493,10 +503,50 @@ fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
 /// the kept set at least once for every two puts. CONTROL: one take a put at least. Turned red by a
 /// read task that gathers its wait under the lock at every pass (`CoopEngine::pass_on_kept`
 /// answering `Gather`), or that ends its run on the kept set at its own face's input.
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(not(wz_owners))]
 #[test]
 fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
-    const PUTS: usize = 40;
+    let (kept, takes) = kept_waits_over_puts("tcp/127.0.0.1:0");
+    assert!(
+        takes >= KEPT_PUTS,
+        "CONTROL: one take a put at least, {takes}"
+    );
+    assert!(
+        kept * 2 >= KEPT_PUTS,
+        "{kept} waits on the kept set for {KEPT_PUTS} batches"
+    );
+}
+
+/// A `udp/` listener's read task waits for its quiet face's batches on the set it kept: its port,
+/// with no source waiting in its book, is asked once a wait finds its socket ready, so it owes the
+/// session no look at each step. CONTROL: one take a put at least. Turned red by a datagram port
+/// asked at every step (`DatagramPort::asked_when_ready` false), which keeps every read off its
+/// kept set.
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(all(feature = "udp-listen", not(wz_owners)))]
+#[test]
+fn a_udp_listeners_quiet_face_is_waited_for_on_the_kept_set() {
+    let (kept, takes) = kept_waits_over_puts("udp/127.0.0.1:0");
+    assert!(
+        takes >= KEPT_PUTS,
+        "CONTROL: one take a put at least, {takes}"
+    );
+    assert!(kept > 0, "no wait on the kept set for {KEPT_PUTS} batches");
+}
+
+/// The puts of [`kept_waits_over_puts`].
+#[cfg(not(wz_owners))]
+const KEPT_PUTS: usize = 40;
+
+/// The waits a listener on `listen` made on its kept set, and the takes of its pump, over
+/// [`KEPT_PUTS`] puts of one client, each its own batch and each heard before the next.
+#[cfg(not(wz_owners))]
+fn kept_waits_over_puts(listen: &str) -> (usize, usize) {
     let (listener, endpoint) = listening(|config| {
+        config.listen = vec![listen.to_owned()];
         config.idle_wait_ms = 1_000;
         config.lease_ms = 60_000;
     });
@@ -529,17 +579,13 @@ fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
         listener.takes.kept_waits.load(Ordering::SeqCst),
         listener.takes.pump_reads.load(Ordering::SeqCst),
     );
-    for n in 1..=PUTS {
+    for n in 1..=KEPT_PUTS {
         put(&peer);
         until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
     }
     let kept = listener.takes.kept_waits.load(Ordering::SeqCst) - kept;
     let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
-    assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
-    assert!(
-        kept * 2 >= PUTS,
-        "{kept} waits on the kept set for {PUTS} batches"
-    );
+    (kept, takes)
 }
 
 /// A pass of the read task that its kept set serves steps the face it owns by that face's row,
@@ -548,6 +594,9 @@ fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
 /// every two puts at least, and each put was taken. Turned red by a kept pass that turns the rows
 /// as a gathered pass does (`CoopEngine::turn_rows` reached with a kept pass), one row walked a
 /// put.
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(not(wz_owners))]
 #[test]
 fn a_kept_pass_steps_its_face_with_no_walk_of_the_rows() {
     const PUTS: usize = 40;
@@ -611,6 +660,9 @@ fn a_kept_pass_steps_its_face_with_no_walk_of_the_rows() {
 /// puts at least. Turned red by a pump that reads the faces' dues at each pass's end, whether the
 /// next pass gathers its wait or not (`CoopEngine::pump`), which a received message paid in a
 /// walk of the face table.
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(not(wz_owners))]
 #[test]
 fn a_pass_on_the_kept_set_reads_no_due_of_the_faces() {
     const PUTS: usize = 40;
@@ -675,9 +727,72 @@ fn a_pass_on_the_kept_set_reads_no_due_of_the_faces() {
 /// waiting. Turned red by a quiet pass's wait on its face's link alone
 /// (`LinkSupervisor::idle_wait` leaving the port out), which takes the connection only at its
 /// deadline.
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(not(wz_owners))]
 #[test]
 fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
+    let arrival = connection_arriving_during_a_quiet_read("tcp/127.0.0.1:0");
+    assert_eq!(
+        arrival.at_deadline, 0,
+        "a quiet read ran to its deadline before the connection was taken"
+    );
+    assert!(
+        arrival.ready > 0,
+        "the quiet read under way did not end at the port's readiness"
+    );
+}
+
+/// A `udp/` source arriving during a listener's quiet read is taken at once, with no wake of the
+/// port's own: its first datagram comes on the socket the quiet read waits on, which the port and
+/// the quiet face's link share; the face's read takes it into the port's book, and its link then
+/// waits for the port as for a buffer (`SessionDatagramLink::waits_for_buffer`), so the next pass
+/// gives way to one gathered anew, where the port names no wait and is asked. The second face
+/// stands in well under the read's wait bound of 10 s, and no wait spends that bound. A wait a
+/// timer of the faces bounds may end with nothing found meanwhile, so the bound is read off the
+/// time taken, not off the waits that found nothing. CONTROL: the quiet read under way ended at
+/// the socket's readiness. Turned red by a link that does not wait for the source its read sorted
+/// (`DatagramFlow::waits_for_buffer`), a port that names its socket meanwhile
+/// (`DatagramPort::input_wait`), or a pass on the kept set that does not give way for it
+/// (`CoopEngine::pass_on_kept`): the port is then asked only once the bound is spent.
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(all(feature = "udp-listen", not(wz_owners)))]
+#[test]
+fn a_udp_source_arriving_during_a_quiet_read_is_taken_at_once() {
+    let arrival = connection_arriving_during_a_quiet_read("udp/127.0.0.1:0");
+    assert!(
+        arrival.took < Duration::from_secs(2),
+        "the second face stood after {:?}, a quiet read's bound of 10 s near",
+        arrival.took
+    );
+    assert_eq!(arrival.bound_ends, 0, "a quiet read spent its bound");
+    assert!(
+        arrival.ready > 0,
+        "CONTROL: the quiet read under way ended at the socket's readiness"
+    );
+}
+
+/// What a listener's quiet reads did while a second client dialled it
+/// ([`connection_arriving_during_a_quiet_read`]): the waits that ended with nothing found and
+/// with something, those that spent the read's bound, and the time the second face took to stand.
+#[cfg(not(wz_owners))]
+struct Arrival {
+    at_deadline: usize,
+    ready: usize,
+    #[cfg(feature = "udp-listen")]
+    bound_ends: usize,
+    #[cfg(feature = "udp-listen")]
+    took: Duration,
+}
+
+/// A second client dialling a listener on `listen` whose one face is quiet, while the quiet read
+/// under way waits ([`a_connection_arriving_during_a_quiet_read_is_taken_at_once`]): what the
+/// listener's quiet reads did until the second face stood.
+#[cfg(not(wz_owners))]
+fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
     let (listener, endpoint) = listening(|config| {
+        config.listen = vec![listen.to_owned()];
         config.max_faces = 2;
         config.idle_wait_ms = 10_000;
         config.lease_ms = 60_000;
@@ -720,19 +835,23 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
         ends(&listener.takes.quiet_ends_ready),
         ends(&listener.takes.quiet_ends_at_deadline),
     );
+    #[cfg(feature = "udp-listen")]
+    let bound_ends = ends(&listener.takes.bound_ends);
+    #[cfg(feature = "udp-listen")]
+    let dialled = Instant::now();
     let second = client(&endpoint, 0xc2);
     until("the second client's face", || listener.faces_up() == 2);
-    assert_eq!(
-        ends(&listener.takes.quiet_ends_at_deadline),
-        at_deadline,
-        "a quiet read ran to its deadline before the connection was taken"
-    );
-    assert!(
-        ends(&listener.takes.quiet_ends_ready) > ready,
-        "the quiet read under way did not end at the port's readiness"
-    );
+    let arrival = Arrival {
+        at_deadline: ends(&listener.takes.quiet_ends_at_deadline) - at_deadline,
+        ready: ends(&listener.takes.quiet_ends_ready) - ready,
+        #[cfg(feature = "udp-listen")]
+        bound_ends: ends(&listener.takes.bound_ends) - bound_ends,
+        #[cfg(feature = "udp-listen")]
+        took: dialled.elapsed(),
+    };
     drop(second);
     drop(first);
+    arrival
 }
 
 /// The read task's stop ends a quiet read within one wait bound of the session: the read's
@@ -741,6 +860,9 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
 /// the stop returns. CONTROL: the face was found quiet and its quiet read was waiting. Turned red
 /// by a deadline without that bound (`CoopEngine::pass_on_kept`), whose wait would be asked the
 /// time to the pump's keep-alive.
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(not(wz_owners))]
 #[test]
 fn the_read_tasks_stop_ends_a_quiet_read_within_one_wait_bound() {
     let (listener, endpoint) = listening(|config| {
@@ -826,6 +948,9 @@ fn a_faces_keep_alive_runs_no_bookkeeping() {
 /// leaves out the pump's due (`CoopEngine::timers_due_us`, or the run's own after each step),
 /// which would wait past the lease the client holds the listener to, and so lose the link before
 /// the KeepAlives are sent.
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(not(wz_owners))]
 #[test]
 fn a_quiet_read_sends_the_keep_alive_on_time() {
     let (listener, endpoint) = listening(|config| {
@@ -1006,6 +1131,9 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
 /// after the look that bounds its wait is served by a later look. CONTROL: a get asked before any
 /// such move is answered. Turned red by a read that waits out a move made under its own hold,
 /// whose look the session then owes and no read makes.
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(not(wz_owners))]
 #[test]
 fn a_move_made_as_a_read_gathers_its_wait_leaves_the_gets_answered() {
     const GETS: usize = 8;
@@ -1066,7 +1194,7 @@ const PING: &str = "demo/rtt/ping";
 /// The key a round trip's answer is put on, which the asking side's subscriber hears.
 const PONG: &str = "demo/rtt/pong";
 
-#[cfg(not(wz_one_lock))]
+#[cfg(all(not(wz_one_lock), not(wz_owners)))]
 /// What one side of a round trip made, read off what its engine counts of itself (`Takes`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Work {
@@ -1094,7 +1222,7 @@ struct Work {
     dues: usize,
 }
 
-#[cfg(not(wz_one_lock))]
+#[cfg(all(not(wz_one_lock), not(wz_owners)))]
 impl Work {
     /// What `side` counted of itself so far.
     fn of(side: &Engine) -> Self {
@@ -1131,7 +1259,7 @@ impl Work {
     }
 }
 
-#[cfg(not(wz_one_lock))]
+#[cfg(all(not(wz_one_lock), not(wz_owners)))]
 /// What each side of a steady round trip makes for its one message in and its one message out,
 /// against zenoh-pico's read task and put on the same trip. zenoh-pico's read task waits once in
 /// `select` (`vendor/zenoh-pico/src/transport/unicast/read.c` @
@@ -1162,13 +1290,13 @@ const ONE_TRIP: Work = Work {
     dues: 0,
 };
 
-#[cfg(not(wz_one_lock))]
+#[cfg(all(not(wz_one_lock), not(wz_owners)))]
 /// The quiet waits `side`'s read task began.
 fn begun(side: &Engine) -> usize {
     side.takes.quiet_waits_begun.load(Ordering::Acquire)
 }
 
-#[cfg(not(wz_one_lock))]
+#[cfg(all(not(wz_one_lock), not(wz_owners)))]
 /// One round trip from rest to rest: `ping` puts on [`PING`], and the trip is over once `heard`
 /// moved past where it stood and each side's read task waits again in a quiet wait begun since.
 /// What each side made of it, the asking side's first.
@@ -1204,6 +1332,9 @@ fn round_trip(ping: &Engine, pong: &Engine, heard: &AtomicUsize) -> (Work, Work)
 /// as zenoh-pico's read task does not), a run's end that takes the lock after the callback
 /// (`DirectSink::drain_pushes`), a put held for another thread rather than written in its own
 /// call, or a hold that reads the session's due whatever it changed (`Core::left_due_ms`).
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(not(wz_owners))]
 #[test]
 fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
     const SETTLING: usize = 16;
@@ -1331,7 +1462,12 @@ fn each_hold_leaves_the_sessions_next_due_for_the_read_task() {
     until("the listener's face found quiet", || {
         listener.quiet_faces() == 1
     });
+    #[cfg(not(wz_owners))]
     until("the read task waiting", || in_quiet_wait(&listener));
+    #[cfg(wz_owners)]
+    until("the face's owner waiting", || {
+        owning(&listener) && owners_waiting(&listener) == crate::engine::READ_TEAM
+    });
     assert_ne!(
         listener.quiet_due_word(),
         0,
@@ -1387,7 +1523,9 @@ fn a_link_a_step_ends_is_looked_at_in_that_turn() {
 /// pass, while the callback holds the task. Turned red by a give-back that rings no wake
 /// (`CoopEngine::give_back`), which leaves the program's read asleep for its bound, or by a wait
 /// on the lent face, whose input ends it at once and again.
-#[cfg(wz_leaders)]
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(all(wz_leaders, not(wz_owners)))]
 #[test]
 fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
     let (listener, endpoint) = listening(|config| {
@@ -1717,12 +1855,14 @@ fn two_faces_are_processed_in_parallel() {
     );
 }
 
-/// With `read-team` the read task is two threads that lead and follow each other, so the callbacks
-/// of two peers run at once with no read of the program's: each put's callback waits for the
-/// other's to begin, and the two puts are sent back to back, so one pass may find both faces
-/// ready. CONTROL: both puts heard. Turned red by a team of one thread, or by a pass that claims
-/// both faces while the other thread waits for the seat (`CoopEngine::leaves_to_follower`): one
-/// thread then steps the two faces in turn, each callback waiting out its bound.
+/// With `read-team` the read task is threads that read the faces at once, so the callbacks of two
+/// peers run at once with no read of the program's: each put's callback waits for the other's to
+/// begin, and the two puts are sent back to back. Where the team's threads own the faces
+/// (`owners`) the two faces go to two owners; elsewhere two threads lead and follow each other.
+/// CONTROL: both puts heard. Turned red by a team of one thread, a share that gives both faces to
+/// one owner (`Owners::least_held`), or a pass that claims both faces while the other thread
+/// waits for the seat: one thread then steps the two faces in turn, each callback waiting out its
+/// bound.
 #[cfg(all(wz_leaders, feature = "read-team"))]
 #[test]
 fn a_read_teams_threads_run_two_peers_callbacks_at_once() {
@@ -1837,15 +1977,18 @@ fn two_peers_puts_heard_a_second() {
     println!("two peers: {expected} puts heard in {took:?}, {rate:.0} msgs/s");
 }
 
-/// The callbacks of two peers whose puts the first pass finds both ready run at once with
-/// `read-team` even when the team's second thread comes to the seat only after the first callback
-/// began: a pass that claimed one face leaves the next to whichever read leads the next pass, so
-/// the thread that comes late steps it. The second thread is held at its start by a gate the first
-/// callback opens, and both puts lie in the listener's links before the team starts. CONTROL: both
-/// puts heard, a team of two threads, and in a build of one read thread (no `read-team`) the two
-/// faces stepped in turn, the first callback waiting out its bound before the second begins.
-/// Turned red by a pass that claims both faces when no read waits for the seat yet
-/// (`CoopEngine::leaves_to_follower`).
+/// The callbacks of two peers whose puts lie in the listener's links before the team starts run
+/// at once with `read-team` even when the team's threads past the first come only after the
+/// first of them: where reads lead and follow each other, a pass that claimed one face leaves the
+/// next to whichever read leads the next pass, the thread that comes late held at its start by a
+/// gate the first callback opens; where the team's threads own the faces (`owners`), a face given
+/// to an owner before its thread began is taken by that thread as it begins, the gate opened by
+/// the test once the team started. CONTROL: both puts heard, a team of two threads that lead and
+/// follow or of one thread in the seat and [`READ_TEAM`](crate::engine::READ_TEAM) owners, and in
+/// a build of one read thread (no `read-team`) the two faces stepped in turn, the first callback
+/// waiting out its bound before the second begins. Turned red by a pass that claims both faces
+/// when no read waits for the seat yet, or an owner that looks for no face given before it began
+/// (`CoopEngine::take_owned`).
 #[cfg(wz_leaders)]
 #[test]
 fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
@@ -1902,12 +2045,25 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
             })
         })
         .expect("the read task starts");
+    // No callback runs before an owner's thread does, so the gate is the test's to open.
+    #[cfg(wz_owners)]
+    {
+        std::thread::sleep(Duration::from_millis(50));
+        gate.store(true, Ordering::SeqCst);
+    }
     until("both puts heard", || heard.load(Ordering::SeqCst) == 2);
     drop(peers);
     assert_eq!(heard.load(Ordering::SeqCst), 2, "CONTROL: both puts heard");
+    #[cfg(wz_owners)]
+    assert_eq!(
+        members,
+        crate::engine::READ_TEAM + 1,
+        "CONTROL: the team is a thread in the seat and its owners"
+    );
+    #[cfg(all(feature = "read-team", not(wz_owners)))]
+    assert_eq!(members, 2, "CONTROL: the team is two threads");
     #[cfg(feature = "read-team")]
     {
-        assert_eq!(members, 2, "CONTROL: the team is two threads");
         assert_eq!(
             most.load(Ordering::SeqCst),
             2,
@@ -1931,13 +2087,11 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
 }
 
 /// With `read-team` the puts of each peer are handed out once each and in the order the peer
-/// made them, while the faces of three peers are stepped by the team's two threads and a pass
-/// leaves faces it owes a turn to the thread waiting for the seat. CONTROL: a pass left a face to
-/// the other thread at least once, so the order is read across the hand-overs. Turned red by a
-/// face stepped by two reads at once, a face left whose input the next pass does not find
-/// (`CoopEngine::leaves_to_follower`'s wake), which stalls or drops the puts behind it, or a pass
-/// that reaches the faces from the first row each time (`KeptWaits::from`): a pass claims one
-/// face, and the third peer's would then be left to no read.
+/// made them, while the faces of three peers are stepped by the team's threads, each face given
+/// by the seat to the thread that owns it as its link is up. CONTROL: the seat gave faces to the
+/// team's owners, so the order is read across the gift. Turned red by a face stepped by two reads
+/// at once, or a face given whose input its owner does not wait on (`CoopEngine::give_owner`,
+/// the set's hold), which stalls or drops the puts behind it.
 #[cfg(all(wz_leaders, feature = "read-team"))]
 #[test]
 fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
@@ -1992,13 +2146,10 @@ fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
         heard.lock().unwrap().len() >= expected
     });
     drop(peers);
+    #[cfg(wz_owners)]
     assert!(
-        listener
-            .takes
-            .faces_left_to_followers
-            .load(Ordering::SeqCst)
-            > 0,
-        "CONTROL: a pass left a face to the thread waiting for the seat"
+        listener.takes.faces_owned.load(Ordering::SeqCst) > 0,
+        "CONTROL: the seat gave faces to the team's owners"
     );
     assert_eq!(
         listener.takes.rows_stepped_twice.load(Ordering::SeqCst),
@@ -2055,7 +2206,7 @@ fn a_read_teams_stop_ends_every_thread_at_once() {
 }
 
 /// A subscriber of the listener's on [`QUIET`] that counts what it hears, its count returned.
-#[cfg(wz_watches)]
+#[cfg(wz_owners)]
 fn hearing(listener: &Engine) -> Arc<AtomicUsize> {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
@@ -2075,41 +2226,227 @@ fn hearing(listener: &Engine) -> Arc<AtomicUsize> {
     heard
 }
 
-/// Whether a thread of `session`'s read team watches a face now: the watches begun are read
-/// before those ended, so a watch counted begun and not ended ran across both reads.
-#[cfg(wz_watches)]
-fn watching(session: &Engine) -> bool {
-    let begun = session.takes.faces_watched.load(Ordering::SeqCst);
-    begun > session.takes.watches_ended.load(Ordering::SeqCst)
+/// Whether a thread of `session`'s read team owns a face now: the faces given are read before
+/// those given back, so a face counted given and not given back was owned across both reads.
+#[cfg(wz_owners)]
+fn owning(session: &Engine) -> bool {
+    let given = session.takes.faces_owned.load(Ordering::SeqCst);
+    given > session.takes.owned_given_back.load(Ordering::SeqCst)
 }
 
-/// Put from `peer` until a thread of `listener`'s read team watches the face the puts come in
-/// on, each put heard first: the thread that stepped a put watches its face where the team's
-/// other thread sits in the seat as the step ends, which a put may not find.
-#[cfg(wz_watches)]
-fn until_watched(listener: &Engine, peer: &Engine, heard: &AtomicUsize) {
+/// How many of `session`'s owners wait on their sets now: the waits begun are read before those
+/// ended, so a wait counted begun and not ended was under way across both reads.
+#[cfg(wz_owners)]
+fn owners_waiting(session: &Engine) -> usize {
+    let begun = session.takes.owner_waits.load(Ordering::Acquire);
+    begun.saturating_sub(session.takes.owner_waits_ended.load(Ordering::Acquire))
+}
+
+/// Put from `peer` until a thread of `listener`'s read team owns the face the puts come in on,
+/// each put heard first: the seat gives the face to an owner as its pass walks it once its link
+/// is up, which a put brings about if nothing else does.
+#[cfg(wz_owners)]
+fn until_owned(listener: &Engine, peer: &Engine, heard: &AtomicUsize) {
     let stalled = Instant::now() + STALL;
-    while !watching(listener) {
-        assert!(Instant::now() < stalled, "STALL: a face watched");
+    while !owning(listener) {
+        assert!(Instant::now() < stalled, "STALL: a face owned");
         let before = heard.load(Ordering::SeqCst);
         put(peer);
         until("the put heard", || heard.load(Ordering::SeqCst) > before);
         let looked = Instant::now() + Duration::from_millis(50);
-        while !watching(listener) && Instant::now() < looked {
+        while !owning(listener) && Instant::now() < looked {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
 }
 
-/// A face a thread of the read team watches is given back at its due, which no other read waits
-/// for while the face is lent: a listener whose lease is short and whose wait bound is long keeps
-/// its client's link up across eight KeepAlives from a watch on. CONTROL: a thread watched the
-/// face, and a watch ended since. Turned red by a watch bounded past the face's due
-/// (`CoopEngine::watch`, its bound read off `CoopEngine::row_due_us`), whose keep-alive is then
-/// late past the lease the client holds the listener to.
-#[cfg(wz_watches)]
+/// What one side of a round trip made where the team's threads own the faces (`owners`): the
+/// waits its owners made on their sets, the passes its seat made, the reads, the writes, the
+/// tries of a face's read slot and the faces turned whole.
+#[cfg(wz_owners)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OwnedWork {
+    /// Waits of the owners on their sets (`Takes::owner_waits`).
+    waits: usize,
+    /// Waits the seat made (`Takes::polls`): none, as no message is the seat's.
+    seat_waits: usize,
+    /// Takes of the pump (`Takes::pump_reads`): one `recv` each.
+    reads: usize,
+    /// Faces' send places a put tried for its leg (`Takes::place_tries`): one `send` each.
+    writes: usize,
+    /// Tries of a face's read slot (`Takes::read_slot_takes`).
+    slots: usize,
+    /// Faces turned whole (`Takes::face_turns`).
+    turns: usize,
+    /// Readings of the session's own due (`CoopEngine::due_readings`): none, as no hold of the
+    /// trip changes what it is read off.
+    dues: usize,
+}
+
+#[cfg(wz_owners)]
+impl OwnedWork {
+    /// What `side` counted of itself so far.
+    fn of(side: &Engine) -> Self {
+        let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+        let takes = &side.takes;
+        Self {
+            waits: read(&takes.owner_waits),
+            seat_waits: read(&takes.polls),
+            reads: read(&takes.pump_reads),
+            writes: read(&takes.place_tries),
+            slots: read(&takes.read_slot_takes),
+            turns: read(&takes.face_turns),
+            dues: side.due_readings(),
+        }
+    }
+
+    /// What was made between `before` and this reading.
+    fn since(self, before: Self) -> Self {
+        Self {
+            waits: self.waits - before.waits,
+            seat_waits: self.seat_waits - before.seat_waits,
+            reads: self.reads - before.reads,
+            writes: self.writes - before.writes,
+            slots: self.slots - before.slots,
+            turns: self.turns - before.turns,
+            dues: self.dues - before.dues,
+        }
+    }
+}
+
+/// A steady round trip where the team's threads own the faces costs each side one wait of the
+/// owner of its face on its set and one read, one write and one try of the face's read slot, as
+/// upstream's receive task of a link reads it with one wait and one read
+/// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `async fn rx_task(`), with no pass of the
+/// seat and no face turned whole. A listener answers each sample on [`PING`] with a put on
+/// [`PONG`] from its callback; a client asks and hears the answer; each trip is read from every
+/// owner of both sides waiting to every owner waiting again. CONTROL: both faces owned, and every
+/// answer taken by the listener's session. Turned red by a message the seat waits for or passes
+/// over (a face left with the seat, `CoopEngine::give_owner`), a second wait of the owner (a wait
+/// bounded at nothing, `CoopEngine::owned_wait_ms`), or a turn whole a message costs.
+#[cfg(wz_owners)]
 #[test]
-fn a_watched_face_is_given_back_at_its_due() {
+fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
+    const SETTLING: usize = 16;
+    const TRIPS: usize = 8;
+    const ONE_OWNED_TRIP: OwnedWork = OwnedWork {
+        waits: 1,
+        seat_waits: 0,
+        reads: 1,
+        writes: 1,
+        slots: 1,
+        turns: 0,
+        dues: 0,
+    };
+    let (pong, endpoint) = listening(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let ping = Stepped::new(open_with(CoopConfig {
+        endpoints: vec![endpoint],
+        zid: config_zid(0xc1),
+        idle_wait_ms: 60_000,
+        lease_ms: 60_000,
+        ..client_config()
+    }));
+    let unanswered = Arc::new(AtomicUsize::new(0));
+    let session = EngineHold::downgrade(&pong.0);
+    let refused = unanswered.clone();
+    pong.declare_entity_on_wire(
+        PING,
+        WireKey::literal(),
+        None,
+        wz_capi_port::EntityOrder::Subscriber {
+            allowed_origin: Locality::Any,
+            sink: {
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    let Some(engine) = session.upgrade() else {
+                        return;
+                    };
+                    if engine
+                        .publish_on_wire_all(PONG, &WireKey::literal(), sample.payload, &remote())
+                        .is_err()
+                    {
+                        refused.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+            },
+        },
+    )
+    .expect("the listener declares the subscriber");
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    ping.declare_entity_on_wire(
+        PONG,
+        WireKey::literal(),
+        None,
+        wz_capi_port::EntityOrder::Subscriber {
+            allowed_origin: Locality::Any,
+            sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                count.fetch_add(1, Ordering::SeqCst);
+            }),
+        },
+    )
+    .expect("the client declares the subscriber");
+    until("the client's face", || {
+        pong.faces_up() == 1 && ping.faces_up() == 1
+    });
+    until_known_on(&ping, PING);
+    let owners = crate::engine::READ_TEAM;
+    let at_rest = |side: &Engine| owning(side) && owners_waiting(side) == owners;
+    let trip = || {
+        let (asked, answered) = (OwnedWork::of(&ping), OwnedWork::of(&pong));
+        let answers = heard.load(Ordering::SeqCst);
+        put_on(&ping, PING);
+        until("the answer", || heard.load(Ordering::SeqCst) > answers);
+        until_reporting(
+            "every owner waiting again",
+            &[("ping", &*ping), ("pong", &*pong)],
+            || {
+                OwnedWork::of(&ping).waits > asked.waits
+                    && OwnedWork::of(&pong).waits > answered.waits
+                    && at_rest(&ping)
+                    && at_rest(&pong)
+            },
+        );
+        (
+            OwnedWork::of(&ping).since(asked),
+            OwnedWork::of(&pong).since(answered),
+        )
+    };
+    // What the open and the declarations left owed is settled by the first trips, which also
+    // give each side's face to its owner: the first that turns no face whole and makes no pass
+    // of the seat on either side begins the steady run.
+    let settled = (0..SETTLING).any(|_| {
+        let (asked, answered) = trip();
+        asked == ONE_OWNED_TRIP && answered == ONE_OWNED_TRIP
+    });
+    assert!(
+        owning(&ping) && owning(&pong),
+        "CONTROL: each side's face owned by a thread of its team"
+    );
+    assert!(settled, "none of {SETTLING} round trips was steady");
+    for n in 0..TRIPS {
+        let (asked, answered) = trip();
+        assert_eq!(asked, ONE_OWNED_TRIP, "trip {n}: the asking side");
+        assert_eq!(answered, ONE_OWNED_TRIP, "trip {n}: the answering side");
+    }
+    assert_eq!(
+        unanswered.load(Ordering::SeqCst),
+        0,
+        "CONTROL: an answer was refused"
+    );
+}
+
+/// A face a thread of the read team owns sends its KeepAlives at their due though no other read
+/// waits on it: a listener whose lease is short and whose wait bound is long keeps its client's
+/// link up across eight KeepAlives with the face owned throughout. CONTROL: a thread owns the
+/// face, and none was given back since. Turned red by an owner's wait bounded past its faces'
+/// dues (`CoopEngine::owned_wait_ms` leaving `CoopEngine::row_due_us` out), whose KeepAlive is
+/// then late past the lease the client holds the listener to.
+#[cfg(wz_owners)]
+#[test]
+fn an_owned_faces_keep_alives_are_sent_at_their_due() {
     let (listener, endpoint) = listening(|config| {
         config.idle_wait_ms = 10_000;
         config.lease_ms = 1_000;
@@ -2117,10 +2454,11 @@ fn a_watched_face_is_given_back_at_its_due() {
     let heard = hearing(&listener);
     let peer = client(&endpoint, 0xc1);
     until_known(&peer);
-    until_watched(&listener, &peer, &heard);
-    let (sent, ended) = (
+    until_owned(&listener, &peer, &heard);
+    assert!(owning(&listener), "CONTROL: a thread owns the face");
+    let (sent, back) = (
         keep_alives(&listener),
-        listener.takes.watches_ended.load(Ordering::SeqCst),
+        listener.takes.owned_given_back.load(Ordering::SeqCst),
     );
     until("eight KeepAlives, or a face lost", || {
         keep_alives(&listener) >= sent + 8 || listener.faces_up() != 1 || peer.faces_up() != 1
@@ -2128,23 +2466,24 @@ fn a_watched_face_is_given_back_at_its_due() {
     assert_eq!(
         (listener.faces_up(), peer.faces_up()),
         (1, 1),
-        "the link went while a thread of the team watched its face"
+        "the link went while a thread of the team owned its face"
     );
-    assert!(
-        listener.takes.watches_ended.load(Ordering::SeqCst) > ended,
-        "CONTROL: the watch ended"
+    assert_eq!(
+        listener.takes.owned_given_back.load(Ordering::SeqCst),
+        back,
+        "CONTROL: the face stayed owned"
     );
 }
 
-/// The stop of the read task ends a thread's watch at once and gives its face back: the stop
-/// returns long before the watch's bound, and the team started again hears the face's next put.
-/// CONTROL: a thread watched the face as the stop began. Turned red by a stop that rings no
-/// watcher's wake (`CoopEngine::stop_reader`, `Watches::wake_all`), which holds the stop for the
-/// watch's bound, or by a watch that ends with its face kept (`CoopEngine::back_watched`), whose
-/// input no read of the team started again waits on.
-#[cfg(wz_watches)]
+/// The stop of the read task ends every owner's wait at once and gives its faces back to the
+/// seat: the stop returns long before the wait bound, no face is owned once it returned, and the
+/// team started again hears the face's next put. CONTROL: a thread owned the face as the stop
+/// began. Turned red by a stop that wakes no owner's set (`CoopEngine::stop_reader`), which holds
+/// it for the wait bound, or a face left owned by a thread that ended (`CoopEngine::back_unowned`),
+/// whose input no read of the team started again waits on.
+#[cfg(wz_owners)]
 #[test]
-fn the_read_tasks_stop_ends_a_watch_and_gives_its_face_back() {
+fn the_read_tasks_stop_gives_every_owned_face_back() {
     let (listener, endpoint) = listening(|config| {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
@@ -2152,16 +2491,19 @@ fn the_read_tasks_stop_ends_a_watch_and_gives_its_face_back() {
     let heard = hearing(&listener);
     let peer = client(&endpoint, 0xc1);
     until_known(&peer);
-    until_watched(&listener, &peer, &heard);
-    assert!(watching(&listener), "CONTROL: a thread watches the face");
+    until_owned(&listener, &peer, &heard);
+    assert!(owning(&listener), "CONTROL: a thread owns the face");
     let stopping = Instant::now();
     SessionDrive::stop_read_task(&*listener).expect("the read task stops");
     let took = stopping.elapsed();
     assert!(
         took < Duration::from_secs(5),
-        "the stop took {took:?}, a thread watched its face past it"
+        "the stop took {took:?}, an owner waited past it"
     );
-    assert!(!watching(&listener), "the watch ended with the stop");
+    assert!(
+        !owning(&listener),
+        "the face went back to the seat with the stop"
+    );
     SessionDrive::start_read_task(&*listener).expect("the team starts again");
     let before = heard.load(Ordering::SeqCst);
     put(&peer);
@@ -2170,14 +2512,14 @@ fn the_read_tasks_stop_ends_a_watch_and_gives_its_face_back() {
     });
 }
 
-/// The close of a session one of whose faces a thread of the read team watches ends that watch at
-/// once: the close stops the read task first, whose stop rings the watcher's wake, and the
-/// watcher reads the session closed. CONTROL: a thread watched the face as the close began.
-/// Turned red by a watcher woken by neither the stop nor the close (`Watches::wake_all`), which
-/// holds the close, joining the team, for the watch's bound.
-#[cfg(wz_watches)]
+/// The close of a session one of whose faces a thread of the read team owns ends that owner's
+/// wait at once: the close stops the read task, whose stop wakes the owner's set, and the owner
+/// reads its run over. CONTROL: a thread owned the face as the close began. Turned red by an
+/// owner woken by neither the stop nor the close (`CoopEngine::wake_owners`), which holds the
+/// close, joining the team, for the wait bound.
+#[cfg(wz_owners)]
 #[test]
-fn a_close_ends_a_watch_at_once() {
+fn a_close_ends_an_owners_wait_at_once() {
     let (listener, endpoint) = listening(|config| {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
@@ -2185,14 +2527,14 @@ fn a_close_ends_a_watch_at_once() {
     let heard = hearing(&listener);
     let peer = client(&endpoint, 0xc1);
     until_known(&peer);
-    until_watched(&listener, &peer, &heard);
-    assert!(watching(&listener), "CONTROL: a thread watches the face");
+    until_owned(&listener, &peer, &heard);
+    assert!(owning(&listener), "CONTROL: a thread owns the face");
     let closing = Instant::now();
     drop(listener);
     let took = closing.elapsed();
     assert!(
         took < Duration::from_secs(5),
-        "the close took {took:?}, a thread watched its face past it"
+        "the close took {took:?}, an owner waited past it"
     );
     drop(peer);
 }
@@ -2200,7 +2542,7 @@ fn a_close_ends_a_watch_at_once() {
 /// With `read-team` a callback refuses to start or stop the read task from any thread of its team,
 /// not only from its first: a stop from a thread of the team would wait for that thread itself.
 /// Two peers put in turn, so the callbacks run on both of the team's threads: one thread steps a
-/// face the other does not hold, whether it leads the pass that claims it or watches it.
+/// face the other does not hold, whether it leads the pass that claims it or owns the face.
 /// CONTROL: callbacks ran on two threads. Turned red by a refusal that reads the first thread alone
 /// (`ReadTask::team_runs_here`).
 #[cfg(all(wz_leaders, feature = "read-team"))]
@@ -2892,6 +3234,9 @@ fn the_programs_steps_keep_the_wait_set_across_reads() {
         .expect("the listener declares the subscriber");
     let stop = std::sync::atomic::AtomicBool::new(false);
     let (kept, gathers) = std::thread::scope(|scope| {
+        // The steps end with the test's thread however it leaves the scope: a failed wait below
+        // fails the test instead of leaving the scope waiting for them.
+        let _ending = Ending(&stop);
         let stepping = scope.spawn(|| {
             while !stop.load(Ordering::SeqCst) {
                 let _ = SessionDrive::step_once(&*listener, 50);
@@ -2938,7 +3283,9 @@ fn the_programs_steps_keep_the_wait_set_across_reads() {
 /// reach finds the client's face. Turned red by a wait that holds the slots of the faces it waits
 /// on (`CoopEngine::pump`'s held slot in a session that listens), which keeps the reach for the
 /// task's bound, or by a pass that does not give the slot back, which hears no put.
-#[cfg(any(feature = "time-base", feature = "query"))]
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(all(any(feature = "time-base", feature = "query"), not(wz_owners)))]
 #[test]
 fn a_reach_of_a_faces_slot_beside_the_read_task_is_not_held_by_its_wait() {
     let (listener, endpoint) = listening(|config| {

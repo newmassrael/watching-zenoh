@@ -534,12 +534,12 @@ struct AdvPubState {
 /// registry's session, or, in a build with `router-node`, a node.
 enum AdvPubHost {
     Session(crate::advanced_plane::SessionPublisher),
-    #[cfg(feature = "router-node")]
+    #[cfg(wz_tokio_node)]
     Node(NodeAdvanced),
 }
 
 /// An advanced publisher on a node.
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 struct NodeAdvanced {
     node: Arc<wz_capi_core::drive::RouterState>,
     publisher: crate::advanced_plane::NodePublisher,
@@ -548,7 +548,7 @@ struct NodeAdvanced {
     interest: u64,
 }
 
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 impl Drop for NodeAdvanced {
     fn drop(&mut self) {
         self.node
@@ -562,7 +562,7 @@ impl AdvPubState {
     fn eid(&self) -> u32 {
         match &self.host {
             AdvPubHost::Session(publisher) => publisher.eid(),
-            #[cfg(feature = "router-node")]
+            #[cfg(wz_tokio_node)]
             AdvPubHost::Node(node) => node.publisher.eid(),
         }
     }
@@ -571,7 +571,7 @@ impl AdvPubState {
     fn put(&self, bytes: &[u8]) -> Result<usize, PublishError> {
         match &self.host {
             AdvPubHost::Session(publisher) => publisher.put(bytes),
-            #[cfg(feature = "router-node")]
+            #[cfg(wz_tokio_node)]
             AdvPubHost::Node(node) => node.publisher.put(bytes),
         }
     }
@@ -588,7 +588,7 @@ impl AdvPubState {
         let options = wz_ext_pubsub::advanced_publisher::AdvancedPutOptions::default();
         match &self.host {
             AdvPubHost::Session(publisher) => publisher.put_shm_with(chunk, options),
-            #[cfg(feature = "router-node")]
+            #[cfg(wz_tokio_node)]
             AdvPubHost::Node(node) => node.publisher.put_shm_with(chunk, options),
         }
     }
@@ -597,7 +597,7 @@ impl AdvPubState {
     fn delete(&self) -> bool {
         match &self.host {
             AdvPubHost::Session(publisher) => publisher.delete().is_ok(),
-            #[cfg(feature = "router-node")]
+            #[cfg(wz_tokio_node)]
             AdvPubHost::Node(node) => node.publisher.delete().is_ok(),
         }
     }
@@ -639,7 +639,7 @@ pub(crate) unsafe fn adv_pub_match_host(
     let state = unsafe { adv_pub_state(this_) }?;
     Some(match &state.host {
         AdvPubHost::Session(publisher) => publisher.match_host(),
-        #[cfg(feature = "router-node")]
+        #[cfg(wz_tokio_node)]
         AdvPubHost::Node(node) => AdvMatchHost::Node {
             node: node.node.clone(),
             keyexpr: state.keyexpr.literal().to_owned(),
@@ -665,7 +665,7 @@ pub(crate) enum AdvMatchHost {
         filter: Option<wz_capi_port::FilterId>,
     },
     /// A node's tables, asked of the publisher's declared key.
-    #[cfg(feature = "router-node")]
+    #[cfg(wz_tokio_node)]
     Node {
         node: Arc<wz_capi_core::drive::RouterState>,
         keyexpr: String,
@@ -831,10 +831,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         let declared = ke.clone();
         // A build without `router-node` holds the session alone, and the match has the one arm.
         #[cfg(feature = "engine-tokio")]
-        #[cfg_attr(
-            not(feature = "router-node"),
-            allow(clippy::infallible_destructuring_match)
-        )]
+        #[cfg_attr(not(wz_tokio_node), allow(clippy::infallible_destructuring_match))]
         let host = match held {
             crate::session::SessionHandle::Registry(state) => {
                 // The publisher's source identity is the session's own zid, the one its peers
@@ -856,7 +853,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
             // A node hosts the publisher on its data plane, with its own clock: where its role
             // does not stamp, a cache with no miss detection is refused, as upstream's node
             // that holds no clock refuses it.
-            #[cfg(feature = "router-node")]
+            #[cfg(wz_tokio_node)]
             crate::session::SessionHandle::Node(node) => {
                 let key = ke.clone();
                 let Ok(declared) =
@@ -987,7 +984,7 @@ pub unsafe extern "C" fn ze_internal_advanced_publisher_null(
 /// This advanced publisher's GLOBAL ENTITY ID (zenoh-c
 /// `ze_advanced_publisher_id`).
 ///
-/// Through the shared [`z_entity_global_id_t::for_entity_of`] constructor, like the
+/// Through the shared `z_entity_global_id_t::for_entity_of` constructor, like the
 /// four base-plane accessors.
 ///
 /// # Safety

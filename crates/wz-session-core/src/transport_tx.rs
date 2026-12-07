@@ -812,8 +812,13 @@ pub struct LinkTx<R: SessionRuntime> {
     /// second link of a session declares counters of its own, and what one link is owed is
     /// neither forgotten nor confused by the other's establishment. Replaced by every Open
     /// message the link sends, which drops the previous lease and returns its counters.
+    ///
+    /// A lock of its own ([`crate::link::OwnLocked`]): the handshake sets it from the read's
+    /// step, and a send of a buffer reads it from whichever of the link's holders sends, the face's
+    /// send place or the session's lock, which share no lock where several threads drive the
+    /// faces.
     #[cfg(feature = "session-extshm")]
-    pub shm_tx: R::Mutex<Option<alloc::sync::Arc<dyn crate::extshm::ShmTxHandoff>>>,
+    pub(crate) shm_tx: R::OwnLock<ShmTxSlot>,
     /// ARCHITECTURE section 9.1 -- the slots THIS link lent for batch frames
     /// still open, one record per TX conduit (the conduit's index). A batching
     /// window opens a conduit's frame in a slot of the link that conduit routes
@@ -835,6 +840,24 @@ pub struct LinkTx<R: SessionRuntime> {
     /// transport's: an aggregate's links lose apart, and a program asks of one link.
     #[cfg(feature = "link-loss-count")]
     lost: R::Word,
+}
+
+/// What a link keeps as a sender of shared memory ([`LinkTx::shm_handoff`]).
+#[cfg(feature = "session-extshm")]
+pub type ShmTxSlot = Option<alloc::sync::Arc<dyn crate::extshm::ShmTxHandoff>>;
+
+#[cfg(feature = "session-extshm")]
+impl<R: SessionRuntime> LinkTx<R> {
+    /// The handoff this link keeps as a sender, `None` where its Open message declared none.
+    pub fn shm_handoff(&self) -> ShmTxSlot {
+        R::with_own_lock(&self.shm_tx, |slot| slot.clone())
+    }
+
+    /// Keep `tx` as this link's handoff, and hand back the one it kept, which the caller drops
+    /// with no lock held: a handoff that drops gives its counters back.
+    pub(crate) fn replace_shm_handoff(&self, tx: ShmTxSlot) -> ShmTxSlot {
+        R::with_own_lock(&self.shm_tx, |slot| core::mem::replace(slot, tx))
+    }
 }
 
 impl<R: SessionRuntime> LinkTx<R> {
@@ -876,7 +899,7 @@ impl<R: SessionRuntime> LinkTx<R> {
                 crate::stats_registry::LinkSlot::word_of(stats_slot),
             ),
             #[cfg(feature = "session-extshm")]
-            shm_tx: R::new_mutex(None),
+            shm_tx: R::own_lock(None),
             #[cfg(feature = "transport-tx-lend")]
             batch_slots: core::array::from_fn(|_| LentRecord::new()),
             #[cfg(feature = "link-loss-count")]
@@ -1949,7 +1972,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
 
     /// The lease of the slot a frame written on `link` takes, through `driver`, the link's held
     /// driver: the slot the link lent with the frame's room (`lent`, `RoomLent::take_on`), or one
-    /// of `want` bytes asked for now on the conduit of `priority` (`Self::lease_on`).
+    /// of `want` bytes the conduit of `priority` is asked for at the write (`Self::lease_on`).
     // Out of line: a frame's write and each fragment's write of a chain lease their slot through
     // this one body.
     #[cfg(all(

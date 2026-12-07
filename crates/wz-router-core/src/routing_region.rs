@@ -349,7 +349,7 @@ impl<Z: Ord> InterRegionFilter<'_, Z> {
         // The pin reports an unnamed source as a bug and lets the message
         // through; so does this.
         let Some(src_zid) = self.src_zid else {
-            log::error!("inter-region filter: the message's source is unknown");
+            wz_session_core::diag_error!("inter-region filter: the message's source is unknown");
             return CrossVerdict::UnnamedSource { gateways };
         };
         if is_primary_gateway(self_zid, &gateways, Some(src_zid)) {

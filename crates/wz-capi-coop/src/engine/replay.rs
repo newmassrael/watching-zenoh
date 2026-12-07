@@ -123,6 +123,8 @@ fn lap_of(table: DeclaredTable) -> DeclaredTable {
         | DeclaredTable::Tokens
         | DeclaredTable::Queryables
         | DeclaredTable::MatchingListeners => DeclaredTable::Subscribers,
+        #[cfg(feature = "open-plan")]
+        DeclaredTable::Aggregates => DeclaredTable::Subscribers,
         other => other,
     }
 }
@@ -642,8 +644,7 @@ impl Replay {
     }
 
     /// Whether a turn is owed and due at `now_ms` (`Self::next_turn_ms`): never, in a build that
-    /// reaches no pace. Asked by the read that steps each face itself (`direct`), which a build
-    /// that keeps the round has not.
+    /// reaches no pace. Asked by the read that steps each face itself (`direct`).
     pub(super) fn turn_due(&self, now_ms: u64) -> bool {
         self.next_turn_ms().is_some_and(|due_ms| now_ms >= due_ms)
     }
@@ -1464,6 +1465,15 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
             let row = tables.keyexpr(Handle::from_bits(bits)?)?;
             return Some(Delta::Keyexpr(row.id(), row.key()));
         }
+        // An aggregate's row lies in the one table of entities, read as its other rows are.
+        #[cfg(feature = "open-plan")]
+        DeclaredTable::Aggregates => {
+            let declared = DeclaredRow {
+                table: DeclaredTable::Subscribers,
+                ..declared
+            };
+            return declared_value(tables, declared, ask);
+        }
         // One table holds every kind of entity, whichever of their names the word gives: the row's
         // kind is read off the row. A liveliness subscriber's row is told as its Interest, with
         // the tokens alive now when it asked for them.
@@ -1474,7 +1484,13 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
         | DeclaredTable::MatchingListeners => {
             let row = tables.subscriber(Handle::from_bits(bits)?)?;
             let kind = match row.callback().kind() {
+                // A subscriber under an aggregate is told as the aggregate's row, at that row's
+                // place, and not at its own.
+                #[cfg(feature = "open-plan")]
+                ListenerKind::Samples if row.untold() => return None,
                 ListenerKind::Samples => DeclaredKind::Subscriber,
+                #[cfg(feature = "open-plan")]
+                ListenerKind::Aggregate => DeclaredKind::Subscriber,
                 #[cfg(feature = "liveliness")]
                 ListenerKind::Token => DeclaredKind::Token,
                 #[cfg(feature = "liveliness")]
@@ -1533,6 +1549,9 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
 pub(super) fn entity_kind(table: DeclaredTable) -> Option<DeclaredKind> {
     match table {
         DeclaredTable::Subscribers => Some(DeclaredKind::Subscriber),
+        // An aggregate's row is told and retracted as a subscriber on the aggregate.
+        #[cfg(feature = "open-plan")]
+        DeclaredTable::Aggregates => Some(DeclaredKind::Subscriber),
         #[cfg(feature = "queryable")]
         DeclaredTable::Queryables => Some(DeclaredKind::Queryable),
         #[cfg(feature = "liveliness")]

@@ -211,3 +211,68 @@ fn a_listeners_fifo_is_owner_only_unless_its_locator_states_a_mode() {
     let (_listener, _) = listener_on(format!("unixpipe/{base}#file_mask=511"), &[]);
     assert_eq!(mode_of(&format!("{base}_uplink")), 0o777 & !umask());
 }
+
+/// A `unixpipe/` listener's read waits on the set it kept between the puts of a client: its port,
+/// answering no invitation, is asked once a wait finds one on its request FIFO. Turned red by a
+/// unixpipe port asked at every step (`UnixpipeListener::asked_when_ready` false), which owes
+/// the session a look at each step and keeps every read off its kept set.
+#[test]
+fn a_unixpipe_listener_s_read_waits_on_its_kept_set_between_puts() {
+    const KEY: &str = "demo/pipe/kept";
+    let base = base_path();
+    let listener = Stepped::new(
+        open_on(CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            listen: vec![format!("unixpipe/{base}")],
+            idle_wait_ms: 2_000,
+            lease_ms: 60_000,
+            ..client_config()
+        })
+        .expect("the listener opens on its base path"),
+    );
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            KEY,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let dialler = Stepped::new(
+        open_on(CoopConfig {
+            endpoints: vec![format!("unixpipe/{base}")],
+            zid: config_zid(0xc1),
+            lease_ms: 60_000,
+            ..client_config()
+        })
+        .expect("the dialler reaches the listener over its FIFOs"),
+    );
+    put_until_heard(&dialler, KEY, b"first", &heard);
+    let remote = PublishOptions::put().with_locality(Locality::Remote);
+    let kept_before = listener.takes.kept_waits.load(Ordering::SeqCst);
+    for _ in 0..20 {
+        let before = heard.load(Ordering::SeqCst);
+        dialler
+            .publish_on_wire_all(KEY, &WireKey::literal(), b"next", &remote)
+            .expect("a put the link carries");
+        let stalled = Instant::now() + STALL;
+        while heard.load(Ordering::SeqCst) == before {
+            assert!(Instant::now() < stalled, "STALL: a put was not heard");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let kept = listener.takes.kept_waits.load(Ordering::SeqCst) - kept_before;
+    assert!(
+        kept > 0,
+        "the listener's read waited on its kept set between puts"
+    );
+}

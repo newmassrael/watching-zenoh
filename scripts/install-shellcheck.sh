@@ -22,7 +22,7 @@
 #
 # ## Where the version comes from
 #
-# `.github/workflows/ci.yml`, parsed. ONE fact in ONE place: the workflow is what
+# `.github/workflows/nightly.yml`, parsed. ONE fact in ONE place: the workflow is what
 # actually installs the binary CI uses, so a pin recorded anywhere else could
 # drift from it silently -- and a drifted local pin is worse than none, because it
 # looks like agreement. The same reasoning `install-mnemosyne-mcp.sh` follows for
@@ -33,7 +33,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-workflow="$repo_root/.github/workflows/ci.yml"
+workflow="$repo_root/.github/workflows/nightly.yml"
 prefix="${PREFIX:-$HOME/.local/bin}"
 force=0
 [[ "${1:-}" == "--force" ]] && force=1

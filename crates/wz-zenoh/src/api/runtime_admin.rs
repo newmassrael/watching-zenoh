@@ -19,30 +19,58 @@
 // it. The answers are the `wz-admin` answerer's over views of the engine the session runs on,
 // where upstream's handlers read its runtime; the handler table and the plugins are not here.
 
+#[cfg(feature = "engine-tokio")]
 use zenoh_config::WhatAmI;
 use zenoh_keyexpr::{keyexpr, OwnedKeyExpr};
+#[cfg(feature = "engine-tokio")]
 use zenoh_macros::ke;
 
+use crate::api::{
+    handlers::Callback,
+    key_expr::KeyExpr,
+    sample::{Locality, Sample, SampleKind},
+    session::WeakSession,
+};
 // `ke!` writes its paths from `zenoh`, as the crate of a user of the macro; this is that crate.
+#[cfg(feature = "engine-tokio")]
 use crate::{
     self as zenoh,
-    api::{
-        encoding::Encoding,
-        handlers::Callback,
-        key_expr::KeyExpr,
-        queryable::Query,
-        sample::{Locality, Sample, SampleKind},
-        session::WeakSession,
-    },
+    api::{encoding::Encoding, queryable::Query},
 };
 
+#[cfg(feature = "engine-tokio")]
 static KE_STARSTAR: &keyexpr = ke!("**");
+
+/// What the admin space answers one query under, read from the configuration the session holds
+/// when the query arrives, as upstream reads its runtime's at each GET
+/// (`zenoh/src/net/runtime/adminspace.rs` @ `if !conf.adminspace.permissions().read {`): a
+/// write through `config/**` is seen by the next query. The `config` leg is the whole document
+/// with its private fields sifted out, the session's own rendering of its configuration.
+pub(crate) struct QueryStatement {
+    pub(crate) read: bool,
+    pub(crate) config_json: String,
+    pub(crate) metadata_json: String,
+}
+
+pub(crate) fn statement_of(
+    config: &crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
+) -> QueryStatement {
+    let config = config.lock();
+    QueryStatement {
+        read: config.adminspace.permissions().read,
+        config_json: config.to_string(),
+        metadata_json: config
+            .get_json("metadata")
+            .unwrap_or_else(|_| "null".to_owned()),
+    }
+}
 
 /// Start the runtime's admin space of `session` when its configuration enables it
 /// (`zenoh/src/net/runtime/mod.rs` @ `let start_admin_space = *config.adminspace.enabled();`),
 /// rooted at the session's mode (`zenoh/src/net/runtime/adminspace.rs` @
 /// `let whatami_str = runtime.state.whatami.to_str();`): the subscriber that writes the
-/// configuration, the `linkstate` space by region, and the queryable of the rest.
+/// configuration, whichever engine the session runs on, and the queryables of the rest, which
+/// each engine answers from what it holds.
 pub(crate) fn start(session: &WeakSession) {
     let config = session.config_notifier();
     let (admin_enabled, whatami) = {
@@ -69,28 +97,38 @@ pub(crate) fn start(session: &WeakSession) {
         tracing::error!("Unable to serve the config space of the admin space: {}", e);
     }
 
-    // The graph of each region the node holds, `@/<own_zid>/<whatami>/linkstate/<region>`
-    // (`zenoh/src/net/runtime/adminspace.rs` @ `add_handler!("linkstate", "*", linkstate_data);`).
-    let prefix: OwnedKeyExpr = format!("@/{own_zid}/{whatami}/linkstate")
-        .try_into()
-        .expect("the linkstate space of a node is a key");
-    let linkstate = session.declare_queryable_inner(
-        &KeyExpr::from(&prefix / KE_STARSTAR),
-        true,
-        Locality::SessionLocal,
-        Callback::from({
-            let session = session.clone();
-            move |query| on_linkstate_query(&session, &prefix, query)
-        }),
-        None,
-    );
-    if let Err(e) = linkstate {
-        tracing::error!(
-            "Unable to serve the linkstate space of the admin space: {}",
-            e
+    // The tokio engine answers the graph of each region the node holds,
+    // `@/<own_zid>/<whatami>/linkstate/<region>`, from a queryable of its own
+    // (`zenoh/src/net/runtime/adminspace.rs` @ `add_handler!("linkstate", "*", linkstate_data);`),
+    // and the rest from views of its tables.
+    #[cfg(feature = "engine-tokio")]
+    {
+        let prefix: OwnedKeyExpr = format!("@/{own_zid}/{whatami}/linkstate")
+            .try_into()
+            .expect("the linkstate space of a node is a key");
+        let linkstate = session.declare_queryable_inner(
+            &KeyExpr::from(&prefix / KE_STARSTAR),
+            true,
+            Locality::SessionLocal,
+            Callback::from({
+                let session = session.clone();
+                move |query| on_linkstate_query(&session, &prefix, query)
+            }),
+            None,
         );
+        if let Err(e) = linkstate {
+            tracing::error!(
+                "Unable to serve the linkstate space of the admin space: {}",
+                e
+            );
+        }
+        host_admin_space(session, whatami);
     }
-    host_admin_space(session, whatami);
+    // The cooperative engine answers the whole space, its `linkstate` leg among the rest, from the
+    // one queryable the engine's own space declares, under what the configuration states at each
+    // query, so a write the subscriber above applies is what the next answer reports.
+    #[cfg(wz_engine_coop)]
+    session.host_engine_admin_space();
 }
 
 /// Apply a put or a delete under `@/<zid>/<whatami>/config/**` to the configuration of the
@@ -166,6 +204,7 @@ fn on_config_write(session: &WeakSession, own_config: &keyexpr, sample: Sample) 
 /// are the library's, the ones every wz admin host gives, built per query from views of what the
 /// session holds, so a face or an entity that came a moment ago is listed and one that went is
 /// not. The `linkstate` space has its own queryable, by region.
+#[cfg(feature = "engine-tokio")]
 fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
     use wz_runtime_tokio::adminspace::{
         admin_queryable_key, answer_admin_query, answer_router_admin_query, AdminAnswerCtx,
@@ -181,16 +220,11 @@ fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
     let config = session.config_notifier();
     let version = env!("CARGO_PKG_VERSION").to_owned();
     let handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-        let (read, config_json, metadata_json) = {
-            let config = config.lock();
-            (
-                config.adminspace.permissions().read,
-                config.get_json("").unwrap_or_else(|_| "{}".to_owned()),
-                config
-                    .get_json("metadata")
-                    .unwrap_or_else(|_| "null".to_owned()),
-            )
-        };
+        let QueryStatement {
+            read,
+            config_json,
+            metadata_json,
+        } = statement_of(&config);
         let multicast_peers = views.admin_multicast_peers();
         let ctx = AdminAnswerCtx {
             zid_hex: &zid_hex,
@@ -265,6 +299,7 @@ fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
 /// Answer a query on the `linkstate` space: one reply for each region whose key the query
 /// intersects, with the graph of that region as text
 /// (`zenoh/src/net/runtime/adminspace.rs` @ `fn linkstate_data`).
+#[cfg(feature = "engine-tokio")]
 fn on_linkstate_query(session: &WeakSession, prefix: &keyexpr, query: Query) {
     use zenoh_core::Wait;
 
@@ -292,6 +327,25 @@ mod tests {
     /// (`commons/zenoh-config/src/lib.rs` @ `impl Default for PermissionsConf {`, and the
     /// `enabled` field's `#[serde(default = "set_false")]`), for a configuration built in code and
     /// for one read from a document that names none of the three keys.
+    /// A query is answered under the configuration the session holds when it arrives, the
+    /// `config` leg being the whole document. Turned red by a `config` leg read through a key
+    /// path the configuration has no entry for (an empty one answers nothing but `{}`), or by a
+    /// document read before the write.
+    #[test]
+    fn a_query_is_answered_under_the_document_the_session_holds_then() {
+        let config = crate::api::config::Notifier::new(zenoh_config::Config::default().expanded());
+        config
+            .insert_json5("plugins/admin_probe/value", "1")
+            .expect("a plugin key is writable");
+        let statement = super::statement_of(&config);
+        assert!(statement.read);
+        let document: serde_json::Value =
+            serde_json::from_str(&statement.config_json).expect("the config leg is JSON");
+        assert_eq!(document["plugins"]["admin_probe"]["value"], 1);
+        assert!(document.get("adminspace").is_some(), "{document}");
+        assert_eq!(statement.metadata_json, "null");
+    }
+
     #[test]
     fn the_admin_space_is_off_and_read_only_by_default() {
         for config in [
@@ -304,5 +358,39 @@ mod tests {
             assert!(config.adminspace.permissions().read);
             assert!(!config.adminspace.permissions().write);
         }
+    }
+
+    /// The space reads the permission, the `metadata` and the whole document the configuration
+    /// holds at the call, a write made since among them. Turned red by a document read by a key
+    /// that names no value, which answers an empty object, or one kept from an earlier call.
+    #[test]
+    fn the_space_reads_what_the_configuration_states_now() {
+        let config = crate::api::config::Notifier::new(
+            crate::config::Config::from_json5(
+                r#"{ mode: "peer", metadata: { name: "m" },
+                     adminspace: { permissions: { read: false } } }"#,
+            )
+            .expect("a document")
+            .0
+            .expanded(),
+        );
+        let stated = super::statement_of(&config);
+        assert!(!stated.read);
+        assert_eq!(stated.metadata_json, r#"{"name":"m"}"#);
+        assert!(
+            stated.config_json.contains(r#""mode":"peer""#),
+            "{}",
+            stated.config_json
+        );
+        assert!(!stated.config_json.contains(r#""probe":42"#));
+        config
+            .insert_json5("plugins/probe", "42")
+            .expect("a plugin's key");
+        let stated = super::statement_of(&config);
+        assert!(
+            stated.config_json.contains(r#""probe":42"#),
+            "{}",
+            stated.config_json
+        );
     }
 }

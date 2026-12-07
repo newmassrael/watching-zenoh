@@ -263,7 +263,7 @@ lanes: it is the list below, and every other check runs on hosted CI on each pus
 | pre-commit | Cargo.toml and Cargo.lock pairing, rustfmt of the staged `.rs`, schema pin, validate-workspace through `validate_once.py` | the whole hook with commit-msg: 6.0 s with the store validated, 1.6 s replayed (2026-12-05, this item's commits) |
 | pre-commit | the identity and the home paths a commit would publish, `bash -n` of each staged shell script | inside the line above; milliseconds each |
 | commit-msg | `COMMIT_FORMAT.md` | inside the line above |
-| pre-push and the landing judge | 0q, 0p, 0, 0b, 0b2, 0c (publication, one writer), 1 (schema and tool pin), 1b (no pending ABI record on main), 2 (SSOT, `validate_once.py`) | the queue's judge and push, the hook run twice: 82 s median, 204 s at the 90th percentile over 146 landings to 2026-12-05 |
+| pre-push and the landing judge | 0q, 0p, 0, 0b, 0b2, 0c (publication, one writer), 1 (schema and tool pin), 1b (no pending ABI record on main), 1c (each `.rs` a landing adds or changes is formatted, read from the commit for main; added 2026-12-07), 2 (SSOT, `validate_once.py`) | the queue's judge and push, the hook run twice: 82 s median, 204 s at the 90th percentile over 146 landings to 2026-12-05 |
 | the author, before `land.sh` | `cargo check` of the crates it touched and the tests it wrote or changed, by name | a rule of the agents, not a hook |
 
 Gates 1 and 2 are beyond the owner's first list: they judge the tree the integrator merged (the
@@ -294,3 +294,39 @@ its push, the queue's own record): 238 s median and 487 s at the 90th percentile
 the derive actions (`abi-file`, `file-round`) 128 s median and 364 s at the 90th percentile,
 the judge and push 82 s and 204 s. The derive phase is what passes five minutes, and it is the
 next measurement.
+
+## 12. Hosted CI judges a lane on every push or once a night
+
+On hosted CI, the time a run takes is its job-hours divided by the runners it gets. The account
+shares twenty runners with other workflows and repositories. The ten runs on main to 2026-12-06
+took 4.9 to 11.3 h for 17 to 24 job-hours each, and nearly all of that time was waiting for a
+runner. So a lane also declares its hosted cadence (`cadence` in `lanes.toml`, schema
+`wz-lanes/4`):
+
+- `push`, the default: judged on every push to main.
+- `nightly`: judged once a day by a scheduled run: `ci.yml`'s own, `nightly.yml` (the lanes
+  `ci.yml` has no room for, under GitHub's 500 KB per workflow file) or `mutation.yml`.
+
+A presubmit lane may be nightly too. The tier and the cadence answer two questions: the tier
+says whether the lane gates the landing of a branch that moves it, in the fleet, and the cadence
+says how often a hosted runner judges it again on main. A push may hold only six runners for 60
+minutes (owner decision 2026-12-06; `docs/verdicts-in-the-fleet.md`, "One push in six slots"),
+so most lanes of either tier are judged on main once a night, and the presubmit ones are still
+judged at every landing that moves them. The cadence is not part of a lane's key: it says when
+the lane runs, not what it judges.
+
+`lanes_gate.py` holds the cadence to the workflows (CADENCE):
+
+- Every job of a workflow that both a push and a schedule start says in its `if` which run it
+  belongs to.
+- No job runs a lane on a run other than the lane's declared cadence.
+
+The first nightly lanes are C1bzr, C1bnl, C1cn and Vmiri, 47 percent of a push run's job-minutes,
+and Cmut, which was already nightly. On 2026-12-07 C0mut, C1ob, Vasan, Vtsan, Vcov, Z8, C1pl and
+C1bn followed, so that a push fits in about six of the account's slots
+(`docs/verdicts-in-the-fleet.md`, "One push in six slots", which lists each lane with what a
+push still judges of it). `ci.yml` writes, for each of them, what a push still judges
+of its defect class. The same day every job of `ci.yml` but six moved to its scheduled run
+(PUSH TIER in `ci.yml`), presubmit lanes with them, and `soft_job_gate.py` fails a push that
+could hold more than six runners at once or run past 60 minutes (PUSH_JOBS, PUSH_TIME). A nightly red is printed on the push runs that follow it (`ci.yml`'s
+`nightly-verdict` job).

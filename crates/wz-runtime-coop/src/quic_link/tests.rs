@@ -9,6 +9,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
+use core::ffi::c_int;
 use core::net::Ipv4Addr;
 
 use wz_session_core::link::{LinkDropCause, LinkEndsText, LinkRoom, LinkSendOutcome, RoomWait};
@@ -159,6 +160,8 @@ struct Host {
     /// When the host's listeners' endpoints next come due, which they report.
     listener_due: Rc<Cell<Option<u64>>>,
     refuse: Cell<bool>,
+    /// How many wakers the host was given for its dials (`QuicOpen::wake_on_progress`).
+    wakes: Cell<usize>,
 }
 
 #[derive(Clone, Default)]
@@ -276,12 +279,19 @@ impl QuicOpen for TestOpen {
             due: Rc::clone(&self.0.listener_due),
         })
     }
+
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        self.0.wakes.set(self.0.wakes.get() + 1);
+        waker.wake_by_ref();
+    }
 }
 
-/// A stack with no link of its own, which counts the dials it was asked for.
+/// A stack with no link of its own, which counts the dials it was asked for and the wakers it was
+/// given.
 #[derive(Default)]
 struct NoLinks {
     dials: Cell<usize>,
+    wakes: Cell<usize>,
 }
 
 impl SessionLinks for NoLinks {
@@ -303,6 +313,11 @@ impl SessionLinks for NoLinks {
         self.dials.set(self.dials.get() + 1);
         Err(LinkOpenError::Unsupported)
     }
+
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        self.wakes.set(self.wakes.get() + 1);
+        waker.wake_by_ref();
+    }
 }
 
 crate::ip_link::places_behind_tables!(NoLinks, TestConnection);
@@ -323,6 +338,18 @@ fn dst(link: &OpenedLink<OwnedHeapLink>) -> Option<String> {
     link.sink()
         .link_endpoints()
         .map(|ends| String::from(ends.dst.as_str()))
+}
+
+/// The link a dial of `to` makes once its handshake is done, asked again as the session's turns
+/// ask it, a few times at most.
+fn dialled(links: &QuicLinks<NoLinks, TestOpen>, to: Locator) -> OpenedLink<OwnedHeapLink> {
+    let mut dial = links.begin_initiator(to).expect("a dial");
+    for _ in 0..4 {
+        if let Some(made) = dial.poll() {
+            return made.expect("the handshake done makes the dial's link");
+        }
+    }
+    panic!("the handshake is done within a few turns")
 }
 
 /// A dial and a listener make a link over the connection the host made: the dial answers once its
@@ -374,9 +401,7 @@ fn each_frame_is_written_at_the_priority_it_was_sent_at() {
     let _listener = links
         .open_listener(quic(QuicStreams::DEFAULT))
         .expect("a listener");
-    let dialled = links
-        .open_initiator(quic(QuicStreams::DEFAULT))
-        .expect("the dial waited out");
+    let dialled = dialled(&links, quic(QuicStreams::DEFAULT));
     for (lane, byte) in [(Priority::Control, b'c'), (Priority::Data, b'd')] {
         let lent = dialled.sink().tx_lend(4, lane).expect("a slot");
         let (grant, base, capacity) = (lent.grant, lent.base, lent.len);
@@ -416,10 +441,37 @@ fn a_dial_whose_handshake_fails_is_refused() {
     assert!(matches!(dial.poll(), Some(Err(LinkOpenError::Refused))));
     assert!(dial.poll().is_none(), "answered once");
     assert!(listener.accept().expect("a sound listener").is_none());
+}
+
+/// A `quic/` link is made by its handshake on the session's turns: an open that is not asked
+/// again is refused and begins no connection, while the same locator begun is made on the turns
+/// that ask it, and an open of the wrapped stack's locator still reaches that stack. Turned red by
+/// an open that holds its caller until the handshake answers (`QuicLinks::open_initiator`).
+#[test]
+fn an_open_of_a_quic_link_not_asked_again_is_refused() {
+    let open = TestOpen::default();
+    let links = links(&open);
+    let _listener = links
+        .open_listener(quic(QuicStreams::DEFAULT))
+        .expect("a listener");
+    let made = dialled(&links, quic(QuicStreams::DEFAULT));
+    assert_eq!(
+        dst(&made).as_deref(),
+        Some("quic/192.0.2.1:7447"),
+        "CONTROL"
+    );
+    assert_eq!(open.0.dialled.borrow().len(), 1);
     assert!(matches!(
         links.open_initiator(quic(QuicStreams::DEFAULT)),
-        Err(LinkOpenError::Refused)
+        Err(LinkOpenError::Unsupported)
     ));
+    assert_eq!(open.0.dialled.borrow().len(), 1, "no connection begun");
+    assert_eq!(links.links.dials.get(), 0);
+    assert!(matches!(
+        links.open_initiator(Locator::tcp(AT)),
+        Err(LinkOpenError::Unsupported)
+    ));
+    assert_eq!(links.links.dials.get(), 1, "the wrapped stack's open");
 }
 
 /// The streams a locator states reach the host as written, the datagram companion among them, and
@@ -466,9 +518,7 @@ fn a_connection_of_datagrams_carries_every_frame_apart() {
     let datagrams = Locator::quic_carrying(AT, QuicCarriage::Datagrams);
     let listener = links.open_listener(datagrams).expect("a listener");
     assert_eq!(listener.local(), datagrams);
-    let dialled = links
-        .open_initiator(datagrams)
-        .expect("the dial waited out");
+    let dialled = dialled(&links, datagrams);
     let accepted = listener
         .accept()
         .expect("a sound listener")
@@ -548,9 +598,7 @@ fn dialled_with(open: &TestOpen, mixed_rel: QuicStreamChoice) -> OpenedLink<Owne
     };
     let links = links(open).with_tx_buffers(2, 64);
     let _listener = links.open_listener(quic(streams)).expect("a listener");
-    links
-        .open_initiator(quic(streams))
-        .expect("the dial waited out")
+    dialled(&links, quic(streams))
 }
 
 /// On a connection that carries the datagram companion, a best-effort frame leaves apart, whole and
@@ -671,9 +719,7 @@ fn a_link_its_owner_waits_on_reports_its_connections_next_timer() {
     let _listener = links
         .open_listener(quic(QuicStreams::DEFAULT))
         .expect("a listener");
-    let dialled = links
-        .open_initiator(quic(QuicStreams::DEFAULT))
-        .expect("the dial waited out");
+    let dialled = dialled(&links, quic(QuicStreams::DEFAULT));
     assert_eq!(dialled.pump().input_wait(), Some(WaitOn::Socket(7)));
     assert_eq!(dialled.pump().step_due_ms(), None);
     open.0.due.set(Some(7));
@@ -743,4 +789,37 @@ fn a_locator_of_another_kind_is_the_stacks() {
     assert_eq!(links.links.dials.get(), 1);
     assert!(links.open_listener(udp).is_err());
     assert!(open.0.dialled.borrow().is_empty());
+}
+
+/// The session's wake given to the QUIC links reaches both the host, for the connections it dials,
+/// and the stack the links wrap, for its own; neither is woken by the giving alone but by what
+/// takes it. Turned red by links that keep the wake from either
+/// (`QuicLinks`'s `SessionLinks::wake_on_progress` handing it to one).
+#[test]
+fn the_session_s_wake_reaches_the_host_s_dials_and_the_stack_s_links() {
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Tally(AtomicUsize);
+    impl alloc::task::Wake for Tally {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let open = TestOpen::default();
+    let mut links = links(&open);
+    assert_eq!(open.0.wakes.get(), 0, "CONTROL: no wake given yet");
+    let tally = Arc::new(Tally(AtomicUsize::new(0)));
+    links.wake_on_progress(&core::task::Waker::from(Arc::clone(&tally)));
+    assert_eq!(open.0.wakes.get(), 1, "the host keeps it for its dials");
+    assert_eq!(links.links.wakes.get(), 1, "the wrapped stack keeps it");
+    assert_eq!(
+        tally.0.load(Ordering::Relaxed),
+        2,
+        "each took the session's own wake"
+    );
 }

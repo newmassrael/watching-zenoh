@@ -25,8 +25,10 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
                                files' bytes on disk; a gate run in a checkout judges what is there
     glob_regex(pattern)        `**/` any number of whole segments, `**` anything, `*` and `?`
                                inside one segment, every other character itself
-    git(root, *args)           git run with the caller's repository-locating variables removed
-    Fixture()                  a throwaway repository a selftest commits trees into
+    git(root, *args, env=)     git run with the caller's repository-locating variables removed,
+                               and `env` added over what is left
+    Fixture()                  a throwaway repository a selftest commits trees into, every commit
+                               dated FIXTURE_DATES
 
 `git` drops GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and the other variables that locate a
 repository before it runs anything: a hook exports them, and a selftest that commits into its own
@@ -60,6 +62,11 @@ _LOCATING = (
     "GIT_DISCOVERY_ACROSS_FILESYSTEM",
 )
 
+#: The author and committer date of every fixture commit. A commit id hashes its dates, so a fixture
+#: dated by the clock names other commits in every run, and a selftest that prints one is not a
+#: function of its script.
+FIXTURE_DATES = {"GIT_AUTHOR_DATE": "@0 +0000", "GIT_COMMITTER_DATE": "@0 +0000"}
+
 
 class GitError(RuntimeError):
     """A git command failed; the message carries its arguments, directory and stderr."""
@@ -70,10 +77,13 @@ def clean_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in _LOCATING}
 
 
-def git(root: Path, *args: str) -> bytes:
+def git(root: Path, *args: str, env: dict[str, str] | None = None) -> bytes:
     """`git -C root args...`'s stdout, or GitError naming what failed."""
     done = subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, env=clean_env(), check=False
+        ["git", "-C", str(root), *args],
+        capture_output=True,
+        env={**clean_env(), **(env or {})},
+        check=False,
     )
     if done.returncode != 0:
         said = done.stderr.decode("utf-8", "replace").strip()
@@ -298,6 +308,7 @@ class Fixture:
             "-c", "commit.gpgsign=false",
             "-c", "core.hooksPath=/dev/null",
             "commit", "-q", "--allow-empty", "-m", "fixture",
+            env=FIXTURE_DATES,
         )
         return git(self.root, "rev-parse", "HEAD").decode().strip()
 
@@ -362,6 +373,13 @@ def selftest() -> int:
             # Red if WorkTree reads the index's blob instead of the file on disk.
             expect("the work tree reads the file on disk", wt.text("a/one.txt") == "dirty\n", wt.text("a/one.txt"))
             expect("the work tree keeps the index's gitlink", wt.gitlinks() == {"vendor/sub": "1" * 40}, wt.gitlinks())
+            # Red if a fixture commit takes the clock's date: its dates are the fixed ones, and the
+            # same files and parents in another repository name the same commit.
+            dates = git(fx.root, "show", "-s", "--format=%at %ct", first).decode().split()
+            expect("a fixture commit is dated FIXTURE_DATES", dates == ["0", "0"], dates)
+            with Fixture() as again:
+                same = again.commit({"a/one.txt": "1\n", "b.txt": "b\n"}, {"vendor/sub": "1" * 40})
+            expect("a fixture commit is named by its files and parents alone", same == first, (same, first))
     finally:
         if saved is None:
             os.environ.pop("GIT_DIR", None)

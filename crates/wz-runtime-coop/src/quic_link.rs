@@ -31,7 +31,6 @@
 //! [`StreamSocket::apart_mtu`]: crate::stream_link::StreamSocket::apart_mtu
 //! [`StreamSocket::apart_only`]: crate::stream_link::StreamSocket::apart_only
 
-use core::ffi::c_int;
 use core::marker::PhantomData;
 use core::net::SocketAddr;
 
@@ -46,10 +45,6 @@ use crate::session_drive::{
     LinkListener, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks, WaitOn,
 };
 use crate::stream_link::{DialPeer, StreamFlow, StreamListen, StreamSocket};
-
-/// How long a dial that must be waited out waits between two looks at its handshake, in
-/// milliseconds.
-const DIAL_LOOK_MS: c_int = 10;
 
 /// How a stack opens the QUIC connections its `quic/` links run over: a value the stack holds.
 ///
@@ -99,6 +94,14 @@ pub trait QuicOpen {
         at: SocketAddr,
         carriage: QuicCarriage,
     ) -> Result<Self::Listener, LinkOpenError>;
+
+    /// Have each connection [`Self::dial`] makes from now on wake `waker` whenever a call other
+    /// than its read (a write from another thread) takes input of its off its socket into its
+    /// stack, where no wait on the socket finds it (`SessionLinks::wake_on_progress`). The
+    /// provided form keeps nothing, for a stack whose connections' input every wait finds.
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        let _ = waker;
+    }
 }
 
 /// The link over a QUIC connection, as a stack of the heap profile holds it: placed by the stack
@@ -132,18 +135,6 @@ where
                 let connection = self.connection.take()?;
                 Some(self.shape.link::<_, T>(connection))
             }
-        }
-    }
-
-    /// The dial, waited out: asked again each time the connection has something to read, or every
-    /// [`DIAL_LOOK_MS`], until its handshake answers, which the host bounds by its timeout.
-    fn wait(mut self) -> Result<OpenedLink<T::Pump, N>, LinkOpenError> {
-        loop {
-            if let Some(made) = self.step() {
-                return made;
-            }
-            let connection = self.connection.as_ref().ok_or(LinkOpenError::Refused)?;
-            connection.wait_readable(DIAL_LOOK_MS);
         }
     }
 }
@@ -188,6 +179,19 @@ where
 
     fn input_wait(&self) -> Option<WaitOn> {
         self.listener.input_wait()
+    }
+
+    fn asked_when_ready(&self) -> bool {
+        self.listener.asked_when_ready()
+    }
+
+    // An accept steps the endpoint, which begins the handshakes of the connections it read.
+    fn accept_may_start_work(&self) -> bool {
+        true
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        self.listener.wake_on_progress(waker);
     }
 
     // The endpoint's timers of the handshakes under way on the port send their lost flights
@@ -352,11 +356,13 @@ where
         self.links.open_acceptor(port)
     }
 
-    // A QUIC link is made by its handshake: a caller that opens and does not ask again is held
-    // until the handshake answers, as a waiting open is.
+    // A QUIC link is made by its handshake, which runs on the session's turns: only a dial begun
+    // and asked again there waits for it (`Self::begin_initiator`). An open that is not asked
+    // again would hold its caller's thread for the whole handshake, so it is refused, and no
+    // connection is begun for it.
     fn open_initiator(&self, to: Locator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
         match to.as_quic() {
-            Some(at) => self.dial::<S>(at, DialPeer::NONE)?.wait(),
+            Some(_) => Err(LinkOpenError::Unsupported),
             None => self.links.open_initiator(to),
         }
     }
@@ -403,6 +409,12 @@ where
 
     fn lend_groups(&mut self, groups: N::Groups) {
         self.links.lend_groups(groups);
+    }
+
+    // The QUIC connections this stack dials, and the links of the stack it wraps.
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        self.opener.wake_on_progress(waker);
+        self.links.wake_on_progress(waker);
     }
 
     fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {

@@ -54,9 +54,13 @@ exists to make impossible.
 from __future__ import annotations
 
 import pathlib
+import posixpath
 import re
 import subprocess
 import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import config_reader_source  # noqa: E402  (the one path of the configuration reader)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -64,7 +68,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 # reach them. Both are PATHS TO SEARCH, not paths to a file: the file that
 # defines an enum may move, and a gate aimed at a moved file matches nothing.
 ENUMS = ("ConfigDefect", "TopologyDefect")
-ENUM_SEARCH = "crates/wz-runtime-tokio/src"
+# The directory of the configuration reader, whose source defines both enums.
+ENUM_SEARCH = posixpath.dirname(config_reader_source.ZENOH_CONFIG_RS)
 TEST_SEARCH = "crates/wz-capi-c"
 
 
