@@ -80,10 +80,8 @@ pub struct ChunkClass {
 /// What a table keeps of a class of chunks laid one after another from a first byte its holder
 /// knows: three words and the holder's own (`W`). A [`ChunkTable`] keeps there how many of the
 /// class's chunks are held, so its free count is one subtraction ([`ChunkTable::free_in`]), and
-/// where the class lies among its chunks (`Lies`); a table of byte cells keeps there the hold of
-/// its free list
-/// ([`LentByteCells`](crate::byte_cells::LentByteCells)). Every word of a class of no chunk is
-/// zero, so a table of none ([`ChunkTable::none`]) is zeroed memory.
+/// where the class lies among its chunks (`Lies`). Every word of a class of no chunk is zero,
+/// so a table of none ([`ChunkTable::none`]) is zeroed memory.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ClassRecord<W> {
@@ -132,8 +130,8 @@ impl<W> ClassRecord<W> {
 
 /// The first free chunk of a class of `count` chunks of `size` bytes laid from `first`, whose
 /// first free chunk is `free`: its place in the class and its first byte, the next free one written
-/// to `free`; `None`, changing nothing, when none is free. The one body every table of chunks and
-/// every table of byte cells takes a chunk by.
+/// to `free`; `None`, changing nothing, when none is free. The one body every table of chunks
+/// takes a chunk by.
 ///
 /// # Safety
 /// The class's chunks lie from `first`, each at least a link long, and its free list is as
@@ -177,37 +175,6 @@ pub(crate) unsafe fn push(chunk: NonNull<u8>, at: u32, free: &mut u32) {
     // SAFETY: the caller's: the chunk is given up, so its first bytes are free to hold the link.
     unsafe { chunk.cast::<u32>().as_ptr().write_unaligned(link) };
     *free = at;
-}
-
-/// How many chunks of a class laid as in [`pop`] are free, and whether chunk `find` is one of
-/// them: a walk of its free list, of at most `count` steps however its links lie.
-///
-/// # Safety
-/// As [`pop`].
-#[inline(never)]
-pub(crate) unsafe fn walk(
-    first: NonNull<u8>,
-    size: u32,
-    count: u32,
-    free: u32,
-    find: u32,
-) -> (u32, bool) {
-    let (mut at, mut free_count, mut found) = (free, 0u32, false);
-    while at < count && free_count < count {
-        found |= at == find;
-        free_count = free_count.wrapping_add(1);
-        // SAFETY: `at` is below the count, so the chunk is the class's, and it is free, so its
-        // first bytes are its link (the caller's).
-        let past = unsafe {
-            first
-                .as_ptr()
-                .add((at as usize).wrapping_mul(size as usize))
-                .cast::<u32>()
-                .read_unaligned()
-        };
-        at = at.wrapping_add(1).wrapping_add(past);
-    }
-    (free_count, found)
 }
 
 /// A table of chunks of `N` classes over a span of memory. A value of two words and a record

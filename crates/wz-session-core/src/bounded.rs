@@ -73,7 +73,6 @@ use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
 use crate::byte_cells::{self, CellFlag, CountedByteCells, LentByteCells, CELL_HEAD};
-use crate::chunks::LINK_BYTES;
 
 #[cfg(feature = "alloc")]
 use alloc::string::String;
@@ -4190,16 +4189,14 @@ impl<'a> TableLender<'a> {
 
     /// The record of a table of `count` cells of `size` bytes lent here, laid; the record of no
     /// cell for a table of none, or once a table is refused, this one among them. Untyped and out
-    /// of line: every table of byte cells of every form of hold is lent through this one body.
+    /// of line: every table of byte cells of every form of flag is lent through this one body.
     #[inline(never)]
     fn cells_record(&mut self, size: usize, count: usize) -> NonNull<u8> {
-        // A cell holds the link of a free one, so none is shorter than a link.
-        let size = size.max(LINK_BYTES);
         match self.zeroed_span(Arena::byte_cells_bytes(size, count)) {
             Some(at) if count != 0 => {
                 // SAFETY: the span was lent here to this table alone, aligned to `ARENA_ALIGN` and
-                // zero, of a record and `count` cells of `size` bytes (`Arena::byte_cells_bytes`,
-                // which refuses a size or a count no record holds).
+                // zero, of a record, `count` flags and `count` cells of `size` bytes
+                // (`Arena::byte_cells_bytes`, which refuses a size or a count no record holds).
                 unsafe { byte_cells::lay_record(at, size, count) };
                 at
             }
@@ -4499,19 +4496,18 @@ impl Arena {
     }
 
     /// The bytes a table of `count` buffers of `size` bytes takes in an arena
-    /// ([`Self::lend_byte_cells`]): one span of its record and its cells, each at least a link
-    /// long, and none for a table of no cell. `None` past the address space, or for a size or a
-    /// count a record does not hold.
+    /// ([`Self::lend_byte_cells`]): one span of its record, its cells' flags and its cells
+    /// ([`LentByteCells::head_bytes`]), and none for a table of no cell. `None` past the address
+    /// space, or for a size or a count a record does not hold.
     pub const fn byte_cells_bytes(size: usize, count: usize) -> Option<usize> {
         if count == 0 {
             return Some(0);
         }
-        let size = if size < LINK_BYTES { LINK_BYTES } else { size };
         if size > u32::MAX as usize || count >= u32::MAX as usize {
             return None;
         }
         match size.checked_mul(count) {
-            Some(cells) => match cells.checked_add(LentByteCells::RECORD_BYTES) {
+            Some(cells) => match cells.checked_add(LentByteCells::head_bytes(count)) {
                 Some(all) => Self::span(all),
                 None => None,
             },
@@ -5269,7 +5265,12 @@ mod tests {
     #[test]
     fn an_arena_lends_a_table_of_byte_buffers_and_refuses_one_past_what_is_left() {
         let asked = Arena::byte_cells_bytes(10, 3).expect("within the address space");
-        assert_eq!(Some(asked), Arena::span(LentByteCells::RECORD_BYTES + 30));
+        assert_eq!(Some(asked), Arena::span(LentByteCells::head_bytes(3) + 30));
+        assert_eq!(
+            LentByteCells::head_bytes(3),
+            32,
+            "a record and three flags, rounded"
+        );
         let mut arena = arena_of(asked + ARENA_ALIGN);
         let table = arena
             .lend_byte_cells(10, 3)
@@ -5927,15 +5928,15 @@ mod tests {
         assert_eq!(arena.high_water(), 0, "a refused table takes nothing");
     }
 
-    /// A table of cells shorter than a link is lent cells of a link, the shortest that holds the
-    /// link of a free one; a table of no cell takes no byte and lends none; a cell or a count no
-    /// record holds is refused naming no size. Turned red by a cell lent shorter than its link,
-    /// or a record taken for a table of no cell.
+    /// A table of short cells takes cells as short as asked, its flags beside its record; a table
+    /// of no cell takes no byte and lends none; a cell or a count no record holds is refused
+    /// naming no size. Turned red by a cell lent longer than asked, or a record taken for a table
+    /// of no cell.
     #[test]
-    fn a_table_of_short_cells_takes_cells_of_a_link_and_one_of_none_takes_nothing() {
+    fn a_table_of_short_cells_takes_cells_as_asked_and_one_of_none_takes_nothing() {
         assert_eq!(
             Arena::byte_cells_bytes(1, 2),
-            Arena::byte_cells_bytes(LINK_BYTES, 2)
+            Arena::span(LentByteCells::head_bytes(2) + 2)
         );
         assert_eq!(Arena::byte_cells_bytes(64, 0), Some(0));
         assert_eq!(Arena::byte_cells_bytes(u32::MAX as usize + 1, 1), None);
@@ -5943,7 +5944,7 @@ mod tests {
         let short = arena
             .lend_byte_cells(1, 2)
             .expect("the arena holds the table");
-        assert_eq!((short.size(), short.capacity()), (LINK_BYTES, 2));
+        assert_eq!((short.size(), short.capacity()), (1, 2));
         let lent = arena.high_water();
         let none = arena.lend_byte_cells(64, 0).expect("a table of no cell");
         assert_eq!(arena.high_water(), lent, "a table of no cell takes nothing");
