@@ -13,8 +13,10 @@
 //! stays open ([`TxRing::bytes_mut`]), and publishes it ([`TxRing::commit`]). A commit has no
 //! failure path: everything that can be refused is refused at the reservation, before a byte is
 //! accepted into it. The reader takes the published bytes as one contiguous span and says how much
-//! of it the wire took ([`TxRing::take_published`], or a record whole with
-//! [`TxRing::take_record`]); what it did not take stays first, the ring's one tail.
+//! of it the wire took ([`TxRing::take_published`]), or takes them record by record, a record
+//! whole ([`TxRing::take_record`]) or as far as the wire takes its payload
+//! ([`TxRing::take_record_part`]); what it did not take stays first, the ring's one tail. A ring
+//! is read in spans or in records, not both.
 //!
 //! The cursors are moved under a hold that each side takes for a few loads and stores and never
 //! across a call of its own; the bytes are written and read outside it, the reservation and the
@@ -28,8 +30,8 @@ use core::marker::PhantomData;
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering;
 
+use crate::byte_cells::CellFlag;
 use crate::link::STREAM_BATCH_LENGTH_BYTES;
-use crate::runtime_cell::WordCell;
 
 /// The bytes of a record's length, in front of its payload.
 const LENGTH: usize = STREAM_BATCH_LENGTH_BYTES;
@@ -46,6 +48,9 @@ struct Cursors {
     wrapped_end: Option<usize>,
     /// The one reservation the writer holds: where its record starts, and its payload's room.
     reserved: Option<(usize, usize)>,
+    /// How many bytes of the first record's payload a reader of records has taken
+    /// ([`TxRing::take_record_part`]).
+    part: usize,
 }
 
 impl Cursors {
@@ -63,6 +68,7 @@ impl Cursors {
         if self.reserved.is_none() && self.is_empty() {
             self.read = 0;
             self.write = 0;
+            self.part = 0;
         }
     }
 
@@ -70,6 +76,18 @@ impl Cursors {
     /// of the front after it.
     fn span(&self) -> (usize, usize) {
         (self.read, self.wrapped_end.unwrap_or(self.write))
+    }
+
+    /// Where a record of `need` bytes, its length included, starts in a ring of `len` bytes:
+    /// behind the write cursor where the bytes there hold it, at the front where they do not and
+    /// the front holds it before the bytes the reader has not taken; `None` otherwise.
+    fn place(&self, len: usize, need: usize) -> Option<usize> {
+        match self.wrapped_end {
+            None if len.checked_sub(self.write)? >= need => Some(self.write),
+            None if need <= self.read => Some(0),
+            Some(_) if self.read.checked_sub(self.write)? >= need => Some(self.write),
+            _ => None,
+        }
     }
 }
 
@@ -92,20 +110,20 @@ impl Reservation {
 }
 
 /// A bipartite ring of records over bytes lent for `'a`, shared by one writer and one reader.
-/// `W` is the word its hold is kept in: an atomic where the two sides are two threads, a cell
-/// where they are one.
-pub struct TxRing<'a, W: WordCell> {
+/// `F` is the flag its holds are kept in: an atomic where the two sides are two threads, a cell
+/// where they are one or where one lock of their holder already keeps them apart.
+pub struct TxRing<'a, F: CellFlag> {
     base: NonNull<u8>,
     len: usize,
     cursors: UnsafeCell<Cursors>,
     /// Whether a side is moving the cursors now.
-    held: W,
+    held: F,
     /// Whether a reader is taking the published span now.
-    reading: W,
+    reading: F,
     bytes: PhantomData<&'a mut [u8]>,
 }
 
-impl<W: WordCell> core::fmt::Debug for TxRing<'_, W> {
+impl<F: CellFlag> core::fmt::Debug for TxRing<'_, F> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("TxRing")
             .field("len", &self.len)
@@ -113,29 +131,44 @@ impl<W: WordCell> core::fmt::Debug for TxRing<'_, W> {
     }
 }
 
-// SAFETY: the cursors are reached only under the hold, taken by a compare-and-swap with acquire
-// order and let go with release order, so each side sees the other's moves whole; the bytes a side
-// reaches outside the hold are the reservation (the writer's alone until its commit) and the span
-// the reader took (the reader's alone, one reader at a time by `reading`, until its consume). A
-// word that is not shared between threads (a cell) makes the ring neither `Send` nor `Sync`.
-unsafe impl<W: WordCell + Sync> Sync for TxRing<'_, W> {}
+// SAFETY: the cursors are reached only under the hold, taken with acquire order and let go with
+// release order, so each side sees the other's moves whole; the bytes a side reaches outside the
+// hold are the reservation (the writer's alone until its commit) and the span the reader took (the
+// reader's alone, one reader at a time by `reading`, until its consume). A flag that is not
+// shared between threads (a cell) makes the ring neither `Send` nor `Sync`.
+unsafe impl<F: CellFlag + Sync> Sync for TxRing<'_, F> {}
 // SAFETY: as above; the bytes are lent for `'a` to the ring alone.
-unsafe impl<W: WordCell + Send> Send for TxRing<'_, W> {}
+unsafe impl<F: CellFlag + Send> Send for TxRing<'_, F> {}
 
-impl<'a, W: WordCell> TxRing<'a, W> {
+impl<'a, F: CellFlag> TxRing<'a, F> {
     /// An empty ring over `bytes`.
     pub fn over(bytes: &'a mut [u8]) -> Self {
+        let len = bytes.len();
+        // SAFETY: the bytes are borrowed mutably for `'a`, so they are the ring's alone and stay
+        // where they are while it lives.
+        unsafe { Self::over_raw(NonNull::from(bytes).cast::<u8>(), len) }
+    }
+
+    /// An empty ring over the `len` bytes at `base`: what a holder of bytes it gives back itself
+    /// (a link's transmit memory, of the heap or of a table) lays its ring over.
+    ///
+    /// # Safety
+    ///
+    /// The `len` bytes at `base` are valid for reads and writes, stay where they are and are
+    /// reached by nothing but the ring for `'a`.
+    pub unsafe fn over_raw(base: NonNull<u8>, len: usize) -> Self {
         Self {
-            len: bytes.len(),
-            base: NonNull::from(bytes).cast::<u8>(),
+            len,
+            base,
             cursors: UnsafeCell::new(Cursors {
                 read: 0,
                 write: 0,
                 wrapped_end: None,
                 reserved: None,
+                part: 0,
             }),
-            held: W::new(0),
-            reading: W::new(0),
+            held: F::new(false),
+            reading: F::new(false),
             bytes: PhantomData,
         }
     }
@@ -161,6 +194,23 @@ impl<'a, W: WordCell> TxRing<'a, W> {
         self.with_cursors(|at| at.reserved.is_some())
     }
 
+    /// Whether a reservation of `want` payload bytes would be granted now: no reservation is held
+    /// and the free bytes hold the record. Changes nothing.
+    pub fn has_room(&self, want: usize) -> bool {
+        if want == 0 || want > MAX_RECORD_PAYLOAD {
+            return false;
+        }
+        let Some(need) = want.checked_add(LENGTH) else {
+            return false;
+        };
+        let len = self.len;
+        self.with_cursors(|at| {
+            let mut free = *at;
+            free.settle();
+            at.reserved.is_none() && free.place(len, need).is_some()
+        })
+    }
+
     fn address(&self) -> usize {
         self.base.as_ptr() as usize
     }
@@ -174,17 +224,13 @@ impl<'a, W: WordCell> TxRing<'a, W> {
     /// Move the cursors with `f`, under the hold: a side waits only for the other's few loads and
     /// stores, never for a call.
     fn with_cursors<R>(&self, f: impl FnOnce(&mut Cursors) -> R) -> R {
-        while self
-            .held
-            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
+        while !self.held.take() {
             core::hint::spin_loop();
         }
         // SAFETY: the hold is this side's until the store below, so nothing else reaches the
         // cursors, and `f` is handed no way back to the ring.
         let answer = f(unsafe { &mut *self.cursors.get() });
-        self.held.store(0, Ordering::Release);
+        self.held.store(false, Ordering::Release);
         answer
     }
 
@@ -223,12 +269,7 @@ impl<'a, W: WordCell> TxRing<'a, W> {
                 return None;
             }
             at.settle();
-            let start = match at.wrapped_end {
-                None if len.checked_sub(at.write)? >= need => at.write,
-                None if need <= at.read => 0,
-                Some(_) if at.read.checked_sub(at.write)? >= need => at.write,
-                _ => return None,
-            };
+            let start = at.place(len, need)?;
             at.reserved = Some((start, want));
             Some(Reservation {
                 ring: base,
@@ -338,27 +379,66 @@ impl<'a, W: WordCell> TxRing<'a, W> {
         })
     }
 
+    /// Hand `write` what is left of the first published record's payload, where the reader stands
+    /// at a record's start, and count as many bytes of it as it answers it took, no more than it
+    /// was handed: once the payload is taken whole, the record is consumed and the next one is
+    /// first. What a stream link writes its records by, a short write leaving the rest of one
+    /// record, the ring's one tail, first. The bytes of the payload taken; zero where no record is
+    /// published or another reader is taking.
+    pub fn take_record_part(&self, write: impl FnOnce(&[u8]) -> usize) -> usize {
+        let mut taken = 0;
+        self.take_at(|span, part| {
+            let Some(length) = span.first_chunk::<LENGTH>() else {
+                return (0, part);
+            };
+            let len = usize::from(u16::from_le_bytes(*length));
+            let Some(whole) = LENGTH.checked_add(len) else {
+                return (0, part);
+            };
+            let Some(rest) = span
+                .get(LENGTH..whole)
+                .and_then(|payload| payload.get(part..))
+            else {
+                return (0, part);
+            };
+            taken = min(write(rest), rest.len());
+            let part = part.saturating_add(taken);
+            if part >= len {
+                (whole, 0)
+            } else {
+                (0, part)
+            }
+        });
+        taken
+    }
+
     fn take(&self, f: impl FnOnce(&[u8]) -> usize) -> usize {
-        if self
-            .reading
-            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
+        self.take_at(|span, part| (f(span), part))
+    }
+
+    /// Hand `f` the published span and the reader's progress in its first record, and consume as
+    /// many bytes of the span as it answers, no more than it was handed, its progress kept as it
+    /// answers: the bytes consumed.
+    fn take_at(&self, f: impl FnOnce(&[u8], usize) -> (usize, usize)) -> usize {
+        if !self.reading.take() {
             return 0;
         }
-        let (from, to) = self.with_cursors(|at| {
+        let (from, to, part) = self.with_cursors(|at| {
             at.settle();
-            at.span()
+            let (from, to) = at.span();
+            (from, to, at.part)
         });
         // SAFETY: `from .. to` is published and not yet taken: the writer reserves none of it, and
         // `reading` makes this the one reader until it is let go below.
         let span: &[u8] = unsafe { self.part(from, to) };
-        let taken = min(f(span), span.len());
+        let (taken, part) = f(span, part);
+        let taken = min(taken, span.len());
         self.with_cursors(|at| {
             at.read = at.read.saturating_add(taken);
+            at.part = part;
             at.settle();
         });
-        self.reading.store(0, Ordering::Release);
+        self.reading.store(false, Ordering::Release);
         taken
     }
 }
@@ -371,7 +451,7 @@ mod tests {
 
     use super::{TxRing, LENGTH, MAX_RECORD_PAYLOAD};
 
-    type Ring<'a> = TxRing<'a, Cell<u64>>;
+    type Ring<'a> = TxRing<'a, Cell<bool>>;
 
     /// Reserve `payload.len()` bytes, write `payload` and commit it whole.
     fn put(ring: &Ring<'_>, payload: &[u8]) {
@@ -517,6 +597,51 @@ mod tests {
         ring.abort(held);
     }
 
+    /// A reader of records that the wire takes in part keeps its place in the first record, and
+    /// the record is consumed only once its payload is taken whole, the next one first after it.
+    /// Turned red by a part read that loses its place, or a record consumed before its end.
+    #[test]
+    fn a_record_taken_in_part_is_finished_before_the_next() {
+        let mut bytes = [0u8; 32];
+        let ring = Ring::over(&mut bytes);
+        put(&ring, b"abcdef");
+        put(&ring, b"gh");
+        let mut wire = std::vec::Vec::new();
+        let mut write = |most: usize| {
+            ring.take_record_part(|rest| {
+                let n = most.min(rest.len());
+                wire.extend_from_slice(&rest[..n]);
+                n
+            })
+        };
+        assert_eq!(write(4), 4);
+        assert_eq!(write(0), 0, "a wire that takes nothing moves nothing");
+        assert_eq!(write(9), 2, "the rest of the first record, not the next");
+        assert_eq!(write(9), 2);
+        assert_eq!(wire, b"abcdefgh");
+        assert!(ring.is_empty());
+        assert_eq!(write(9), 0);
+    }
+
+    /// The room a reservation would find is answered as the reservation would be, and asking it
+    /// reserves nothing. Turned red by an answer of room past the free bytes, or one that holds
+    /// a reservation.
+    #[test]
+    fn room_is_answered_as_a_reservation_would_be() {
+        let mut bytes = [0u8; 16];
+        let ring = Ring::over(&mut bytes);
+        assert!(ring.has_room(16 - LENGTH));
+        assert!(!ring.has_room(16 - LENGTH + 1));
+        assert!(!ring.has_room(0));
+        put(&ring, b"0123456789");
+        assert!(!ring.has_room(3), "4 bytes are free behind the record");
+        assert!(ring.has_room(2));
+        assert!(!ring.holds_reservation());
+        let held = ring.reserve(1).expect("room");
+        assert!(!ring.has_room(1), "one reservation at a time");
+        ring.abort(held);
+    }
+
     /// A reservation of one ring opens, commits and aborts nothing of another, even where the
     /// other holds one at the same place. Turned red by a reservation matched by its place alone,
     /// which would hand two writers the same bytes.
@@ -588,13 +713,13 @@ mod tests {
     /// order it was committed, through a ring a few records long that wraps many times. Turned red
     /// by a reservation that reaches bytes the reader has not taken (a record read torn), or a
     /// cursor moved outside the hold.
-    #[cfg(target_has_atomic = "64")]
+    #[cfg(target_has_atomic = "8")]
     #[test]
     fn a_writer_and_a_reader_on_two_threads_pass_every_record_in_order() {
-        use core::sync::atomic::AtomicU64;
+        use core::sync::atomic::AtomicBool;
         const RECORDS: u32 = 20_000;
         let mut bytes = [0u8; 64];
-        let ring = TxRing::<AtomicU64>::over(&mut bytes);
+        let ring = TxRing::<AtomicBool>::over(&mut bytes);
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 for n in 0..RECORDS {
