@@ -975,6 +975,11 @@ impl Default for HandshakeCookie {
 /// and so is one whose value is not `declared` in a build without the key-wire-forms
 /// capability, and a router node, whose faces read no id of a dictionary, with any value
 /// but `declared`. Interests and liveliness interests name their keys as under `declared`.
+/// `on-use` (the keyexpr-declare-on-use capability) declares a key expression of the node
+/// to a peer only just before the first message that names a key by it: a key expression no
+/// message names is never sent nor retracted there, and a token, a get and an Interest name
+/// their keys whole. A session opened with `on-use` in a build without that capability is
+/// refused.
 /// Upstream: Names a key on the wire by the id of a key expression it declared to that peer
 /// first, or by the whole key; a peer reads an id only when it was declared to it, and
 /// refuses one it never was.
@@ -986,6 +991,8 @@ pub enum KeyWireForm {
     Shared,
     /// `literal`.
     Literal,
+    /// `on-use`.
+    OnUse,
 }
 
 impl KeyWireForm {
@@ -995,11 +1002,12 @@ impl KeyWireForm {
             Self::Declared => "declared",
             Self::Shared => "shared",
             Self::Literal => "literal",
+            Self::OnUse => "on-use",
         }
     }
 
-    const CHOICES: [&str; 3] = ["declared", "shared", "literal"];
-    const ALL: [Self; 3] = [Self::Declared, Self::Shared, Self::Literal];
+    const CHOICES: [&str; 4] = ["declared", "shared", "literal", "on-use"];
+    const ALL: [Self; 4] = [Self::Declared, Self::Shared, Self::Literal, Self::OnUse];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_KEY_WIRE_FORM");
@@ -5636,14 +5644,15 @@ type KeyWireFormBound = Bound<KeyWireForm, { KeyWireForm::HELD }>;
 
 impl PolicyValue for KeyWireForm {
     const POLICY: &'static str = "key-wire-form";
-    const ALL: &'static [Self] = &[Self::Declared, Self::Shared, Self::Literal];
-    const IDS: &'static [&'static str] = &["declared", "shared", "literal"];
-    const NAMES: &'static str = "key-wire-form\0declared\0shared\0literal";
+    const ALL: &'static [Self] = &[Self::Declared, Self::Shared, Self::Literal, Self::OnUse];
+    const IDS: &'static [&'static str] = &["declared", "shared", "literal", "on-use"];
+    const NAMES: &'static str = "key-wire-form\0declared\0shared\0literal\0on-use";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_KEY_WIRE_FORM_ALLOWS_DECLARED"),
             option_env!("WZ_POLICY_KEY_WIRE_FORM_ALLOWS_SHARED"),
             option_env!("WZ_POLICY_KEY_WIRE_FORM_ALLOWS_LITERAL"),
+            option_env!("WZ_POLICY_KEY_WIRE_FORM_ALLOWS_ON_USE"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,

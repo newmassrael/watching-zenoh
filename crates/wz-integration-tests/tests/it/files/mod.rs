@@ -110,6 +110,7 @@ mod wz_group_membership_zenoh_ext_interop;
 mod wz_initiator_to_wz_acceptor;
 mod wz_initiator_to_zsub;
 mod wz_keepalive_holds_pico_session;
+mod wz_keyexpr_declare_on_use_interop;
 mod wz_link_socket_options_zenohd_interop;
 mod wz_liveliness_get_round_trip;
 mod wz_liveliness_get_zenohd_pico_interop;

@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A session whose links declare a key expression only at its first use (the `on-use` value of
+//! the `key-wire-form` policy, the `keyexpr-declare-on-use` capability), against a stock
+//! zenoh-pico listener and against wz's Rust preset, read off the relayed wire.
+//!
+//! Each leg declares two key expressions, puts on one of them by its declaration until the
+//! listener hears it, and reads the dialler's half of the wire. Under `on-use` the key the
+//! session never puts on is never declared, and the one it puts on is declared before the first
+//! put that names it by its id. The control is the same session under `declared`, upstream's
+//! form, which declares both as it makes them, before any put, so the absence the witness reads
+//! is the form's doing.
+//!
+//! A token, a get and an Interest name their key whole under `on-use`, and a retraction goes
+//! only where its declaration went; their unit tests are the cooperative engine's
+//! `tests::declare_on_use` and the session core's `shared_key_ids::forms_tests`.
+
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use wz_capture::Dissection;
+use wz_codecs::declare::DeclareOwnedVariant;
+use wz_codecs::wireexpr::{WireexprOwned, WireexprOwnedVariant};
+use wz_integration_tests::common::{
+    read_captured, wait_for_substring, zenoh_pico_cli_binary, ChildGuard, PortReservation,
+};
+use wz_integration_tests::wire_tap::{synthesise_pcap, tap_relay, Side};
+use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::passive::{Carried, Direction, PassiveFrame};
+use zenoh::Wait;
+
+/// The synthesised endpoint ports; the lower one is `Direction::A`, so the dialler is B.
+const DIALER_PORT: u16 = 40_000;
+const LISTENER_PORT: u16 = 7447;
+
+/// The key the session puts on, and the one it declares and never names on the link.
+const KEY: &str = "demo/on-use/k";
+const UNUSED: &str = "demo/on-use/unused";
+
+/// A node in `mode` that looks for nobody, listening on `listen` and dialling `connect` (each a
+/// quoted endpoint or nothing), under the key-wire form `form`.
+fn node(mode: &str, listen: &str, connect: &str, form: &str) -> zenoh::Config {
+    zenoh::Config::from_json5(&format!(
+        r#"{{ mode: "{mode}",
+              listen: {{ endpoints: [{listen}] }},
+              connect: {{ endpoints: [{connect}] }},
+              scouting: {{ multicast: {{ enabled: false }} }},
+              zext: {{ policies: {{ "key-wire-form": "{form}" }} }} }}"#
+    ))
+    .expect("a configuration the preset reads")
+}
+
+/// The id a key on the wire is named by, 0 for a whole key.
+fn id_of<S: wz_codecs::wireexpr::WireexprStorage>(expr: &WireexprOwned<S>) -> u64 {
+    match &expr.body {
+        WireexprOwnedVariant::WireexprNonlocal(w) => u64::from(w.id),
+        WireexprOwnedVariant::WireexprLocal(w) => u64::from(w.id),
+    }
+}
+
+/// The key expression declarations and puts on the dialler's half of `segments`, in the order
+/// they crossed: `("keyexpr", its id)` and `("push", the id its key is named by)`.
+fn dialler_declarations_and_puts(segments: &[(Side, Vec<u8>)]) -> Vec<(&'static str, u64)> {
+    let pcap = synthesise_pcap(segments, DIALER_PORT, LISTENER_PORT);
+    let dissection = Dissection::from_pcap(&pcap).expect("the synthesised pcap parses");
+    let flows = dissection.flows();
+    assert_eq!(flows.len(), 1, "one relayed connection is one flow");
+    let mut crossed = Vec::new();
+    let rows: Vec<_> = flows[0].frames().iter().collect();
+    for row in &rows {
+        let frame: &PassiveFrame = row;
+        if frame.direction != Direction::B {
+            continue;
+        }
+        let Carried::Batch(batch) = &frame.carried else {
+            continue;
+        };
+        for message in &batch.messages {
+            match message {
+                NetworkMessage::Declare(declare) => {
+                    if let DeclareOwnedVariant::CodecZenohDeclKexpr(key) = &declare.body {
+                        crossed.push(("keyexpr", u64::from(key.id)));
+                    }
+                }
+                NetworkMessage::Push(push) => crossed.push(("push", id_of(&push.keyexpr))),
+                _ => {}
+            }
+        }
+    }
+    crossed
+}
+
+/// Under `on-use`: one declaration crossed, of the key the first put names by its id, before
+/// that put.
+fn assert_declared_on_use(crossed: &[(&'static str, u64)]) {
+    let first_push = crossed
+        .iter()
+        .position(|(kind, _)| *kind == "push")
+        .expect("the put crossed");
+    let id = crossed[first_push].1;
+    assert_ne!(id, 0, "the put names its key by the declaration");
+    let declared: Vec<_> = crossed
+        .iter()
+        .filter(|(kind, _)| *kind == "keyexpr")
+        .collect();
+    assert_eq!(
+        declared,
+        [&("keyexpr", id)],
+        "only the key put on is declared: {crossed:?}"
+    );
+    assert!(
+        crossed[..first_push].contains(&("keyexpr", id)),
+        "its declaration crossed before the first put: {crossed:?}"
+    );
+}
+
+/// Under `declared`: both declarations crossed before the first put.
+fn assert_declared_as_made(crossed: &[(&'static str, u64)]) {
+    let first_push = crossed
+        .iter()
+        .position(|(kind, _)| *kind == "push")
+        .expect("the put crossed");
+    let declared = crossed[..first_push]
+        .iter()
+        .filter(|(kind, _)| *kind == "keyexpr")
+        .count();
+    assert_eq!(
+        declared, 2,
+        "both keys declared before any put: {crossed:?}"
+    );
+}
+
+/// Declare [`UNUSED`] and [`KEY`] on `session` and put on [`KEY`] by its declaration until
+/// `heard` answers.
+fn put_on_one_of_two_declarations(session: &zenoh::Session, mut heard: impl FnMut() -> bool) {
+    let _unused = session
+        .declare_keyexpr(UNUSED)
+        .wait()
+        .expect("the key expression declares");
+    let declared = session
+        .declare_keyexpr(KEY)
+        .wait()
+        .expect("the key expression declares");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut delivered = false;
+    while !delivered && Instant::now() < deadline {
+        session.put(&declared, "v").wait().expect("puts");
+        delivered = heard();
+    }
+    assert!(delivered, "no sample put on the declaration arrived");
+}
+
+/// A wz client under `form`, through the tap relay to a stock zenoh-pico `z_sub` listening as
+/// a peer: what the relay carried.
+fn against_a_stock_pico_listener(form: &str) -> Vec<(Side, Vec<u8>)> {
+    let z_sub = zenoh_pico_cli_binary("z_sub");
+    let reservation = PortReservation::pick();
+    let port = reservation.port();
+    let endpoint = format!("tcp/127.0.0.1:{port}");
+    let stdout = tempfile::tempfile().expect("tempfile for z_sub stdout");
+    let mut z_sub_stdout = stdout.try_clone().expect("dup z_sub stdout");
+    let mut z_sub_child = ChildGuard::wrap(
+        "z_sub peer-listen (zenoh-pico)",
+        Command::new("stdbuf")
+            .args(["-oL", "-eL"])
+            .arg(&z_sub)
+            .args(["-m", "peer", "-l", &endpoint, "-k", "demo/on-use/**"])
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn z_sub via stdbuf"),
+    );
+    if let Err(captured) = wait_for_substring(
+        &mut z_sub_stdout,
+        "Press CTRL-C to quit",
+        Duration::from_secs(5),
+    ) {
+        panic!("z_sub did not listen on {endpoint} within 5s:\n{captured}");
+    }
+    drop(reservation);
+    let relay = tap_relay(port);
+    let connect = format!(r#""tcp/127.0.0.1:{}""#, relay.port);
+    let session = zenoh::open(node("client", "", &connect, form))
+        .wait()
+        .expect("the wz client opens a session to the stock listener");
+    put_on_one_of_two_declarations(&session, || {
+        wait_for_substring(&mut z_sub_stdout, "'v'", Duration::from_millis(200)).is_ok()
+    });
+    session.close().wait().expect("the wz client closes");
+    let _ = z_sub_child.child_mut().kill();
+    let _ = z_sub_child.child_mut().wait();
+    eprintln!("--- z_sub ---\n{}", read_captured(&mut z_sub_stdout));
+    relay.ended()
+}
+
+/// THE WITNESS: under `on-use` the stock subscriber hears the put, the key never put on is
+/// never declared, and the one put on is declared before its first put. Turned red by a session
+/// that declares a key expression as it is made under `on-use`, or puts by an id it never
+/// declared.
+#[test]
+#[ignore = "binary-dep e2e (zenoh-pico CLI); Layer E runs via --ignored"]
+fn an_on_use_client_declares_only_the_key_it_puts_on_to_a_stock_pico_listener() {
+    assert_declared_on_use(&dialler_declarations_and_puts(
+        &against_a_stock_pico_listener("on-use"),
+    ));
+}
+
+/// THE CONTROL: the same client under `declared` declares both keys before any put.
+#[test]
+#[ignore = "binary-dep e2e (zenoh-pico CLI); Layer E runs via --ignored"]
+fn a_declared_client_declares_every_key_to_a_stock_pico_listener() {
+    assert_declared_as_made(&dialler_declarations_and_puts(
+        &against_a_stock_pico_listener("declared"),
+    ));
+}
+
+/// A dialling wz peer under `form`, through the tap relay to a listening wz peer under
+/// `declared` that subscribes to the keys: what the relay carried.
+fn between_two_wz_peers(form: &str) -> Vec<(Side, Vec<u8>)> {
+    let reservation = PortReservation::pick();
+    let port = reservation.port();
+    let listener = zenoh::open(node(
+        "peer",
+        &format!(r#""tcp/127.0.0.1:{port}""#),
+        "",
+        "declared",
+    ))
+    .wait()
+    .expect("the listening peer opens");
+    drop(reservation);
+    let subscriber = listener
+        .declare_subscriber("demo/on-use/**")
+        .wait()
+        .expect("the listener declares its subscriber");
+    let relay = tap_relay(port);
+    let dialler = zenoh::open(node(
+        "peer",
+        "",
+        &format!(r#""tcp/127.0.0.1:{}""#, relay.port),
+        form,
+    ))
+    .wait()
+    .expect("the dialling peer opens");
+    put_on_one_of_two_declarations(&dialler, || {
+        subscriber
+            .recv_timeout(Duration::from_millis(100))
+            .expect("the subscriber's channel is open")
+            .is_some_and(|sample| sample.payload().try_to_string().ok().as_deref() == Some("v"))
+    });
+    dialler.close().wait().expect("the dialler closes");
+    listener.close().wait().expect("the listener closes");
+    relay.ended()
+}
+
+/// A dialler under `on-use` and a listener under `declared`: the put arrives, resolved by the
+/// declaration told just before it, and the key never put on is never declared. Turned red by a
+/// dialler that declares as it makes under `on-use`, or a listener that cannot resolve the put.
+#[test]
+fn an_on_use_dialler_declares_only_the_key_it_puts_on_to_a_rust_preset_listener() {
+    assert_declared_on_use(&dialler_declarations_and_puts(&between_two_wz_peers(
+        "on-use",
+    )));
+}
+
+/// CONTROL: the same dialler under `declared` declares both keys before any put.
+#[test]
+fn a_rust_preset_dialler_under_declared_declares_every_key() {
+    assert_declared_as_made(&dialler_declarations_and_puts(&between_two_wz_peers(
+        "declared",
+    )));
+}

@@ -6587,6 +6587,61 @@ mod facts_lock {
         let _ = actions.send_undeclare_kexpr(3);
         assert!(written() > before, "and told it went");
     }
+
+    /// On a link under `on-use` an entity's retraction names its key by a declaration only where
+    /// the link was told it: one it was not is composed whole, and one whose text the session does
+    /// not hold is left out, so the retraction goes by the entity's id. A key named by no
+    /// declaration, and every key of a link under `declared` (the CONTROL), are named as given.
+    /// Turned red by a retraction that names a declaration its peer never heard.
+    #[cfg(all(
+        feature = "keyexpr-declare-on-use",
+        feature = "declare-keyexpr",
+        feature = "declare-undeclare",
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        ),
+        not(feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told() {
+        use crate::policy::KeyWireForm;
+        use crate::shared_key_ids::LinkKeys;
+        use crate::wireexpr_resolve::KeyexprBuf;
+        let (actions, _link) = bundle();
+        actions.enter_established();
+        actions.install_link_keys(LinkKeys::of_form(KeyWireForm::OnUse));
+        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
+        let whole = (!cfg!(feature = "session-keeps-keyexprs")).then_some((0, "lab/rig/a"));
+        assert_eq!(
+            actions.retraction_key(Some((3, "/a")), &mut KeyexprBuf::new()),
+            whole,
+            "a declaration the link was not told"
+        );
+        assert_eq!(
+            actions.retraction_key(Some((9, "/a")), &mut KeyexprBuf::new()),
+            None,
+            "a declaration of no known text"
+        );
+        for given in [None, Some((0, "lab/rig/a"))] {
+            assert_eq!(actions.retraction_key(given, &mut KeyexprBuf::new()), given);
+        }
+        actions.with_facts(|facts| facts.link_keys.note_told(3));
+        assert_eq!(
+            actions.retraction_key(Some((3, "/a")), &mut KeyexprBuf::new()),
+            Some((3, "/a")),
+            "the peer holds the declaration"
+        );
+
+        let (actions, _link) = bundle();
+        actions.install_link_keys(LinkKeys::of_form(KeyWireForm::Declared));
+        assert_eq!(
+            actions.retraction_key(Some((9, "/a")), &mut KeyexprBuf::new()),
+            Some((9, "/a")),
+            "CONTROL: upstream's form"
+        );
+    }
 }
 
 /// The send budget is the least of the session's own advertisement, the link's bound and the

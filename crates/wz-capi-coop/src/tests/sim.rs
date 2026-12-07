@@ -2172,6 +2172,28 @@ impl Sim {
         engine
     }
 
+    /// [`Self::open_under`] holding the key ids `key_ids` names (`Session::open_with_key_ids`):
+    /// a session whose link to the stand-in may take a key-wire form apart from the session's.
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    pub(super) fn open_keyed_under(
+        &self,
+        config: CoopConfig,
+        policy: wz_session_core::policy::SessionPolicy,
+        key_ids: crate::OpenKeyIds,
+    ) -> EngineHold<SimEngine> {
+        let engine = Session::open_with_key_ids(
+            self.links(),
+            self.clock(),
+            self.entropy(),
+            config,
+            policy,
+            key_ids,
+        )
+        .expect("the session opens");
+        opened_on(&engine, SESSION_HOST);
+        engine
+    }
+
     /// [`Self::open`] taken only as far as its first dial (`OpenUntil::DialBegun`): nothing is
     /// waited for and the world is not turned, so the handshake is left to the steps the test makes.
     pub(super) fn open_begun(&self, config: CoopConfig) -> EngineHold<SimEngine> {

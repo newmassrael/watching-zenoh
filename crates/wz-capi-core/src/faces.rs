@@ -3373,6 +3373,10 @@ impl KeyIdPlan {
         listen: &[String],
     ) -> Result<Self, wz_session_core::shared_key_ids::KeyIdsRefused> {
         let forms = at_open.forms_under(policy)?;
+        // This engine tells every face each declaration as it is made.
+        if forms.declares_on_use() {
+            return Err(wz_session_core::shared_key_ids::KeyIdsRefused::OnUseNotCarried);
+        }
         at_open.check_limits(limits)?;
         Ok(Self {
             ids: at_open.ids.clone(),

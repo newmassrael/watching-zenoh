@@ -119,6 +119,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("scout-storage", &["core", "pico"]),
     ("config-plan", &["core", "pico"]),
     ("key-wire-forms", &["core", "pico"]),
+    ("keyexpr-declare-on-use", &["core", "pico"]),
     ("shared-key-ids", &["core", "pico", "c"]),
     ("link-settings", &["core", "pico"]),
     ("rx-callback-offload", &["core", "c"]),
@@ -794,7 +795,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "key-wire-form",
         "WZ_POLICY_KEY_WIRE_FORM",
-        &["declared", "shared", "literal"],
+        &["declared", "shared", "literal", "on-use"],
         "declared",
     ),
     (
