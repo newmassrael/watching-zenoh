@@ -2600,6 +2600,21 @@ def build_selection(options: list[str], made: tuple[str, ...] = tuple(FORMS)) ->
     return arches, forms
 
 
+def type_check_selection(words: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """The profiles `--type-check` names, the words before its first option, and the widths and
+    forms its options name, as `build_selection` reads them. A check that names no profile is
+    refused."""
+    names: list[str] = []
+    for word in words:
+        if word.startswith("--"):
+            break
+        names.append(word)
+    if not names:
+        raise Refusal("--type-check names at least one registered profile")
+    arches, forms = build_selection(words[len(names):])
+    return names, arches, forms
+
+
 def measure_selection(options: list[str]) -> list[str]:
     """The widths `--measure`'s options name (`--arch A`, at most once): every width when it is
     not given. Anything else is refused, as `build_selection` refuses it."""
@@ -4724,7 +4739,13 @@ def selftest() -> int:
     bare = type_check_commands(["os-host"], {}, {"door"}, "x86_64-pc-windows-msvc", "split", root)
     expect("an additional library that declares none of the list's features is checked with none",
            "--features" not in next(cmd for what, cmd, _ in bare if what == f"{EXT_CRATE} release"))
-    expect("a type check that names no profile is refused", main(["p", "--type-check", "--arch", "x86"]) == 2)
+    try:
+        type_check_selection(["--arch", "x86"])
+        expect("a type check that names no profile is refused", False)
+    except Refusal:
+        pass
+    expect("a type check reads its profiles up to its first option and the width that option names",
+           type_check_selection(["os-host", "door", "--arch", "x86"]) == (["os-host", "door"], ["x86"], list(FORMS)))
     expect("a native library a check does not build is stood in for for the check's own target",
            all(unbuilt_config("x86_64-pc-windows-msvc", links) in cmd for _, cmd, _ in split for _, links in UNBUILT_LINKS)
            and unbuilt_config("x86_64-pc-windows-msvc", "n") == "target.x86_64-pc-windows-msvc.n.rustc-link-lib = []")
@@ -6261,14 +6282,7 @@ def main(argv: list[str]) -> int:
                     build(out, argv[3], argv[4], arch, form, added, naming, licensing=licensing)
             return 0
         if len(argv) >= 3 and argv[1] == "--type-check":
-            names: list[str] = []
-            for word in argv[2:]:
-                if word.startswith("--"):
-                    break
-                names.append(word)
-            if not names:
-                raise Refusal("--type-check names at least one registered profile")
-            arches, forms = build_selection(argv[2 + len(names):])
+            names, arches, forms = type_check_selection(argv[2:])
             return type_check(names, arches, forms)
         if len(argv) >= 2 and argv[1] == "--measure":
             for arch in measure_selection(argv[2:]):
