@@ -24,7 +24,7 @@ use wz_capi_c::abi::{z_moved_config_t, z_owned_config_t, z_owned_session_t};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::result::{Z_EINVAL, Z_OK};
 use wz_capi_c::session::{z_close, z_open, z_session_loan_mut};
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 const USER: &str = "alice";
 

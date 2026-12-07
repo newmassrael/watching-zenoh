@@ -1666,10 +1666,7 @@ mod tests {
         use wz_session_core::scouting_host::ScoutedHello;
         use wz_session_core::session_zid::SessionZid;
 
-        let endpoint = format!(
-            "tcp/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
         let listed = format!("[\"{endpoint}\"]");
         // SAFETY: the session is a local of the test's, dropped by move.
         let (code, mut peer) = unsafe {
@@ -1781,10 +1778,7 @@ mod tests {
 
         use wz_session_core::credential_identity::canonical_zid;
 
-        let group = format!(
-            "\"239.255.77.36:{}\"",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let group = format!("\"239.255.77.36:{}\"", wz_host_test_support::free_port());
         let peer = |zid: &str, scouts: &str, answers: &str, delay: &str| {
             open_config(
                 stating(&[
@@ -1840,10 +1834,7 @@ mod tests {
     fn two_peers_a_third_tells_of_each_other_connect() {
         use wz_session_core::credential_identity::canonical_zid;
 
-        let hub_at = format!(
-            "tcp/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let hub_at = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
         let peer = |zid: &str, dial: Option<&str>| {
             let listened = format!(
                 "[\"{}\"]",
@@ -1918,11 +1909,8 @@ mod tests {
         timeout_ms: &str,
         check: impl FnOnce(ZResult, Result<SessionHandle, NotOpened>),
     ) {
-        let address = format!("\"{group}:{}\"", wz_runtime_tokio_test_support::free_port());
-        let listen = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let address = format!("\"{group}:{}\"", wz_host_test_support::free_port());
+        let listen = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         // SAFETY: the session is a local of the test's, dropped by move.
         let (code, mut peer) = unsafe {
             open_stating(&[
@@ -2068,10 +2056,7 @@ mod tests {
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
         use std::sync::atomic::Ordering;
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let compression = (
             "transport/unicast/compression/enabled",
             compressed.to_string(),
@@ -2228,8 +2213,8 @@ mod tests {
 
         type Listed = std::sync::Mutex<Vec<[u8; 16]>>;
         let (first, second) = (
-            wz_runtime_tokio_test_support::free_port(),
-            wz_runtime_tokio_test_support::free_port(),
+            wz_host_test_support::free_port(),
+            wz_host_test_support::free_port(),
         );
         let links = ("transport/unicast/max_links", "2".to_owned());
         let quiet = ("scouting/multicast/enabled", "false".to_owned());
@@ -2431,8 +2416,8 @@ mod tests {
         };
 
         let (first, second) = (
-            wz_runtime_tokio_test_support::free_port(),
-            wz_runtime_tokio_test_support::free_port(),
+            wz_host_test_support::free_port(),
+            wz_host_test_support::free_port(),
         );
         let both = format!("[\"tcp/127.0.0.1:{first}\", \"tcp/127.0.0.1:{second}\"]");
         let links = ("transport/unicast/max_links", "2".to_owned());
@@ -2853,10 +2838,7 @@ mod tests {
         };
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let to_peer: &'static Heard = Box::leak(Box::default());
         let to_client: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
@@ -2982,8 +2964,8 @@ mod tests {
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
         let at = |port: u16| format!("[\"tcp/127.0.0.1:{port}\"]");
-        let hub_port = wz_runtime_tokio_test_support::free_port();
-        let leaf_port = wz_runtime_tokio_test_support::free_port();
+        let hub_port = wz_host_test_support::free_port();
+        let leaf_port = wz_host_test_support::free_port();
         let node = |listen: String, connect: Option<String>| {
             let mut entries = vec![
                 ("mode", "\"peer\"".to_owned()),
@@ -3074,10 +3056,7 @@ mod tests {
         };
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
-        let endpoint = format!(
-            "[\"udp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"udp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let heard: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -3184,10 +3163,7 @@ mod tests {
             WZ_CAPI_C_OVERLOAD_REJECT,
         };
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let blocking: &'static Blocking = Box::leak(Box::default());
         let to_plain: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
@@ -3307,10 +3283,7 @@ mod tests {
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
         use crate::limits::wz_capi_c_session_max_message_bytes;
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let heard: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -3495,10 +3468,7 @@ mod tests {
             z_undeclare_transport_events_listener,
         };
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let before: &'static Told = Box::leak(Box::default());
         let late: &'static Told = Box::leak(Box::default());
         let with_history: &'static Told = Box::leak(Box::default());
@@ -3608,10 +3578,7 @@ mod tests {
         };
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
-        let endpoint = format!(
-            "[\"udp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"udp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let heard: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -3663,10 +3630,7 @@ mod tests {
     #[cfg(not(feature = "link-udp"))]
     #[test]
     fn a_build_without_udp_refuses_a_udp_endpoint() {
-        let endpoint = format!(
-            "[\"udp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"udp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         // SAFETY: the session is a local of the test's, dropped by move.
         unsafe {
             let (code, mut client) = open_stating(&[
@@ -3902,7 +3866,7 @@ mod tests {
     #[cfg(all(feature = "peer", not(feature = "transport_ws")))]
     #[test]
     fn a_build_without_ws_refuses_a_ws_endpoint() {
-        let port = wz_runtime_tokio_test_support::free_port();
+        let port = wz_host_test_support::free_port();
         refused_to_listen_and_dial(&format!("[\"ws/127.0.0.1:{port}\"]"));
     }
 
@@ -3933,10 +3897,7 @@ mod tests {
     /// group on where the locator names none.
     #[cfg(feature = "peer")]
     fn group_endpoint() -> String {
-        format!(
-            "udp/239.255.77.14:{}",
-            wz_runtime_tokio_test_support::free_port()
-        )
+        format!("udp/239.255.77.14:{}", wz_host_test_support::free_port())
     }
 
     /// Why a config stating `entries` opens no session, read by opening it again where an open
@@ -3974,10 +3935,7 @@ mod tests {
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
         let group = group_endpoint();
-        let tcp = format!(
-            "tcp/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let tcp = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
         let heard: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -4160,10 +4118,7 @@ mod tests {
             z_undeclare_queryable,
         };
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let dropped: &'static std::sync::atomic::AtomicUsize = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -4418,10 +4373,7 @@ mod tests {
 
         static PEER_ANSWERS: usize = 6;
         static CLIENT_ANSWERS: usize = 11;
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let to_client: &'static Answered = Box::leak(Box::default());
         let to_peer: &'static Answered = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
@@ -4631,10 +4583,7 @@ mod tests {
     fn a_peers_admin_space_lists_the_sessions_it_stands_on() {
         use crate::abi::z_moved_session_t;
 
-        let locator = format!(
-            "tcp/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let locator = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
         let endpoint = format!("[\"{locator}\"]");
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -4688,10 +4637,7 @@ mod tests {
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
         static ANSWERS: usize = 1;
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
             let (code, mut peer) = open_stating(&[
@@ -4749,7 +4695,7 @@ mod tests {
     fn a_session_answers_its_own_transports_under_its_session_space() {
         use crate::abi::z_moved_session_t;
 
-        let port = wz_runtime_tokio_test_support::free_port();
+        let port = wz_host_test_support::free_port();
         let endpoint = format!("[\"tcp/127.0.0.1:{port}\"]");
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -4838,10 +4784,7 @@ mod tests {
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
         let told: &'static SpaceTold = Box::leak(Box::default());
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move;
         // the context is 'static.
         unsafe {
@@ -4948,10 +4891,7 @@ mod tests {
             ("adminspace/permissions/read", "false".to_owned()),
         ];
         for stated in [&refused[..], &[]] {
-            let endpoint = format!(
-                "[\"tcp/127.0.0.1:{}\"]",
-                wz_runtime_tokio_test_support::free_port()
-            );
+            let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
             let answered: &'static Answered = Box::leak(Box::default());
             // SAFETY: every handle is a local of the test's, used on this thread and dropped by
             // move.
@@ -5060,10 +5000,7 @@ mod tests {
         let moved = |key: &mut z_owned_keyexpr_t| {
             (key as *mut z_owned_keyexpr_t).cast::<z_moved_keyexpr_t>()
         };
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let heard: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -5234,10 +5171,7 @@ mod tests {
             z_liveliness_undeclare_token,
         };
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let tokens: &'static Tokens = Box::leak(Box::default());
         let dropped = std::sync::atomic::AtomicUsize::new(0);
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move;
@@ -5445,10 +5379,7 @@ mod tests {
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
         use std::sync::atomic::Ordering::SeqCst;
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let asked: &'static Answered = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -5501,10 +5432,7 @@ mod tests {
             (Some(r#"{ policies: { "interest-answer": "off" } }"#), 0),
             (None, 1),
         ] {
-            let endpoint = format!(
-                "[\"tcp/127.0.0.1:{}\"]",
-                wz_runtime_tokio_test_support::free_port()
-            );
+            let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
             let mut entries = vec![
                 ("mode", "\"peer\"".to_owned()),
                 ("listen/endpoints", endpoint.clone()),
@@ -5577,10 +5505,7 @@ mod tests {
         use crate::liveliness::{z_liveliness_declare_token, z_liveliness_undeclare_token};
         use std::sync::atomic::Ordering::SeqCst;
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move;
         // each get's context is 'static.
         unsafe {
@@ -5673,10 +5598,7 @@ mod tests {
         };
         use std::sync::atomic::Ordering::SeqCst;
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let heard: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move;
         // the closure's context is 'static.
@@ -5781,10 +5703,7 @@ mod tests {
             (None, 1),
             (Some(r#"{ policies: { "local-subscriber": "off" } }"#), 0),
         ] {
-            let endpoint = format!(
-                "[\"tcp/127.0.0.1:{}\"]",
-                wz_runtime_tokio_test_support::free_port()
-            );
+            let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
             let mut entries = vec![
                 ("mode", "\"peer\"".to_owned()),
                 ("listen/endpoints", endpoint),
@@ -5876,10 +5795,7 @@ mod tests {
             },
             Z_OK
         );
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let secs_of = |session: &z_owned_session_t| {
             // SAFETY: a live session of the test's and a local timestamp.
             unsafe {
@@ -5931,10 +5847,7 @@ mod tests {
         };
         use wz_session_core::resource_snapshot::Snapshot;
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let heard: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -6014,10 +5927,7 @@ mod tests {
         let with_dictionary = r#"{ policies: { "key-wire-form": "shared" },
             "key-ids": { dictionary: [ { id: 40, key: "lab/rig" } ] } }"#;
         for (zext, opens) in [(shared, false), (with_dictionary, true)] {
-            let endpoint = format!(
-                "[\"tcp/127.0.0.1:{}\"]",
-                wz_runtime_tokio_test_support::free_port()
-            );
+            let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
             // SAFETY: the session is a local of the test's, dropped by move.
             unsafe {
                 let (code, mut session) = open_stating(&[
@@ -6114,10 +6024,7 @@ mod tests {
             }
         }
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         // SAFETY: every session and group is a local of the test's, dropped by move.
         unsafe {
             let (code, mut peer) = open_stating(&[
@@ -6164,10 +6071,7 @@ mod tests {
         let mut dictionary = tempfile::NamedTempFile::new().expect("a temp file");
         writeln!(dictionary, "alice:secret").expect("the dictionary is written");
         let dictionary = format!("{:?}", dictionary.path().to_str().expect("a UTF-8 path"));
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         // SAFETY: every session is a local of the test's, dropped by move.
         unsafe {
             let (code, mut peer) = open_stating(&[
@@ -6275,10 +6179,7 @@ mod tests {
                 ),
                 (false, true, Z_ENETWORK, "a peer that asks no key"),
             ] {
-                let endpoint = format!(
-                    "[\"tcp/127.0.0.1:{}\"]",
-                    wz_runtime_tokio_test_support::free_port()
-                );
+                let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
                 let mut entries = vec![
                     ("mode", "\"peer\"".to_owned()),
                     ("listen/endpoints", endpoint.clone()),
@@ -6389,10 +6290,7 @@ mod tests {
                 "the client's egress rules",
             ),
         ] {
-            let endpoint = format!(
-                "[\"tcp/127.0.0.1:{}\"]",
-                wz_runtime_tokio_test_support::free_port()
-            );
+            let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
             let denied: &'static Heard = Box::leak(Box::default());
             let free: &'static Heard = Box::leak(Box::default());
             // SAFETY: every handle is a local of the test's, used on this thread and dropped by
@@ -6540,10 +6438,7 @@ mod tests {
                 ("mode", "\"peer\"".to_owned()),
                 (
                     "listen/endpoints",
-                    format!(
-                        "[\"tcp/127.0.0.1:{}\"]",
-                        wz_runtime_tokio_test_support::free_port()
-                    ),
+                    format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port()),
                 ),
             ]
         };
@@ -6604,10 +6499,7 @@ mod tests {
         use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_view_keyexpr_t};
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let heard: &'static Heard = Box::leak(Box::default());
         let stats_of = |session: &z_owned_session_t| {
             // SAFETY: a live session of the test's.
@@ -6741,7 +6633,7 @@ mod tests {
             } else {
                 format!(
                     "[\"{scheme}/127.0.0.1:{}\"]",
-                    wz_runtime_tokio_test_support::free_port()
+                    wz_host_test_support::free_port()
                 )
             };
             // SAFETY: the session is a local of the test's, dropped by move.
@@ -6782,10 +6674,7 @@ mod tests {
         };
         use std::sync::atomic::Ordering::SeqCst;
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let heard: &'static Heard = Box::leak(Box::default());
         let matched: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
@@ -7025,10 +6914,7 @@ mod tests {
             status.matching
         }
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let heard: &'static Heard = Box::leak(Box::default());
         let own_heard: &'static Heard = Box::leak(Box::default());
         let matched: &'static Heard = Box::leak(Box::default());
@@ -7307,10 +7193,7 @@ mod tests {
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
         use std::sync::atomic::Ordering::SeqCst;
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let live: &'static Lengths = Box::leak(Box::default());
         let asked: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
@@ -7566,10 +7449,7 @@ mod tests {
         };
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let history: &'static Lengths = Box::leak(Box::default());
         let detected: &'static Heard = Box::leak(Box::default());
         let matched: &'static Heard = Box::leak(Box::default());
@@ -7816,10 +7696,7 @@ mod tests {
                     ("mode", "\"peer\"".to_owned()),
                     (
                         "listen/endpoints",
-                        format!(
-                            "[\"tcp/127.0.0.1:{}\"]",
-                            wz_runtime_tokio_test_support::free_port()
-                        ),
+                        format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port()),
                     ),
                 ];
                 if stamps {
@@ -7871,10 +7748,7 @@ mod tests {
         let policies = r#"{ policies: { "entity-link-restriction": "on",
             "publisher-admission-retry": "on", "multi-route-atomic-tx": "on",
             "targeted-query": "on" } }"#;
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let heard: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -8042,10 +7916,7 @@ mod tests {
             (None, 1),
             (Some(r#"{ policies: { "local-queryable": "off" } }"#), 0),
         ] {
-            let endpoint = format!(
-                "[\"tcp/127.0.0.1:{}\"]",
-                wz_runtime_tokio_test_support::free_port()
-            );
+            let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
             let mut entries = vec![
                 ("mode", "\"peer\"".to_owned()),
                 ("listen/endpoints", endpoint),
@@ -8180,10 +8051,7 @@ mod tests {
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
         use std::sync::atomic::Ordering::SeqCst;
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let at_client: &'static Stamps = Box::leak(Box::default());
         let at_peer: &'static Stamps = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
@@ -8431,10 +8299,7 @@ mod tests {
             ze_undeclare_querying_subscriber,
         };
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let lengths: &'static Lengths = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -8623,10 +8488,7 @@ mod tests {
         use std::sync::atomic::Ordering::SeqCst;
 
         const CHUNK: usize = 32;
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let heard: &'static HeardShm = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -8789,10 +8651,7 @@ mod tests {
 
         /// Past the default `transport_optimization/message_size_threshold` (3072).
         const LARGE: usize = 4096;
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let heard: &'static HeardShm = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -8950,9 +8809,9 @@ mod tests {
         use crate::abi::{z_owned_subscriber_t, z_view_keyexpr_t};
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
-        let (cert, key) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+        let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
         let (cert, key) = (file_of(&cert), file_of(&key));
-        let port = wz_runtime_tokio_test_support::free_port();
+        let port = wz_host_test_support::free_port();
         let heard: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -9003,11 +8862,11 @@ mod tests {
     fn a_client_that_trusts_another_certificate_does_not_open() {
         use crate::abi::z_moved_session_t;
 
-        let (cert, key) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
-        let (stranger, _) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+        let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
+        let (stranger, _) = wz_host_test_support::localhost_cert_key_pem();
         assert_ne!(cert, stranger, "the fixture makes a certificate of its own");
         let (cert, key, stranger) = (file_of(&cert), file_of(&key), file_of(&stranger));
-        let port = wz_runtime_tokio_test_support::free_port();
+        let port = wz_host_test_support::free_port();
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
             let (code, mut peer) = tls_listener(port, &cert, &key);
@@ -9034,12 +8893,9 @@ mod tests {
     #[cfg(all(feature = "peer", feature = "transport_tls"))]
     #[test]
     fn tls_material_that_makes_no_channel_refuses_the_open() {
-        let (cert, _) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+        let (cert, _) = wz_host_test_support::localhost_cert_key_pem();
         let (cert, key) = (file_of(&cert), file_of("not a private key"));
-        let listen = format!(
-            "[\"tls/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let listen = format!("[\"tls/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let (cert_path, key_path) = (path_value(&cert), path_value(&key));
         let refused = open_config(
             stating(&[
@@ -9070,12 +8926,9 @@ mod tests {
     ))]
     #[test]
     fn a_build_without_tls_refuses_the_tls_material_by_its_keys() {
-        let (cert, key) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+        let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
         let (cert, key) = (file_of(&cert), file_of(&key));
-        let listen = format!(
-            "[\"tls/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let listen = format!("[\"tls/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let (cert_path, key_path) = (path_value(&cert), path_value(&key));
         let refused = open_config(
             stating(&[
@@ -9098,7 +8951,7 @@ mod tests {
     /// `127.0.0.1` presents, and what a dial of that address trusts and checks its name against.
     #[cfg(feature = "transport_quic")]
     fn loopback_identity() -> (tempfile::NamedTempFile, tempfile::NamedTempFile) {
-        let (cert, key) = wz_runtime_tokio_test_support::named_cert_key_pem(&["127.0.0.1"]);
+        let (cert, key) = wz_host_test_support::named_cert_key_pem(&["127.0.0.1"]);
         (file_of(&cert), file_of(&key))
     }
 
@@ -9152,7 +9005,7 @@ mod tests {
         let (cert, key) = loopback_identity();
         let endpoint = format!(
             "quic/127.0.0.1:{}{metadata}",
-            wz_runtime_tokio_test_support::free_port()
+            wz_host_test_support::free_port()
         );
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -9238,10 +9091,7 @@ mod tests {
         let (cert, key) = loopback_identity();
         let mut took = Vec::with_capacity(DIALS);
         for _ in 0..DIALS {
-            let endpoint = format!(
-                "quic/127.0.0.1:{}",
-                wz_runtime_tokio_test_support::free_port()
-            );
+            let endpoint = format!("quic/127.0.0.1:{}", wz_host_test_support::free_port());
             // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
             unsafe {
                 let (code, mut peer) = quic_listener(&endpoint, &cert, &key);
@@ -9272,10 +9122,7 @@ mod tests {
 
         let (cert, key) = loopback_identity();
         let (stranger, _) = loopback_identity();
-        let endpoint = format!(
-            "quic/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("quic/127.0.0.1:{}", wz_host_test_support::free_port());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
             let (code, mut peer) = quic_listener(&endpoint, &cert, &key);
@@ -9304,10 +9151,7 @@ mod tests {
     fn quic_material_that_makes_no_tls_refuses_the_open() {
         let (cert, _) = loopback_identity();
         let key = file_of("not a private key");
-        let listen = format!(
-            "[\"quic/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let listen = format!("[\"quic/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let (cert_path, key_path) = (path_value(&cert), path_value(&key));
         let refused = open_config(
             stating(&[
@@ -9344,7 +9188,7 @@ mod tests {
         let (cert, key) = loopback_identity();
         let listen = format!(
             "[\"quic/127.0.0.1:{}?rel=0\"]",
-            wz_runtime_tokio_test_support::free_port()
+            wz_host_test_support::free_port()
         );
         let (cert_path, key_path) = (path_value(&cert), path_value(&key));
         let refused = open_config(
@@ -9368,10 +9212,7 @@ mod tests {
             "{refused:?}"
         );
 
-        let streamed = format!(
-            "quic/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let streamed = format!("quic/127.0.0.1:{}", wz_host_test_support::free_port());
         // SAFETY: the session is a local of the test's, dropped by move.
         unsafe {
             let (code, mut peer) = quic_listener(&streamed, &cert, &key);
@@ -9396,10 +9237,7 @@ mod tests {
     fn a_build_without_quic_refuses_a_quic_endpoint() {
         use wz_session_core::transport_refusal::{DialRefused, EndpointRefusal, Refusal};
 
-        let endpoint = format!(
-            "[\"quic/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"quic/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let listen = open_config(
             stating(&[
                 ("mode", "\"peer\""),
@@ -9470,10 +9308,7 @@ mod tests {
         use crate::abi::{z_owned_subscriber_t, z_view_keyexpr_t};
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
-        let endpoint = format!(
-            "ws/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("ws/127.0.0.1:{}", wz_host_test_support::free_port());
         let heard: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -9660,7 +9495,7 @@ mod tests {
     fn a_plain_tcp_client_does_not_open_with_a_ws_listener() {
         use crate::abi::z_moved_session_t;
 
-        let port = wz_runtime_tokio_test_support::free_port();
+        let port = wz_host_test_support::free_port();
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
             let (code, mut peer) =

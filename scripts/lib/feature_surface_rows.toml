@@ -689,6 +689,8 @@
 "off_axis wz-ext-pubsub transport-shm" = ""
 "off_axis wz-host-net" = "the host's network facts and the multicast sockets built from them, reached through the tokio runtime's `link-interfaces` and `locator-iface` (which forward here) and by the cooperative host; it is not a surface the analyzer's diagnostic axis probes, and its one feature, `locator-iface`, is run by this crate's own tests on the host's interface table"
 "off_axis wz-host-net locator-iface" = ""
+"off_axis wz-host-test-support" = "a test-support crate: `publish = false`, and the libraries consuming it outside a `dev-dependency` are `wz-runtime-tokio-test-support`, which re-exports it, and that crate's own library consumers, each consumed only by packages with no library target, so no library a Rust consumer could name reaches its gated paths. Held to `TEST_ONLY_REACH` below"
+"off_axis wz-host-test-support tls-fixtures" = ""
 "off_axis wz-link-cause" = "why a link went, read by the engines: its one non-default feature gates the reading of a `std::io::Error` (`LinkCause::of_io_error`), a method a runtime with `std` reads its sockets' failures through; a program meets the kinds through the C ABI's `zext_link_cause_t`, never by this path. Held to `AXIS_REACHABLE` below rather than to this sentence"
 "off_axis wz-link-cause std" = ""
 "off_axis wz-link-lwip" = "an MCU link crate whose consumers are the deploy probes, not an external caller reaching for a path"
@@ -956,7 +958,6 @@
 # here.
 "off_axis wz-runtime-tokio-test-support" = "a test-support crate: `publish = false`, and the one workspace library consuming it outside a `dev-dependency` (`wz-e2e-harness`) is itself consumed only by packages with no library target, so no library a Rust consumer could name reaches its gated paths. NOT \"same reason as the other one\", which is what this row used to say and which the graph refuted. Held to `TEST_ONLY_REACH` below"
 "off_axis wz-runtime-tokio-test-support multicast" = ""
-"off_axis wz-runtime-tokio-test-support tls-fixtures" = ""
 
 # Fixed-memory step S9c -- the Zephyr runtime profile's one feature that gates a
 # public item: `session-slot` takes `pub mod links` (`ZephyrLinks`, the heap

@@ -232,10 +232,7 @@ struct Run {
 /// A listener whose keep-alives go where `lease` says, dialled by [`READERS`] dialers, each
 /// thread of its read blocked for [`BLOCK`] by the first sample it takes.
 fn run(lease: Option<LeaseBesideRead>) -> Run {
-    let endpoint = format!(
-        "[\"tcp/127.0.0.1:{}\"]",
-        wz_runtime_tokio_test_support::free_port()
-    );
+    let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
     let blocked: &'static Blocked = Box::leak(Box::default());
     let mut listening = listener(&endpoint, lease);
     let mut subscriber = subscribe_blocking(&listening, blocked);

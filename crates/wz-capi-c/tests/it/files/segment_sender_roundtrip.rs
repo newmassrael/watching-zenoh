@@ -324,7 +324,7 @@ fn the_put_door_puts_every_piece_in_order_with_one_timestamp() {
     use wz_capi_c::slice::{z_slice_data, z_slice_drop, z_slice_len, z_slice_loan};
     use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber, z_undeclare_subscriber};
     use wz_capi_c::timestamp::{z_timestamp_new, z_timestamp_ntp64_time, z_timestamp_t};
-    use wz_runtime_tokio_test_support::free_port;
+    use wz_host_test_support::free_port;
 
     type Seen = Arc<Mutex<Vec<(Vec<u8>, Option<u64>)>>>;
 

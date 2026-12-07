@@ -5607,7 +5607,7 @@ layer_c0b_job_budget_margin() {
 # Sixteen test files each carried a private copy of a bind-read-DROP probe whose
 # port was handed to something that bound it later. That gap is a TOCTOU race and
 # it redded Layer C1cc on run 32198505957; the fix is a ledger in
-# `wz-runtime-tokio-test-support`, and a fix applied in one place is only a fix
+# `wz-host-test-support`, and a fix applied in one place is only a fix
 # while nothing writes the seventeenth copy. The next person to need a port will
 # copy what they find, so what they find has to be the import.
 #
@@ -5616,13 +5616,13 @@ layer_c0b_job_budget_margin() {
 _runci_free_port_gate() {
     local local_defs
     local_defs="$(git grep -n 'fn free_port' -- 'crates/**/*.rs' \
-        ':!crates/wz-runtime-tokio-test-support/*' || true)"
+        ':!crates/wz-host-test-support/*' || true)"
     if [[ -n "${local_defs}" ]]; then
         echo "  Layer C0g FAIL: a private \`fn free_port\` outside the support crate:" >&2
         echo "${local_defs}" >&2
         echo "  A bind-read-drop probe hands out a port it has stopped holding, which" \
             "is the TOCTOU that redded Layer C1cc on run 32198505957. Use" \
-            "\`wz_runtime_tokio_test_support::free_port\`." >&2
+            "\`wz_host_test_support::free_port\`." >&2
         return 1
     fi
 
@@ -5630,7 +5630,7 @@ _runci_free_port_gate() {
     # none at all. If the support crate's own definition ever disappears, this
     # gate would otherwise pass while nothing implements the thing it protects.
     if ! git grep -q 'pub fn free_port' -- \
-        'crates/wz-runtime-tokio-test-support/src/lib.rs'; then
+        'crates/wz-host-test-support/src/lib.rs'; then
         echo "  Layer C0g FAIL: the shared \`free_port\` is gone, so the arm above" \
             "passes over an empty population -- the green this workspace has been" \
             "burned by" >&2
@@ -5638,7 +5638,8 @@ _runci_free_port_gate() {
     fi
 
     local users
-    users="$(git grep -l 'wz_runtime_tokio_test_support::free_port' -- 'crates/**/*.rs' \
+    # The tokio test-support crate re-exports it, so an import through either name counts.
+    users="$(git grep -l -E 'wz_(host|runtime_tokio)_test_support::free_port' -- 'crates/**/*.rs' \
         | wc -l)"
     echo "  free_port gate: OK (1 definition, ${users} file(s) import it, 0 private copies)"
     return 0

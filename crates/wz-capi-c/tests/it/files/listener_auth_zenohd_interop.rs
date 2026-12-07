@@ -48,7 +48,7 @@ use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::zid::{
     z_closure_zid, z_id_t, z_info_routers_zid, z_moved_closure_zid_t, z_owned_closure_zid_t,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 // The reference router, held to the pinned version (open-debt item 635).
 use wz_codegen_build::zenohd_binary;

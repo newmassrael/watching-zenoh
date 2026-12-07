@@ -251,6 +251,9 @@ members = [
     "wz-rest",
     "wz-runtime-tokio",
     "wz-runtime-tokio-test-support",
+    # The port pickers and TLS certificates of the tests, naming no engine, so a test build of
+    # the cooperative engine reaches them without the tokio test-support crate.
+    "wz-host-test-support",
     # R311mo (Level B) — isolated multicast-only test crate for the tokio
     # Session API. Like the wz-mcu-* crates it CANNOT join the `--workspace`
     # unification (the workspace pulls transport-unicast in from siblings,

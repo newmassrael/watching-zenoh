@@ -588,7 +588,7 @@ mod policy_document_tests {
         z_config_default, z_config_loan_mut, zc_config_from_str, zc_config_insert_json5,
     };
     use crate::session::*;
-    use wz_runtime_tokio_test_support::free_port;
+    use wz_host_test_support::free_port;
     use wz_session_core::policy::SubscriberOverload;
     use wz_session_core::policy_binding::PolicyValue;
 

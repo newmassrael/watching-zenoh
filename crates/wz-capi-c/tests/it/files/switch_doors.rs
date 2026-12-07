@@ -58,7 +58,7 @@ use wz_capi_c::result::{WZ_CAPI_C_E_POLICY_OFF, Z_EINVAL, Z_OK};
 use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_internal_subscriber_check, z_undeclare_subscriber};
 use wz_capi_c::switch_doors::*;
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 use wz_session_core::policy::SessionPolicy;
 
 const KEYEXPR: &str = "wz/switch-doors/demo";

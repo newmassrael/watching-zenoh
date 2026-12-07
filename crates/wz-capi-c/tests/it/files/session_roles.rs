@@ -105,7 +105,7 @@ use wz_capi_c::timestamp::{
 };
 #[cfg(feature = "router-node")]
 use wz_capi_c::zid::z_info_zid;
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 const KEYEXPR: &str = "wz/session-roles/demo";
 

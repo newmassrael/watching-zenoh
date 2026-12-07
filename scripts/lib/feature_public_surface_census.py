@@ -460,6 +460,17 @@ TEST_ONLY_REACH: dict[str, frozenset[str]] = {
     "wz-runtime-tokio-test-support": frozenset(
         {"wz-e2e-harness", "wz-integration-tests", "wz-host-interop-tests"}
     ),
+    # The port pickers and TLS fixtures that left `wz-runtime-tokio-test-support` for a crate
+    # naming no engine; that crate re-exports them through a normal edge, so its closure is
+    # this one's too, and it is a test-only crate the predicate above holds.
+    "wz-host-test-support": frozenset(
+        {
+            "wz-runtime-tokio-test-support",
+            "wz-e2e-harness",
+            "wz-integration-tests",
+            "wz-host-interop-tests",
+        }
+    ),
 }
 
 

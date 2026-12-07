@@ -76,7 +76,7 @@ use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 use wz_capi_c::result::Z_OK;
 use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::string::{z_string_data, z_string_len, z_view_string_loan};
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// The group the members of a leg join.
 const GROUP: &str = "wz/router-node/zenoh-ext/group";

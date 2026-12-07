@@ -861,12 +861,10 @@ wz-capture = { path = "../wz-capture", default-features = false, features = ["re
 # to `z_open` afterwards, and the gap between the two is what took Layer C1cc
 # red on run 32198505957.
 # `tls-fixtures` for the self-signed `localhost` certificate `link_kinds_roundtrip` hands a
-# `tls/` listener by path, the fixture wz-capi-pico's TLS tests use. Without its `sessions`, the
-# fixtures of a session on the tokio engine: no test here builds one, and a dependency that did
-# would hand the library under test the runtime's features its own build does not name.
-wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", default-features = false, features = [
-    "tls-fixtures",
-] }
+# `tls/` listener by path, the fixture wz-capi-pico's TLS tests use. The crate names no engine:
+# no test here builds a session of the tokio engine, and a dependency that did would hand the
+# library under test the runtime's features its own build does not name.
+wz-host-test-support = { path = "../wz-host-test-support", features = ["tls-fixtures"] }
 # The config doors' tests read the document they emit back through the reader, which a build of
 # the cooperative engine does not otherwise turn on. Dev-only; already in the graph.
 wz-open-plan = { path = "../wz-open-plan", features = ["zenoh-config"] }

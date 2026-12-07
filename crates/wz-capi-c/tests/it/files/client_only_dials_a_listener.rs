@@ -47,7 +47,7 @@ use wz_capi_c::sample::{z_keyexpr_as_view_string, z_sample_keyexpr};
 use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::string::{z_string_data, z_string_len, z_view_string_loan};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber, z_undeclare_subscriber};
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 struct SetCtx {
     seen: Arc<Mutex<BTreeSet<String>>>,

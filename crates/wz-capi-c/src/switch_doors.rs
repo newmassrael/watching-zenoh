@@ -1398,7 +1398,7 @@ mod node_tests {
     use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
     use crate::result::{Z_EUNAVAILABLE, Z_OK};
     use crate::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
-    use wz_runtime_tokio_test_support::free_port;
+    use wz_host_test_support::free_port;
 
     /// A router whose south is partitioned by subregions, which a config opens as a node.
     unsafe fn open_node() -> z_owned_session_t {

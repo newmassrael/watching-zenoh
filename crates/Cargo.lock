@@ -3949,12 +3949,12 @@ dependencies = [
  "wz-ext-pubsub",
  "wz-host-net",
  "wz-host-sync",
+ "wz-host-test-support",
  "wz-node-time",
  "wz-open-plan",
  "wz-router-core",
  "wz-runtime-posix",
  "wz-runtime-tokio",
- "wz-runtime-tokio-test-support",
  "wz-session-core",
  "wz-shm-host",
  "wz-tls-rustls",
@@ -4319,6 +4319,16 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "wz-host-test-support"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rcgen",
+ "rustls",
+ "socket2",
 ]
 
 [[package]]
@@ -4707,12 +4717,9 @@ dependencies = [
 name = "wz-runtime-tokio-test-support"
 version = "0.1.0"
 dependencies = [
- "libc",
- "rcgen",
  "sce-rust-runtime",
- "socket2",
  "tokio",
- "tokio-rustls",
+ "wz-host-test-support",
  "wz-runtime-tokio",
 ]
 

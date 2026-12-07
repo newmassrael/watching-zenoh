@@ -25,7 +25,7 @@ use wz_capi_c::abi::{z_moved_config_t, z_owned_config_t, z_owned_session_t};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::result::Z_OK;
 use wz_capi_c::session::{z_close, z_open, z_session_loan_mut};
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// A listening session on `port`, with `entries` (key, json5 value) stated beside its endpoint.
 unsafe fn listen(port: u16, entries: &[(&str, &str)]) -> Opened {

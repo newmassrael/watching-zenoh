@@ -50,7 +50,7 @@ use wz_capi_c::scout::{z_closure_hello, z_scout, z_scout_options_t, Z_WHATAMI_PE
 use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber};
 use wz_capi_c::zid::z_info_zid;
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 use crate::scout_stand_in::Responder;
 

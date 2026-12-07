@@ -37,10 +37,7 @@ pub(crate) unsafe fn open_as(mode: &str) -> z_owned_session_t {
 pub(crate) unsafe fn open_stating(mode: &str, entries: &[(&str, &str)]) -> z_owned_session_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    let listen = format!(
-        "[\"tcp/127.0.0.1:{}\"]",
-        wz_runtime_tokio_test_support::free_port()
-    );
+    let listen = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
     let stated = entries.iter().map(|&(key, value)| (key, value.to_owned()));
     for (key, value) in [
         ("scouting/multicast/enabled", "false".to_owned()),

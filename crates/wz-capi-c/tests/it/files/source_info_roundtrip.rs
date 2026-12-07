@@ -99,7 +99,7 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, ctx: *mut c_voi
     ctx.count.fetch_add(1, Ordering::SeqCst);
 }
 
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 unsafe fn open_listen(port: u16) -> Opened {
     let key = CString::new("listen/endpoints").unwrap();
