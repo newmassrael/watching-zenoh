@@ -2569,11 +2569,7 @@ layer_c0_test_discipline() {
     # docs/deterministic-tests/python-system-layer.tsv declares it with a reason.
     _runci_leg python_selftest_layer_gate.selftest -- python3 scripts/lib/python_selftest_layer_gate.py --selftest
     _runci_leg python_selftest_layer_gate --after python_selftest_layer_gate.selftest -- python3 scripts/lib/python_selftest_layer_gate.py --check
-    # Every Python selftest run twice, the hash seed and the temporary directory changed between
-    # the runs (section 9): two runs that differ are a finding unless a row of
-    # docs/deterministic-tests/python-nondeterministic.tsv names the selftest. About six minutes.
-    _runci_leg python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --selftest
-    _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --check
+    # Every Python selftest run twice (section 9) is Layer C0det, judged once a night.
     # The completeness scoreboard (docs/completeness-scoreboard.md): four criteria by which wz is
     # held to be more complete than zenoh-pico, each a figure read from the gate or the lane that
     # computes it and held to its row of deploy/completeness_ratchet.json. A figure worse than its
@@ -5042,6 +5038,25 @@ layer_c0s_test_lane_discipline() {
     _runci_leg lane_feature_membership_gate --after lane_feature_membership_gate.selftest -- python3 scripts/lib/lane_feature_membership_gate.py
     _runci_leg nondefault_feature_legs_gate.selftest -- python3 scripts/lib/nondefault_feature_legs_gate.py --selftest
     _runci_leg nondefault_feature_legs_gate --after nondefault_feature_legs_gate.selftest -- python3 scripts/lib/nondefault_feature_legs_gate.py --check
+    _runci_legs_close
+}
+
+# ─── Layer C0det — every Python selftest, run twice ─────────────────
+#
+# Each selftest under scripts/ runs twice, the hash seed and the temporary directory changed
+# between the runs (docs/deterministic-tests.md section 9); two runs that differ are a finding
+# unless a row of docs/deterministic-tests/python-nondeterministic.tsv names the selftest.
+#
+# A lane of its own, judged once a night (nightly.yml, `python-determinism`): as two legs of C0
+# it took about 480 s of the 30 minutes of `gate-provenance` (hosted run 47750295603), the job
+# a push cannot let run past 60 minutes with five others beside it. What a push still judges of
+# the class: each selftest runs once, its gate's own leg in C0, and what a selftest may reach
+# (a clock, a process, unseeded randomness) is read from its code by python_selftest_layer_gate,
+# also in C0. Two runs that differ wait for the night.
+layer_c0det_python_selftest_determinism() {
+    _runci_legs_open C0det || return 1
+    _runci_leg python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --selftest
+    _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --check
     _runci_legs_close
 }
 
@@ -30984,6 +30999,7 @@ run_layer B layer_b_verify_codegen || overall=1
 run_layer B2 layer_b2_regen_diff || overall=1
 run_layer Bc layer_bc_c11_freestanding || overall=1
 run_layer C0 layer_c0_test_discipline || overall=1
+run_layer C0det layer_c0det_python_selftest_determinism || overall=1
 run_layer C0mut layer_c0mut_verdict_legs || overall=1
 run_layer Cmut layer_cmut_code_mutation || overall=1
 run_layer C0i layer_c0i_impact_ref_gate || overall=1
