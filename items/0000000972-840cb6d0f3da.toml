@@ -6,3 +6,9 @@ commit = "e82ae5f4237716a8c0cdd06376798d867d3fa390"
 base = "0d6bb9a47f368d4ecf1100632f211009de5ef379"
 machine = "mf977c53d872e"
 at = 1796624791
+
+[return]
+reason = "conflict"
+detail = "crates/wz-zenoh/Cargo.toml crates/wz-zenoh/src/api/session/coop_engine.rs crates/wz-zenoh/src/api/session/coop_engine/links.rs docs/design/tokio-engine-exit.md"
+report = "m6a944ec3ba29:0000000972-840cb6d0f3da/attempt-1.log"
+at = 1796624938
