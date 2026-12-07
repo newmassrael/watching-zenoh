@@ -291,8 +291,8 @@ pub struct SessionReach {
 
 /// The state the engine `E` gives a key the reader honours where the engine, and not the reader,
 /// decides it: the one place such a key is tied to the capability of the engine that applies it
-/// ([`EngineCarries`]). `None` for a key the engine acts on whenever the reader reads it, which is
-/// every key not named here.
+/// ([`EngineCarries`]), here or in [`engine_acts_on`]. `None` for a key the engine acts on
+/// whenever the reader reads it, which is every key not named in either.
 ///
 /// A key whose capability the engine does not carry is [`KeyState::Unmapped`], and listed among
 /// [`OpenPlan::ignored`], so it is never read and then left undone. The keys that shape a multicast
@@ -311,7 +311,7 @@ pub fn engine_key_state<E: EngineBuild>(path: &str) -> Option<KeyState> {
         _ if path.starts_with("scouting/multicast/") => {
             return (!E::CARRIES.scout).then_some(KeyState::Inert)
         }
-        _ => true,
+        _ => engine_acts_on::<E>(path),
     };
     (!carried).then_some(KeyState::Unmapped)
 }
@@ -345,7 +345,7 @@ pub fn key_state<E: EngineBuild>(path: &str, reach: SessionReach) -> Option<KeyS
     } else if honours_config_key(path) {
         // A key whose reader is a capability this build was made without is acted on by a build
         // with it, and not by this one.
-        Some(if config_key_in_build(path) && engine_acts_on::<E>(path) {
+        Some(if config_key_in_build(path) {
             engine_key_state::<E>(path).unwrap_or(KeyState::Mapped)
         } else {
             KeyState::Unmapped
@@ -1758,7 +1758,6 @@ impl OpenPlan {
                     .iter()
                     .filter(|key| {
                         NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON.contains(key)
-                            || !engine_acts_on::<E>(key)
                             || engine_key_state::<E>(key) == Some(KeyState::Unmapped)
                     })
                     .map(|key| String::from(*key)),
@@ -2880,14 +2879,20 @@ mod tests {
         assert!(!nothing.contains(&SCOUT_WAIT));
     }
 
-    /// A key of a link kind's configuration is left to the reader for an engine that carries the
-    /// kind's capability (the CONTROL) and `Unmapped` for one that does not, and a key no
-    /// capability decides is left to the reader for either; that such a key is among the plan's
-    /// ignored keys is `the_close_at_expiry_is_stated_to_the_links_of_an_engine_that_carries_it`'s.
-    /// Turned red by `engine_key_state` answering for a link key whatever the engine.
+    /// Every key of a link kind's configuration an engine capability decides, the socket buffers
+    /// among them, is left to the reader for an engine that carries the capability (the CONTROL)
+    /// and `Unmapped` for one that does not, and a key no capability decides is left to the reader
+    /// for either; that such a key is among the plan's ignored keys is
+    /// `the_close_at_expiry_is_stated_to_the_links_of_an_engine_that_carries_it`'s. Turned red by
+    /// `engine_key_state` answering for a link key whatever the engine, or leaving out the keys
+    /// `engine_acts_on` ties to a capability.
     #[test]
-    fn a_link_kinds_key_is_acted_on_only_by_an_engine_that_carries_it() {
+    fn a_link_kinds_key_is_unmapped_for_an_engine_without_its_capability() {
         for key in [
+            "transport/link/tcp/so_rcvbuf",
+            "transport/link/tcp/so_sndbuf",
+            "transport/link/tls/so_rcvbuf",
+            "transport/link/tls/so_sndbuf",
             "transport/link/tls/close_link_on_expiration",
             "transport/link/unixpipe/file_access_mask",
         ] {
