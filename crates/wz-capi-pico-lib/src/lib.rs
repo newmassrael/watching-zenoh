@@ -23,6 +23,6 @@ extern crate abi;
 #[cfg(panic = "abort")]
 abi::c_library_runtime!();
 
-// The C runtime of an MSVC target, in Visual Studio's place, comes with the ABI crate, which loads it
-// in this build alone (its `os/no_std_host.rs`): `std` links the C runtime itself, whose names
-// that crate's would meet.
+// The C runtime of an MSVC target, in Visual Studio's place, comes with the ABI crate, whose
+// runtime crate loads it in this build alone (`wz-cdylib-runtime`): `std` links the C runtime
+// itself, whose names that crate's would meet.

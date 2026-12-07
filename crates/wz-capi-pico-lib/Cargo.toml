@@ -57,9 +57,9 @@ default = ["abi/default"]
 # Named `abi`, since this artifact's library is `wz_capi_pico` too, the name C programs link.
 abi = { package = "wz-capi-pico", path = "../wz-capi-pico", default-features = false }
 
-# The C runtime of an MSVC target comes with the ABI crate (`wz-capi-pico`, its `os/no_std_host.rs`),
-# which loads it in the build without `std` alone, so this crate and a pinning repository's crate
-# like it name nothing for it.
+# The C runtime of an MSVC target comes with the ABI crate (`wz-capi-pico`, through
+# `wz-cdylib-runtime`), which loads it in the build without `std` alone, so this crate and a
+# pinning repository's crate like it name nothing for it.
 
 [lints]
 workspace = true

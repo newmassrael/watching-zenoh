@@ -1133,84 +1133,15 @@ fn open_keeping(
     open_planned(plan, keeps, shm_clients, lease)
 }
 
-/// What a session finds over the host's sockets for its life, as zenoh's runtime starts it beside
-/// the session's open (`zenoh/src/net/runtime/orchestrator.rs` @
-/// `self.start_scout(listen, autoconnect, addr, ifaces).await?;`): the faces to the nodes its
-/// scouting finds where it autoconnects. Its answer to a Scout is the session's own read's
-/// (`scout-answer`), which the open binds.
+/// What a session finds over the host's sockets for its life, the engine's own
+/// (`wz_capi_coop::scout::scouted`): the faces to the nodes its scouting finds where it
+/// autoconnects, and the start window its open is held for, on this host's sockets and clock.
 #[cfg(feature = "peer")]
 mod scouted {
-    use core::time::Duration;
-    use std::time::Instant;
-
-    use wz_capi_coop::scout::autoconnect::{AutoconnectSockets, Connecting};
-    use wz_capi_port::{ScoutAsk, SessionDrive};
-    use wz_open_plan::open_plan::OpenPlan;
-    use wz_open_plan::scouting_plan::ScoutingPlan;
-    use wz_open_plan::startup_phase::{endpoint_policy, endpoint_schedule, PhaseArm};
+    pub(super) use wz_capi_coop::scout::scouted::{Scouted, ScoutedPlan};
     use wz_session_core::policy::SessionPolicy;
-    use wz_session_core::scouting_host::ScoutedHello;
-    use wz_session_core::WhatAmI;
 
     use super::{host, EngineHold, NotOpened};
-
-    /// How often an open in its start window looks whether what it waits for has been reached.
-    const WINDOW_LOOK: Duration = Duration::from_millis(10);
-
-    /// What of its plan a session's scouting reads once the session is open.
-    pub(super) struct ScoutedPlan {
-        role: WhatAmI,
-        scouting: Option<ScoutingPlan>,
-        /// How long a peer's open waits for its start conditions, where it waits.
-        window: Option<Duration>,
-        /// The rows of the endpoints the peer connects behind its open, each of which its start
-        /// conditions wait for.
-        behind: Vec<usize>,
-        /// How long a router's open is held, whatever it found.
-        router_hold: Option<Duration>,
-        /// How long a face to a node found is given to come up (`transport/unicast/open_timeout`).
-        open_wait: Duration,
-    }
-
-    impl ScoutedPlan {
-        /// A peer that scouts or states endpoints to dial waits up to `scouting/delay` for its
-        /// start conditions, unless `open/return_conditions/connect_scouted` is off, as zenoh's
-        /// does (`zenoh/src/net/runtime/orchestrator.rs` @
-        /// `&& tokio::time::timeout(delay, self.state.start_conditions.notified())`): a node
-        /// reached, and each endpoint it connects in the background
-        /// (`self.spawn_peer_connector(endpoint.clone()).await`) among those reached. A router's
-        /// open is held `scouting/delay` in full, as zenoh's `start_router` ends
-        /// (`tokio::time::sleep(delay).await;`).
-        pub(super) fn of(plan: &OpenPlan) -> Self {
-            let waits =
-                plan.role == WhatAmI::Peer && (plan.scouting.is_some() || !plan.connect.is_empty());
-            let behind = plan
-                .connect
-                .iter()
-                .enumerate()
-                .filter(|(_, endpoint)| {
-                    let policy = endpoint_policy(plan.dial.policy, endpoint);
-                    let schedule = endpoint_schedule(plan.dial.schedule, endpoint);
-                    policy.arm(schedule) == PhaseArm::RetryInBackground
-                })
-                .map(|(row, _)| row)
-                .collect();
-            Self {
-                role: plan.role,
-                scouting: plan.scouting.clone(),
-                window: plan.dial.start_window.filter(|_| waits),
-                behind,
-                router_hold: (plan.role == WhatAmI::Router).then_some(plan.dial.router_hold),
-                open_wait: plan.dial.open_timeout,
-            }
-        }
-    }
-
-    /// The thread a session connects on, holding the session's engine until it is dropped or the
-    /// session is closed.
-    pub(super) struct Scouted {
-        _connecting: Option<Connecting>,
-    }
 
     /// Start what `plan` states for the session `engine` holds, under `policy`, and hold the
     /// open for its window. A thread the system refuses fails the open, as zenoh's open fails on a
@@ -1220,75 +1151,12 @@ mod scouted {
         policy: &SessionPolicy,
         engine: &EngineHold,
     ) -> Result<Scouted, NotOpened> {
-        let connecting = match plan.scouting {
-            Some(scouting) => connecting(scouting, plan.role, policy, plan.open_wait, engine)?,
-            None => None,
-        };
-        match (plan.router_hold, plan.window) {
-            (Some(hold), _) => std::thread::sleep(hold),
-            (None, Some(window)) => {
-                let deadline = Instant::now() + window;
-                while !started(&plan.behind, engine) && Instant::now() < deadline {
-                    std::thread::sleep(WINDOW_LOOK);
-                }
-            }
-            (None, None) => {}
-        }
-        Ok(Scouted {
-            _connecting: connecting,
-        })
-    }
-
-    /// Whether the start conditions of a peer's open are met: zenoh's are told only as a node's
-    /// face comes up, a connector of an endpoint behind the open ending with it
-    /// (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `if peer_connectors.iter().all(|pc| pc.terminated) {`), so a node is reached and every
-    /// endpoint `behind` is among those reached.
-    fn started(behind: &[usize], engine: &EngineHold) -> bool {
-        engine.faces_up() > 0 && behind.iter().all(|row| engine.endpoint_up(*row))
-    }
-
-    /// The faces to the nodes the scouting finds that its autoconnect admits, for a node that
-    /// looks for anyone: a client's scouting looks only for the first node to open to (its
-    /// lookup).
-    fn connecting(
-        scouting: ScoutingPlan,
-        role: WhatAmI,
-        policy: &SessionPolicy,
-        open_wait: Duration,
-        engine: &EngineHold,
-    ) -> Result<Option<Connecting>, NotOpened> {
-        if role == WhatAmI::Client || !scouting.scouts() {
-            return Ok(None);
-        }
-        // Each Scout names no asker, as zenoh's autoconnect's do.
-        let ask = ScoutAsk::under(
-            (scouting.group, scouting.port),
-            scouting.what(),
-            None,
-            u64::MAX,
-            policy,
-        );
-        let sockets = AutoconnectSockets {
-            interface: scouting.interface.clone(),
-            ttl: scouting.ttl,
-            loopback: policy.multicast_loopback(),
-        };
-        let own = SessionDrive::zid(&**engine);
-        let admit = move |hello: &ScoutedHello| {
-            hello
-                .whatami
-                .is_some_and(|whatami| scouting.admits(&own, hello.zid.as_slice(), whatami))
-        };
-        Connecting::start::<host::Multicast, _, _, _, _>(
+        wz_capi_coop::scout::scouted::start::<host::Multicast, _, _, _, _>(
             host::clock(),
-            ask,
-            sockets,
-            admit,
-            open_wait,
-            engine.clone(),
+            plan,
+            policy,
+            engine,
         )
-        .map(Some)
         .map_err(|_| NotOpened::Scouting)
     }
 }
@@ -1355,6 +1223,8 @@ fn open_planned(
         // zenoh-c's peer ends what it sends a new peer with the initial interest's Final.
         initial_interest: true,
         reply_keys: ReplyKeyDialect::Zenoh,
+        // zenoh's wire, where zenoh and zenoh-pico write an act apart.
+        wire_dialect: wz_session_core::wire_dialect::WireDialect::Zenoh,
         // zenoh's session tells its own liveliness subscribers its own tokens and answers its own
         // liveliness gets with them, as the tokio engine's open states it; a build without the
         // liveliness plane has no token to tell.
@@ -8196,6 +8066,221 @@ mod tests {
             );
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// The switch doors' statements on a session opened as a router, which this engine opens as a
+    /// node whatever its south (`OpenPlan::node_role`): the session routes between its own
+    /// faces, so a stated set of links or a stated target is carried as on any session, where the
+    /// tokio engine's node refuses each (`switch_doors::node_tests`). The session states the two
+    /// policies on, and the bodies are handed statements those policies admitted. The
+    /// all-or-none form and a retry are left out: whether a build carries them is its face
+    /// places' (`wz_capi_coop::CARRIES_ATOMIC_TX`, `CARRIES_ADMISSION_RETRY`), not the
+    /// router's. Turned red by a router session that refuses a stated link or target, or
+    /// declares nothing for one.
+    #[cfg(all(feature = "router-node", feature = "switch-doors"))]
+    #[test]
+    fn a_router_session_carries_a_call_that_states_links_or_a_target() {
+        use crate::abi::{
+            z_moved_liveliness_token_t, z_moved_publisher_t, z_moved_querier_t,
+            z_moved_queryable_t, z_moved_session_t, z_moved_subscriber_t,
+            z_owned_liveliness_token_t, z_owned_publisher_t, z_owned_querier_t,
+            z_owned_queryable_t, z_owned_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::statement::{PublishStatement, QueryStatement};
+        use wz_session_core::link_restriction::LinkRestriction;
+        use wz_session_core::session_zid::SessionZid;
+
+        let listen = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        // The session's own policies, which the engine reads again of each call the doors
+        // admitted.
+        let policies =
+            r#"{ policies: { "entity-link-restriction": "on", "targeted-query": "on" } }"#;
+        let one_link = LinkRestriction::only([1]).expect("one slot");
+        let links = PublishStatement {
+            links: one_link,
+            ..PublishStatement::default()
+        };
+        let target = QueryStatement {
+            links: LinkRestriction::Any,
+            target_peer: Some(SessionZid::from([0x01])),
+        };
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move;
+        // each moved closure is a gravestone, which a declaration takes as no callback.
+        unsafe {
+            let (code, mut session) = open_stating(&[
+                ("mode", "\"router\"".to_owned()),
+                ("listen/endpoints", listen.clone()),
+                ("zext", policies.to_owned()),
+            ]);
+            if code != Z_OK {
+                let batch = wz_session_core::limits::SessionLimits::defaults()
+                    .pico_unicast_batch_bytes()
+                    .to_string();
+                let why = open_config(
+                    stating(&[
+                        ("mode", "\"router\""),
+                        ("listen/endpoints", &listen),
+                        ("zext", policies),
+                        ("scouting/multicast/enabled", "false"),
+                        ("transport/link/tx/batch_size", &batch),
+                    ]),
+                    NO_SHM_CLIENTS,
+                )
+                .err();
+                panic!("the router did not open ({code}): {why:?}");
+            }
+            let key = CString::new("wz/coop/switch/router").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let loaned = z_session_loan(&session);
+
+            let mut payload = payload_of(3);
+            assert_eq!(
+                crate::put::put_stated(
+                    loaned,
+                    ke,
+                    (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                        .cast::<crate::abi::z_moved_bytes_t>(),
+                    std::ptr::null_mut(),
+                    Ok(links)
+                ),
+                Z_OK,
+                "a put that states a link"
+            );
+            assert_eq!(
+                crate::put::delete_stated(loaned, ke, std::ptr::null_mut(), Ok(links)),
+                Z_OK,
+                "a delete that states a link"
+            );
+
+            let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+            assert_eq!(
+                crate::publisher::declare_publisher_stated(
+                    loaned,
+                    &mut publisher,
+                    ke,
+                    std::ptr::null_mut(),
+                    Ok(links)
+                ),
+                Z_OK,
+                "a publisher that states a link"
+            );
+            assert!(crate::publisher::z_internal_publisher_check(&publisher));
+            assert_eq!(
+                crate::publisher::z_undeclare_publisher(
+                    (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
+                ),
+                Z_OK
+            );
+
+            let mut querier: z_owned_querier_t = std::mem::zeroed();
+            assert_eq!(
+                crate::querier::declare_querier_stated(
+                    loaned,
+                    &mut querier,
+                    ke,
+                    std::ptr::null_mut(),
+                    Ok(target)
+                ),
+                Z_OK,
+                "a querier that states a target"
+            );
+            assert!(crate::querier::z_internal_querier_check(&querier));
+            assert_eq!(
+                crate::querier::z_undeclare_querier(
+                    (&mut querier as *mut z_owned_querier_t).cast::<z_moved_querier_t>()
+                ),
+                Z_OK
+            );
+
+            let mut sample: crate::abi::z_moved_closure_sample_t = std::mem::zeroed();
+            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                crate::sub::declare_subscriber_on(
+                    loaned,
+                    &mut subscriber,
+                    ke,
+                    &mut sample,
+                    std::ptr::null_mut(),
+                    Ok(one_link)
+                ),
+                Z_OK,
+                "a subscriber that states a link"
+            );
+            assert!(crate::sub::z_internal_subscriber_check(&subscriber));
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut subscriber as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+
+            let mut handler: crate::abi::z_moved_closure_query_t = std::mem::zeroed();
+            let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+            assert_eq!(
+                crate::query::declare_queryable_on(
+                    loaned,
+                    &mut queryable,
+                    ke,
+                    &mut handler,
+                    std::ptr::null_mut(),
+                    Ok(one_link)
+                ),
+                Z_OK,
+                "a queryable that states a link"
+            );
+            assert!(crate::query::z_internal_queryable_check(&queryable));
+            assert_eq!(
+                crate::query::z_undeclare_queryable(
+                    (&mut queryable as *mut z_owned_queryable_t).cast::<z_moved_queryable_t>()
+                ),
+                Z_OK
+            );
+
+            let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+            assert_eq!(
+                crate::liveliness::declare_token_on(loaned, &mut token, ke, Ok(one_link)),
+                Z_OK,
+                "a token that states a link"
+            );
+            assert!(crate::liveliness::z_internal_liveliness_token_check(&token));
+            assert_eq!(
+                crate::liveliness::z_liveliness_undeclare_token(
+                    (&mut token as *mut z_owned_liveliness_token_t)
+                        .cast::<z_moved_liveliness_token_t>()
+                ),
+                Z_OK
+            );
+
+            let mut live: crate::abi::z_moved_closure_sample_t = std::mem::zeroed();
+            let mut watcher: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                crate::liveliness::declare_subscriber_on(
+                    loaned,
+                    &mut watcher,
+                    ke,
+                    &mut live,
+                    std::ptr::null_mut(),
+                    Ok(one_link)
+                ),
+                Z_OK,
+                "a liveliness subscriber that states a link"
+            );
+            assert!(crate::sub::z_internal_subscriber_check(&watcher));
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut watcher as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+
+            z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
     }
 

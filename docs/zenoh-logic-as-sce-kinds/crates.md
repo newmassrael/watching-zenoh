@@ -37,6 +37,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-capi-replay` | excluded: analyzer | The C ABI of capture replay; follows `wz-replay`. |
 | `wz-capture` | excluded: analyzer | The analyzer (pcap reading, dissection, flow verdicts); its place in the migration is the open point of section 8. |
 | `wz-cdylib-build` | excluded: build | Build-script helper that links the C ABI libraries. |
+| `wz-cdylib-runtime` | S7 | |
 | `wz-codecs` | S9 | |
 | `wz-command-seal` | S6 | |
 | `wz-codecs-test-support` | excluded: test | Helpers for the generated codecs' tests. |
@@ -81,6 +82,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-platform` | S7 | |
 | `wz-plugin-abi` | S10 | |
 | `wz-plugin-example` | excluded: example | An example plugin of the plugin ABI. |
+| `wz-quic` | S9 | |
 | `wz-replay` | excluded: analyzer | Capture replay; its place in the migration follows `wz-capture`. |
 | `wz-rest` | S10 | |
 | `wz-router-core` | S4, S5, S10 | |
@@ -102,6 +104,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-spi-scb` | S9 | |
 | `wz-statechart-bridge` | S9 | |
 | `wz-storage` | S6 | |
+| `wz-storage-host` | S6 | |
 | `wz-switchboard-codegen` | S10 | |
 | `wz-switchboard-example` | excluded: example | An example of the switchboard. |
 | `wz-switchboard-schema` | S10 | |

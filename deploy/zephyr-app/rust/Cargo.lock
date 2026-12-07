@@ -856,7 +856,6 @@ dependencies = [
  "wz-capi-port",
  "wz-codecs",
  "wz-conformance-build",
- "wz-msvc-runtime",
  "wz-platform",
  "wz-session-core",
 ]
@@ -876,6 +875,10 @@ dependencies = [
  "sce-forge-runtime",
  "sce-portable-bytes",
 ]
+
+[[package]]
+name = "wz-codegen-build"
+version = "0.1.0"
 
 [[package]]
 name = "wz-conformance-build"
@@ -936,10 +939,6 @@ dependencies = [
  "wz-session-core",
  "wz-session-wire-fixtures",
 ]
-
-[[package]]
-name = "wz-msvc-runtime"
-version = "0.1.0"
 
 [[package]]
 name = "wz-node-time"
@@ -1019,6 +1018,7 @@ dependencies = [
  "sce-rust-runtime",
  "tokio",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-ext-pubsub",
  "wz-link-cause",
  "wz-node-time",

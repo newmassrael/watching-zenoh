@@ -5274,7 +5274,7 @@ async fn run_peer_until(
             // set; e.g. storage_manager under `storage-backend`). Empty without the
             // feature so the answerer's `plugins` param stays signature-stable.
             #[cfg(feature = "adminspace-plugins-handlers")]
-            let plugins = wz::runtime_tokio::compiled_plugins(&version);
+            let plugins = wz::runtime_tokio::compiled_plugins();
             #[cfg(not(feature = "adminspace-plugins-handlers"))]
             let plugins: Vec<wz::runtime_tokio::adminspace::AdminPlugin> = Vec::new();
             // R311y473 — the LIVE held-face enumeration, replacing the empty slice
@@ -7340,7 +7340,7 @@ async fn run_router_hat_until(
             };
             // R311y237 — the router node's compiled-in plugin registry.
             #[cfg(feature = "adminspace-plugins-handlers")]
-            let plugins = wz::runtime_tokio::compiled_plugins(&version);
+            let plugins = wz::runtime_tokio::compiled_plugins();
             #[cfg(not(feature = "adminspace-plugins-handlers"))]
             let plugins: Vec<wz::runtime_tokio::adminspace::AdminPlugin> = Vec::new();
             // R2636 (open-debt item 748) — the router's `sessions[]` transport
@@ -8694,8 +8694,8 @@ fn admin_metadata_json_of(
 /// route this host through `Session::declare_adminspace_with_permissions_source`,
 /// or give the run-mode its own flag plus config — and this is the second. The
 /// first would have to widen the library declare to accept a DYNAMIC plugin
-/// registry, because this host's answer is `compiled_plugins_dyn(&version,
-/// storage_started)` plus the dlopen'd records; that is a library change made for
+/// registry, because this host's answer is `compiled_plugins_dyn(storage_started)`
+/// plus the dlopen'd records; that is a library change made for
 /// one caller, where `--no-admin-read` is already one spelling meaning one thing
 /// across `--peer` and `--router-hat`.
 ///
@@ -9174,7 +9174,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
     // say the host has no volumes, which is a different claim from "no storages".
     // Refreshed at exactly the site `storage_started` is, so the sub-tree and the
     // Started bit can never disagree about which moment they describe.
-    let storage_leaves = Arc::new(std::sync::Mutex::new(manager.admin_status_leaves(&version)));
+    let storage_leaves = Arc::new(std::sync::Mutex::new(manager.admin_status_leaves()));
     // The intent stash the config-write handler fills, drained + applied in the
     // dispatch closure. A std `Mutex` (Send + Sync), NOT the wz `sync::Mutex` aliased
     // at the top of this module — the buffer crosses the Send+'static handler boundary.
@@ -9263,15 +9263,14 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
 
         // ── admin GET queryable (Send+'static: captures storage_started + Strings) ──
         // Mirrors run_peer's --config-queryable handler (runner.rs answer path) but
-        // swaps compiled_plugins -> compiled_plugins_dyn(&version, storage_started) so
+        // swaps compiled_plugins -> compiled_plugins_dyn(storage_started) so
         // the plugins leg reports Started iff a storage is live.
         let get_started = storage_started.clone();
         // R311y828 — the sub-tree snapshot, cloned per declare like the flag above.
         let get_leaves = storage_leaves.clone();
         // R2645 — no `get_zid`: the ctx this host used to build by hand is now the
         // library's, and it derives the zid from the session's own params.
-        let get_version = version.clone();
-        // Cloned per-declare like `get_version`: the closure is `Send + 'static`,
+        // Cloned per-declare: the closure is `Send + 'static`,
         // so it owns a handle rather than borrowing. R2820 — a handle to the
         // LIVE records, re-read per GET, since a config write changes them.
         let get_plugin_records = plugin_records.clone();
@@ -9296,7 +9295,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
         //
         // ⚠ The key is unchanged: the seam derives `admin_queryable_key(zid, whatami)`,
         // which is the same function that built `queryable_key` above.
-        let get_version_arg = get_version.clone();
+        let get_version_arg = version.clone();
         let get_stats = node_stats.clone();
         let _admin_queryable: Option<Queryable> = match session.declare_adminspace_with_live_inputs(
             get_version_arg,
@@ -9305,7 +9304,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                 // The DYNAMIC registry: storage_manager is Started when a storage is
                 // live (!manager.is_empty(), reflected into storage_started), Loaded
                 // otherwise. This is what binds the witness to REAL add_storage.
-                let mut plugins = compiled_plugins_dyn(&get_version, get_started.load(Relaxed));
+                let mut plugins = compiled_plugins_dyn(get_started.load(Relaxed));
                 // R311y828 — and the subsystem's OWN admin sub-tree, which is what
                 // makes `storage_manager` introspectable rather than merely listed.
                 // Matched by id rather than by index: the registry gains entries
@@ -9321,7 +9320,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                 // R311y492 — the dlopen'd plugins join the SAME slice as the
                 // statically composed subsystems, which is the whole point: one
                 // admin surface, and the only difference visible on the wire is
-                // the `path` field (a real `.so` vs `"__static__"`).
+                // the `path` field (a real `.so` vs `"__static_lib__"`).
                 plugins.extend(
                     get_plugin_records
                         .lock()
@@ -9464,7 +9463,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
             storage_started.store(!manager.is_empty(), Relaxed);
             *storage_leaves
                 .lock()
-                .expect("storage admin leaves poisoned") = manager.admin_status_leaves(&version);
+                .expect("storage admin leaves poisoned") = manager.admin_status_leaves();
         }
 
         // ── the per-iteration dispatch closure ──
@@ -9479,11 +9478,10 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
         let session_for_dispatch = session.clone();
         let dispatch_pending = pending.clone();
         let dispatch_started = storage_started.clone();
-        // R311y828 — the sub-tree snapshot, refreshed next to the flag below, and
-        // the version it stamps. Cloned per iteration like every other capture here
-        // rather than borrowed, so the closure's captures stay uniform.
+        // R311y828 — the sub-tree snapshot, refreshed next to the flag below.
+        // Cloned per iteration like every other capture here rather than
+        // borrowed, so the closure's captures stay uniform.
         let dispatch_leaves = storage_leaves.clone();
-        let dispatch_version = version.clone();
         let dispatch_zid = node_zid;
         // The operator-chosen host volume every AddStorage is mapped onto (Copy).
         let dispatch_volume_id = hosted_volume_id;
@@ -9782,8 +9780,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
             // pre-add snapshot (or the reverse after a `storage-del`).
             *dispatch_leaves
                 .lock()
-                .expect("storage admin leaves poisoned") =
-                manager.admin_status_leaves(&dispatch_version);
+                .expect("storage admin leaves poisoned") = manager.admin_status_leaves();
         };
 
         // Drive this client session to terminal (it ends when the pico one-shot
