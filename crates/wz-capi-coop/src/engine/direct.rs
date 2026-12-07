@@ -3510,6 +3510,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Sen
     }
 }
 
+/// Whether the dial role's life settled with no link of its own
+/// (`UnicastLink::open_settled`): past its open's first walk, where the session goes on without
+/// it, or standing by because another face holds its node, which a link the open's port took from
+/// that node makes so before the dial's handshake ends. What an open that listens returns at,
+/// whether the open's own look or a read's came to it; a link up is returned at once it stands
+/// (`CoopEngine::carry_look`).
+#[cfg(feature = "listen")]
+fn settled_without_link(life: &wz_session_core::link_life::UnicastLink) -> bool {
+    life.open_settled() && life.phase() != LinkPhase::Up
+}
+
 /// What each step of the pump of the row `read` reads is handed: `None` while no pump is written.
 #[inline(always)]
 fn records_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
@@ -5621,6 +5632,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .then_some(now_us);
             self.after_look(face, looked, between)
                 .map_err(|why| dial_refusal(why, partial))?;
+            // A walk the open's own look ended, every endpoint refused at its dial, is looked at
+            // again by no read: the face is due no more and has no link to bring input.
+            #[cfg(feature = "listen")]
+            if session
+                .faces
+                .get(face.at())
+                .is_some_and(|place| settled_without_link(&place.row.life))
+            {
+                self.dial_opened.store(true, Ordering::Release);
+            }
             // A placing the open's look owed is made by the read's next look, at once.
             #[cfg(feature = "threads")]
             if face.places_first.load(Ordering::Relaxed) {
@@ -9183,17 +9204,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "router")]
             up: core::cell::Cell::new(Self::link_up(core, face)),
         };
-        // Whether the dial role's life settled with no link of its own
-        // (`UnicastLink::open_settled`): past its open's first walk, where the session goes on
-        // without it, or standing by because another face holds its node, which a link the open's
-        // port took from that node makes so before the dial's handshake ends. What an open that
-        // listens returns at; a link up is returned at once it stands (`Self::carry_look`).
         #[cfg(feature = "listen")]
         let settled = dials
-            && core.session.faces.get(face.at()).is_some_and(|place| {
-                let life = &place.row.life;
-                life.open_settled() && life.phase() != LinkPhase::Up
-            });
+            && core
+                .session
+                .faces
+                .get(face.at())
+                .is_some_and(|place| settled_without_link(&place.row.life));
         // A placing this look owed is made by the next, at once, after the life's own time the look
         // armed (`Self::owe_placing`).
         #[cfg(feature = "threads")]
