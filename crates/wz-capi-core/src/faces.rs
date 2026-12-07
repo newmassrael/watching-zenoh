@@ -15180,12 +15180,13 @@ mod send_deferral_tests {
         match kind {
             0 => EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_sample: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
             },
             1 => EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(|_, _, _| {}),
+                sink: QueryableSink::shared(|_, _| {}),
             },
             2 => EntityOrder::Token,
             _ => EntityOrder::LivelinessSubscriber {
@@ -15206,7 +15207,7 @@ mod send_deferral_tests {
     ))]
     #[tokio::test]
     async fn a_limited_entity_of_each_kind_is_put_on_the_group_its_set_names() {
-        use wz_capi_port::SessionEngine;
+        use wz_capi_port::SessionApi;
         let mut up = face_and_group_under(
             &prompt_group(2_048),
             wz_session_core::policy::SessionPolicy::of_original(
@@ -15259,7 +15260,7 @@ mod send_deferral_tests {
     ))]
     #[tokio::test]
     async fn a_group_that_comes_up_is_given_the_entities_its_slot_is_named_by() {
-        use wz_capi_port::SessionEngine;
+        use wz_capi_port::SessionApi;
         use wz_runtime_tokio::multicast_glue::{McastGroupMembership, MulticastTxTap};
         let face = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
         let shared = SharedSession::new(
@@ -15342,6 +15343,7 @@ mod send_deferral_tests {
             let reach = QueryReach {
                 links,
                 target_peer: None,
+                matching: None,
             };
             up.shared.fan_query(Locality::Remote, reach, None, |leg| {
                 match leg {
