@@ -621,8 +621,8 @@ mod tests {
         assert_eq!(PLAIN.counts(), (1, 1), "given back once, whole");
     }
 
-    /// An arena after an image of a memory said zero lends as the memory gave it, and the image's
-    /// state is not written either. Turned red by an arena over the tail as memory not said zero
+    /// An arena after an image of a memory said zero lends its tables' cells as the memory gave
+    /// them, writing a table's record alone, and the image's state is not written either. Turned red by an arena over the tail as memory not said zero
     /// (`Arena::over`), whose tables are written as they are lent.
     #[cfg(not(wz_on_use))]
     #[test]
@@ -645,9 +645,12 @@ mod tests {
         let _cells = lend.byte_cells(1024, 3);
         lend.finish().expect("the arena holds the table");
         assert!(arena.high_water() > 3 * 1024, "the table was lent");
+        let record = wz_session_core::byte_cells::LentByteCells::RECORD_BYTES;
         assert!(
-            tail_bytes(at, 4096).iter().all(|byte| *byte == MARK),
-            "the lend wrote the table"
+            tail_bytes(at, 4096)[record..]
+                .iter()
+                .all(|byte| *byte == MARK),
+            "the lend wrote the table's cells"
         );
         drop((taken, arena, hold));
         assert_eq!(SAID_ZERO.counts(), (1, 1));
