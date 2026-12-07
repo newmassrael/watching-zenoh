@@ -147,7 +147,8 @@ pub trait PlaceLender {
 
 /// An engine that keeps, in memory its session reserved at its open, the ring its advanced
 /// publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES`): one span of bytes, zeroed at
-/// the open, lent to one caller at a time under a lock of its own, so a cache's put copies its
+/// the open and starting on an arena span's alignment (`wz_session_core::bounded::ARENA_ALIGN`),
+/// lent to one caller at a time under a lock of its own, so a cache's put copies its
 /// sample into the session's memory and takes none of its own
 /// ([`crate::SessionApi::cache_bytes`]). The engine reads none of what the caches write there.
 pub trait CacheBytes {

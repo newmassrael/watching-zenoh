@@ -1933,7 +1933,7 @@ fn a_lent_hold_back_is_refused_misaligned_or_short() {
 #[cfg(feature = "engine-host")]
 #[test]
 fn a_hold_back_span_is_its_ring_then_the_queue_that_ring_needs() {
-    use crate::advanced_cache::ring::most_records;
+    use crate::advanced_subscriber::ring::most_records;
     fn laid_out(span: NonNull<[u8]>) -> Carved {
         let carved = carve(span);
         let records = most_records(carved.ring.len());
@@ -1961,7 +1961,8 @@ fn a_hold_back_span_is_its_ring_then_the_queue_that_ring_needs() {
         let carved = laid_out(span_of(&mut words, bytes));
         assert!(
             carved.ring.len()
-                >= crate::advanced_cache::lent_span_bytes(samples, sample_bytes).expect("a ring"),
+                >= crate::advanced_subscriber::ring::span_for(samples, sample_bytes)
+                    .expect("a ring"),
             "the ring of {samples} samples of {sample_bytes} bytes"
         );
     }

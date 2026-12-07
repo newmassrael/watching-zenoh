@@ -26,9 +26,8 @@ use wz_session_core::sample::{timestamp_strictly_newer, TimestampHint};
 use wz_session_core::sample::{EntityGlobalId, Sample, TimestampZid};
 use wz_session_core::sink::SampleRef;
 
-use crate::advanced_cache::ring::sn_follows;
 #[cfg(feature = "advanced-recovery")]
-use crate::advanced_cache::ring::{Chain, Order, RecordRing};
+use super::ring::{Chain, Order, RecordRing};
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_cache::Overflow;
 #[cfg(feature = "advanced-recovery")]
@@ -48,6 +47,16 @@ pub use sources::SourceTag;
 #[cfg(feature = "advanced-recovery")]
 use sources::Met;
 use sources::Sources;
+
+/// Whether a source's sequence number `later` comes after `earlier`: ahead of it by at most half
+/// the ring of a `u32`, as zenoh orders a source's numbers (`zenoh-ext/src/utils.rs` @
+/// `sub if sub <= SourceSn::MAX / 2 => cmp::Ordering::Greater,`) and zenoh-pico compares them
+/// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+/// `int64_t diff = _z_seqnumber_diff(*source_sn, next_sn);`): a source's count goes on past
+/// `u32::MAX`, and a number 2^31 or more ahead reads as behind.
+pub(crate) const fn sn_follows(earlier: u32, later: u32) -> bool {
+    wz_session_core::sn::wire::precedes(u32::MAX as u64, earlier as u64, later as u64)
+}
 
 /// How many numbers of a source lie between `last` and `sn`, which comes after it
 /// ([`sn_follows`]): the size of the hole between them, counted across `u32::MAX`.
@@ -907,7 +916,7 @@ const fn kept_outs(records: usize) -> Option<usize> {
 const fn staging_bytes(ring: usize) -> Option<usize> {
     #[cfg(feature = "engine-host")]
     {
-        let records = crate::advanced_cache::ring::most_records(ring);
+        let records = super::ring::most_records(ring);
         match kept_outs(records) {
             Some(outs) => outs.checked_mul(core::mem::size_of::<Option<KeptOut>>()),
             None => None,
@@ -947,7 +956,7 @@ const _: () = assert!(
 );
 
 /// The bytes the samples a subscriber's sources hold back lie in when its host lends none, as the
-/// records of one ring (`advanced_cache::ring`) sized at build
+/// records of one ring (`advanced_subscriber::ring`) sized at build
 /// (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), with its staging's queue after it ([`carve`]), kept
 /// with the subscriber, so holding a sample takes no memory. Zeroed, it is an empty ring.
 #[cfg(feature = "advanced-recovery")]
@@ -1012,7 +1021,7 @@ fn carve(span: NonNull<[u8]>) -> Carved {
     #[cfg(feature = "engine-host")]
     let (records, kept) = {
         let (records, outs) = if fits(0) {
-            let records = crate::advanced_cache::ring::most_records(ring);
+            let records = super::ring::most_records(ring);
             (records, kept_outs(records).unwrap_or(0))
         } else {
             (0, 0)
@@ -1082,10 +1091,7 @@ pub const HOLD_BACK_ALIGN: usize = SPAN_ALIGN;
 /// space.
 #[cfg(feature = "engine-host")]
 pub fn hold_back_bytes(samples: usize, sample_bytes: usize) -> Option<usize> {
-    span_bytes_for_ring(crate::advanced_cache::lent_span_bytes(
-        samples,
-        sample_bytes,
-    )?)
+    span_bytes_for_ring(super::ring::span_for(samples, sample_bytes)?)
 }
 
 /// The owner a record carries that the machine holds for its host to hand on: no source's
@@ -1956,7 +1962,7 @@ pub struct State {
     ///
     /// Held by its address and not inside the state, so a host that hands on a held record with no
     /// lock held reads it where it lies while a walk of the state writes other records
-    /// (`advanced_cache::ring::record_view`): a borrow of the state claims none of the span.
+    /// (`ring::record_view`): a borrow of the state claims none of the span.
     #[cfg(feature = "advanced-recovery")]
     pending: NonNull<[u8]>,
     /// The span [`Self::new`] made for the state, whose ring [`Self::pending`] names; none where
@@ -2341,6 +2347,30 @@ impl State {
             }
             None => {}
         }
+    }
+
+    /// [`Self::handle_recovered`] of a reply whose parts lie walked across its answerer's memory
+    /// (`super::plans::recovered_record` reads none such): copied whole into a record of the
+    /// ring first and read there, then let go of. A reply the ring has no room for is not
+    /// admitted, as a sample the hold-back has no room for is not.
+    #[cfg(feature = "engine-host")]
+    pub(crate) fn handle_recovered_reply(
+        &mut self,
+        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+        now_ms: u64,
+    ) -> Option<RecoveryRequest> {
+        let parts = super::ring::Incoming::of_reply(reply)?;
+        // SAFETY: as `Self::parts`'s.
+        let at = unsafe { RecordRing::over_raw(self.pending) }?.place_parts(HANDED, &parts)?;
+        // SAFETY: the record was just written apart from every chain, and stands until it is let
+        // go of below: what the machine writes meanwhile takes only dead records' room.
+        let request = unsafe { super::ring::record_view(self.pending, at) }
+            .and_then(|view| self.handle_recovered(&view.record(), now_ms));
+        // SAFETY: as `Self::parts`'s.
+        if let Some(mut ring) = unsafe { RecordRing::over_raw(self.pending) } {
+            ring.let_go(at);
+        }
+        request
     }
 
     /// Hold `key` as a record the host hands on with the get it asks on it, a token's own key:
