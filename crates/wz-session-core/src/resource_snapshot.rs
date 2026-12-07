@@ -63,6 +63,7 @@
 //! a newer buffer and skips the rest by the size in the header. The version and the size are pinned
 //! by a test, so a change to a field cannot pass without changing them.
 
+use crate::text_out::TextOut;
 use crate::wrapping_ticks::{elapsed, until_due, MAX_TIMEOUT_TICKS};
 
 /// The layout version this code writes.
@@ -420,59 +421,72 @@ impl<const B: usize> Snapshot<B> {
     /// buckets in order, bucket `i` holding the intervals of `2^i` microseconds up to but not
     /// including `2^(i+1)`, and the last one everything longer; with `interval_sum_us` and
     /// `messages` it gives the mean, and two snapshots give the mean of the time between them.
-    pub fn write_json(&self, out: &mut impl core::fmt::Write) -> core::fmt::Result {
-        write!(
-            out,
-            "{{\"version\":{},\"sequence\":{},\"taken_at_us\":{}",
-            LAYOUT_VERSION, self.sequence, self.taken_at_us
-        )?;
-        if self.available & HAS_CPU != 0 {
-            write!(out, ",\"cpu_permille\":{}", self.cpu_permille)?;
-        } else {
-            out.write_str(",\"cpu_permille\":null")?;
-        }
-        if self.available & HAS_TASKS != 0 {
-            write!(out, ",\"tasks\":{}", self.tasks)?;
-        } else {
-            out.write_str(",\"tasks\":null")?;
-        }
+    ///
+    /// Written piece by piece through the sink's own writes and never through `core::fmt`: an
+    /// image whose only formatted text is this document would link the formatter for a `write!`
+    /// here alone. A sink that cannot hold the document records the refusal itself
+    /// ([`crate::text_out::FixedText::finish`]), so the writer answers nothing.
+    pub fn write_json(&self, out: &mut impl TextOut) {
+        out.push_str("{\"version\":");
+        out.push_u64(u64::from(LAYOUT_VERSION));
+        out.push_str(",\"sequence\":");
+        out.push_u64(u64::from(self.sequence));
+        out.push_str(",\"taken_at_us\":");
+        out.push_u64(u64::from(self.taken_at_us));
+        self.push_measured(out, ",\"cpu_permille\":", HAS_CPU, self.cpu_permille.into());
+        self.push_measured(out, ",\"tasks\":", HAS_TASKS, self.tasks.into());
+        out.push_str(",\"heap\":");
         if self.available & HAS_HEAP != 0 {
-            write!(
-                out,
-                ",\"heap\":{{\"in_use\":{},\"high_water\":{}}}",
-                self.heap_in_use, self.heap_high_water
-            )?;
+            out.push_str("{\"in_use\":");
+            out.push_u64(self.heap_in_use);
+            out.push_str(",\"high_water\":");
+            out.push_u64(self.heap_high_water);
+            out.push_str("}");
         } else {
-            out.write_str(",\"heap\":null")?;
+            out.push_str("null");
         }
-        if self.available & HAS_EVENTS != 0 {
-            write!(out, ",\"events_dropped\":{}", self.events_dropped)?;
-        } else {
-            out.write_str(",\"events_dropped\":null")?;
-        }
-        out.write_str(",\"features\":[")?;
+        self.push_measured(
+            out,
+            ",\"events_dropped\":",
+            HAS_EVENTS,
+            self.events_dropped.into(),
+        );
+        out.push_str(",\"features\":[");
         let mut first = true;
         for (bit, name) in feature_bits::NAMES {
             if self.features & bit != 0 {
                 if !first {
-                    out.write_char(',')?;
+                    out.push_str(",");
                 }
                 first = false;
-                write!(out, "\"{name}\"")?;
+                out.push_str("\"");
+                out.push_str(name);
+                out.push_str("\"");
             }
         }
-        write!(
-            out,
-            "],\"messages\":{},\"interval_sum_us\":{},\"intervals\":[",
-            self.messages, self.interval_sum_us
-        )?;
+        out.push_str("],\"messages\":");
+        out.push_u64(self.messages);
+        out.push_str(",\"interval_sum_us\":");
+        out.push_u64(self.interval_sum_us);
+        out.push_str(",\"intervals\":[");
         for (i, count) in self.intervals.iter().enumerate() {
             if i != 0 {
-                out.write_char(',')?;
+                out.push_str(",");
             }
-            write!(out, "{count}")?;
+            out.push_u64(*count);
         }
-        out.write_str("]}")
+        out.push_str("]}");
+    }
+
+    /// The member `member` (its comma, name and colon) and `value` where the platform measured
+    /// it (`has`, a bit of `available`), `null` where it did not.
+    fn push_measured(&self, out: &mut impl TextOut, member: &str, has: u8, value: u64) {
+        out.push_str(member);
+        if self.available & has != 0 {
+            out.push_u64(value);
+        } else {
+            out.push_str("null");
+        }
     }
 }
 
@@ -787,6 +801,7 @@ mod tests {
     extern crate std;
 
     use super::*;
+    use crate::text_out::{FixedText, Overflow};
     use std::vec::Vec;
 
     struct Fixed(ResourceReading);
@@ -1186,10 +1201,31 @@ mod tests {
         }
     }
 
+    /// The JSON of `snapshot`, written into a fixed sink with room for the whole document.
+    fn json<const B: usize>(snapshot: &Snapshot<B>) -> std::string::String {
+        let mut text = FixedText::<512>::new();
+        snapshot.write_json(&mut text);
+        text.finish().expect("the document fits").into()
+    }
+
+    #[test]
+    fn a_sink_too_short_for_the_json_refuses_it_and_counts_the_whole_document() {
+        let whole = json(&sample_snapshot());
+        let mut short = FixedText::<32>::new();
+        sample_snapshot().write_json(&mut short);
+        assert_eq!(
+            short.finish(),
+            Err(Overflow {
+                needed: whole.len(),
+                capacity: 32
+            })
+        );
+        assert!(whole.starts_with(short.prefix()), "{}", short.prefix());
+    }
+
     #[test]
     fn the_json_names_what_was_measured_and_nulls_what_was_not() {
-        let mut text = std::string::String::new();
-        sample_snapshot().write_json(&mut text).unwrap();
+        let text = json(&sample_snapshot());
         // `features` is 0xF0F0_0F0F_1234_5678: of the bits this code names only bit 3 is set, and
         // the bits it does not know are left out and not guessed at.
         assert_eq!(
@@ -1204,8 +1240,7 @@ mod tests {
         all.available = HAS_CPU | HAS_HEAP | HAS_TASKS;
         all.features = 0;
         all.messages = 0;
-        text.clear();
-        all.write_json(&mut text).unwrap();
+        let text = json(&all);
         assert!(
             text.contains("\"heap\":{\"in_use\":1099511627776,\"high_water\":1099511627781}"),
             "{text}"
@@ -1303,16 +1338,14 @@ mod tests {
             "the layout is still version 1"
         );
         assert_eq!(Snapshot::<4>::from_bytes(&bytes), Ok(snapshot.clone()));
-        let mut text = std::string::String::new();
-        snapshot.write_json(&mut text).unwrap();
+        let text = json(&snapshot);
         assert!(text.contains("\"events_dropped\":16909060,"), "{text}");
         // What an older writer produced, zero there and the bit clear, reads as not measured.
         bytes[20..24].fill(0);
         bytes[5] &= !HAS_EVENTS;
         let older = Snapshot::<4>::from_bytes(&bytes).unwrap();
         assert_eq!((older.available & HAS_EVENTS, older.events_dropped), (0, 0));
-        text.clear();
-        older.write_json(&mut text).unwrap();
+        let text = json(&older);
         assert!(text.contains("\"events_dropped\":null,"), "{text}");
     }
 

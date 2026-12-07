@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+# Differential tests of the top crate on the cooperative engine: the same scenario run by sessions of
+# upstream's `zenoh` and of wz's built on the cooperative engine (`engine-coop`), and what each is
+# handed held equal to what two upstream sessions hand each other, as `../differential` does for the
+# build every user gets by default.
+#
+# A third package, because the engine is a feature of the one wz crate and one build of a package
+# takes one setting of it for every test binary in it: `../differential` builds wz's crate with its
+# default features, which select the tokio engine, and a build that selects both engines runs the
+# tokio one (`crates/wz-zenoh/build.rs`). Here wz's crate is built without its defaults, on the
+# cooperative engine, with the two transports upstream's is given.
+#
+# The two crates have one package name, so each is taken under a local name (`up`: upstream's, from
+# the registry at the pinned version; `wz`: this tree's, by path), with no `[patch]`, as in
+# `../differential`.
+#
+# NOT a member of wz's workspace, like every package that links upstream.
+[workspace]
+
+[package]
+name = "wz-family-differential-coop"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# `unstable` on both for the transports a session lists (`SessionInfo::transports`), which is how a
+# member of a group is seen to come and go.
+up_zenoh = { package = "zenoh", version = "=1.10.2", default-features = false, features = ["unstable", "transport_tcp", "transport_udp"] }
+wz_zenoh = { package = "zenoh", path = "../../crates/wz-zenoh", default-features = false, features = ["engine-coop", "unstable", "transport_tcp", "transport_udp"] }
+# A member that beacons and then falls silent is no session of either crate: its beacon is an
+# upstream member's own Join, read off the group and written again with upstream's codec under
+# another id and lease, so a member of each crate is handed the same bytes.
+up_protocol = { package = "zenoh-protocol", version = "=1.10.2" }
+up_codec = { package = "zenoh-codec", version = "=1.10.2" }
+up_buffers = { package = "zenoh-buffers", version = "=1.10.2" }
+# The socket that reads the group beside an upstream member must share the group's port with it,
+# which the standard library's sockets cannot state.
+socket2 = { version = "0.5", features = ["all"] }
+
+# Upstream's crate is built as `../differential` builds it, without debug assertions: its peer
+# routing asserts that the face an Interest came from is on its south side
+# (`zenoh/src/net/routing/hat/peer/interests.rs` @ `fn send_current_subscribers(`), which a peer
+# that declares a publisher trips, and its release build answers the Interest instead.
+[profile.test.package."https://github.com/rust-lang/crates.io-index#zenoh@1.10.2"]
+debug-assertions = false

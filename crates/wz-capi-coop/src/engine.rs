@@ -739,10 +739,10 @@ pub struct CoopConfig<E = Vec<String>> {
     /// The node the session is (`router`): a session that holds one routes between its faces as
     /// a node of its role (`whatami`), its router made by the open before anything is bound,
     /// joined or dialled, so that the router speaks for the session on every face it ever holds
-    /// (`CoopEngine::route_faces`). A session handed key ids every node shares, or a key-wire form
-    /// other than `declared`, is refused one (`OpenError::NodeKeyIds`). `None` for a session
-    /// that routes between none of its faces, and always in a build without `router`, whose
-    /// [`NodeAsk`] has no value.
+    /// (`CoopEngine::route_faces`), and naming each key it sends a face as that face's link names
+    /// keys, by the key ids every node shares where the link's form is `shared`. `None` for a
+    /// session that routes between none of its faces, and always in a build without `router`,
+    /// whose [`NodeAsk`] has no value.
     pub node: Option<NodeAsk>,
     /// The unicast transport every link of the session offers in its handshake, `None` for the
     /// universal one: the QoS transport (zenoh's `transport/unicast/qos/enabled`, a conduit for
@@ -1552,14 +1552,6 @@ pub enum OpenError {
     /// a peer's id of the dictionary for a key inside it.
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
     NamespaceKeyIds,
-    /// A session that states a node ([`CoopConfig::node`]) handed key ids every node of the
-    /// deployment shares or a key-wire form other than `declared` ([`OpenKeyIds`], the policy's
-    /// `key-wire-form`). A node's faces are read and written by its router, which resolves a key
-    /// in the spaces its faces declared and names a key as upstream does: an id of the dictionary
-    /// a peer sent would be routed nowhere, and a form the session asked for would not be the
-    /// one its faces send. The tokio engine's node refuses the same.
-    #[cfg(all(feature = "router", feature = "shared-key-ids"))]
-    NodeKeyIds,
     /// The config's transport mode ([`CoopConfig::transport_mode`]) is one this build of the
     /// engine does not carry, named with the feature that would carry it.
     #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
@@ -1704,12 +1696,6 @@ impl OpenKeyIds {
     #[cfg(all(feature = "shared-key-ids", feature = "routing-namespace"))]
     fn holds_dictionary(&self) -> bool {
         self.at_open.ids.is_some()
-    }
-
-    /// Whether the open states anything of the key ids, a dictionary or an endpoint's own form.
-    #[cfg(all(feature = "shared-key-ids", feature = "router"))]
-    fn states_any(&self) -> bool {
-        self.at_open != KeyIdsAtOpen::default()
     }
 
     /// Whether a session may open under `policy`'s key-wire form: only `declared`, which names a
@@ -11325,9 +11311,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let told = facts.row.is_some() && session.faces_watched();
         #[cfg(wz_initial_final)]
         let peer_hat = facts.peer_hat;
-        // What the gossip of the session is told of the face, read before the facts are kept.
+        // What the gossip of the session is told of the face, read before the facts are kept:
+        // nothing for a session that does not gossip or a face its gossip does not take.
         #[cfg(feature = "gossip")]
-        let gossip_identity = facts.gossip_identity();
+        let gossip_identity = self.gossip.as_ref().and_then(|_| facts.gossip_identity());
         if let Some(place) = self.transport.links.place_mut(&mut session.faces, at) {
             // The names the row names are the face's from here on, kept with its place.
             #[cfg(feature = "connectivity")]
@@ -11341,8 +11328,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "listen")]
         self.note_besides_up(session, at);
         #[cfg(feature = "gossip")]
-        if let Some(id) = session.faces.get(at).map(|place| place.row.id) {
-            self.gossip_face_up(id, &gossip_identity);
+        if let (Some(id), Some(who)) = (
+            session.faces.get(at).map(|place| place.row.id),
+            gossip_identity,
+        ) {
+            self.gossip_face_up(id, &who);
         }
         #[cfg(wz_initial_final)]
         self.owe_link_initial_final(session, at, peer_hat);
@@ -11801,12 +11791,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         admit_carrier(&config)?;
-        #[cfg(all(feature = "router", feature = "shared-key-ids"))]
-        if config.node.is_some()
-            && (key_ids.states_any() || policy.key_wire_form() != KeyWireForm::Declared)
-        {
-            return Err(OpenError::NodeKeyIds);
-        }
         #[cfg(feature = "shared-key-ids")]
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
         #[cfg(not(feature = "shared-key-ids"))]

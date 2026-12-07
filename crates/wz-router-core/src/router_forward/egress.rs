@@ -753,9 +753,10 @@ impl<
     }
 
     /// [`Self::credited_send`] of the carrier of a fan-out, sent as the bytes it was encoded to
-    /// once for every face (`encoded`, under the one key form every client face is sent): the
-    /// message is made of the carrier only when it is held, sent as a chain with a wait, or
-    /// carries shared memory, which the shared bytes cannot. A carrier whose message cannot be
+    /// once for every face (`encoded`), under its key named as the face is sent keys
+    /// ([`SharedCarrier::spliced_to`]): the message is made of the carrier only when it is held,
+    /// sent as a chain with a wait, carries shared memory, which the shared bytes cannot, or the
+    /// face names keys by a dictionary no head was made for. A carrier whose message cannot be
     /// made is refused.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn credited_send_shared(
@@ -768,10 +769,15 @@ impl<
         express: bool,
         priority: Priority,
     ) -> Credited {
+        // A message of the face's own is named as the face is sent keys, as the shared bytes are.
         let message = || {
             carrier
                 .message(|| self.client_carrier_copies.bump())
-                .map(|message| message.into_message())
+                .map(|message| {
+                    let mut msg = message.into_message();
+                    face.runtime.name_keys(&mut msg);
+                    msg
+                })
         };
         if behind_held(face, Lane::Data) {
             let Some(msg) = message() else {
@@ -780,12 +786,18 @@ impl<
             self.hold_and_recheck(dest, face, msg, reliable, express, priority);
             return Credited::Held;
         }
-        let unsent = match face.runtime.actions.try_send_encoded_push_qos(
-            encoded.spliced(),
-            reliable,
-            express,
-            priority,
-        ) {
+        let Some(spliced) = carrier.spliced_to(encoded, face.runtime, || self.note_named_head())
+        else {
+            let Some(msg) = message() else {
+                return Credited::Refused;
+            };
+            return self.credited_send(dest, face, msg, reliable, express, priority);
+        };
+        let unsent = match face
+            .runtime
+            .actions
+            .try_send_encoded_push_qos(spliced, reliable, express, priority)
+        {
             Ok(()) => return Credited::Sent,
             Err(UnsentShared::Failed(_)) => return Credited::Refused,
             Err(unsent) => unsent,
@@ -812,8 +824,9 @@ impl<
     /// The carrier of a fan-out sent to `face` as the bytes it was encoded to once for every face,
     /// for a Put no lane holds (one its QoS lets the router drop), when the link takes it at once.
     /// `None` where it does not (no room this instant, which a send that may drop the Put still
-    /// asks for as its message would, a chain of fragments, a payload of shared memory): the face
-    /// is then sent a message of its own.
+    /// asks for as its message would, a chain of fragments, a payload of shared memory, a face
+    /// that names keys by a dictionary the carrier made no head for): the face is then sent a
+    /// message of its own.
     pub(super) fn unheld_send_shared(
         &self,
         face: SendFace<'_, F, L>,
@@ -823,16 +836,22 @@ impl<
         priority: Priority,
     ) -> Option<bool> {
         let encoded = carrier.encoded(|| self.client_carrier_encodes.bump());
-        match face.runtime.actions.try_send_encoded_push_qos(
-            encoded.spliced(),
-            reliable,
-            express,
-            priority,
-        ) {
+        let spliced = carrier.spliced_to(encoded, face.runtime, || self.note_named_head())?;
+        match face
+            .runtime
+            .actions
+            .try_send_encoded_push_qos(spliced, reliable, express, priority)
+        {
             Ok(()) => Some(true),
             Err(UnsentShared::Failed(_)) => Some(false),
             Err(_) => None,
         }
+    }
+
+    /// A head of a fan-out's key named by the dictionary was made: counted in test builds only.
+    fn note_named_head(&self) {
+        #[cfg(all(test, feature = "shared-key-ids"))]
+        self.named_heads.bump();
     }
 
     /// [`FaceRouter::hold`], and a gate it asserted read against the destination again.
