@@ -1233,13 +1233,13 @@ Kconfig switch over the same seam, added when one asks.
 `--link-config` into its configuration, with the differential's cooperative leg (section 3, the list of what that run refuses);
 `iface`, `bind`, `dscp`; the QUIC family's three keys; the two kind keys that are no socket's.
 
-**For the coordinator to decide.**
+**Decided by the coordinator (2026-12-07).**
 
-1. Whether a key upstream's link of a scheme does not read (a buffer on `udp/`) is read here as
-   inert, as upstream reads it, or stays refused. The table keeps it refused; reading it as inert
-   widens what opens and is one line of the reader's table.
-2. Whether r3 gives the tokio engine's open the layer, or states that engine as not carrying it.
-   The second makes the Rust API on the tokio engine refuse a document it opens today.
+1. A key upstream's link of a scheme does not read (a buffer on `udp/`) stays refused, as the
+   table keeps it: reading it as inert would widen what opens, and is one line of the reader's
+   table if it is ever asked for.
+2. r3 gives the tokio engine's open the layer, so the Rust API on the tokio engine does not come
+   to refuse a document it opens today while that engine stands.
 
 ## 4. Interlocks: rows of other lanes that close by deletion
 
