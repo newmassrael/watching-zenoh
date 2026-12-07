@@ -92,10 +92,13 @@ pub use wz_capi_pico as capi_pico;
 // named in wz's own terms; the crates themselves carry upstream's package names and nothing
 // wz-only (C10), which is why the door lives here and not in them. Each member joins this module
 // with its slice.
-// `zenoh-engine-coop` carries the session crate alone, on the cooperative engine.
+// `zenoh-engine-coop` carries the session crate alone, on the cooperative engine, and
+// `zenoh-ext-advanced` adds zenoh-ext's advanced entities to it.
 #[cfg(any(feature = "api-compat-rust", feature = "zenoh-engine-coop"))]
 pub mod zenoh_family {
     pub use zenoh;
+    #[cfg(any(feature = "api-compat-rust", feature = "zenoh-ext-advanced"))]
+    pub use zenoh_ext;
     #[cfg(feature = "api-compat-rust")]
     pub use {
         zenoh_buffers, zenoh_codec, zenoh_collections, zenoh_config, zenoh_core, zenoh_keyexpr,

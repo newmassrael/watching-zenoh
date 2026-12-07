@@ -33,6 +33,10 @@
 # `zenoh_family`, behind `any(api-compat-rust, zenoh-engine-coop)`, a compound.
 "axis_reachable wz zenoh-engine-coop" = ""
 
+# `zenoh-ext-advanced` joins with its OFF_AXIS row: its one site is the `zenoh_ext` member of
+# `zenoh_family`, behind `any(api-compat-rust, zenoh-ext-advanced)`, a compound.
+"axis_reachable wz zenoh-ext-advanced" = ""
+
 # `wz-ap-demo-app` joins with its OFF_AXIS row: `session` gates a crate-root `pub mod`, the
 # simple shape this axis names.
 "axis_reachable wz-ap-demo-app" = ""
@@ -274,6 +278,10 @@
 # `zenoh-engine-coop` opens `zenoh_family` with the session crate alone, on the
 # cooperative engine: the subtree is `zenoh`'s, whose row is where it is probed.
 "off_axis wz zenoh-engine-coop" = ""
+
+# `zenoh-ext-advanced` adds zenoh-ext to `zenoh_family` on the cooperative engine: the subtree
+# is the `zenoh-ext` crate's own, its items upstream's.
+"off_axis wz zenoh-ext-advanced" = ""
 
 # The demo's application machine on a zenoh session: `session` gates `pub mod session`
 # (`attach`, `Attached`), the subscribers that hand each sample to the machine.

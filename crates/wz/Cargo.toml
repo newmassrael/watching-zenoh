@@ -128,6 +128,7 @@ zenoh-shm = { path = "../wz-zenoh-shm", optional = true }
 zenoh-util = { path = "../wz-zenoh-util", optional = true }
 zenoh-config = { path = "../wz-zenoh-config", optional = true }
 zenoh = { path = "../wz-zenoh", optional = true, default-features = false }
+zenoh-ext = { path = "../wz-zenoh-ext", optional = true, default-features = false }
 wz-runtime-core = { path = "../wz-runtime-core", optional = true, default-features = false }
 # R311ax — wz-runtime-coop enters the facade as an optional dep.
 # The `runtime-coop` feature pulls this crate with its `alloc`
@@ -1281,12 +1282,18 @@ api-compat-rust = [
     "dep:zenoh",
     "zenoh/default",
     "zenoh/open-policies",
+    "dep:zenoh-ext",
+    "zenoh-ext/default",
 ]
 # The zenoh crate on the cooperative engine (docs/design/tokio-engine-exit.md, T9), re-exported as
 # `wz::zenoh_family::zenoh`: the session API alone, its sessions opened by `wz-capi-coop`. A build
 # that turns on `api-compat-rust` too runs the tokio engine, which that feature's `open-policies`
 # door names; a program that must run on the cooperative one reads `zenoh::FEATURES`.
 zenoh-engine-coop = ["dep:zenoh", "zenoh/engine-coop"]
+# zenoh-ext's advanced publisher and subscriber over the zenoh crate on the cooperative engine
+# (docs/design/zenoh-ext-on-the-session-engine.md), re-exported as `wz::zenoh_family::zenoh_ext`:
+# that crate's `unstable`, upstream's arm of them, which hosts them on the session's engine.
+zenoh-ext-advanced = ["zenoh-engine-coop", "dep:zenoh-ext", "zenoh-ext/unstable"]
 # Upstream's `unstable` on the zenoh crate `zenoh_family` re-exports, for a program that reads that
 # crate's unstable surface (`info().locators()`); it selects no crate of the family by itself.
 zenoh-unstable = ["zenoh?/unstable"]

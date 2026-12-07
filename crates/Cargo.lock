@@ -3823,6 +3823,7 @@ dependencies = [
  "zenoh-collections",
  "zenoh-config",
  "zenoh-core",
+ "zenoh-ext",
  "zenoh-keyexpr",
  "zenoh-macros",
  "zenoh-protocol",
