@@ -237,10 +237,13 @@ With the pool the threads are at most one a session plus the pool's width, whate
   host, the online CPUs on another Unix, the process's affinity mask on Windows; the floor of 2 is
   upstream's receive workers (`commons/zenoh-runtime/src/lib.rs` @
   `#[param(worker_threads = 2)]`), which upstream runs on a host of one CPU too, so the callbacks
-  of two faces run at once there as upstream's do, and the host's count where it cannot tell. A
-  count the program names replaces it for the process as it is, one among them, from the next
-  owner made on (`name_read_team`, moved from the session to the pool, as `ZENOH_RUNTIME` names
-  the process's runtime and not a session's).
+  of two faces run at once there as upstream's do, and the host's count where it cannot tell. The
+  process's `ZENOH_RUNTIME` variable replaces it where it names the worker threads of upstream's
+  receive runtime (`rx`, or the runtime `rx` hands over to), read as RON at the process's first
+  open, which a text upstream's reader refuses refuses with every open after it
+  (`OpenError::RuntimeVariable`); a count the program names comes before both, as it is, one among
+  them, from the next owner made on (`name_read_team`, moved from the session to the pool, as the
+  variable names the process's runtime and not a session's). `read_team_width` reads the width.
   The floor is the read team's (`read-team`) alone: an image of one thread, an MCU's and the
   pico preset's among them, has no pool and makes no owner.
 - *Owners driven by an executor.* An owner is its turns and its wait on its set. By default each
@@ -248,7 +251,8 @@ With the pool the threads are at most one a session plus the pool's width, whate
   driver once (`drive_read_team`, `driven-reader`), and each owner made from then on is handed to
   it (`DrivenOwner`) and turned by its tasks, waiting on its set's descriptor
   (`DriveHandle::Set`) by the executor's readiness, as upstream's receive tasks run on the workers
-  of its receive runtime. Unnamed, a driven pool is as wide as its most (16): an owner is then a
+  of its receive runtime. Unnamed, a driven pool is as wide as its most (16), whatever the
+  variable names (the executor reads it for its workers): an owner is then a
   task, the executor's workers bound how many turn at once, and each face is an owner of its own,
   as each link's receive task is upstream, so no face waits on another face's callback.
   `wz-zenoh` on a POSIX host turns its owners on that runtime, so its callbacks run on its two

@@ -4450,7 +4450,13 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// conduit another holds now is not waited for: the one who asks holds its face's place, which
     /// a sender takes before any conduit, and asks again on its next pass, so a conduit held now
     /// answers for no chain.
-    #[cfg(feature = "alloc")]
+    // Asked only by the session's actions (`SessionLinkActions::keeps_chain_for`), which a build
+    // has under its storage profile with unicast sessions.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "storage-profile",
+        feature = "session-unicast"
+    ))]
     pub(crate) fn keeps_chain_for(&self, sender: u64) -> bool {
         #[cfg(all(
             feature = "transport-fragmentation",

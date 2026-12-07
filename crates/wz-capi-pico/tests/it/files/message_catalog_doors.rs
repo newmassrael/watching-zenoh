@@ -714,3 +714,27 @@ mod supervision {
         release(&mut owned);
     }
 }
+
+/// A refused catalog's reason is the reader's refusal whole, and a key a C string cannot carry is
+/// refused at its place. Turned red by a word of either changed.
+#[test]
+fn a_refused_catalog_says_why_in_these_words() {
+    let _program = crate::programs::admit();
+    let said: Vec<String> = [
+        "{nodes: [",
+        r"{nodes: [{name: 'a'}], messages: [{key_expr: 'k\u0000x', id: 1, publishers: ['a'], subscribers: []}]}",
+    ]
+    .iter()
+    .map(|text| {
+        let (rc, why): (ZResult, String) = catalog(text).err().expect("refused");
+        format!("{rc}: {why}")
+    })
+    .collect();
+    assert_eq!(said, REFUSED_WORDS);
+}
+
+/// What `a_refused_catalog_says_why_in_these_words` holds each text to: the code and the reason.
+const REFUSED_WORDS: &[&str] = &[
+    "-89: syntax: not JSON5 at byte 9: expected ] closing an array",
+    "-89: key_expr at /messages/0/key_expr: a NUL byte, which a C string cannot carry",
+];

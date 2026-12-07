@@ -2043,6 +2043,10 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         to: Locator,
         peer: crate::stream_link::DialPeer<'_>,
     ) -> Result<Self::Dial, LinkOpenError> {
+        // A stack that does not hand the endpoint on sizes no stream by it.
+        #[cfg(feature = "stream-socket-buffers")]
+        crate::stream_link::refuse_stated_buffers(peer.endpoint())?;
+        #[cfg(not(feature = "stream-socket-buffers"))]
         let _ = peer;
         self.begin_initiator(to)
     }
@@ -2055,6 +2059,24 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
         let _ = at;
         Err(LinkOpenError::Unsupported)
+    }
+
+    /// [`Self::open_listener`] on `at` for `endpoint`, the text the session listens on: what the
+    /// session calls for every port, as [`Self::begin_initiator_for`] is for a dial. A stack that
+    /// listens on a stream it sizes by the endpoint hands the text on
+    /// (`StreamDial::listen_for`); the provided form refuses an endpoint that states a buffer
+    /// (`stream-socket-buffers`), as a stack that hands no text on sizes nothing by it.
+    #[cfg(feature = "alloc")]
+    fn open_listener_for(
+        &self,
+        at: Locator,
+        endpoint: &str,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        #[cfg(feature = "stream-socket-buffers")]
+        crate::stream_link::refuse_stated_buffers(endpoint)?;
+        #[cfg(not(feature = "stream-socket-buffers"))]
+        let _ = endpoint;
+        self.open_listener(at)
     }
 
     /// The multicast group `group` names, joined: the transport ([`Self::Group`]) a group session
@@ -2107,16 +2129,17 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         crate::dial::begin::<N, Self>(peer, self)
     }
 
-    /// [`Self::open_listener`] over the stack a link stated to ride `carrier` rides
+    /// [`Self::open_listener_for`] over the stack a link stated to ride `carrier` rides
     /// (`link-settings`), as [`Self::begin_dial_on`] dials.
     #[cfg(all(feature = "link-settings", feature = "alloc"))]
     fn open_listener_on(
         &self,
         at: Locator,
+        endpoint: &str,
         carrier: wz_session_core::link_settings::LinkCarrier,
     ) -> Result<Self::Listener, LinkOpenError> {
         let _ = carrier;
-        self.open_listener(at)
+        self.open_listener_for(at, endpoint)
     }
 
     /// [`Self::open_group`] over the stack a link stated to ride `carrier` rides

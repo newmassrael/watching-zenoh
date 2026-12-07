@@ -15,7 +15,9 @@
 //! session's own entry and timers.
 //!
 //! The pool is as wide as the CPUs the process may run on, at most [`MOST_OWNERS`], or as the
-//! program named ([`OwnerPool::name`]). An owner is made when a face is given and every owner made
+//! process's runtime variable names the workers of upstream's receive runtime, read at the first
+//! open ([`OwnerPool::configure`]), or as the program named ([`OwnerPool::name`]), which comes
+//! first. An owner is made when a face is given and every owner made
 //! holds one, and ends once it has held none for a linger while another owner holds none either or
 //! no face is owned at all. A thread the host does not give refuses nothing: the face goes to the
 //! owner holding fewest, or stays with its seat where there is none.
@@ -52,6 +54,7 @@ use wz_platform::os;
 use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
 
 use super::leader_seat::LentSet;
+use super::runtime_variable::{self, RuntimeVariableRefused};
 use crate::arena::MAX_FACE_SETS;
 
 /// The most owners a pool has: a bound on the threads that own faces in the process, however many
@@ -459,6 +462,10 @@ pub(crate) struct OwnerPool {
     /// lock let go of (`Self::start_made`).
     #[cfg(feature = "driven-reader")]
     made: [AtomicBool; MOST_OWNERS],
+    /// The width the process's runtime variable named (`runtime_variable`), `0` for none.
+    configured: AtomicUsize,
+    /// What the variable was read as, once for the pool: `None` until it is read.
+    environment: os::StaticMutex<Option<Result<(), RuntimeVariableRefused>>>,
     /// Whether the pool's threads are refused, as a host out of threads refuses them.
     #[cfg(test)]
     refuse_threads: AtomicBool,
@@ -508,6 +515,8 @@ impl OwnerPool {
             driver: AtomicPtr::new(core::ptr::null_mut()),
             #[cfg(feature = "driven-reader")]
             made: [const { AtomicBool::new(false) }; MOST_OWNERS],
+            configured: AtomicUsize::new(0),
+            environment: os::StaticMutex::new(None),
             #[cfg(test)]
             refuse_threads: AtomicBool::new(false),
         }
@@ -581,31 +590,60 @@ impl OwnerPool {
         self.end(me, true);
     }
 
-    /// Name how wide the pool is from here on, `None` to leave it to the CPUs (`Self::width`):
-    /// owners made already past a narrower width are given no face more.
+    /// Name how wide the pool is from here on, before what the runtime variable names, `None` to
+    /// leave it to that and else to the CPUs (`Self::width`): owners made already past a narrower
+    /// width are given no face more.
     pub(crate) fn name(&self, owners: Option<NonZeroUsize>) {
         self.named
             .store(owners.map_or(0, NonZeroUsize::get), Ordering::Relaxed);
     }
 
-    /// How many owners the pool makes at most: as many as the program named, else one for each
-    /// CPU the process may run on and never fewer than the preset's [`super::READ_TEAM`], as
-    /// upstream's runtime takes the worker count its configuration names and otherwise its
-    /// default, which a host of one CPU runs too (`commons/zenoh-runtime/src/lib.rs` @
-    /// `#[param(worker_threads = 2)]`): the callbacks of two faces run at once there as
-    /// upstream's do; at most [`MOST_OWNERS`], at least one. Where a driver turns the owners
-    /// (`Self::drive_owners`) and nothing is named, the most: an owner is then a task of the
-    /// driver's executor, whose workers bound how many turn at once, so each face is an owner of
-    /// its own as long as there are places, as upstream's receive task of each link is a task of
-    /// its own, and no two faces wait on one owner's callback.
+    /// How many owners the pool makes at most: as many as the program named; else, where a driver
+    /// turns the owners (`Self::drive_owners`), the most: an owner is then a task of the driver's
+    /// executor, whose workers bound how many turn at once, so each face is an owner of its own as
+    /// long as there are places, as upstream's receive task of each link is a task of its own, and
+    /// no two faces wait on one owner's callback; else as the runtime variable named
+    /// ([`Self::configure`]); else one for each CPU the process may run on and never fewer than the
+    /// preset's [`super::READ_TEAM`], as upstream's runtime takes the worker count its
+    /// configuration names and otherwise its default, which a host of one CPU runs too
+    /// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`): the callbacks of two
+    /// faces run at once there as upstream's do; at most [`MOST_OWNERS`], at least one.
     pub(crate) fn width(&self) -> usize {
         let wide = match self.named.load(Ordering::Relaxed) {
             #[cfg(feature = "driven-reader")]
             0 if self.driver_start().is_some() => MOST_OWNERS,
-            0 => os::cpus().map_or(super::READ_TEAM, |cpus| cpus.max(super::READ_TEAM)),
+            0 => match self.configured.load(Ordering::Relaxed) {
+                0 => os::cpus().map_or(super::READ_TEAM, |cpus| cpus.max(super::READ_TEAM)),
+                configured => configured,
+            },
             named => named,
         };
         wide.clamp(1, MOST_OWNERS)
+    }
+
+    /// Read what the runtime variable names once for the pool, with `read`, and keep it: its count
+    /// is the width from here on where the program names none, and its refusal is the answer to
+    /// every call from here on, as upstream's runtimes, read once, panic at every use past a text
+    /// they cannot read. `read` is not called once the variable was read.
+    pub(crate) fn configure(
+        &'static self,
+        read: impl FnOnce() -> Result<Option<NonZeroUsize>, RuntimeVariableRefused>,
+    ) -> Result<(), RuntimeVariableRefused> {
+        let mut environment = self.environment.get().lock();
+        *environment.get_or_insert_with(|| {
+            read().map(|count| {
+                self.configured
+                    .store(count.map_or(0, NonZeroUsize::get), Ordering::Relaxed);
+            })
+        })
+    }
+
+    /// [`Self::configure`] from the process's environment, which the first open of the process
+    /// reads.
+    pub(crate) fn configure_from_environment(&'static self) -> Result<(), RuntimeVariableRefused> {
+        self.configure(|| {
+            wz_host_sync::env_var(runtime_variable::NAME, runtime_variable::receive_workers)
+        })
     }
 
     /// How many owners' threads run.
@@ -1361,7 +1399,8 @@ mod tests {
     use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
 
     use super::{
-        LentSet, OwnedRun, OwnerPool, Owners, Pass, PooledSession, Seen, MOST_OWNERS, STUCK_NS,
+        LentSet, OwnedRun, OwnerPool, Owners, Pass, PooledSession, RuntimeVariableRefused, Seen,
+        MOST_OWNERS, STUCK_NS,
     };
     use crate::arena::MAX_FACE_SETS;
 
@@ -2102,6 +2141,67 @@ mod tests {
             began.elapsed() < Duration::from_secs(1),
             "the stop waited for nothing"
         );
+    }
+
+    /// The runtime variable is read once for the pool: its count is the width where the program
+    /// names none, a name of the program's comes first and, let go of, gives the width back to the
+    /// variable's count, past the bound the count is held to it, and a variable that names no count
+    /// leaves the CPUs. CONTROL: the CPUs before the variable is read. Turned red by a width that
+    /// does not read the variable's count, a variable read again, or a program's name that does
+    /// not come first.
+    #[test]
+    fn the_runtime_variable_names_the_width_once_where_the_program_names_none() {
+        let cpus = wz_platform::os::cpus()
+            .map_or(crate::engine::READ_TEAM, |cpus| {
+                cpus.max(crate::engine::READ_TEAM)
+            })
+            .clamp(1, MOST_OWNERS);
+        let pool = Box::leak(Box::new(OwnerPool::new()));
+        assert_eq!(pool.width(), cpus, "CONTROL: the CPUs");
+        assert_eq!(pool.configure(|| Ok(NonZeroUsize::new(5))), Ok(()));
+        assert_eq!(pool.width(), 5, "the variable's count");
+        assert_eq!(
+            pool.configure(|| panic!("the variable is read once")),
+            Ok(())
+        );
+        assert_eq!(pool.width(), 5, "kept");
+        pool.name(NonZeroUsize::new(2));
+        assert_eq!(pool.width(), 2, "the program's name comes first");
+        pool.name(None);
+        assert_eq!(
+            pool.width(),
+            5,
+            "the variable's count once the name is let go"
+        );
+
+        let wide = Box::leak(Box::new(OwnerPool::new()));
+        assert_eq!(wide.configure(|| Ok(NonZeroUsize::new(40))), Ok(()));
+        assert_eq!(wide.width(), MOST_OWNERS, "a count past the bound");
+
+        let none = Box::leak(Box::new(OwnerPool::new()));
+        assert_eq!(none.configure(|| Ok(None)), Ok(()));
+        assert_eq!(none.width(), cpus, "a variable that names no count");
+    }
+
+    /// A variable that is no configuration of the runtimes refuses from its first reading on and
+    /// is not read again, as upstream's runtimes panic at every use past such a text; the width
+    /// stays the CPUs. Turned red by a refusal not kept, or a variable read again past it.
+    #[test]
+    fn a_runtime_variable_refused_is_the_answer_to_every_call_after_it() {
+        let cpus = wz_platform::os::cpus()
+            .map_or(crate::engine::READ_TEAM, |cpus| {
+                cpus.max(crate::engine::READ_TEAM)
+            })
+            .clamp(1, MOST_OWNERS);
+        let pool = Box::leak(Box::new(OwnerPool::new()));
+        let refused = RuntimeVariableRefused::NoThreads { at: 22 };
+        assert_eq!(pool.configure(|| Err(refused)), Err(refused));
+        assert_eq!(
+            pool.configure(|| Ok(NonZeroUsize::new(5))),
+            Err(refused),
+            "read once"
+        );
+        assert_eq!(pool.width(), cpus, "no count was named");
     }
 
     /// A row is its owner's of the run it was given in alone: released and moved only by that
