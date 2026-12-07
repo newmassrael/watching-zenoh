@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A client's ping through a router: a publisher and a subscriber of one session, the session's
+//! read task on a thread of its own, and the program's thread putting a round, spinning with no
+//! call into the engine until the read task's callback counted the round's answer, and putting
+//! the next at once. The router names each key it sends by the id the client declared for it
+//! (the receiver's space), as a zenoh router does, and answers a put only once it heard it, so a
+//! put that is answered as sent and never reaches the router ends the rounds.
+//!
+//! The router is the host's stand-in on a real socket: the read task waits on it as the read task
+//! of a program does, and the two threads meet as they do in one.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use wz_capi_port::{
+    DeclareRequest, EntityOrder, FilterPlane, FilteredPut, FilteredRequest, InterestRule,
+    OwnPrefix, SessionApi, SessionDrive, SubscriberSink, WireKey,
+};
+use wz_session_core::link_restriction::LinkRestriction;
+use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::sink::SampleRef;
+use wz_session_core::wire_id::ExprId;
+
+use super::{bare, open, CatchAll, Command, Engine, Router};
+
+/// The key the client puts on.
+const PING: &str = "test/ping";
+/// The key the client hears its answers on.
+const PONG: &str = "test/pong";
+/// The rounds of one run.
+const ROUNDS: usize = 20;
+/// How long a step of a round may take before the run is given up.
+const WITHIN: Duration = Duration::from_secs(5);
+
+/// Wait for `done` with no read made here: the session's read task reads.
+fn within(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + WITHIN;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// How the router tells the client of the subscriber its puts are for.
+enum Told {
+    /// A declaration of its own on the key's text, with no Interest named.
+    Unasked,
+    /// The answer a zenoh router gives the client's Interest: the subscriber on the id the client
+    /// declared, stamped with the Interest, then the Interest's final.
+    #[cfg(feature = "liveliness-get")]
+    Answered,
+}
+
+/// The client's side of the rounds on `engine`: its publisher's write filter, the id it
+/// declared its subscriber's key by, and the count of the answers its callback heard.
+struct Ping {
+    filter: wz_capi_port::FilterId,
+    /// The id of the Interest the publisher's write filter asked: the one taken after the
+    /// publisher's own.
+    #[cfg(feature = "liveliness-get")]
+    interest: u64,
+    #[cfg(feature = "liveliness-get")]
+    ping: ExprId,
+    pong: ExprId,
+    heard: Arc<AtomicUsize>,
+}
+
+/// Declare the client's publisher on [`PING`] and its subscriber on [`PONG`] as a program of the
+/// pico ABI declares them: the publisher's whole key and its aggregated write filter, which keeps
+/// the plain way a put with no options is sent, and the subscriber announced on its key's text
+/// with its key declared beside.
+fn declare(engine: &Engine) -> Ping {
+    let declared = engine
+        .declare_filtered(FilteredRequest {
+            keyexpr: PING,
+            held: None,
+            plane: FilterPlane::Subscribers,
+            interest: InterestRule::Aggregated,
+            count_local: false,
+            schema: None,
+            links: LinkRestriction::Any,
+            node: None,
+        })
+        .expect("the publisher is declared");
+    let (ping, rest) = declared.wire.names_in(PING);
+    assert!(
+        ping != 0 && rest.is_none(),
+        "CONTROL: the publisher's declaration names its whole key"
+    );
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a put with no options of its own is plain");
+    engine.keep_write_filter_plain(declared.filter, Some((params, declared.wire.declared())));
+    let heard = Arc::new(AtomicUsize::new(0));
+    let counted = heard.clone();
+    engine
+        .declare_entity(DeclareRequest {
+            keyexpr: PONG,
+            own: OwnPrefix::NonWild,
+            held: None,
+            announced_on: Some(WireKey::literal()),
+            retracts_naming_key: false,
+            links: LinkRestriction::Any,
+            order: EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }),
+            },
+        })
+        .expect("the subscriber is declared");
+    let pong = engine
+        .keyexpr_declarations()
+        .into_iter()
+        .find_map(|(id, text)| (text == PONG).then_some(id))
+        .expect("the subscriber's key is declared");
+    Ping {
+        filter: declared.filter,
+        #[cfg(feature = "liveliness-get")]
+        interest: u64::from(declared.entity) + 1,
+        #[cfg(feature = "liveliness-get")]
+        ping,
+        pong,
+        heard,
+    }
+}
+
+/// The rounds of a client told of its puts' subscriber as `told` says. Each round: one put with
+/// no options, which the router must hear; the router's answer on the id the client declared for
+/// [`PONG`]; and the program's wait, a spin on the count with no call into the engine, as a
+/// program that counts in its callback waits. The next round's put follows the count at once.
+fn rounds(told: Told) {
+    let router = Router::start(CatchAll::None);
+    match told {
+        Told::Unasked => {}
+        // The stand-in's own answer to the Interest is left out, so the test's answer is the one
+        // the client reads: told before the open, whose handshake the stand-in's turns carry, so
+        // it is heard before the client's Interest can be.
+        #[cfg(feature = "liveliness-get")]
+        Told::Answered => router.send(Command::MuteInterests),
+    }
+    let engine = open(&router);
+    let client = declare(&engine);
+    SessionDrive::start_read_task(&*engine).expect("the session's read task starts");
+    within("the router to hear the Interest and the subscriber", || {
+        router.seen(|s| s.interests > 0 && !s.subscribers.is_empty())
+    });
+    assert!(
+        engine.write_filter_active(client.filter),
+        "CONTROL: nothing matches the publisher yet"
+    );
+    match told {
+        Told::Unasked => router.send(Command::DeclareSubscriber(7, PING)),
+        #[cfg(feature = "liveliness-get")]
+        Told::Answered => router.send(Command::AnswerSubscriberByAlias(
+            client.interest,
+            7,
+            client.ping,
+        )),
+    }
+    within("the publisher's write filter to open", || {
+        !engine.write_filter_active(client.filter)
+    });
+    for round in 1..=ROUNDS {
+        let put = engine.publish_filtered(client.filter, b"ping", bare());
+        assert!(
+            matches!(put, FilteredPut::Sent(Ok(_))),
+            "round {round}: the put is answered as sent: {put:?}"
+        );
+        let deadline = Instant::now() + WITHIN;
+        while router.seen(|s| s.pushes) != round && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            router.seen(|s| s.pushes),
+            round,
+            "round {round}: the router heard this many puts; the publisher's write filter holds \
+             its writes back: {}",
+            engine.write_filter_active(client.filter),
+        );
+        router.send(Command::PushReceiverAlias(client.pong, b"pong"));
+        // The program's wait: a spin on the count, with no call into the engine.
+        let deadline = Instant::now() + WITHIN;
+        while client.heard.load(Ordering::SeqCst) != round && Instant::now() < deadline {
+            std::hint::spin_loop();
+        }
+        assert_eq!(
+            client.heard.load(Ordering::SeqCst),
+            round,
+            "round {round}: the callback heard this many answers"
+        );
+    }
+    SessionDrive::close(&*engine);
+}
+
+/// Turned red by a put of the program's thread that is answered as sent and does not reach the
+/// router while the read task is still in the step that handed its callback the last answer, and
+/// by an answer naming the id the client declared that the read task does not hand its callback.
+#[test]
+fn a_client_puts_each_round_as_its_read_task_counts_the_last_answer() {
+    rounds(Told::Unasked);
+}
+
+/// The same rounds where the publisher's write filter was opened by the answer a zenoh router
+/// gives its Interest. Turned red, beside what turns the rounds above red, by a write filter that
+/// such an answer opens for the first put alone.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_client_puts_each_round_through_the_filter_its_routers_answer_opened() {
+    rounds(Told::Answered);
+}
