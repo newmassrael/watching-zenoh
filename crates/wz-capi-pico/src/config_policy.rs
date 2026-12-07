@@ -1688,7 +1688,7 @@ pub unsafe extern "C" fn zext_config_apply_file(
     path: *const c_char,
 ) -> ZResult {
     use crate::os::ReadRefused;
-    use crate::sync::Z_ERR_SYSTEM_GENERIC;
+    use crate::result::Z_ERR_SYSTEM_GENERIC;
     guarded(|| {
         if config.is_null() || (*config).handle.is_null() || path.is_null() {
             return Z_ERR_NULL;
@@ -4004,8 +4004,7 @@ mod tests {
     #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
     #[test]
     fn the_file_door_refuses_each_file_it_cannot_take() {
-        use crate::result::Z_EINVAL;
-        use crate::sync::Z_ERR_SYSTEM_GENERIC;
+        use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_GENERIC};
         let mut config = Config::new();
         assert_eq!(config.document("{ mode: \"peer\" }"), Z_OK);
         let keys = config.keys();
