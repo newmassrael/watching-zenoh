@@ -58,7 +58,6 @@ use windows_host as host;
 #[cfg(not(windows))]
 mod posix_host {
     use wz_capi_coop::ComposedLinks;
-    use wz_session_core::policy::SessionPolicy;
 
     #[cfg(feature = "transport_udp")]
     type Made = wz_runtime_posix::links::PosixLinks;
@@ -102,7 +101,6 @@ mod posix_host {
 #[cfg(windows)]
 mod windows_host {
     use wz_capi_coop::ComposedLinks;
-    use wz_session_core::policy::SessionPolicy;
 
     #[cfg(feature = "transport_udp")]
     type Made = wz_runtime_posix::windows::links::WindowsLinks;
