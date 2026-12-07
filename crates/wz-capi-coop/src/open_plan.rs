@@ -1177,15 +1177,17 @@ mod tests {
     /// group's batches compressed where the build compresses (`transport-compression`), and is
     /// refused by the key where it does not; a group the document leaves plain is joined plain
     /// either way (CONTROL). Turned red by a build that carries the wrap and states it does not, or
-    /// one that states it and drops the group's setting.
+    /// one that states it and drops the group's setting. A group is listened on, so the plan is
+    /// read where the build has the peer's role (`listen`).
+    #[cfg(feature = "listen")]
     #[test]
     fn the_documents_group_compression_is_the_groups() {
         let document = |enabled: bool| {
             format!(
-                r#"{{ mode: "client", listen: {{ endpoints: ["udp/224.0.0.224:7446"] }}, transport: {{ multicast: {{ compression: {{ enabled: {enabled} }} }} }} }}"#
+                r#"{{ mode: "peer", listen: {{ endpoints: ["udp/224.0.0.224:7446"] }}, scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }}, transport: {{ multicast: {{ compression: {{ enabled: {enabled} }} }} }} }}"#
             )
         };
-        let plain = opened(&document(false), Some("client"), ROUTER);
+        let plain = opened(&document(false), Some("peer"), ROUTER);
         assert_eq!(plain.config.groups.len(), 1, "CONTROL: the group is joined");
         assert!(!plain.config.groups[0].profile.compression);
         assert_eq!(
@@ -1194,12 +1196,12 @@ mod tests {
         );
         #[cfg(feature = "transport-compression")]
         {
-            let compressing = opened(&document(true), Some("client"), ROUTER);
+            let compressing = opened(&document(true), Some("peer"), ROUTER);
             assert!(compressing.config.groups[0].profile.compression);
         }
         #[cfg(not(feature = "transport-compression"))]
         assert_eq!(
-            plan(&document(true), Some("client"), ROUTER).err(),
+            plan(&document(true), Some("peer"), ROUTER).err(),
             Some(OpenRefusal::MulticastCompressionNotInBuild)
         );
     }
