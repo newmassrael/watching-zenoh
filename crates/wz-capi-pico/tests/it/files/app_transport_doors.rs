@@ -1511,67 +1511,161 @@ unsafe fn members(session: &z_owned_session_t) -> Vec<Vec<u8>> {
     found.into_inner().unwrap()
 }
 
-/// A group member admits zenoh-pico's Join of the batch its build states and refuses one of
+/// The members `session`, which joined the group over `pipe`'s listening side, knows once the
+/// program has handed it zenoh-pico's Join of each of `joins` (a peer's zid, the batch its build
+/// states and the address it sends from), on one link and in that order, and the last of them is
+/// a member: the Joins are read in the order they arrive, so the earlier ones were judged by then.
+/// Each Join states the sequence number resolution the session's does.
+#[cfg(feature = "multicast-transport")]
+unsafe fn members_after_joins(
+    pipe: &Pipe,
+    session: &z_owned_session_t,
+    joins: &[([u8; 16], u16, &CStr)],
+) -> Vec<Vec<u8>> {
+    let sn_res = wz_session_core::policy::SessionPolicy::from_build().sn_resolution() as u8;
+    let link = *pipe
+        .groups
+        .lock()
+        .unwrap()
+        .get(&Side::Listening)
+        .expect("the session joined the group");
+    for &(zid, batch, source) in joins {
+        let join = pico_join(zid, batch, sn_res);
+        assert_eq!(
+            pipe.through(Side::Listening, |transport| {
+                zext_transport_received(transport, link, join.as_ptr(), join.len(), source.as_ptr())
+            }),
+            Z_OK,
+            "the transport takes the Join of a peer built at {batch}"
+        );
+    }
+    wait_until(
+        "the last peer handed to be a member",
+        Duration::from_secs(10),
+        || !members(session).is_empty(),
+    );
+    members(session)
+}
+
+/// The peers of a group test: the one whose Join is refused and the one whose Join is admitted,
+/// each from an address of its own.
+#[cfg(feature = "multicast-transport")]
+const REFUSED_PEER: ([u8; 16], &CStr) = ([0x5a; 16], c"udp/192.0.2.3:7447");
+#[cfg(feature = "multicast-transport")]
+const ADMITTED_PEER: ([u8; 16], &CStr) = ([0xa5; 16], c"udp/192.0.2.4:7447");
+
+/// A group member admits zenoh-pico's Join of the batch its session states and refuses one of
 /// another, as zenoh-pico does (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
 /// `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {`): the session joins a group over the
-/// program's transport, and the program hands it the Join of a peer built at another batch, then
-/// that of a peer built at the session's. A build at 2048 is handed, as the other, the Join of a
-/// peer built by zenoh-pico's `make` (8192), which states no batch and is read as the protocol's
-/// (`vendor/zenoh-pico/src/protocol/codec/transport.c` @
-/// `msg->_batch_size = _Z_DEFAULT_MULTICAST_BATCH_SIZE;`). The two arrive on one link and are read
-/// in that order, so once the second peer is known the first was judged: only the second is a
-/// member. Turned red by a judge that admits a Join whose batch is not the session's (both are
-/// members), or one that reads a Join with no S flag as stating the session's batch.
+/// program's transport with nothing stated, so at zenoh-pico's CMake default (2048, or the build's
+/// capacity where that is less), and the program hands it the Join of a peer built at another
+/// batch, then that of a peer built at the session's. A session at 2048 is handed, as the other,
+/// the Join of a peer built by zenoh-pico's `make` (8192), which states no batch and is read as the
+/// protocol's (`vendor/zenoh-pico/src/protocol/codec/transport.c` @
+/// `msg->_batch_size = _Z_DEFAULT_MULTICAST_BATCH_SIZE;`). Turned red by a judge that admits a Join
+/// whose batch is not the session's (both are members), one that reads a Join with no S flag as
+/// stating the session's batch, or a session that opens at the build's capacity (a release's 8192)
+/// rather than zenoh-pico's CMake default.
 #[cfg(feature = "multicast-transport")]
 #[test]
 fn a_group_member_admits_a_pico_join_of_its_batch_and_refuses_one_of_another() {
     let _program = crate::programs::admit();
-    let own = u16::try_from(wz_session_core::caps::PICO_MULTICAST_BATCH_BYTES)
-        .expect("the group batch fits the two bytes a Join states it in");
+    let own =
+        u16::try_from(wz_session_core::limits::SessionLimits::BUILD.pico_multicast_batch_bytes())
+            .expect("the group batch fits the two bytes a Join states it in");
+    assert_eq!(
+        usize::from(own),
+        wz_session_core::limit_binding::opening_value(
+            2048,
+            wz_session_core::caps::PICO_MULTICAST_BATCH_BYTES
+        ),
+        "a session that states nothing opens at zenoh-pico's CMake default under the capacity"
+    );
     let other = if own == 8192 { 2048 } else { 8192 };
-    // The resolution the session's Join states, which a Join that is admitted states too.
-    let sn_res = wz_session_core::policy::SessionPolicy::from_build().sn_resolution() as u8;
-    let (refused, admitted) = ([0x5a_u8; 16], [0xa5_u8; 16]);
     let pipe = Arc::new(Pipe::default());
     let transport = make_transport(&pipe, Side::Listening);
     unsafe {
         let session = open_over(Z_CONFIG_LISTEN_KEY, GROUP, transport);
-        let link = *pipe
-            .groups
-            .lock()
-            .unwrap()
-            .get(&Side::Listening)
-            .expect("the session joined the group");
-        for (zid, batch, source) in [
-            (refused, other, c"udp/192.0.2.3:7447"),
-            (admitted, own, c"udp/192.0.2.4:7447"),
-        ] {
-            let join = pico_join(zid, batch, sn_res);
-            assert_eq!(
-                pipe.through(Side::Listening, |transport| {
-                    zext_transport_received(
-                        transport,
-                        link,
-                        join.as_ptr(),
-                        join.len(),
-                        source.as_ptr(),
-                    )
-                }),
-                Z_OK,
-                "the transport takes the Join of a peer built at {batch}"
-            );
-        }
-        wait_until(
-            "the peer built at the session's batch to be a member",
-            Duration::from_secs(10),
-            || !members(&session).is_empty(),
-        );
+        let (refused, refused_from) = REFUSED_PEER;
+        let (admitted, admitted_from) = ADMITTED_PEER;
         assert_eq!(
-            members(&session),
+            members_after_joins(
+                &pipe,
+                &session,
+                &[
+                    (refused, other, refused_from),
+                    (admitted, own, admitted_from)
+                ],
+            ),
             [admitted.to_vec()],
             "the peer built at {own} is a member and the one built at {other} is not"
         );
         close(session);
+    }
+    drop_transport(&pipe, Side::Listening);
+    wait_until("the transport to drop", Duration::from_secs(10), || {
+        pipe.drops.load(Ordering::SeqCst) == 1
+    });
+}
+
+/// A session whose config states the group batch zenoh-pico's `make` and a zenohd build a group at
+/// (`PICO_MULTICAST_BATCH_BYTES=8192`, `ZEXT_CONFIG_LIMITS_KEY`) joins such a group: it admits the
+/// Join of a peer built by `make`, which states no batch and is read as the protocol's 8192
+/// (`vendor/zenoh-pico/src/protocol/codec/transport.c` @
+/// `msg->_batch_size = _Z_DEFAULT_MULTICAST_BATCH_SIZE;`), and refuses one built at zenoh-pico's
+/// CMake default, which a session that states nothing admits instead
+/// (`a_group_member_admits_a_pico_join_of_its_batch_and_refuses_one_of_another`). A build whose
+/// capacity is under 8192 refuses the statement when the config takes it. Turned red by a ceiling of
+/// what a session opens with, which refuses the statement in a build of capacity 8192 (the
+/// release's), or a Join that keeps the opening's batch whatever the config states.
+#[cfg(all(feature = "multicast-transport", feature = "config-limits"))]
+#[test]
+fn a_session_stated_at_the_groups_batch_up_to_the_capacity_joins_that_group() {
+    use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
+    let _program = crate::programs::admit();
+    let statement = c"PICO_MULTICAST_BATCH_BYTES=8192";
+    let pipe = Arc::new(Pipe::default());
+    let transport = make_transport(&pipe, Side::Listening);
+    unsafe {
+        let mut cfg = config_over(Z_CONFIG_LISTEN_KEY, GROUP, transport);
+        let taken = zp_config_insert(
+            z_config_loan_mut(&mut cfg),
+            ZEXT_CONFIG_LIMITS_KEY,
+            statement.as_ptr(),
+        );
+        if wz_session_core::caps::PICO_MULTICAST_BATCH_BYTES < 8192 {
+            assert_ne!(
+                taken, Z_OK,
+                "a statement past the build's capacity is refused"
+            );
+            z_config_drop(z_config_move(&mut cfg));
+        } else {
+            assert_eq!(
+                taken, Z_OK,
+                "a statement up to the build's capacity is taken"
+            );
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            assert_eq!(
+                z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+                Z_OK,
+                "the session opens at the stated group batch"
+            );
+            let (refused, refused_from) = REFUSED_PEER;
+            let (admitted, admitted_from) = ADMITTED_PEER;
+            assert_eq!(
+                members_after_joins(
+                    &pipe,
+                    &session,
+                    &[
+                        (refused, 2048, refused_from),
+                        (admitted, 8192, admitted_from)
+                    ],
+                ),
+                [admitted.to_vec()],
+                "the peer built by make is a member and the one built at the CMake default is not"
+            );
+            close(session);
+        }
     }
     drop_transport(&pipe, Side::Listening);
     wait_until("the transport to drop", Duration::from_secs(10), || {

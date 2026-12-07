@@ -1,12 +1,13 @@
 summary = '''
-The release libraries of the pico ABI (host-peer-ext-admin, host-peer-ext-admin-st) and their twins
-state zenoh-pico's CMake default of the group batch, 2048, where they stated the 8192 zenoh-pico's
-make builds at: `Z_BATCH_MULTICAST_SIZE` in the package's config.h reads 2048, and a session's Join
-on a group states that batch. Every member of a group states one batch and zenoh-pico refuses a
-Join of another, so a release session joins the groups of zenoh-pico built with its CMake at its
-defaults, and no longer those of a zenoh-pico built by make or of a zenohd. The fragment and unicast
-batch limits keep their make numbers.
+A session of the pico ABI opens a group at zenoh-pico's CMake default of the group batch, 2048, or
+the build's value where that is less, and its config states another up to the build's value
+(`PICO_MULTICAST_BATCH_BYTES` under `ZEXT_CONFIG_LIMITS_KEY`). The build's value is now the group
+batch's capacity: the release libraries (host-peer-ext-admin, host-peer-ext-admin-st) keep make's
+8192 there, and their config.h states `Z_BATCH_MULTICAST_SIZE` as 2048, the batch a session's Join
+states with nothing stated. Every member of a group states one batch and zenoh-pico refuses a Join
+of another, so a release session joins the groups of zenoh-pico built with its CMake at its
+defaults, and one whose config states 8192 those of zenoh-pico built by make and of a zenohd.
 '''
 change = "break"
-reason = "the group batch is a term every member of a group states alike, and the release joins groups of zenoh-pico built with CMake"
-approved_by = "coordinator 2026-12-07"
+reason = "the group batch is a term every member of a group states alike; a session opens at the batch of zenoh-pico built with CMake and a config raises it up to the build's capacity"
+approved_by = "coordinator under owner delegation 2026-12-05 (preset parity, mcast group batch)"

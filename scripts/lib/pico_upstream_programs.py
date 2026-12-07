@@ -63,12 +63,12 @@ THE SCRIPTS of zenoh-pico's `tests/` (the `scripts` set, `SCRIPT_CASES`) are pla
 each script plays its programs: the same arguments, order, pauses and stops, beside the router its
 CI starts, and held to the statuses and outputs the script holds them to, read from the script's
 own text at the pin. Each script not played is in `SCRIPTS_NOT_PLAYED` with its reason. The scripts
-that send past zenoh-pico's CMake defaults of its value switches (a message past FRAG_MAX_SIZE)
-need the numbers its `make` builds them at (`MAKE_SWITCHES`, read from its GNUmakefile at the pin),
-which the release profile states, as the selftest holds it to (`release_values`). The group batch is
-the one switch the release states at zenoh-pico's CMake default instead (`WIRE_TERMS`): every member
-of a group states it alike, so a case whose router takes a group's Join only at `make`'s number
-(`ScriptCase.group_batch`) is NOT-MEASURED on a library at another, with that reason, before it plays.
+that send past zenoh-pico's CMake defaults of its value switches (a message past FRAG_MAX_SIZE) need
+the numbers its `make` builds them at (`MAKE_SWITCHES`, read from its GNUmakefile at the pin),
+which the release profile states, as the selftest holds it to: every case plays on the library's own
+build. A group's batch is one every member states alike, and a library's session opens at zenoh-pico's
+CMake default under the profile's capacity, so a router whose group a case's programs join states the
+library's batch (`RouterPlan.group_batch`), where zenoh-pico's CI builds its programs at zenohd's.
 
 THE PEERS are real: a program that talks to another is paired with zenoh-pico's own counterpart
 program built against zenoh-pico itself, which is compiled from the pinned tree with CMake as the
@@ -875,12 +875,16 @@ class RouterPlan:
     """The router a script case plays beside: its listeners (none: the harness's own on a free
     port, for programs that find it by scouting), its multicast scouting, whether a program of
     the case finds it by scouting, and the file of the case's directory it reads its configuration
-    from (`-c`), which the case writes from its script (`ScriptCase.certificates`)."""
+    from (`-c`), which the case writes from its script (`ScriptCase.certificates`). `group_batch`:
+    its group states the library's group batch (`zenohd_words`): zenohd's group states the lesser
+    of its link batch and 8,192 and ignores a Join that states another, and every member of a group
+    states one batch alike, so a case whose programs join its group plays at the library's."""
 
     listen: tuple[str, ...] = ()
     scouting: bool = True
     found_by_scout: bool = False
     config: str | None = None
+    group_batch: bool = False
 
 
 @dataclass(frozen=True)
@@ -897,9 +901,7 @@ class ScriptCase:
     `certificates`: the case first writes the files its script writes and runs the `openssl`
     commands it runs (`script_tls_steps`), in the directory it plays in (`TESTDIR`), and needs the
     tls/ link of the library. `arms`: the threading arms it plays in (`Program.arms`), each of
-    which every program it starts plays in. `group_batch`: the batch its router takes a group's Join
-    at, which zenoh-pico's CI builds the case's programs to; a library whose group states another
-    cannot join that group (`group_unmet`)."""
+    which every program it starts plays in."""
 
     script: str
     name: str
@@ -919,7 +921,6 @@ class ScriptCase:
     quotes: tuple[tuple[str, str], ...] = ()
     certificates: bool = False
     arms: tuple[bool, ...] = (True,)
-    group_batch: int | None = None
 
     @property
     def id(self) -> str:
@@ -1173,13 +1174,13 @@ def routed_peer_client_cases() -> list[ScriptCase]:
                          (t("z_sub_expected_pattern", True),))
         for first, procs in (("pub_first", (pub, sub)), ("sub_first", (sub, pub))):
             out.append(ScriptCase(
-                ROUTED_PEER_CLIENT, f"{arm}_{first}", "pair", procs, router=RouterPlan(listen=listen), hosts=hosts,
+                ROUTED_PEER_CLIENT, f"{arm}_{first}", "pair", procs,
+                # zenohd ignores a Join whose batch is not its own group's, which zenoh-pico's CI meets
+                # by building the peer at zenohd's 8192 (the last quote); here the router's group
+                # states the library's batch instead, so the UDP arms play on every library.
+                router=RouterPlan(listen=listen, group_batch=arm == "udp"), hosts=hosts,
                 own_network="its router listens on the fixed port 7447 and the fixed group 224.0.0.123:7447",
                 delay_s=2.0, waits_for="pub",
-                # zenohd ignores a Join whose batch is not its own multicast batch (8192 at most), which
-                # zenoh-pico's CI builds the peer with (the last quote): the UDP arm plays on a library
-                # whose group states that batch, and on another is NOT-MEASURED (`group_unmet`).
-                group_batch=8192 if arm == "udp" else None,
                 quotes=((ROUTED_PEER_CLIENT, '/z_pub {pub_args} -n 10"'),
                         (ROUTED_PEER_CLIENT, '/z_sub {sub_args} -n 1"'),
                         (ROUTED_PEER_CLIENT, 'pub_args = f"-m peer -e {locator}"'),
@@ -2164,15 +2165,11 @@ REFERENCE_CORRECTIONS = {"Z_FEATURE_RX_CACHE": 0}
 MAKEFILE = PICO / "GNUmakefile"
 # The value switches `make` sets past zenoh-pico's CMake defaults: the largest message rejoined from
 # fragments and the batch of a unicast and of a multicast session. The release profile and its twin
-# state each at the number `release_values` gives (configs/profiles/host-peer-ext-admin.conf), which
-# the selftest holds them to, so the scripts that send past the CMake defaults play on the release build.
+# state each at its `make` number (configs/profiles/host-peer-ext-admin.conf), which the selftest
+# holds them to, so the scripts that send past the CMake defaults play on the release build. The
+# multicast one is the capacity of a group's batch there: a session opens at zenoh-pico's CMake
+# default, which the library's config.h states (`library_group_batch`).
 MAKE_SWITCHES = ("BATCH_MULTICAST_SIZE", "BATCH_UNICAST_SIZE", "FRAG_MAX_SIZE")
-# The value switches that are a term every member of a group states alike rather than a bound of what
-# one library holds: zenoh-pico refuses a member whose Join states another batch
-# (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {`),
-# so the release states each at zenoh-pico's CMake default, the number a zenoh-pico built with its CMake
-# states, and not at `make`'s.
-WIRE_TERMS = ("BATCH_MULTICAST_SIZE",)
 MAKE_VALUE_RE = re.compile(r"^(?P<name>[A-Z_]+)\?=(?P<value>\d+)[ \t]*$", re.M)
 
 
@@ -2210,20 +2207,10 @@ def cmake_value(decl: dict, switch: str) -> int:
     return defaults[anchored[switch]]
 
 
-def release_values(decl: dict, made: dict[str, int]) -> dict[str, int]:
-    """The number the release profile and its twin state each of `MAKE_SWITCHES` at: `make`'s
-    (`made`), and zenoh-pico's CMake default for each of `WIRE_TERMS`."""
-    return {name: cmake_value(decl, name) if name in WIRE_TERMS else value for name, value in made.items()}
-
-
-def group_unmet(case: ScriptCase, group_batch: int | None) -> str:
-    """Why `case` cannot play on a library whose group states `group_batch` (None: not known), empty
-    when it can: its router takes a group's Join at another batch, and every member of a group states
-    one (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {`)."""
-    if case.group_batch is None or group_batch is None or case.group_batch == group_batch:
-        return ""
-    return (f"its router takes a group's Join at a batch of {case.group_batch}, as zenoh-pico's CI builds its "
-            f"programs, and the library's group states {group_batch}, which every member of a group states alike")
+def library_group_batch(decl: dict, values: dict[str, int]) -> int:
+    """The batch a library's group states, from its value switches (`library_values`, which name
+    only a number past zenoh-pico's CMake default): what a router's group takes to admit it."""
+    return values.get("BATCH_MULTICAST_SIZE", cmake_value(decl, "BATCH_MULTICAST_SIZE"))
 
 
 def library_values(library: Library) -> dict[str, int]:
@@ -2394,6 +2381,21 @@ class RouterDown(RuntimeError):
         self.log = log
 
 
+def zenohd_words(port: int, listen: tuple[str, ...], scouting: bool, config: pathlib.Path | None,
+                 batch: int | None) -> list[str]:
+    """The arguments a stock zenohd of a case is started with: its configuration file, its
+    listeners (one on every address at `port` where it names none), its multicast scouting off when
+    `scouting` is not, and its link batch at `batch` where one is given, which its group states the
+    lesser of with 8,192 (`RouterPlan.group_batch`)."""
+    words = ["-c", str(config)] if config is not None else []
+    words += [w for locator in listen for w in ("-l", locator)] if listen else ["-l", f"tcp/0.0.0.0:{port}"]
+    if not scouting:
+        words.append("--no-multicast-scouting")
+    if batch is not None:
+        words += ["--cfg", f"transport/link/tx/batch_size:{batch}"]
+    return words + ["--rest-http-port", "none"]
+
+
 class Router:
     """A stock zenohd for one scenario, listening on every address so that the Hello it answers a
     scout with carries a locator a client can dial (on the loopback form alone it answers with
@@ -2405,18 +2407,15 @@ class Router:
 
     def __init__(self, zenohd: pathlib.Path, work: pathlib.Path, scouts: bool, port: int | None = None,
                  listen: tuple[str, ...] = (), scouting: bool = True, log_name: str = "zenohd.log",
-                 config: pathlib.Path | None = None):
+                 config: pathlib.Path | None = None, batch: int | None = None):
         # A scenario whose programs write the router's port in their text names it; any other gets
         # a free one.
         self.port = port if port is not None else (listen_port(listen) if listen else free_port())
         self.listen = listen
         self.log = work / log_name
         self.out = open(self.log, "wb")
-        words = ["-c", str(config)] if config is not None else []
-        words += [w for locator in listen for w in ("-l", locator)] if listen else ["-l", f"tcp/0.0.0.0:{self.port}"]
-        if not scouting:
-            words.append("--no-multicast-scouting")
-        self.proc = subprocess.Popen([str(zenohd), *words, "--rest-http-port", "none"],
+        words = zenohd_words(self.port, listen, scouting, config, batch)
+        self.proc = subprocess.Popen([str(zenohd), *words],
                                      stdout=self.out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                      env={**os.environ, "RUST_LOG": ROUTER_LOG})
 
@@ -2650,14 +2649,16 @@ def tls_listeners(sc: Scenario, work: pathlib.Path) -> tuple[tuple[str, ...], pa
 
 
 def play_sandboxed(sc: Scenario | ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib.Path,
-                   work: pathlib.Path) -> PlayResult:
+                   work: pathlib.Path, group_batch: int | None = None) -> PlayResult:
     """The scenario or script case played once inside a namespace sandbox of its own: this script
     again, under `netns-sandbox.sh`, with `--play`, its routers and its processes all in the one
-    namespace, and what it gave read back from the file it writes."""
+    namespace, and what it gave read back from the file it writes. `group_batch` is a script case's
+    (`play_script`)."""
     spec = work / "play.json"
     result = work / "played.json"
     spec.write_text(json.dumps({"scenario": sc.id, "exes": {role: str(exe) for role, exe in exes.items()},
-                                "zenohd": str(zenohd), "work": str(work), "result": str(result)}),
+                                "zenohd": str(zenohd), "work": str(work), "result": str(result),
+                                "group_batch": group_batch}),
                     encoding="utf-8")
     bound = sc.bound_s + ROUTER_READY_S + SANDBOX_GRACE_S
     try:
@@ -2678,7 +2679,7 @@ def cmd_play(spec_path: pathlib.Path) -> int:
     exes = {role: pathlib.Path(exe) for role, exe in spec["exes"].items()}
     zenohd, work = pathlib.Path(spec["zenohd"]), pathlib.Path(spec["work"])
     if spec["scenario"] in SCRIPT_BY_ID:
-        played = play_script(SCRIPT_BY_ID[spec["scenario"]], exes, zenohd, work)
+        played = play_script(SCRIPT_BY_ID[spec["scenario"]], exes, zenohd, work, spec.get("group_batch"))
     else:
         played = play_scenario(SCENARIO_BY_ID[spec["scenario"]], exes, zenohd, work)
     pathlib.Path(spec["result"]).write_text(json.dumps(played.to_json()), encoding="utf-8")
@@ -3051,9 +3052,14 @@ class RestorePlay:
 
 
 def play_script(case: ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib.Path,
-                work: pathlib.Path) -> PlayResult:
+                work: pathlib.Path, group_batch: int | None = None) -> PlayResult:
     """The script case played once on the network this process stands on, and held to the script's
-    own checks (`PlayResult.findings`)."""
+    own checks (`PlayResult.findings`). `group_batch` is the batch the library's group states
+    (`library_group_batch`), which a router whose group takes it (`RouterPlan.group_batch`) is
+    started at."""
+    if case.router is not None and case.router.group_batch and group_batch is None:
+        return PlayResult("its router's group states the library's group batch, and the batch was not given",
+                          [], None, None)
     try:
         wants = wants_of(PICO, case)
     except Refusal as err:
@@ -3084,7 +3090,8 @@ def play_script(case: ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib
             try:
                 router = Router(zenohd, work, case.router.found_by_scout, listen=listen,
                                 scouting=case.router.scouting,
-                                config=work / case.router.config if case.router.config else None)
+                                config=work / case.router.config if case.router.config else None,
+                                batch=group_batch if case.router.group_batch else None)
             except RouterDown as err:
                 return PlayResult(str(err), [], None, err.log)
             if case.router.found_by_scout and not router.scouting:
@@ -3171,8 +3178,8 @@ class Runner:
     def __init__(self, host, subject: Library, reference: Library, zenohd: pathlib.Path, scratch: pathlib.Path,
                  control: bool, network: Network | None = None, group_batch: int | None = None):
         self.host = host
-        # The batch the library's group states (BATCH_MULTICAST_SIZE), which a case whose router takes
-        # another cannot play on (`group_unmet`); None when not known.
+        # The batch the library's group states (`library_group_batch`), which the control is built
+        # at too; a script case's router whose group takes it is started at it.
         self.group_batch = group_batch
         self.network = network if network is not None else Network("own")
         self.libs = {LIBRARY: subject, REFERENCE: reference}
@@ -3260,7 +3267,7 @@ class Runner:
         work = self.scratch / "runs" / case.id.replace("/", "-") / tag
         work.mkdir(parents=True, exist_ok=True)
         play_in = play_sandboxed if self.network.mode == "sandbox" else play_script
-        played = play_in(case, exes, self.zenohd, work)
+        played = play_in(case, exes, self.zenohd, work, self.group_batch)
         if played.unmeasured:
             return played.unmeasured, False, diagnostics(case, tag, played.records, played.router_log)
         why = played.findings
@@ -3274,10 +3281,6 @@ class Runner:
         tool = sc.tool if isinstance(sc, ScriptCase) else ()
         if tool and shutil.which(tool[0]) is None:
             self.line(sc, subject, f"NOT-MEASURED: it runs its programs under {tool[0]}, which this host does not have")
-            return "NOT-MEASURED"
-        unmet = group_unmet(sc, self.group_batch) if isinstance(sc, ScriptCase) else ""
-        if unmet:
-            self.line(sc, subject, f"NOT-MEASURED: {unmet}")
             return "NOT-MEASURED"
         if isinstance(sc, ScriptCase) and sc.certificates and shutil.which("openssl") is None:
             self.line(sc, subject, "NOT-MEASURED: it makes its certificates with openssl, which this host does not "
@@ -3370,8 +3373,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         if any(PROGRAMS[proc.program].crypto for sc in scenarios if isinstance(sc, Scenario)
                for _, proc in order_of(sc)):
             subject.crypto = vendored_crypto(host, scratch)
-        group_batch = values.get("BATCH_MULTICAST_SIZE", cmake_value(wz_config.load_decl(), "BATCH_MULTICAST_SIZE"))
-        runner = Runner(host, subject, reference, zenohd, scratch, not args.no_control, network, group_batch)
+        runner = Runner(host, subject, reference, zenohd, scratch, not args.no_control, network,
+                        library_group_batch(wz_config.load_decl(), values))
         tally = runner.tally(scenarios)
         say(f"pico-upstream on {host.name} {host.width}: {tally['PASS']}/{len(scenarios)} scenario(s) "
             f"pass on {subject.label}; {tally['FAIL']} fail, "
@@ -3614,33 +3617,29 @@ def selftest() -> int:
     expect("a GNUmakefile that states a value switch no value is refused",
            refused(lambda: make_values("FRAG_MAX_SIZE?=300000\nBATCH_UNICAST_SIZE?=65535\n")))
     decl = wz_config.load_decl()
-    released = release_values(decl, made)
-    expect("the release states each make value but the group batch, which it states at zenoh-pico's CMake "
-           "default, 2048, a number make does not build at",
-           all(released[name] == made[name] for name in MAKE_SWITCHES if name not in WIRE_TERMS)
-           and released["BATCH_MULTICAST_SIZE"] == cmake_value(decl, "BATCH_MULTICAST_SIZE") == 2048
-           and made["BATCH_MULTICAST_SIZE"] != 2048, released)
-    expect("a switch the declaration anchors to no limit has no CMake value",
-           refused(lambda: cmake_value(decl, "Z_NONE")))
     for profile in (pwp.LIKE_PROFILE, wz_config.PACKAGE_PICO_PROFILE.stem):
         found = profile_values_findings(decl, profile, (wz_config.PROFILES / f"{profile}.conf")
-                                        .read_text(encoding="utf-8"), released)
-        expect(f"{profile} states each release value through the limit its switch is anchored to, so a "
-               "script that sends past zenoh-pico's CMake defaults plays on it and its group joins a group "
-               "of zenoh-pico built with CMake", found == [], found)
+                                        .read_text(encoding="utf-8"), made)
+        expect(f"{profile} states each of zenoh-pico's make values through the limit its switch is "
+               "anchored to, so a script that sends past zenoh-pico's CMake defaults plays on it", found == [],
+               found)
+    expect("zenoh-pico's CMake default of a value switch is its anchored limit's default, and a switch "
+           "anchored to no limit has none",
+           cmake_value(decl, "BATCH_MULTICAST_SIZE") == 2048 and refused(lambda: cmake_value(decl, "Z_NONE")))
+    expect("a library's group batch is the number its value switches name, else zenoh-pico's CMake default",
+           library_group_batch(decl, {"BATCH_MULTICAST_SIZE": 8192}) == 8192
+           and library_group_batch(decl, {"FRAG_MAX_SIZE": 300000}) == 2048)
     rpc = {case.name: case for case in routed_peer_client_cases()}
-    arms_of = {name: name.split("_")[0] for name in rpc}
-    expect("the UDP arms of routed_peer_client.py take a group's Join at the batch zenoh-pico's CI builds them "
-           "to, and the TCP arms name none",
-           len(rpc) == 4 and sorted(set(arms_of.values())) == ["tcp", "udp"]
-           and all(case.group_batch == (made["BATCH_MULTICAST_SIZE"] if arms_of[name] == "udp" else None)
-                   for name, case in rpc.items()), sorted(rpc))
-    udp = rpc["udp_pub_first"]
-    expect("a case whose router takes another group batch than the library's is unmet, with both numbers",
-           "8192" in group_unmet(udp, 2048) and "2048" in group_unmet(udp, 2048))
-    expect("a case is met at its own group batch, by a library whose batch is not known, and when it names none",
-           group_unmet(udp, 8192) == "" and group_unmet(udp, None) == ""
-           and group_unmet(rpc["tcp_pub_first"], 2048) == "")
+    expect("the routers of routed_peer_client.py's UDP arms state the library's group batch, and its TCP "
+           "arms' keep zenohd's own",
+           len(rpc) == 4 and all(case.router is not None and case.router.group_batch == name.startswith("udp_")
+                                 for name, case in rpc.items()), sorted(rpc))
+    expect("a router given a batch is started with its link batch at it, and one given none is not",
+           zenohd_words(7447, (), True, None, 2048)[-4:-2] == ["--cfg", "transport/link/tx/batch_size:2048"]
+           and "--cfg" not in zenohd_words(7447, (), True, None, None))
+    expect("a case whose router states the library's group batch is not played without the batch",
+           "group batch" in play_script(rpc["udp_pub_first"], {}, pathlib.Path("zenohd"),
+                                        pathlib.Path(".")).unmeasured)
     expect("a profile silent on a make value or at another number is named, and a switch anchored to "
            "no limit is a finding",
            len(profile_values_findings(decl, "p", "CONFIG_WZ_LIMIT_PICO_FRAG_MAX_BYTES=4096\n",
