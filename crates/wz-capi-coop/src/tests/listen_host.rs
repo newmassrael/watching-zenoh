@@ -1160,9 +1160,6 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
 /// after the look that bounds its wait is served by a later look. CONTROL: a get asked before any
 /// such move is answered. Turned red by a read that waits out a move made under its own hold,
 /// whose look the session then owes and no read makes.
-// The seat's quiet read of an established face, which no read makes where the team's threads
-// own the faces (`owners`).
-#[cfg(not(wz_owners))]
 #[test]
 fn a_move_made_as_a_read_gathers_its_wait_leaves_the_gets_answered() {
     const GETS: usize = 8;
@@ -3680,9 +3677,7 @@ fn the_programs_steps_keep_the_wait_set_across_reads() {
 /// reach finds the client's face. Turned red by a wait that holds the slots of the faces it waits
 /// on (`CoopEngine::pump`'s held slot in a session that listens), which keeps the reach for the
 /// task's bound, or by a pass that does not give the slot back, which hears no put.
-// The seat's quiet read of an established face, which no read makes where the team's threads
-// own the faces (`owners`).
-#[cfg(all(any(feature = "time-base", feature = "query"), not(wz_owners)))]
+#[cfg(any(feature = "time-base", feature = "query"))]
 #[test]
 fn a_reach_of_a_faces_slot_beside_the_read_task_is_not_held_by_its_wait() {
     let (listener, endpoint) = listening(|config| {

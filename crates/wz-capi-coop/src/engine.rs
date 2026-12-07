@@ -5966,10 +5966,6 @@ enum ReadTask {
         id: ThreadId,
         #[cfg(feature = "read-team")]
         team: Team,
-        /// The sets of the threads of the team that own faces, which a face is given under this
-        /// task's lock.
-        #[cfg(wz_owners)]
-        sets: OwnerSets,
     },
     /// The program's to run on a thread it makes, in the run of read tasks current when it was
     /// armed: a stop waits until it is withdrawn or its run returns.
@@ -6065,15 +6061,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // sitting for each pass it leads and stepping what it claimed after it stood up. The wait
         // for the seat is given up once the run is over: the stop tells it
         // (`CoopEngine::stop_reader`).
-        // A thread of the team past its first that has a readiness set owns faces, and waits on
-        // them alone until its run is over (`owners`).
-        #[cfg(wz_owners)]
-        if let Some(member) = self.member.checked_sub(1) {
-            if let Some(set) = self.engine.owner_set(member, self.run) {
-                self.engine.own_faces(member, &*set, self.run);
-                return;
-            }
-        }
         let running = || self.engine.reader_run.load(Ordering::Acquire) == self.run;
         #[cfg(not(wz_leaders))]
         let Some(mut seat) = self.engine.seat.sit_while(&self.engine.core, running) else {
@@ -18848,8 +18835,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             id,
             #[cfg(feature = "read-team")]
             team,
-            #[cfg(wz_owners)]
-            sets,
         });
         // The threads made already are stopped by the run they were made in, as any stop ends it.
         #[cfg(feature = "read-team")]
@@ -18867,7 +18852,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn stop_reader(&self) -> Result<(), CalledFromReadTask> {
         #[cfg(feature = "read-team")]
         let mut team: Team = [const { None }; TEAM_PLACES];
-
         let (own, stopped) = {
             let mut reader = lock(&self.reader);
             match reader.as_ref() {
@@ -18888,17 +18872,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             thread,
                             #[cfg(feature = "read-team")]
                                 team: members,
-                            #[cfg(wz_owners)]
-                                sets: owned,
                             ..
                         }) => {
                             #[cfg(feature = "read-team")]
                             {
                                 team = members;
-                            }
-                            #[cfg(wz_owners)]
-                            {
-                                sets = owned;
                             }
                             (Some(thread), stopped)
                         }

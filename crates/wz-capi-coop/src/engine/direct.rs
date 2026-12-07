@@ -2688,27 +2688,6 @@ struct Claim<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     was_ownable: bool,
 }
 
-/// A face a thread of the read team owns (`owners`), as that thread keeps it: its row, its link's
-/// own entry of a wait, which the thread's set holds it by, whether the set waits on its room as
-/// well, and whether its first turn is still owed.
-#[cfg(wz_owners)]
-#[derive(Clone, Copy)]
-struct Owned {
-    at: usize,
-    on: wz_runtime_coop::session_drive::WaitOn,
-    room: bool,
-    fresh: bool,
-}
-
-/// The faces one thread of the read team owns, each row once at most.
-#[cfg(wz_owners)]
-type OwnedFaces = BoundedVec<Owned, { crate::arena::MAX_FACE_SETS }, Static>;
-
-/// The most faces one wait of an owner's set answers: one that finds more answers the rest at the
-/// next, which finds them ready at once.
-#[cfg(wz_owners)]
-const OWNED_KEYS: usize = 16;
-
 /// What a read gives back of the faces it claimed (`CoopEngine::returning`).
 #[cfg(wz_leaders)]
 struct Returning {
@@ -5746,7 +5725,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // here on: lent for as long as it does, its slot let go of here and its turns
                 // that thread's.
                 #[cfg(wz_owners)]
-                if let Some(on) = entry.filter(|_| self.ownable(face)) {
+                let was_ownable = self.ownable(face);
+                #[cfg(wz_owners)]
+                if let Some(on) = entry.filter(|_| was_ownable) {
                     if self.give_owner(at, on) {
                         own.lent.lend(at);
                         own.kept.whole();
