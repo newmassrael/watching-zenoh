@@ -229,7 +229,7 @@ Order: MP1 now. G1 to G5 and U1 S2 as group-face orders them; MP3 after G1; MP4 
 MP6 and MP7 after G2 and K4; MP8 after U3 TL3 and G5; MP2's row half now and its machine half at
 the SCE pin that compiles the chart (transport-l2 6.10);
 MP9 after G3; MP10 with codec-forge F1; MP11 after MP3 and U6-4.
-MP11 is held, for the reason `api-one-body-per-job.md` section 3.4 records (2026-12-07).
+MP11 is done inside D5 of `api-one-body-per-job.md` section 3.4 (owner, 2026-12-07).
 
 ### 4.1 Tests that pin the behaviour
 

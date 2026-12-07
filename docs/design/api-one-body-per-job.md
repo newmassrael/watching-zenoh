@@ -260,7 +260,7 @@ the job bodies' own size, to be cut per cluster against section 1's sub-ceilings
 | D2 | U5-6: the group's step the walk every face row is stepped by | `GroupStep`, `GroupPlace::step`, `MulticastDispatcher::session_duties` | -5,500 to -8,500 (`u456` 4) | U1 S1 (closed), G6 | U5 |
 | D3 | U5-7: the group's machines on the table engine | the table-engine instances | -200 to -400 | SCE ADR 0168 stage 1, TR6 | U5 |
 | D4 | the transport common: one value of sequence numbers, lease, buffers and batching for a link and for a group, a closed tag over it; the group's transmit (`group_send`, `multicast_tx`) the link's transmit with the group's addressing | the group's own transmit and lease, `engine::group`'s placement (`Core::join_group`) | -12,000 to -18,000 | D1, D2 (D4 does not wait on TR6, `d4a-one-send-place.md` 1) | the D4 lane: D4a to D4d in `d4a-one-send-place.md` 1 |
-| D5 | the group's members the transport's peers (zenoh-pico `transport.h:243`), their reassembly the peer's | `multicast_dispatch`'s member table, `multicast_member_scope`, `multicast_peer_lost` | -4,000 to -6,000 | D4 | **unowned** |
+| D5 | the group's members the transport's peers (zenoh-pico `transport.h:243`), their reassembly the peer's | `multicast_dispatch`'s member table, `multicast_member_scope`, `multicast_peer_lost`, the departed rows and `HeldIds` (MP11) | -4,000 to -6,000 | D4 | **unowned** |
 
 Sum: -24,700 to -38,400 on 47,562, which brings the job to 9,200 to 22,900 against 10,601.
 
@@ -269,12 +269,13 @@ the job's lines: `TransportState::open_group` 5,128 (7,422 whole, 4,087 of it th
 `GroupStep::read_one`'s walk 4,134 (7,490 whole), `Core::join_group` 2,281, `step_group` 2,076,
 `settle` 1,575, `build_answered_join` 1,478, `group_look` 1,412.
 
-MP11 (`multicast-parity.md`), D5's part that drops a member's held ids and the departed rows, is held
-(2026-12-07). It moves a departed member's retraction into each observer of the group's records (the
-cooperative engine's registry and the tokio engine's glue): each walks its subscriber, queryable,
-token and keyexpr rows by the member's sender tag, kind by kind in id order, and keeps the member's
-bound by a count per kind checked against those rows. That walk, estimated at 600 to 1,000 B in the
-session job, leaves the step's net short of its -1,100 to -1,500 B. It is taken with D5, after D4.
+MP11 (`multicast-parity.md`) is done inside D5 (owner, 2026-12-07): a member is a peer of the
+group's transport, and its subscriber, queryable, token and keyexpr declarations are held in the
+session's rows of remote declarations, as a unicast peer's are. D5 deletes the departed rows and
+`HeldIds`. A departed member's retraction is each observer's walk of those rows by the member's
+sender tag (the cooperative engine's registry and the tokio engine's glue), kind by kind in id
+order, with the member's bound a count per kind; that walk is one body of D5 and is counted in its
+estimate, not set against MP11 alone. Order: D4a, D4c, D4d, then D5.
 
 ### 3.5 S-E: the tasks job (T5)
 
