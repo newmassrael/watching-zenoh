@@ -253,6 +253,17 @@ fn coop_schemes(features: &str) -> Vec<&'static str> {
         ("transport_udp", "udp", true),
         ("transport_tls", "tls", true),
         ("transport_quic", "quic", true),
+        ("transport_ws", "ws", true),
+        ("transport_serial", "serial", true),
+        (
+            "transport_unixpipe",
+            "unixpipe",
+            cfg!(any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "macos"
+            )),
+        ),
         (
             "transport_unixsock-stream",
             "unixsock-stream",
@@ -1543,6 +1554,20 @@ mod reader_tests {
             families.contains(&"vsock"),
             cfg!(target_os = "linux"),
             "{families:?}"
+        );
+        assert_eq!(
+            coop_schemes(" zenoh/transport_serial zenoh/transport_ws zenoh/engine-coop"),
+            vec!["tcp", "ws", "serial"]
+        );
+        let pipes = coop_schemes(" zenoh/transport_unixpipe zenoh/engine-coop");
+        assert_eq!(
+            pipes.contains(&"unixpipe"),
+            cfg!(any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "macos"
+            )),
+            "{pipes:?}"
         );
         assert!(!coop_schemes(" zenoh/transport_udpx").contains(&"udp"));
     }

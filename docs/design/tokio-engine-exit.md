@@ -437,7 +437,7 @@ What the cooperative sessions run refuses, by key path before anything opens (`B
 |---|---|---|
 | `sessions[i].driver[j].role`: `group_member`, `group_view` | the role reaches past the session port into the tokio session's own surface (a group) | the role is written over the port, its entity carried by the zenoh crate's cooperative arm (section 3.8, row 25) |
 | `sessions[i].transport` (a group), `sessions[i].access` | a multicast session and the policy it is held to | the cooperative arm joins a group (section 3.8, row 25) |
-| a scheme other than `tcp`, and `udp` without the zenoh crate's `transport_udp` | the cooperative engine's host links (`wz-zenoh`, `api::session::coop_engine`, `mod host`) | the host links carry the scheme (section 3.8, row 24) |
+| a scheme other than `tcp` whose link the zenoh crate does not carry (`transport_udp`, `transport_tls`, `transport_quic`, `transport_ws`, `transport_serial`, `transport_unixpipe`, `transport_unixsock-stream`, `transport_vsock`), or whose sockets the host lacks (`sessions.rs`, `coop_schemes`) | the cooperative engine's links (`wz-zenoh`, `api::session::coop_engine::links`) | never while the crate lacks the link: a build without it has no way to open it |
 
 ### 3.1 The basis of the size ranges
 
