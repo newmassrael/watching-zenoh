@@ -15,7 +15,8 @@ use wz_session_core::multicast_params::MulticastParams;
 use wz_session_core::wire_id::{EntityId, ExprId};
 
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::policy::{SessionPolicy, SnResolution};
+use wz_session_core::link_restriction::LinkSlot;
+use wz_session_core::policy::{MulticastLoopback, SessionPolicy, SnResolution};
 use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::WhatAmI;
@@ -36,6 +37,13 @@ pub struct GroupJoin {
     pub is_shm: bool,
     /// What the session tells the group of its own declarations.
     pub declarations: GroupDeclarations,
+    /// The link slot the group's face is named by in a set of links
+    /// (`wz_session_core::link_restriction`): `LinkSlot::group` of the group's place among the
+    /// session's groups. `None` for a group no set of links can name.
+    pub slot: Option<LinkSlot>,
+    /// The `multicast-loopback` value this group's sockets take in place of the session's;
+    /// `None` takes the session's. The ABI admits only a value the build's domain holds.
+    pub loopback: Option<MulticastLoopback>,
 }
 
 /// Open-debt item 913 — what a session tells a group it joined of its own declarations, as the
@@ -471,6 +479,8 @@ mod tests {
             },
             is_shm: false,
             declarations: GroupDeclarations::Entities,
+            slot: LinkSlot::group(0),
+            loopback: None,
         }
     }
 

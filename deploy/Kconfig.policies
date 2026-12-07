@@ -197,7 +197,9 @@ config WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE
 	  exists, and so is a link whose iface key this build cannot honour, so a node
 	  never joins a group or sends to it on an interface nobody named. The refusal
 	  is an invalid-input error from the link's open. Scouting is not a link and is
-	  not refused. Only the tokio engine reads this policy.
+	  not refused. The tokio engine reads this policy, and so does the cooperative
+	  engine for a group it joins on the host's sockets; a group an image joins on its
+	  own stack does not read it.
 	  Upstream: Opens a multicast link whose locator names no interface on the first
 	  interface that can carry multicast, or on the kernel's choice when the host
 	  has none, so the link may sit on an interface nobody chose.
@@ -2304,6 +2306,43 @@ config WZ_POLICY_MULTICAST_SEND_HOLD_ALLOWS_ON
 	bool "multicast-send-hold allows on" if !WZ_POLICY_MULTICAST_SEND_HOLD
 	default y
 	depends on WZ_CAP_MULTICAST_SEND_HOLD
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_GOVERN_MULTICAST
+	bool "govern-multicast"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_ACCESS_ACL_MULTICAST
+	help
+	  Whether the session's traffic policy holds its multicast groups too. Off, as
+	  upstream, a group's records are handed unjudged and what the session sends to a
+	  group asks no rule. On, the access control, the rate and size limits and the
+	  QoS overwrite judge a group's traffic in both directions, with the link the
+	  group runs over as its subject: its protocol, and the interface its iface key
+	  names. A rule scoped by a zid, a user or a certificate never matches a group,
+	  whose members are not authenticated. A node refuses to open with it on and a
+	  group until its router holds group faces. A build without the
+	  access-acl-multicast capability has only off.
+	  Upstream: Installs no access control, downsampling, low-pass or QoS overwrite
+	  on a multicast group, in either direction
+	  (`zenoh/src/net/routing/interceptor/access_control.rs` @
+	  `fn new_transport_multicast`), so a policy written for a node's unicast
+	  sessions leaves its groups alone.
+
+config WZ_POLICY_GOVERN_MULTICAST_ALLOWS_OFF
+	bool "govern-multicast allows off" if WZ_POLICY_GOVERN_MULTICAST
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_GOVERN_MULTICAST_ALLOWS_ON
+	bool "govern-multicast allows on" if !WZ_POLICY_GOVERN_MULTICAST
+	default y
+	depends on WZ_CAP_ACCESS_ACL_MULTICAST
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,

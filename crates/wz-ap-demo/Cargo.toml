@@ -414,7 +414,8 @@ engine-coop = [
 # only run-ci Layer Z builds wz-ap-demo with it. Named `ws`, not
 # `connect-ws`: the WS transport is not Initiator-only (the library also
 # has `accept_ws`), so a connect-baked name would misdescribe it.
-ws = ["wz/locator-ws"]
+# The zenoh crate's `ws/` link too, for the reason `tls` names it.
+ws = ["wz/locator-ws", "wz/zenoh-transport-ws"]
 # R311y364 — opt-in `unixsock-stream/` (Unix domain socket) DIAL transport,
 # forwarding the wz facade's `locator-unixsock` (which pulls
 # `transport-link-unixsock`). The mirror of `ws`: NOT in `default`
@@ -453,7 +454,8 @@ vsock = ["wz/locator-vsock", "wz/zenoh-transport-vsock"]
 # lane builds wz-ap-demo with it to run the fail-fast discriminator. Named to
 # mirror `wz/transport-link-unixpipe` (the accept-transport atom is not
 # dial-shaped, so no `locator-` rename).
-transport-link-unixpipe = ["wz/transport-link-unixpipe"]
+# The zenoh crate's `unixpipe/` link too, for the reason `tls` names it.
+transport-link-unixpipe = ["wz/transport-link-unixpipe", "wz/zenoh-transport-unixpipe"]
 # R2723 — opt-in `serial/` (host tty) ACCEPT transport, and added for EXACTLY the
 # reason the unixpipe line above records: without it the `serial/` scheme parses
 # but `bind_locator` returns a feature-gated `Unsupported` before the router's
@@ -463,7 +465,8 @@ transport-link-unixpipe = ["wz/transport-link-unixpipe"]
 # nothing can reach is the shape this workspace files against itself.
 # NOT in `default` (preset-ap-client is TCP-only), so the footprint baseline and
 # every other lane build are unchanged.
-transport-link-serial = ["wz/transport-link-serial"]
+# The zenoh crate's `serial/` link too, for the reason `tls` names it.
+transport-link-serial = ["wz/transport-link-serial", "wz/zenoh-transport-serial"]
 # R311y365 — opt-in `tls/` (TLS-over-TCP) DIAL transport, forwarding the wz
 # facade's `locator-tls` (which pulls `transport-link-tls`). The mirror of `ws`
 # / `unixsock`: NOT in `default` (preset-ap-client is TCP-only), so the

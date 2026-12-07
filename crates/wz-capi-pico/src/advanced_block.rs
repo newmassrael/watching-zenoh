@@ -22,6 +22,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use wz_capi_port::Tickers as _;
 use wz_capi_port::{EntityRow, QueryRow, Tick, TickerId};
 use wz_ext_pubsub::advanced_cache::CacheRows;
+#[cfg(feature = "advanced-time-grammar")]
+use wz_ext_pubsub::advanced_cache::ChosenTime;
 use wz_ext_pubsub::advanced_cache::{CacheConfig, LentCache, Retained, SampleBody};
 use wz_ext_pubsub::advanced_contract::AdvancedContract;
 use wz_ext_pubsub::advanced_publisher::{
@@ -575,16 +577,19 @@ unsafe fn answer_cache(context: *mut c_void, view: &QueryRef<'_>, row: QueryRow)
     // SAFETY: the caller's: the kept part is read through a shared borrow.
     let grammar =
         unsafe { (*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place)).time_grammar };
+    // One answer for both readings, the one this cache reads chosen per query.
     #[cfg(feature = "advanced-time-grammar")]
-    if grammar {
-        let filter = wz_ext_pubsub::advanced_cache::TimeGrammar(time_number);
-        // SAFETY: the caller's.
-        unsafe { answer_cache_with(place, view, row, &filter) };
-        return;
-    }
-    // A build without the grammar never asks for it (`reads_time_grammar`).
-    debug_assert!(!grammar);
-    let filter = wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head);
+    let filter = if grammar {
+        ChosenTime::Grammar(wz_ext_pubsub::advanced_cache::TimeGrammar(time_number))
+    } else {
+        ChosenTime::Pico(wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head))
+    };
+    #[cfg(not(feature = "advanced-time-grammar"))]
+    let filter = {
+        // A build without the grammar never asks for it (`reads_time_grammar`).
+        debug_assert!(!grammar);
+        wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head)
+    };
     // SAFETY: the caller's.
     unsafe { answer_cache_with(place, view, row, &filter) };
 }

@@ -7065,15 +7065,24 @@ mod tests {
         }))
     }
 
-    /// A multicast session over a tapped pipeline, and the tap that sees what it sends.
+    /// A multicast session over a tapped pipeline, governing its group (its `govern-multicast`
+    /// policy on) when `governed`, and the tap that sees what it sends.
     #[cfg(all(feature = "access-acl-multicast", feature = "codec-push"))]
-    fn tapped_group_session() -> (
+    fn tapped_group_session(
+        governed: bool,
+    ) -> (
         crate::session::TokioMulticastSession,
         crate::multicast_pipeline::MulticastTxTap,
     ) {
         use crate::observer::ApplicationLayerObserver;
         use std::sync::Arc;
-        let group = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
+        let mut group = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
+        if governed {
+            group
+                .policy
+                .select_govern_multicast(wz_session_core::policy::GovernMulticast::On)
+                .expect("a build carrying access-acl-multicast admits it on");
+        }
         let (producer, tap) = crate::multicast_pipeline::MulticastTxTap::attach(&group);
         let session = crate::session::TokioMulticastSession::new_multicast(
             Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new())),
@@ -7108,8 +7117,8 @@ mod tests {
         tap.try_next().is_some()
     }
 
-    /// DEFAULT = upstream: a policy installed on a group session governs nothing unless the host
-    /// asked, and the session is as unencumbered as one with no policy (the plain-put lane stays
+    /// DEFAULT = upstream: a policy installed on a group session governs nothing unless its
+    /// `govern-multicast` policy is on, and the session is as unencumbered as one with no policy (the plain-put lane stays
     /// open, which a held policy would close).
     #[cfg(all(feature = "access-acl-multicast", feature = "codec-push"))]
     #[test]
@@ -7117,7 +7126,7 @@ mod tests {
         use crate::interceptor::InterceptorSink;
         use wz_access_control::AclFlow;
 
-        let (session, mut tap) = tapped_group_session();
+        let (session, mut tap) = tapped_group_session(false);
         session.set_interceptors(group_deny_admin(AclFlow::Egress, Vec::new(), Vec::new()));
 
         assert!(
@@ -7138,10 +7147,8 @@ mod tests {
         use crate::interceptor::InterceptorSink;
         use wz_access_control::AclFlow;
 
-        let (session, mut tap) = tapped_group_session();
-        session.set_interceptors(
-            group_deny_admin(AclFlow::Egress, Vec::new(), Vec::new()).with_govern_multicast(true),
-        );
+        let (session, mut tap) = tapped_group_session(true);
+        session.set_interceptors(group_deny_admin(AclFlow::Egress, Vec::new(), Vec::new()));
 
         assert!(
             !group_sent(&session, &mut tap, "admin/secret"),
@@ -7174,14 +7181,15 @@ mod tests {
             (None, InterceptorLink::Tcp, false),
         ];
         for (link, rule_protocol, expected_sent) in table {
-            let (session, mut tap) = tapped_group_session();
+            let (session, mut tap) = tapped_group_session(true);
             if let Some(link) = link.clone() {
                 assert!(session.set_group_link_subject(link));
             }
-            session.set_interceptors(
-                group_deny_admin(AclFlow::Egress, vec![rule_protocol], Vec::new())
-                    .with_govern_multicast(true),
-            );
+            session.set_interceptors(group_deny_admin(
+                AclFlow::Egress,
+                vec![rule_protocol],
+                Vec::new(),
+            ));
             assert_eq!(
                 group_sent(&session, &mut tap, "admin/secret"),
                 expected_sent,
@@ -7197,15 +7205,12 @@ mod tests {
         use crate::interceptor::InterceptorSink;
         use wz_access_control::{AclFlow, AclUsername};
 
-        let (session, mut tap) = tapped_group_session();
-        session.set_interceptors(
-            group_deny_admin(
-                AclFlow::Egress,
-                Vec::new(),
-                vec![AclUsername::new("alice").expect("a name")],
-            )
-            .with_govern_multicast(true),
-        );
+        let (session, mut tap) = tapped_group_session(true);
+        session.set_interceptors(group_deny_admin(
+            AclFlow::Egress,
+            Vec::new(),
+            vec![AclUsername::new("alice").expect("a name")],
+        ));
         assert!(
             group_sent(&session, &mut tap, "admin/secret"),
             "no member authenticated as alice, so her rule does not apply to the group"
@@ -7223,7 +7228,7 @@ mod tests {
         let notice =
             group_policy_notice(true, true, false).expect("a group left outside its policy");
         assert!(
-            notice.contains("govern_multicast"),
+            notice.contains("govern-multicast"),
             "the notice must name the way to change it: {notice}"
         );
         assert_eq!(
@@ -7247,7 +7252,7 @@ mod tests {
     #[cfg(all(feature = "access-acl-multicast", feature = "codec-push"))]
     #[test]
     fn a_group_link_is_set_once() {
-        let (session, _tap) = tapped_group_session();
+        let (session, _tap) = tapped_group_session(false);
         assert!(session.set_group_link_subject(udp_group_link()));
         assert!(
             !session.set_group_link_subject(wz_session_core::link::LinkSubject::UNKNOWN),
@@ -7263,7 +7268,10 @@ mod tests {
         feature = "codec-push",
         feature = "pubsub-put"
     ))]
-    async fn group_ingress_delivered(config: crate::interceptor::InterceptorConfig) -> Vec<String> {
+    async fn group_ingress_delivered(
+        governed: bool,
+        config: crate::interceptor::InterceptorConfig,
+    ) -> Vec<String> {
         use crate::interceptor::InterceptorSink;
         use std::sync::{Arc, Mutex};
         use wz_session_core::frame_encode::encode_frame_with_push;
@@ -7289,7 +7297,7 @@ mod tests {
             (frames[1].clone(), src(2)),
         ]);
 
-        let (session, _tap) = tapped_group_session();
+        let (session, _tap) = tapped_group_session(governed);
         let delivered = Arc::new(Mutex::new(Vec::<String>::new()));
         {
             let delivered = delivered.clone();
@@ -7339,7 +7347,8 @@ mod tests {
     async fn a_governed_group_drops_a_denied_inbound_key() {
         use wz_access_control::AclFlow;
         let delivered = group_ingress_delivered(
-            group_deny_admin(AclFlow::Ingress, Vec::new(), Vec::new()).with_govern_multicast(true),
+            true,
+            group_deny_admin(AclFlow::Ingress, Vec::new(), Vec::new()),
         )
         .await;
         assert_eq!(delivered, ["demo/mc"]);
@@ -7355,9 +7364,11 @@ mod tests {
     #[tokio::test]
     async fn an_ungoverned_group_delivers_what_a_policy_would_deny() {
         use wz_access_control::AclFlow;
-        let delivered =
-            group_ingress_delivered(group_deny_admin(AclFlow::Ingress, Vec::new(), Vec::new()))
-                .await;
+        let delivered = group_ingress_delivered(
+            false,
+            group_deny_admin(AclFlow::Ingress, Vec::new(), Vec::new()),
+        )
+        .await;
         assert_eq!(delivered, ["admin/secret", "demo/mc"]);
     }
 }

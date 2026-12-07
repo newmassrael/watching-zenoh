@@ -128,7 +128,7 @@ default = [
 # be built beside those selectors. The session core is told its engine lends the bytes of the
 # parameters bound at the open from the session's arena (`wz-session-core/limits-lent-at-open`)
 # and keeps a session's declared key expressions on the session for every link
-# (`session-keeps-keyexprs`).
+# (`session-keeps-keyexprs`), and builds no table of the growable policy (`heap-tables-refused`).
 # `os-zephyr`: the library in a Zephyr image, without `std`: the cooperative engine over Zephyr's
 # own sockets, kernel tick and random source (`wz-runtime-zephyr`, `src/coop_host.rs`), the host
 # layer of `src/os/zephyr.rs` under the platform exports (the kernel heap, Zephyr's POSIX clocks
@@ -147,6 +147,7 @@ os-zephyr = [
     "wz-session-core/limits-lent-at-open",
     "wz-session-core/session-fixed-storage",
     "wz-session-core/session-keeps-keyexprs",
+    "wz-session-core/heap-tables-refused",
 ]
 # `os-host`: the library on a host, without `std` (`docs/win-budget/std-heap.md`, S1: a C
 # library has no `std` form). The cooperative engine over the host's sockets, clock and random
@@ -186,6 +187,7 @@ os-host = [
     "wz-session-core/limits-lent-at-open",
     "wz-session-core/session-fixed-storage",
     "wz-session-core/session-keeps-keyexprs",
+    "wz-session-core/heap-tables-refused",
     # The advanced plane's lock and the node clock's wall clock, where `advanced` builds them.
     "wz-ext-pubsub?/host-sync",
     "wz-node-time?/host-sync",
@@ -242,6 +244,19 @@ multicast-beside-unicast = [
 group-shared-port = [
     "multicast-beside-unicast",
     "wz-capi-coop?/group-shared-port",
+]
+# `session-groups`: one session in several groups, each a row the config states beside the group
+# its listen key names, the door `zext_config_group`, the `zext/groups` member of the config
+# document and the group entries of its `listen/endpoints` (`docs/design/pico-session-groups.md`).
+# wz's own, which zenoh-pico has not, so off as the reference build is, and part of the unstable
+# surface: it implies `unstable-api`. A config that states no row opens as it always has. The rows
+# shape the session as a limit does, so its arena is laid out from its config at the open
+# (`runtime-plan`, `build.rs`), not taken from the regions of a session of one group.
+session-groups = [
+    "unstable-api",
+    "multicast-transport",
+    "multicast-beside-unicast",
+    "wz-capi-coop?/runtime-plan",
 ]
 # Open-debt item 913 — pico's `Z_FEATURE_MULTICAST_DECLARATIONS` (vendor default 0), off here
 # as there. The engine tells a group the session's keyexprs, asks it for its members' on it and
@@ -1436,6 +1451,7 @@ pinning-lock = [
     "multicast-send-hold",
     "multicast-beside-unicast",
     "group-shared-port",
+    "session-groups",
     "advanced-source-retention",
     "advanced-node-clock",
     "advanced-time-grammar",
@@ -1527,9 +1543,17 @@ path = "tests/it/main.rs"
 required-features = ["object-pool"]
 
 # The object pools driven through their doors: a process of its own, as the pools are the
-# process's.
+# process's. Each open's config states the held values the program reserved through the limits key,
+# which a build reads only with `config-limits`.
 [[test]]
 name = "object_pool_doors"
+required-features = ["object-pool", "peer", "config-limits"]
+
+# The same pools where the key is unread (no `config-limits`): an open asks the build's held values
+# and is refused by pools reserved below them. A process of its own for the same reason; the file is
+# empty in a build that reads the key.
+[[test]]
+name = "object_pool_unread_limits"
 required-features = ["object-pool", "peer"]
 
 # The stress run of Layer S: threads calling while sessions close and open again, over a transport

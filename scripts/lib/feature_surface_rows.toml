@@ -152,6 +152,11 @@
 # `session_drive::EXPIRY_LOOK_MAX_MS`, behind an `all(..)` with `not(session-slot)`, a
 # compound, which the second clause reads.
 "axis_reachable wz-runtime-coop link-expiry" = ""
+
+# `link-interfaces` joins with its OFF_AXIS row: its sites are behind
+# `all(link-interfaces, session-unicast)` in `pub mod group_transport`, a compound the second
+# clause reads off the site.
+"axis_reachable wz-runtime-coop link-interfaces" = ""
 "axis_reachable wz-runtime-coop link-loss-count" = ""
 
 # `link-settings` joins with its OFF_AXIS row: its module-level sites (`BothStacks`,
@@ -216,6 +221,7 @@
 # `all(raweth, not(session-slot))`, the compound `wz-runtime-coop`'s `app-link` site has.
 "axis_reachable wz-runtime-posix" = ""
 "axis_reachable wz-runtime-posix host-multicast" = ""
+"axis_reachable wz-runtime-posix owner-ports" = ""
 "axis_reachable wz-runtime-posix raweth" = ""
 
 # `scout-group-socket` joins with its OFF_AXIS row: its column-zero site,
@@ -680,6 +686,11 @@
 # upstream has no such doors.
 "off_axis wz-capi-pico segment-sender" = ""
 
+# `session-groups` gates `pub mod session_groups`, whose public items are wz's own doors
+# `zext_config_group` and `zext_group_options_default`, the options struct they take and its
+# loopback constants, declared in `zext/config.h`; off by default, as upstream joins one group.
+"off_axis wz-capi-pico session-groups" = ""
+
 # `session-memory` gates `pub mod session_memory`, whose public items are wz's own doors
 # `zext_session_get_memory` and `zext_session_get_memory_row` and the two structs they
 # write, declared in `zext.h`; off by default, as upstream has no such doors.
@@ -782,6 +793,10 @@
 "off_axis wz-capi-port owned-key-rests" = ""
 "off_axis wz-capi-port shared-key-ids" = ""
 "off_axis wz-capi-port shared-sinks" = "`shared-sinks` gates `SubscriberSink::shared`, `MatchingSink::shared`, `LivelinessSink::shared`, `LivelinessSink::per_leg`, `LivelinessSink::mint_leg`, `SharedLiveliness`, `SharedLivelinessFn` and `SharedSampleFn`, a Rust program's own closure as a callback, which the engines with a Rust API name and this crate's `shared_sink_tests` and the cooperative engine's tests run. `key-anchors` gates `WireKey::keeping` and `WireKey::aliased_in`, a key that keeps an object of the ABI's alive past its declaration, which the advanced subscriber's host, the Rust API and the cooperative engine's `liveliness` tests make and this crate's own `tests::a_kept_` run; without it `KeyAnchor` is of no size, which `tests::an_anchor_is_of_no_size_where_no_abi_keeps_one` holds. `owned-key-rests` gates `WireKey::aliased`, a key whose rest is a copy of its own, which the Rust API and the advanced subscriber's host make, `key-anchors` names and this crate's own `tests::an_owned_rest_` run; without it a key has no drop, which `tests::a_key_holds_no_text_of_its_own_where_no_abi_makes_one` holds. `column-sides` gates `SubscriberSink::Column`, `LivelinessSink::Column` and `ColumnRoute`, a side subscription whose deliveries are walked through a subscriber's column by the route its engine's form has, which an engine whose ABI hosts the advanced plane names, the advanced subscriber's host declares and the cooperative engine's and the core's `column` tests run; without it each sink keeps its callback forms alone. `os-sys` asks the platform (`wz-platform`) for the lock, condition variable and threads `std` makes, of the host's own calls, for a host library built without `std`, and gates the port's own `face_record` with `std`, a host's record of a face; every site is `any(std, os-sys)`, so it gates no name a default build lacks, and the pico ABI's default `os-host` turns it on"
+
+# `test-groups` gates `pub mod test_groups`, the in-memory groups the cooperative engine's
+# tests of a session in several groups run over; only that crate's dev-dependency turns it on.
+"off_axis wz-capi-port test-groups" = ""
 "off_axis wz-codecs-test-support" = "a test-support crate: `publish = false`, and NO workspace library consumes it -- every edge into it is a `dev-dependency`, so the only Rust sites that can name its gated paths are this workspace's own test targets. Held to `TEST_ONLY_REACH` below rather than to this sentence"
 "off_axis wz-codecs-test-support codec-declare" = ""
 "off_axis wz-codecs-test-support codec-push" = ""
@@ -974,6 +989,7 @@
 # `wz-capi-coop`'s `link-expiry`, which the zenoh-c ABI's `transport_tls` and
 # `transport_quic` take; sites inside an `impl` or behind a compound.
 "off_axis wz-runtime-coop link-expiry" = ""
+"off_axis wz-runtime-coop link-interfaces" = ""
 "off_axis wz-runtime-coop link-loss-count" = ""
 "off_axis wz-runtime-coop link-settings" = ""
 "off_axis wz-runtime-coop listen" = ""
@@ -1068,6 +1084,7 @@
 # of the cooperative runtime in a workspace-wide build.
 "off_axis wz-runtime-posix" = "the host cooperative runtime profile with no allocator; the consumer of `session-slot` is `deploy/host-slot-node`, a crate outside this workspace built with a fixed feature set"
 "off_axis wz-runtime-posix host-multicast" = "`host-multicast` gates the host's interface table, a group's sockets and a scouting window's sockets (`interfaces`, `multicast`, `scouting`), which the cooperative engine's `scout` and `group-host` open and this crate's own tests run"
+"off_axis wz-runtime-posix owner-ports" = "`owner-ports` gates the move of a socket from one completion port to another on Windows (`windows::completion::CompletionPort::take_over`), by which each thread of a read team that owns faces waits on a port of its own, which the presets with `read-team` turn on and this crate's own tests run on Windows"
 "off_axis wz-runtime-posix raweth" = "`raweth` gates the host's raw packet sockets (`raweth`), which the cooperative engine's `reth/` groups open and this crate's own tests run"
 "off_axis wz-runtime-posix scout-group-socket" = "`scout-group-socket` gates the socket a scouting window reads the scouting group by (`multicast::bind_scout_group`, `scouting::ScoutMembers::listening_on_group`), a capability the zenoh-pico preset leaves off, which the cooperative engine's `scout` opens and this crate's own tests run"
 "off_axis wz-runtime-posix serial" = "`serial` gates the host's ttys as serial lines (`serial`), which the cooperative engine's serial links open and this crate's own tests run"

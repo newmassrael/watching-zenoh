@@ -493,6 +493,46 @@ form does not take yet `ZEXT_ERR_UNSUPPORTED`, each with its member's path logge
 is left as it was; a put past the message's frame bound answers `Z_EINVAL`.
 '''
 
+[[revision]]
+revision = 34
+major = 1
+records = ["logname-1207"]
+summary = '''
+The module a log record names (`zext_log_record_t.module`, capability `log-sink`) is one of a
+closed set of words: "session" for the library's own work, "link" for a link's end and an endpoint
+that came to no link (was "wz::link"), "log" for the record of how many records a full ring
+dropped (was "wz::log"), and "sce" for the statecharts' runtime. A record the library writes with
+no target of its own names "session" where it named the path of the module that wrote it. No
+symbol, layout or value of the header changes.
+A change of meaning, approved by owner 2026-12-07: a record names the part of the library a program can filter by, from a set the header states, and never an internal module path or the name of the library's core
+'''
+
+[[revision]]
+revision = 35
+major = 1
+records = ["datagram-meta", "session-groups"]
+summary = '''
+Group datagrams told apart by destination over the program's transport (the app-transport
+capability): the door zext_transport_received_meta and its struct zext_datagram_meta_t, the
+optional datagram_facts member at the end of zext_transport_t with the ZEXT_DATAGRAM_FACT_*
+constants, and the code ZEXT_ERR_GROUP_DESTINATION_UNKNOWN (-31), which z_open answers for two
+groups on one port, or one group on two interfaces, whose links cannot tell their datagrams apart,
+where it answered Z_ERR_CONFIG_INVALID_VALUE.
+A change of meaning, approved by owner 2026-12-07: The refusal is not a wrong value: each group's locator and options are valid alone, and the same
+config opens in a library with the group-shared-port capability or over a transport whose table
+states each datagram's destination. Its cause is what the session's receive can read, and its
+remedies (state the datagram fact, give each group a port of its own, a library that reads
+destinations) are not those of a malformed value. Under Z_ERR_CONFIG_INVALID_VALUE a program could
+not tell it from a value to correct; a code of its own names the cause, as ZEXT_ERR_LINK_* name
+the link's. A table that states no fact is refused in the same cases as before; only the code
+changes. Symbols and struct layouts are unchanged: not a break.
+
+One session in several multicast groups (the session-groups capability): the door
+zext_config_group, its options struct zext_group_options_t with zext_group_options_default and the
+ZEXT_GROUP_LOOPBACK_* constants, and the zext/groups member of the config document, beside the
+group the listen key names.
+'''
+
 [[capability]]
 id = 1
 name = "link-udp"
@@ -976,3 +1016,8 @@ since = 32
 id = 117
 name = "config-e2e"
 since = 33
+
+[[capability]]
+id = 118
+name = "session-groups"
+since = 35

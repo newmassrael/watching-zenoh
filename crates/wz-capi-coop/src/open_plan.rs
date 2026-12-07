@@ -405,6 +405,11 @@ impl PlannedOpen {
 /// named; `None` for a plan that asks nothing of the kind.
 #[cfg(feature = "router")]
 fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
+    // Named before the group itself, so the refusal says which statement the node could not keep:
+    // its router holds no group face whose chains would read the policy.
+    if plan.session_policy.govern_multicast() && !plan.groups.is_empty() {
+        return Some("the govern-multicast policy");
+    }
     // The router holds no group as a face yet, so a node would route nothing into one.
     if !plan.groups.is_empty() {
         return Some("a multicast group");
@@ -801,6 +806,41 @@ mod tests {
         let router = opened(&alone("router", extra), Some("router"), &[]);
         assert!(router.config.node.is_some(), "a router is a node");
         assert_eq!(namespace(&router).as_deref(), Some("ns/a"));
+    }
+
+    /// A node that states the `govern-multicast` policy on and joins a group is refused by the
+    /// policy's name: its router holds no group face, so nothing would judge the group it was
+    /// told to govern. The CONTROLS are the same node with the policy off, refused by the group
+    /// alone, and a peer stating it on, which opens. Turned red by `uncarried_on_node` checking the
+    /// group before the policy, or not at all.
+    #[cfg(all(
+        feature = "router",
+        feature = "listen",
+        feature = "access-acl-multicast"
+    ))]
+    #[test]
+    fn a_node_that_governs_its_groups_is_refused_until_its_router_holds_them() {
+        let made = |mode: &str, governs: &str| {
+            let document = format!(
+                r#"{{ mode: "{mode}", listen: {{ endpoints: ["udp/224.0.0.224:7446#iface=lo"] }}, scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }}, zext: {{ policies: {{ "govern-multicast": "{governs}" }} }} }}"#
+            );
+            PlannedOpen::of(
+                plan(&document, Some(mode), &[]).expect("a document the reader reads"),
+                choices(),
+            )
+        };
+        assert_eq!(
+            made("router", "on").err(),
+            Some(PlanNotOpened::NotOnNode("the govern-multicast policy"))
+        );
+        assert_eq!(
+            made("router", "off").err(),
+            Some(PlanNotOpened::NotOnNode("a multicast group")),
+            "CONTROL: a node with the policy off is refused by its group"
+        );
+        let peer = made("peer", "on").expect("CONTROL: a peer governs its own group");
+        assert!(peer.policy.govern_multicast());
+        assert_eq!(peer.config.groups.len(), 1);
     }
 
     /// A peer's endpoints that all state the same `#exit_on_failure` tail run under it: one

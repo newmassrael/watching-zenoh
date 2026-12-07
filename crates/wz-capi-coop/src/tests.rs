@@ -5407,6 +5407,8 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
                     },
                     is_shm: false,
                     declarations: GroupDeclarations::Entities,
+                    slot: wz_session_core::link_restriction::LinkSlot::group(0),
+                    loopback: None,
                 }],
                 ..client_config()
             },
@@ -5454,6 +5456,8 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
             },
             is_shm: false,
             declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
         }],
         ..client_config()
     };
@@ -5939,6 +5943,9 @@ mod faces;
 // What a listening peer allocates while the faces of the nodes that dial it come and go.
 #[cfg(feature = "listen")]
 mod listener_heap;
+// What a session allocates when it listens on a `udp/` port again after its open.
+#[cfg(all(feature = "udp-listen", feature = "listen-in-background"))]
+mod relisten_heap;
 // The transport a session's links offer, and the modes a build refuses.
 mod transport_mode;
 // The compression a session's links offer, and the build that refuses it.
@@ -6034,6 +6041,18 @@ mod group;
 mod group_congested;
 #[cfg(all(feature = "group", feature = "app-transport"))]
 mod group_stack;
+// One session in two groups, each member stepped by its read task.
+#[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
+mod two_groups;
+// The session's traffic policy held to its groups where it governs them, each member stepped by
+// its read task.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "threads",
+    feature = "interceptors"
+))]
+mod group_rules;
 // The keys the program's objects hold in the session's key arena, counted as its blocks: a session
 // whose tables take their memory on use keeps none and hands copies of their own (`on_use`).
 #[cfg(not(wz_on_use))]

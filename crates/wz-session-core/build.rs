@@ -227,6 +227,24 @@ fn main() {
         println!("cargo:rustc-cfg=wz_hands_queued");
     }
 
+    // Whether the link bundle's tests hand a frame to wait behind what the link holds
+    // (`session_actions::bundle_tests`: the keepalive's marks, a frame the link did not write):
+    // the conditions of their module and of those tests, so that a test build holds that hand-over
+    // where they make it and not in a build that hands none.
+    println!("cargo:rustc-check-cfg=cfg(wz_tests_hand_queued)");
+    let bundle_tests = unicast_runtime_items
+        && on("CARGO_FEATURE_ALLOC")
+        && !on("CARGO_FEATURE_SESSION_SLOT")
+        && (on("CARGO_FEATURE_ACTION_TRACE")
+            || (on("CARGO_FEATURE_REPLY_EGRESS_GATE") && on("CARGO_FEATURE_CODEC_RESPONSE"))
+            || on("CARGO_FEATURE_CODEC_INIT_BODY")
+            || on("CARGO_FEATURE_CODEC_OPEN_BODY"));
+    let tests_hand = on("CARGO_FEATURE_TRANSPORT_KEEPALIVE")
+        || (on("CARGO_FEATURE_LINK_LOSS_COUNT") && on("CARGO_FEATURE_CODEC_PUSH"));
+    if bundle_tests && tests_hand {
+        println!("cargo:rustc-cfg=wz_tests_hand_queued");
+    }
+
     // Whether a link's owner can install the egress gate of everything the link sends
     // (`SessionLinkActions::set_egress_gate`): a build that holds the link's bundle
     // (`session_actions`, the condition of its module) with the egress admission of replies

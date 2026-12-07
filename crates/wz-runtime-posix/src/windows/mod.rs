@@ -31,8 +31,10 @@
 //! sockets of this crate do. On the heap profile the owner of a session's links waits on the
 //! completion port of its session (one dequeue in `WindowsWaits`, whatever the count of sockets),
 //! each socket keeping one overlapped receive standing into the buffer its link owns, and a
-//! thread's own wait on one socket polls it (`WSAPoll`). Winsock is started on the first socket
-//! the process asks for and stays started for the life of the process.
+//! thread's own wait on one socket polls it (`WSAPoll`). With `owner-ports` each owner of the
+//! process's pool waits on a port of its own, its faces' sockets moved there from their sessions'.
+//! Winsock is started on the first socket the process asks for and stays started for the life of
+//! the process.
 //!
 //! What the POSIX half has and this one does not: the console and panic glue of a `#![no_std]`
 //! `#![no_main]` program, the control line, the file reads, and the interface lookup a group
@@ -687,10 +689,12 @@ wz_runtime_coop::with_heap_link_seams! {
 /// the same port (a send that waits for a face's input with nothing held) is answered from what the
 /// dequeuing thread took, never by taking it from that thread. What the port cannot tell (room on a
 /// link that owes its stack the rest of a frame, a link of the program's, a socket the system
-/// refused to associate) bounds the wait at a look of a millisecond. A socket belongs to one port,
-/// so a thread of a session's read team waits on its links with the session's reader: the stack
-/// makes no readiness set of its own (`LinkWaits::ready_set` answers none). A clone is the same
-/// port.
+/// refused to associate) bounds the wait at a look of a millisecond. A socket's completions go to
+/// the one port it is associated with: with `owner-ports` each owner of the process's pool has a
+/// port of its own (`LinkWaits::ready_set`, `posted::OwnerSet`), each face's socket moved onto it
+/// from its session's port as the face is given and back as it leaves; without it, or on a system
+/// that does not move a socket between ports, the stack makes no readiness set and the team's
+/// threads wait on their links with the session's reader. A clone is the same port.
 #[derive(Clone)]
 pub struct WindowsWaits {
     /// The session's port; `None` where the system made none, every wait then a look.
@@ -875,11 +879,35 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         })
     }
 
-    // Every set of events is made; one the system refuses answers no set then, and the link stays
-    // with the seat.
+    // A port of its own for each owner of the process's pool, where the system moves a socket
+    // between ports (docs/win-budget/win-io-structure.md section 4.5). A session with no port of
+    // its own associates no socket, so none of its links could be moved to one.
+    #[cfg(feature = "owner-ports")]
+    fn ready_set(
+        &self,
+    ) -> Option<alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>> {
+        if self.port.is_none() {
+            return None;
+        }
+        posted::OwnerSet::made().map(|set| {
+            alloc::boxed::Box::new(set)
+                as alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>
+        })
+    }
+
+    // Told without taking a place of the owners' ports: a set asked for once every place is held
+    // is not made, and its face stays with its seat. A build without `owner-ports` makes none, so
+    // its read team leads and follows on the seat.
     #[cfg(feature = "alloc")]
     fn makes_ready_sets(&self) -> bool {
-        true
+        #[cfg(feature = "owner-ports")]
+        {
+            self.port.is_some() && completion::moves_sockets()
+        }
+        #[cfg(not(feature = "owner-ports"))]
+        {
+            false
+        }
     }
 }
 }
@@ -1285,6 +1313,26 @@ mod tests {
             let started = Instant::now();
             assert_eq!(waits.wait_ready(&mut set, 5_000), 1);
             assert!(started.elapsed() < Duration::from_secs(1));
+        }
+
+        /// The stack tells it makes readiness sets exactly where it makes one: with `owner-ports`
+        /// on a system that moves a socket between ports, none in a build without it, whose read
+        /// team then leads and follows on the seat. A session with no port of its own makes none.
+        /// Turned red by a stack that tells of sets it never makes, which leaves every face of a
+        /// read team with its seat.
+        #[test]
+        fn the_stack_makes_sets_where_it_tells_it_does() {
+            let waits = WindowsWaits::default();
+            assert!(waits.port.is_some(), "CONTROL: the system made a port");
+            #[cfg(feature = "owner-ports")]
+            let makes = completion::moves_sockets();
+            #[cfg(not(feature = "owner-ports"))]
+            let makes = false;
+            assert_eq!(waits.makes_ready_sets(), makes);
+            assert_eq!(waits.ready_set().is_some(), makes);
+            let portless = WindowsWaits { port: None };
+            assert!(!portless.makes_ready_sets());
+            assert!(portless.ready_set().is_none());
         }
     }
 

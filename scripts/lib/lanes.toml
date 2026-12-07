@@ -647,6 +647,31 @@ reason = "it runs shellcheck, which the machine provides and the key does not ho
 packages = ["crates:wz-capi-pico"]
 
 [[lane]]
+id = "C1pw"
+fn = "layer_c1pw_pico_windows_release_check"
+class = "E"
+# Never measured: postsubmit until a run on main measures it under the unit budget
+# (docs/design/two-tier-verification.md, section 4).
+tier = "postsubmit"
+cadence = "nightly"
+reason = "it resolves the profiles with kconfiglib, which provision-kconfiglib.sh installs on the machine and the key does not hold"
+# The library crate, whose graph holds the ABI crate, and what its build reads besides.
+packages = ["crates:wz-capi-pico-lib"]
+decl = ["configs/profiles/host-peer-ext-admin.conf", "configs/profiles/host-peer-ext-admin-st.conf", "crates/.cargo/capi-nostd.toml"]
+
+[[lane]]
+id = "C1pd"
+fn = "layer_c1pd_pico_windows_release_dll"
+class = "E"
+# Never measured: postsubmit until a run on main measures it under the unit budget
+# (docs/design/two-tier-verification.md, section 4).
+tier = "postsubmit"
+cadence = "nightly"
+reason = "it resolves the profiles with kconfiglib, which provision-kconfiglib.sh installs on the machine and the key does not hold"
+packages = ["crates:wz-capi-pico-lib"]
+decl = ["configs/profiles/host-peer-ext-admin.conf", "configs/profiles/host-peer-ext-admin-st.conf", "crates/.cargo/capi-nostd.toml"]
+
+[[lane]]
 id = "C1x"
 fn = "layer_c1x_cargo_test_routing_routes"
 class = "D"

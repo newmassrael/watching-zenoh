@@ -143,6 +143,7 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
             close: Some(closed),
             drained: None,
             drop: None,
+            datagram_facts: 0,
         };
         assert_eq!(zext_transport_new(&mut transport, &links), Z_OK);
 

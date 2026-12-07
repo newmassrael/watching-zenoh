@@ -10,8 +10,10 @@
 //! and each open's config states the values it holds apart from any session as the reservation
 //! holds them: an open that states more of one than the pools hold is refused as out of memory.
 //! The counts state every entity, so the arms hold in a build whose limits bound none of them.
+//! The configs state the held values through the limits key, so the file needs `config-limits`;
+//! `object_pool_unread_limits` holds the open of a build without it.
 
-#![cfg(all(feature = "object-pool", feature = "peer"))]
+#![cfg(all(feature = "object-pool", feature = "peer", feature = "config-limits"))]
 
 use std::ffi::{CStr, CString};
 
@@ -348,7 +350,6 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         // ARM 6b: an open whose config states one more small payload block than the program's
         // pools hold is refused before it dials, as out of memory, and the refusal is counted in
         // the class of that pool; it consumes its config and takes nothing.
-        #[cfg(feature = "config-limits")]
         if wz_session_core::caps::HELD_SMALL_PAYLOAD_BLOCKS > counts.small_payload_blocks {
             let past = zext_object_pool_counts_t {
                 small_payload_blocks: counts.small_payload_blocks + 1,

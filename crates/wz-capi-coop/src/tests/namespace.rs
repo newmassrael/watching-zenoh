@@ -266,6 +266,8 @@ fn a_namespace_on_a_session_that_joins_a_group_is_refused() {
             },
             is_shm: false,
             declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
         }],
         namespace,
         ..super::client_config()
