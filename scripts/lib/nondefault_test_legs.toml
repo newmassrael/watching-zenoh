@@ -478,6 +478,16 @@
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa os-host" = ""
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa peer" = ""
 
+# A peer's expired lease on the cooperative engine with `lease-expiry-close` named: the session
+# tells the peer with a Close carrying the expiry, as zenoh-pico's lease task does, where the
+# library that names nothing (Layer C1cq) lets the link go with nothing on the wire, as zenoh
+# does; the library's build answers which (`lease_expiry_closes_exactly_where_the_library_names_it`).
+"wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468" = "wz-capi-c|hook|session::coop_engine::tests::lease_expiry|"
+"wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468 -default" = ""
+"wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468 lease-expiry-close" = ""
+"wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468 os-host" = ""
+"wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468 peer" = ""
+
 # One transport to a node on the cooperative engine under the session's `link-admission`: a peer
 # that dials two ports of one listener holds one transport over one link to it, the second link
 # refused in its handshake as zenoh-c's session refuses it (`tests::one_transport::`, 1).
