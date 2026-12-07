@@ -12,6 +12,10 @@
 use super::*;
 use wz_capi_port::EngineCallbacks;
 
+/// The bit every name `CoopEngine::chain_sender` gives is marked by, which no plan's leg's name
+/// carries.
+const NAMED_SENDER: u64 = 1 << 63;
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     CoopEngine<L, C, Abi>
 {
@@ -97,6 +101,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(core);
             again = Some(no_room);
         }
+    }
+
+    /// The name a send that waits for room with nothing held (`Self::until_room`) gives each of
+    /// its sends (`SessionLinkActions::set_chain_sender`): a link's send place keeps a blocking
+    /// message's chain whose fragment past its first found no room for the sender of that name,
+    /// which comes back to the place with the message once it waited, and goes on with it then,
+    /// so the chain waits for room between its fragments within the message's one wait with
+    /// nothing held. The top bit is set: a plan's leg names its sends by its slot and its ticket,
+    /// below it (`Self::write_leg_on`). The session's reader, which waits for nothing, names none.
+    pub(super) fn chain_sender(&self) -> u64 {
+        if self.reads_here() {
+            return 0;
+        }
+        self.chain_senders
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+            | NAMED_SENDER
     }
 
     /// Whether the calling thread is the session's reader: it sits in the reader's seat, or it

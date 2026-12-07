@@ -677,9 +677,7 @@ fn an_undeclare_waiting_for_a_running_call_is_woken_by_its_let_go() {
 /// A callback that undeclares its own subscriber from inside a put's call of it does not wait for
 /// itself: the undeclaration returns inside the call, and the row is let go of once the call has
 /// returned, before the put does. A put after it reaches nothing; the CONTROL is the first put,
-/// which reached the subscriber. A build that keeps the round lets the row go by one walk of the
-/// tables, and the put after it walks none; one that does not lets it go in the walk that ended
-/// its call, and counts no walk.
+/// which reached the subscriber.
 #[test]
 fn a_callback_that_undeclares_its_own_subscriber_does_not_wait_for_itself() {
     let router = Router::start(CatchAll::Held);

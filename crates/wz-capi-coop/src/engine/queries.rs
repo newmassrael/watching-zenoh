@@ -17,7 +17,7 @@
 //! order, whose replies are held on the query's link until its Final leaves with them, and each
 //! call is ended with no lock held, so a callback finds the session free. A queryable a callback
 //! declares is handed the next query and not this one. With no call left the query owes its
-//! Final, which waits for any hold a callback kept. Nothing of the query is held in the round.
+//! Final, which waits for any hold a callback kept.
 //!
 //! A Request the lent form does not represent is walked the same way, read off its owned projection
 //! (`QueryPeer::pin_request`): what the record does not hold itself lies in a room of the walk's

@@ -17,19 +17,14 @@
 ))]
 use wz_session_core::compression::decompress_batch;
 
-#[cfg(all(
-    feature = "listen",
-    feature = "connectivity",
-    not(feature = "tx-lend-only")
-))]
-use super::sim::each_seed;
+use super::client_config;
+use super::sim::{each_seed, Sim};
 #[cfg(all(
     feature = "listen",
     feature = "connectivity",
     not(feature = "tx-lend-only")
 ))]
 use super::transport_mode::{holds, tapped_exchange, two_sessions_exchange_puts};
-use super::{client_config, open_with_result};
 use crate::{CoopConfig, OpenError, SessionCompression};
 
 /// The client's config, offering compression.
@@ -46,7 +41,12 @@ fn compressing() -> CoopConfig {
 #[cfg(not(feature = "tx-lend-only"))]
 #[test]
 fn a_build_with_compression_admits_a_session_that_offers_it() {
-    assert_eq!(open_with_result(compressing()), Some(OpenError::NoEndpoint));
+    each_seed(|seed| {
+        assert_eq!(
+            Sim::new(seed).refusal_of(compressing()),
+            Some(OpenError::NoEndpoint)
+        );
+    });
 }
 
 /// A build that sends only from the slots its links lend refuses a session that offers
@@ -55,15 +55,18 @@ fn a_build_with_compression_admits_a_session_that_offers_it() {
 #[cfg(feature = "tx-lend-only")]
 #[test]
 fn a_lend_only_build_refuses_a_session_that_offers_compression() {
-    assert_eq!(
-        open_with_result(compressing()),
-        Some(OpenError::CompressionLendOnly)
-    );
-    assert_eq!(
-        open_with_result(client_config()),
-        Some(OpenError::NoEndpoint),
-        "CONTROL"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        assert_eq!(
+            sim.refusal_of(compressing()),
+            Some(OpenError::CompressionLendOnly)
+        );
+        assert_eq!(
+            sim.refusal_of(client_config()),
+            Some(OpenError::NoEndpoint),
+            "CONTROL"
+        );
+    });
 }
 
 /// The units of one direction of a stream, each behind its length of two bytes, little-endian,

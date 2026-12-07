@@ -57,9 +57,17 @@ on:
 
 # Latest-only and never cancelling a run in flight, the policy `ci.yml` records
 # (owner decision, 2026-10-01): a waiting run is replaced by the newest, a
-# running one is left to finish and be read.
+# running one is left to finish and be read. The group is one per event, as
+# ci.yml's is: a waiting run is replaced only by a newer run of its own kind, so
+# a manual dispatch never takes the place of the night's run, nor the night's of
+# a dispatch. On 2026-12-06, when a push still started this workflow, 82 of its
+# 88 runs ended `cancelled` and every one of them had run no job: a waiting run
+# replaced by a newer push. The six that started all finished; a run in flight
+# was never cancelled, but a push lands more often than this workflow ends. A push
+# starts no run of it now; the one Windows question a push asks, whether the
+# pico DLL builds and passes its test, is ci.yml's `pico-dll-windows`.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
 
 permissions:
@@ -1812,7 +1820,8 @@ jobs:
   # library, in the step summary.
   #
   # The router is built in the observed step with `cargo install` on its own release's channel, as
-  # the interop job builds it, and no cache is saved for it. The step is an observation while it is
+  # the interop job builds it, and no cache is saved for it; the router and the run are the action
+  # `.github/actions/pico-upstream-programs`, which ci.yml's `pico-dll-windows` runs too. The step is an observation while it is
   # new (deploy/soft_jobs.json): it becomes a gate once two consecutive main runs read every verdict
   # line of both widths PASS. `scripts/pico-upstream-programs.sh` makes the same run of the same
   # profile's library without `std` on a Linux host.
@@ -1842,64 +1851,21 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        shell: bash
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Set up Python (the runner and the configuration reader are python)
-        uses: actions/setup-python@v5
-        with:
-          python-version-file: .github/python-version
-
-      # The router's version is read from the script that owns it and its channel from the
-      # release record (scripts/lib/upstream_releases.json), as the interop job reads them.
-      - name: Read the router's pin (version from the builder script, channel from the release record)
-        shell: bash
-        run: |
-          version="$(grep -m1 '^ZENOHD_VERSION=' scripts/build-zenohd.sh | sed 's/.*:-\([0-9][0-9.]*\)}.*/\1/')"
-          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::scripts/build-zenohd.sh declares no ZENOHD_VERSION default (read: ${version})"; exit 1; }
-          # Asked for this version, the record also refuses a builder script and a record that
-          # name different releases. Windows' python ends its line with CR, which is dropped.
-          channel="$(python scripts/lib/upstream_release_distance.py --toolchain "eclipse-zenoh/zenoh@${version}" | tr -d '\r')" \
-            || { echo "::error::the release record does not answer for zenoh ${version} (scripts/lib/upstream_releases.json)"; exit 1; }
-          [ -n "$channel" ] || { echo "::error::the release record holds no channel for zenoh ${version}"; exit 1; }
-          echo "ZENOHD_VERSION=${version}" >> "$GITHUB_ENV"
-          echo "ZENOHD_CHANNEL=${channel}" >> "$GITHUB_ENV"
-          echo "router pin: zenohd ${version} on channel ${channel}"
-
-      - name: Install the router's Rust toolchain
-        shell: bash
-        run: rustup toolchain install "$ZENOHD_CHANNEL" --profile minimal
-
       - name: Download the release package of this width
         uses: actions/download-artifact@v4
         with:
           name: pico-windows-package-${{ matrix.arch }}-single
           path: ${{ runner.temp }}/pico-package
 
+      # The router and zenoh-pico's programs, by the action ci.yml's `pico-dll-windows` runs on
+      # every push without the control.
       - name: zenoh-pico's own programs on the release DLL (observed)
         timeout-minutes: 300
         continue-on-error: true
-        shell: bash
-        env:
-          WZ_PACKAGE_ARCH: ${{ matrix.arch }}
-        run: |
-          temp="$(cygpath -u "$RUNNER_TEMP")"
-          verdict() {
-            echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1"
-            echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1" >> "$GITHUB_STEP_SUMMARY"
-          }
-          if ! cargo "+$ZENOHD_CHANNEL" install zenohd --version "$ZENOHD_VERSION" --locked --root "$temp/zenohd"; then
-            verdict "zenohd $ZENOHD_VERSION did not build: NOT-MEASURED"
-            exit 1
-          fi
-          set -- "$temp"/pico-package/*-windows-"$WZ_PACKAGE_ARCH"-nostd-*.zip
-          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-            verdict "the download holds no single nostd package of this width: NOT-MEASURED"
-            exit 1
-          fi
-          python scripts/lib/pico_upstream_programs.py --package "$(cygpath -w "$1")" \
-            --zenohd "$(cygpath -w "$temp/zenohd/bin/zenohd.exe")"
+        uses: ./.github/actions/pico-upstream-programs
+        with:
+          arch: ${{ matrix.arch }}
+          package: ${{ runner.temp }}/pico-package
 
   # zenoh-pico's programs of its single-threaded arm on the release's single-threaded library
   # (scripts/lib/pico_upstream_programs.py reads the package's arm from its header and plays that arm's
@@ -1934,35 +1900,6 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        shell: bash
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Set up Python (the runner and the configuration reader are python)
-        uses: actions/setup-python@v5
-        with:
-          python-version-file: .github/python-version
-
-      # The router's version is read from the script that owns it and its channel from the
-      # release record (scripts/lib/upstream_releases.json), as the interop job reads them.
-      - name: Read the router's pin (version from the builder script, channel from the release record)
-        shell: bash
-        run: |
-          version="$(grep -m1 '^ZENOHD_VERSION=' scripts/build-zenohd.sh | sed 's/.*:-\([0-9][0-9.]*\)}.*/\1/')"
-          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::scripts/build-zenohd.sh declares no ZENOHD_VERSION default (read: ${version})"; exit 1; }
-          # Asked for this version, the record also refuses a builder script and a record that
-          # name different releases. Windows' python ends its line with CR, which is dropped.
-          channel="$(python scripts/lib/upstream_release_distance.py --toolchain "eclipse-zenoh/zenoh@${version}" | tr -d '\r')" \
-            || { echo "::error::the release record does not answer for zenoh ${version} (scripts/lib/upstream_releases.json)"; exit 1; }
-          [ -n "$channel" ] || { echo "::error::the release record holds no channel for zenoh ${version}"; exit 1; }
-          echo "ZENOHD_VERSION=${version}" >> "$GITHUB_ENV"
-          echo "ZENOHD_CHANNEL=${channel}" >> "$GITHUB_ENV"
-          echo "router pin: zenohd ${version} on channel ${channel}"
-
-      - name: Install the router's Rust toolchain
-        shell: bash
-        run: rustup toolchain install "$ZENOHD_CHANNEL" --profile minimal
-
       - name: Download the single-threaded release package of this width
         uses: actions/download-artifact@v4
         with:
@@ -1971,26 +1908,10 @@ jobs:
 
       - name: zenoh-pico's own single-threaded programs on the release DLL (observed)
         timeout-minutes: 120
-        shell: bash
-        env:
-          WZ_PACKAGE_ARCH: ${{ matrix.arch }}
-        run: |
-          temp="$(cygpath -u "$RUNNER_TEMP")"
-          verdict() {
-            echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1"
-            echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1" >> "$GITHUB_STEP_SUMMARY"
-          }
-          if ! cargo "+$ZENOHD_CHANNEL" install zenohd --version "$ZENOHD_VERSION" --locked --root "$temp/zenohd"; then
-            verdict "zenohd $ZENOHD_VERSION did not build: NOT-MEASURED"
-            exit 1
-          fi
-          set -- "$temp"/pico-package/*-windows-"$WZ_PACKAGE_ARCH"-nostd-*.zip
-          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-            verdict "the download holds no single nostd package of this width: NOT-MEASURED"
-            exit 1
-          fi
-          python scripts/lib/pico_upstream_programs.py --package "$(cygpath -w "$1")" \
-            --zenohd "$(cygpath -w "$temp/zenohd/bin/zenohd.exe")"
+        uses: ./.github/actions/pico-upstream-programs
+        with:
+          arch: ${{ matrix.arch }}
+          package: ${{ runner.temp }}/pico-package
 
   # The superseded generations of this workflow's two saved classes, deleted as
   # soon as the savers finish. The why, the least-privilege argument and the

@@ -12,11 +12,10 @@
 //!
 //! A liveliness subscriber is a row of the session's tables ([`LivelinessRow`]), its id the one its
 //! Interest carries, and its Interest is sent again over each new link. What reaches its row
-//! does so under the session's lock, and a C callback never runs there (decision D8), so a call
-//! is begun on the row and the sample held in the session's round of deliveries (`crate::round`):
-//! a token declared, retracted or gone with a lost link. The deliveries hand them out with no lock
-//! held; the tokens alive when the subscriber asked for its history are handed on the declaring
-//! thread.
+//! does so under the session's lock, and a C callback never runs there (decision D8), so the read
+//! hands each token it reaches to the subscribers' rows itself, one row at a time with the session
+//! let go of (`TakenAhead::tokens`): a token declared, retracted or gone with a lost link. The
+//! tokens alive when the subscriber asked for its history are handed on the declaring thread.
 
 use super::DynSink;
 use super::LinkActions;
@@ -79,13 +78,6 @@ impl<V: PortLiveliness> LivelinessCall<V> {
     /// `call`, begun on a liveliness subscriber's row.
     pub(crate) fn new(call: super::RowCall<V, super::LivelinessShown>) -> Self {
         Self { call }
-    }
-
-    /// Whether `other` is a call of the same row. Read by the round's token call (`calls`), and
-    /// compiled where that module is.
-    #[cfg(feature = "queryable")]
-    pub(crate) fn same_row(&self, other: &Self) -> bool {
-        self.call.0 == other.call.0
     }
 
     /// The subscriber row whose column walks the row's changes, for a side row the engine hands by

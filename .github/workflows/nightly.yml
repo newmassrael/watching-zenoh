@@ -3,8 +3,9 @@
 #
 # Nightly -- the lanes judged once a day, on main.
 #
-# Every lane whose `cadence` is nightly in scripts/lib/lanes.toml runs here and nowhere else:
-# its schedule and a manual dispatch start this workflow, a push or a pull request never does.
+# The lanes whose `cadence` is nightly in scripts/lib/lanes.toml run here, in ci.yml's own
+# scheduled run (every job a push does not start, ci.yml's PUSH TIER) or in mutation.yml. Its
+# schedule and a manual dispatch start this workflow, a push or a pull request never does.
 # The push and pull-request run is ci.yml. They are two files because GitHub starts no run of a
 # workflow file larger than 500 KB (docs.github.com, Actions limits, "Workflow file size"), and
 # the push run then fails with no job and no verdict; scripts/lib/soft_job_gate.py (OVERSIZE)
@@ -39,7 +40,9 @@
 # slots, and the postsubmit lanes below move to the night as well, about 140 job-minutes
 # and twelve jobs of a push run. A postsubmit lane that nothing on a push stands in for
 # (C1cs, F, C1cap, C1bz, C1cf) stays on the push, so that a red there is seen before the
-# next landing builds on it.
+# next landing builds on it. Later that day a push was held to six jobs (ci.yml, PUSH TIER):
+# of those five lanes only C1cs stayed, and then the release DLL took its runner (owner: the
+# release DLL ahead of size): all five now run in ci.yml's scheduled run.
 #   C0mut  each verdict leg's own selftest runs in C0 (validate-codegen); whether the
 #          leg still fails on a mutated subject waits for the night.
 #   C1ob   every committed lock resolves (L, in `ci`); a build script that reaches the
@@ -60,7 +63,7 @@
 #
 #
 # scripts/lib/lanes_gate.py (CADENCE) holds every job of this workflow to a nightly lane and every
-# job of ci.yml to a push lane. A nightly red is printed on the next push run by ci.yml's
+# job of ci.yml to the run its `if` names. A nightly red is printed on the next push run by ci.yml's
 # `nightly-verdict` job, so it is seen by whoever reads only the push runs.
 
 name: Nightly

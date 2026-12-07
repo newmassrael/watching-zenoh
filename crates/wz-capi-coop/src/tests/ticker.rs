@@ -78,7 +78,7 @@ fn a_job_runs_from_the_step_after_its_time_and_not_before() {
 /// A read with no job due takes the session's lock only as its form's pass takes it, the jobs
 /// taking none of their own: the step looks for a due job under the take that serves the session's
 /// own entry, by its own reading of the clock. Where the read keeps its wait's set across reads
-/// (`threads` with `listen` or `group`, outside the round: `KeptWaits`), a read on a quiet world
+/// (`threads` with `listen` or `group`: `KeptWaits`), a read on a quiet world
 /// waits on that set and takes nothing; where one thread makes every call (no `threads`, with
 /// `listen` or `group`), its wait takes one, the face's look one and the session's own entry
 /// (`CoopEngine::end_pass`) one more; elsewhere its wait takes one and its step one. The CONTROL
