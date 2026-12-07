@@ -1170,6 +1170,324 @@ mod tests {
         .expect("a configuration zenoh reads")
     }
 
+    /// What a call made inside a callback answered, and how long it took.
+    type Called = (Result<String, String>, Duration);
+
+    /// Run `act` inside the callbacks of two peers' puts that a listener reads at once, on the
+    /// threads of its read team, each callback waiting until both are inside or 3 s pass; `act`
+    /// is handed the listener and its subscriber, which a callback may take. Answers what each call
+    /// answered, and how many callbacks were inside at once: one call each where both callbacks
+    /// run at once, and on one reader the first alone where its call ends what the second put
+    /// would reach. A call that does not return within 10 s fails the test and leaves the sessions
+    /// running, as their close would wait for it.
+    fn called_in_two_callbacks_at_once(
+        act: impl Fn(
+                &crate::Session,
+                &std::sync::Mutex<Option<crate::pubsub::Subscriber<()>>>,
+            ) -> Result<String, String>
+            + Send
+            + Sync
+            + 'static,
+    ) -> (crate::Session, Vec<Called>, usize) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{mpsc, Arc, Mutex};
+
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let peers = [
+            crate::open(peer("", &endpoint))
+                .wait()
+                .expect("the first dialling peer opens"),
+            crate::open(peer("", &endpoint))
+                .wait()
+                .expect("the second dialling peer opens"),
+        ];
+        let (inside, most, warm) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let slot = Arc::new(Mutex::new(None));
+        let (told, heard) = mpsc::channel::<Called>();
+        let told = Mutex::new(told);
+        let (calls, highest, warmed, held) = (
+            Arc::clone(&inside),
+            Arc::clone(&most),
+            Arc::clone(&warm),
+            Arc::clone(&slot),
+        );
+        let session = listener.clone();
+        let subscriber = listener
+            .declare_subscriber("lab/team/call")
+            .callback(move |sample| {
+                if sample.payload().try_to_string().ok().as_deref() == Some("warm") {
+                    warmed.fetch_add(1, Ordering::SeqCst);
+                    return;
+                }
+                let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                highest.fetch_max(now, Ordering::SeqCst);
+                let bound = Instant::now() + Duration::from_secs(3);
+                while highest.load(Ordering::SeqCst) < 2 && Instant::now() < bound {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let asked = Instant::now();
+                let answered = act(&session, &held);
+                let _ = told.lock().unwrap().send((answered, asked.elapsed()));
+                calls.fetch_sub(1, Ordering::SeqCst);
+            })
+            .wait()
+            .expect("declares");
+        *slot.lock().unwrap() = Some(subscriber);
+        for peer in &peers {
+            let before = warm.load(Ordering::SeqCst);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while warm.load(Ordering::SeqCst) == before {
+                assert!(
+                    Instant::now() < deadline,
+                    "a peer's put never reached the listener"
+                );
+                peer.put("lab/team/call", "warm").wait().expect("puts");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        for peer in &peers {
+            peer.put("lab/team/call", "go").wait().expect("puts");
+        }
+        let mut answers = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while answers.len() < 2 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match heard.recv_timeout(left) {
+                Ok(answer) => answers.push(answer),
+                // A callback still inside has a call that did not return, which holds the read: the
+                // sessions are left to the process. None inside: a put after the call ended the
+                // subscriber or the session was not handed to it.
+                Err(_) if inside.load(Ordering::SeqCst) > 0 => {
+                    std::mem::forget(peers);
+                    std::mem::forget(listener);
+                    panic!("a call inside a callback did not return within 10 s: {answers:?}");
+                }
+                Err(_) => break,
+            }
+        }
+        drop(peers);
+        (listener, answers, most.load(Ordering::SeqCst))
+    }
+
+    /// Calls made inside callbacks that run on the threads of the read team answer as the same
+    /// calls made inside the one reader's callback do, as upstream's do on its receive workers: a
+    /// blocking receive of a get's replies is refused by name (D4), an undeclaration of the
+    /// callback's own subscriber returns at once, and a close of the session returns and closes
+    /// it. The two callbacks run at once, so the calls are made beside each other on two threads
+    /// of the team; that is asserted last, so the CONTROL, the same test on a build of one reader
+    /// (`engine-coop` without `wz-capi-coop/read-team`), reads each call's answer and fails at
+    /// that line alone. Turned red by a call that waits for the thread it is made on, which then
+    /// does not return.
+    #[test]
+    fn a_get_inside_a_read_teams_callback_is_refused_by_name() {
+        let (_listener, answers, at_once) = called_in_two_callbacks_at_once(|session, _| {
+            let replies = session
+                .get("lab/team/nobody")
+                .timeout(Duration::from_millis(300))
+                .wait()
+                .map_err(|error| error.to_string())?;
+            match replies.recv() {
+                Ok(_) => Ok(String::from("received")),
+                Err(error) => Err(error.to_string()),
+            }
+        });
+        assert_eq!(answers.len(), 2, "both callbacks answered");
+        for (answer, took) in &answers {
+            match answer {
+                Err(refused) => assert!(
+                    refused.contains("inside a callback of the cooperative engine"),
+                    "{refused}"
+                ),
+                Ok(what) => panic!("a blocking receive inside a callback was not refused: {what}"),
+            }
+            assert!(*took < Duration::from_secs(2), "the refusal took {took:?}");
+        }
+        assert_eq!(at_once, 2, "the two calls were made at once");
+    }
+
+    /// See [`a_get_inside_a_read_teams_callback_is_refused_by_name`]: the undeclaration of the
+    /// subscriber whose callback runs, which one of the two callbacks makes, returns at once.
+    #[test]
+    fn an_undeclaration_inside_a_read_teams_callback_returns_at_once() {
+        let (_listener, answers, at_once) = called_in_two_callbacks_at_once(|_, held| {
+            let taken = held.lock().unwrap().take();
+            match taken {
+                Some(subscriber) => subscriber
+                    .undeclare()
+                    .wait()
+                    .map(|()| String::from("undeclared"))
+                    .map_err(|error| error.to_string()),
+                None => Ok(String::from("taken by the other")),
+            }
+        });
+        assert!(!answers.is_empty(), "no callback answered");
+        let undeclared = answers
+            .iter()
+            .filter(|(answer, _)| answer.as_deref() == Ok("undeclared"))
+            .count();
+        assert_eq!(undeclared, 1, "one callback undeclared: {answers:?}");
+        for (answer, took) in &answers {
+            assert!(answer.is_ok(), "{answer:?}");
+            assert!(*took < Duration::from_secs(2), "the call took {took:?}");
+        }
+        assert_eq!(at_once, 2, "the two calls were made at once");
+    }
+
+    /// See [`a_get_inside_a_read_teams_callback_is_refused_by_name`]: the close of the session,
+    /// which both callbacks make, returns, and the session is closed. Turned red by a close from
+    /// inside a callback moved to another thread as any other close is: that thread then joins the
+    /// one the callback waits on, and neither call returns.
+    #[test]
+    fn a_close_inside_a_read_teams_callback_returns_and_closes_the_session() {
+        let (listener, answers, at_once) = called_in_two_callbacks_at_once(|session, _| {
+            session
+                .close()
+                .wait()
+                .map(|()| String::from("closed"))
+                .map_err(|error| error.to_string())
+        });
+        assert!(!answers.is_empty(), "no callback answered");
+        for (answer, took) in &answers {
+            assert_eq!(answer.as_deref(), Ok("closed"));
+            assert!(*took < Duration::from_secs(2), "the close took {took:?}");
+        }
+        assert!(listener.is_closed(), "the session is closed");
+        assert_eq!(at_once, 2, "the two calls were made at once");
+    }
+
+    /// The callbacks of two peers' puts run at once, each on the thread of the session's read team
+    /// that owns its face, as upstream runs each link's receive task on the two workers of its
+    /// receive runtime (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`,
+    /// the task spawned at `io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`). Each callback waits until two are
+    /// inside or its bound passes. CONTROL: one peer's two puts, read off one face, run one at a
+    /// time, so the count is not the harness's. Turned red by a session read by one thread
+    /// (`engine-coop` without `wz-capi-coop/read-team`): the two peers' callbacks then run in
+    /// turn, the first waiting out its bound.
+    #[test]
+    fn two_peers_callbacks_run_at_once_on_the_read_teams_owners() {
+        use std::collections::HashSet;
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        use std::thread::ThreadId;
+
+        #[derive(Default)]
+        struct Meeting {
+            inside: AtomicUsize,
+            most: AtomicUsize,
+            heard: AtomicUsize,
+            bound_ms: AtomicU64,
+            threads: Mutex<HashSet<ThreadId>>,
+        }
+
+        impl Meeting {
+            fn begin(&self, bound_ms: u64) {
+                self.most.store(0, Ordering::SeqCst);
+                self.heard.store(0, Ordering::SeqCst);
+                self.bound_ms.store(bound_ms, Ordering::SeqCst);
+                self.threads.lock().unwrap().clear();
+            }
+
+            fn until_heard(&self, what: &str, puts: usize) {
+                let deadline = Instant::now() + Duration::from_secs(15);
+                while self.heard.load(Ordering::SeqCst) < puts {
+                    assert!(Instant::now() < deadline, "{what}: not every put heard");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let peers = [
+            crate::open(peer("", &endpoint))
+                .wait()
+                .expect("the first dialling peer opens"),
+            crate::open(peer("", &endpoint))
+                .wait()
+                .expect("the second dialling peer opens"),
+        ];
+        let warm = Arc::new(AtomicUsize::new(0));
+        let warmed = Arc::clone(&warm);
+        let _warm = listener
+            .declare_subscriber("lab/team/warm")
+            .callback(move |_| {
+                warmed.fetch_add(1, Ordering::SeqCst);
+            })
+            .wait()
+            .expect("declares");
+        let meeting = Arc::new(Meeting::default());
+        let met = Arc::clone(&meeting);
+        let _meet = listener
+            .declare_subscriber("lab/team/meet")
+            .callback(move |_| {
+                let now = met.inside.fetch_add(1, Ordering::SeqCst) + 1;
+                met.most.fetch_max(now, Ordering::SeqCst);
+                met.threads
+                    .lock()
+                    .unwrap()
+                    .insert(std::thread::current().id());
+                let bound =
+                    Instant::now() + Duration::from_millis(met.bound_ms.load(Ordering::SeqCst));
+                while met.most.load(Ordering::SeqCst) < 2 && Instant::now() < bound {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                met.inside.fetch_sub(1, Ordering::SeqCst);
+                met.heard.fetch_add(1, Ordering::SeqCst);
+            })
+            .wait()
+            .expect("declares");
+        // Each peer's puts reach the listener once it has heard the subscriptions.
+        for peer in &peers {
+            let before = warm.load(Ordering::SeqCst);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while warm.load(Ordering::SeqCst) == before {
+                assert!(
+                    Instant::now() < deadline,
+                    "a peer's put never reached the listener"
+                );
+                peer.put("lab/team/warm", "warm").wait().expect("puts");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        meeting.begin(1_000);
+        peers[0].put("lab/team/meet", "a").wait().expect("puts");
+        peers[0].put("lab/team/meet", "b").wait().expect("puts");
+        meeting.until_heard("CONTROL", 2);
+        assert_eq!(
+            meeting.most.load(Ordering::SeqCst),
+            1,
+            "CONTROL: one face's callbacks ran one at a time"
+        );
+
+        meeting.begin(5_000);
+        let asked = Instant::now();
+        peers[0].put("lab/team/meet", "a").wait().expect("puts");
+        peers[1].put("lab/team/meet", "b").wait().expect("puts");
+        meeting.until_heard("two peers", 2);
+        let took = asked.elapsed();
+        assert_eq!(
+            meeting.most.load(Ordering::SeqCst),
+            2,
+            "two peers' callbacks ran at once (in {took:?})"
+        );
+        assert_eq!(
+            meeting.threads.lock().unwrap().len(),
+            2,
+            "each on a thread of its own"
+        );
+    }
+
     /// The open's own statement of a policy wins over the document's `zext` member, the profile it
     /// names is the layer below the member, and the engine runs under the snapshot the session
     /// says it resolved. Turned red by an open on this engine that drops the open's layer, or an
