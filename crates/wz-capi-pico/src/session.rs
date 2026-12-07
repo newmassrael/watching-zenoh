@@ -2794,7 +2794,9 @@ pub(crate) struct OpenRequest {
 /// as a peer, accepted or opened, with that Final
 /// (`vendor/zenoh-pico/src/session/interest.c` @
 /// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`), and sends none in client
-/// mode, which the rule the flag turns on does not either. One value for both engines, so a
+/// mode, which the rule the flag turns on does not either. Its first transport, to which it
+/// pushes nothing, is told none by the session's wire dialect
+/// (`WireDialect::ends_a_push_with_the_initial_final`). One value for both engines, so a
 /// session answers a peer alike whichever engine the build opens it on.
 const ENDS_PEER_PUSH_WITH_INITIAL_FINAL: bool = true;
 

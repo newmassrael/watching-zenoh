@@ -125,6 +125,26 @@ impl WireDialect {
     pub const fn tells_peers_of_a_close(self) -> bool {
         matches!(self, Self::Zenoh)
     }
+
+    /// Whether a peer that meets another peer over a link ends what it tells the link at first
+    /// with the `DeclareFinal` of the initial interest; `first_transport` says whether the link is
+    /// the session's first transport: its dial role's link while it listens on no port. zenoh's
+    /// peer sends the Final to every new face (`zenoh/src/net/routing/hat/peer/mod.rs` @
+    /// `let do_initial_interest =`). zenoh-pico opens its listener first
+    /// (`vendor/zenoh-pico/src/net/session.c` @ `// First, try to open the optional listen locator.`)
+    /// and its first transport with no push at all (`vendor/zenoh-pico/src/net/session.c` @
+    /// `ret = _z_new_transport(&zn->_tp, zid, locator, zn->_mode, peer_op, config, &_Z_RC_IN_VAL(zs)->_runtime);`),
+    /// and pushes its declarations, ended with the Final, only to a peer it adds beside that
+    /// transport, by a dial (`vendor/zenoh-pico/src/transport/manager.c` @
+    /// `(void)_z_interest_push_declarations_to_peer(`) or by an accept
+    /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+    /// `(void)_z_interest_push_declarations_to_peer(_z_transport_common_get_session(&ztu->_common), (void *)new_peer);`).
+    pub const fn ends_a_push_with_the_initial_final(self, first_transport: bool) -> bool {
+        match self {
+            Self::Zenoh => true,
+            Self::Pico => !first_transport,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -211,6 +231,20 @@ mod tests {
             "CONTROL: zenoh's tells"
         );
         assert!(!WireDialect::Pico.tells_peers_of_a_close());
+    }
+
+    /// zenoh's peer ends what it tells every link with the initial Final, and zenoh-pico's every
+    /// link but its first transport. The CONTROL is zenoh's first transport. Turned red by a pico
+    /// first transport told the Final, or a pico link beside it not told it.
+    #[test]
+    fn only_picos_first_transport_is_told_no_initial_final() {
+        assert!(
+            WireDialect::Zenoh.ends_a_push_with_the_initial_final(true),
+            "CONTROL: zenoh's first transport"
+        );
+        assert!(WireDialect::Zenoh.ends_a_push_with_the_initial_final(false));
+        assert!(!WireDialect::Pico.ends_a_push_with_the_initial_final(true));
+        assert!(WireDialect::Pico.ends_a_push_with_the_initial_final(false));
     }
 
     #[test]

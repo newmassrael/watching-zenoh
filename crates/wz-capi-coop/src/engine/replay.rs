@@ -1131,7 +1131,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// its peer the `DeclareFinal` of the initial interest once the replay has told it
     /// everything when the session's config ends a push so and the two meet as the peer hat's
     /// two north-bound peers. A client, a router and a remote whose role never arrived are owed
-    /// none.
+    /// none, and the session's first transport is owed none where its dialect pushes nothing to it
+    /// (`WireDialect::ends_a_push_with_the_initial_final`).
     #[cfg(wz_initial_final)]
     pub(super) fn owe_link_initial_final(
         &mut self,
@@ -1139,7 +1140,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         peer_hat: Option<bool>,
     ) {
-        let owed = self.config.initial_interest && peer_hat == Some(true);
+        // The dial role's place is 0, and its link is the session's first transport while no
+        // port of the session listens, whose listener zenoh-pico opens first.
+        #[cfg(feature = "listen")]
+        let first_transport = at == 0 && !self.transport.listens();
+        #[cfg(not(feature = "listen"))]
+        let first_transport = at == 0;
+        let owed = self.config.initial_interest
+            && peer_hat == Some(true)
+            && self
+                .config
+                .wire_dialect
+                .ends_a_push_with_the_initial_final(first_transport);
         if let Some(face) = self.transport.links.face_mut(&mut session.faces, at) {
             face.up.replay.owe_initial_final(owed);
         }
