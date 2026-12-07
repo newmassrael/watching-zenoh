@@ -1049,7 +1049,10 @@ impl Pair {
         let counts = Arc::new(Counts::default());
         let listening_transport = make_transport(&pipe, Side::Listening);
         let dialling_transport = make_transport(&pipe, Side::Dialling);
+        // A line before and after each call that may wait, so a run that stops names it.
+        eprintln!("pair: listener opening");
         let listener = open_over_shaped(Z_CONFIG_LISTEN_KEY, listening_transport, shape);
+        eprintln!("pair: listener opened");
         let mut closure = sample_closure(&counts);
         let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
@@ -1073,9 +1076,12 @@ impl Pair {
             dialler: None,
         };
         if dial {
+            eprintln!("pair: dialler opening");
             let dialler = open_over_shaped(Z_CONFIG_CONNECT_KEY, dialling_transport, shape);
+            eprintln!("pair: dialler opened");
             pair.dialler = Some(dialler);
             pair.converge();
+            eprintln!("pair: converged");
         }
         pair
     }
@@ -1102,6 +1108,7 @@ impl Pair {
             let _ = put(self.dialler(), &mut bytes);
             std::thread::sleep(Duration::from_millis(10));
         }
+        eprintln!("pair: a put heard");
         loop {
             assert!(
                 Instant::now() < deadline,

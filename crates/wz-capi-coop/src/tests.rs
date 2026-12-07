@@ -2255,6 +2255,81 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
     );
 }
 
+/// A linked peer's Interest is answered under its face's send place, which a send of the
+/// program's holds while it writes its burst on the link after the session's lock: a read that
+/// comes to the Interest while another holder has the place waits for it before it takes the
+/// session's lock, and answers once the place is let go of. The test's thread holds the dial
+/// role's place as such a send does, and a read on another thread is let reach the Interest
+/// (`Takes::interest_place_waits`), then held off past it. CONTROL: the `DeclareFinal` reaches
+/// the peer once the place is let go of. Turned red by an answer written under the session's lock
+/// alone (`DirectSink::answer_link_interest`), whose entry is then counted
+/// (`Takes::record_entries`) and whose `DeclareFinal` reaches the peer while the place is held.
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
+#[test]
+fn a_peers_interest_is_answered_only_once_its_faces_send_place_is_let_go_of() {
+    use std::sync::atomic::Ordering;
+    use wz_session_core::driver_loop::RecordKind;
+
+    const INTEREST: u64 = 43;
+    let router =
+        Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
+    let engine = open_answering(CoopConfig {
+        whatami: WhatAmI::Peer,
+        ..config(&router)
+    });
+    let engine: &Engine = &engine;
+    let entries =
+        || engine.takes.record_entries[RecordKind::Interest as usize].load(Ordering::SeqCst);
+    let waits = || engine.takes.interest_place_waits.load(Ordering::SeqCst);
+    let answered = || router.seen(|s| s.interest_finals.contains(&INTEREST));
+    let (entries_before, waits_before) = (entries(), waits());
+    std::thread::scope(|scope| {
+        let reader = engine
+            .holding_the_send_place_of(0, || {
+                router.send(Command::AskSubscribers(INTEREST, "demo/**"));
+                let reader = scope.spawn(move || {
+                    until(engine, "the read to answer the Interest", || {
+                        entries() > entries_before
+                    })
+                });
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while waits() == waits_before {
+                    assert!(
+                        Instant::now() < deadline,
+                        "timed out waiting for the read to reach the Interest"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                // An answer that does not wait for the place is under way past the count.
+                std::thread::sleep(Duration::from_millis(200));
+                assert_eq!(
+                    entries(),
+                    entries_before,
+                    "the read waits for the place before it takes the session's lock"
+                );
+                assert!(
+                    !answered(),
+                    "no answer reaches the peer while the place is held"
+                );
+                reader
+            })
+            .expect("the dial role's face holds its link");
+        reader
+            .join()
+            .expect("the read answers once the place is let go of");
+    });
+    until(engine, "CONTROL: the answer to reach the peer", answered);
+}
+
 /// The engine's halves of the answer to a peer's Interest are compiled where the session core's
 /// are (`wz_interest_answer` and `wz_interest_future`, which `build.rs` reads from the core's own
 /// statements), whichever crate of the graph turned the core's on: a face's FUTURE Interests are
