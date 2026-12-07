@@ -28,8 +28,9 @@ use crate::advanced_lines::{self, SubscriberAsked};
 #[cfg(feature = "advanced")]
 use crate::args::AdvancedPublishSpec;
 use crate::args::{
-    DeclareEmitSpec, NodeTimestamping, PublisherSpec, PushOperation, QueryEmitSpec, QueryRoleSpec,
-    QueryableReply, QueryableSpec, RemoteLogSpec, ReplyConsumerSpec, Role, TransportTuning,
+    DeclareEmitSpec, LivelinessGetSpec, NodeTimestamping, PublisherSpec, PushOperation,
+    QueryEmitSpec, QueryRoleSpec, QueryableReply, QueryableSpec, RemoteLogSpec, ReplyConsumerSpec,
+    Role, TransportTuning,
 };
 
 /// The Puts or Deletes a one-shot publisher sends, as the tokio run's burst does.
@@ -92,34 +93,18 @@ impl CoopRun {
     /// cooperative engine does not run yet.
     pub(crate) fn refused(&self) -> Vec<&'static str> {
         let mut refused = role_refused(&self.role);
+        if let Some(publisher) = &self.publisher {
+            refused.extend(publisher_refused(publisher));
+        }
         let mut refuse = |asked: bool, flag: &'static str| {
             if asked {
                 refused.push(flag);
             }
         };
-        if let Some(publisher) = &self.publisher {
-            refuse(publisher.declare_id.is_some(), "--declare-id");
-            refuse(publisher.batch, "--batch");
-            refuse(publisher.matching_log, "--matching-log");
-            refuse(publisher.matching_poll, "--matching-poll");
-        }
-        if let Some(query) = &self.query_role.query {
-            refuse(query.attachment.is_some(), "--query-attachment");
-        }
-        refuse(self.query_role.liveliness_get.is_some(), "--liveliness-get");
         let declare = &self.declare;
         refuse(
             !declare.aggregation.is_empty(),
             "--aggregation-subscribers/--aggregation-publishers",
-        );
-        refuse(declare.token_keyexpr.is_some(), "--declare-token");
-        refuse(
-            !declare.liveliness_subscriber_keyexpr.is_empty(),
-            "--liveliness-subscribe",
-        );
-        refuse(
-            declare.querier_matching_log_keyexpr.is_some(),
-            "--querier-matching-log",
         );
         refuse(declare.group_join.is_some(), "--group-join");
         refuse(
@@ -142,6 +127,19 @@ impl CoopRun {
         refuse(self.admin_host, "--config-queryable");
         refused
     }
+}
+
+/// The flags of `publisher` the run does not carry: the id of a declaration and a batch of puts,
+/// doors of the tokio session that the zenoh API has no counterpart of.
+fn publisher_refused(publisher: &PublisherSpec) -> Vec<&'static str> {
+    let mut refused = Vec::new();
+    if publisher.declare_id.is_some() {
+        refused.push("--declare-id");
+    }
+    if publisher.batch {
+        refused.push("--batch");
+    }
+    refused
 }
 
 /// The flags of `role` the run does not carry, in the order the run reads them: shared memory
@@ -719,11 +717,69 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         None => None,
     };
     let QueryRoleSpec {
-        queryable, query, ..
+        queryable,
+        query,
+        liveliness_get: liveliness_get_spec,
+        ..
     } = query_role;
     let _queryable = match queryable {
         Some(spec) => Some(declare_queryable(&session, spec)?),
         None => None,
+    };
+    let _token = declare
+        .token_keyexpr
+        .as_deref()
+        .and_then(|keyexpr| declare_token(&session, keyexpr));
+    let (mut late_trigger, late_liveliness) = match &declare.liveliness_subscriber_on_sample {
+        Some(filter) if !declare.liveliness_subscriber_keyexpr.is_empty() => {
+            let (trigger, triggered) = tokio::sync::oneshot::channel();
+            let late = tokio::spawn(late_liveliness(session.clone(), filter.clone(), triggered));
+            (Some(LateTrigger::new(filter.clone(), trigger)), Some(late))
+        }
+        _ => (None, None),
+    };
+    let _liveliness = declare
+        .liveliness_subscriber_keyexpr
+        .iter()
+        .enumerate()
+        .map(|(slot, filter)| {
+            // Only the first subscriber arms the late one: the flag names one more subscriber.
+            let late = if slot == 0 { late_trigger.take() } else { None };
+            declare_liveliness_subscriber(
+                &session,
+                filter,
+                declare.liveliness_subscriber_history,
+                slot.to_string(),
+                late,
+            )
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let matching =
+        match &publisher {
+            Some(spec) if spec.matching_log || spec.matching_poll => Some(
+                declare_matching_publisher(&session, &spec.keyexpr, spec.matching_log)?,
+            ),
+            _ => None,
+        };
+    let matching_polling = match (&matching, &publisher) {
+        (Some((watched, _)), Some(spec)) if spec.matching_poll => Some(tokio::spawn(
+            poll_matching(session.clone(), watched.clone()),
+        )),
+        _ => None,
+    };
+    let _queriers = match declare.querier_matching_log_keyexpr.as_deref() {
+        Some(keyexpr) => {
+            let mut queriers = vec![declare_matching_querier(&session, keyexpr, &PLAIN_QUERIER)?];
+            if declare.querier_matching_all_complete {
+                queriers.push(declare_matching_querier(
+                    &session,
+                    keyexpr,
+                    &ALL_COMPLETE_QUERIER,
+                )?);
+            }
+            queriers
+        }
+        None => Vec::new(),
     };
     let advanced_asked = SubscriberAsked {
         history_max: declare.advanced_history_max,
@@ -759,6 +815,8 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
     }
     let publishing = publisher.map(|spec| tokio::spawn(publish(session.clone(), spec, reconnect)));
     let asking = query.map(|spec| tokio::spawn(ask(session.clone(), spec, reply_log)));
+    let asking_liveliness =
+        liveliness_get_spec.map(|spec| tokio::spawn(liveliness_get(session.clone(), spec)));
     #[cfg(feature = "advanced")]
     let advanced_publishing = declare
         .advanced_publish
@@ -818,9 +876,16 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         }
     }
     // The advanced publisher goes with its task, before the session it is declared on closes.
-    for task in [publishing, asking, advanced_publishing]
-        .into_iter()
-        .flatten()
+    for task in [
+        publishing,
+        asking,
+        asking_liveliness,
+        advanced_publishing,
+        matching_polling,
+        late_liveliness,
+    ]
+    .into_iter()
+    .flatten()
     {
         task.abort();
     }
@@ -907,6 +972,300 @@ fn declare_queryable(
         .map_err(io::Error::other)?;
     log::info!("wz-ap-demo: DECLARED ROUTED QUERYABLE keyexpr='{pattern}'");
     Ok(queryable)
+}
+
+/// The token `--declare-token` asks, held until the run ends.
+fn declare_token(session: &Session, keyexpr: &str) -> Option<zenoh::liveliness::LivelinessToken> {
+    match session
+        .liveliness()
+        .declare_token(keyexpr.to_owned())
+        .wait()
+    {
+        Ok(token) => {
+            log::info!("wz-ap-demo: DECLARED TOKEN keyexpr='{keyexpr}'");
+            Some(token)
+        }
+        Err(e) => {
+            log::warn!("wz-ap-demo: TOKEN DECLARE rejected for keyexpr='{keyexpr}': {e}");
+            None
+        }
+    }
+}
+
+/// The one-shot trigger of the late liveliness subscriber (`--liveliness-subscribe-on-sample`):
+/// the first Put the first subscriber takes, which shows the session already knows a token.
+struct LateTrigger {
+    filter: String,
+    trigger: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<String>>>,
+}
+
+impl LateTrigger {
+    fn new(filter: String, trigger: tokio::sync::oneshot::Sender<String>) -> Self {
+        LateTrigger {
+            filter,
+            trigger: std::sync::Mutex::new(Some(trigger)),
+        }
+    }
+
+    /// Hands the key of the Put to the late subscriber's task, once.
+    fn fire(&self, seen: String) {
+        let taken = self
+            .trigger
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(trigger) = taken {
+            log::debug!(
+                "wz-ap-demo: a PUT on '{seen}' arms the late liveliness subscriber on '{}'",
+                self.filter
+            );
+            let _ = trigger.send(seen);
+        }
+    }
+}
+
+/// A liveliness subscriber of `--liveliness-subscribe`, its samples logged under `slot`, its
+/// first Put firing `late` where it carries one. The line names no token id: the zenoh API gives
+/// a sample none.
+fn declare_liveliness_subscriber(
+    session: &Session,
+    filter: &str,
+    history: bool,
+    slot: String,
+    late: Option<LateTrigger>,
+) -> io::Result<zenoh::pubsub::Subscriber<()>> {
+    let filter_for_callback = filter.to_owned();
+    session
+        .liveliness()
+        .declare_subscriber(filter.to_owned())
+        .history(history)
+        .callback(move |sample: zenoh::sample::Sample| {
+            let put = sample.kind() == zenoh::sample::SampleKind::Put;
+            log::info!(
+                "wz-ap-demo: LIVELINESS SAMPLE {} filter='{filter_for_callback}' keyexpr='{}' \
+                 slot={slot}",
+                if put { "PUT" } else { "DELETE" },
+                sample.key_expr(),
+            );
+            if let (true, Some(late)) = (put, &late) {
+                late.fire(sample.key_expr().to_string());
+            }
+        })
+        .wait()
+        .map_err(io::Error::other)
+}
+
+/// Declare the late liveliness subscriber on `filter`, with history, once `triggered` says a Put
+/// reached the first one, and hold it until the run ends. It is declared from this task rather
+/// than from the callback that saw the Put, which the session runs.
+async fn late_liveliness(
+    session: Arc<Session>,
+    filter: String,
+    triggered: tokio::sync::oneshot::Receiver<String>,
+) {
+    let Ok(seen) = triggered.await else {
+        return;
+    };
+    match declare_liveliness_subscriber(&session, &filter, true, "late".to_owned(), None) {
+        Ok(subscriber) => {
+            log::info!(
+                "wz-ap-demo: LATE LIVELINESS SUBSCRIBER declared on '{filter}' (triggered by a \
+                 PUT on '{seen}')"
+            );
+            std::future::pending::<()>().await;
+            drop(subscriber);
+        }
+        Err(e) => log::warn!(
+            "wz-ap-demo: late liveliness subscriber declare rejected for keyexpr='{filter}': {e}"
+        ),
+    }
+}
+
+/// The publisher `--matching-log` or `--matching-poll` watches on the publisher's key, and the
+/// listener of its matching where `listener` asks for one: the poll alone declares none, so a
+/// listener's own interest cannot answer it.
+fn declare_matching_publisher(
+    session: &Session,
+    keyexpr: &str,
+    listener: bool,
+) -> io::Result<(
+    Arc<zenoh::pubsub::Publisher<'static>>,
+    Option<zenoh::matching::MatchingListener<()>>,
+)> {
+    let publisher = session
+        .declare_publisher(keyexpr.to_owned())
+        .wait()
+        .map_err(io::Error::other)?;
+    if !listener {
+        return Ok((Arc::new(publisher), None));
+    }
+    let keyexpr_for_log = keyexpr.to_owned();
+    let listened = publisher
+        .matching_listener()
+        .callback(move |status: zenoh::matching::MatchingStatus| {
+            log::info!(
+                "wz-ap-demo: MATCHING STATUS keyexpr='{keyexpr_for_log}' matching={}",
+                status.matching()
+            );
+        })
+        .wait();
+    let listener = match listened {
+        Ok(listener) => {
+            log::info!("wz-ap-demo: DECLARED MATCHING LISTENER keyexpr='{keyexpr}'");
+            Some(listener)
+        }
+        Err(e) => {
+            log::warn!(
+                "wz-ap-demo: MATCHING LISTENER declare rejected for keyexpr='{keyexpr}': {e}"
+            );
+            None
+        }
+    };
+    Ok((Arc::new(publisher), listener))
+}
+
+/// Read the matching of `publisher` each [`crate::tasks::MATCHING_POLL_INTERVAL_MS`] once the
+/// session reaches a node, logging each reading that differs from the one before.
+async fn poll_matching(session: Arc<Session>, publisher: Arc<zenoh::pubsub::Publisher<'static>>) {
+    let keyexpr = publisher.key_expr().to_string();
+    if !reached(&session).await {
+        log::warn!(
+            "wz-ap-demo: matching_poll_task gave up waiting for the session to reach a node \
+             after {}ms; it has nothing to poll against",
+            REACH_TIMEOUT.as_millis()
+        );
+        return;
+    }
+    log::info!("wz-ap-demo: POLLING MATCHING STATUS keyexpr='{keyexpr}' session-matching=on");
+    let mut last = None;
+    loop {
+        match publisher.matching_status().wait() {
+            Ok(status) if last != Some(status.matching()) => {
+                log::info!(
+                    "wz-ap-demo: MATCHING POLL keyexpr='{keyexpr}' matching={}",
+                    status.matching()
+                );
+                last = Some(status.matching());
+            }
+            Ok(_) => {}
+            Err(e) => {
+                log::warn!("wz-ap-demo: MATCHING POLL keyexpr='{keyexpr}' refused: {e}");
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(
+            crate::tasks::MATCHING_POLL_INTERVAL_MS,
+        ))
+        .await;
+    }
+}
+
+/// One querier `--querier-matching-log` watches: its target and the words of its lines, which
+/// neither contain nor are contained in the other querier's or the publisher's.
+struct WatchedQuerier {
+    target: zenoh::query::QueryTarget,
+    status: &'static str,
+    declared: &'static str,
+    rejected: &'static str,
+}
+
+/// The querier of `--querier-matching-log`, of the default target.
+const PLAIN_QUERIER: WatchedQuerier = WatchedQuerier {
+    target: zenoh::query::QueryTarget::BestMatching,
+    status: "QUERIER MATCHING STATUS",
+    declared: "DECLARED QUERIER MATCHING LISTENER",
+    rejected: "QUERIER MATCHING LISTENER declare rejected for",
+};
+
+/// The twin `--querier-matching-all-complete` adds on the same key, differing only in its target:
+/// only a complete queryable whose key includes this one matches it.
+const ALL_COMPLETE_QUERIER: WatchedQuerier = WatchedQuerier {
+    target: zenoh::query::QueryTarget::AllComplete,
+    status: "QUERIER ALLCOMPLETE MATCHING STATUS",
+    declared: "DECLARED QUERIER ALLCOMPLETE MATCHING LISTENER",
+    rejected: "QUERIER ALLCOMPLETE MATCHING LISTENER declare rejected for",
+};
+
+/// A querier on `keyexpr` as `watched` says, and the listener of its matching, both held until
+/// the run ends.
+fn declare_matching_querier(
+    session: &Session,
+    keyexpr: &str,
+    watched: &WatchedQuerier,
+) -> io::Result<(
+    zenoh::query::Querier<'static>,
+    Option<zenoh::matching::MatchingListener<()>>,
+)> {
+    let querier = session
+        .declare_querier(keyexpr.to_owned())
+        .target(watched.target)
+        .wait()
+        .map_err(io::Error::other)?;
+    let keyexpr_for_log = keyexpr.to_owned();
+    let status_words = watched.status;
+    let listened = querier
+        .matching_listener()
+        .callback(move |status: zenoh::matching::MatchingStatus| {
+            log::info!(
+                "wz-ap-demo: {status_words} keyexpr='{keyexpr_for_log}' matching={}",
+                status.matching()
+            );
+        })
+        .wait();
+    let listener = match listened {
+        Ok(listener) => {
+            log::info!("wz-ap-demo: {} keyexpr='{keyexpr}'", watched.declared);
+            Some(listener)
+        }
+        Err(e) => {
+            log::warn!("wz-ap-demo: {} keyexpr='{keyexpr}': {e}", watched.rejected);
+            None
+        }
+    };
+    Ok((querier, listener))
+}
+
+/// Ask the liveliness tokens `spec` names once the session reaches a node, after the hold it
+/// asks, logging each token that answers and the end of the answers. The lines name no interest
+/// id: the zenoh API gives a get none.
+async fn liveliness_get(session: Arc<Session>, spec: LivelinessGetSpec) {
+    let LivelinessGetSpec { keyexpr, after_ms } = spec;
+    if !reached(&session).await {
+        log::warn!(
+            "wz-ap-demo: liveliness_get_task gave up waiting for the session to reach a node \
+             after {}ms",
+            REACH_TIMEOUT.as_millis()
+        );
+        return;
+    }
+    if let Some(ms) = after_ms {
+        log::info!(
+            "wz-ap-demo: liveliness_get_task holding the get {ms}ms after Established \
+             (--liveliness-get-after-ms), leaving the peer time to declare"
+        );
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+        log::info!("wz-ap-demo: liveliness_get_task hold elapsed after {ms}ms");
+    }
+    let final_log = FinalLog(Some("wz-ap-demo: LIVELINESS GET FINAL".to_owned()));
+    let filter = keyexpr.clone();
+    let asked = session
+        .liveliness()
+        .get(keyexpr.clone())
+        .callback(move |reply: zenoh::query::Reply| {
+            // The callback holds the log of the end, so the end is logged when it is let go.
+            let _ = &final_log;
+            if let Ok(sample) = reply.result() {
+                log::info!(
+                    "wz-ap-demo: LIVELINESS GET REPLY filter='{filter}' keyexpr='{}'",
+                    sample.key_expr()
+                );
+            }
+        })
+        .wait();
+    match asked {
+        Ok(()) => log::info!("wz-ap-demo: LIVELINESS GET EMITTED keyexpr='{keyexpr}'"),
+        Err(e) => log::warn!("wz-ap-demo: liveliness_get failed: {e}"),
+    }
 }
 
 /// Publish what `spec` asks once the session reaches a node: a burst of [`BURST_COUNT`], or, for a
@@ -1099,19 +1458,41 @@ async fn advanced_publish(session: Arc<Session>, spec: AdvancedPublishSpec) {
     drop(publisher);
 }
 
-/// Logs the end of a get's replies when the session lets its callback go, which it does once the
-/// get is answered in full or its time is up.
-struct FinalLog {
-    keyexpr: String,
-    on: bool,
-}
+/// Logs the end of a get's replies, its line where it has one, when the session lets the get's
+/// callback go, which it does once the get is answered in full or its time is up.
+struct FinalLog(Option<String>);
 
 impl Drop for FinalLog {
     fn drop(&mut self) {
-        if self.on {
-            log::info!("wz-ap-demo: FINAL RECEIVED keyexpr='{}'", self.keyexpr);
+        if let Some(line) = &self.0 {
+            log::info!("{line}");
         }
     }
+}
+
+/// The attachment of `--query-attachment`, its pairs in the key-value sequence the tokio run's
+/// query carries (`attachment::serialize_kv_attachment`). A build without `query-attachment` has
+/// no encoder of it and says so, as the tokio run does, and the query carries none.
+#[cfg(feature = "query-attachment")]
+fn query_attachment(pairs: Option<&[(String, String)]>) -> Option<Vec<u8>> {
+    let borrowed: Vec<(&[u8], &[u8])> = pairs?
+        .iter()
+        .map(|(k, v)| (k.as_bytes(), v.as_bytes()))
+        .collect();
+    Some(wz::runtime_tokio::attachment::serialize_kv_attachment(
+        &borrowed,
+    ))
+}
+
+#[cfg(not(feature = "query-attachment"))]
+fn query_attachment(pairs: Option<&[(String, String)]>) -> Option<Vec<u8>> {
+    if let Some(pairs) = pairs {
+        log::warn!(
+            "wz-ap-demo: --query-attachment={pairs:?} is INERT (built without the \
+             `query-attachment` feature); the Query carries no attachment ext"
+        );
+    }
+    None
 }
 
 /// Ask what `spec` asks once the session reaches a node, logging the replies and their end as
@@ -1120,8 +1501,8 @@ async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerS
     let QueryEmitSpec {
         keyexpr,
         parameters,
+        attachment,
         after_ms,
-        ..
     } = spec;
     if !reached(&session).await {
         log::warn!(
@@ -1138,13 +1519,16 @@ async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerS
         Some(parameters) => format!("{keyexpr}?{parameters}"),
         None => keyexpr.clone(),
     };
-    let final_log = FinalLog {
-        keyexpr: keyexpr.clone(),
-        on: answers.on_query_final,
-    };
+    let final_log = FinalLog(
+        answers
+            .on_query_final
+            .then(|| format!("wz-ap-demo: FINAL RECEIVED keyexpr='{keyexpr}'")),
+    );
     let replies = answers.on_query_reply;
+    let attachment_pairs = attachment.as_ref().map_or(0, Vec::len);
     let asked = session
         .get(selector.as_str())
+        .attachment(query_attachment(attachment.as_deref()))
         .timeout(Duration::from_millis(u64::from(answers.query_timeout_ms)))
         .callback(move |reply: zenoh::query::Reply| {
             // The callback holds the log of the end, so the end is logged when it is let go.
@@ -1167,7 +1551,10 @@ async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerS
         .wait();
     match asked {
         Ok(()) => {
-            log::info!("wz-ap-demo: QUERY EMITTED keyexpr='{keyexpr}' params={parameters:?}")
+            log::info!(
+                "wz-ap-demo: QUERY EMITTED keyexpr='{keyexpr}' params={parameters:?} \
+                 attachment_pairs={attachment_pairs}"
+            )
         }
         Err(e) => log::warn!("wz-ap-demo: --query on keyexpr='{keyexpr}' was refused: {e}"),
     }
@@ -1838,5 +2225,178 @@ mod tests {
                 .get_json(key)
                 .unwrap_or_else(|e| panic!("{key}: {e}"));
         }
+    }
+
+    fn publisher(declare_id: Option<u16>, batch: bool, matching: bool) -> PublisherSpec {
+        PublisherSpec {
+            keyexpr: "demo/entities".to_owned(),
+            operation: PushOperation::Delete,
+            declare_id,
+            publish_after_ms: None,
+            batch,
+            matching_log: matching,
+            matching_poll: matching,
+        }
+    }
+
+    /// Of the publisher's flags the run refuses the id of a declaration and a batch, which the
+    /// zenoh API has no counterpart of, and carries the matching it watches. Turned red by a
+    /// matching flag refused again, or by either tokio door let through.
+    #[test]
+    fn a_publisher_refuses_only_the_tokio_sessions_doors() {
+        assert!(publisher_refused(&publisher(None, false, true)).is_empty());
+        assert_eq!(
+            publisher_refused(&publisher(Some(7), true, true)),
+            ["--declare-id", "--batch"]
+        );
+    }
+
+    /// The late subscriber's trigger hands over the key of the first Put and of no other. Turned
+    /// red by a trigger that fires on a later Put in place of the first.
+    #[test]
+    fn the_late_trigger_fires_once_with_the_first_put() {
+        let (trigger, mut triggered) = tokio::sync::oneshot::channel();
+        let late = LateTrigger::new("demo/late/**".to_owned(), trigger);
+        late.fire("demo/token/a".to_owned());
+        late.fire("demo/token/b".to_owned());
+        assert_eq!(triggered.try_recv().as_deref(), Ok("demo/token/a"));
+    }
+
+    /// The attachment is the key-value sequence the tokio run's query carries, and no attachment is
+    /// none. Turned red by a second encoder that drifts from it.
+    #[cfg(feature = "query-attachment")]
+    #[test]
+    fn the_query_attachment_is_the_tokio_runs_sequence() {
+        let pairs = [
+            ("k".to_owned(), "v".to_owned()),
+            ("x".to_owned(), String::new()),
+        ];
+        assert_eq!(
+            query_attachment(Some(&pairs)),
+            Some(wz::runtime_tokio::attachment::serialize_kv_attachment(&[
+                (b"k", b"v"),
+                (b"x", b""),
+            ]))
+        );
+        assert_eq!(query_attachment(None), None);
+    }
+
+    /// A build without `query-attachment` has no encoder of the sequence, so the query carries
+    /// none. Turned red by an attachment written without it.
+    #[cfg(not(feature = "query-attachment"))]
+    #[test]
+    fn a_build_without_the_attachment_plane_attaches_nothing() {
+        let pairs = [("k".to_owned(), "v".to_owned())];
+        assert_eq!(query_attachment(Some(&pairs)), None);
+    }
+
+    /// A peer listening on the loopback, and a client dialling it, as the run opens each.
+    fn listener_and_dialler() -> (Session, Session) {
+        let listener = zenoh::open(
+            config_of(
+                Endpoints::Listen("tcp/127.0.0.1:0"),
+                None,
+                LinkMaterial::default(),
+                ConnectPhase::default(),
+                &[0x31],
+                &TransportTuning::default(),
+                None,
+            )
+            .expect("configures"),
+        )
+        .wait()
+        .expect("the listener opens");
+        let locator = listener
+            .info()
+            .locators()
+            .wait()
+            .iter()
+            .map(ToString::to_string)
+            .find(|locator| locator.starts_with("tcp/127.0.0.1:"))
+            .expect("the port the host chose");
+        let connect = [locator];
+        let dialler = zenoh::open(
+            config_of(
+                Endpoints::Connect(&connect),
+                None,
+                LinkMaterial::default(),
+                ConnectPhase::default(),
+                &[0x32],
+                &TransportTuning::default(),
+                None,
+            )
+            .expect("configures"),
+        )
+        .wait()
+        .expect("the dialler opens");
+        (listener, dialler)
+    }
+
+    /// Wait until `ready` answers, or the reach timeout runs out.
+    fn within_reach<T>(mut ready: impl FnMut() -> Option<T>) -> Option<T> {
+        let deadline = Instant::now() + REACH_TIMEOUT;
+        loop {
+            if let Some(answer) = ready() {
+                return Some(answer);
+            }
+            if Instant::now() > deadline {
+                return None;
+            }
+            std::thread::sleep(WATCH_PERIOD);
+        }
+    }
+
+    /// A token the dialler declares reaches the listener's liveliness subscriber as a Put, which
+    /// arms the late subscriber with the token's key. Turned red by a token or a subscriber
+    /// declared on another key, or a subscriber whose Put does not reach its trigger.
+    #[test]
+    fn a_declared_token_reaches_a_liveliness_subscriber_and_arms_the_late_one() {
+        let (listener, dialler) = listener_and_dialler();
+        let (trigger, mut triggered) = tokio::sync::oneshot::channel();
+        let subscriber = declare_liveliness_subscriber(
+            &listener,
+            "demo/token/**",
+            false,
+            "0".to_owned(),
+            Some(LateTrigger::new("demo/late/**".to_owned(), trigger)),
+        )
+        .expect("declares");
+        let token = declare_token(&dialler, "demo/token/a").expect("declares");
+        assert_eq!(
+            within_reach(|| triggered.try_recv().ok()).as_deref(),
+            Some("demo/token/a")
+        );
+        drop((token, subscriber));
+        dialler.close().wait().expect("closes");
+        listener.close().wait().expect("closes");
+    }
+
+    /// The publisher the matching flags watch reads a subscriber of the other session as
+    /// matching, and the queriers they watch are declared with their listeners. Turned red by the
+    /// publisher declared on another key, or a listener the session refuses.
+    #[test]
+    fn the_watched_publisher_and_queriers_are_declared_and_read() {
+        let (listener, dialler) = listener_and_dialler();
+        let subscriber = declare_subscriber(&listener, "demo/matching/**").expect("declares");
+        let (watched, listening) =
+            declare_matching_publisher(&dialler, "demo/matching/a", true).expect("declares");
+        assert!(listening.is_some());
+        assert_eq!(
+            within_reach(|| watched
+                .matching_status()
+                .wait()
+                .ok()
+                .filter(|status| status.matching())
+                .map(|_| ())),
+            Some(())
+        );
+        for watched in [&PLAIN_QUERIER, &ALL_COMPLETE_QUERIER] {
+            let (_querier, listening) =
+                declare_matching_querier(&dialler, "demo/matching/a", watched).expect("declares");
+            assert!(listening.is_some(), "{}", watched.status);
+        }
+        drop((listening, watched, subscriber));
+        dialler.close().wait().expect("closes");
+        listener.close().wait().expect("closes");
     }
 }

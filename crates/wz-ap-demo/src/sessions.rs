@@ -1599,5 +1599,23 @@ mod reader_tests {
             cfg!(all(feature = "vsock", target_os = "linux")),
             "{schemes:?}"
         );
+        assert_eq!(schemes.contains(&"ws"), cfg!(feature = "ws"), "{schemes:?}");
+        assert_eq!(
+            schemes.contains(&"serial"),
+            cfg!(feature = "transport-link-serial"),
+            "{schemes:?}"
+        );
+        assert_eq!(
+            schemes.contains(&"unixpipe"),
+            cfg!(all(
+                feature = "transport-link-unixpipe",
+                any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "macos"
+                )
+            )),
+            "{schemes:?}"
+        );
     }
 }
