@@ -6815,8 +6815,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         before
     }
 
-    /// The sender named for the caller's own sends ([`Self::set_chain_sender`]).
-    #[cfg(feature = "alloc")]
+    /// The sender named for the caller's own sends ([`Self::set_chain_sender`]). Read only by
+    /// the network dispatch, so compiled where it is.
+    #[cfg(all(
+        feature = "alloc",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
     fn chain_sender(&self) -> u64 {
         crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed)
     }
