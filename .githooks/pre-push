@@ -14,7 +14,8 @@
 # Gates 0q (the queue's refs), 0p (one writer), 0/0b/0b2/0c (publication),
 # 0m (a merge keeps its parents' work), 0t (a landing repays the red units
 # it moves), 1 (schema and tool pin), 1b (no
-# pending ABI record on main) and 2 (SSOT):
+# pending ABI record on main), 1c (the landing's Rust sources are formatted), 1d (no gate
+# header waiting for its round on main) and 2 (SSOT):
 # owner decision 2026-12-05, local verification and a landing each within
 # five minutes and every other check on hosted CI, run on each push to main,
 # a red there paid as a round of its own. The hook has no opt-in sweep: a
@@ -443,6 +444,44 @@ if [[ $pushes_main -eq 1 ]]; then
         echo "pre-push: [gate 1b] the commit for main holds a pending ABI record (above)." >&2
         echo "          It lands through the queue, whose abi-file action files it." >&2
         exit 1
+    fi
+fi
+
+# ─── gate 1c — the Rust sources a landing carries are formatted ────
+# grades: pushed-range
+# pre-commit Check 2 formats what each commit carries, and the merge a landing's integrator makes
+# is a tree no commit hook saw; the whole-tree check (Layer 0) runs once a night. So the commit
+# for main is held here: each .rs the landing adds or changes, read from that commit, with the
+# population and editions of scripts/lib/rust-fmt-scope.sh (`wz_fmt_landed`).
+if [[ $pushes_main -eq 1 ]]; then
+    if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
+        echo "pre-push: [gate 1c] main has no tip on origin to read the landing's sources from;" >&2
+        echo "          they were NOT formatted." >&2
+    else
+        # shellcheck disable=SC1091  # constant path, resolved at run time
+        if ! source scripts/lib/rust-fmt-scope.sh \
+            || ! wz_fmt_landed 'pre-push: [gate 1c]' "$main_base..$main_sha"; then
+            echo "pre-push: [gate 1c] the commit for main carries unformatted Rust (above);" >&2
+            echo "          format it on the candidate: rustfmt --edition <edition> <path>." >&2
+            _prepush_refuse
+        fi
+    fi
+fi
+
+# ─── gate 1d — main holds no gate header waiting for its landing's round ──
+# grades: pushed-range
+# A gate written before its landing cites `R<landing> (<item>)`, because the round's number is
+# the store's on the candidate; the landing's `file-round` action files the round and writes its
+# number there (scripts/file-round.sh, `gate_provenance_lint.py --fill`) before this push. A
+# commit for main that still holds one landed with no round filed for it, and the number its gate
+# would cite is then known nowhere. Read from the commit being pushed to main, not from the
+# checkout.
+if [[ $pushes_main -eq 1 ]]; then
+    sha="$main_sha"
+    if ! python3 -I -B scripts/lib/gate_provenance_lint.py --landed "${sha}:"; then
+        echo "pre-push: [gate 1d] the commit for main holds a gate header with no round (above)." >&2
+        echo "          It lands with a round, whose filing writes the number in its place." >&2
+        _prepush_refuse
     fi
 fi
 

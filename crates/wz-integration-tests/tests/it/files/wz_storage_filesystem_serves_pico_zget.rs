@@ -180,16 +180,14 @@ async fn wz_filesystem_storage_serves_a_durable_value_to_a_pico_zget() {
     let session = TokioSession::new(opened.actions.clone(), observer, Arc::new(opened.clock));
     let storage = StorageService::declare_with_backend(&session, &config, [0x01].into(), backend)
         .expect("declare the wz filesystem storage on demo/**");
-    let _ = storage
-        .shared_state()
-        .lock()
-        .expect("seed lock")
-        .process_put(
+    let _ = storage.shared_state().with(|st| {
+        st.process_put(
             Some(QUERY_KEY),
             STORED_VALUE.as_bytes().to_vec(),
             None,
             TimestampHint::new(1, &[0x02]).unwrap(),
-        );
+        )
+    });
 
     // Assert #1 (the fs discriminator, in-process): the seed's bytes ARE the file
     // at the key's path. A MemoryStorage backend produces no file, so this

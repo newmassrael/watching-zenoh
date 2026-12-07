@@ -58,12 +58,14 @@
 //! `every_deferred_entry_names_its_kind`, which reads this comment.
 //!
 //! Drop observability (E2): a dropped ingest entry — an unresolvable psid /
-//! link / zid, an invalid whatami — is now surfaced through the `log` facade
-//! (wz's logging SSOT; zenoh `tracing::error!`s the same sites). `error!` for
-//! an unresolvable reference (a protocol inconsistency), `warn!` for a
-//! host-validation drop of malformed input, `debug!` for a GC prune. A no-op
-//! without a logger backend; an operator who installs one sees why a peer or
-//! edge silently failed to appear.
+//! link / zid, an invalid whatami — is surfaced through the session core's
+//! diagnostics (`wz_session_core::diag_error!` and its siblings), which are the
+//! `log` facade with `wz-session-core/log` and nothing without it, so a library
+//! that installs no logger links none of it (zenoh `tracing::error!`s the same
+//! sites). `error` for an unresolvable reference (a protocol inconsistency),
+//! `warn` for a host-validation drop of malformed input, `debug` for a GC
+//! prune. An operator who installs a logger sees why a peer or edge silently
+//! failed to appear.
 //!
 //! This crate is pulled by wz-runtime-tokio's `routing-peer` feature (AP/full-node mesh routing)
 //! and by the gossip plane of `wz-router-core`, which a cooperative engine runs; it needs an
@@ -155,6 +157,32 @@ const OPT_G: u8 = 0x10;
 /// fraction so Bellman-Ford breaks ties deterministically.
 const JITTER_FRACTION: f64 = 0.01;
 
+/// The cost of the edge between `zid1` and `zid2` of the weight `weight`: the weight and a
+/// deterministic sub-1% jitter derived from the ordered zid pair, so equal-cost paths break ties
+/// identically on EVERY peer, including a zenohd peer (zenoh `update_edge`,
+/// `network.rs:424-455`). The jitter hashes the fixed 16-byte zero-padded zid (zenoh's
+/// `ZenohIdProto::to_le_bytes()`, `network.rs:430-434`), NOT the trimmed wire bytes, so a
+/// sub-16-byte zid produces the byte-identical jitter zenohd computes; otherwise a mixed
+/// wz/zenohd mesh could pick different equal-cost next hops and loop. Cross-process
+/// reproducibility relies on `DefaultHasher::new()` being fixed-seed (std's SipHash-1-3 with zero
+/// keys), the same implementation detail zenoh depends on. The hasher here is that one without
+/// `std` (`siphasher`'s `SipHasher13` under zero keys);
+/// `edge_jitter_hashes_16_byte_padded_zid` holds it to std's `DefaultHasher`.
+pub fn edge_cost(zid1: &Zid, zid2: &Zid, weight: u16) -> f64 {
+    use core::hash::Hasher;
+
+    let (low, high) = if zid1 > zid2 {
+        (zid2, zid1)
+    } else {
+        (zid1, zid2)
+    };
+    let mut hasher = siphasher::sip::SipHasher13::new_with_keys(0, 0);
+    hasher.write(&low.le16());
+    hasher.write(&high.le16());
+    let jitter = 1.0 + JITTER_FRACTION * ((hasher.finish() as u32) as f64 / u32::MAX as f64);
+    f64::from(weight) * jitter
+}
+
 /// The wire `psid` for a local node — its petgraph `NodeIndex` as the
 /// compact integer a peer references the node by (zenoh `idx.index()`).
 /// Named once so the TX build does not re-spell the `as u64` cast.
@@ -218,7 +246,7 @@ fn locators_to_wire(locators: &[String]) -> Option<Bounded<GrowVec<LocatorOwned>
         .iter()
         .filter_map(|loc| {
             if loc.len() > MAX_DECODED_LOCATOR_LEN {
-                log::warn!(
+                wz_session_core::diag_warn!(
                     "dropping over-long locator ({} bytes, cap {MAX_DECODED_LOCATOR_LEN}) \
                      from a link-state entry",
                     loc.len()
@@ -1500,7 +1528,7 @@ impl LinkstateNetwork {
                 if let Some(node) = self.graph.remove_node(idx) {
                     // GC event (zenoh debug!s the same, `network.rs:1008`): a
                     // node left the reachable mesh and is pruned.
-                    log::debug!("pruning detached node {:?}", node.zid);
+                    wz_session_core::diag_debug!("pruning detached node {:?}", node.zid);
                     self.idx_by_zid.remove(&node.zid);
                     removed.push(node.zid);
                     removed_idxs.push(idx);
@@ -1626,7 +1654,9 @@ impl LinkstateNetwork {
                     // graph holds an edge to a vertex it cannot index. Skip it
                     // rather than emit an unresolvable psid; zenoh error!s the
                     // same (`network.rs:317`).
-                    log::error!("building linkstate: link dest {dest_zid:?} is not in the graph");
+                    wz_session_core::diag_error!(
+                        "building linkstate: link dest {dest_zid:?} is not in the graph"
+                    );
                 }
             }
         }
@@ -1943,7 +1973,7 @@ impl LinkstateNetwork {
         // A list from an unknown link is dropped (zenoh logs + returns
         // empty, `network.rs:469-476`).
         if !self.links.contains_key(&src_link_id) {
-            log::error!("linkstate list received on unknown link {src_link_id}");
+            wz_session_core::diag_error!("linkstate list received on unknown link {src_link_id}");
             return Vec::new();
         }
 
@@ -1977,7 +2007,10 @@ impl LinkstateNetwork {
                         let zid = match Zid::try_from(bytes.as_slice()) {
                             Ok(zid) => zid,
                             Err(e) => {
-                                log::warn!("dropping linkstate entry (psid {}): {e}", entry.psid);
+                                wz_session_core::diag_warn!(
+                                    "dropping linkstate entry (psid {}): {e}",
+                                    entry.psid
+                                );
                                 continue;
                             }
                         };
@@ -1990,7 +2023,7 @@ impl LinkstateNetwork {
                             // unknown psid mapping -> drop entry (the node
                             // silently vanishes); zenoh error!s the same
                             // (`network.rs:507`).
-                            log::error!(
+                            wz_session_core::diag_error!(
                                 "linkstate entry on link {src_link_id} has an unresolvable \
                                  node psid {} (no zid mapping)",
                                 entry.psid
@@ -2008,7 +2041,7 @@ impl LinkstateNetwork {
                     Some(w) => match WhatAmI::try_from(w) {
                         Ok(role) => role,
                         Err(()) => {
-                            log::warn!(
+                            wz_session_core::diag_warn!(
                                 "dropping linkstate entry on link {src_link_id}: invalid whatami {w}"
                             );
                             continue;
@@ -2080,7 +2113,7 @@ impl LinkstateNetwork {
                         } else {
                             // unknown link psid -> drop that edge; zenoh error!s
                             // the same (`network.rs:538`).
-                            log::error!(
+                            wz_session_core::diag_error!(
                                 "linkstate entry on link {src_link_id} references an \
                                  unresolvable link psid {}",
                                 link.psid
@@ -2351,34 +2384,11 @@ impl LinkstateNetwork {
 
     /// Set the petgraph edge weight between two mutually-linked nodes. The
     /// weight is the stronger of the two advertised directions (or the
-    /// default when neither is explicit), plus a deterministic sub-1%
-    /// jitter derived from the ordered zid pair so equal-cost paths break
-    /// ties identically on EVERY peer — including a zenohd peer. Mirrors
-    /// zenoh `update_edge` (`network.rs:424-455`); the jitter hashes the
-    /// fixed 16-byte zero-padded zid (zenoh's `ZenohIdProto::to_le_bytes()`,
-    /// `network.rs:430-434`), NOT the trimmed wire bytes, so a sub-16-byte
-    /// zid produces the byte-identical jitter zenohd computes — otherwise
-    /// a mixed wz/zenohd mesh could pick different equal-cost next hops and
-    /// loop. Cross-process reproducibility relies on `DefaultHasher::new()`
-    /// being fixed-seed (std's SipHash-1-3 with zero keys) — the same
-    /// implementation detail zenoh depends on, so wz and zenohd agree. The
-    /// hasher here is that one without `std` (`siphasher`'s `SipHasher13`
-    /// under zero keys); `edge_jitter_hashes_16_byte_padded_zid` holds it to
-    /// std's `DefaultHasher`.
+    /// default when neither is explicit), at the cost [`edge_cost`] gives it.
+    /// Mirrors zenoh `update_edge` (`network.rs:424-455`).
     fn update_edge(&mut self, idx1: NodeIndex, idx2: NodeIndex) {
-        use core::hash::Hasher;
-
         let zid1 = self.graph[idx1].zid;
         let zid2 = self.graph[idx2].zid;
-
-        let mut hasher = siphasher::sip::SipHasher13::new_with_keys(0, 0);
-        if zid1 > zid2 {
-            hasher.write(&zid2.le16());
-            hasher.write(&zid1.le16());
-        } else {
-            hasher.write(&zid1.le16());
-            hasher.write(&zid2.le16());
-        }
 
         let w1 = self.graph[idx1]
             .links
@@ -2397,8 +2407,8 @@ impl LinkstateNetwork {
             (Some(a), Some(b)) => a.max(b),
         };
 
-        let jitter = 1.0 + JITTER_FRACTION * ((hasher.finish() as u32) as f64 / u32::MAX as f64);
-        self.graph.update_edge(idx1, idx2, w as f64 * jitter);
+        self.graph
+            .update_edge(idx1, idx2, edge_cost(&zid1, &zid2, w));
     }
 
     /// Recompute the per-root spanning trees and this peer's shortest-path

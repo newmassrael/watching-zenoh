@@ -1503,14 +1503,16 @@ layer_0_preflight_lints() {
     # dirty workspace costs one full hosted round-trip PER dirty workspace;
     # reporting all of them is one push instead of N.
     #
-    # READ THE OUTPUT AS FILES, NOT AS A WORKSPACE COUNT. These seven
-    # workspaces OVERLAP: every deploy/* one path-depends on crates/, and
-    # `cargo fmt --all` follows that, so ONE dirty file under crates/ makes
-    # all seven report FAIL (measured at R311y415). That is not seven
-    # problems — the fail-fast form simply hid the redundancy by returning
-    # on the first. The `Diff in <path>` lines cargo prints above each FAIL
-    # are the actual defect list. The unique reach of the six deploy lanes
-    # is their OWN sources, which nothing else in the repo fmt-checks.
+    # EACH WORKSPACE ITS OWN MEMBERS, NOT `--all`. `cargo fmt --all` also
+    # formats every path dependency, and runs `cargo metadata` again for each:
+    # every deploy/* workspace path-depends on crates/, so each of the
+    # twenty-odd workspaces re-checked crates/ and vendor/sce (4,939 distinct
+    # files and 10,698 visits for deploy/host-slot-node, whose own are 7;
+    # 70.7 s against 0.3 s, measured 2026-12-07). On the hosted runner that was
+    # 650 s of Layer 0 with no output. Each member is now checked by its own
+    # workspace, a tracked source no member holds by 0.1b below, and
+    # vendor/sce, a submodule outside the index, is not wz's to format
+    # (scripts/lib/rust-fmt-scope.sh): the same population, once.
     local fdir fmt_rc=0 owed owed_here fmt_log fmt_reached
     fmt_reached="$(mktemp)"
     for owed in "${fmt_owed[@]}"; do
@@ -1529,7 +1531,7 @@ layer_0_preflight_lints() {
             [[ "$fdir" == "$owed" ]] && owed_here=1
         done
         if (( owed_here == 1 )); then
-            if (cd "$fdir" && cargo "+${fmt_channel}" fmt --all -- --check --color=never >/dev/null 2>&1); then
+            if (cd "$fdir" && cargo "+${fmt_channel}" fmt -- --check --color=never >/dev/null 2>&1); then
                 echo "  Layer0 FAIL: ${fdir} is fmt-clean now; remove it from fmt_owed so it stays graded" >&2
                 fmt_rc=1
             else
@@ -1540,14 +1542,14 @@ layer_0_preflight_lints() {
         # --verbose names every file cargo fmt reaches, so 0.1b below can grade the
         # ones it does not.
         fmt_log="$(mktemp)"
-        if ! (cd "$fdir" && cargo "+${fmt_channel}" fmt --all -- --check --color=never --verbose) \
+        if ! (cd "$fdir" && cargo "+${fmt_channel}" fmt -- --check --color=never --verbose) \
             >"$fmt_log" 2>&1; then
             command grep -avE '^(Formatting |Spent )' "$fmt_log" || true
             # R311y415 — ` FAIL: ` exactly, not the older ` FAIL `: that is
             # the token y414's GitHub `::error` extractor lifts. With the
             # old spelling every Layer 0 red produced an EMPTY annotation
             # body, the same defect y414 fixed for the count guards.
-            echo "  Layer0 FAIL: fmt --check ${fdir} — run \`(cd ${fdir} && cargo +${fmt_channel} fmt --all)\`" >&2
+            echo "  Layer0 FAIL: fmt --check ${fdir} — run \`(cd ${fdir} && cargo +${fmt_channel} fmt)\`" >&2
             fmt_rc=1
         fi
         sed -n 's/^Formatting //p' "$fmt_log" >>"$fmt_reached"
@@ -1676,14 +1678,14 @@ layer_0_preflight_lints() {
     #
     # This closes it in the only way that keeps the check surface: the pinned
     # binary is now installable (`scripts/install-shellcheck.sh`, which reads
-    # the version out of ci.yml), the SC2317 directive is GONE -- measured at
+    # the version out of nightly.yml), the SC2317 directive is GONE -- measured at
     # the pin, it suppressed exactly zero findings -- and a developer running
     # some other version is TOLD SO, here, instead of being left to infer it
     # from noise and write it down in a private note.
     if [[ $have_shellcheck -eq 1 ]]; then
         local pinned_sc have_sc
         pinned_sc="$(grep -oE '^[[:space:]]*SHELLCHECK_VERSION:[[:space:]]*"[^"]+"' \
-            "$repo_root/.github/workflows/ci.yml" 2>/dev/null |
+            "$repo_root/.github/workflows/nightly.yml" 2>/dev/null |
             head -1 | grep -oE '"[^"]+"' | tr -d '"')"
         have_sc="$(shellcheck --version 2>/dev/null | awk '/^version:/ {print $2}')"
         if [[ -n "$pinned_sc" && -n "$have_sc" && "$pinned_sc" != "$have_sc" ]]; then
@@ -1756,7 +1758,7 @@ layer_0_preflight_lints() {
         # ci.yml argues that an unpinned linter is a spontaneous-red hazard;
         # telling a developer to fetch @latest here would hand them a
         # different finding set than the gate grades against.
-        echo "  actionlint SKIP (not installed; install the ci pin — see the \"Install actionlint\" step in .github/workflows/ci.yml)"
+        echo "  actionlint SKIP (not installed; install the ci pin — see the \"Install actionlint\" step in .github/workflows/nightly.yml)"
         return 0
     fi
     # R311y417 — NO path argument. y416 passed `.github/workflows/*.yml`,
@@ -2567,11 +2569,7 @@ layer_c0_test_discipline() {
     # docs/deterministic-tests/python-system-layer.tsv declares it with a reason.
     _runci_leg python_selftest_layer_gate.selftest -- python3 scripts/lib/python_selftest_layer_gate.py --selftest
     _runci_leg python_selftest_layer_gate --after python_selftest_layer_gate.selftest -- python3 scripts/lib/python_selftest_layer_gate.py --check
-    # Every Python selftest run twice, the hash seed and the temporary directory changed between
-    # the runs (section 9): two runs that differ are a finding unless a row of
-    # docs/deterministic-tests/python-nondeterministic.tsv names the selftest. About six minutes.
-    _runci_leg python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --selftest
-    _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --check
+    # Every Python selftest run twice (section 9) is Layer C0det, judged once a night.
     # The completeness scoreboard (docs/completeness-scoreboard.md): four criteria by which wz is
     # held to be more complete than zenoh-pico, each a figure read from the gate or the lane that
     # computes it and held to its row of deploy/completeness_ratchet.json. A figure worse than its
@@ -2623,7 +2621,11 @@ layer_c0_test_discipline() {
     # only shrink. MEASURED three ways: an undeclared new gate reds by name, a
     # baselined gate that gains its citation reds asking for the baseline to
     # shrink, and a stale baseline entry reds — each revert returns OK.
-    _runci_leg gate_provenance_lint -- python3 scripts/lib/gate_provenance_lint.py >/dev/null
+    # Its selftest holds the placeholder a gate cites before its landing: the filing numbers it,
+    # leaves a numbered header and a mention in prose alone, and the commit for main is refused
+    # while one is left (pre-push gate 1d).
+    _runci_leg gate_provenance_lint.selftest -- python3 scripts/lib/gate_provenance_lint.py --selftest
+    _runci_leg gate_provenance_lint --after gate_provenance_lint.selftest -- python3 scripts/lib/gate_provenance_lint.py >/dev/null
     # R2642 (no register item) — the RUNTIME-MUTABLE config surface. wz carries
     # two config surfaces, honoured-at-startup and mutable-at-runtime, and the
     # second had no declaration: its size lived as an English ordinal inside
@@ -2954,7 +2956,9 @@ layer_c0_test_discipline() {
     # becomes a gate, the red streak it may show, an expiry), and `--check` holds
     # sites and entries to each other and each entry to its date, so this leg can
     # turn red on the calendar alone. The hosted half reads the runs
-    # (`--hosted-last`, docs/agent-reference.md).
+    # (`--hosted-last`, docs/agent-reference.md). `--check` also holds each
+    # workflow file under the 500 KB past which GitHub starts no run of it
+    # (OVERSIZE): every verdict of the file would be lost at once.
     _runci_leg soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --selftest
     _runci_leg soft_job_gate --after soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --check
     # Every hosted job that may run on Windows lets git write paths past 260 characters before it
@@ -3011,6 +3015,10 @@ layer_c0_test_discipline() {
     # in the form its readers take.
     _runci_leg row_table.selftest -- python3 scripts/lib/row_table.py --selftest
     _runci_leg row_table --after row_table.selftest -- python3 scripts/lib/row_table.py --check
+    # The row tables of the notes (scripts/lib/doc_rows.py): the driver's fixtures and the replay of
+    # the merges that met in them, then every row id closed or a name and the driver declared.
+    _runci_leg doc_rows.selftest -- python3 scripts/lib/doc_rows.py --selftest
+    _runci_leg doc_rows --after doc_rows.selftest -- python3 scripts/lib/doc_rows.py --check
     # The merge of the derived files (scripts/lib/derived_merge.py): its fixtures and the replay of
     # history's lock merges, then .gitattributes and [land.merge.derived] held to the derived files.
     _runci_leg derived_merge.selftest -- python3 scripts/lib/derived_merge.py --selftest
@@ -3023,6 +3031,11 @@ layer_c0_test_discipline() {
     # against the size gate's. The reading itself needs the size lane's builds (--check).
     _runci_leg tokio_share_gate.selftest -- python3 scripts/lib/tokio_share_gate.py --selftest
     _runci_leg tokio_share_gate --after tokio_share_gate.selftest -- python3 scripts/lib/tokio_share_gate.py --declared
+    # The zenoh-c ABI's symbols on the two engines (docs/design/t6-capic-on-coop.md, section 3): the
+    # gate's fixtures and the table's rows against the swap table's beside pairs. The reading itself
+    # needs the size lane's builds (--check).
+    _runci_leg capi_c_engine_symbol_gate.selftest -- python3 scripts/lib/capi_c_engine_symbol_gate.py --selftest
+    _runci_leg capi_c_engine_symbol_gate --after capi_c_engine_symbol_gate.selftest -- python3 scripts/lib/capi_c_engine_symbol_gate.py --declared
     # Open-debt item 938 — the leg ledger's rules held on the text, and the
     # census of lanes whose independent gates still stop at the first red; and
     # the ledger's runtime, driven through fixture legs.
@@ -3758,6 +3771,9 @@ layer_c0_test_discipline() {
     # table: three topology variants were unreachable through the closed door,
     # and R2300 widened the surface (an external-listener door) rather than
     # writing down why they did not count.
+    # The one path of the configuration reader every gate above reads it through, held to the
+    # checkout and to its Rust twin.
+    _runci_leg config_reader_source.selftest -- python3 scripts/lib/config_reader_source.py --selftest
     _runci_leg capi_c_config_verdict_population.selftest -- python3 scripts/lib/capi_c_config_verdict_population.py --selftest >/dev/null
     _runci_leg capi_c_config_verdict_population --after capi_c_config_verdict_population.selftest -- python3 scripts/lib/capi_c_config_verdict_population.py
     # HEADER: every wz-own door of that library is declared in its header, both
@@ -5029,6 +5045,25 @@ layer_c0s_test_lane_discipline() {
     _runci_legs_close
 }
 
+# ─── Layer C0det — every Python selftest, run twice ─────────────────
+#
+# Each selftest under scripts/ runs twice, the hash seed and the temporary directory changed
+# between the runs (docs/deterministic-tests.md section 9); two runs that differ are a finding
+# unless a row of docs/deterministic-tests/python-nondeterministic.tsv names the selftest.
+#
+# A lane of its own, judged once a night (nightly.yml, `python-determinism`): as two legs of C0
+# it took about 480 s of the 30 minutes of `gate-provenance` (hosted run 47750295603), the job
+# a push cannot let run past 60 minutes with five others beside it. What a push still judges of
+# the class: each selftest runs once, its gate's own leg in C0, and what a selftest may reach
+# (a clock, a process, unseeded randomness) is read from its code by python_selftest_layer_gate,
+# also in C0. Two runs that differ wait for the night.
+layer_c0det_python_selftest_determinism() {
+    _runci_legs_open C0det || return 1
+    _runci_leg python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --selftest
+    _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --check
+    _runci_legs_close
+}
+
 # ─── Layer C0mut — every leg of the verdict is LOAD-BEARING ─────────
 #
 # R311y726 (N14) — the behavioural half of the `VerdictReason` discipline, and
@@ -5596,7 +5631,7 @@ layer_c0b_job_budget_margin() {
 # Sixteen test files each carried a private copy of a bind-read-DROP probe whose
 # port was handed to something that bound it later. That gap is a TOCTOU race and
 # it redded Layer C1cc on run 32198505957; the fix is a ledger in
-# `wz-runtime-tokio-test-support`, and a fix applied in one place is only a fix
+# `wz-host-test-support`, and a fix applied in one place is only a fix
 # while nothing writes the seventeenth copy. The next person to need a port will
 # copy what they find, so what they find has to be the import.
 #
@@ -5605,13 +5640,13 @@ layer_c0b_job_budget_margin() {
 _runci_free_port_gate() {
     local local_defs
     local_defs="$(git grep -n 'fn free_port' -- 'crates/**/*.rs' \
-        ':!crates/wz-runtime-tokio-test-support/*' || true)"
+        ':!crates/wz-host-test-support/*' || true)"
     if [[ -n "${local_defs}" ]]; then
         echo "  Layer C0g FAIL: a private \`fn free_port\` outside the support crate:" >&2
         echo "${local_defs}" >&2
         echo "  A bind-read-drop probe hands out a port it has stopped holding, which" \
             "is the TOCTOU that redded Layer C1cc on run 32198505957. Use" \
-            "\`wz_runtime_tokio_test_support::free_port\`." >&2
+            "\`wz_host_test_support::free_port\`." >&2
         return 1
     fi
 
@@ -5619,7 +5654,7 @@ _runci_free_port_gate() {
     # none at all. If the support crate's own definition ever disappears, this
     # gate would otherwise pass while nothing implements the thing it protects.
     if ! git grep -q 'pub fn free_port' -- \
-        'crates/wz-runtime-tokio-test-support/src/lib.rs'; then
+        'crates/wz-host-test-support/src/lib.rs'; then
         echo "  Layer C0g FAIL: the shared \`free_port\` is gone, so the arm above" \
             "passes over an empty population -- the green this workspace has been" \
             "burned by" >&2
@@ -5627,7 +5662,8 @@ _runci_free_port_gate() {
     fi
 
     local users
-    users="$(git grep -l 'wz_runtime_tokio_test_support::free_port' -- 'crates/**/*.rs' \
+    # The tokio test-support crate re-exports it, so an import through either name counts.
+    users="$(git grep -l -E 'wz_(host|runtime_tokio)_test_support::free_port' -- 'crates/**/*.rs' \
         | wc -l)"
     echo "  free_port gate: OK (1 definition, ${users} file(s) import it, 0 private copies)"
     return 0
@@ -6651,6 +6687,10 @@ layer_c0f_lane_demo_feature_restore() {
 layer_c0e_inventory_tag_reader() {
     local script="scripts/lib/apfull_membership.py"
 
+    # The held-back table's judgment and its predicate over feature tables the script writes:
+    # what a declaration is refused for, with no manifest and no inventory read.
+    python3 "$script" --selftest || return 1
+
     # POSITIVE — the tag as the store actually spelled it when it had live
     # users. Read directly off the store at 5a67b235^, not recalled:
     # runtime-tokio-uring carried "UNBUILT: F=io_uring fixed-buf adapter; ...".
@@ -6730,6 +6770,20 @@ through a SINGLE unkeyed mapping_id-to-keyexpr peer alias space." >/dev/null 2>&
         return 1
     fi
 
+    # alt-engine reads the demo's, the facade's and the zenoh crate's manifests: the demo key that
+    # names the cooperative engine qualifies while the preset names the tokio one, and a key of
+    # the demo's preset, which names no engine, does not.
+    if ! python3 "$script" --classify-reason alt-engine engine-coop "" >/dev/null 2>&1; then
+        echo "  Layer C0e FAIL: the demo's engine-coop, which names the zenoh crate's cooperative" \
+            "engine beside a preset that names its tokio one, was not read as alt-engine" >&2
+        return 1
+    fi
+    if python3 "$script" --classify-reason alt-engine zenoh-config "" >/dev/null 2>&1; then
+        echo "  Layer C0e FAIL: the demo's zenoh-config was read as alt-engine -- a key of the" \
+            "demo's preset could then be held back from it" >&2
+        return 1
+    fi
+
     # An unknown category must be a hard error, not a silent False. A typo in
     # EXCLUSIONS is caught by main()'s own check; this pins that the probe seam
     # cannot report OK for a category that does not exist.
@@ -6741,7 +6795,8 @@ through a SINGLE unkeyed mapping_id-to-keyexpr peer alias space." >/dev/null 2>&
 
     echo "  inventory tag reader: OK (UNBUILT head accepted, R311y799's retraction refused;" \
         "OUT-OF-SCOPE head accepted, the same word in prose refused; empty refused;" \
-        "alt-platform/runtime/abi each refuse the preset's own member)"
+        "alt-platform/runtime/abi each refuse the preset's own member;" \
+        "alt-engine refuses a key of the demo's preset)"
     return 0
 }
 
@@ -7976,6 +8031,11 @@ layer_c1ae_cargo_test_compression() {
 #      and the wz-runtime-tokio multicast_glue lib e2e under transport-multicast,
 #      plus the ON-path and OFF-path (session-multicast WITHOUT routing-namespace)
 #      clippy gates proving the seam composes and the off path is dead-code clean.
+#   7. the cooperative engine (docs/design/tokio-engine-exit.md, A3 and T5): a session of
+#      `wz-capi-coop` under a namespace declares, puts, asks and answers under it and reads
+#      its keys bare (`tests::namespace`), and a router node's namespace is its own session's
+#      face alone, what it routes between two faces keeping the keys they named
+#      (`tests::router_role::routed_namespace`).
 layer_c1ax_cargo_test_routing_namespace() {
     # R2220 — 19 -> 22. The three are the per-message-type diff this atom's
     # residual asked for and never had: the sourced `UndeclareQueryable`'s
@@ -8094,6 +8154,10 @@ layer_c1ax_cargo_test_routing_namespace() {
     # 7 -> 8, step 3c's group queue snapshot test, printed on a build host.
     _runci_guarded_test "C1AX sessions_run group 8" 8 \
         cargo test -p wz-ap-demo --features transport-multicast --bin wz-ap-demo sessions_run --quiet || return 1
+    _runci_guarded_test "C1AX coop namespace 6" 6 \
+        cargo test -p wz-capi-coop --features routing-namespace,liveliness,query,queryable --lib tests::namespace:: --quiet || return 1
+    _runci_guarded_test "C1AX coop routed namespace 2" 2 \
+        cargo test -p wz-capi-coop --features router,routing-namespace,query,queryable --lib tests::router_role::routed_namespace:: --quiet || return 1
     (cd crates \
         && cargo clippy -p wz-session-core --features routing-namespace,session-unicast,codec-push,codec-request,codec-response,codec-response-final,codec-declare,reassembly --all-targets --quiet -- -D warnings \
         && cargo clippy -p wz-session-core --no-default-features --features routing-namespace,session-unicast,codec-push --quiet -- -D warnings \
@@ -11248,6 +11312,12 @@ layer_c1aw_cargo_test_ext_pubsub_group_membership() {
 # hazard, the exact reason that job exists), so both quic + datagram bind-pins and
 # C1w's mesh accept units are now continuously enforced, not decorative (the unixpipe
 # mesh unit lives in the still-local-only C1al, out of y409 scope).
+#
+# The cooperative router (docs/design/tokio-engine-exit.md, A3 and T5) carries the lane's
+# subject on its own engine: a router node of `wz-capi-coop` holds two clients as faces off one
+# listener and routes a put between them, over each link the host family carries
+# (`tests::router_links`). tcp and a unixsock path are the family's own; udp, streamed quic and
+# quic datagrams are named, each a feature off by default there.
 layer_c1w_cargo_test_routing_accept() {
     (cd crates && cargo test -p wz-runtime-tokio --features routing-accept --lib accept_loop --quiet) \
         || return 1
@@ -11263,6 +11333,10 @@ layer_c1w_cargo_test_routing_accept() {
         || return 1
     _runci_guarded_test C1w 1 cargo test -p wz-runtime-tokio --features routing-accept,transport-link-quic-datagram --lib boundlistener_quic_datagram_is_mesh_capable --quiet \
         || return 1
+    _runci_guarded_test "C1w coop router links 2" 2 \
+        cargo test -p wz-capi-coop --features router --lib tests::router_links:: --quiet || return 1
+    _runci_guarded_test "C1w coop router opt-in links 5" 5 \
+        cargo test -p wz-capi-coop --features router,udp-listen,quic-datagram --lib tests::router_links:: --quiet || return 1
     (cd crates \
         && cargo clippy -p wz-runtime-tokio --all-targets --features routing-accept --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --all-targets --features routing-accept,transport-link-unixsock --quiet -- -D warnings \
@@ -11593,10 +11667,11 @@ layer_c1pc_capi_pico_engines() {
     # policies keep their defaults alone (`WZ_POLICY_DOMAINS=defaults`) and whose tables are fixed
     # (`wz-session-core/bounded-heapless`), where each reads its refusal. That build
     # changes what every test selecting a policy value reads, so only these five run, in a target
-    # directory of their own.
+    # directory of their own. Their doors are extensions a build names (`config-limits`,
+    # `config-policy`, `device-requires`), off in the default build as in zenoh-pico's own.
     _runci_guarded_test "C1pc wz-capi-pico, what a build refuses" 5 \
         env WZ_POLICY_DOMAINS=defaults cargo test -p wz-capi-pico \
-        --lib --features wz-session-core/bounded-heapless \
+        --lib --features wz-session-core/bounded-heapless,config-limits,config-policy,device-requires \
         --target-dir "$WZ_ARTIFACTS/crates/target/policy-defaults" -- \
         a_count_past_the_builds_value_is_refused \
         the_open_resolves_the_snapshots_the_record_of_origins_resolves \
@@ -11635,70 +11710,38 @@ layer_c1pc_capi_pico_engines() {
 
 # ─── Layer C1x — routing-routes: the route cache the forwarders compute through ─
 #
-# R2912 — this lane ran the 62/63 unit cases of the single-hop star engine
-# (`routing::RouteTable` + `routing_forward::RoutingForwarder`). No run-mode had
-# built that engine since R2886 made `--router` spell `--router-hat`, and R2912
-# retired it; its history is in the ledger (R311qc through R2906). The
-# `routing-routes` feature is now the routes the mesh forwarders compute and
-# cache (`route_cache` + the forwarders' route cores), delivered whole by
-# `routing-peer`, so this lane runs THOSE witnesses:
-#   * the cache's own contract (`route_cache::`);
-#   * each leg served until a table it reads changes, then recomputed and new:
-#     data (mesh + client), query (mesh + client), on the peer and, in the
-#     second arm, on the router hat;
-#   * the bound (an undeclared expression is never kept; a declared id is a
-#     resource, a suffix past it is not) and the relay's timeout Err naming
-#     its silent face.
-# Filters are libtest substrings, OR'ed; the counts were read off
-# `cargo test ... -- --list` with these exact filters (11 and 15), and the
-# router arm's +4 are the four `router_forward` witnesses. Written out in both
-# commands rather than in a variable, so the count gates can read them.
-# The memo behind its own reader-writer lock (`docs/router-task-per-face.md`, phase 2) added two
-# `route_cache::` witnesses to both arms: that a cache of shareable routes is `Send + Sync`, and that
-# eight threads asking for one key all get its route and it is kept once. PRINTED by each command:
-# 17 and 21.
-#
-# 17 -> 10 and 21 -> 14: the single-net peer forwarder was retired (`refactor(router)`,
-# c714ae0d6) with the seven witnesses it held, and the router arm is still the peer arm's four
-# `router_forward` witnesses more. Re-derived by running both commands on the build host: the
-# libtest summaries printed `10 passed` and `14 passed` (hosted C1x: `expected exactly 17`).
-#
-# 10 -> 14 and 14 -> 18: phase 2 of docs/router-table-snapshots.md added four `route_cache::`
-# witnesses of the memo kept at the newest inputs (the order of inputs, an older store answered
-# and not kept, an older refresh moving nothing, unordered inputs replacing). PRINTED by each
-# command on the build host.
-#
-# 14 -> 12 and 18 -> 16: section 6.8 of docs/router-table-snapshots.md made the memo part of each
-# version of the tables, so the four witnesses of a memo kept at the newest inputs went, and two
-# came: a route asked at inputs other than the memo's is not kept, and a move gives the new version
-# a memo of its own and leaves the old one whole (the memo brought to no version replaces the
-# changed-inputs witness). PRINTED by each command on pc2.
+# The routes a routing node computes and keeps (`route_cache`): a route per (source, keyexpr),
+# served until a table it was read from changes, then computed again. This lane runs:
+#   * the memo's own contract (`route_cache::`);
+#   * each leg of the router served until a table it reads changes, then recomputed and new.
+# These witnesses are the router core's (`wz-router-core`), the tables and the memo every engine
+# routes through, and they run over the host's locks (`host_router::HostRouter`), the lock family
+# the cooperative router keeps its tables under (`CoopRouter`, `wz-capi-coop/src/engine/router_role.rs`;
+# docs/design/tokio-engine-exit.md, A3 and T5). The
+# tokio engine's `routing-routes` names the same memo over its own locks and holds none of them, so
+# that engine keeps only its clippy forms here until it leaves (T9).
+# Filters are libtest substrings, OR'ed, written out in each command so the count gates read them.
 layer_c1x_cargo_test_routing_routes() {
-    # The c2 integration (route memo index): 12 -> 18. MEASURED on pc2.
-    # 18 -> 20: the two retirement tests (the reach is asked with the kept keyexpr's chunks, a move
-    # of no key keeps every route) arrived on a branch the 18 was not measured on; `route_cache.rs`
-    # holds 20 ungated tests, and the hosted run of 3148fdfc84 printed 20.
-    # 20 -> 24, counted from the source: four witnesses of a change that reaches most routes
-    # (section 6.9: more than half, half or fewer, every route, a route kept twice), ungated in
-    # `route_cache.rs`.
-    _runci_guarded_test "C1X route cache peer 24" 24 \
-        cargo test -p wz-runtime-tokio --features routing-routes --lib --quiet -- \
-        route_cache:: _route_is_served _leg_is_served _route_is_computed_every_time \
-        a_push_naming_a_declared_id timeout_err_names a_router_serves_both_mesh_legs || return 1
-    # The c2 integration (route memo index): 16 -> 22. MEASURED on pc2.
-    # 22 -> 24, counted from the source: the same two, beside the four `router_forward` tests the
-    # name filters select under `routing-router-hat` (20 + 4).
-    # 24 -> 28: the same four (24 + 4).
-    # 28 -> 29 (2026-11-22, measured by guarded_count_gate.py on a build host): one more case the name filters select, from the router changes of this day.
-    _runci_guarded_test "C1X route cache router 29" 29 \
-        cargo test -p wz-runtime-tokio --features routing-routes,routing-router-hat --lib --quiet -- \
-        route_cache:: _route_is_served _leg_is_served _route_is_computed_every_time \
-        a_push_naming_a_declared_id timeout_err_names a_router_serves_both_mesh_legs || return 1
+    # The memo's own contract, as a routing peer builds it: the ungated tests of `route_cache.rs`.
+    _runci_guarded_test "C1X route cache peer 25" 25 \
+        cargo test -p wz-router-core --features routing-peer,std --lib --quiet -- \
+        route_cache:: || return 1
+    # The same memo as the router builds it, with the router's features as C1ay runs it, and each
+    # leg served until a table it reads changes: data (mesh and client) and query (mesh and client)
+    # in `router_forward`, and an alias leg served only with the memo it was read from in
+    # `router_forward/held_route.rs` (25 + 5).
+    _runci_guarded_test "C1X route cache router 30" 30 \
+        cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive --lib --quiet -- \
+        route_cache:: _route_is_served _leg_is_served a_router_serves_both_mesh_legs || return 1
     (cd crates \
+        && cargo clippy -p wz-router-core --all-targets --features routing-peer,std --quiet -- -D warnings \
+        && cargo clippy -p wz-router-core --features routing-peer --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --all-targets --features routing-routes --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --all-targets --features routing-routes,routing-router-hat --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --no-default-features --features routing-routes --quiet -- -D warnings)
 }
+
+
 
 # ─── Layer C1y — routing-peer: dial+accept mesh-node unit + clippy ──
 #
@@ -11710,8 +11753,8 @@ layer_c1x_cargo_test_routing_routes() {
 #      accept-and-hold units + the 2 new peer_loop dial+accept units);
 #   1b. R311qv/qw: runs the linkstate-peer routing tests — the topology-graph
 #      kernel crate `wz-routing-graph` (lifted out in R311qw) AND the
-#      `linkstate_*` module units in this crate (the `--lib linkstate`
-#      filter), which the `accept_loop` filter had silently excluded;
+#      `linkstate_*` units, which are the router core's (`wz-router-core`,
+#      the tables the cooperative router routes through);
 #   2. clippy-gates `wz-routing-graph` + the `routing-peer` cfg (`--all-targets`);
 #   3. clippy-gates the LIB under `--no-default-features --features routing-peer`
 #      to prove `peer_loop` composes standalone (routing-peer pulls only
@@ -11721,7 +11764,7 @@ layer_c1x_cargo_test_routing_routes() {
 #      chain ELIDES to nothing (access control disabled) — the seam compiles and
 #      the access tests vanish. The combo run then enables all three
 #      (access-acl / access-downsampling / access-quota) so the enforcers + their
-#      unit tests (interceptor::*) and the linkstate access tests actually
+#      unit tests (the router core's interceptor::*) and the linkstate access tests actually
 #      compile, lint, and RUN; and each knob is clippy-gated standalone
 #      (--no-default-features --features access-X, each implies routing-peer) to
 #      prove independent composition.
@@ -11813,216 +11856,28 @@ layer_c1y_cargo_test_routing_peer() {
     _runci_guarded_test "C1y link admission mutual dial" 1 \
         cargo test -p wz-runtime-tokio --features routing-accept,routing-peer \
         "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    # R311y509 — 200 -> 202: the peer's two liveliness-TOKEN tier tests. They land
-    # in BOTH linkstate pins because the plane is ungated, so it compiles under bare
-    # `routing-peer` as well as the access set below. Two pins for one plane is not
-    # redundancy: this one proves the tests are not silently access-feature-gated.
-    # R311y767 (carry N71) — 202 -> 203 / 200 -> 201 / 213 -> 214, one test in each
-    # arm: the_peer_forwarder_emits_no_alias_of_its_own, which is ungated and so
-    # lands in the bare arm too (measured, not assumed: the bare run reports 201).
-    # R2595 — 203 -> 204 / 201 -> 202, one test in each arm:
-    # the_fan_carries_its_querys_qos_out_to_both_exits, which pins that the
-    # pending fan carries its query's QoS out through the timeout sweep and the
-    # face-down drain. Ungated like its siblings, so it lands in the bare arm
-    # too — and both numbers are what the two runs PRINTED, not a diff count.
-    # R2614 204 -> 205: a_peer_answers_an_unrestricted_liveliness_token_interest_
-    # with_every_token, which pins that an interest carrying NO keyexpr is
-    # answered with the whole token table rather than with silence.
-    # R2648 — 205 -> 206: the Del witness
-    # `peer_local_subscriber_sees_a_del_under_the_del_kind`. This arm keeps
-    # default features, so `pubsub-delete` is on and the test compiles IN; the
-    # bare arm below stays 203 for exactly the opposite reason, which is the
-    # pair that made the gate correct about both.
-    # R2655 — 206 -> 207. `publish_delete_sends_a_self_originated_del_to_an_
-    # interested_tree_child` joins the module: the forwarder could forward a Del
-    # and not ORIGINATE one, and the new test is the Del twin of
-    # `publish_sends_self_originated_data_to_an_interested_tree_child` beside it.
-    # It carries the same `pubsub-delete` gate as the receive-side test named
-    # above, so it counts in on this default-features arm and stays out of the
-    # bare one below -- the pair this note already describes, one test wider.
-    # R2904 209 -> 215, and on the two siblings below: R2901's three gateway
-    # data-route tests and R2902's three gateway query-route tests are ungated
-    # under routing-peer, so all three arms take all six. R2903's and R2904's
-    # broker tests need `routing-interest-pending-gc`, which none of the three
-    # arms carries. Pushed unpinned in R2901-R2902 (hosted C1y red on
-    # 36287043784 / 36287710413); read off `guarded_count_gate.py --range`.
-    # R2906 — all three arms +1 for one ungated witness
-    # (`a_relayed_reply_and_final_carry_the_querys_qos_not_the_answerers`);
-    # the renamed pending-table test moves no count. Read off
-    # `guarded_count_gate.py --range origin/main..872994be`.
-    # R2912 — all three arms +7, the ungated peer witnesses R2908-R2912 added
-    # (three data-route cache cases, the client leg, the query route, the
-    # client query leg, the timeout Err's responder). R2908-R2911 pushed them
-    # while count guards were deferred to hosted, so those runs read C1y red
-    # here. Each arm read off its own command with `-- --list`: 223 219 234.
-    # Item 751 step 7c -- 223 -> 26, and the filter is `linkstate_`: the 197 tests of the
-    # single-net peer forwarder left with it, and what remains under the name is the shared
-    # link-state tables (`linkstate_interest`, `linkstate_pending`) the router hats are built on.
-    # The three arms stay, for the reason they were three (default, bare, access subset): a
-    # table compiled under a feature set no lane builds is not known to compile. They count the
-    # same 26 now. Read off each command's own output.
-    # 26 -> 31 here and in the bare arm below: `linkstate_` selects five more tests since the
-    # forwarders were reworked (hosted C1y printed `31 passed`); re-derived on the build host.
-    # 31 -> 32 here, in the bare arm and in the access arm: ed4f1a5b59's mesh relay test
-    # (`a_put_relayed_within_the_mesh_reaches_every_child_as_one_literal_message`). The build
-    # host listed 32 under each arm at e0e77e56f8.
-    _runci_guarded_test "C1y linkstate" 32 \
-        cargo test -p wz-runtime-tokio --features routing-router-hat --lib linkstate_ --quiet || return 1
-    # R311y513 — the BARE routing peer, and the pin that would have caught the
-    # defect this round fixed. Every arm above passes `--features routing-peer`
-    # WITHOUT `--no-default-features`, so what they actually measure is
-    # "default + routing-peer" — and the default set carries the declare-*
-    # origination features. A deploy that builds a routing-only node does NOT,
-    # and on that build the send seam routed every Declare a linkstate forwarder
-    # originated to its no-emit catch arm: 50 of the tests below failed, for
-    # months, in a configuration no lane ran. A lane named for a feature must
-    # compile that feature ALONE at least once, or it is measuring the default
-    # set and reporting the feature's name. 200 not 202: two access-tier tests
-    # need the access set, which bare routing-peer does not pull.
-    # R2614 202 -> 203: the unrestricted-interest witness is ungated, so it lands
-    # here exactly as the sibling comment above predicts.
-    # R2904 205 -> 211, the six above. 31 -> 32, the mesh relay test of "C1y linkstate" above.
-    _runci_guarded_test "C1y linkstate bare" 32 \
-        cargo test -p wz-runtime-tokio --no-default-features --features routing-router-hat \
-        --lib linkstate_ --quiet || return 1
-    # R311y451 — 10 -> 16: the six low-pass fidelity tests (attachment in the
-    # budget, checked-add overflow, minimum-across-overlapping-rules, the
-    # `messages` selector, the `flows` selector + no-interceptor-on-an-ungoverned-
-    # flow, and the per-kind classification bound to real built messages).
-    # R311y452 — 16 -> 21: the five DOWNSAMPLING fidelity tests (its own `messages`
-    # selector, its own `flows` selector + the no-interceptor-on-an-ungoverned-flow
-    # twin, the Hz->interval mapping, the `freq == 0.0` drop-all that drops even the
-    # FIRST message, and the body-level kind classification bound to real built
-    # messages).
-    # R311y453 — 21 -> 23: the two SUBJECT-axis tests (a rule narrowed by
-    # link_protocols governs only a face speaking one of them, including the
-    # fail-closed arm for a face whose protocol is indeterminate; and a rule
-    # narrowed by interfaces, which separates RESOLVED-to-a-different-NIC and
-    # RESOLVED-to-no-NIC — both definite non-matches — from COULD-NOT-DETERMINE,
-    # which is fail-closed and governed). Like C1ah's `node_clock::` pin this is a
-    # COUNT, not a SET: it catches a test that stops being selected, not a test
-    # renamed into still-23.
-    # R311y457 — 23 -> 28: the five fail-OPEN-close tests. Two are the
-    # discriminators (an undeclared expr-id is denied; the empty-wireexpr timeout
-    # Err is denied) — they are the only two that red when `intercept`'s
-    # unresolvable-keyexpr branch is put back to `return true`. The other three
-    # bound what the deny means: the SAME alias admits once declared, a declared
-    # alias resolving into `admin/**` is denied by the RULE (so resolution really
-    # feeds the policy), and a `ResponseFinal` admits at the ACTION arm rather
-    # than the keyexpr one (which is what makes folding it into the governed
-    # `Response` arm red here first).
-    # R311y458 — 28 -> 34: the six tests for the governed kinds this round added.
-    # Four are the discriminators, each falsified by its own damage: removing the
-    # undeclare / token arms reds four of them; dropping the INGRESS-only
-    # condition on the undeclare admit reds only the egress one; swapping the two
-    # Interest mode arms, or ignoring the body's TOKENS bit, reds only the mode
-    # one. The undeclare pair also proves the enforcer reads the OPTIONAL
-    # ext_wire_expr, which is the only place an undeclare's keyexpr lives.
-    # R311y508 — 34 -> 36: the interceptor CACHE contract's two tests. One walks
-    # six message shapes asserting the cached verdict EQUALS the direct one,
-    # including the branches that do not factor through (face, keyexpr) -- an
-    # ungoverned kind and an undeclared alias -- which is where a cache is easy to
-    # get wrong; the other pins that a subject-less face caches nothing. Neither
-    # needs the hotreload feature: they exercise the trait pair directly, so this
-    # lane's feature set is unchanged.
-    # R2347 (open-debt 655) — 36 -> 37:
-    # `an_unattributable_face_is_still_narrowed_by_the_link_axis`. Item 655's
-    # fifth clause named `link_protocols` / `interfaces` as COLLATERAL of the
-    # early exit this round removed -- they are read inside
-    # `AclPolicy::decision`, so an enforcer returning before the call skipped
-    # them for every unattributable face too. Unlike the round's other new test
-    # this one is NOT in `router_forward`, so it moves this guard and not C1AY's.
-    # R2394 — 37 -> 40, and the first of the three is a RED this round inherited
-    # rather than added. `a_real_del_attachment_ext_is_measured_at_the_del_id_
-    # not_the_put_one` landed in `low_pass.rs` with the Del-attachment ext-id
-    # fix and did not move this guard, so the lane had been failing at 38-vs-37
-    # on hosted CI ever since; the round that added the test is the one this
-    # comment attributes it to, not this one. The other two are R2394's own, and
-    # both exist because re-measuring `DownsamplingMessage` against the PIN
-    # refuted the doc comment that justified its shape: upstream's downsampling
-    # filter destructures the push body and reads Put and Del through separate
-    # selector bits, so the three-variant mirror could not express "throttle the
-    # deletes, leave the puts alone".
-    #
-    # Three damages were run, and each reds exactly ONE test — measured, not
-    # asserted, and the first draft of this comment claimed a pairing the probes
-    # then refuted:
-    #   * collapsing the classifier's two push arms into one kind reds only
-    #     `message_kind_classifies_the_bodies_zenoh_throttles`;
-    #   * making Put and Delete interchangeable inside `admit_at`'s selector
-    #     filter reds only `a_rule_on_puts_leaves_deletes_alone_on_the_same_
-    #     keyexpr`, the split's discriminator;
-    #   * making an unnameable push body resolve to NO kind reds only
-    #     `an_indeterminate_push_body_is_governed_by_either_data_kind`.
-    # The third test earned its shape the hard way: written against `admit_at`
-    # with a two-kind slice it went GREEN under its own damage, because nothing
-    # bound the classifier arm that produces that slice. It drives a real
-    # unknown-tag push now.
-    # R2631 — 40 -> 41: `a_username_scoped_deny_reaches_the_direct_and_the_cached_verdict`,
-    # the enforcer's witness that the username axis reaches both verdict paths.
-    # READ off this command with `$access` expanded, which printed 41.
-    # ⚠ The pre-push count-guard gate could not have caught this: `$access` is
-    # assembled by the shell, so the gate reports the guard unrunnable and skips
-    # it. The move was found by running the command by hand after checking which
-    # skipped guards this push's tests could fall under.
-    # R2701 — 41 -> 43: the two witnesses of the `Send + Sync` bound the
-    # interceptor seam gained. `a_configured_chain_gives_its_verdicts_from_another_thread`
-    # takes a configured chain's verdicts off the building thread, and
-    # `one_rule_timer_is_shared_across_threads` shows one downsampling rule's
-    # timer governing both. Each is red on its own cause: removing the trait
-    # bound reds only the first (E0277 at the spawn), and reverting the timer to
-    # a `Cell` reds the whole impl. READ off this command's own printout, which
-    # said 43 — the gate CAN run this guard now and named the number itself.
-    # R2794 (open-debt item 814) — 43 -> 44:
-    # `a_deny_narrowed_to_quic_denies_the_datagram_face_as_it_denies_the_stream_one`,
-    # the ACL bypass asserted at the enforcer rather than at `matches_protocols`.
-    # READ off this command with `$access` expanded, which printed 44.
-    # Item 751 step 7c-2 -- 44 -> 43, READ off this command, which printed 43, every one of them
-    # in `interceptor::`, and 43 again with `routing-router-hat` added, so the difference is not
-    # behind that feature. What changed between the two numbers is the deletion of the single-net
-    # forwarder, whose tests carried names with `interceptor` in them (the cache-invalidation
-    # pair among them); the router's pair of the same property is in `router_forward.rs`, which
-    # this lane does not build.
-    _runci_guarded_test "C1y interceptor" 43 \
-        cargo test -p wz-runtime-tokio --features "$access" --lib interceptor --quiet || return 1
-    # R311y509 — 211 -> 213: the peer's CURRENT liveliness-TOKEN dump, in its two
-    # tiers. Each test is bound by a damage that reds it ALONE: disabling the client
-    # ingest or the dump arm reds the client-leaf test, and disabling the mesh
-    # ingest reds only the mesh-sourced one. So the pair cannot rot as a unit, and
-    # a count that moves names which tier moved.
-    # R2601 — 214 -> 215. `29dd7923` added `the_fan_carries_its_querys_qos_out_to_both_exits`
-    # to `linkstate_pending.rs` and moved no pin, so hosted C1y redded on run
-    # 34749154824 and every push after it. MEASURED, not inferred: this
-    # combination reports 215, while `routing-peer` (204) and the bare build
-    # (202) are UNCHANGED — the new test carries no `cfg`, yet the two narrower
-    # feature sets do not surface it, so only this one guard moves. The first
-    # reading of this red assumed all three had shifted; counting them is what
-    # showed otherwise, and hosted's fail-fast would have hidden the other two
-    # either way.
-    # R2614 215 -> 216, and all THREE linkstate arms moved this time (204 -> 205,
-    # 202 -> 203, 215 -> 216) where R2567's did not. Each was READ off the run
-    # that printed it rather than derived from the first: the comment above is
-    # the standing reason not to infer the other two from one.
-    # R2650 — 216 -> 217: R2648's Del witness. It is gated on `pubsub-delete`, and
-    # this leg keeps DEFAULT features, which carry that one, so the test compiles in
-    # here exactly as it does in the bare-`routing-peer` leg's sibling. READ off this
-    # command with `$access` expanded, which printed 217.
-    # ⚠ Found on HOSTED, not by the pre-push gate — for the reason the `C1y
-    # interceptor` note above already records, which is now the second time this
-    # blind spot has cost a red. The gate can resolve this one from now on; see
-    # `guarded_count_gate.py`'s literal-assignment pass.
-    # R2655 — 217 -> 218, the same one test as the `C1y linkstate` arm above and
-    # for the same reason. Both arms carry default features, so both compile
-    # `pubsub-delete`; they move together and a round that moved only one would
-    # be reporting that the access subset changes what a Del origination test
-    # sees, which it does not.
-    # R2904 220 -> 226, the same six.
-    # Item 751 step 7c -- 234 -> 26 (see "C1y linkstate" above); the access subset names the
-    # router hat in place of the retired peer forwarder's `routing-peer`.
-    # 26 -> 31, the five of "C1y linkstate" above; re-derived on the build host. 31 -> 32, its
-    # mesh relay test.
-    _runci_guarded_test "C1y linkstate+access" 32 \
-        cargo test -p wz-runtime-tokio --features routing-router-hat,access-acl,access-downsampling,access-quota --lib linkstate_ --quiet || return 1
+    # The link-state tables the router hats are built on (`linkstate_interest`, `linkstate_pending`,
+    # `linkstate_routes`) and the router's link-state cases are the router core's
+    # (`wz-router-core`), the tables the cooperative router routes through
+    # (docs/design/tokio-engine-exit.md, A3 and T5). Three forms, each a set some build compiles
+    # them in: the router as C1ay runs it, the routing peer alone (no `std`: a
+    # table compiled under a set no lane builds is not known to compile), and the router with
+    # the access subset. Each count is what its command printed.
+    _runci_guarded_test "C1y linkstate" 36 \
+        cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive --lib linkstate_ --quiet || return 1
+    _runci_guarded_test "C1y linkstate bare" 36 \
+        cargo test -p wz-router-core --features routing-peer --lib linkstate_ --quiet || return 1
+    # The chain and its enforcers are the router core's (`interceptor::`, `interceptor_rules::`),
+    # under the routing peer with the access subset: 44, what the command printed. The tokio engine
+    # keeps the compile of a node's document into them (`interceptor::document`, with
+    # `zenoh-config`) until it leaves (T9): 4, what that command printed.
+    _runci_guarded_test "C1y interceptor" 44 \
+        cargo test -p wz-router-core --features "$access" --lib interceptor --quiet || return 1
+    _runci_guarded_test "C1y interceptor document" 4 \
+        cargo test -p wz-runtime-tokio --features routing-peer,access-acl,access-downsampling,access-quota,zenoh-config --lib interceptor::document --quiet || return 1
+    # The router with the access subset, the third form of "C1y linkstate" above.
+    _runci_guarded_test "C1y linkstate+access" 36 \
+        cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive,access-acl,access-downsampling,access-quota --lib linkstate_ --quiet || return 1
     # R2567 — the three usrpwd counts move together because ONE structure landed
     # under them: the shared credential store that closed `access-extauth-usrpwd`.
     # 10 -> 17 is the `CredentialSource` seam and the dictionary parser (the pure
@@ -12109,6 +11964,8 @@ layer_c1y_cargo_test_routing_peer() {
     (cd crates \
         && cargo test -p wz-routing-graph --quiet \
         && cargo clippy -p wz-routing-graph --all-targets --quiet -- -D warnings \
+        && cargo clippy -p wz-router-core --all-targets --features routing-peer --quiet -- -D warnings \
+        && cargo clippy -p wz-router-core --all-targets --features "$access" --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --no-default-features --features routing-router-hat --quiet -- -D warnings \
         && cargo clippy -p wz-ap-demo --all-targets --features routing-peer --quiet -- -D warnings \
@@ -13633,9 +13490,10 @@ layer_c1ch_capi_c_config_surface() {
     # door behind a feature that no lane turned on would be graded by nothing. `identity-make` (the
     # identity a client makes, off by default for its size) is one more such door, and so are the
     # lifecycle doors (`lifecycle-doors`), the statement doors (`switch-doors`), the segment
-    # sender (`segment-sender`), the offloaded subscriber (`rx-callback-offload`) and the time
-    # base a program supplies (`time-base`).
-    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base"
+    # sender (`segment-sender`), the offloaded subscriber (`rx-callback-offload`), the time
+    # base a program supplies (`time-base`), and the end-to-end sender, config verdict and group
+    # doors (`e2e-sender`, `config-verdict`, `group`), off by default as in zenoh-c's own build.
+    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group"
     # A leg ledger (open-debt item 938): the two gates read different builds,
     # so a red debug build does not hide what the release pin says, and each
     # build is a function defined here so the lane's text stays the lane's.
@@ -14382,7 +14240,9 @@ layer_c1cn_nondefault_features() {
     # (93 percent) on run 40429162789 against 880 s for the first: the builds are
     # about 1400 s of it and the census slice is the rest, so moving census
     # positions between shards cannot balance them, and the builds get a job of
-    # their own.
+    # their own. `join` runs the census's verdict alone, over the units the census
+    # shards wrote and the job gathered into `WZ_CENSUS_JOIN_DIR`: a sharded census
+    # lists units and judges nothing, because a member's units may lie in two shards.
     local _part="${WZ_C1CN_PART:-all}"
     local _shard0=0 _census=1
     case "$_part" in
@@ -14391,8 +14251,12 @@ layer_c1cn_nondefault_features() {
             ;;
         census) ;;
         builds) _shard0=1; _census=0 ;;
+        join)
+            bash scripts/lib/nondefault-tests-gate.sh --census-join "${WZ_CENSUS_JOIN_DIR:-}" || return 1
+            return 0
+            ;;
         *)
-            echo "  C1cn FAIL: WZ_C1CN_PART=$_part is none of all, census, builds" >&2
+            echo "  C1cn FAIL: WZ_C1CN_PART=$_part is none of all, census, builds, join" >&2
             return 1
             ;;
     esac
@@ -18409,7 +18273,10 @@ layer_c1so_cdylib_soname() {
 #
 # The pico C library is built once more in the dev profile (`pico_nostd_debug_args`), as the
 # Windows package builds its debug library, and that image is held to carry no compiler message for
-# a value of a type that has none (`shipped_names.py --uninhabited`; owner, 2026-12-02).
+# a value of a type that has none (`shipped_names.py --uninhabited`; owner, 2026-12-02). The same
+# build's static library is held to the C runtime the Windows DLL links in Visual Studio's place:
+# every math function its objects call has a label there for each width
+# (`pico_windows_package.py --runtime-needs`).
 layer_c1st_abi_stamp() {
     local tool
     for tool in python3 strip; do
@@ -18455,6 +18322,11 @@ layer_c1st_abi_stamp() {
     (cd crates && CARGO_PROFILE_DEV_PANIC=abort cargo build -p wz-capi-pico-lib $debug_args --quiet) \
         || return 1
     python3 scripts/lib/shipped_names.py --uninhabited "$t/$host/debug/libwz_capi_pico.so" || return 1
+    # Every object of that build, none dropped, as the Windows debug link loads them: a math function
+    # one of them calls is resolved here by libm and dropped with its unreached code, and refused by
+    # the Windows link unless the DLL's C runtime defines it.
+    python3 scripts/lib/pico_windows_package.py --runtime-needs "$t/$host/debug/libwz_capi_pico.a" \
+        || return 1
     # The entry of the same note (T1, T7, T10): package the host platform twice and require the two
     # manifests to be the SAME BYTES (a manifest that differs between runs of one input is not a
     # description), then re-measure every file the first one names. Both selftests first: each
@@ -20373,7 +20245,7 @@ layer_epico_library_oracles() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
     wz_test_args wz-integration-tests pico_abi_symbol_census
-    _runci_guarded_test "Epico ABI symbol census" 4 \
+    _runci_guarded_test "Epico ABI symbol census" 6 \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
@@ -25058,8 +24930,21 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     # Raises 2 -> 3 for the differential leg: the same dictionary file handed to a zenohd
     # listener first (it must admit the right password and refuse the wrong one) and then to
     # the C listener, held to the same two answers.
+    # 3 -> 6: the legs that judged the C ABI by a peer of wz's own runtime moved here, with a zenohd
+    # on the other end: the differential leg adds a dialer with no authentication, a C client
+    # presents the credential its config states to a zenohd listener, and with `auth_pubkey` a C
+    # listener with an identity admits no zenohd as a zenohd listener with one admits none, and a
+    # C client presents the identity its config states (zenohd logs the key it refused).
+    # Run on each engine: the default build's tokio one, then the default's features on the
+    # cooperative one (`wz_config.py --default-on-engine c coop`). 6 each.
     wz_test_args wz-capi-c listener_auth_zenohd_interop
-    _runci_guarded_test Z 3 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c \
+    _runci_guarded_test Z 6 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        || return 1
+    local z_capi_coop
+    z_capi_coop="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
+    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+    _runci_guarded_test Z 6 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c $z_capi_coop \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
     # The READ direction, which is the one that bears on replacement: an operator
@@ -27636,7 +27521,8 @@ layer_e7s_router_hat_data_plane_scaling() {
 # SCE Mesh's Zenoh binding (SCE_MESH.md section 20) asks its client for four things: subscribe to
 # keys, subscribe to presence, declare presence, put. SCE publishes the kit a client must pass
 # (`sce_rust_mesh::conformance`, behind its `conformance` feature), and `wz-mesh-client` is this
-# repository's client: a session of wz's Rust API behind the `ZenohClient` trait. The
+# repository's client: a session of wz's Rust API on the cooperative engine behind the
+# `ZenohClient` trait. The
 # kit's functions run against a real `--router-hat` router, so the claim that this client does what
 # upstream's does is a test and not a sentence.
 #
@@ -27652,13 +27538,15 @@ layer_e7s_router_hat_data_plane_scaling() {
 # red: presence history switched off fails the four kit tests, and a put sent as `Drop` fails the
 # congestion one. One more holds the session-end notice alone: a client whose router is killed is
 # told, and the put after it is refused for good rather than left to a session dialling again.
+# And one holds the engine: `zenoh::FEATURES` names the cooperative engine and not the tokio one,
+# because a build that turned both on would run the tokio one under every test above.
 #
 # The build is the demo as a router WITH the liveliness plane (`routing-token-tables`), which the
 # binding's readiness rides on. It is not E7s's build: E7s measures a router and must not carry a
 # feature that changes what it measures. Every test fn name carries `wz_router_hat_`, because the
 # default Layer E sweep skips by the TEST name (`--skip wz_router`) and not by the file's, so the
-# `--skip` leaves all fourteen to this lane. The count guard is 14 so that a dropped `#[ignore]`
-# (selecting none) or a renamed test reddens. The last two hold what a client relies on without
+# `--skip` leaves all fifteen to this lane. The count guard is 15 so that a dropped `#[ignore]`
+# (selecting none) or a renamed test reddens. Two more hold what a client relies on without
 # asking: a subscriber that stopped reading does not stop the router serving the faces that have
 # nothing to do with it (`Block` puts, and `Drop` puts as the control). With the router's credit
 # stage switched off the `Block` one fails (the live subscriber waited 10.0 s and received 280
@@ -27666,7 +27554,7 @@ layer_e7s_router_hat_data_plane_scaling() {
 layer_e7m_wz_mesh_client_conformance() {
     (cd crates && cargo build -p wz-ap-demo --no-default-features --features preset-ap-client,router-hat-router,routing-token-tables --quiet) || return 1
     wz_test_args wz-integration-tests wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does
-    _runci_guarded_test "E7m wz mesh client conformance" 14 \
+    _runci_guarded_test "E7m wz mesh client conformance" 15 \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 --quiet || return 1
 }
@@ -28132,9 +28020,10 @@ _runci_build_capi_c_for_oracle() {
     # of the doors (`c_observation_plane_consumer.c`) links the very library the arm selected.
     # `identity-make`, `lifecycle-doors` and `switch-doors` likewise: their C consumers
     # (`c_identity_consumer.c`, `c_lifecycle_consumer.c`, `c_switch_doors_consumer.c`) link this
-    # library. `segment-sender`, `rx-callback-offload` and `time-base` are in the plane for the
-    # same reason, so their doors are in the library the arm graded.
-    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base"
+    # library. `segment-sender`, `rx-callback-offload`, `time-base`, `e2e-sender`,
+    # `config-verdict` and `group` are in the plane for the same reason, so their doors are in the
+    # library the arm graded.
+    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group"
     if [[ "$engine" == coop ]]; then
         engine_args="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
         echo "  Layer $lane: the drop-in on the cooperative engine ($engine_args)"
@@ -28219,8 +28108,7 @@ layer_c1cc_api_compat_c() {
     # with one of a different layout (84 entries against 98 on an oracle without
     # the unstable API).
     # On the cooperative engine (docs/design/tokio-engine-exit.md, T6): every leg from here reads
-    # the library a Kconfig-derived zenoh-c build is, but the legs of the roles only the tokio
-    # engine runs, which the end of the lane runs on that engine's build.
+    # the library a Kconfig-derived zenoh-c build is, a router's and gossip's roles among them.
     _runci_build_capi_c_for_oracle C1cc coop || return 1
     local c_e2e_bin c_e2e_out
     c_e2e_bin="$(mktemp -d)/c_e2e_sender_consumer"
@@ -28854,6 +28742,21 @@ layer_c1cc_api_compat_c() {
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
             --exact "${WZ_TEST_PREFIX}$leg" || return 1
     done
+    # The zenoh-ext families (`ze_publication_cache`, `ze_querying_subscriber`) on the
+    # cooperative engine. Layer C1ce runs the same three legs on the tokio build of the
+    # `unstable` arm. This lane's oracle is the published archive, the `unstable-shm` arm, which
+    # declares `Z_FEATURE_UNSTABLE_API` too, so here the legs measure the library a
+    # Kconfig-derived zenoh-c build is.
+    for leg in \
+        the_zenoh_ext_families_behave_identically_on_wz_and_libzenohc \
+        the_publication_cache_filters_by_the_querys_time_range_identically_on_wz_and_libzenohc \
+        a_querying_subscriber_merges_replies_and_live_samples_identically_on_wz_and_libzenohc; do
+        wz_test_args wz-integration-tests zenoh_c_ext_families_twice_and_diff
+        _runci_guarded_test "C1cc $leg" 1 \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+    done
     # REPORTED, never enforced — see the script's own header for why a ratchet
     # needs a committed baseline and is a separate decision.
     python3 scripts/lib/capi_c_coverage.py || return 1
@@ -28876,10 +28779,6 @@ layer_c1cc_api_compat_c() {
         # read of them: the moving-type population is derived from all four.
         python3 scripts/lib/capi_c_abi_provenance.py || return 1
     fi
-    # The legs of the roles only the tokio engine runs (crates/wz-capi-c/src/lib.rs, `tokio_only!`:
-    # a router, gossip), on the drop-in built on that engine for the same arm. They are the lane's
-    # last, so the library the lanes after this one read is the tokio build they read before.
-    _runci_build_capi_c_for_oracle C1cc || return 1
     # R3067 -- the ROLES of a session: what `z_open` makes of the endpoints a config states. A
     # peer or router with none opens alone (wz answered -1), a client with none, or with only a
     # listener, fails with -4 (wz answered -1 and opened the listener), a node that listens and
@@ -29222,6 +29121,9 @@ layer_c1cc_api_compat_c() {
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_nodes_clock_follows_its_role_and_its_config_on_wz_and_libzenohc" \
         || return 1
+    # The manifest's default build back in place of the cooperative one: the lanes after this
+    # one read the library at the same path and were judged on that build.
+    _runci_build_capi_c_for_oracle "C1cc restore" || return 1
 }
 
 # ─── Layer C1ce — §5.27 api-compat-c against the UNSTABLE oracle ────────
@@ -29465,6 +29367,35 @@ layer_c1ce_api_compat_c_unstable_oracle() {
     # (This comment deliberately does not open a line with the linter's own
     # name: a comment that does is parsed as a DIRECTIVE, which is SC1073.)
     return "$rc"
+}
+
+# ─── Layer C1cq — the zenoh-c drop-in's own tests on the cooperative engine ──
+#
+# The drop-in's default library runs its sessions on the tokio engine, and Layer C1cc runs the
+# crate's tests in that build. The same ABI on the cooperative engine (`os-host`) is a build of its
+# own (`wz_config.py --default-on-engine c coop`), whose tests nothing ran: this runs every test of
+# the crate in it. Its ignored legs that need zenohd are Layer Z's, which runs them on both engines.
+#
+# Then the build without `peer`: it cannot listen, so the node it dials is the `hold_a_listener`
+# example of the cooperative build, run as a process
+# (`crates/wz-capi-c/tests/it/files/client_only_dials_a_listener.rs`). A feature set is one per
+# build, so the example and the test are two invocations. That count is exact, so a test the
+# client-only build stops compiling is a failure and not a smaller pass.
+layer_c1cq_capi_c_on_the_coop_engine() {
+    local coop
+    coop="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
+    echo "  Layer C1cq: wz-capi-c on the cooperative engine ($coop)"
+    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+    _runci_guarded_test "C1cq wz-capi-c on the coop engine" + \
+        cargo test -p wz-capi-c $coop --quiet || return 1
+    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+    (cd crates && cargo build -p wz-capi-c $coop --example hold_a_listener) || return 1
+    local listener="$WZ_ARTIFACTS/crates/target/debug/examples/hold_a_listener"
+    wz_test_args wz-capi-c client_only_dials_a_listener
+    _runci_guarded_test "C1cq client-only build on a listener" 2 \
+        env WZ_CAPI_C_LISTENER_BIN="$listener" \
+        cargo test -p wz-capi-c --no-default-features --features os-host \
+        "${WZ_TEST_ARGS[@]}" || return 1
 }
 
 # ─── Layer C1cd — §5.27 api-compat-c ATTACHMENT, pico + zenohd ──────
@@ -29740,7 +29671,8 @@ layer_e17_stats_registry_writes_upstreams_document() {
 #
 #   1. DIFFERENTIAL: the same input to upstream's crate and to wz's gives equal outputs
 #      (`conformance/differential`, and for the `shared-memory` arm, whose types change the
-#      structs the tests build, `conformance/differential-shm`).
+#      structs the tests build, `conformance/differential-shm`; for the top crate on the
+#      cooperative engine, which its default build does not select, `conformance/differential-coop`).
 #   2. THE SWAP: with the patch, an UPSTREAM crate that depends on the family crate and this
 #      graph's own crate meet one type (`conformance/patch-scenario`).
 #   3. ITS CONTROL: the same graph without the patch holds two, so the probe of 2 is not blind
@@ -29884,6 +29816,11 @@ layer_e18_zenoh_family_conformance() {
     _runci_guarded_test "Layer E18 (differential, zenoh ext body extent)" 4 \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_ext_body_extent || return 1
+    # zenoh-ext's serialization: the bytes both crates write for the same values, the lengths
+    # `internal` exposes, each crate reading the other's bytes, and the payloads both refuse.
+    _runci_guarded_test "Layer E18 (differential, zenoh-ext serialization)" 5 \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --test zenoh_ext_serialization || return 1
     # A batch of several transport messages (Frames of both reliabilities, a KeepAlive behind a
     # Frame), written by upstream's codec: the observer's reader and the participant's read the
     # same messages, in the same Frames and order, as upstream's reader. Two tests, one a reader.
@@ -29948,6 +29885,42 @@ layer_e18_zenoh_family_conformance() {
     _runci_guarded_test "Layer E18 (differential, zenoh transport shared-memory)" "$shm_transport_count" \
         cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
         --test zenoh_transport_shm -- "${shm_group_skip[@]}" || return 1
+    # The top crate on the cooperative engine is its own package (`conformance/differential-coop`):
+    # the engine is a feature of the one crate, and the default build `../differential` takes selects
+    # the tokio one. Two members of a group put to each other for every pair of crates, and a member
+    # that falls silent leaves an observer of either crate by its lease, each held to what upstream's
+    # members do. 2 = the file's tests; each fails, naming the host, where the host delivers no
+    # group on its loopback, since there both crates' members would be silent alike.
+    _runci_guarded_test "Layer E18 (differential, the cooperative engine's group)" 2 \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_group || return 1
+    # The same package, two peers over a TCP link on the loopback for every pair of crates: a put,
+    # the value of a get and its reply each way, and a liveliness token told, found and gone with
+    # the session that held it, each held to what two upstream peers do. 2 = the file's tests.
+    _runci_guarded_test "Layer E18 (differential, the cooperative engine's peer link)" 2 \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_unicast || return 1
+    # The same package at the edges of two peers' exchanges: a mebibyte in fragments, a slow
+    # subscriber under Block and under Drop, a get's timeout and its four consolidation modes, and a
+    # get in flight across a close of either session, each held to what two upstream peers do.
+    # 4 = the file's tests.
+    _runci_guarded_test "Layer E18 (differential, the cooperative engine's edges)" 4 \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_edges || return 1
+    # The same package across a router and a lost link: two clients through an upstream router for
+    # every pair of crates (a wz router waits for step T8 of docs/design/tokio-engine-exit.md, 3.9),
+    # two peers the same way, which meet by the router's gossip as upstream's peers do, and a
+    # dialler that loses its listener and links to a new one on the same endpoint, its
+    # declarations reaching it again. 1 test each.
+    _runci_guarded_test "Layer E18 (differential, the cooperative engine's clients through a router)" 1 \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_routed || return 1
+    _runci_guarded_test "Layer E18 (differential, the cooperative engine's peers through a router)" 1 \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_routed_peers || return 1
+    _runci_guarded_test "Layer E18 (differential, the cooperative engine's relinked dialler)" 1 \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_relinked || return 1
     _runci_guarded_test "Layer E18 (differential, zenoh-buffers)" 5 \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_buffers || return 1
@@ -31084,6 +31057,7 @@ run_layer B layer_b_verify_codegen || overall=1
 run_layer B2 layer_b2_regen_diff || overall=1
 run_layer Bc layer_bc_c11_freestanding || overall=1
 run_layer C0 layer_c0_test_discipline || overall=1
+run_layer C0det layer_c0det_python_selftest_determinism || overall=1
 run_layer C0mut layer_c0mut_verdict_legs || overall=1
 run_layer Cmut layer_cmut_code_mutation || overall=1
 run_layer C0i layer_c0i_impact_ref_gate || overall=1
@@ -31207,6 +31181,7 @@ run_layer C1bv layer_c1bv_dynamic_volume_loading || overall=1
 run_layer C1cc layer_c1cc_api_compat_c || overall=1
 run_layer C1ce layer_c1ce_api_compat_c_unstable_oracle || overall=1
 run_layer C1cd layer_c1cd_api_compat_c_attachment || overall=1
+run_layer C1cq layer_c1cq_capi_c_on_the_coop_engine || overall=1
 run_layer C1by layer_c1by_replay_engine || overall=1
 run_layer Epico layer_epico_library_oracles || overall=1
 run_layer Ewire layer_ewire_pico_wire_dissection || overall=1

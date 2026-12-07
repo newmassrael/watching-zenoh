@@ -137,12 +137,14 @@ baseline falls into exactly one class.
 
 **How a change is accepted.** The gate never rewrites the baseline. `--write` does, at the landing
 of the change and nowhere else (`docs/design/abi-revision-at-landing.md`): a lane declares its
-change in a pending record (`docs/abi/pending/<name>.toml`, an addition, or a break with its
-reason), and the landing queue's `abi-file` action numbers it in the register
-(`docs/abi/capi-pico/register.toml`), writes the files generated from the register and runs
-`--write` with the pinned compiler, judged against the baselines of the tip it lands on. A lane
-writes no number and no baseline. The landing moves one of two numbers, and the gate checks that
-it did:
+change in a pending record (`docs/abi/pending/<name>.toml`: an addition; a meaning, which
+changes what a door does and no signature, value or layout; or a break; a meaning and a break
+carry their reason and who approved them), the gate holds the declared kind to the change it
+finds (its section "Declared changes"), and the landing queue's `abi-file` action numbers it in
+the register (`docs/abi/capi-pico/register.toml`), writes the files generated from the register
+and runs `--write` with the pinned compiler, judged against the baselines of the tip it lands
+on. A lane writes no number and no baseline. The landing moves one of two numbers, and the gate
+checks that it did:
 - **Additions** require the stamp's revision to move (`WZ_CAPI_PICO_ABI_REVISION` in the generated
   `crates/wz-capi-pico/src/revision_generated.rs`, which the stamp carries; `abi_stamp_gate.py`
   reads it out of the `wz-abi-stamp` note and holds it to the register's revision). The baseline

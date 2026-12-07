@@ -69,49 +69,42 @@ compile_error!(
 // A library has one engine (docs/c-abi-engine-and-memory.md, E1 and E3).
 #[cfg(all(feature = "engine-tokio", feature = "os-host"))]
 compile_error!(
-    "wz-capi-c: a build has one engine, and this one names both `engine-tokio` and `os-host`: \
-     a capability that only the tokio engine runs turns `engine-tokio` on, and is named below"
+    "wz-capi-c: a build has one engine, and this one names both `engine-tokio` and `os-host`"
 );
-// A capability only the tokio engine runs turns it on, and is named on its own, so the program is
-// told which feature to drop rather than which engine it pulled in. A capability leaves this list
-// in the commit that moves its doors onto the port.
-macro_rules! tokio_only {
-    ($($feature:tt),* $(,)?) => {$(
-        #[cfg(all(feature = $feature, feature = "os-host"))]
-        compile_error!(concat!(
-            "wz-capi-c: `", $feature, "` runs only on the tokio engine, and this build names the \
-             cooperative one (`os-host`): drop it from the cooperative library, or build the \
-             tokio engine's without `os-host`"
-        ));
-    )*};
-}
-tokio_only!("router-node",);
-// The cooperative engine's `serial/` links open the host's ttys, which `wz-runtime-posix` opens on
-// Linux and Android; on another host the build is refused by name rather than by the missing
-// opener of `src/session/coop_engine.rs`.
+// The cooperative engine's `serial/` links open the host's serial lines, which `wz-runtime-posix`
+// opens as ttys on Linux, Android and macOS and as COM ports on Windows
+// (`wz_capi_coop::host_serial`); on another host of that crate (QNX Neutrino, which it has no
+// line opener for) the build is refused by name rather than by the missing opener of
+// `src/session/coop_engine.rs`.
 #[cfg(all(
     feature = "transport_serial",
     feature = "os-host",
-    not(any(target_os = "linux", target_os = "android"))
+    not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    ))
 ))]
 compile_error!(
-    "wz-capi-c: `transport_serial` on the cooperative engine (`os-host`) opens the host's ttys, \
-     which `wz-runtime-posix` opens on Linux and Android only: drop the feature from this \
-     library, or build the tokio engine's"
+    "wz-capi-c: `transport_serial` on the cooperative engine (`os-host`) opens the host's serial \
+     lines, which `wz-runtime-posix` opens on Linux, Android, macOS and Windows only: drop the \
+     feature from this library, or build the tokio engine's"
 );
-// Its `unixpipe/` links open the host's named FIFOs, on Linux and Android too. Another Unix host is
-// refused by name; on a host with no named FIFO (Windows) the feature is inert, as upstream's
-// unixpipe link is (`io/zenoh-links/zenoh-link-unixpipe/src/lib.rs` @ `#[cfg(unix)]`).
+// Its `unixpipe/` links open the host's named FIFOs, on Linux, Android and macOS
+// (`wz_capi_coop::host_unixpipe`). Another Unix host is refused by name; on a host with no named
+// FIFO (Windows) the feature is inert, as upstream's unixpipe link is
+// (`io/zenoh-links/zenoh-link-unixpipe/src/lib.rs` @ `#[cfg(unix)]`).
 #[cfg(all(
     feature = "transport_unixpipe",
     feature = "os-host",
     unix,
-    not(any(target_os = "linux", target_os = "android"))
+    not(any(target_os = "linux", target_os = "android", target_os = "macos"))
 ))]
 compile_error!(
     "wz-capi-c: `transport_unixpipe` on the cooperative engine (`os-host`) opens the host's \
-     named FIFOs, which `wz-runtime-posix` opens on Linux and Android only: drop the feature from \
-     this library, or build the tokio engine's"
+     named FIFOs, which `wz-runtime-posix` opens on Linux, Android and macOS only: drop the \
+     feature from this library, or build the tokio engine's"
 );
 
 pub mod abi;

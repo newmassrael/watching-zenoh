@@ -1,10 +1,27 @@
-// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+//
+// Copyright (c) 2023 ZettaScale Technology
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
+// which is available at https://www.apache.org/licenses/LICENSE-2.0.
+//
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Contributors:
+//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+//
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+// Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
+// src/api/session.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial
+// derivative and a modified one, a module of this crate's `session.rs`: the query plane of a
+// session as either engine is handed it, which was this crate's `session.rs` until it was read
+// apart from the engines.
 
 //! The query plane as either engine is handed it: the options of a get and the one callback its
 //! replies go to, consolidated across its legs, and the sink a queryable's queries go to, each
-//! answered through the engine that keeps it. A reply or a value copied into shared memory for the
-//! links is the tokio engine's alone, and is built with it.
+//! answered through the engine that keeps it, and a reply or a value sent from shared memory, on
+//! either engine.
 
 use std::{
     collections::BTreeMap,
@@ -58,7 +75,7 @@ use crate::api::{
 /// the buffer of shared memory it is when the reader of this crate made it, the bytes
 /// otherwise.
 fn payload_of_reply(reply: &ReplyRef<'_>) -> ZBytes {
-    #[cfg(all(feature = "shared-memory", feature = "engine-tokio"))]
+    #[cfg(all(feature = "shared-memory", wz_engine))]
     if let Some(shared) = reply
         .payload_shared
         .and_then(crate::api::shm::transport::payload_of)
@@ -73,7 +90,7 @@ fn payload_of_reply(reply: &ReplyRef<'_>) -> ZBytes {
 /// optimisation of the message (`promotion`: the promoter and the kind of the message), a copy
 /// in the provider of a large payload that some peer could read (`peer_shares_memory`, asked
 /// only then). `None` is a message sent as its bytes.
-#[cfg(all(feature = "shared-memory", feature = "engine-tokio"))]
+#[cfg(all(feature = "shared-memory", wz_engine))]
 pub(super) fn shm_buffer_of(
     payload: &ZBytes,
     #[cfg(feature = "unstable")] promotion: Option<(
@@ -97,22 +114,14 @@ pub(super) fn shm_buffer_of(
 /// The implicit optimisation of the replies of a queryable: the promoter the configuration
 /// asks for, and whether some peer of the engine could read a reply in shared memory, asked
 /// as each reply is made. The engine is held weakly, because the queryable lives in it.
-#[cfg(all(
-    feature = "unstable",
-    feature = "shared-memory",
-    feature = "engine-tokio"
-))]
+#[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
 #[derive(Clone)]
 pub(super) struct ReplyPromotion {
     promoter: Arc<crate::api::shm::transport::Promoter>,
     peer_shares_memory: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
-#[cfg(all(
-    feature = "unstable",
-    feature = "shared-memory",
-    feature = "engine-tokio"
-))]
+#[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
 impl ReplyPromotion {
     pub(super) fn new(
         promoter: Arc<crate::api::shm::transport::Promoter>,
@@ -123,10 +132,26 @@ impl ReplyPromotion {
             peer_shares_memory: Arc::new(peer_shares_memory),
         }
     }
+
+    /// The promotion of a queryable of the engine `engine` holds, which asks the engine whether
+    /// some peer could read a reply in shared memory; held weakly, as the queryable lives in it.
+    #[cfg(wz_engine_coop)]
+    pub(super) fn of_held<H: EngineHolder>(
+        promoter: Arc<crate::api::shm::transport::Promoter>,
+        engine: &H,
+    ) -> Self
+    where
+        H::Handle: 'static,
+    {
+        let handle = H::downgrade(engine);
+        Self::new(promoter, move || {
+            H::upgrade(&handle).is_some_and(|engine| SessionApi::has_shm_peer(&*engine))
+        })
+    }
 }
 
 /// [`shm_buffer_of`] for a reply whose payload is `payload`, promoted as `promotion` says.
-#[cfg(all(feature = "shared-memory", feature = "engine-tokio"))]
+#[cfg(all(feature = "shared-memory", wz_engine))]
 fn reply_buffer(
     payload: &ZBytes,
     #[cfg(feature = "unstable")] promotion: Option<&ReplyPromotion>,
@@ -150,7 +175,7 @@ fn reply_buffer(
 /// The value of a query the engine hands up, as [`payload_of_sample`](super::port_glue::payload_of_sample) reads a sample's: the
 /// buffer of shared memory it is when the reader of this crate made it, the bytes otherwise.
 fn value_of_query(query: &QueryRef<'_>) -> Option<ZBytes> {
-    #[cfg(all(feature = "shared-memory", feature = "engine-tokio"))]
+    #[cfg(all(feature = "shared-memory", wz_engine))]
     if let Some(shared) = query
         .payload_shared
         .and_then(crate::api::shm::transport::payload_of)
@@ -176,12 +201,9 @@ pub(super) fn queryable_sink<H: EngineHolder>(
     zid: ZenohId,
     eid: Id,
     #[cfg(feature = "unstable")] timestamps: Arc<TimestampSource>,
-    #[cfg(all(
-        feature = "unstable",
-        feature = "shared-memory",
-        feature = "engine-tokio"
-    ))]
-    promotion: Option<ReplyPromotion>,
+    #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))] promotion: Option<
+        ReplyPromotion,
+    >,
 ) -> QueryableSink
 where
     H::Handle: 'static,
@@ -193,11 +215,7 @@ where
         eid: Id,
         #[cfg(feature = "unstable")]
         timestamps: Arc<TimestampSource>,
-        #[cfg(all(
-            feature = "unstable",
-            feature = "shared-memory",
-            feature = "engine-tokio"
-        ))]
+        #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
         promotion: Option<ReplyPromotion>,
     }
     let delivery = Arc::new(Delivery::<H> {
@@ -207,11 +225,7 @@ where
         eid,
         #[cfg(feature = "unstable")]
         timestamps,
-        #[cfg(all(
-            feature = "unstable",
-            feature = "shared-memory",
-            feature = "engine-tokio"
-        ))]
+        #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
         promotion,
     });
     QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow| {
@@ -237,11 +251,7 @@ where
             delivery.eid,
             #[cfg(feature = "unstable")]
             &delivery.timestamps,
-            #[cfg(all(
-                feature = "unstable",
-                feature = "shared-memory",
-                feature = "engine-tokio"
-            ))]
+            #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             delivery.promotion.clone(),
         ) {
             Ok(query) => delivery.ordered.deliver(query),
@@ -289,22 +299,15 @@ fn query_of<H: EngineHolder>(
     zid: ZenohId,
     eid: Id,
     #[cfg(feature = "unstable")] timestamps: &Arc<TimestampSource>,
-    #[cfg(all(
-        feature = "unstable",
-        feature = "shared-memory",
-        feature = "engine-tokio"
-    ))]
-    promotion: Option<ReplyPromotion>,
+    #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))] promotion: Option<
+        ReplyPromotion,
+    >,
 ) -> ZResult<Query>
 where
     H::Handle: 'static,
 {
     // A reply to a query of the session itself crosses no link, and nothing is copied for it.
-    #[cfg(all(
-        feature = "unstable",
-        feature = "shared-memory",
-        feature = "engine-tokio"
-    ))]
+    #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
     let promotion = promotion.filter(|_| !query.is_local);
     let key_expr = KeyExpr::try_from(query.keyexpr.to_owned())?;
     let parameters = Parameters::from(
@@ -359,11 +362,7 @@ where
                 eid,
                 #[cfg(feature = "unstable")]
                 reply_stack.as_ref(),
-                #[cfg(all(
-                    feature = "unstable",
-                    feature = "shared-memory",
-                    feature = "engine-tokio"
-                ))]
+                #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
                 promotion.as_ref(),
             );
         });
@@ -393,12 +392,9 @@ fn write_answer(
     zid: ZenohId,
     eid: Id,
     #[cfg(feature = "unstable")] stack: Option<&TsStack>,
-    #[cfg(all(
-        feature = "unstable",
-        feature = "shared-memory",
-        feature = "engine-tokio"
-    ))]
-    promotion: Option<&ReplyPromotion>,
+    #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))] promotion: Option<
+        &ReplyPromotion,
+    >,
 ) -> ZResult<()> {
     let zid = zenoh_protocol::core::ZenohIdProto::from(zid);
     out.with_responder(&zid.to_le_bytes()[..zid.size()], eid);
@@ -431,7 +427,7 @@ fn write_answer(
             // negotiated shared memory, its bytes to any other, and a getter of this session
             // is handed the buffer. A large one the configuration asks to be optimised is
             // staged as a copy in the provider.
-            #[cfg(all(feature = "shared-memory", feature = "engine-tokio"))]
+            #[cfg(all(feature = "shared-memory", wz_engine))]
             let shared = match sample.kind {
                 SampleKind::Put => reply_buffer(
                     &sample.payload,
@@ -446,7 +442,7 @@ fn write_answer(
                 .with_source_info(source_info.as_ref())
                 .with_attachment(attachment.as_deref())
                 .with_qos(Some(qos_level_of(sample.qos)));
-            #[cfg(all(feature = "shared-memory", feature = "engine-tokio"))]
+            #[cfg(all(feature = "shared-memory", wz_engine))]
             let meta = meta.with_shared(shared.as_ref());
             let key = sample.key_expr.as_str();
             match sample.kind {
@@ -459,7 +455,11 @@ fn write_answer(
                     wz_session_core::query_sink::AnswerParts::keyed_del_meta(key, meta),
                 ),
             }
-            .map_err(|refusal| zerror!("the reply to {key} was refused: {refusal}").into())
+            // The refusal is the error's source, so a caller that answers through a sink of the engine's
+            // (a storage hosted on this session) hands its kernel the refusal and not a text.
+            .map_err(|refusal| {
+                zerror!(refusal => "the reply to {key} was refused: {refusal}").into()
+            })
         }
     }
 }
@@ -475,7 +475,7 @@ pub(super) fn ask(engine: &wz_capi_port::PortEngine, request: QueryRequest<'_>) 
         key,
         wire,
         options,
-        #[cfg(all(feature = "shared-memory", feature = "engine-tokio"))]
+        #[cfg(all(feature = "shared-memory", wz_engine))]
         shm_value,
         callback,
         query_token,
@@ -483,14 +483,14 @@ pub(super) fn ask(engine: &wz_capi_port::PortEngine, request: QueryRequest<'_>) 
         consolidation,
     } = asked_of(
         request,
-        #[cfg(all(feature = "shared-memory", feature = "engine-tokio"))]
+        #[cfg(all(feature = "shared-memory", wz_engine))]
         || engine.has_shm_peer(),
     )?;
     let reply = reply_callback(callback, consolidation).asked_for(owner);
     let token = query_token;
     // A value that is a buffer of shared memory is asked with as the buffer, as a put of one
     // is published.
-    #[cfg(all(feature = "shared-memory", feature = "engine-tokio"))]
+    #[cfg(all(feature = "shared-memory", wz_engine))]
     let issued = match shm_value {
         Some(value) => engine.get_shm_on_wire(key, &wire, &options, value, token, reply),
         None => engine.get(
@@ -503,7 +503,7 @@ pub(super) fn ask(engine: &wz_capi_port::PortEngine, request: QueryRequest<'_>) 
             reply,
         ),
     };
-    #[cfg(not(all(feature = "shared-memory", feature = "engine-tokio")))]
+    #[cfg(not(all(feature = "shared-memory", wz_engine)))]
     let issued = engine.get(
         wz_capi_port::GetAsk {
             keyexpr: key,
@@ -573,7 +573,7 @@ pub(super) struct Asked<'a> {
     /// The buffer of shared memory the value is, when it is one: the engine sends its
     /// descriptor to a peer that negotiated shared memory, as a put's is sent, and the bytes
     /// in `options` to any other.
-    #[cfg(all(feature = "shared-memory", feature = "engine-tokio"))]
+    #[cfg(all(feature = "shared-memory", wz_engine))]
     pub(super) shm_value: Option<wz_session_core::extshm::ShmSendHandle>,
     pub(super) callback: Callback<Reply>,
     /// The query's own token, which the cancellation token it was made with cancels.
@@ -596,8 +596,7 @@ pub(super) fn with_peer(options: QueryOptions, peer: TargetPeer) -> QueryOptions
 /// whether a large value is copied into the provider for the links.
 pub(super) fn asked_of(
     request: QueryRequest<'_>,
-    #[cfg(all(feature = "shared-memory", feature = "engine-tokio"))]
-    peer_shares_memory: impl FnOnce() -> bool,
+    #[cfg(all(feature = "shared-memory", wz_engine))] peer_shares_memory: impl FnOnce() -> bool,
 ) -> ZResult<Asked<'_>> {
     let QueryRequest {
         key,
@@ -626,11 +625,7 @@ pub(super) fn asked_of(
         cancellation_token,
         owner,
         querier_notifier,
-        #[cfg(all(
-            feature = "unstable",
-            feature = "shared-memory",
-            feature = "engine-tokio"
-        ))]
+        #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
         shm_promoter,
     } = request;
     // What must know when the query is over is told by its callback, when it is dropped: the
@@ -698,7 +693,7 @@ pub(super) fn asked_of(
     // A value that is a buffer of shared memory goes as the buffer, and a large one the
     // configuration asks to be optimised goes from a copy in the provider, whose bytes a
     // queryable of the session itself is handed.
-    #[cfg(all(feature = "shared-memory", feature = "engine-tokio"))]
+    #[cfg(all(feature = "shared-memory", wz_engine))]
     let shm_value = value.as_ref().and_then(|(payload, _)| {
         shm_buffer_of(
             payload,
@@ -711,7 +706,7 @@ pub(super) fn asked_of(
         key,
         wire,
         options,
-        #[cfg(all(feature = "shared-memory", feature = "engine-tokio"))]
+        #[cfg(all(feature = "shared-memory", wz_engine))]
         shm_value,
         callback,
         query_token,

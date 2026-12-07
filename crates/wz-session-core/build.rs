@@ -228,13 +228,16 @@ fn main() {
     }
 
     // Whether a link's owner can install the egress gate of everything the link sends
-    // (`SessionLinkActions::set_egress_gate`): a build with the egress admission of replies
-    // (`reply-egress-gate`) that sends a reply or an Interest's answer, the gate of replies
+    // (`SessionLinkActions::set_egress_gate`): a build that holds the link's bundle
+    // (`session_actions`, the condition of its module) with the egress admission of replies
+    // (`reply-egress-gate`) and that sends a reply or an Interest's answer, the gate of replies
     // being the one the link's own gate is asked beside. The condition of the gate, of the key
     // table it resolves the link's ids against and of every send that asks it, stated once, so
-    // that a build without it compiles none of them.
+    // that a build without it compiles none of them: a router's chain alone turns the admission
+    // of replies on with no session's link, and what only a link's send calls is not built there.
     println!("cargo:rustc-check-cfg=cfg(wz_egress_gate)");
-    let egress_gate = on("CARGO_FEATURE_REPLY_EGRESS_GATE")
+    let egress_gate = unicast_runtime_items
+        && on("CARGO_FEATURE_REPLY_EGRESS_GATE")
         && (on("CARGO_FEATURE_CODEC_RESPONSE")
             || on("CARGO_FEATURE_LIVELINESS_TOKEN")
             || on("CARGO_FEATURE_DECLARE_SUBSCRIBER"));

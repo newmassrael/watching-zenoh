@@ -9,10 +9,13 @@
  *
  *   on Linux with glibc   in front of the C library's allocator, which the library's allocator
  *                         calls: every allocation of the process is counted;
- *   on Windows            in the library DLL's import address table, each slot of an allocator it
- *                         imports (the process heap's, the C runtime's, the system's pages) made
- *                         to call a counting function first: every allocation the DLL asks of the
- *                         system is counted, on whichever thread it asks. What a system DLL
+ *   on Windows            in the import address table of each DLL of the library, the one this
+ *                         program imports the open from and, where the doors of the additional
+ *                         features are a DLL of their own, that one too: each slot of an allocator
+ *                         it imports (the process heap's, the C runtime's, the system's pages) made
+ *                         to call a counting function first: every allocation a DLL of the library
+ *                         asks of the system is counted, on whichever thread it asks, in one count
+ *                         of the process. What a system DLL
  *                         allocates inside a call the library makes of it (Winsock's own
  *                         bookkeeping) is the system's and is not seen, where glibc's interposition
  *                         sees the C library's own. A DLL that imports an allocator this program
@@ -30,7 +33,13 @@
  *   pico_no_heap_after_open listen <port>   a listening session on tcp/127.0.0.1:<port> with a
  *                                           subscriber; its rounds are the puts it is handed
  *   pico_no_heap_after_open dial <port>     a client of that session that puts; its rounds are
- *                                           its puts
+ *                                           its puts. Once it closed, a peer of that session
+ *                                           that puts, outside the count of this role
+ *
+ * The listener counts through both of the dialler's sessions, so its family holds what a client's
+ * face costs it and what a peer's does: a peer's face is one its gossip takes, where the library
+ * is built with one, and a client's is not. The dialler's second session is opened after its
+ * count ended, as an open reserves the session's memory: what that peer allocates is not read.
  *
  * In the single-threaded arm the program steps its session itself; in the multi-threaded arm the
  * library's own read task runs it, started before the count, so an allocation of that task's
@@ -45,6 +54,17 @@
  * block is kept outside the count and grown is 0. A host this program cannot stand in front of
  * the allocator on prints its family as not-built.
  *
+ * With WZ_NO_HEAP_SITES set, each counted allocation also records its size and its stack, which
+ * neither allocates nor reaches a counted slot, and each role prints them after its line, the
+ * first SITE_RECORDS of them:
+ *
+ *   no-heap-site: <family> #<i> size=<n>
+ *   no-heap-site: <family> #<i>   <module>+0x<rva>        (Windows, a frame each)
+ *
+ * On Windows a frame is its module's file name and its address relative to the module's base,
+ * which llvm-symbolizer --relative-address reads against the DLL and its PDB; on Linux glibc's
+ * backtrace_symbols_fd prints each frame after the record's line. The gate reads no site line.
+ *
  * Exit status 0 means every check of the role held. Each role gives up after a bound of its own,
  * so a run never hangs its caller.
  */
@@ -56,7 +76,26 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__GLIBC__)
+#include <execinfo.h>
+#endif
+
 #include <zenoh-pico.h>
+
+/* The interface the library that holds the doors of the additional features answers, asked before
+ * the open (ask_additional), so that this program imports from that library: where it is a DLL of
+ * its own, the count stands in front of it only then. The header declares the question under the
+ * condition written again here. */
+#include "zext_spi.h"
+
+#if (defined(ZEXT_FEATURE_E2E_SENDER) && ZEXT_FEATURE_E2E_SENDER == 1) ||               \
+    (defined(ZEXT_FEATURE_E2E_RECEIVER) && ZEXT_FEATURE_E2E_RECEIVER == 1) ||             \
+    (defined(ZEXT_FEATURE_E2E_SUPERVISION) && ZEXT_FEATURE_E2E_SUPERVISION == 1) ||       \
+    (defined(ZEXT_FEATURE_INSTANCE_KEY) && ZEXT_FEATURE_INSTANCE_KEY == 1) ||             \
+    (defined(ZEXT_FEATURE_MESSAGE_CATALOG) && ZEXT_FEATURE_MESSAGE_CATALOG == 1) ||       \
+    (defined(ZEXT_FEATURE_REPLAY_CACHE) && ZEXT_FEATURE_REPLAY_CACHE == 1)
+#define NO_HEAP_ADDITIONAL 1
+#endif
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -97,10 +136,45 @@ static shared_wide counted_bytes;
 /* Whether this process stands in front of the allocator, so that a count means what it says. */
 static int in_front;
 
+/* Where the counted allocations are made, when WZ_NO_HEAP_SITES asks: the first SITE_RECORDS,
+ * each its size and the innermost SITE_FRAMES frames of its stack, in memory the program holds
+ * from its start, so a record allocates nothing a count would read. */
+#define SITE_RECORDS 64
+#define SITE_FRAMES 24
+struct site {
+    size_t size;
+    int frames;
+    void *frame[SITE_FRAMES];
+};
+static struct site sites[SITE_RECORDS];
+static shared_wide sites_taken;
+static int sites_asked;
+
+/* The return addresses of the calling stack, at most most of them, innermost first. */
+static int capture_frames(void **frame, int most) {
+#if defined(_WIN32)
+    return (int)RtlCaptureStackBackTrace(0, (DWORD)most, frame, NULL);
+#elif defined(__GLIBC__)
+    return backtrace(frame, most);
+#else
+    (void)frame;
+    (void)most;
+    return 0;
+#endif
+}
+
+static void record_site(size_t size) {
+    unsigned long long at = (unsigned long long)WIDE_ADD(&sites_taken, 1);
+    if (at >= SITE_RECORDS) return;
+    sites[at].size = size;
+    sites[at].frames = capture_frames(sites[at].frame, SITE_FRAMES);
+}
+
 static void count(size_t size) {
     if (SHARED_GET(&counting)) {
         WIDE_ADD(&counted_allocs, 1);
         WIDE_ADD(&counted_bytes, size);
+        if (sites_asked) record_site(size);
     }
 }
 
@@ -152,9 +226,13 @@ int posix_memalign(void **out, size_t alignment, size_t size) {
 #if Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_SUBSCRIPTION == 1
 
 #define PUT_KEY "wz/no-heap/put"
+/* What the dialler's client puts and what its peer puts: the listener tells the two apart by
+ * their lengths, which it reads with no copy. */
 #define PUT_PAYLOAD "no-heap-after-open"
-/* The puts the dialler makes, and how many of them the listener counts: fewer, as the first puts
- * may leave before the listener's subscriber reached the dialler's write filter. */
+#define PEER_PUT_PAYLOAD "no-heap-after-open-as-a-peer"
+/* The puts each of the dialler's sessions makes, and how many of each the listener counts: fewer,
+ * as the first puts may leave before the listener's subscriber reached the dialler's write
+ * filter. */
 #define PUTS 100
 #define RECEIVED 50
 /* How long a role may run, how long the listener goes on stepping once no put came, and how long
@@ -300,25 +378,27 @@ static IMAGE_DATA_DIRECTORY image_directory(HMODULE module, int index) {
     return nt->OptionalHeader.DataDirectory[index];
 }
 
-/* The module of the library: the DLL this program imports z_open from, read from the names of the
- * program's own import table, which the loader leaves as they were linked. */
-static HMODULE library_module(void) {
-    HMODULE exe = GetModuleHandleW(NULL);
-    IMAGE_DATA_DIRECTORY imports = image_directory(exe, IMAGE_DIRECTORY_ENTRY_IMPORT);
-    if (imports.VirtualAddress == 0) return NULL;
-    const IMAGE_IMPORT_DESCRIPTOR *d = (const IMAGE_IMPORT_DESCRIPTOR *)at_rva(exe, imports.VirtualAddress);
-    for (; d->Name != 0; d++) {
-        if (d->OriginalFirstThunk == 0) continue;
-        const IMAGE_THUNK_DATA *names = (const IMAGE_THUNK_DATA *)at_rva(exe, d->OriginalFirstThunk);
-        for (; names->u1.AddressOfData != 0; names++) {
-            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
-            const IMAGE_IMPORT_BY_NAME *by = (const IMAGE_IMPORT_BY_NAME *)at_rva(exe, (DWORD)names->u1.AddressOfData);
-            if (strcmp((const char *)by->Name, "z_open") == 0) {
-                return GetModuleHandleA((const char *)at_rva(exe, d->Name));
-            }
+/* Whether the functions this program imports from one DLL (d, a row of the program's own import
+ * table, whose names the loader leaves as they were linked) make it a DLL of the library: the
+ * session's open, which the core exports, or one of wz's own doors, which the doors' library
+ * exports where it is a DLL of its own. *opens is whether the open is among them. */
+static int of_the_library(HMODULE exe, const IMAGE_IMPORT_DESCRIPTOR *d, int *opens) {
+    int named = 0;
+    *opens = 0;
+    if (d->OriginalFirstThunk == 0) return 0;
+    const IMAGE_THUNK_DATA *names = (const IMAGE_THUNK_DATA *)at_rva(exe, d->OriginalFirstThunk);
+    for (; names->u1.AddressOfData != 0; names++) {
+        if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
+        const char *name =
+            (const char *)((const IMAGE_IMPORT_BY_NAME *)at_rva(exe, (DWORD)names->u1.AddressOfData))->Name;
+        if (strcmp(name, "z_open") == 0) {
+            *opens = 1;
+            named = 1;
+        } else if (strncmp(name, "zext_", 5) == 0) {
+            named = 1;
         }
     }
-    return NULL;
+    return named;
 }
 
 /* Point the import slot at counted, keeping what it pointed at. */
@@ -332,40 +412,38 @@ static int redirect(void **slot, const struct hook *hook) {
     return 1;
 }
 
-/* Whether one import of dll by the library, named name (NULL for one by ordinal), leaves the count
- * whole; a counted allocator imported in place (slot not NULL) is redirected to its counter. */
-static int import_held(const char *dll, const char *name, void **slot) {
+/* Whether one import of dll by the library's DLL file, named name (NULL for one by ordinal),
+ * leaves the count whole; a counted allocator imported in place (slot not NULL) is redirected to
+ * its counter. */
+static int import_held(const char *file, const char *dll, const char *name, void **slot) {
     if (name == NULL) {
-        CHECK(0, "the library imports a function of %s by ordinal, which this program cannot name", dll);
+        CHECK(0, "%s imports a function of %s by ordinal, which this program cannot name", file, dll);
         return 0;
     }
     const struct hook *hook = hook_of(name);
     if (hook != NULL && slot == NULL) {
-        CHECK(0, "the library imports %s of %s late (delay-load), whose slot the loader writes", name, dll);
+        CHECK(0, "%s imports %s of %s late (delay-load), whose slot the loader writes", file, name, dll);
         return 0;
     }
     if (hook != NULL) {
         int redirected = redirect(slot, hook);
-        CHECK(redirected, "the import slot of %s of %s cannot be written", name, dll);
+        CHECK(redirected, "the import slot of %s of %s in %s cannot be written", name, dll, file);
         return redirected;
     }
     if (named_in(name, UNCOUNTED_ALLOCATORS, sizeof UNCOUNTED_ALLOCATORS / sizeof UNCOUNTED_ALLOCATORS[0])) {
-        CHECK(0, "the library imports %s of %s, an allocator this program does not count", name, dll);
+        CHECK(0, "%s imports %s of %s, an allocator this program does not count", file, name, dll);
         return 0;
     }
     if (named_in(name, DYNAMIC_RESOLVERS, sizeof DYNAMIC_RESOLVERS / sizeof DYNAMIC_RESOLVERS[0])) {
-        CHECK(0, "the library imports %s of %s, which finds a function no import slot shows", name, dll);
+        CHECK(0, "%s imports %s of %s, which finds a function no import slot shows", file, name, dll);
         return 0;
     }
     return 1;
 }
 
-/* Every import of the library read, the allocators it imports redirected to their counters:
- * whether the count is whole. */
-static int stand_in_front(void) {
-    HMODULE library = library_module();
-    CHECK(library != NULL, "no loaded module is the one this program imports z_open from");
-    if (library == NULL) return 0;
+/* Every import of one DLL of the library (library, loaded from file) read, the allocators it
+ * imports redirected to their counters: whether the count of what it asks is whole. */
+static int library_held(HMODULE library, const char *file) {
     int held = 1;
     IMAGE_DATA_DIRECTORY imports = image_directory(library, IMAGE_DIRECTORY_ENTRY_IMPORT);
     if (imports.VirtualAddress != 0) {
@@ -374,7 +452,7 @@ static int stand_in_front(void) {
         for (; d->Name != 0; d++) {
             const char *dll = (const char *)at_rva(library, d->Name);
             if (d->OriginalFirstThunk == 0) {
-                CHECK(0, "the library's imports of %s carry no names", dll);
+                CHECK(0, "the imports of %s by %s carry no names", dll, file);
                 held = 0;
                 continue;
             }
@@ -386,7 +464,7 @@ static int stand_in_front(void) {
                                        : (const char *)((const IMAGE_IMPORT_BY_NAME *)at_rva(
                                                             library, (DWORD)names[i].u1.AddressOfData))
                                              ->Name;
-                held &= import_held(dll, name, &slots[i]);
+                held &= import_held(file, dll, name, &slots[i]);
             }
         }
     }
@@ -403,11 +481,40 @@ static int stand_in_front(void) {
                                        : (const char *)((const IMAGE_IMPORT_BY_NAME *)at_rva(
                                                             library, (DWORD)names[i].u1.AddressOfData))
                                              ->Name;
-                held &= import_held(dll, name, NULL);
+                held &= import_held(file, dll, name, NULL);
             }
         }
     }
     return held;
+}
+
+/* Every DLL of the library this program imports from, held as library_held holds one: whether the
+ * count is whole. One of them is the DLL the open comes from; a DLL of the library the program
+ * names no function of is not among them, so the package's test reads the program's imports
+ * (scripts/lib/pico_windows_package.py, unnamed_libraries). */
+static int stand_in_front(void) {
+    HMODULE exe = GetModuleHandleW(NULL);
+    IMAGE_DATA_DIRECTORY imports = image_directory(exe, IMAGE_DIRECTORY_ENTRY_IMPORT);
+    int core = 0;
+    int held = 1;
+    if (imports.VirtualAddress != 0) {
+        const IMAGE_IMPORT_DESCRIPTOR *d = (const IMAGE_IMPORT_DESCRIPTOR *)at_rva(exe, imports.VirtualAddress);
+        for (; d->Name != 0; d++) {
+            int opens;
+            if (!of_the_library(exe, d, &opens)) continue;
+            const char *file = (const char *)at_rva(exe, d->Name);
+            HMODULE library = GetModuleHandleA(file);
+            CHECK(library != NULL, "%s, which this program imports from, is no loaded module", file);
+            if (library == NULL) {
+                held = 0;
+                continue;
+            }
+            core |= opens;
+            held &= library_held(library, file);
+        }
+    }
+    CHECK(core, "no loaded module is the one this program imports z_open from");
+    return held && core;
 }
 #elif defined(__GLIBC__)
 static int stand_in_front(void) { return 1; }
@@ -451,7 +558,53 @@ static void start_tasks(z_owned_session_t *s) {
 #endif
 }
 
+/* The library that holds the doors of the additional features, asked what interface it needs
+ * before the open. The answer is not what is read: the call is this program's import from that
+ * library, which where the doors are a DLL of their own is what puts that DLL among the ones the
+ * count stands in front of. A build with none of those features has no such library. */
+static void ask_additional(void) {
+#if defined(NO_HEAP_ADDITIONAL)
+    zext_interface_version_t needed;
+    needed.struct_size = sizeof needed;
+    z_result_t bound = zext_additional_interface(&needed);
+    CHECK(bound == Z_OK, "the doors of the additional features do not run over this core (rc %d)", (int)bound);
+#endif
+}
+
 static void start_counting(void) { SHARED_SET(&counting, 1); }
+
+/* One frame of a recorded stack, as its module's file name and its address in that module. */
+#if defined(_WIN32)
+static void print_frame(const char *family, size_t record, void *at) {
+    HMODULE module = NULL;
+    char path[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)at, &module)) {
+        GetModuleFileNameA(module, path, (DWORD)sizeof path);
+    }
+    const char *name = strrchr(path, '\\');
+    name = name != NULL ? name + 1 : path;
+    size_t offset = module != NULL ? (size_t)((const BYTE *)at - (const BYTE *)module) : (size_t)at;
+    printf("no-heap-site: %s #%zu   %s+0x%zx\n", family, record, name, offset);
+}
+#endif
+
+/* The sites recorded since the count started, when they were asked for; printed once the count
+ * stopped, as printing allocates. */
+static void print_sites(const char *family) {
+    if (!sites_asked) return;
+    unsigned long long taken = (unsigned long long)WIDE_GET(&sites_taken);
+    size_t kept = taken < SITE_RECORDS ? (size_t)taken : SITE_RECORDS;
+    printf("no-heap-site: %s %llu recorded, %zu kept\n", family, taken, kept);
+    for (size_t i = 0; i < kept; i++) {
+        printf("no-heap-site: %s #%zu size=%zu\n", family, i, sites[i].size);
+#if defined(_WIN32)
+        for (int f = 0; f < sites[i].frames; f++) print_frame(family, i, sites[i].frame[f]);
+#elif defined(__GLIBC__)
+        backtrace_symbols_fd(sites[i].frame, sites[i].frames, fileno(stdout));
+#endif
+    }
+}
 
 /* Stop counting, and print the family's line, appended to the reading when one is named; the
  * line is written after the count ends, as writing it allocates. */
@@ -468,6 +621,7 @@ static void report(const char *family, int rounds) {
         snprintf(line, sizeof line, "no-heap: %s not-built", family);
     }
     printf("%s\n", line);
+    print_sites(family);
     const char *path = getenv("WZ_NO_HEAP_READING");
     if (path != NULL && path[0] != '\0') {
         FILE *reading = fopen(path, "a");
@@ -481,13 +635,15 @@ static void report(const char *family, int rounds) {
 
 /* ---- the listening role ------------------------------------------------------------------- */
 
+/* The puts the listener was handed: the dialler's client's first, its peer's second. */
 static void on_put(z_loaned_sample_t *sample, void *arg) {
-    (void)sample;
-    SHARED_ADD((shared_int *)arg, 1);
+    shared_int *received = (shared_int *)arg;
+    size_t len = z_bytes_len(z_sample_payload(sample));
+    SHARED_ADD(&received[len == sizeof PEER_PUT_PAYLOAD - 1 ? 1 : 0], 1);
 }
 
 static void run_listener(const char *locator) {
-    static shared_int received;
+    static shared_int received[2];
     z_owned_config_t config;
     z_config_default(&config);
     zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_LISTEN_KEY, locator);
@@ -501,28 +657,31 @@ static void run_listener(const char *locator) {
     z_view_keyexpr_t put_ke;
     z_view_keyexpr_from_str(&put_ke, PUT_KEY);
     z_owned_closure_sample_t on_sample;
-    z_closure_sample(&on_sample, on_put, NULL, (void *)&received);
+    z_closure_sample(&on_sample, on_put, NULL, (void *)received);
     z_owned_subscriber_t sub;
     z_result_t declared = z_declare_subscriber(z_session_loan(&s), &sub, z_view_keyexpr_loan(&put_ke),
                                                z_closure_sample_move(&on_sample), NULL);
 
     z_clock_t started = z_clock_now();
     int alive = 1;
-    while (alive && SHARED_GET(&received) < RECEIVED && z_clock_elapsed_ms(&started) < ROLE_BOUND_MS) {
+    while (alive && (SHARED_GET(&received[0]) < RECEIVED || SHARED_GET(&received[1]) < RECEIVED) &&
+           z_clock_elapsed_ms(&started) < ROLE_BOUND_MS) {
         alive = turn(&s, PAUSE_MS);
     }
-    int counted = (int)SHARED_GET(&received);
-    report(FAMILY_LISTEN, counted);
+    int of_client = (int)SHARED_GET(&received[0]);
+    int of_peer = (int)SHARED_GET(&received[1]);
+    report(FAMILY_LISTEN, of_client + of_peer);
     CHECK(declared == Z_OK, "z_declare_subscriber (rc %d)", (int)declared);
     CHECK(alive, "the session ended under the program's loop");
-    CHECK(counted >= RECEIVED, "the subscriber was handed %d put(s) of %d", counted, RECEIVED);
+    CHECK(of_client >= RECEIVED, "the subscriber was handed %d put(s) of a client's %d", of_client, RECEIVED);
+    CHECK(of_peer >= RECEIVED, "the subscriber was handed %d put(s) of a peer's %d", of_peer, RECEIVED);
 
     /* The dialler's last puts and its close come after the count; the session is stepped until
      * nothing has come for a while, so that it closes after the dialler. */
     z_clock_t quiet_since = z_clock_now();
-    long last = SHARED_GET(&received);
+    long last = SHARED_GET(&received[0]) + SHARED_GET(&received[1]);
     while (alive && z_clock_elapsed_ms(&started) < ROLE_BOUND_MS) {
-        long now = SHARED_GET(&received);
+        long now = SHARED_GET(&received[0]) + SHARED_GET(&received[1]);
         if (now != last) {
             last = now;
             quiet_since = z_clock_now();
@@ -538,7 +697,11 @@ static void run_listener(const char *locator) {
 
 /* ---- the dialling role -------------------------------------------------------------------- */
 
-static void run_dialer(const char *locator) {
+/* One session of the dialler, opened in mode to the listener, which puts payload PUTS times:
+ * whether it opened. Its allocations from its open to its last put are counted and reported as
+ * family; a session given no family is not counted, as the one opened after the role's count
+ * ended is not. */
+static int dial_and_put(const char *locator, const char *mode, const char *payload, const char *family) {
     /* The listener is another process, which may not be listening yet: a refused open is tried
      * again. */
     z_owned_session_t s;
@@ -546,15 +709,15 @@ static void run_dialer(const char *locator) {
     for (int attempt = 0; attempt < 100 && opened != Z_OK; attempt++) {
         z_owned_config_t config;
         z_config_default(&config);
-        zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_MODE_KEY, "client");
+        zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_MODE_KEY, mode);
         zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_CONNECT_KEY, locator);
         opened = z_open(&s, z_config_move(&config), NULL);
         if (opened != Z_OK) z_sleep_ms(100);
     }
-    CHECK(opened == Z_OK, "the dialling session did not open to %s (rc %d)", locator, (int)opened);
-    if (opened != Z_OK) return;
+    CHECK(opened == Z_OK, "the dialling %s did not open to %s (rc %d)", mode, locator, (int)opened);
+    if (opened != Z_OK) return 0;
     start_tasks(&s);
-    start_counting();
+    if (family != NULL) start_counting();
 
     z_view_keyexpr_t put_ke;
     z_view_keyexpr_from_str(&put_ke, PUT_KEY);
@@ -563,26 +726,34 @@ static void run_dialer(const char *locator) {
     z_clock_t started = z_clock_now();
     int alive = 1;
     while (alive && puts + refused < PUTS && z_clock_elapsed_ms(&started) < ROLE_BOUND_MS) {
-        z_owned_bytes_t payload;
-        z_bytes_copy_from_str(&payload, PUT_PAYLOAD);
-        if (z_put(z_session_loan(&s), z_view_keyexpr_loan(&put_ke), z_bytes_move(&payload), NULL) == Z_OK) {
+        z_owned_bytes_t bytes;
+        z_bytes_copy_from_str(&bytes, payload);
+        if (z_put(z_session_loan(&s), z_view_keyexpr_loan(&put_ke), z_bytes_move(&bytes), NULL) == Z_OK) {
             puts++;
         } else {
             refused++;
         }
         alive = turn(&s, PUT_GAP_MS);
     }
-    report(FAMILY_DIAL, puts);
-    CHECK(alive, "the session ended under the program's loop");
-    CHECK(refused == 0, "%d put(s) were refused", refused);
-    CHECK(puts == PUTS, "%d put(s) of %d were made", puts, PUTS);
+    if (family != NULL) report(family, puts);
+    CHECK(alive, "the %s's session ended under the program's loop", mode);
+    CHECK(refused == 0, "%d put(s) of the %s were refused", refused, mode);
+    CHECK(puts == PUTS, "%d put(s) of the %s's %d were made", puts, mode, PUTS);
 
     z_clock_t ended = z_clock_now();
     while (alive && z_clock_elapsed_ms(&ended) < DIAL_TAIL_MS) {
         alive = turn(&s, PAUSE_MS);
     }
-    CHECK(z_close(z_session_loan_mut(&s), NULL) == Z_OK, "z_close");
+    CHECK(z_close(z_session_loan_mut(&s), NULL) == Z_OK, "z_close of the %s", mode);
     z_session_drop(z_session_move(&s));
+    return 1;
+}
+
+static void run_dialer(const char *locator) {
+    if (!dial_and_put(locator, "client", PUT_PAYLOAD, FAMILY_DIAL)) return;
+    /* A peer's face on the listener, within the listener's count: this role's own count ended
+     * with its client's puts, and an open after that reserves a session's memory anew. */
+    dial_and_put(locator, "peer", PEER_PUT_PAYLOAD, NULL);
 }
 
 int main(int argc, char **argv) {
@@ -599,8 +770,17 @@ int main(int argc, char **argv) {
         printf("pico-no-heap-after-open: the port '%s' is not one\n", argv[2]);
         return 2;
     }
+    /* The first capture of a stack may load what it unwinds with, which allocates: taken here,
+     * before any count, when the sites are asked for. */
+    const char *asked = getenv("WZ_NO_HEAP_SITES");
+    sites_asked = asked != NULL && asked[0] != '\0';
+    if (sites_asked) {
+        void *warm[2];
+        (void)capture_frames(warm, 2);
+    }
     /* Before the library runs anything, so no call of it is under way while a slot changes. */
     in_front = stand_in_front();
+    ask_additional();
     char locator[64];
     snprintf(locator, sizeof locator, "tcp/127.0.0.1:%d", port);
     if (strcmp(role, "listen") == 0) {

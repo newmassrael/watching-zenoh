@@ -117,17 +117,33 @@ mod prelude {
 }
 
 /// What the C library's artifact (`wz-capi-pico-lib`) defines in `std`'s place, named by
-/// [`c_library_runtime!`]: the host's heap, the report a panic writes and the abort it ends in.
+/// [`c_library_runtime!`]: the host's heap, the report a panic writes and the abort it ends in,
+/// which are the runtime crate's, shared with the library of the additional doors
+/// (`wz-cdylib-runtime`, docs/capi-pico-additional-library.md).
 #[cfg(feature = "os-host")]
 #[doc(hidden)]
-pub mod c_runtime {
-    pub use crate::os::{abort, panicked, Heap};
+pub use wz_cdylib_runtime as c_runtime;
+
+/// The items a program without `std` needs from its last Rust crate: the global allocator over the
+/// host's heap, a panic handler that writes the panic's report and aborts the process, and on a
+/// POSIX host the personality routine the prebuilt `core` names: the runtime crate's macro of
+/// this name, under the path the library's last crate (`wz-capi-pico-lib`, a pinning repository's
+/// own) names it by, so that crate depends on this one alone. Expanded once, in a build that does
+/// not unwind, never in this rlib, so a Rust program or test that links this crate keeps `std`'s
+/// own.
+#[cfg(all(feature = "os-host", not(feature = "host-std")))]
+#[macro_export]
+macro_rules! c_library_runtime {
+    () => {
+        $crate::c_runtime::c_library_runtime!();
+    };
 }
 
 /// The items a program without `std` needs from its last Rust crate: none in a build without
-/// `os-host` (the macro of that build is `src/os/no_std_host.rs`'s, beside the heap it names),
-/// nor in a host build with `std` (`host-std`), whose allocator, panic handler and C runtime are
-/// `std`'s.
+/// `os-host`, where the tokio engine's library links `std`, which defines every one of them (a
+/// second panic handler or C runtime beside its own is refused at the link), and a Zephyr image's
+/// C seams and board define them; nor in a host build with `std` (`host-std`), whose allocator,
+/// panic handler and C runtime are `std`'s.
 #[cfg(any(not(feature = "os-host"), feature = "host-std"))]
 #[macro_export]
 macro_rules! c_library_runtime {
@@ -146,6 +162,14 @@ extern crate std;
 compile_error!(
     "wz-capi-pico: a build needs a system to run its sessions on: `os-host` for a POSIX or a \
      Windows host, `os-zephyr` for a Zephyr image"
+);
+
+// The library's log is handed to the program through the one logger of the process, which the
+// session core installs by comparing and swapping a pointer; a target without that has none.
+#[cfg(all(feature = "log-sink", not(target_has_atomic = "ptr")))]
+compile_error!(
+    "wz-capi-pico: `log-sink` installs the process's one logger, which needs a target that \
+     compares and swaps a pointer"
 );
 
 // The cooperative engine's `reth/` groups run over the host's raw packet sockets
@@ -277,7 +301,7 @@ compile_error!(
 );
 
 // And the host it names is one whose layer this crate has: a POSIX host, or Windows on an MSVC
-// target, whose C runtime the library links (`src/os/no_std_host.rs`); a GNU Windows target's
+// target, whose C runtime the library links (`wz-cdylib-runtime`, `wz-msvc-runtime`); a GNU Windows target's
 // runtime and unwinder are others, which no build has linked.
 #[cfg(all(feature = "os-host", not(any(unix, all(windows, target_env = "msvc")))))]
 compile_error!(
@@ -406,6 +430,10 @@ pub mod config;
 // (`zext.h`) in a build with `config-policy`, which the zenoh-pico preset leaves out; without
 // them the open runs a session under the build's policies and limits.
 pub mod config_policy;
+// The members of a zenoh document other than `zext` that a config takes, each to a numbered key:
+// read by the document doors of `config_policy`, in a build with `config-document`.
+#[cfg(feature = "config-document")]
+mod config_members;
 // The limits a config states for its session through a numbered key (`zext.h`): a session opens
 // its tables at a few and a program that holds more names them before the open. The key's number
 // is in every build; only one with `config-limits` reads it, and one without opens at the bound.
@@ -548,8 +576,12 @@ pub mod link_cause;
 // (`zext.h`) of the unstable surface, read beside pico's link through the session.
 #[cfg(feature = "link-facts")]
 pub mod link_facts;
+// The library's own log handed to a sink the program sets: wz doors (`zext.h`) of the unstable
+// surface, the one sink the process installs under the session core's diagnostics.
 #[cfg(any(feature = "connectivity", feature = "admin-space"))]
 mod link_properties;
+#[cfg(feature = "log-sink")]
+pub mod log_sink;
 // What one link is opened with apart from the session's: a wz door (`zext.h`) of the unstable
 // surface.
 #[cfg(feature = "link-settings")]
@@ -721,6 +753,7 @@ mod sized;
     feature = "publisher-settings",
     feature = "key-set-closed",
     feature = "link-event-cause",
+    feature = "log-sink",
     feature = "placed-channels",
     feature = "link-settings",
     feature = "time-base",
@@ -882,7 +915,7 @@ const _: () = {
     assert!(size_of::<query::z_owned_closure_query_t>() == 24);
     assert!(
         size_of::<query::z_queryable_options_t>()
-            == if cfg!(feature = "local-queryable") {
+            == if cfg!(feature = "locality-options-query") {
                 8
             } else {
                 1

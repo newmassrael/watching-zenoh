@@ -62,7 +62,7 @@ run_layer A layer_a_audit || overall=1
 exit "$overall"
 "##;
 
-const DECL_FIXTURE: &str = r#"schema = "wz-lanes/3"
+const DECL_FIXTURE: &str = r#"schema = "wz-lanes/4"
 
 [[lane]]
 id = "C"
@@ -960,6 +960,7 @@ fn digest_tier_findings_refuse_an_opaque_presubmit_lane() {
         tier: tier.to_string(),
         sample: None,
         sample_reason: String::new(),
+        cadence: "push".to_string(),
     };
     let decls: IndexMap<String, LaneDecl> =
         [("P", "presubmit"), ("Q", "postsubmit"), ("R", "presubmit")]

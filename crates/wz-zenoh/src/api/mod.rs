@@ -24,7 +24,7 @@ pub(crate) type Id = u32;
 pub(crate) mod admin;
 // The runtime's part, `@/<zid>/<whatami>/**`, which upstream's runtime starts whatever the
 // features: a build with an engine to open a session on starts it.
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 pub(crate) mod runtime_admin;
 // The chunks of the admin space's keys, which the root exposes with `internal` as upstream's does.
 #[cfg(any(feature = "internal", feature = "unstable"))]
@@ -71,6 +71,9 @@ pub(crate) mod shm;
 // R3702: the selector's users, the builders of `get` and the querier, are slice Z3.
 #[allow(dead_code)]
 pub(crate) mod selector;
+// The plugins a node runs, which a change of their configuration is put to.
+#[cfg(feature = "plugins")]
+pub(crate) mod plugins;
 // A started node several sessions share, which `zenoh::internal::runtime` hands out.
 #[cfg(feature = "internal")]
 pub(crate) mod runtime;

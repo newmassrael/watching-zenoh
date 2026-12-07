@@ -344,6 +344,139 @@ session by its row at its join, before the host or the program is asked to join 
 a program built against the revision before calls changes.
 '''
 
+[[revision]]
+revision = 26
+major = 1
+records = ["mcastinterop-1207"]
+summary = '''
+A session of the pico ABI opens a group at zenoh-pico's CMake default of the group batch, 2048, or
+the build's value where that is less, and its config states another up to the build's value
+(`PICO_MULTICAST_BATCH_BYTES` under `ZEXT_CONFIG_LIMITS_KEY`). The build's value is now the group
+batch's capacity: the release libraries (host-peer-ext-admin, host-peer-ext-admin-st) keep make's
+8192 there, and their config.h states `Z_BATCH_MULTICAST_SIZE` as 2048, the batch a session's Join
+states with nothing stated. Every member of a group states one batch and zenoh-pico refuses a Join
+of another, so a release session joins the groups of zenoh-pico built with its CMake at its
+defaults, and one whose config states 8192 those of zenoh-pico built by make and of a zenohd.
+A change of break, approved by coordinator under owner delegation 2026-12-05 (preset parity, mcast group batch): the group batch is a term every member of a group states alike; a session opens at the batch of zenoh-pico built with CMake and a config raises it up to the build's capacity
+'''
+
+[[revision]]
+revision = 27
+major = 1
+records = ["capi-pico-app-drive-refuses-for-room"]
+summary = '''
+On a session the application drives (ZEXT_DRIVE_APPLICATION) in a build with app-transport, a put
+or a delete with Z_CONGESTION_CONTROL_DROP that its link has no room for now is refused with
+Z_ERR_TRANSPORT_TX_FAILED, as one with Z_CONGESTION_CONTROL_BLOCK is. Before, it was dropped and
+answered Z_OK. A BLOCK one is refused at once on any thread of such a session: before, it waited
+for room up to its blocking wait, which on the drive thread only that thread's own step could make,
+and was refused after it. A build without app-transport runs such a session over the system's
+sockets, whose room the system makes, and keeps both as they were. zext/session.h, THE DRIVE OF A
+SESSION, states it.
+A change of meaning, approved by coordinator under owner delegation 2026-12-05 (preset parity: pico answers no OK for an unsent message): Preset parity: zenoh-pico answers no OK for an unsent message. A DROP message whose transmit
+lock is held is dropped and the error returned (src/transport/common/tx.c @
+"ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);"), which the put
+answers as a failed send (src/net/primitives.c @ "ret = _Z_ERR_TRANSPORT_TX_FAILED;"), and a
+stream that does not take the whole frame fails the send too (src/link/link.c @
+"if (link_is_streamed && wb != n) {"). zenoh-pico never answers Z_OK for a message that its
+link did not take. No signature, value or layout changes.
+'''
+
+[[revision]]
+revision = 28
+major = 1
+records = ["e2egaps-1207"]
+summary = '''
+The end-to-end protection doors took what a profile with a counter and a CRC header needs beyond
+what they had, each off unless a program asks for it: `zext_e2e_sender_protect_cell` and its
+`zext_e2e_cell_t`, a frame that states the kind, the result and the sender identity of the
+profile's message cell for itself and takes the stream's one counter, so a node that answers
+several peers keeps one counter for all its answers; `zext_e2e_receiver_preset_counter`, the
+counter a stream holds as accepted before its first frame, so that frame is judged as a step from
+it, as a profile's `counter.baseline` does for every stream; `zext_e2e_receiver_judge_no_data` and
+`ZEXT_E2E_NO_NEW_DATA`, the verdict on a cycle with no frame, which moves nothing;
+`ZEXT_E2E_FAILED_FIELD`, the integrity bit of a header field or part a profile's `judge.expect`
+lists that is not the receiver's expected value; `ZEXT_E2E_FAILED_SIZE`, the integrity bit of a
+frame outside a profile's `frame` size bounds, which a sender refuses to build. A profile's
+`frame.header_offset` places the header after the payload's first bytes, which the doors build
+and judge with no new symbol: a verdict's payload is then the bytes after the header. No door or
+type a program built against the revision before calls changes.
+'''
+
+[[revision]]
+revision = 29
+major = 1
+records = ["cfgfile-1207-apply-file", "cfgfile-1207-document-members"]
+summary = '''
+`zext_config_apply_file`: a pico config is handed the zenoh JSON5 document in a file, read by the
+reader of `zext_config_apply_document` with its members and its refusals, in a library built with
+`config-document` for a host; the file is at most `ZEXT_CONFIG_FILE_MOST_BYTES`, and the door's
+pointer type is `zext_pfn_config_apply_file_t`.
+
+`zext_config_apply_document` reads the members of the document other than `zext`: `mode`, the
+endpoints and timeouts of `connect` and `listen`, `scouting` and `timestamping` are written to
+the zenoh-pico keys that spell them when the door is called, each locator of `connect/endpoints` a
+value of `Z_CONFIG_CONNECT_KEY` in place of those it held, dialled in the order the list names
+them. A member zenoh has and a pico session has no counterpart of is stepped over. A name zenoh's
+config does not have, a value of a form it does not take (`null` for an object such as `connect` or
+`scouting` among them, which a build with `gossip` took before as stating nothing), a member stated
+twice, `mode` `router`, more than one locator of `listen/endpoints`, an `id` or a `namespace` other
+than `null` and a scouting interface other than `auto` answer `ZEXT_ERR_CONFIG_INVALID_VALUE`, values the keys have no room for
+`ZEXT_ERR_CONFIG_FAILED_INSERT`, and the config is left as it was.
+A change of meaning, approved by coordinator under owner delegation 2026-12-05 (config document applies every zenoh member, as upstream): Until now the door read the zext member alone and stepped over every other member without a word, so a program whose document states its mode, endpoints or scouting opened a session on values the document did not state; that program's document is now applied, or refused where it names a member zenoh's config does not have. zenoh reads the same document so: its Config is #[serde(deny_unknown_fields)] (zenoh-config 1.10.2 commons/zenoh-config/src/lib.rs:496, the Config of validated_struct::validator! at lib.rs:491-498), refusing a name it does not know and applying the rest; its json5 deserializer hands null to a struct's visitor as a unit (json5 0.4.1 src/de.rs:53, structs forwarded at :245-248), which a struct refuses, so scouting: null is refused there too.
+'''
+
+[[revision]]
+revision = 30
+major = 1
+records = ["release-carries-behaviours"]
+summary = '''
+The pico C ABI library a host program links with wz's extension doors (`host-peer-ext`), and the
+Windows release library over it in both of zenoh-pico's threading arms (`host-peer-ext-admin`,
+`host-peer-ext-admin-st`), carry each of wz's own behaviours a session's policy chooses at the
+open, so their `config.h` states its `ZEXT_FEATURE_*` macro 1 where it stated 0. Each behaviour
+stays off until a session's document or policies turn it on, its policy's default being what
+zenoh-pico's session does, so a program that states no policy sees no change; one that asks
+`zext_capability_present` for such a capability, or reads its macro, is now told it is there.
+`concurrent-reads` is in the multi-threaded arms alone, which it implies. No signature, type or
+layout changes.
+A change of break, approved by coordinator under owner delegation 2026-12-07 (owner rulings 2026-12-03, 2026-12-06): the release arms carry each behaviour capability, off until a session's policy turns it on, so their config.h states its ZEXT_FEATURE_ macro 1
+'''
+
+[[revision]]
+revision = 31
+major = 1
+records = ["zextlog-1207"]
+summary = '''
+The library's own log handed to the program (capability `log-sink`): `zext_log_set_callback` sets
+the sink a record goes to, `zext_log_set_level` the least serious level handed on, with the types
+`zext_log_level_t`, `zext_log_record_t` and `zext_log_sink_t`, the `ZEXT_LOG_LEVEL_*` values and
+the code `ZEXT_ERR_LOG_REENTERED`. A record is formatted where it is written into a ring of the
+process, with no heap, and handed on where no lock of the library is held; a link's end and an
+endpoint that came to no link are told with their cause.
+'''
+
+[[revision]]
+revision = 32
+major = 1
+records = ["local-delivery-policy"]
+summary = '''
+The option fields zenoh-pico's local delivery switches lay out took capabilities of their own,
+apart from the delivery they filter: `locality-options-sub` (`allowed_origin` of the subscriber
+options, `allowed_destination` of the publisher, put and delete options) and
+`locality-options-query` (`allowed_origin` of the queryable options, `allowed_destination` of
+the get and querier options), each numbered by a `ZEXT_CAP_*` constant and stated by
+`Z_FEATURE_LOCAL_SUBSCRIBER` and `Z_FEATURE_LOCAL_QUERYABLE`, which no longer state
+`local-subscriber` and `local-queryable`. Those two are the delivery alone, which the session's
+policy of the same name turns on: a build may carry it with upstream's default layout, an entity
+then taking every locality, and `config.h` states each by its `ZEXT_FEATURE_*` macro. So is
+`multicast-declarations`, a behaviour the session's policy turns on: `config.h` states
+`Z_FEATURE_MULTICAST_DECLARATIONS` 0, as a session that states nothing behaves, where a build
+that carried it stated 1. No option struct changes in any arm: a build that had the fields has
+the layout capabilities.
+A change of break, approved by coordinator under owner delegation 2026-12-07 (owner ruling 2026-12-03; the layout split approved 2026-12-07): config.h states Z_FEATURE_MULTICAST_DECLARATIONS 0 in a build that carries the capability, the session's policy turning it on, and states local-subscriber, local-queryable and multicast-declarations by ZEXT_FEATURE_* macros
+'''
+
 [[capability]]
 id = 1
 name = "link-udp"
@@ -807,3 +940,18 @@ since = 24
 id = 113
 name = "group-shared-port"
 since = 25
+
+[[capability]]
+id = 114
+name = "log-sink"
+since = 31
+
+[[capability]]
+id = 115
+name = "locality-options-sub"
+since = 32
+
+[[capability]]
+id = 116
+name = "locality-options-query"
+since = 32

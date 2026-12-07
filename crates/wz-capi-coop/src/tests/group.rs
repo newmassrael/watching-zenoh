@@ -762,7 +762,7 @@ fn a_put_on_a_group_holds_the_group_rows_send_place() {
     SessionDrive::close(&*member);
 }
 
-/// A put on a group session is one write in every form, the round's included: the session taken
+/// A put on a group session is one write in every form: the session taken
 /// once to decide it, the group's row's send place held once where the form holds one, no face's
 /// send place tried where each face's leg is sent apart, and one datagram of the member's on the
 /// group. The first put, the CONTROL, takes the group's first JOIN
@@ -820,7 +820,7 @@ fn a_put_on_a_group_session_is_one_write() {
     SessionDrive::close(&*member);
 }
 
-/// A publisher's plain put on a group session is one write in every form, the round's included:
+/// A publisher's plain put on a group session is one write in every form:
 /// answered `Sent` by the one take that decides it, with no `NotPlain` left to the general
 /// publish, and carried by one datagram of the member's. The first put, the CONTROL, takes the
 /// group's first JOIN out ahead of it. Turned red by a plain put a session that holds a group
@@ -839,7 +839,7 @@ fn a_plain_put_on_a_group_session_is_one_write() {
             "demo/group/plain",
             &WireKey::literal(),
             None,
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -1284,8 +1284,7 @@ fn a_declaration_decided_while_the_groups_place_is_held_is_written_once_it_is_le
 /// it, as a listener's does once a face takes a row after the group's, tries no leg on it and
 /// finds it no face awake beside another's. CONTROL: the table keeps a row past the dial role's,
 /// the group's place. Turned red by a row made awake (`DirectFace::init_at` writing `rests`
-/// false past the dial role's row), or a group's step that wakes its row. The face table is the
-/// direct read's, so a form that keeps the round has none to read.
+/// false past the dial role's row), or a group's step that wakes its row.
 #[test]
 fn every_row_past_the_dial_roles_rests_from_its_making_the_groups_among_them() {
     let network = Arc::new(Network::default());
@@ -1314,8 +1313,7 @@ fn every_row_past_the_dial_roles_rests_from_its_making_the_groups_among_them() {
 /// join, or, where the tables take their memory on use, called on a row the join did not make,
 /// `direct::make_face_row` left out of `CoopEngine::open_links`) or another row than the group's
 /// place, or by a mark past the bound of the rows a walk reaches (`PumpRows::walked`), where a
-/// read would find no row to step and the members would never meet. The marks are the direct
-/// read's, so a form that keeps the round has none to read.
+/// read would find no row to step and the members would never meet.
 #[test]
 fn each_groups_row_is_marked_at_its_join_and_walked_by_the_groups_read() {
     let network = Arc::new(Network::default());
@@ -1409,10 +1407,9 @@ fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
     SessionDrive::close(&*first);
 }
 
-/// A session whose one transport is a group holds a transport from its open to its close, in
-/// either form of the engine: the round form reads it from the kind of the group's place, which
-/// holds no face record. Turned red by a reading of the face records alone
-/// (`TransportState::holds_transport` without its kind arm).
+/// A session whose one transport is a group holds a transport from its open to its close, read from
+/// the kind of the group's place as well as from the face records. Turned red by a reading of the
+/// face records alone (`TransportState::holds_transport` without its kind arm).
 #[test]
 fn a_session_that_joins_a_group_holds_a_transport() {
     let network = Arc::new(Network::default());
@@ -1524,7 +1521,7 @@ fn a_members_subscriber_is_announced_on_the_group_and_retracted_from_it() {
             "demo/group/x",
             &WireKey::literal(),
             None,
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -1980,7 +1977,7 @@ mod asked {
 
     /// The Final a member owes a get it has no queryable for, made by its read while another
     /// thread holds its group's row's send place, is kept in its query's row, and the walk after
-    /// the read's turn (`CoopEngine::send_finals_owed`) waits for the place to send it, so it is
+    /// the query's record (`CoopEngine::send_finals_owed`) waits for the place to send it, so it is
     /// neither sent nor dropped while the place is held, and leaves once that thread lets go of
     /// it: the get ends with it, long before its deadline would end it. The other member's
     /// beacons, read while the place is held, owe the read no send, so no step waits for the
@@ -2020,7 +2017,7 @@ mod asked {
                 let (issued, seen) = ask(&first, "demo/group/unserved");
                 assert_eq!(issued, Ok(1), "one leg: the group");
                 // The second reads the query and keeps the Final it owes in the query's row; the
-                // walk after its turn takes it out to send it and waits for the place this thread
+                // walk after the record takes it out to send it and waits for the place this thread
                 // holds: the take is the witness that the Final was made.
                 eventually(
                     "the second's walk to wait to send the Final it owes",
@@ -2571,6 +2568,7 @@ mod mapped {
 
     use wz_capi_port::group::GroupDeclarations;
     use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
+    use wz_session_core::locality::Locality;
 
     use super::{
         eventually, member_config, open_member, put, subscribe, until_members_know_each_other,
@@ -2640,7 +2638,6 @@ mod mapped {
     #[test]
     fn an_entity_named_by_a_declaration_is_retracted_by_it_after_the_declaration_went() {
         use wz_capi_port::SubscriberSink;
-        use wz_session_core::locality::Locality;
         use wz_session_core::sink::SampleRef;
 
         let network = Arc::new(Network::default());
@@ -2715,7 +2712,6 @@ mod mapped {
     #[test]
     fn a_retraction_reaches_the_group_under_the_key_a_links_retraction_names() {
         use wz_session_core::declare_form::RetractionKey;
-        use wz_session_core::locality::Locality;
         use wz_session_core::sink::SampleRef;
 
         let network = Arc::new(Network::default());
@@ -2801,7 +2797,6 @@ mod mapped {
     #[test]
     fn a_get_by_a_declared_keyexpr_names_its_key_by_the_declaration() {
         use wz_capi_port::ReplyCallback;
-        use wz_session_core::locality::Locality;
         use wz_session_core::query_options::QueryOptions;
         use wz_session_core::reply_sink::ReplyRef;
         use wz_session_core::wire_const::T_MID_JOIN;
@@ -2883,7 +2878,7 @@ mod mapped {
                 "demo/mapped/f",
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a session with ids left declares a filter")
@@ -2913,7 +2908,7 @@ mod mapped {
                 "demo/mapped/a",
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a session with ids left declares a filter")
@@ -3327,8 +3322,8 @@ mod cut {
                     sizes: [1; Priority::NUM],
                     wait_before_drop_us: 20_000,
                     no_progress_us: None,
-                    // A chain cut short ends with the stop fragment, zenoh's queue's, which the
-                    // test config's pico queue leaves off (`TxQueueConf::fragment_credit`).
+                    // Zenoh's queue, whose chains draw on the session's fragment budget
+                    // (`TxQueueConf::fragment_credit`), which the test config's pico queue does not.
                     fragment_credit: true,
                     ..client_config().tx_queue
                 },
@@ -3990,7 +3985,7 @@ mod woken {
                     "demo/group/plain",
                     &wire,
                     None,
-                    false,
+                    Locality::Remote,
                     None,
                 )
                 .expect("a session with ids left declares")
@@ -4305,6 +4300,7 @@ mod in_place {
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
     use wz_session_core::limits::SessionLimits;
+    use wz_session_core::locality::Locality;
     use wz_session_core::multicast_join::encode_join;
     use wz_session_core::multicast_params::{GroupJoinRule, MulticastParams};
     use wz_session_core::policy::SessionPolicy;
@@ -4392,7 +4388,7 @@ mod in_place {
                     key,
                     &WireKey::literal(),
                     None,
-                    false,
+                    Locality::Remote,
                     None,
                 )
                 .expect("a session with ids left declares")
@@ -4408,7 +4404,13 @@ mod in_place {
             let mut datagram = beacon(member);
             datagram.extend_from_slice(&encode_frame_with_declare(
                 0,
-                build_declare_subscriber(2, 0, Some(key)).expect("a subscriber"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    2,
+                    0,
+                    Some(key),
+                )
+                .expect("a subscriber"),
                 true,
             ));
             hand_in(&network, 1, member, &datagram);
@@ -4450,6 +4452,171 @@ mod in_place {
             "each sample once: a datagram read on is not read again from its start"
         );
         SessionDrive::close(&*session);
+    }
+
+    /// A compressing group's batches cross between this engine and the session core's other form
+    /// of a group, whose every frame leaves over a link that wraps it (`transport_tx::GroupTx`) and
+    /// whose loop reads with `dispatch_multicast_inbound_reassembling`, as the engine over tokio
+    /// runs one. What a member here wrote, its beacons and a put, read by that walk admits the
+    /// member and hands the put; a beacon and a frame as that form writes them, the frame in a
+    /// batch of its own, reach a subscriber here. The CONTROLs are that walk as a plain group's
+    /// member, which finds no put in what the member wrote, and the same frame bare, which a
+    /// member here drops. Turned red by a send place that wraps its batch otherwise than
+    /// `compress_batch` does (`SendPlace::offer_batch`), or a walk that reads a compressing
+    /// group's datagram as it lies (`unwrap_batch`).
+    #[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
+    #[test]
+    fn a_compressing_groups_batches_cross_between_this_engine_and_the_link_form() {
+        use core::net::SocketAddr;
+        use wz_session_core::compression::{compress_batch, BATCH_HEADER_COMPRESSION};
+        use wz_session_core::driver_loop::IterationEvent;
+        use wz_session_core::judged::{DataArm, JudgedFacts, JudgedKey, JudgedKind};
+        use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
+        use wz_session_core::multicast_rx::{
+            dispatch_multicast_inbound_reassembling, GroupDatagram,
+        };
+        use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
+
+        use super::{put, until_members_know_each_other};
+
+        /// The puts the link form's walk is handed out of `written`, every datagram one member
+        /// sent, as a member of a group that compresses or of one that does not, and how many
+        /// members it admitted.
+        fn read_by_the_link_form(
+            written: &[Vec<u8>],
+            compression: bool,
+        ) -> (usize, Vec<(String, usize)>) {
+            let local = MulticastParams {
+                compression,
+                ..params(3)
+            };
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            assert!(dispatcher.create().open());
+            assert!(!dispatcher.notify_link_ready().release());
+            let mut reasm: ReassemblyDispatcher<4, 4096> =
+                ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+            let mut puts = Vec::new();
+            for datagram in written {
+                dispatch_multicast_inbound_reassembling(
+                    &mut dispatcher,
+                    &mut reasm,
+                    &local,
+                    GroupDatagram {
+                        bytes: datagram.as_slice(),
+                        src: SocketAddr::from(([192, 0, 2, 1], 7447)),
+                        now_ms: 1_000,
+                    },
+                    &mut |event| {
+                        if let IterationEvent::InPlace(record) = event {
+                            let facts = JudgedFacts::of_record(&record);
+                            if let (
+                                JudgedKind::Push(DataArm::Put),
+                                Some(JudgedKey::Wire {
+                                    suffix: Some(key), ..
+                                }),
+                            ) = (facts.kind(), facts.key())
+                            {
+                                puts.push((key.to_owned(), facts.payload_len()));
+                            }
+                        }
+                    },
+                    &(),
+                );
+            }
+            (dispatcher.active_peers(), puts)
+        }
+
+        let network = Arc::new(Network::default());
+        let config = |member| {
+            let mut config = member_config(member, GROUP);
+            for group in &mut config.groups {
+                group.profile.compression = true;
+            }
+            config
+        };
+        let first = open_member(&network, 1, config(1)).expect("the first joins");
+        let second = open_member(&network, 2, config(2)).expect("the second joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+        let heard = subscribe(&second, "demo/crossed/**");
+
+        let out = b"from the send place, ".repeat(24);
+        put(&first, "demo/crossed/out", &out);
+        eventually("the second member to hear the put", || {
+            heard.lock().unwrap().iter().any(|got| *got == out)
+        });
+        let written: Vec<Vec<u8>> = network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(member, _)| *member == 1)
+            .map(|(_, datagram)| datagram.clone())
+            .collect();
+        assert!(
+            written.iter().any(|datagram| {
+                datagram
+                    .first()
+                    .is_some_and(|header| header & BATCH_HEADER_COMPRESSION != 0)
+            }),
+            "CONTROL: one of the first's batches is one lz4 shortened"
+        );
+        let (members, puts) = read_by_the_link_form(&written, true);
+        assert_eq!(members, 1, "the link form admits the first from its beacon");
+        assert!(
+            puts.contains(&("demo/crossed/out".to_owned(), out.len())),
+            "and is handed its put: {puts:?}"
+        );
+        let (_, puts) = read_by_the_link_form(&written, false);
+        assert!(
+            puts.is_empty(),
+            "CONTROL: read as a plain group's, they hold no put: {puts:?}"
+        );
+
+        let squeezing = MulticastParams {
+            compression: true,
+            ..params(9)
+        };
+        hand_in(
+            &network,
+            2,
+            9,
+            &encode_join(
+                &squeezing,
+                &MulticastTxConduits::new(mask_from_res(squeezing.seq_num_res)),
+            ),
+        );
+        let frame_of = |payload: &[u8]| {
+            encode_frame_with_push(
+                0,
+                build_push_literal("demo/crossed/in", payload).expect("a put"),
+                true,
+            )
+        };
+        // Both frames are numbered 0: had the bare one been read, the batch behind it would be
+        // a number the member already took, and dropped.
+        let (bare, inbound) = (
+            b"a frame with no batch around it, ".repeat(16),
+            b"from the link, ".repeat(32),
+        );
+        hand_in(&network, 2, 9, &frame_of(&bare));
+        let batch = compress_batch(&frame_of(&inbound));
+        assert_ne!(
+            batch[0] & BATCH_HEADER_COMPRESSION,
+            0,
+            "CONTROL: lz4 shortens this frame"
+        );
+        hand_in(&network, 2, 9, &batch);
+        eventually("the second member to hear the link form's put", || {
+            heard.lock().unwrap().iter().any(|got| *got == inbound)
+        });
+        assert!(
+            !heard.lock().unwrap().iter().any(|got| *got == bare),
+            "CONTROL: a frame with no batch around it is dropped"
+        );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
     }
 
     /// A burst of a member's datagrams is read by one read, in one step of the group's session
@@ -4841,7 +5008,6 @@ mod in_place {
         use std::sync::Mutex;
 
         use wz_capi_port::SubscriberSink;
-        use wz_session_core::locality::Locality;
         use wz_session_core::sink::SampleRef;
 
         const KEYS: [&str; 3] = ["demo/inner/a", "demo/inner/b", "demo/inner/c"];
@@ -5189,6 +5355,7 @@ mod member_keyexprs {
     use wz_session_core::declare_build::{build_declare_kexpr, build_declare_subscriber};
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
+    use wz_session_core::locality::Locality;
     use wz_session_core::push_build::build_push_aliased;
 
     use super::in_place::{beacon, hand_in};
@@ -5204,7 +5371,8 @@ mod member_keyexprs {
             let mut datagram = beacon(member);
             datagram.extend_from_slice(&encode_frame_with_declare(
                 0,
-                build_declare_kexpr(1, key).expect("a keyexpr"),
+                build_declare_kexpr(wz_session_core::policy::DeclareQosExt::Stamped, 1, key)
+                    .expect("a keyexpr"),
                 true,
             ));
             hand_in(network, 1, member, &datagram);
@@ -5259,7 +5427,7 @@ mod member_keyexprs {
                     key,
                     &WireKey::literal(),
                     None,
-                    false,
+                    Locality::Remote,
                     None,
                 )
                 .expect("a session with ids left declares")
@@ -5272,7 +5440,13 @@ mod member_keyexprs {
         );
         declare_one_id_for_two_keys(&network);
         for (member, _) in MEMBERS {
-            let subscriber = build_declare_subscriber(2, 1, None).expect("a subscriber by the id");
+            let subscriber = build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                2,
+                1,
+                None,
+            )
+            .expect("a subscriber by the id");
             hand_in(
                 &network,
                 1,
@@ -5512,6 +5686,7 @@ mod gap_return {
     use wz_capi_port::{FilterPlane, PeerLists, SessionDrive, WireKey};
     use wz_session_core::frame_encode::encode_frame_with_push;
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
+    use wz_session_core::locality::Locality;
     use wz_session_core::policy::{ReliableGapReconnect, SessionPolicy, WriteFilterScope};
     use wz_session_core::push_build::build_push_literal;
 
@@ -5553,7 +5728,7 @@ mod gap_return {
                 KEY,
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a session with ids left declares a filter");
@@ -6337,7 +6512,7 @@ mod member_interest {
 /// group's send place in a batch of its own, the `BatchHeader` in front, as the group's data does.
 /// Turned red by a JOIN or a Close the send place sends bare (`SendPlace::send_unframed`), which
 /// the other member drops.
-#[cfg(feature = "transport-compression")]
+#[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
 #[test]
 fn a_member_of_a_compressing_group_hears_another_leave_before_its_lease() {
     use wz_session_core::wire_const::T_MID_CLOSE;
@@ -6378,6 +6553,93 @@ fn a_member_of_a_compressing_group_hears_another_leave_before_its_lease() {
         assert_eq!(departure, written, "compression {compression}");
         SessionDrive::close(&*first);
     }
+}
+
+/// Two members of a compressing group exchange a put, each of its batches behind the
+/// `BatchHeader`, and a put whose payload lz4 shortens crosses lz4-compressed (CONTROL: a put of
+/// a plain group crosses as it is written). Turned red by a group's data batch the send place
+/// offers bare (`SendPlace::offer_batch`), which the other member drops, or a read of the group
+/// that does not inflate what it reads.
+#[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
+#[test]
+fn a_put_crosses_a_compressing_group_compressed() {
+    use wz_session_core::compression::decompress_batch;
+    let payload = b"a group batch compresses this, ".repeat(24);
+    for compression in [false, true] {
+        let network = Arc::new(Network::default());
+        let config = |member| {
+            let mut config = member_config(member, GROUP);
+            for group in &mut config.groups {
+                group.profile.compression = compression;
+            }
+            config
+        };
+        let first = open_member(&network, 1, config(1)).expect("the first joins");
+        let second = open_member(&network, 2, config(2)).expect("the second joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+        let heard = subscribe(&second, "demo/group/**");
+
+        let since = network.datagrams.lock().unwrap().len();
+        put(&first, "demo/group/a", &payload);
+        eventually("the second member to hear the put", || {
+            heard.lock().unwrap().iter().any(|got| *got == payload)
+        });
+        let sent: Vec<Vec<u8>> = network.datagrams.lock().unwrap()[since..]
+            .iter()
+            .filter(|(member, _)| *member == 1)
+            .map(|(_, datagram)| datagram.clone())
+            .collect();
+        let carries = |datagram: &[u8]| {
+            datagram
+                .windows(payload.len())
+                .any(|window| window == payload.as_slice())
+        };
+        if compression {
+            assert!(
+                !sent.iter().any(|datagram| carries(datagram)),
+                "no batch of a compressing group carries the payload as it is written"
+            );
+            assert!(
+                sent.iter().any(|datagram| datagram.first() == Some(&0x01)
+                    && decompress_batch(datagram, 65_536).is_some_and(|batch| carries(&batch))),
+                "one batch carries the payload lz4-compressed behind its header"
+            );
+        } else {
+            assert!(
+                sent.iter().any(|datagram| carries(datagram)),
+                "CONTROL: a plain group's batch carries the payload as it is written"
+            );
+        }
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+}
+
+/// A build that sends only from the slots its links lend refuses a member whose group compresses,
+/// whose compressed copy of each batch it could not build, before its stack is asked to join, and
+/// opens one whose group does not (CONTROL). Turned red by an open that lets a compressing group
+/// through beside `tx-lend-only`.
+#[cfg(all(feature = "transport-compression", feature = "tx-lend-only"))]
+#[test]
+fn a_lend_only_build_refuses_a_member_of_a_compressing_group() {
+    let network = Arc::new(Network::default());
+    let mut config = member_config(1, GROUP);
+    for group in &mut config.groups {
+        group.profile.compression = true;
+    }
+    assert_eq!(
+        open_member(&network, 1, config).err(),
+        Some(OpenError::CompressionLendOnly)
+    );
+    assert!(
+        network.joined.lock().unwrap().is_empty(),
+        "the stack was asked to join nothing"
+    );
+    let plain =
+        open_member(&network, 2, member_config(2, GROUP)).expect("CONTROL: a plain group opens");
+    SessionDrive::close(&*plain);
 }
 
 /// A group of shared memory: one whose join says the session's transports on it are

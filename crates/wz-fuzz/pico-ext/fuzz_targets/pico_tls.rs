@@ -6,7 +6,7 @@
 //! listener, and the bytes of a server a session dialled over `tls/`, each from the far end of a
 //! loopback socket, as a C program's peer would send them. Each input opens the session it reaches
 //! and closes it before it ends, the listener among them: a session keeps its state in the
-//! system's pages (`wz-capi-pico`'s `os::pages`), which the leak checker does not read, so a
+//! system's pages (`wz-capi-coop`'s `arena::HostPages`), which the leak checker does not read, so a
 //! session left open past an input would have every block of the allocator it still holds read as
 //! lost.
 //!

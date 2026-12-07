@@ -4,50 +4,64 @@
 # the median. Refresh from a run's shard logs, which print `C1bzr: <crate>, <n> configuration(s),
 # <s>s` per crate: `python3 scripts/lib/reduced_docs_gate.py weights <log>...` (a crate the logs
 # do not print keeps its line).
-# Seeded from the four completed shard logs of hosted run 46700106111 (shards 0, 3, 7, 8), dealt
-# one configuration in turn to each shard: a crate's first configuration in a shard paid for
-# checking its dependencies, so a crate with few configurations reads heavy here.
-lwip-sys 9.0
-wz 38.3
-wz-admin 7.0
-wz-ap-demo 16.3
-wz-app-frame 6.0
-wz-app-schema 6.0
-wz-capi-c 17.5
-wz-capi-coop 10.0
+# Refreshed from the 19 shard logs that finished in hosted runs 47401709941, 47452082455,
+# 47479515190, 47512968735, 47576409937 and 47633449680 (each crate's seconds over its
+# configurations, summed across the logs); a crate no finished shard documented keeps the rate
+# it was seeded with from run 46700106111, whose shards were dealt one configuration in turn.
+lwip-sys 10.5
+wz 17.5
+wz-admin 4.6
+wz-ap-demo 13.8
+wz-app-frame 1.9
+wz-app-schema 2.7
+wz-auth 6.0
+wz-capi-c 16.9
+wz-capi-coop 9.2
 wz-capi-core 14.3
-wz-capi-pico 9.5
-wz-capi-pico-ext 0.0
+wz-capi-pico 8.4
+wz-capi-pico-ext 0.1
 wz-capi-port 6.0
 wz-capture 12.3
-wz-codecs 2.7
-wz-codecs-test-support 2.7
-wz-ext-pubsub 7.6
-wz-host-sync 1.0
-wz-link-lwip 5.5
-wz-mcu-multicast-e2e 9.5
-wz-mcu-session-acceptor 9.0
-wz-node-time 6.5
-wz-replay 18.0
-wz-runtime-coop 7.2
-wz-runtime-core 1.0
+wz-codecs 4.0
+wz-codecs-test-support 4.4
+wz-command-seal 2.0
+wz-ext-pubsub 4.3
+wz-host-net 1.7
+wz-host-sync 1.7
+wz-link-cause 1.8
+wz-link-lwip 2.0
+wz-mcu-multicast-e2e 8.5
+wz-mcu-session-acceptor 8.5
+wz-node-time 5.7
+wz-platform 2.7
+wz-replay 19.0
+wz-rest 7.5
+wz-router-core 8.1
+wz-runtime-coop 6.6
+wz-runtime-core 2.0
 wz-runtime-posix 7.2
-wz-runtime-tokio 15.4
-wz-runtime-tokio-test-support 11.0
-wz-runtime-zephyr 4.5
-wz-session-core 6.7
-wz-session-lwip 10.3
-wz-session-mcu 8.5
-wz-session-wire-fixtures 1.0
-wz-storage 5.5
-wz-tls-mbedtls 7.0
-wz-tls-pem 0.0
-wz-tls-record 10.0
+wz-runtime-tokio 15.6
+wz-runtime-tokio-test-support 8.2
+wz-runtime-zephyr 3.5
+wz-session-core 6.5
+wz-session-lwip 7.6
+wz-session-mcu 6.6
+wz-session-wire-fixtures 1.3
+wz-shm-host 20.5
+wz-storage 6.0
+wz-tls-mbedtls 7.1
+wz-tls-pem 2.0
+wz-tls-record 14.8
+wz-workload 1.5
 zenoh 26.4
 zenoh-buffers 1.0
+zenoh-codec 15.5
 zenoh-collections 1.0
-zenoh-config 11.0
-zenoh-keyexpr 7.0
-zenoh-protocol 11.5
-zenoh-result 1.0
-zenoh-shm 26.0
+zenoh-config 13.0
+zenoh-keyexpr 5.3
+zenoh-protocol 5.2
+zenoh-result 2.0
+zenoh-runtime 8.0
+zenoh-shm 22.0
+zenoh-task 4.0
+zenoh-util 9.0

@@ -81,6 +81,21 @@ differs from git's re-merge of its parents outside the conflict regions
 landing to main that moves a unit red on main without a commit that repays it, or
 that claims a repay of a unit that is not red (`red_lanes.py --judge`).
 
+## 2026-12-07: the landing's Rust sources
+
+Hosted CI's whole-tree rustfmt check (Layer 0) moved to the nightly run, so that a push fits in
+six of the account's concurrent jobs (docs/verdicts-in-the-fleet.md, "One push in six slots").
+What no commit hook formats is the merge a landing's integrator makes, and gate 1c reads it:
+each `.rs` the landing adds or changes, from the commit for main (`wz_fmt_landed`,
+scripts/lib/rust-fmt-scope.sh).
+
+## 2026-12-07: the round a new gate cites
+
+A gate written before its landing cites `R<landing> (<item>)`, and the landing's `file-round`
+action writes the number of the round it files in that place (`gate_provenance_lint.py`, its last
+section). Gate 1d holds the commit for main to having none left (`--landed`), which is the one
+push that can tell a branch from main.
+
 Each deferred row, and each check the pre-commit hook gave up on that date,
 names the `run-ci.sh` lane hosted CI runs it in and a token of the check: the
 lane must be registered, run by a hosted workflow (`runci_plan.HOSTED_WORKFLOWS`),
@@ -179,6 +194,24 @@ REQUIRED: tuple[Required, ...] = (
         judges=True,
     ),
     Required(
+        ("wz_fmt_landed",),
+        "0.39 (a landing of 8 commits and 2 .rs files, 2026-12-07; each blob read once)",
+        "pre-commit formats what each commit carries, and the merge a landing's integrator "
+        "makes is a tree no commit hook saw, while the whole-tree check (Layer 0) runs once "
+        "a night; this refuses a landing to main that carries an unformatted .rs it adds or "
+        "changes",
+        judges=True,
+    ),
+    Required(
+        ("scripts/lib/gate_provenance_lint.py --landed",),
+        "0.13 for git's reads of the 330 gates of main (ls-tree and one cat-file --batch, "
+        "2026-12-07); the header reads after them were not timed",
+        "a gate written before its landing cites R<landing>, since the round's number is the "
+        "store's on the candidate, and the landing's filing writes the number there; this "
+        "refuses a commit for main that still holds one, a gate whose landing filed no round",
+        judges=True,
+    ),
+    Required(
         ("wz.land-integrator",),
         "0.0 (one git config read)",
         "owner decision 2026-10-27: a push to main raced another session's "
@@ -254,6 +287,55 @@ DEFERRED: tuple[Deferred, ...] = (
         "layer_u_upstream_release_distance",
     ),
 )
+
+#: The Rust port of this gate (`scripts/wz-verify.sh hook_default_region_gate`), whose tables the
+#: selftest holds to these: a row in one and not the other is a push the two would grade apart.
+PORT_REL = "tools/wz-verify/wz-verify/src/gates/hook_default_region_gate.rs"
+
+_RS_STR = r'"((?:[^"\\]|\\.)*)"'
+
+
+def _rs_block(text: str, name: str, kind: str) -> list[str]:
+    """The `<kind> { ... }` entries of the port's `const <name>: &[<kind>] = &[ ... ];`."""
+    m = re.search(rf"const {name}: &\[{kind}\] = &\[(.*?)\n\];", text, re.S)
+    if not m:
+        return []
+    return [e for e in re.split(rf"\b{kind}\s*\{{", m.group(1))[1:]]
+
+
+def port_tables(text: str) -> tuple[list, list]:
+    """The port's REQUIRED rows as (needles, judges) and its DEFERRED and COMMIT_MOVED rows as
+    (needle, lane, runs), read from its source; an entry that does not read is (None, ...)."""
+    required = []
+    for entry in _rs_block(text, "REQUIRED", "Required"):
+        needles = re.search(r"needles:\s*&\[([^\]]*)\]", entry)
+        judges = re.search(r"judges:\s*(true|false)", entry)
+        required.append((tuple(re.findall(_RS_STR, needles.group(1))) if needles else None,
+                         judges.group(1) == "true" if judges else None))
+    deferred = []
+    for name in ("DEFERRED", "COMMIT_MOVED"):
+        for entry in _rs_block(text, name, "Deferred"):
+            needle = re.search(r"needle:\s*" + _RS_STR, entry)
+            lane = re.search(r'lane:\s*(?:None|Some\("([^"]*)"\))', entry)
+            runs = re.search(r"runs:\s*" + _RS_STR, entry)
+            deferred.append((needle.group(1) if needle else None,
+                             lane.group(1) if lane else None,
+                             runs.group(1) if runs else None))
+    return required, deferred
+
+
+def port_findings(text: str) -> list[str]:
+    """Where the port's tables differ from this gate's; empty means they hold the same rows."""
+    required, deferred = port_tables(text)
+    findings = []
+    ours = [(r.needles, r.judges) for r in REQUIRED]
+    if required != ours:
+        findings.append(f"{PORT_REL}: REQUIRED is {required}, this gate's is {ours}")
+    ours_d = [(d.needle, d.lane, d.runs) for d in DEFERRED + COMMIT_MOVED]
+    if deferred != ours_d:
+        findings.append(f"{PORT_REL}: DEFERRED and COMMIT_MOVED are {deferred}, this gate's are {ours_d}")
+    return findings
+
 
 #: The checks the pre-commit hook ran until the owner decision of 2026-12-05, held the
 #: same way: no longer run by that hook, and run by a hosted lane.
@@ -718,6 +800,17 @@ def selftest() -> int:
     # fixture builder can produce, i.e. the table and `_every_required` agree.
     if len(every) != len(REQUIRED):
         failures.append("the fixture builder does not cover every REQUIRED row")
+
+    # The port grades the same hook with its own copy of the tables, so the two are held
+    # to one row set; and the reading is shown to tell a missing row from none.
+    port_text = (REPO_ROOT / PORT_REL).read_text(encoding="utf-8")
+    failures.extend(port_findings(port_text))
+    short = re.sub(r'Required \{\s*needles: &\["wz_fmt_landed"\].*?\},\n', "", port_text,
+                   count=1, flags=re.S)
+    if short == port_text or not port_findings(short):
+        failures.append("a port missing a REQUIRED row was not read as differing")
+    if not port_tables(port_text)[0]:
+        failures.append(f"{PORT_REL}: no REQUIRED row was read")
 
     for f in failures:
         print(f"hook-default-region: SELFTEST FAIL -- {f}", file=sys.stderr)

@@ -19,7 +19,8 @@ use wz_session_core::link::LinkRoom;
 #[cfg(feature = "alloc")]
 use wz_session_core::link::LinkSubject;
 use wz_session_core::link::{
-    BoxedLinkDriver, LinkEnds, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent, TxSlot,
+    BoxedLinkDriver, LinkEnds, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent,
+    TxQueueShape, TxSlot,
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
@@ -422,6 +423,17 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn link_rx_capacity(&self) -> usize {
         on_flow!(self, flow => flow.link_rx_capacity())
+    }
+
+    // A stream is told the most one frame of the session's batch takes; a datagram socket takes a
+    // datagram whole and keeps no mark, and a link the set adds answers for itself.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    fn shape_tx_queue(&self, shape: TxQueueShape) {
+        match self {
+            LinkBody::Datagram(_) => {}
+            LinkBody::Stream(flow) => flow.shape_tx_queue(shape),
+            LinkBody::Added(link) => link.shape_tx_queue(shape),
+        }
     }
 
     // A stream link may carry its best-effort frames apart (`StreamSocket::apart_mtu`); a

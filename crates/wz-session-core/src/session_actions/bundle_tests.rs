@@ -1866,6 +1866,40 @@ mod egress_gate {
         }
     }
 
+    /// A link-state list sent from its bytes (`SessionLinkActions::send_linkstate_list`) is asked
+    /// of the gate once, as an OAM, which names no key. Refused, it is consumed with nothing
+    /// written, as the owned OAM the gate refuses is; admitted, it is written. Turned red by a
+    /// send from the bytes that asks no gate (the refused list is written), asks it as another
+    /// kind, or answers the refusal as an error.
+    #[cfg(feature = "codec-linkstate")]
+    #[test]
+    fn a_list_sent_from_its_bytes_is_asked_of_the_gate_as_an_oam() {
+        /// A list of one entry, `options=0 / psid=1 / sn=0 / links_len=0`.
+        const LIST: [u8; 5] = [0x01, 0x00, 0x01, 0x00, 0x00];
+
+        let (actions, link) = established_bundle();
+        let asked = Asked::default();
+        // This gate refuses what it is handed no literal key of, which an OAM never is.
+        actions.set_egress_gate(Some(gate(&asked)));
+        assert_eq!(actions.send_linkstate_list(&LIST, true), Ok(()));
+        #[cfg(feature = "transport-batching")]
+        assert_eq!(actions.batch_flush(), Ok(()));
+        assert_eq!(written(&link), 0, "the refused list is not written");
+        assert_eq!(
+            asked_of(&asked),
+            [(JudgedKind::Oam, None)],
+            "asked once, as an OAM"
+        );
+
+        actions.set_egress_gate(Some(Box::new(
+            |_: &JudgedFacts<'_>, _: &Actions, _: EgressAsk| EgressVerdict::Admit,
+        )));
+        assert_eq!(actions.send_linkstate_list(&LIST, true), Ok(()));
+        #[cfg(feature = "transport-batching")]
+        assert_eq!(actions.batch_flush(), Ok(()));
+        assert_ne!(written(&link), 0, "CONTROL: the admitted list is written");
+    }
+
     /// A key named by an id the link declared while the gate judged it is handed as the literal
     /// it was declared for, and one named by an id the link never declared is handed unresolved
     /// and refused, as upstream's egress refuses a key its face's mappings do not hold; a
@@ -2158,6 +2192,87 @@ mod egress_gate {
         assert_eq!(written(&link), before, "a second message is refused");
     }
 
+    /// A Push its sender asks the link's room for is judged as the gate answers it, asked as the
+    /// sender names: kept where the gate admits it, `None` where it refuses it, and a Push offered
+    /// again (`EgressAsk::Qos`) not asked whether it leaves. The CONTROL is the same Push on the
+    /// link before it has a gate, kept and asked nothing. Turned red by a judgement that asks the
+    /// gate whole whatever its caller names, or that keeps a Push the gate refused
+    /// (`SessionLinkActions::egress_judged_for_room`).
+    #[test]
+    fn a_push_judged_for_its_room_is_what_the_gate_leaves_of_it() {
+        let (actions, _link) = established_bundle();
+        let owned = || {
+            NetworkMessage::Push(Box::new(
+                crate::push_build::build_push_literal("lab/a", b"value").expect("a push"),
+            ))
+        };
+        let judged = |ask: EgressAsk| {
+            actions
+                .egress_judged_for_room(owned(), true, true, Priority::DEFAULT, ask)
+                .map(|kept| kept.map(|(_, express, priority)| (express, priority)))
+        };
+        let kept = Ok(Some((true, Priority::DEFAULT)));
+        assert_eq!(judged(EgressAsk::Admission), kept, "CONTROL: no gate");
+
+        let asked_whole = Arc::new(AtomicUsize::new(0));
+        actions.set_egress_gate(Some(one_message(&asked_whole)));
+        assert_eq!(judged(EgressAsk::Admission), kept, "the first message");
+        assert_eq!(judged(EgressAsk::Qos), kept, "offered again");
+        assert_eq!(asked_whole.load(Ordering::SeqCst), 1, "asked whole once");
+        assert_eq!(
+            judged(EgressAsk::Admission),
+            Ok(None),
+            "a second message is refused"
+        );
+    }
+
+    /// A Push judged for its room and sent under the room it then takes
+    /// (`SessionLinkActions::send_network_message_reserved_chain`) is written, and the gate is
+    /// asked of it once, as a Push of its literal, by the judgement and never by the send. The
+    /// CONTROL is the judgement, which writes nothing. Turned red by a reserved send that asks the
+    /// gate again, or by a judgement that hands the gate another kind or key.
+    #[test]
+    fn a_push_sent_under_the_room_of_its_judgement_asks_the_gate_nothing_more() {
+        let (actions, link) = established_bundle();
+        let asked = Asked::default();
+        actions.set_egress_gate(Some(gate(&asked)));
+        let push = crate::push_build::build_push_literal("lab/open/a", b"value").expect("a push");
+        let (msg, express, priority) = actions
+            .egress_judged_for_room(
+                NetworkMessage::Push(Box::new(push)),
+                true,
+                true,
+                Priority::DEFAULT,
+                EgressAsk::Admission,
+            )
+            .expect("a publication's judgement tells its sender nothing")
+            .expect("the gate admits it");
+        assert_eq!(
+            asked_of(&asked),
+            [(
+                JudgedKind::Push(DataArm::Put),
+                Some(String::from("lab/open/a"))
+            )],
+            "asked once, as a Push of its literal"
+        );
+        assert_eq!(written(&link), 0, "CONTROL: a judgement writes nothing");
+        assert_eq!(
+            actions.send_network_message_reserved_chain(
+                msg,
+                true,
+                express,
+                priority,
+                crate::link::RoomPermit::trivial()
+            ),
+            Ok(())
+        );
+        assert_ne!(written(&link), 0, "the Push is written under its room");
+        assert!(
+            asked_of(&asked).is_empty(),
+            "the reserved send asks the gate nothing"
+        );
+    }
+
     /// A gate that gives what it admits a QoS of its own (`EgressVerdict::AdmitWith`) has each
     /// send write the message as the same send of a message that carried that QoS would.
     #[cfg(wz_egress_qos)]
@@ -2307,6 +2422,73 @@ mod egress_gate {
                     "CONTROL {name}: one admitted as it is is written otherwise"
                 );
             }
+        }
+
+        /// A put judged for its room (`egress_judged_for_room`) and sent under room taken for
+        /// what the judgement handed back.
+        fn judged_put(actions: &Actions, qos: Option<QosLevel>) {
+            let send = sent_as(qos);
+            let (msg, express, priority) = actions
+                .egress_judged_for_room(
+                    owned(qos),
+                    true,
+                    send.express,
+                    send.priority,
+                    EgressAsk::Admission,
+                )
+                .expect("a publication's judgement tells its sender nothing")
+                .expect("the gate admits it");
+            assert_eq!(
+                actions.send_network_message_reserved_chain(
+                    msg,
+                    true,
+                    express,
+                    priority,
+                    crate::link::RoomPermit::trivial()
+                ),
+                Ok(())
+            );
+        }
+
+        /// A message judged for its room under a gate that gives it `GIVEN` is handed back with
+        /// that QoS's flag and band, and the send under its room writes the frames the same send
+        /// of a message carrying `GIVEN` writes under no gate. The CONTROL is the judgement of a
+        /// gate that admits it as it is, written otherwise. Turned red by a judgement that hands
+        /// the message back with the QoS, the flag or the band it came with.
+        #[test]
+        fn a_message_judged_for_its_room_carries_the_qos_the_gate_gives() {
+            let (actions, _link) = established_bundle();
+            actions.set_egress_gate(Some(Box::new(
+                |_: &JudgedFacts<'_>, _: &Actions, _: EgressAsk| EgressVerdict::AdmitWith(GIVEN),
+            )));
+            let (_, express, priority) = actions
+                .egress_judged_for_room(
+                    owned(None),
+                    true,
+                    false,
+                    Priority::DEFAULT,
+                    EgressAsk::Admission,
+                )
+                .expect("a publication's judgement tells its sender nothing")
+                .expect("the gate admits it");
+            assert_eq!(
+                (express, priority),
+                (GIVEN.is_express(), GIVEN.priority()),
+                "the flag and the band of the QoS the gate gives"
+            );
+
+            let given = frames(Some(EgressVerdict::AdmitWith(GIVEN)), judged_put, None);
+            assert!(!given.is_empty(), "the message is written");
+            assert_eq!(
+                given,
+                frames(None, judged_put, Some(GIVEN)),
+                "as one that carried the QoS"
+            );
+            assert_ne!(
+                given,
+                frames(Some(EgressVerdict::Admit), judged_put, None),
+                "CONTROL: one admitted as it is is written otherwise"
+            );
         }
     }
 }
@@ -3519,11 +3701,12 @@ mod heap_past_the_budget {
     }
 }
 
-/// A chain of fragments its link cuts, on a queue that does not credit its fragments (the
-/// `tx-fragment-credit` policy off, or a build without it): nothing more of the chain leaves, as
-/// zenoh-pico's chain ends at the fragment whose write failed, and the next frame of the conduit
-/// carries the sequence number of the fragment that did not leave, so the reliable ring has no
-/// gap. Under the policy the cut chain ends with its stop fragment.
+/// A chain of fragments its link cuts once its first fragment left: where the build carries the
+/// stop fragment (`tx-fragment-credit`) the chain ends with it, whatever the queue's policy, as
+/// zenoh's queue ends every chain it cuts; a build without it ends the chain at the fragment that
+/// did not leave, as zenoh-pico's does. A fragment no slot is lent for is not sent, nor is a stop
+/// in its place, and the next frame of the conduit carries its sequence number, so the reliable
+/// ring has no gap.
 #[cfg(all(
     feature = "tx-lend-only",
     feature = "codec-push",
@@ -3688,11 +3871,12 @@ mod chain_cut_without_a_stop_fragment {
         budget.saturating_mul(2)
     }
 
-    /// A chain whose link has no room after its first fragment ends there: the put is the
-    /// congestion drop a droppable message is, nothing follows the first fragment, and the next
-    /// frame carries the sequence number the second fragment would have had. Turned red by a stop
-    /// fragment written on this queue (a frame between the two), or by the cut fragment's number
+    /// In a build without the stop fragment, a chain whose link has no room after its first
+    /// fragment ends there: the put is the congestion drop a droppable message is, nothing follows
+    /// the first fragment, and the next frame carries the sequence number the second fragment
+    /// would have had. Turned red by a frame between the two, or by the cut fragment's number
     /// spent (the next frame on SN 2).
+    #[cfg(not(feature = "tx-fragment-credit"))]
     #[test]
     fn a_chain_cut_for_room_ends_where_it_was_cut() {
         let link = CuttingLink::new(1, usize::MAX);
@@ -3720,37 +3904,39 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
-    /// The same cut on a queue that credits its fragments ends the chain with its stop fragment,
-    /// on the number the cut fragment would have had, and the next frame takes the number after
-    /// it. Turned red by the stop fragment written whatever the queue says (the test above), or
-    /// by a queue that credits its fragments writing none (two frames held after the cut).
+    /// The same cut ends the chain with its stop fragment on a queue that credits its fragments
+    /// and on one that does not, on the number the cut fragment would have had, and the next
+    /// frame takes the number after it. Turned red by a stop fragment owed only under the credit
+    /// policy (one frame held after the cut, on the queue that does not credit).
     #[cfg(feature = "tx-fragment-credit")]
     #[test]
-    fn a_chain_cut_under_the_credit_ends_with_its_stop_fragment() {
-        let link = CuttingLink::new(1, usize::MAX);
-        let actions = session_crediting(&link, true);
-        let long = chain_len(&actions);
-        assert_eq!(
-            put(&actions, long),
-            Some(Ok(())),
-            "a droppable chain cut for room is dropped, not refused"
-        );
-        assert_eq!(
-            link.held(),
-            2,
-            "the first fragment and the stop fragment left"
-        );
-        link.free();
-        assert_eq!(put(&actions, 1), Some(Ok(())));
-        let sent = link.sent.lock().expect("the sends");
-        assert_eq!(sent.len(), 3);
-        // The second byte of a frame or a fragment is its SN while it is below 128.
-        assert_eq!(sent[0][1], 0, "the first fragment carries SN 0");
-        assert_eq!(
-            sent[1][1], 1,
-            "the stop fragment carries the cut fragment's SN"
-        );
-        assert_eq!(sent[2][1], 2, "the next frame carries the SN after it");
+    fn a_chain_cut_for_room_ends_with_its_stop_fragment_whatever_the_credit() {
+        for credits in [false, true] {
+            let link = CuttingLink::new(1, usize::MAX);
+            let actions = session_crediting(&link, credits);
+            let long = chain_len(&actions);
+            assert_eq!(
+                put(&actions, long),
+                Some(Ok(())),
+                "a droppable chain cut for room is dropped, not refused"
+            );
+            assert_eq!(
+                link.held(),
+                2,
+                "the first fragment and the stop fragment left (credits {credits})"
+            );
+            link.free();
+            assert_eq!(put(&actions, 1), Some(Ok(())));
+            let sent = link.sent.lock().expect("the sends");
+            assert_eq!(sent.len(), 3);
+            // The second byte of a frame or a fragment is its SN while it is below 128.
+            assert_eq!(sent[0][1], 0, "the first fragment carries SN 0");
+            assert_eq!(
+                sent[1][1], 1,
+                "the stop fragment carries the cut fragment's SN"
+            );
+            assert_eq!(sent[2][1], 2, "the next frame carries the SN after it");
+        }
     }
 
     /// A spent fragment budget refuses a chain on a queue that credits its fragments, before any
@@ -3785,8 +3971,8 @@ mod chain_cut_without_a_stop_fragment {
     /// A chain whose link lends no slot for its second fragment ends there: the put is refused
     /// for want of a slot, nothing follows the first fragment, and the number the second fragment
     /// took is not taken, so the next frame carries it. Turned red by a chain that mints a
-    /// fragment's number before its slot is lent (the next frame on SN 2), or by a stop fragment
-    /// written on this queue.
+    /// fragment's number before its slot is lent, or a stop no slot was lent for that takes one
+    /// (the next frame on SN 2), or by a stop fragment written with no slot.
     #[test]
     fn a_chain_cut_for_want_of_a_slot_gives_the_cut_fragments_number_back() {
         let link = CuttingLink::new(usize::MAX, 1);
@@ -3846,6 +4032,80 @@ mod chain_cut_without_a_stop_fragment {
         assert_eq!(
             sent[1][1], 1,
             "the next frame carries the cut fragment's SN"
+        );
+    }
+
+    /// A droppable chain its link cuts once its first fragment left does not cost the peer the
+    /// next chain, with a frame between the two: the peer's receive judges whether a fragment
+    /// follows the partial message it holds against the last `Frame` or `Fragment` its channel's
+    /// gate admitted, as zenoh-pico does, so the next chain's first fragment follows the frame and
+    /// its start marker ends the partial message. Turned red by a receive that judges a fragment
+    /// against the last fragment it read alone, which drops the next chain with the partial one.
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_cut_chain_leaves_its_peer_the_next_chain_whole() {
+        use crate::driver_loop::IterationEvent;
+        use crate::face_rejoin::FaceRejoin;
+
+        /// The longest message the peer's buffers take, past the two batches of a chain.
+        const CAP: usize = 1 << 13;
+
+        let link = CuttingLink::new(usize::MAX, 1);
+        let actions = session(&link);
+        let long = chain_len(&actions);
+        assert_eq!(
+            put(&actions, long),
+            Some(Err(SendWireError::LinkRefused(LinkDropCause::NoTxSlot))),
+            "CONTROL: the chain is cut after its first fragment"
+        );
+        link.free();
+        assert_eq!(put(&actions, 1), Some(Ok(())), "a frame between the chains");
+        assert_eq!(
+            put(&actions, long),
+            Some(Ok(())),
+            "the next chain leaves whole"
+        );
+
+        // The peer rejoins its fragments in its face's own buffers, its chains read under the
+        // start and drop markers.
+        let peer = session(&CuttingLink::new(usize::MAX, usize::MAX));
+        peer.core
+            .peer
+            .read_chains_at(crate::extpatch::CURRENT_PATCH);
+        assert!(
+            long < CAP && long <= peer.params.link_rx.max_message_size,
+            "CONTROL: a chain fits the peer's buffers and its bound"
+        );
+        let mut engine =
+            crate::drive::new_session_engine::<PlainRuntime, StillClock>(&peer, super::NoEntropy);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        let cells = crate::byte_cells::HeapByteCells::try_new(CAP, 2).expect("the peer's buffers");
+        let mut face = FaceRejoin::<2, CAP, crate::chain_staging::OwnStaging<2, CAP>>::new(
+            crate::chain_staging::OwnStaging::over(&cells, 2),
+        );
+        let mut reader = crate::drive::DatagramReader::new();
+        let mut records = 0usize;
+        let mut closed = false;
+        for unit in link.sent.lock().expect("the sends").iter() {
+            let path = crate::drive::dispatch_datagram_rejoining_in(
+                crate::drive::LentDatagram::bytes(unit),
+                &*peer,
+                &mut engine,
+                &mut reader,
+                &mut face,
+                0,
+                &mut |event: IterationEvent<'_, '_>| {
+                    if matches!(event, IterationEvent::InPlace(_)) {
+                        records += 1;
+                    }
+                },
+            );
+            closed |= path == crate::drive::DatagramPath::FragmentClosed;
+        }
+        assert!(!closed, "CONTROL: the peer has a buffer for each chain");
+        assert_eq!(
+            records, 2,
+            "the peer reads the frame's put and the second chain's, rejoined whole"
         );
     }
 
@@ -5552,6 +5812,64 @@ mod facts_lock {
             KeyWire::Declared,
             "CONTROL: a router is told the declared form, so the role was read"
         );
+    }
+
+    /// On a link of the `shared` form to a peer that is no router, a key the dictionary holds is
+    /// neither declared nor retracted on the wire; a key outside it is both, the CONTROL that the
+    /// link writes declarations at all; and a router is declared and retracted the dictionary's
+    /// key too. Turned red by a declaration or a retraction of a dictionary key written to a peer
+    /// that holds the dictionary, by one withheld from a router, or by a withheld declaration the
+    /// session no longer resolves by its id.
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "declare-keyexpr",
+        feature = "declare-undeclare"
+    ))]
+    #[test]
+    fn a_shared_link_declares_and_retracts_no_key_of_the_dictionary() {
+        use crate::policy::KeyWireForm;
+        use crate::shared_key_ids::{KeyIds, LinkKeys};
+        use core::sync::atomic::Ordering;
+        let ids = alloc::sync::Arc::new(KeyIds::new([(40, "lab/rig")]).expect("valid"));
+        let (actions, link) = bundle();
+        actions.enter_established();
+        actions.install_link_keys(LinkKeys::new(Some(ids.clone()), KeyWireForm::Shared, 1));
+        let written = || link.written.load(Ordering::SeqCst);
+
+        let before = written();
+        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
+        assert_eq!(actions.resend_declare_keyexpr(3, "lab/rig"), Ok(()));
+        assert_eq!(written(), before, "the dictionary's key is not declared");
+        assert_eq!(actions.send_declare_keyexpr(4, "lab/mark"), Ok(()));
+        assert!(written() > before, "CONTROL: a key outside it is declared");
+
+        assert_eq!(
+            actions.resolve_outbound_mapping(3).as_deref(),
+            Some("lab/rig"),
+            "only the frame is withheld: the session resolves its declaration by its id"
+        );
+
+        let before = written();
+        actions.send_undeclare_kexpr(3);
+        assert_eq!(written(), before, "nor retracted");
+        assert_eq!(actions.resolve_outbound_mapping(3), None, "and forgets it");
+        actions.send_undeclare_kexpr(4);
+        assert!(written() > before, "CONTROL: a key outside it is retracted");
+
+        let (actions, link) = bundle();
+        actions.enter_established();
+        actions.install_link_keys(LinkKeys::new(Some(ids), KeyWireForm::Shared, 1));
+        actions.fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Router.to_wire()));
+        let written = || link.written.load(Ordering::SeqCst);
+        let before = written();
+        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
+        assert!(
+            written() > before,
+            "a router is declared the dictionary's key"
+        );
+        let before = written();
+        actions.send_undeclare_kexpr(3);
+        assert!(written() > before, "and told it went");
     }
 }
 
@@ -7430,6 +7748,39 @@ mod unicast_transport {
             "a reopen clears it"
         );
     }
+
+    /// A transport closed whole is told so from then on, apart from the cause of its link, and a
+    /// reopen clears it: what a face's departure tells a watcher of which end it came to. Turned
+    /// red by a fact a note leaves unset, or one a reopen leaves for the next link.
+    #[cfg(feature = "transport-closed-whole")]
+    #[test]
+    fn a_transport_closed_whole_is_told_until_a_reopen() {
+        use crate::link::{LinkCause, LinkCauseKind};
+
+        let (actions, _link) = bundle();
+        assert!(!actions.closed_whole(), "CONTROL: a transport that stands");
+        actions.note_end_cause(LinkCause::new(LinkCauseKind::ClosedByPeer, 0));
+        assert!(
+            !actions.closed_whole(),
+            "a cause alone closes nothing whole"
+        );
+        actions.note_closed_whole();
+        assert!(actions.closed_whole());
+        actions.reset_for_reopen();
+        #[cfg(feature = "session-reconnect")]
+        assert!(!actions.closed_whole(), "a reopen clears it");
+    }
+
+    /// A build that does not tell a transport closed whole from one lost with its link keeps no
+    /// such fact: a note leaves the transport told as lost with its link. Turned red by a build
+    /// that keeps the fact where no ABI of its reads it.
+    #[cfg(not(feature = "transport-closed-whole"))]
+    #[test]
+    fn a_build_that_tells_no_close_whole_keeps_none() {
+        let (actions, _link) = bundle();
+        actions.note_closed_whole();
+        assert!(!actions.closed_whole());
+    }
 }
 
 // A group's transmit state over a runtime of this crate's own: what its one link is handed, and
@@ -8371,10 +8722,14 @@ mod room_ask {
     use crate::send_wire_error::SendWireError;
     use crate::session_actions::{RoomAsk, SessionLinkActions};
 
-    /// A link that has room while `room` is set and none otherwise, notes the wait each ask for
-    /// room was made with, lends its one slot to every ask, and keeps each frame sent.
+    /// A link that has room while `room` is set or it took fewer than `free_frames` frames, and
+    /// none otherwise but for an ask that may wait where `frees_on_wait` is set, which finds the
+    /// room that came meanwhile; it notes the wait each ask for room was made with, lends its one
+    /// slot to every ask, and keeps each frame sent.
     struct RoomLink {
         room: AtomicBool,
+        free_frames: usize,
+        frees_on_wait: bool,
         asked: Mutex<Vec<u64>>,
         slot: Mutex<Vec<u8>>,
         sent: Mutex<Vec<Vec<u8>>>,
@@ -8384,6 +8739,22 @@ mod room_ask {
         fn new(room: bool) -> Arc<Self> {
             Arc::new(Self {
                 room: AtomicBool::new(room),
+                free_frames: 0,
+                frees_on_wait: false,
+                asked: Mutex::new(Vec::new()),
+                slot: Mutex::new(alloc::vec![0; 8192]),
+                sent: Mutex::new(Vec::new()),
+            })
+        }
+
+        /// A link with room until it took its first frame, and after it, where `frees_on_wait`,
+        /// for each ask that may wait.
+        #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+        fn first_only(frees_on_wait: bool) -> Arc<Self> {
+            Arc::new(Self {
+                room: AtomicBool::new(false),
+                free_frames: 1,
+                frees_on_wait,
                 asked: Mutex::new(Vec::new()),
                 slot: Mutex::new(alloc::vec![0; 8192]),
                 sent: Mutex::new(Vec::new()),
@@ -8424,8 +8795,14 @@ mod room_ask {
             wait: RoomWait,
         ) -> RoomAnswer {
             self.asked.lock().expect("the asks").push(wait.wait_us());
-            if self.room.load(Ordering::SeqCst) {
+            let free_frame = self.sent.lock().expect("the sends").len() < self.free_frames;
+            if self.room.load(Ordering::SeqCst) || free_frame {
                 RoomAnswer::at_once(LinkRoom::Free)
+            } else if self.frees_on_wait && wait.wait_us() > 0 {
+                RoomAnswer {
+                    room: LinkRoom::Free,
+                    waited_us: 1,
+                }
             } else {
                 RoomAnswer {
                     room: LinkRoom::Congested,
@@ -8615,6 +8992,321 @@ mod room_ask {
             link.asked().iter().any(|wait| *wait > 0),
             "as a send that waits: {:?}",
             link.asked()
+        );
+    }
+
+    /// A blocking put long enough to be a chain, on a session that tries and names no sender:
+    /// every fragment's room is asked with no wait, so a link with no room for the fragment past
+    /// its first, though room would come within the put's wait, cuts the chain there, with its
+    /// stop fragment where the build has one; the put is refused as the probe's want of room
+    /// (`NoRoom`), left to its owner, and nothing is closed: the owner's own wait bounds it, as a
+    /// router closes a face whose held message outlived `wait_before_close`. The CONTROL is the
+    /// same put sent once its owner spent the wait (`RoomAsk::Spent`): the cut is the message's
+    /// expiry, which closes the transport as upstream's does. Turned red by a probe's chain that
+    /// asks for its next fragment with a wait, or a probe's cut chain settled as an expiry. A
+    /// put's own congestion control is read where its QoS is (`pubsub-qos`).
+    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[test]
+    fn a_blocking_chain_a_probe_begins_is_cut_without_a_wait_and_left_to_its_owner() {
+        assert_eq!(
+            crate::tx_deadline::TxExpiry::of(&params().tx_queue),
+            crate::tx_deadline::TxExpiry::Closing,
+            "CONTROL: the session's expiry is upstream's"
+        );
+        let blocking = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        );
+        let stop = usize::from(cfg!(feature = "tx-fragment-credit"));
+        for ask in [RoomAsk::Tries, RoomAsk::Spent] {
+            let link = RoomLink::first_only(true);
+            let actions = session(&link);
+            actions.set_room_ask(ask);
+            let (budget, _) = actions
+                .negotiated_tx_limits_for(Reliability::Reliable)
+                .expect("the limits are settled at establishment");
+            let sent = actions.send_plain_put_qos(
+                key(),
+                &alloc::vec![0x5a; budget + 16],
+                Some(blocking),
+                SEND,
+            );
+            let asked = link.asked();
+            assert!(
+                asked.len() > 1 && asked.iter().all(|wait| *wait == 0),
+                "every room asked with no wait ({ask:?}): {asked:?}"
+            );
+            assert_eq!(
+                link.sent().len(),
+                1 + stop,
+                "the first fragment, then its stop where the build has one ({ask:?})"
+            );
+            if ask == RoomAsk::Tries {
+                assert_eq!(sent, Some(Err(SendWireError::NoRoom)));
+                assert!(actions.take_room_refused(), "left to the owner");
+                assert!(!actions.congestion_close_ordered(), "nothing closed");
+            } else {
+                assert_eq!(sent, Some(Ok(())), "CONTROL");
+                assert!(!actions.take_room_refused(), "CONTROL: not the owner's");
+                assert!(
+                    actions.congestion_close_ordered(),
+                    "CONTROL: the spent wait's expiry closes the transport"
+                );
+            }
+        }
+    }
+
+    /// A blocking put long enough to be a chain, on a session that tries and names its sender:
+    /// the fragment past its first that finds no room has the chain kept for that sender, the
+    /// put refused as the probe's want of room (`NoRoom`) with nothing closed, and another
+    /// sender refused for room while it is kept. When the sender comes back the chain goes on:
+    /// with room, its next fragment leaves at the number the first left it; past its wait with
+    /// none, the chain is cut, the message's expiry, which closes the transport as upstream's
+    /// does. The CONTROL is the same put with no sender named, cut at once (the test above).
+    /// Turned red by a chain cut while its sender may still come back
+    /// (`PushDeadline::keeps_chain`), a kept chain another sender writes behind, or a sender's
+    /// return that begins the chain again.
+    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[test]
+    fn a_blocking_chain_of_a_named_sender_is_kept_until_it_comes_back() {
+        let blocking = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        );
+        for room_comes in [true, false] {
+            let link = RoomLink::first_only(false);
+            let actions = session(&link);
+            actions.set_room_ask(RoomAsk::Tries);
+            assert_eq!(actions.set_chain_sender(7), 0, "a session names no sender");
+            let (budget, _) = actions
+                .negotiated_tx_limits_for(Reliability::Reliable)
+                .expect("the limits are settled at establishment");
+            let payload = alloc::vec![0x5a; budget + 16];
+            assert_eq!(
+                actions.send_plain_put_qos(key(), &payload, Some(blocking), SEND),
+                Some(Err(SendWireError::NoRoom)),
+                "kept: the probe's want of room (room comes {room_comes})"
+            );
+            assert!(actions.take_room_refused(), "the put is its sender's again");
+            assert_eq!(link.sent().len(), 1, "the first fragment alone");
+            assert!(
+                link.asked().iter().all(|wait| *wait == 0),
+                "no ask waited: {:?}",
+                link.asked()
+            );
+            assert!(!actions.congestion_close_ordered(), "nothing closed");
+
+            assert_eq!(actions.set_chain_sender(8), 7);
+            assert_eq!(
+                put(&actions, 8),
+                Some(Err(SendWireError::NoRoom)),
+                "another sender is refused for room behind the kept chain"
+            );
+            assert_eq!(link.sent().len(), 1, "and writes nothing");
+            actions.set_chain_sender(7);
+
+            if room_comes {
+                link.free();
+                assert_eq!(
+                    actions.send_plain_put_qos(key(), &payload, Some(blocking), SEND),
+                    Some(Ok(()))
+                );
+                let sent = link.sent();
+                assert_eq!(
+                    sent.len(),
+                    2,
+                    "the rest of the chain, not a chain begun again"
+                );
+                // The second byte of a fragment is its SN while it is below 128.
+                assert_eq!(sent[1][1], 1, "at the number the first fragment left it");
+                assert!(!actions.congestion_close_ordered(), "nothing closed");
+            } else {
+                actions.set_room_ask(RoomAsk::Spent);
+                assert_eq!(
+                    actions.send_plain_put_qos(key(), &payload, Some(blocking), SEND),
+                    Some(Ok(())),
+                    "an expiry that closes the transport answers the put as sent"
+                );
+                let stop = usize::from(cfg!(feature = "tx-fragment-credit"));
+                assert_eq!(
+                    link.sent().len(),
+                    1 + stop,
+                    "nothing more of the chain, then its stop where the build has one"
+                );
+                assert!(
+                    actions.congestion_close_ordered(),
+                    "the expiry closes the transport"
+                );
+            }
+        }
+    }
+
+    /// A put that may be dropped, long enough to be a chain, on a session that tries, names its
+    /// sender and drops nothing for room (`set_drops_for_room(false)`), is sent as a blocking one:
+    /// the fragment past its first that finds no room has the chain kept for that sender and the
+    /// put refused for want of room with nothing closed, and the same put once there is room goes
+    /// on with the chain at the number the first fragment left it. The CONTROL is the same on a
+    /// session that drops for room, as one starts, whose chain is not kept: the put made again
+    /// once there is room sends it from its first fragment. Turned red by a dispatch that reads
+    /// the message's own droppability past the session's word, which cuts the chain, or drops it
+    /// and answers it sent.
+    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[test]
+    fn a_droppable_chain_of_a_session_that_drops_nothing_is_kept_for_its_sender() {
+        let droppable = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Drop,
+            false,
+        );
+        for drops in [false, true] {
+            let link = RoomLink::first_only(false);
+            let actions = session(&link);
+            actions.set_room_ask(RoomAsk::Tries);
+            actions.set_chain_sender(7);
+            assert!(
+                actions.set_drops_for_room(drops),
+                "a session drops for room"
+            );
+            let (budget, _) = actions
+                .negotiated_tx_limits_for(Reliability::Reliable)
+                .expect("the limits are settled at establishment");
+            let payload = alloc::vec![0x5a; budget + 16];
+            let first = actions.send_plain_put_qos(key(), &payload, Some(droppable), SEND);
+            if !drops {
+                assert_eq!(
+                    first,
+                    Some(Err(SendWireError::NoRoom)),
+                    "kept: the probe's want of room"
+                );
+                assert!(actions.take_room_refused(), "the put is its sender's again");
+                assert_eq!(link.sent().len(), 1, "the first fragment alone");
+                assert!(!actions.congestion_close_ordered(), "nothing closed");
+            }
+            let before = link.sent().len();
+            link.free();
+            assert_eq!(
+                actions.send_plain_put_qos(key(), &payload, Some(droppable), SEND),
+                Some(Ok(()))
+            );
+            let sent = link.sent();
+            if drops {
+                assert_eq!(
+                    sent.len(),
+                    before + 2,
+                    "CONTROL: a session that drops for room keeps no chain, and the put made \
+                     again is a chain of its own"
+                );
+            } else {
+                assert_eq!(
+                    sent.len(),
+                    2,
+                    "the rest of the chain, not a chain begun again"
+                );
+                // The second byte of a fragment is its SN while it is below 128.
+                assert_eq!(sent[1][1], 1, "at the number the first fragment left it");
+                assert!(!actions.congestion_close_ordered(), "nothing closed");
+            }
+        }
+    }
+
+    /// A put long enough to be a chain, on a session that tries, names its sender and drops
+    /// nothing for room, whose link has no room for its first fragment, is refused for want of
+    /// room with nothing of it sent and nothing kept, BLOCK and DROP alike: zenoh-pico refuses a
+    /// message before its first fragment and never after it
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_Z_INFO("Dropping zenoh message because of congestion control");`).
+    /// The same put once there is room is a chain from its first fragment, at the first number.
+    /// The chain begun and cut past its first fragment is the case above. Turned red by a refused
+    /// chain that left a fragment, or one that took a number it did not send.
+    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[test]
+    fn a_chain_with_no_room_for_its_first_fragment_is_refused_whole() {
+        for congestion in [
+            crate::qos::CongestionControl::Block,
+            crate::qos::CongestionControl::Drop,
+        ] {
+            let qos = crate::sample::QosLevel::from_parts(Priority::DEFAULT, congestion, false);
+            let link = RoomLink::new(false);
+            let actions = session(&link);
+            actions.set_room_ask(RoomAsk::Tries);
+            actions.set_chain_sender(7);
+            actions.set_drops_for_room(false);
+            let (budget, _) = actions
+                .negotiated_tx_limits_for(Reliability::Reliable)
+                .expect("the limits are settled at establishment");
+            let payload = alloc::vec![0x5a; budget + 16];
+            assert_eq!(
+                actions.send_plain_put_qos(key(), &payload, Some(qos), SEND),
+                Some(Err(SendWireError::NoRoom)),
+                "refused for want of room ({congestion:?})"
+            );
+            assert!(actions.take_room_refused(), "the put is its sender's again");
+            assert!(
+                link.sent().is_empty(),
+                "nothing of it sent ({congestion:?})"
+            );
+            assert!(!actions.congestion_close_ordered(), "nothing closed");
+            link.free();
+            assert_eq!(
+                actions.send_plain_put_qos(key(), &payload, Some(qos), SEND),
+                Some(Ok(()))
+            );
+            let sent = link.sent();
+            assert_eq!(sent.len(), 2, "the whole chain ({congestion:?})");
+            // The second byte of a fragment is its SN while it is below 128.
+            assert_eq!(
+                sent[0][1], 0,
+                "from the first number: none was taken before"
+            );
+        }
+    }
+
+    /// The session tells whether it keeps a chain for a sender (`keeps_chain_for`): for the
+    /// sender whose chain's fragment past its first found no room, and for no other sender, nor
+    /// for the name of none; and for none once that sender came back and the chain left whole.
+    /// CONTROL: before the put, nothing is kept for the sender. What a sender that stands back
+    /// for another's wait reads, so the chain it is kept is not held behind a send that waits on
+    /// that chain. Turned red by an answer read off another sender's chain, or one that outlives
+    /// the chain.
+    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[test]
+    fn a_kept_chain_is_told_for_its_sender_alone_and_until_it_leaves() {
+        let blocking = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        );
+        let link = RoomLink::first_only(false);
+        let actions = session(&link);
+        actions.set_room_ask(RoomAsk::Tries);
+        actions.set_chain_sender(7);
+        assert!(
+            !actions.keeps_chain_for(7),
+            "CONTROL: nothing is kept before the put"
+        );
+        let (budget, _) = actions
+            .negotiated_tx_limits_for(Reliability::Reliable)
+            .expect("the limits are settled at establishment");
+        let payload = alloc::vec![0x5a; budget + 16];
+        assert_eq!(
+            actions.send_plain_put_qos(key(), &payload, Some(blocking), SEND),
+            Some(Err(SendWireError::NoRoom)),
+            "CONTROL: the chain is kept for its sender"
+        );
+        assert!(actions.take_room_refused());
+        assert!(actions.keeps_chain_for(7), "kept for its sender");
+        assert!(!actions.keeps_chain_for(8), "and for no other sender");
+        assert!(!actions.keeps_chain_for(0), "nor for the name of none");
+        link.free();
+        assert_eq!(
+            actions.send_plain_put_qos(key(), &payload, Some(blocking), SEND),
+            Some(Ok(()))
+        );
+        assert_eq!(link.sent().len(), 2, "CONTROL: the rest of the chain left");
+        assert!(
+            !actions.keeps_chain_for(7),
+            "nothing is kept once the chain left whole"
         );
     }
 
@@ -9424,6 +10116,51 @@ mod link_place {
         assert_eq!(link.as_bytes(), [alloc::vec![1, 2, 3, 4]]);
     }
 
+    /// A frame's room replaces the one before it, whose slot goes back as it is replaced, and a
+    /// claim takes the room whole: the slot lent with it is the claim's, and the wire is left
+    /// holding nothing to give back, so the next claim is lent no slot of that room and the wire's
+    /// end gives nothing back. Turned red by a replaced room kept past its replacement, or a claim
+    /// that leaves the room's slot with the wire, which its end would give back as well as send.
+    #[cfg(feature = "transport-tx-lend")]
+    #[test]
+    fn a_frames_room_replaces_the_last_and_its_claim_takes_it_whole() {
+        use crate::send_place::PlaceWire;
+        let link = Lender::new(64, true);
+        let group = group(&link);
+        let route = group.route();
+        {
+            let wire = LinkWire::new(&route);
+            let mut lend = LinkLend::new();
+            let _ = wire.frame_room(Priority::DEFAULT, true, RoomWait::Block { wait_us: 0 });
+            assert_eq!(link.aborted.load(Ordering::SeqCst), 0, "CONTROL: one room");
+            let _ = wire.frame_room(Priority::DEFAULT, true, RoomWait::Block { wait_us: 0 });
+            assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
+            assert_eq!(
+                link.aborted.load(Ordering::SeqCst),
+                1,
+                "the replaced room's slot went back as it was replaced"
+            );
+            assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+            assert_eq!(
+                link.from_slot(),
+                [alloc::vec![1, 2, 3, 4]],
+                "the room's slot"
+            );
+            assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+            assert_eq!(
+                link.as_bytes(),
+                [alloc::vec![1, 2, 3, 4]],
+                "a claim past the room's is lent no slot of it"
+            );
+            assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
+        }
+        assert_eq!(
+            link.aborted.load(Ordering::SeqCst),
+            1,
+            "the wire's end gives back nothing the claim took"
+        );
+    }
+
     /// A window's batch open in the slot of a link that leaves the session is taken off it: copied
     /// into the place's own bytes, the slot given back, counted moved, and handed over as bytes;
     /// a link that did not lend the batch's slot takes nothing off it. Turned red by a move that
@@ -9633,5 +10370,56 @@ mod stray_init {
         for (capability, held) in still_negotiated(&actions) {
             assert!(held, "the session keeps the {capability} it negotiated");
         }
+    }
+}
+
+/// A link-state list sent from its encoded bytes (`SessionLinkActions::send_linkstate_list`),
+/// held to the owned OAM of the same list sent as a message, by the frames a link is handed. What
+/// the link's egress gate is asked of it is read beside the gate's other sends (`egress_gate`).
+#[cfg(all(
+    feature = "codec-linkstate",
+    feature = "codec-push",
+    not(feature = "tx-lend-only")
+))]
+mod linkstate_list_send {
+    use alloc::vec::Vec;
+
+    use sce_forge_runtime::codec::SceCursor;
+
+    use super::{established_bundle, CountingLink};
+    use crate::linkstate_oam::build_linkstate_oam_owned;
+    use crate::network_message::NetworkMessage;
+    use crate::transport_profile::owned::LinkstateListOwned;
+
+    /// A list of two entries, each `options=0 / psid / sn=0 / links_len=0`.
+    const LIST: [u8; 9] = [0x02, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00];
+
+    fn frames(link: &CountingLink) -> Vec<Vec<u8>> {
+        link.frames.lock().expect("no write panicked").clone()
+    }
+
+    /// The list sent from its bytes hands the link the frames the owned OAM of that list hands
+    /// it. The CONTROL is that the owned send reached its link. Turned red by a send from the
+    /// bytes that writes another message, takes another band or reliability, or writes nothing.
+    #[test]
+    fn a_list_sent_from_its_bytes_is_framed_as_its_owned_message_is() {
+        let (by_message, message_link) = established_bundle();
+        let list = LinkstateListOwned::decode(&mut SceCursor::new(&LIST)).expect("a list");
+        let oam = build_linkstate_oam_owned(&list).expect("the carrier builds");
+        assert_eq!(
+            by_message.send_network_message(NetworkMessage::Oam(oam), true, false),
+            Ok(())
+        );
+        // A batching link holds a message that is not express until its window is flushed.
+        #[cfg(feature = "transport-batching")]
+        assert_eq!(by_message.batch_flush(), Ok(()));
+        let owned = frames(&message_link);
+        assert!(!owned.is_empty(), "CONTROL: the owned message was written");
+
+        let (by_bytes, bytes_link) = established_bundle();
+        assert_eq!(by_bytes.send_linkstate_list(&LIST, true), Ok(()));
+        #[cfg(feature = "transport-batching")]
+        assert_eq!(by_bytes.batch_flush(), Ok(()));
+        assert_eq!(frames(&bytes_link), owned);
     }
 }

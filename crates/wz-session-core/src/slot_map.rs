@@ -80,6 +80,14 @@ fn linked(link: u16) -> Option<usize> {
     usize::from(link).checked_sub(1)
 }
 
+/// The index a handle names the row at `at` by, one past its place; `None` past [`MAX_SLOTS`].
+/// One body for every kind of handle: its bound checks were a copy at each walk and insert that
+/// makes a handle.
+#[inline(never)]
+fn index_at(at: usize) -> Option<NonZeroU16> {
+    NonZeroU16::new(u16::try_from(at.checked_add(1)?).ok()?)
+}
+
 /// A row of a slot map whose kind is `K`, for as long as the row is in it.
 pub struct Handle<K> {
     index: NonZeroU16,
@@ -90,9 +98,8 @@ pub struct Handle<K> {
 impl<K> Handle<K> {
     /// The handle of the row at `at`, taken at `generation`; `None` past [`MAX_SLOTS`].
     fn at(at: usize, generation: u16) -> Option<Self> {
-        let index = u16::try_from(at.checked_add(1)?).ok()?;
         Some(Self {
-            index: NonZeroU16::new(index)?,
+            index: index_at(at)?,
             generation,
             kind: PhantomData,
         })
@@ -1430,7 +1437,10 @@ impl SpanCols {
         Some((meta.cast::<Meta>(), rows))
     }
 
-    /// Where the columns lie from `lend`; none where the set lent none.
+    /// Where the columns lie from `lend`; none where the set lent none. One body for every table
+    /// whose set lends it its rows: a read or a change of such a table inlined in its caller is a
+    /// call of it.
+    #[inline(never)]
     fn place(&self, lend: SetHandle) -> SlotsAt {
         let Some((meta, rows)) = self.columns(lend) else {
             debug_assert_eq!(self.slots, 0, "a table lent no rows made a slot");
@@ -1777,7 +1787,9 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
         self.core.held >= self.core.limit() || (self.core.free == NIL && !self.cols.has_room())
     }
 
-    /// The table's slots and rows to read, `lend` what its set lends it ([`SlotsRef`]).
+    /// The table's slots and rows to read, `lend` what its set lends it ([`SlotsRef`]). One body
+    /// per table type: the columns' place it reads was a copy at each read of a table.
+    #[inline(never)]
     pub fn lend_ref(&self, lend: SlotsLend<T, N, P>) -> SlotsRef<'_, K, T> {
         let at = self.cols.at(lend);
         SlotsRef {
@@ -1791,7 +1803,9 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
 
     /// The live row `handle` names, `lend` what the table's set lends it: [`SlotsRef::get`] of
     /// [`Self::lend_ref`] in one call, whose body is one for every table of the lent and the
-    /// region policies.
+    /// region policies. Out of line itself, so a lookup inlined in its caller is a call of three
+    /// arguments, not the six of the find it makes.
+    #[inline(never)]
     pub fn get_in(&self, lend: SlotsLend<T, N, P>, handle: Handle<K>) -> Option<&T> {
         let row = self.cols.find(
             lend,
@@ -2136,8 +2150,7 @@ impl<'a, K: 'a, T: 'a> SlotsRef<'a, K, T> {
     }
 
     /// The next retired row at or after `cursor`, the cursor moved past it: one removed while
-    /// pinned, which keeps its slot until its last pin is given back. What a walk that finds the
-    /// rows whose last call ended reads, so no list of them is kept beside the table.
+    /// pinned, which keeps its slot until its last pin is given back.
     pub fn next_retired_from(&self, cursor: &mut usize) -> Option<(Handle<K>, &'a T)> {
         self.next_in(cursor, State::Retired)
     }

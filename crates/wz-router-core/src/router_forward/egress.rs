@@ -99,7 +99,6 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 
 use wz_session_core::encoded_push::EncodedPush;
 use wz_session_core::network_message::NetworkMessage;
@@ -234,9 +233,9 @@ pub(super) struct Held {
     reliable: bool,
     express: bool,
     priority: Priority,
-    /// When it was held: a destination is closed when its oldest message has waited its
-    /// `wait_before_close`.
-    since: Instant,
+    /// When it was held, a reading of the router's clock: a destination is closed when its oldest
+    /// message has waited its `wait_before_close`.
+    since: u64,
     /// What it costs the budgets, fixed when it is held so that what is taken back is what was
     /// put in whatever happens to the message between.
     cost: usize,
@@ -300,7 +299,7 @@ impl EgressQueue {
     }
 
     /// When the oldest message was held.
-    fn oldest(&self) -> Option<Instant> {
+    fn oldest(&self) -> Option<u64> {
         self.items.front().map(|held| held.since)
     }
 
@@ -628,7 +627,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             NetworkMessage::Push(push) => push,
             NetworkMessage::Declare(declare) => {
                 return Self::held_unless_droppable(
-                    wz_session_core::declare_ext_qos::read_declare_qos(declare),
+                    wz_session_core::declare_ext_qos::read_declare_qos(
+                        declare,
+                        self.declare_form(),
+                    ),
                 )
             }
             NetworkMessage::Interest(interest) => {
@@ -753,9 +755,10 @@ impl<
     }
 
     /// [`Self::credited_send`] of the carrier of a fan-out, sent as the bytes it was encoded to
-    /// once for every face (`encoded`, under the one key form every client face is sent): the
-    /// message is made of the carrier only when it is held, sent as a chain with a wait, or
-    /// carries shared memory, which the shared bytes cannot. A carrier whose message cannot be
+    /// once for every face (`encoded`), under its key named as the face is sent keys
+    /// ([`SharedCarrier::spliced_to`]): the message is made of the carrier only when it is held,
+    /// sent as a chain with a wait, carries shared memory, which the shared bytes cannot, or the
+    /// face names keys by a dictionary no head was made for. A carrier whose message cannot be
     /// made is refused.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn credited_send_shared(
@@ -768,10 +771,15 @@ impl<
         express: bool,
         priority: Priority,
     ) -> Credited {
+        // A message of the face's own is named as the face is sent keys, as the shared bytes are.
         let message = || {
             carrier
                 .message(|| self.client_carrier_copies.bump())
-                .map(|message| message.into_message())
+                .map(|message| {
+                    let mut msg = message.into_message();
+                    face.runtime.name_keys(&mut msg);
+                    msg
+                })
         };
         if behind_held(face, Lane::Data) {
             let Some(msg) = message() else {
@@ -780,12 +788,18 @@ impl<
             self.hold_and_recheck(dest, face, msg, reliable, express, priority);
             return Credited::Held;
         }
-        let unsent = match face.runtime.actions.try_send_encoded_push_qos(
-            encoded.spliced(),
-            reliable,
-            express,
-            priority,
-        ) {
+        let Some(spliced) = carrier.spliced_to(encoded, face.runtime, || self.note_named_head())
+        else {
+            let Some(msg) = message() else {
+                return Credited::Refused;
+            };
+            return self.credited_send(dest, face, msg, reliable, express, priority);
+        };
+        let unsent = match face
+            .runtime
+            .actions
+            .try_send_encoded_push_qos(spliced, reliable, express, priority)
+        {
             Ok(()) => return Credited::Sent,
             Err(UnsentShared::Failed(_)) => return Credited::Refused,
             Err(unsent) => unsent,
@@ -812,8 +826,9 @@ impl<
     /// The carrier of a fan-out sent to `face` as the bytes it was encoded to once for every face,
     /// for a Put no lane holds (one its QoS lets the router drop), when the link takes it at once.
     /// `None` where it does not (no room this instant, which a send that may drop the Put still
-    /// asks for as its message would, a chain of fragments, a payload of shared memory): the face
-    /// is then sent a message of its own.
+    /// asks for as its message would, a chain of fragments, a payload of shared memory, a face
+    /// that names keys by a dictionary the carrier made no head for): the face is then sent a
+    /// message of its own.
     pub(super) fn unheld_send_shared(
         &self,
         face: SendFace<'_, F, L>,
@@ -823,16 +838,22 @@ impl<
         priority: Priority,
     ) -> Option<bool> {
         let encoded = carrier.encoded(|| self.client_carrier_encodes.bump());
-        match face.runtime.actions.try_send_encoded_push_qos(
-            encoded.spliced(),
-            reliable,
-            express,
-            priority,
-        ) {
+        let spliced = carrier.spliced_to(encoded, face.runtime, || self.note_named_head())?;
+        match face
+            .runtime
+            .actions
+            .try_send_encoded_push_qos(spliced, reliable, express, priority)
+        {
             Ok(()) => Some(true),
             Err(UnsentShared::Failed(_)) => Some(false),
             Err(_) => None,
         }
+    }
+
+    /// A head of a fan-out's key named by the dictionary was made: counted in test builds only.
+    fn note_named_head(&self) {
+        #[cfg(all(test, feature = "shared-key-ids"))]
+        self.named_heads.bump();
     }
 
     /// [`FaceRouter::hold`], and a gate it asserted read against the destination again.
@@ -904,15 +925,16 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         let actions = runtime.actions.clone();
         let own_zid = self.own_zid;
         let kind = super::kind_label(&msg);
+        let clock = Arc::clone(&self.clock);
         let send = move || {
             let _gone = gone;
-            let began = Instant::now();
+            let began = clock();
             let sent = actions
                 .send_network_message_qos(msg, reliable, express, priority)
                 .is_ok();
-            let took = began.elapsed();
+            let took = super::between(began, clock());
             if took >= super::SLOW_TABLES_WAIT || !sent {
-                log::debug!(
+                wz_session_core::diag_debug!(
                     "router: node={own_zid} a {kind} chain waited {took:?} for room on its \
                      destination's link, off the router's threads, and was {}",
                     if sent { "sent" } else { "refused" }
@@ -920,7 +942,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             }
         };
         if let Err(e) = L::offload(send) {
-            log::warn!(
+            wz_session_core::diag_warn!(
                 "router: node={own_zid} could not start the send of a {kind} chain off the \
                  router's threads ({e}); it is dropped"
             );
@@ -958,7 +980,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                 cost,
             });
             if first {
-                log::debug!(
+                wz_session_core::diag_debug!(
                     "router: node={} destination={} peer={} holds its first {lane:?} message \
                      ({cost} bytes): its link has no room",
                     self.own_zid,
@@ -1009,7 +1031,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                 .insert(GateOn::Destination(dest))
         {
             asserted = true;
-            log::debug!(
+            wz_session_core::diag_debug!(
                 "router: node={} face={} is not read until destination={} drains: it holds \
                  {destination_bytes} of {} bytes",
                 self.own_zid,
@@ -1021,7 +1043,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         if pool_bytes >= budget.pool_bytes && gated.entry(source).or_default().insert(GateOn::Pool)
         {
             asserted = true;
-            log::warn!(
+            wz_session_core::diag_warn!(
                 "router: node={} face={} is not read: the messages held for all destinations \
                  reached {pool_bytes} of {} bytes",
                 self.own_zid,
@@ -1064,7 +1086,7 @@ impl<
             took |= self.drain_queue(state, Lane::Data, &mut data);
             took |= self.drain_queue(state, Lane::Control, &mut control);
             if data.is_empty() && control.is_empty() {
-                log::debug!(
+                wz_session_core::diag_debug!(
                     "router: node={} destination={} peer={} drained: its link has room again",
                     self.own_zid,
                     id.0,
@@ -1140,7 +1162,7 @@ impl<
                     break;
                 }
                 Err(Unsent::Failed(e)) => {
-                    log::debug!(
+                    wz_session_core::diag_debug!(
                         "router: node={} destination peer={} dropped a held message its \
                          session could not send: {e:?}",
                         self.own_zid,
@@ -1178,20 +1200,20 @@ impl<
                 (Some(a), None) | (None, Some(a)) => a,
                 (None, None) => continue,
             };
-            if now.saturating_duration_since(oldest) < state.runtime.actions.wait_before_close() {
+            if super::between(oldest, now) < state.runtime.actions.wait_before_close() {
                 continue;
             }
             let ((data_dropped, data_bytes), (control_dropped, control_bytes)) =
                 (data.clear(), control.clear());
             let (dropped, bytes) = (data_dropped + control_dropped, data_bytes + control_bytes);
-            log::warn!(
+            wz_session_core::diag_warn!(
                 "router: node={} closing destination={} peer={}: its link took none of {dropped} \
                  held message(s) ({bytes} bytes, {control_dropped} of them control) in {:?}, the \
                  limit being {:?}",
                 self.own_zid,
                 id.0,
                 peer_label(state.peer_zid),
-                now.saturating_duration_since(oldest),
+                super::between(oldest, now),
                 state.runtime.actions.wait_before_close()
             );
             self.credit.held.sub(dropped);
@@ -1331,7 +1353,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         let (control_dropped, control_bytes) = state.runtime.held.control.guard().clear();
         let (dropped, bytes) = (data_dropped + control_dropped, data_bytes + control_bytes);
         if dropped > 0 {
-            log::warn!(
+            wz_session_core::diag_warn!(
                 "router: node={} destination={} peer={} left holding {dropped} message(s) \
                  ({bytes} bytes, {control_dropped} of them control): they are dropped with it",
                 self.own_zid,
@@ -1352,7 +1374,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         // Before the router serves and so before any view of the credit was handed out.
         match Arc::get_mut(&mut self.credit) {
             Some(credit) => credit.budget = budget,
-            None => log::warn!(
+            None => wz_session_core::diag_warn!(
                 "wz-runtime-tokio: the egress budget was set after a view of it was taken; \
                  it is kept as it was"
             ),
@@ -1422,7 +1444,7 @@ mod lane_queue_tests {
             reliable: true,
             express: false,
             priority: Priority::DEFAULT,
-            since: Instant::now(),
+            since: 0,
             cost,
         }
     }

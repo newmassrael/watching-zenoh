@@ -236,7 +236,7 @@ fn an_on_use_plan_lays_out_no_place_for_the_rooms_or_the_runtime() {
 /// (`runtime-plan`) or not, and whether it takes faces beside its dial role's or not: none of the
 /// session's one table set, the key arena, the faces' sets and the index of the held ones, a peer's
 /// tables, the places of the rooms or of a step, the
-/// declaration watchers, the gets' tables, the held Finals or the round's tables, each counted from
+/// declaration watchers, the gets' tables or the held Finals, each counted from
 /// the plan and taking its memory at its first row, nor the links' buffers and places, which each
 /// link takes of the heap as it opens, nor the endpoints' texts, which each role's table takes as
 /// its first is written, nor the reassembly buffers, which each chain takes as it starts; the
@@ -288,10 +288,6 @@ fn an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts() {
         "held replies",
         "held finals",
         "kept answers",
-        "delivery records",
-        "delivery callbacks",
-        "delivery keys",
-        "delivery round",
     ] {
         assert!(!laid(part), "{part} is counted, not laid out");
     }

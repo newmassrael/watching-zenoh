@@ -449,7 +449,8 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
                 self.count_sent(conduit, &count);
                 ReplyOffer::Taken
             }
-            Some(Ok(PushOutcome::Congested | PushOutcome::Held)) | None => ReplyOffer::Refused,
+            Some(Ok(PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held))
+            | None => ReplyOffer::Refused,
             Some(Ok(PushOutcome::Refused(_)) | Err(_)) => ReplyOffer::Unwritten,
         }
     }
@@ -512,6 +513,12 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// Whether a reply would be admitted now.
     pub fn has_reply_slot(&self) -> bool {
         self.reply_slot()
+    }
+
+    /// The form the group's session writes its Declares in and reads an unstamped one by: its
+    /// params' `declare-qos-ext`.
+    pub fn declare_form(&self) -> wz_session_core::policy::DeclareQosExt {
+        self.params.policy.declare_qos_ext()
     }
 
     /// Send `message`, a reply lent for the call, at once: admitted by the quota, or dropped and

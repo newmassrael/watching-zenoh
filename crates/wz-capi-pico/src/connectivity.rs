@@ -2908,7 +2908,7 @@ unsafe fn declare_transport_listener_row(
     callback: *mut c_void,
     options: *const c_void,
     out: *mut c_void,
-    _links: crate::door_links::DoorLinks,
+    _stated: crate::door::Stated,
 ) -> Result<(), ZResult> {
     let Some((handle, hub)) = hub_of(zs) else {
         return Err(Z_ERR_SESSION_CLOSED);
@@ -2973,7 +2973,7 @@ unsafe fn declare_link_listener_row(
     callback: *mut c_void,
     options: *const c_void,
     out: *mut c_void,
-    _links: crate::door_links::DoorLinks,
+    _stated: crate::door::Stated,
 ) -> Result<(), ZResult> {
     let Some((handle, hub)) = hub_of(zs) else {
         return Err(Z_ERR_SESSION_CLOSED);
@@ -3013,7 +3013,7 @@ unsafe fn declare_zext_link_listener_row(
     callback: *mut c_void,
     options: *const c_void,
     out: *mut c_void,
-    _links: crate::door_links::DoorLinks,
+    _stated: crate::door::Stated,
 ) -> Result<(), ZResult> {
     let closure = adopt(
         callback.cast::<crate::closures::zext_moved_closure_link_event_with_cause_t>(),
@@ -3329,6 +3329,7 @@ mod told_tests {
             kind: None,
             mtu: 0,
             group,
+            closed_whole: false,
         };
         (row, texts)
     }

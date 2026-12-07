@@ -58,6 +58,10 @@
 //! client whose router is killed is told, and its session is closed rather than left to dial the
 //! router again behind the binding.
 //!
+//! Every `WzClient` here is a session of the zenoh crate on the cooperative engine, and the last
+//! test holds that the build resolved it so (`zenoh::FEATURES`): a build that turned the tokio
+//! engine on as well would run that one.
+//!
 //! Two more hold what a client of that binding relies on without asking for it: a subscriber
 //! that stopped reading does not stop the router serving the clients that have nothing to do
 //! with it, whether the puts it is sent may be dropped or not (`Block` is what the binding
@@ -1230,4 +1234,23 @@ fn wz_router_hat_serves_a_live_pair_beside_a_subscriber_that_stopped_reading_dro
         reading.longest_gap
     );
     assert_eq!(reading.received, reading.sent);
+}
+
+/// Every `WzClient` this file runs is a session of the zenoh crate on the cooperative engine. The crate runs the tokio engine where a build turns both on (its `build.rs`), and only
+/// the features the build resolved tell which one it is, so a dependency that turned the tokio
+/// engine on again would leave every test above green on the engine this lane is not about. Turned
+/// red by any crate of this build naming `engine-tokio` on its `zenoh` dependency.
+#[test]
+#[ignore = "opt-in: Layer E7m runs this file, and this names the engine its clients ran on"]
+fn wz_router_hat_serves_wz_clients_that_run_on_the_cooperative_engine() {
+    let on = |feature: &str| {
+        zenoh::FEATURES
+            .split_whitespace()
+            .any(|word| word == feature)
+    };
+    assert!(
+        on("zenoh/engine-coop") && !on("zenoh/engine-tokio"),
+        "the WzClients of this file run on the cooperative engine alone; zenoh::FEATURES ={}",
+        zenoh::FEATURES
+    );
 }

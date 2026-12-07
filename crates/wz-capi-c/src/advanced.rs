@@ -534,12 +534,12 @@ struct AdvPubState {
 /// registry's session, or, in a build with `router-node`, a node.
 enum AdvPubHost {
     Session(crate::advanced_plane::SessionPublisher),
-    #[cfg(feature = "router-node")]
+    #[cfg(wz_tokio_node)]
     Node(NodeAdvanced),
 }
 
 /// An advanced publisher on a node.
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 struct NodeAdvanced {
     node: Arc<wz_capi_core::drive::RouterState>,
     publisher: crate::advanced_plane::NodePublisher,
@@ -548,7 +548,7 @@ struct NodeAdvanced {
     interest: u64,
 }
 
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 impl Drop for NodeAdvanced {
     fn drop(&mut self) {
         self.node
@@ -562,7 +562,7 @@ impl AdvPubState {
     fn eid(&self) -> u32 {
         match &self.host {
             AdvPubHost::Session(publisher) => publisher.eid(),
-            #[cfg(feature = "router-node")]
+            #[cfg(wz_tokio_node)]
             AdvPubHost::Node(node) => node.publisher.eid(),
         }
     }
@@ -571,7 +571,7 @@ impl AdvPubState {
     fn put(&self, bytes: &[u8]) -> Result<usize, PublishError> {
         match &self.host {
             AdvPubHost::Session(publisher) => publisher.put(bytes),
-            #[cfg(feature = "router-node")]
+            #[cfg(wz_tokio_node)]
             AdvPubHost::Node(node) => node.publisher.put(bytes),
         }
     }
@@ -588,7 +588,7 @@ impl AdvPubState {
         let options = wz_ext_pubsub::advanced_publisher::AdvancedPutOptions::default();
         match &self.host {
             AdvPubHost::Session(publisher) => publisher.put_shm_with(chunk, options),
-            #[cfg(feature = "router-node")]
+            #[cfg(wz_tokio_node)]
             AdvPubHost::Node(node) => node.publisher.put_shm_with(chunk, options),
         }
     }
@@ -597,7 +597,7 @@ impl AdvPubState {
     fn delete(&self) -> bool {
         match &self.host {
             AdvPubHost::Session(publisher) => publisher.delete().is_ok(),
-            #[cfg(feature = "router-node")]
+            #[cfg(wz_tokio_node)]
             AdvPubHost::Node(node) => node.publisher.delete().is_ok(),
         }
     }
@@ -639,7 +639,7 @@ pub(crate) unsafe fn adv_pub_match_host(
     let state = unsafe { adv_pub_state(this_) }?;
     Some(match &state.host {
         AdvPubHost::Session(publisher) => publisher.match_host(),
-        #[cfg(feature = "router-node")]
+        #[cfg(wz_tokio_node)]
         AdvPubHost::Node(node) => AdvMatchHost::Node {
             node: node.node.clone(),
             keyexpr: state.keyexpr.literal().to_owned(),
@@ -665,7 +665,7 @@ pub(crate) enum AdvMatchHost {
         filter: Option<wz_capi_port::FilterId>,
     },
     /// A node's tables, asked of the publisher's declared key.
-    #[cfg(feature = "router-node")]
+    #[cfg(wz_tokio_node)]
     Node {
         node: Arc<wz_capi_core::drive::RouterState>,
         keyexpr: String,
@@ -831,10 +831,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         let declared = ke.clone();
         // A build without `router-node` holds the session alone, and the match has the one arm.
         #[cfg(feature = "engine-tokio")]
-        #[cfg_attr(
-            not(feature = "router-node"),
-            allow(clippy::infallible_destructuring_match)
-        )]
+        #[cfg_attr(not(wz_tokio_node), allow(clippy::infallible_destructuring_match))]
         let host = match held {
             crate::session::SessionHandle::Registry(state) => {
                 // The publisher's source identity is the session's own zid, the one its peers
@@ -856,7 +853,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
             // A node hosts the publisher on its data plane, with its own clock: where its role
             // does not stamp, a cache with no miss detection is refused, as upstream's node
             // that holds no clock refuses it.
-            #[cfg(feature = "router-node")]
+            #[cfg(wz_tokio_node)]
             crate::session::SessionHandle::Node(node) => {
                 let key = ke.clone();
                 let Ok(declared) =
@@ -2155,10 +2152,10 @@ mod tests {
 
     /// A miss closure that does nothing — only its MEMBERSHIP in the set is
     /// graded below, never a call.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(feature = "peer")]
     unsafe extern "C" fn ignore_miss(_miss: *const ze_miss_t, _ctx: *mut c_void) {}
 
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(feature = "peer")]
     fn moved_miss_closure() -> ze_moved_closure_miss_t {
         ze_moved_closure_miss_t {
             _this: ze_owned_closure_miss_t {
@@ -2178,26 +2175,23 @@ mod tests {
     ///
     /// Making `ListenerSet::insert` clear the map first (the one-slot shape
     /// this replaced) reds the count after the second owned listener.
-    #[cfg(feature = "engine-tokio")]
+    // The test opens a peer that listens, which a build does with `peer`.
+    #[cfg(feature = "peer")]
     #[test]
     fn miss_listeners_join_the_set_and_leave_it_one_at_a_time() {
-        let shared = Arc::new(
-            SharedSession::new(
-                wz_runtime_tokio::runtime_impl::TokioTime::new(),
-                [0x11; 16].into(),
-                wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
-            )
-            .expect("test host entropy"),
-        );
+        // SAFETY: a session this test opens, closed once the subscriber declared on it is gone.
+        let session = unsafe { crate::session::quiet_peer::open() };
+        // SAFETY: as above.
+        let engine = unsafe { crate::session::quiet_peer::engine_of(&session) };
         let subscriber = EngineSubscriber::declare(
-            &shared.as_engine(),
+            &engine,
             "demo/data",
             AdvancedSubscriberOptions::new(),
             |_| {},
         )
         .expect("a plain subscriber declares on a session with no face");
         let mut state = Box::new(AdvSubState {
-            engine: shared.as_engine(),
+            engine,
             zid: [0x11; 16],
             subscriber,
             miss: Arc::new(ListenerSet::new()),
@@ -2260,17 +2254,18 @@ mod tests {
             );
             let mut moved = ze_moved_advanced_subscriber_t { _this: owned };
             ze_undeclare_advanced_subscriber(&mut moved);
+            crate::session::quiet_peer::close(session);
         }
     }
 
     /// How many detections and drops the detection closure below saw.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(feature = "peer")]
     static DETECTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(feature = "peer")]
     static DETECTION_DROPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     /// A detection callback that counts the tokens it is told of.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(feature = "peer")]
     unsafe extern "C" fn count_detection(
         _sample: *const crate::abi::z_loaned_sample_t,
         _context: *mut c_void,
@@ -2279,7 +2274,7 @@ mod tests {
     }
 
     /// A detection closure's drop that counts its runs.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(feature = "peer")]
     unsafe extern "C" fn count_detection_drop(_context: *mut c_void) {
         DETECTION_DROPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
@@ -2291,23 +2286,16 @@ mod tests {
     /// detection key is not heard, and the closure stands with the subscriber. Red when the
     /// detection declares anywhere but the state's engine, or its handle retracts by anything
     /// but the engine's row.
-    #[cfg(feature = "engine-tokio")]
+    // The test opens a peer that listens, which a build does with `peer`;
+    // a session opened by the doors tells its own subscribers of its own tokens.
+    #[cfg(feature = "peer")]
     #[test]
     fn the_detection_of_publishers_subscribes_through_the_port() {
         use std::sync::atomic::Ordering;
-        let mut resources = wz_capi_core::faces::SessionResources::under(
-            wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
-        );
-        resources.liveliness_to_self = true;
-        let shared = Arc::new(
-            SharedSession::new_with_resources(
-                wz_runtime_tokio::runtime_impl::TokioTime::new(),
-                [0x12; 16].into(),
-                resources,
-            )
-            .expect("test host entropy"),
-        );
-        let engine = shared.as_engine();
+        // SAFETY: a session this test opens, closed once the subscriber declared on it is gone.
+        let session = unsafe { crate::session::quiet_peer::open() };
+        // SAFETY: as above.
+        let engine = unsafe { crate::session::quiet_peer::engine_of(&session) };
         let subscriber = EngineSubscriber::declare(
             &engine,
             "demo/detect",
@@ -2316,7 +2304,7 @@ mod tests {
         )
         .expect("a plain subscriber declares on a session with no face");
         let mut state = Box::new(AdvSubState {
-            engine: Arc::clone(&engine),
+            engine: engine.clone(),
             zid: [0x12; 16],
             subscriber,
             miss: Arc::new(ListenerSet::new()),
@@ -2383,10 +2371,12 @@ mod tests {
             1,
             "the closure was let go of by the time the undeclare returned"
         );
-        // SAFETY: the subscriber's handle is live, and reclaimed once.
+        // SAFETY: the subscriber's handle is live, and reclaimed once; the session after it.
         unsafe {
             let mut moved = ze_moved_advanced_subscriber_t { _this: owned };
             ze_undeclare_advanced_subscriber(&mut moved);
+            drop(engine);
+            crate::session::quiet_peer::close(session);
         }
     }
 

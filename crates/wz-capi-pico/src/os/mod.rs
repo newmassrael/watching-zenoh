@@ -78,20 +78,24 @@ mod windows;
 #[cfg(all(feature = "os-host", windows))]
 pub(crate) use windows::*;
 
-// The arena of a session on the cooperative engine, on a host: the system's fresh pages. An image's
-// is its heap's (`wz_capi_coop::arena::AllocatorMemory`).
-#[cfg(all(feature = "os-host", any(unix, windows)))]
-mod pages;
-#[cfg(all(feature = "os-host", any(unix, windows)))]
-pub(crate) use pages::HostPages;
-
-// What a host build without `std` links in its place: the host's heap as the global allocator,
-// and a panic that writes its report and aborts. Compiled where the tests run, which take blocks of
-// it and format reports.
-#[cfg(any(feature = "os-host", all(test, any(unix, windows))))]
-mod no_std_host;
-#[cfg(feature = "os-host")]
-pub use no_std_host::{abort, panicked, Heap};
+/// Why a host layer did not hand back the whole of a file.
+#[cfg(all(
+    feature = "os-host",
+    any(unix, windows),
+    any(
+        feature = "transport-link-tls",
+        feature = "transport-link-quic",
+        feature = "tls-mbedtls",
+        feature = "config-document"
+    )
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadRefused {
+    /// The file could not be opened, or not read to its end.
+    Unreadable,
+    /// The file holds more bytes than the read's bound.
+    PastBound,
+}
 
 // Zephyr is no target of the compiler's own (an image's Rust is built for the bare core), so the
 // image names it: `os-zephyr`. A build that names a host as well is refused (`src/lib.rs`), and an

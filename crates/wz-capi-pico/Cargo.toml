@@ -96,8 +96,14 @@ wz-conformance-build = { path = "../wz-conformance-build" }
 
 [features]
 # The default build is the zenoh-pico preset on the cooperative engine (docs/c-abi-engine-and-memory.md,
-# E1 and P1): every capability of pico's default build, and the wz-own planes the preset turns on,
-# over `os-host`. `gossip` is off in the preset (decision Q7): an opt-in the cooperative engine runs.
+# E1 and P1): every capability of zenoh-pico's own default build and nothing beyond it, over
+# `os-host`, its tables taken at their first row as zenoh-pico's are (`tables-on-use`). Each
+# extension of wz's is on only where a build names it (owner, 2026-12-07; deploy/wz-config.toml).
+# Its limits are the build environment's (`WZ_LIMIT_*`), not a feature's: the build of this ABI
+# that names no preset (`wz_config.py`'s, the library's) states zenoh-pico's own bounds there, and a
+# cargo build that states none holds the declared values. A feature that lowered them here would
+# reach the session core of every graph holding this crate, the zenoh-c ABI's sessions among them.
+# `gossip` is off in the preset (decision Q7): an opt-in the cooperative engine runs.
 default = [
     "os-host",
     "link-udp",
@@ -108,50 +114,9 @@ default = [
     "queryable",
     "liveliness",
     "liveliness-get",
-    "advanced",
     "multi-thread",
-    "unstable-api",
-    "connectivity",
-    "config-policy",
-    "conformance-digest",
-    "device-requires",
-    "tx-expiry-run",
-    "tx-fragment-credit",
-    "tx-held-wait",
-    "dial-in-flight",
-    "dial-address-reader",
-    "handshake-regions",
     "lease-expiry-close",
-    "ext-body-rules",
-    "scouting-ext-read-past",
-    "outbound-key-canon",
-    "declaration-refusal-excludes",
-    "config-limits",
-    "multicast-locator-keys",
-    "query-replies-with-final",
-    "multicast-send-hold",
-    "multicast-beside-unicast",
-    "advanced-source-retention",
-    "advanced-node-clock",
-    "advanced-time-grammar",
-    "advanced-miss-self-retract",
-    "advanced-number-after-time",
-    "advanced-periodic-at-declare",
-    "udp-listen",
-    "interest-answer",
-    "interest-future",
-    "link-admission",
-    "accept-cookie",
-    "face-send-places",
-    "concurrent-reads",
-    "reassembly-router",
-    "scout-group-socket",
-    "scout-rx-verdicts",
-    "session-step",
-    "config-drive",
-    "redeclare",
-    "get-to-peer",
-    "callbacks-refused",
+    "tables-on-use",
 ]
 # The ENGINE that runs a session is the cooperative one (`wz-capi-coop`, one session the program
 # steps with `zp_read` and `zp_spin_once` and a read task that is a thread stepping it), named by
@@ -206,6 +171,7 @@ os-zephyr = [
 # the heap, as zenoh-pico's does not.
 os-host = [
     "dep:wz-capi-coop",
+    "dep:wz-cdylib-runtime",
     "dep:wz-host-sync",
     "dep:wz-runtime-posix",
     "wz-capi-coop/host-sys",
@@ -443,12 +409,13 @@ resource-snapshot = [
 # read what the engine is opened with, and nothing of it is linked into a build without it.
 session-memory = ["unstable-api"]
 # `panic-report-formatted`: the report the library's panic handler on a host writes before it ends
-# the process (`src/os/no_std_host.rs`, `panicked`) carries the panic's message formatted with its
+# the process (`wz-cdylib-runtime`, `panicked`) carries the panic's message formatted with its
 # arguments by `core::fmt`, for a debug build. Off, the report is the place the panic was raised
 # alone, written by the handler's own digit writer: the handler reads no message, so the arguments
 # of no panic of the image are formatted and no formatting is linked for them. wz's own, off as zenoh-pico's reference build
-# is. Only the handler `os-host` defines reads it; a Zephyr image's is its board's.
-panic-report-formatted = []
+# is. Only the handler `os-host` defines reads it, so it is that crate's feature of this name where
+# the build has it; a Zephyr image's handler is its board's.
+panic-report-formatted = ["wz-cdylib-runtime?/panic-report-formatted"]
 # `segment-sender`: the sending side of a declared segment profile and the doors that drive it
 # (`zext_segment_sender_*`): one message of the application's own cut into the pieces the
 # profile's header describes, put on a publisher or handed to a callback. wz's own, which zenoh-pico
@@ -742,13 +709,12 @@ admin-space = [
     "unstable-api",
     "wz-capi-coop?/connectivity",
 ]
-# `local-subscriber` / `local-queryable` (`Z_FEATURE_LOCAL_SUBSCRIBER`, `Z_FEATURE_LOCAL_QUERYABLE`,
-# off as upstream's are): a session's own put reaches its own subscribers, and its own get its own
-# queryables, inside the call and on the calling thread, as pico delivers them
-# (`vendor/zenoh-pico/src/session/loopback.c` @ `_z_session_deliver_push_locally`). The option
-# structs gain the `allowed_origin` / `allowed_destination` fields those switches add, so a
-# program compiled with them links a build that has them; a publisher's and a querier's write
-# filter and matching status count the session's own entities.
+# `local-subscriber` / `local-queryable`: a session's own put reaches its own subscribers, and its
+# own get its own queryables, inside the call and on the calling thread, as pico delivers them
+# (`vendor/zenoh-pico/src/session/loopback.c` @ `_z_session_deliver_push_locally`), and a
+# publisher's and a querier's write filter and matching status count the session's own entities,
+# where the session's policy of the same name is on. The option structs keep upstream's default
+# layout: an entity takes every locality, so the policy alone decides.
 local-subscriber = [
     "wz-capi-coop?/local-subscriber",
     "wz-session-core/carries-local-subscriber",
@@ -757,6 +723,13 @@ local-queryable = [
     "wz-capi-coop?/local-queryable",
     "wz-session-core/carries-local-queryable",
 ]
+# `locality-options-sub` / `locality-options-query` (`Z_FEATURE_LOCAL_SUBSCRIBER`,
+# `Z_FEATURE_LOCAL_QUERYABLE`, off as upstream's are): the `allowed_origin` /
+# `allowed_destination` fields those switches add to the option structs, each read as the
+# entity's locality, so a program compiled with them links a build that has them. Layout
+# switches: the stamp names them (`src/revision.rs`), and each implies the delivery it filters.
+locality-options-sub = ["local-subscriber"]
+locality-options-query = ["local-queryable"]
 # `unstable-api` (`Z_FEATURE_UNSTABLE_API`, on in the reference build and off in upstream's
 # default): the entity ids (`z_session_id`, `z_publisher_id`, ...), the sample's reliability and
 # source info, `z_reliability_default`, `z_bytes_get_contiguous_view`, `z_reply_replier_id`, the
@@ -786,9 +759,9 @@ config-policy = [
 # `tables-on-use`: the cooperative engine's sessions take their tables' memory at each table's
 # first row and reserve no arena, the state the one block an open takes (`wz-capi-coop`'s
 # `tables-on-use`). A form, not a capability: the library's doors are the same, and the moment
-# the memory is taken is what changes. Off in every build that names nothing; on where the
-# configuration's axis of the moment (`table-memory`, deploy/wz-config.toml) chooses `on-use`, as
-# the zenoh-pico defconfig does and the release profiles do not.
+# the memory is taken is what changes. On in the default build, as zenoh-pico's own, and where
+# the configuration's axis of the moment (`table-memory`, deploy/wz-config.toml) chooses `on-use`;
+# off in a build without the defaults that does not name it, and in the release profiles.
 tables-on-use = ["wz-capi-coop?/tables-on-use"]
 # `conformance-digest`: `zext_conformance_digest`, the digest of the configuration the library
 # was built with (`src/conformance.rs`). wz's own: on in a build that names nothing and in a
@@ -816,9 +789,9 @@ device-requires = ["unstable-api"]
 # `tx-expiry-run`: the run of expiries that closes a session the `tx-expiry-keeps-session` policy
 # keeps. Off, a kept expiry never closes it, and a statement of `TX_EXPIRY_CLOSE_AFTER` is refused.
 tx-expiry-run = ["wz-capi-coop?/tx-expiry-run"]
-# `tx-fragment-credit`: the session's budget of fragments and the stop fragment of a chain cut
-# short, which a session's chains take only under the policy of the same name. Off, or with the
-# policy off, a chain its link cuts ends where it was cut.
+# `tx-fragment-credit`: the session's budget of fragments, which a session's chains draw on only
+# under the policy of the same name, and the stop fragment that ends every chain cut short. Off, a
+# chain its link cuts ends where it was cut.
 tx-fragment-credit = [
     "wz-capi-coop?/tx-fragment-credit",
     "wz-session-core/carries-tx-fragment-credit",
@@ -1141,9 +1114,14 @@ face-send-places = ["peer", "wz-capi-coop?/face-send-places"]
 # reads its transport's buffer under no lock (`vendor/zenoh-pico/src/transport/unicast/read.c` @
 # `z_result_t _zp_unicast_read(`), the session has one reader, the read task for its whole run or
 # one program read at a time, and a read beside it reads nothing and answers at once; the library
-# links no read that leads others. Only the multi-threaded library has a read task, so it
+# links no read that leads others. On, a session reads so only while its policy of the same name is
+# on, and keeps one reader while it is off. Only the multi-threaded library has a read task, so it
 # implies `multi-thread`.
-concurrent-reads = ["multi-thread", "wz-capi-coop?/concurrent-reads"]
+concurrent-reads = [
+    "multi-thread",
+    "wz-capi-coop?/concurrent-reads",
+    "wz-session-core/carries-concurrent-reads",
+]
 # `reassembly-router`: a link's fragmented messages rejoin in the reassembly Router of its face
 # (`wz-capi-coop`'s `reassembly-router`): a pool of chains the session's faces share, a quota of
 # chains a face, a deadline a chain, and a reliable first fragment left unread while no buffer is
@@ -1151,11 +1129,13 @@ concurrent-reads = ["multi-thread", "wz-capi-coop?/concurrent-reads"]
 # (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
 # `static z_result_t _z_unicast_handle_fragment_inner(`), a link rejoins them in two buffers of its
 # own claimed of the session's chain buffers, with no quota and no deadline, and a first fragment
-# that finds no buffer free closes the session.
-reassembly-router = ["wz-capi-coop?/reassembly-router"]
-# `config-document`: `zext_config_apply_document`, the door that hands a config the zenoh JSON5 document
-# the zenoh-c ABI reads, so one document states both ABIs' policies. Off by default: zenoh-pico's
-# config is a set of numbered keys and reads no document, and the door links a JSON5 reader a
+# that finds no buffer free closes the session. A session takes the Router only where its policy
+# of the same name is on, which a build with the capability admits.
+reassembly-router = ["wz-capi-coop?/reassembly-router", "wz-session-core/carries-reassembly-router"]
+# `config-document`: `zext_config_apply_document` and, on a host, `zext_config_apply_file`, the doors
+# that hand a config the zenoh JSON5 document the zenoh-c ABI reads, as text or as a file, so one
+# document states both ABIs' policies, its other members written to the config's keys. Off by
+# default: zenoh-pico's config is a set of numbered keys and reads no document, and the door links a JSON5 reader a
 # build that states its policies through `zext_config_set_policy` and `zext_config_set_profile` does
 # not need. The open resolves the document's statements as it resolves the doors', so it implies
 # `config-policy`. Its `zext/limits` member states the session's limits, which size its arena, so
@@ -1172,6 +1152,12 @@ connectivity = ["unstable-api", "wz-capi-coop?/connectivity"]
 # (`zext_link_event_*`). Off by default, as zenoh-pico has no such door; pico's listener keeps
 # pico's event as it is.
 link-event-cause = ["connectivity"]
+# `log-sink`: the library's own log handed to a sink the program sets (`zext_log_set_callback`,
+# `zext_log_set_level`), each record formatted where it is written into a ring of the process and
+# handed on where no thread holds a lock of the library (`src/log_sink.rs`). Off by default, as
+# zenoh-pico prints its log and has no such door. It turns on the session core's diagnostics
+# (`wz-session-core/log`), which a build without it compiles to nothing.
+log-sink = ["unstable-api", "wz-session-core/log"]
 # `link-facts`: wz's facts of each link of a session (`zext_link_get_facts`, `zext_session_get_links`):
 # the end that opened it and whether both ends told each other their declarations. Off by
 # default, as zenoh-pico's link has no room for either.
@@ -1298,8 +1284,9 @@ transport-link-quic = ["dep:wz-tls-pem", "wz-capi-coop?/quic"]
 # runtime are `std`'s (`c_library_runtime!` names none), so a link whose code links `std`
 # (`transport-link-quic`) can be built into it. The library a release ships has no `std`
 # (docs/win-budget/std-heap.md, S1), so no release profile names this or what needs it
-# (`wz_config.py`, the release libraries' guard): it is a host build's explicit opt-in.
-host-std = ["os-host"]
+# (`wz_config.py`, the release libraries' guard): it is a host build's explicit opt-in. The
+# runtime crate is told, so it loads no C runtime of an MSVC target beside `std`'s.
+host-std = ["os-host", "wz-cdylib-runtime/host-std"]
 # R311y534 — the `tls/` link, dial AND accept, sealed by rustls as zenoh's own TLS link is. Unlike
 # unixpipe this is zenoh-pico-native on BOTH sides (its `z_pub_tls.c` / `z_sub_tls.c` each take
 # `-e tls/...` and `-l tls/...`), and it is what the §5.27 api-compat-pico drop-in legs for those
@@ -1395,6 +1382,8 @@ pinning-lock = [
     "admin-space",
     "local-subscriber",
     "local-queryable",
+    "locality-options-sub",
+    "locality-options-query",
     "unstable-api",
     "config-policy",
     "tables-on-use",
@@ -1439,6 +1428,7 @@ pinning-lock = [
     "config-document",
     "connectivity",
     "link-event-cause",
+    "log-sink",
     "session-step",
     "config-drive",
     "redeclare",
@@ -1471,6 +1461,12 @@ pinning-lock = [
     "transport-link-ws",
     "transport-link-serial",
 ]
+
+# The library's own log through its doors: the sink, the level and the logger are the process's,
+# so its tests share a binary of their own and take turns in it.
+[[test]]
+name = "log_sink"
+required-features = ["log-sink"]
 
 [[test]]
 name = "supervision_doors"
@@ -1607,10 +1603,9 @@ wz-runtime-zephyr = { path = "../wz-runtime-zephyr", optional = true, default-fe
 # (`docs/capi-pico-on-coop-engine.md`, decision D1). `alloc` is what those modules need; the
 # engine's own dependency on this crate unifies the rest. `process-runtime` for the limits of the
 # process's runtime, which the runtime document door states and the reports and facts read.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = [
-    "alloc",
-    "process-runtime",
-] }
+# `original-zenoh-pico` in every build: a session of this ABI opens at zenoh-pico's own value of
+# each policy the build states nothing of, a build that keeps only its defaults included.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "process-runtime", "original-zenoh-pico"] }
 # The wire vocabulary the ABI layer exports over: the encoding id table and the VLE codec of the
 # serialization format, named where they live for the reason above. Nothing named: both modules
 # are ungated, and a feature named here would become every dependent's (R311y614).
@@ -1645,6 +1640,13 @@ wz-platform = { path = "../wz-platform", default-features = false }
 # byte zid per session when the config carries no explicit one
 # (`~/zenoh-pico/src/api/api.c:846-855`).
 getrandom = "0.2"
+# What the library's last crate defines in `std`'s place on a host (the global allocator over the
+# host's heap, the panic handler, the personality routine), named by `c_library_runtime!`, and on
+# an MSVC target the C runtime the library links in Visual Studio's place, which that crate loads
+# in the build that does not unwind: so the library's last crate links both by naming this crate,
+# and a build with `std` (`host-std`) loads no second C runtime. A crate of its own, since the
+# library of the additional doors defines the same for itself (`wz-capi-pico-ext`).
+wz-cdylib-runtime = { path = "../wz-cdylib-runtime", optional = true }
 
 # R311y478 — the pico PLATFORM surface (z_malloc / z_free / z_clock_* ) forwards
 # to libc rather than reimplementing it. `z_malloc` and `z_free` MUST be the C
@@ -1667,17 +1669,9 @@ libc = "0.2"
 # below is one namespace the file calls into, and nothing else is enabled.
 # `Storage_FileSystem` and `System_IO` open and read the PEM files a `tls/` config names
 # (`read_file`), as the C runtime's `fopen` that zenoh-pico's Mbed TLS reads them with.
-# `System_Memory` is the process heap the library's own memory comes from in a build
-# without `std` (`os-host` on Windows, `src/os/no_std_host.rs`), `Security_Cryptography`
-# the process's random number generator `random_fill` draws from (`ProcessPrng`).
-# The C runtime of an MSVC target, in Visual Studio's place, for the library without `std`: so it
-# links with the toolchain's own linker and the DLL imports no C runtime DLL. Loaded by
-# `src/os/no_std_host.rs` in the build that does not unwind and has the host engine alone, so the
-# library's last crate links it by naming this crate, and a build with `std`, which links Visual
-# Studio's C runtime, never loads it.
-[target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
-wz-msvc-runtime = { path = "../wz-msvc-runtime" }
-
+# `Security_Cryptography` is the process's random number generator `random_fill` draws from
+# (`ProcessPrng`). The process heap, standard error and the debugger's line are the runtime
+# crate's calls (`wz-cdylib-runtime`), which names their namespaces itself.
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
 features = [
@@ -1685,10 +1679,7 @@ features = [
     "Win32_Security",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
-    "Win32_System_Console",
-    "Win32_System_Diagnostics_Debug",
     "Win32_System_IO",
-    "Win32_System_Memory",
     "Win32_System_Performance",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
@@ -1703,12 +1694,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # keys inline, as the stock examples do: the test encodes the PEM of the fixture's certificate.
 base64 = "0.22"
 # The port pickers (`free_port`) and the self-signed `localhost` certificate of the TLS and QUIC
-# tests, without the default `sessions`: those fixtures build on the tokio runtime, which a test
-# build of this crate must not link (`wz-runtime-tokio` refuses to be built beside the lent-only
-# selectors `os-host` names).
-wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", default-features = false, features = [
-    "tls-fixtures",
-] }
+# tests, from the crate that names no engine: a test build of this crate must not link the tokio
+# runtime (`wz-runtime-tokio` refuses to be built beside the lent-only selectors `os-host` names).
+wz-host-test-support = { path = "../wz-host-test-support", features = ["tls-fixtures"] }
 # The synthetic segment profile and its hand-laid piece builder (`segment_profile::synthetic`,
 # behind `fixtures`): the oracle the segment sender's door tests hold every piece to, which lays
 # each field by hand and computes the CRC from the model's parameters, not from a parsed profile.

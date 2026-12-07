@@ -84,9 +84,11 @@ fn config() -> CoopConfig {
         limits,
         initial_interest: false,
         reply_keys: Default::default(),
+        wire_dialect: Default::default(),
         liveliness_to_self: None,
         namespace: None,
         gossip: None,
+        node: None,
         transport_mode: None,
         compression: None,
         usrpwd: None,
@@ -104,7 +106,7 @@ fn assembled(region: &'static OpenRegion) -> EngineHold<Engine> {
     config
         .open_with(|input| {
             Engine::assemble(
-                wz_runtime_posix::links::PosixLinks::new(LOOPBACK, PosixTcpDial)
+                wz_runtime_posix::links::PosixLinks::new(LOOPBACK, PosixTcpDial::DEFAULT)
                     .counted_by::<wz_capi_coop::LinkCount>()
                     .waited_by_owner()
                     .closed(),

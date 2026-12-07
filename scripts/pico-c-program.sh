@@ -35,7 +35,10 @@
 #
 # The library runs its sessions on the cooperative engine, the pico ABI's one
 # (`--no-default-features` with `os-host` and the feature list), whose header arm is rendered with
-# `--engine coop`. The library is the C library's crate, `wz-capi-pico-lib`, each feature named
+# `--engine coop`. A list naming `default` is the crate's default build, the zenoh-pico preset its
+# manifest declares (`[features] default` of crates/wz-capi-pico/Cargo.toml), and the rest of the
+# list over it; an empty list is `default` alone. Any other list is the whole of the build's
+# capabilities, as a profile resolves them, over `os-host`. The library is the C library's crate, `wz-capi-pico-lib`, each feature named
 # through its dependency on the ABI crate (`abi/`). It has no `std` form
 # (docs/win-budget/std-heap.md, S1), so it is built as the host library without `std` is: the
 # `capi-nostd` profile and its configuration (`crates/.cargo/capi-nostd.toml`), for the host's
@@ -79,10 +82,19 @@
 # done what it states fails. The roles' processes print together, so a program run with
 # WZ_PICO_PROGRAM_ROLES states no such line, and one that does is refused.
 #
+# A program may state the files it reads, one `program-arg: <path>` each in its source's comment
+# (` * program-arg: ...`), each a path relative to the source's directory: the run hands each to
+# the program as an absolute path, in the order stated, so the program finds its data from any
+# working directory (the Windows package's test hands the same, scripts/lib/pico_windows_package.py).
+# A run of roles hands each process its role and port, so a program run with WZ_PICO_PROGRAM_ROLES
+# states no such file, and one that does is refused.
+#
 # PICO_C_PROGRAM_OUT=<path> builds the program to <path> and does not run it, on Linux and
 # macOS: for a caller that runs it itself, with arguments (scripts/app-plane-oracle.sh). The
 # header tree of the library's arm is left beside it, as <dir>/pico-arm-include-<name>, so
-# that caller can compile other programs against the same arm.
+# that caller can compile other programs against the same arm, and so is a copy of the library it
+# links (<dir>/libwz_capi_pico.so, .dylib on macOS): the next build replaces the one in the target
+# directory, and where that directory is stays this script's.
 
 set -u
 
@@ -92,9 +104,12 @@ if [ "$#" -lt 2 ]; then
 fi
 src="$1"
 what="$2"
-# The capabilities beyond the default build that the program's doors need (a comma list of
-# wz-capi-pico features); none for a program of the default build.
+# The program's capabilities (a comma list of wz-capi-pico features): `default` and the ones beyond
+# it its doors need, or a build's whole list; none for a program of the default build.
 features="${3:-}"
+if [ -z "$features" ]; then
+    features=default
+fi
 program_args=("${@:4}")
 if [ "${WZ_PICO_ENGINE:-coop}" != coop ]; then
     echo "pico-c-program: the pico library's one engine is \`coop\`, not \`$WZ_PICO_ENGINE\`" >&2
@@ -161,8 +176,16 @@ if [ -n "$roles" ] && [ "${#expected[@]}" -gt 0 ]; then
     echo "pico-c-program: $src states the lines its run prints, which a run of roles does not read" >&2
     exit 2
 fi
+src_dir="$(cd "$(dirname "$src")" && pwd)"
+stated_files=()
+while IFS= read -r arg; do
+    stated_files+=("$src_dir/$arg")
+done < <(sed -n 's/^[[:space:]]*\*[[:space:]]*program-arg: \(.*[^[:space:]]\)[[:space:]]*$/\1/p' "$src")
+# The files the source states come first, so a program reads its own data at the same place
+# whatever the caller adds after it.
+program_args=(${stated_files[@]+"${stated_files[@]}"} ${program_args[@]+"${program_args[@]}"})
 if [ -n "$roles" ] && [ "${#program_args[@]}" -gt 0 ]; then
-    echo "pico-c-program: a run of roles gives each process its role and port, not arguments of the caller's" >&2
+    echo "pico-c-program: a run of roles gives each process its role and port, not arguments of the caller's or files its source states" >&2
     exit 2
 fi
 
@@ -330,7 +353,15 @@ if [ "$compiled" != PASS ]; then
 fi
 
 if [ -n "$out_exe" ]; then
-    say "pico-program-probe on ${os} (${compiler}): ${what}: built ${exe} against ${lib_dir}"
+    lib_file=libwz_capi_pico.so
+    if [ "$os" = macOS ]; then
+        lib_file=libwz_capi_pico.dylib
+    fi
+    if ! cp "$lib_dir/$lib_file" "$temp/"; then
+        say "pico-program-probe on ${os} (${compiler}): ${what}: the library did not copy beside the program NOT-MEASURED"
+        exit 1
+    fi
+    say "pico-program-probe on ${os} (${compiler}): ${what}: built ${exe} against ${lib_dir}, the library copied beside it"
     exit 0
 fi
 

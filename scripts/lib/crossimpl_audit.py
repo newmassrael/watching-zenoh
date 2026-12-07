@@ -20,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crossimpl_corpus as corpus  # noqa: E402
 import feature_closure as fc  # noqa: E402
+from runci_plan import HOSTED_WORKFLOWS  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -1209,8 +1210,8 @@ FOREIGN_ADJUDICATOR_LINKS = 1106
 # authority than the hand estimate it replaces.
 #
 # Which lane carries which class is a small declared map; WHICH LANES HOSTED CI ACTUALLY
-# RUNS is derived from .github/workflows/ci.yml, so the disclosure cannot rot when the
-# workflow changes. (R311y264 wired E2/E6/E6b/E8/Z in, and the printed line moved with it
+# RUNS is derived from the hosted workflows (runci_plan.HOSTED_WORKFLOWS), so the
+# disclosure cannot rot when a workflow changes. (R311y264 wired E2/E6/E6b/E8/Z in, and the printed line moved with it
 # without an edit here -- which is the property to keep.) Layer M used to be the hole
 # named here: opt-in, so it ran on NO default path at all, not even the pre-push full run,
 # and the atoms whose only witnesses live there sat in the headline `proven` regardless.
@@ -1271,22 +1272,23 @@ def opt_in_lanes() -> set[str]:
 
 
 def hosted_ci_layers() -> set[str]:
-    """Which lanes hosted CI runs -- from the `run:` STEPS of ci.yml, not its prose.
+    """Which lanes hosted CI runs -- from the `run:` STEPS of the hosted workflows, not their prose.
 
     Regexing the whole file scrapes lane names out of comments (it was picking up a
     phantom lane `X` from a sentence about `--layer X`), and a comment like "Layer Z is
     deliberately NOT run here" would then invert the one honest disclosure this gate
     makes. Parse what executes, not what is written about.
     """
-    wf = REPO_ROOT / ".github" / "workflows" / "ci.yml"
-    if not wf.is_file():
-        return set()
     lanes: set[str] = set()
-    for line in wf.read_text().splitlines():
-        s = line.strip()
-        if not s.startswith("run:"):
+    for rel in HOSTED_WORKFLOWS:
+        wf = REPO_ROOT / rel
+        if not wf.is_file():
             continue
-        lanes.update(re.findall(r"--layer ([A-Za-z0-9]+)", s))
+        for line in wf.read_text().splitlines():
+            s = line.strip()
+            if not s.startswith("run:"):
+                continue
+            lanes.update(re.findall(r"--layer ([A-Za-z0-9]+)", s))
     return lanes
 
 

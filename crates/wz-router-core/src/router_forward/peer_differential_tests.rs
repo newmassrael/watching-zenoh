@@ -360,15 +360,23 @@ impl Node {
             Step::Subscribe(id, keyexpr) => {
                 let declared = self.declaration_id();
                 self.declared.insert((*id, keyexpr, "subscriber"), declared);
-                let declare =
-                    build_declare_subscriber(declared, 0, Some(keyexpr)).expect("declare");
+                let declare = build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    declared,
+                    0,
+                    Some(keyexpr),
+                )
+                .expect("declare");
                 self.deliver(*id, NetworkMessage::Declare(Box::new(declare)));
             }
             Step::Unsubscribe(id, keyexpr) => {
                 // The retraction carries the id AND the key, as zenoh-pico sends it.
                 let declared = self.declared_id(*id, keyexpr, "subscriber");
                 let undeclare = wz_session_core::declare_build::build_undeclare_subscriber_on_wire(
-                    declared, 0, keyexpr,
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    declared,
+                    0,
+                    keyexpr,
                 )
                 .expect("undeclare");
                 self.deliver(*id, NetworkMessage::Declare(Box::new(undeclare)));
@@ -398,22 +406,30 @@ impl Node {
             Step::Token(id, keyexpr) => {
                 let declared = self.declaration_id();
                 self.declared.insert((*id, keyexpr, "token"), declared);
-                let declare =
-                    wz_session_core::declare_build::build_declare_token(declared, 0, Some(keyexpr))
-                        .expect("declare token");
+                let declare = wz_session_core::declare_build::build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    declared,
+                    0,
+                    Some(keyexpr),
+                )
+                .expect("declare token");
                 self.deliver(*id, NetworkMessage::Declare(Box::new(declare)));
             }
             #[cfg(feature = "routing-token-tables")]
             Step::Untoken(id, keyexpr) => {
                 let declared = self.declared_id(*id, keyexpr, "token");
                 let undeclare = wz_session_core::declare_build::build_undeclare_token_on_wire(
-                    declared, 0, keyexpr,
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    declared,
+                    0,
+                    keyexpr,
                 )
                 .expect("undeclare token");
                 self.deliver(*id, NetworkMessage::Declare(Box::new(undeclare)));
             }
             Step::Queryable(id, keyexpr, complete) => {
                 let declare = build_declare_queryable_with_info(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
                     keyexpr,
                     QueryableInfo {
                         complete: *complete,
@@ -767,7 +783,7 @@ pub(super) enum Mode {
 
 /// The peer node a scene is played into, at node zid byte `self_zid` and in `mode`.
 fn peer_node(self_zid: u8, mode: Mode) -> Node {
-    let (fwd, moved) = make(self_zid, mode, Instant::now());
+    let (fwd, moved) = make(self_zid, mode);
     Node::new(fwd, moved, self_zid)
 }
 
@@ -928,18 +944,13 @@ impl NodeSession for RouterForwarder {
 }
 
 /// One peer node at node zid byte `self_zid` in `mode`, and the handle that moves
-/// its clock. A node reads its own clock, which a scene moves; `began` is the
-/// instant every clock starts from.
-pub(super) fn make(
-    self_zid: u8,
-    mode: Mode,
-    began: Instant,
-) -> (Box<dyn NodeSession>, Arc<AtomicU64>) {
+/// its clock, in milliseconds. A node reads its own clock, which a scene moves; every
+/// node's clock starts from zero.
+pub(super) fn make(self_zid: u8, mode: Mode) -> (Box<dyn NodeSession>, Arc<AtomicU64>) {
     let full = matches!(mode, Mode::LinkState);
     let moved = Arc::new(AtomicU64::new(0));
     let read = Arc::clone(&moved);
-    let now: Box<dyn Fn() -> Instant + Send + Sync> =
-        Box::new(move || began + Duration::from_millis(read.load(Ordering::SeqCst)));
+    let now: RouterClock = Arc::new(move || read.load(Ordering::SeqCst).saturating_mul(1_000));
     let hat = RouterForwarder::peer_with_clock(zid(self_zid), now);
     hat.on_tables_mut().set_peer_region_full_linkstate(full);
     (Box::new(hat), moved)

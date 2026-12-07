@@ -170,7 +170,7 @@ fn with_the_policy_off_a_filter_and_a_listener_count_none_of_the_sessions_own() 
                 suffix: Some("demo/l/x"),
                 aggregate: false,
             }),
-            true,
+            Locality::Any,
             None,
         )
         .expect("a session with ids left declares")
@@ -326,7 +326,11 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
                     suffix: Some("demo/l/x"),
                     aggregate: false,
                 }),
-                count_local,
+                if count_local {
+                    Locality::Any
+                } else {
+                    Locality::Remote
+                },
                 None,
             )
             .expect("a session with ids left declares")
@@ -376,6 +380,69 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
     let (_, _) = subscribe(&engine, "demo/l/**", Locality::Remote);
     assert_eq!(heard(&counting), [true, false]);
     assert!(engine.write_filter_active(counting_filter));
+}
+
+/// A write filter whose entity sends to its own session alone is opened by no peer's subscriber,
+/// and its listener is told of none, as zenoh-pico's filter of that locality takes a target from
+/// no peer (`vendor/zenoh-pico/src/net/filtering.c` @
+/// `return ((peer == NULL) && ctx->allow_local) || ((peer != NULL) && ctx->allow_remote);`); the
+/// session's own subscriber opens it and its listener is told. The CONTROL is the filter beside
+/// it for every destination, which the router's subscriber opens. Turned red by an order that
+/// asks the row to count the peers whatever its destination (`RowOrder::WriteFilter`).
+#[test]
+fn a_filter_for_the_sessions_own_alone_is_opened_by_no_peers_subscriber() {
+    let router = Router::start(CatchAll::None);
+    let engine = open_delivering(&router);
+    let filter = |destination: Locality| {
+        engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/l/own",
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some("demo/l/own"),
+                    aggregate: false,
+                }),
+                destination,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id
+    };
+    let any = filter(Locality::Any);
+    let own = filter(Locality::SessionLocal);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let into = told.clone();
+    engine
+        .declare_filter_matching_listener(
+            own,
+            wz_capi_port::MatchingSink::shared(move |matching| into.lock().unwrap().push(matching)),
+        )
+        .expect("a session with rows left declares");
+    router.send(Command::DeclareSubscriber(1, "demo/l/own"));
+    until(
+        &engine,
+        "the router's subscriber to open the filter that counts it",
+        || !engine.write_filter_active(any),
+    );
+    assert!(
+        engine.write_filter_active(own),
+        "no peer's subscriber opens it"
+    );
+    assert!(
+        told.lock().unwrap().is_empty(),
+        "its listener is told of none"
+    );
+    let (_, _) = subscribe(&engine, "demo/l/own", Locality::Any);
+    assert!(
+        !engine.write_filter_active(own),
+        "the session's own subscriber opens it"
+    );
+    until(&engine, "the listener to be told", || {
+        !told.lock().unwrap().is_empty()
+    });
+    assert_eq!(*told.lock().unwrap(), [true]);
 }
 
 /// A put a subscriber's callback makes from inside itself on its own subscriber's key reaches it
@@ -677,9 +744,7 @@ fn an_undeclare_waiting_for_a_running_call_is_woken_by_its_let_go() {
 /// A callback that undeclares its own subscriber from inside a put's call of it does not wait for
 /// itself: the undeclaration returns inside the call, and the row is let go of once the call has
 /// returned, before the put does. A put after it reaches nothing; the CONTROL is the first put,
-/// which reached the subscriber. A build that keeps the round lets the row go by one walk of the
-/// tables, and the put after it walks none; one that does not lets it go in the walk that ended
-/// its call, and counts no walk.
+/// which reached the subscriber.
 #[test]
 fn a_callback_that_undeclares_its_own_subscriber_does_not_wait_for_itself() {
     let router = Router::start(CatchAll::Held);

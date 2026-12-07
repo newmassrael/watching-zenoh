@@ -369,9 +369,16 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
                 }
                 // The outbound ciphertext is full: the next pass moves it on.
                 Step::Wait(Want::Write) => {}
+                // A turn that waits for the peer has sent what it owes first: a channel that
+                // queued its flight and asks for the peer's (Mbed TLS's) left it in the outbound
+                // ciphertext, which the peer waits for.
                 Step::Wait(Want::Read) => {
                     if !self.fill()? {
-                        return Ok(Step::Wait(Want::Read));
+                        return Ok(Step::Wait(if self.flush()? {
+                            Want::Read
+                        } else {
+                            Want::Write
+                        }));
                     }
                 }
             }
@@ -416,6 +423,11 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
         self.socket.ends().speaking(LinkProto::Tls)
     }
 
+    // The channel is on the NICs of the connection under it.
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        self.socket.interfaces_of(address, each)
+    }
+
     // A write's bytes are taken once the records they were sealed into have reached the stream
     // below, so the link keeps what it owes, and asks for room, as over a plain connection. The
     // session is held to seal a record, never while the stream below is written.
@@ -454,6 +466,16 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     crate::with_heap_link_seams! {
         fn room_wait(&self) -> Option<crate::session_drive::WaitOn> {
             self.socket.room_wait()
+        }
+
+        // The records the stream below delivers are waited for there; what the channel holds of
+        // them already is told apart (`Self::holds_unread`), as the stream's own wait reads it.
+        fn input_wait(&self) -> Option<crate::session_drive::WaitOn> {
+            self.socket.input_wait()
+        }
+
+        fn holds_unread(&self) -> bool {
+            self.channel.holds_unread()
         }
 
     }
@@ -710,7 +732,7 @@ where
             .open(Role::Client, Some(DialName::of(to, peer)))
             .map_err(Refused::link_open)?;
         let mut stream = TlsStream::over(
-            self.inner.dial(to)?,
+            self.inner.dial_for(to, peer)?,
             channel,
             self.policy.pinned(),
             Opening::Handshaking,
@@ -765,7 +787,7 @@ where
             .open(Role::Client, Some(DialName::of(to, peer)))
             .map_err(Refused::link_open)?;
         Ok(TlsStream::over(
-            self.inner.dial_started(to)?,
+            self.inner.dial_started_for(to, peer)?,
             channel,
             self.policy.pinned(),
             Opening::Connecting,
@@ -780,6 +802,16 @@ where
             at: SocketAddr,
         ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
             Ok(alloc::boxed::Box::new(self.listen_counted(at)?))
+        }
+
+        // The port the channel listens over is its dial's, sized by the endpoint as that dial
+        // sizes one.
+        fn listen_for(
+            &self,
+            at: SocketAddr,
+            endpoint: &str,
+        ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+            Ok(alloc::boxed::Box::new(self.listen_counted_for(at, endpoint)?))
         }
     }
 }
@@ -802,11 +834,21 @@ where
         &self,
         at: SocketAddr,
     ) -> Result<CountedTlsListener<D::Stream, P, A>, LinkOpenError> {
+        self.listen_counted_for(at, "")
+    }
+
+    /// [`Self::listen_counted`] for `endpoint`, the port listened over handed it
+    /// (`StreamDial::listen_for`).
+    pub fn listen_counted_for(
+        &self,
+        at: SocketAddr,
+        endpoint: &str,
+    ) -> Result<CountedTlsListener<D::Stream, P, A>, LinkOpenError> {
         // Checked before the port is bound, so a dial that cannot accept does not take the port.
         if self.accept.is_none() {
             return Err(LinkOpenError::Unsupported);
         }
-        let inner = self.inner.listen(at)?;
+        let inner = self.inner.listen_for(at, endpoint)?;
         self.listener(inner)
     }
 }
@@ -816,6 +858,8 @@ struct Pending<S: StreamSocket + 'static, C: SealedChannel> {
     stream: TlsStream<S, C>,
     /// The listener's clock when the connection was taken.
     since_ms: u64,
+    /// What the handshake's last turn waited for: the peer's records, or room for its flight.
+    want: Want,
 }
 
 /// The listening end of a secure channel over the listener `L`: a connection `L` takes is not
@@ -882,6 +926,39 @@ where
         self.inner.local()
     }
 
+    // The connection whose handshake runs is waited on for the peer's records, which its accept
+    // reads; with none under way, the queue of the listener it takes them from.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn input_wait(&self) -> Option<crate::session_drive::WaitOn> {
+        match self.pending.try_borrow() {
+            Ok(pending) => match pending.as_ref() {
+                Some(pending) => pending.stream.socket.input_wait(),
+                None => self.inner.input_wait(),
+            },
+            Err(_) => None,
+        }
+    }
+
+    // A handshake under way is stepped by each accept, at the session's every step, so its
+    // deadline is read on time; with none, a connection is taken once the queue's wait finds one.
+    #[cfg(feature = "secure-stream")]
+    fn asked_when_ready(&self) -> bool {
+        self.pending
+            .try_borrow()
+            .is_ok_and(|pending| pending.is_none())
+    }
+
+    // A flight the stream below had no room for moves on only once it has: the wait on the
+    // connection's socket ends for that room too.
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        self.pending.try_borrow().is_ok_and(|pending| {
+            pending
+                .as_ref()
+                .is_some_and(|pending| pending.want == Want::Write)
+        })
+    }
+
     fn accept(&self) -> Result<Option<Self::Stream>, LinkOpenError> {
         let mut slot = self
             .pending
@@ -901,6 +978,7 @@ where
                             Opening::Handshaking,
                         ),
                         since_ms: self.accept.now_ms(),
+                        want: Want::Read,
                     });
                 }
                 Err(refused) => {
@@ -933,11 +1011,12 @@ where
                 }
             },
             // Waiting for the peer's records, or for the room it makes by reading.
-            Ok(Step::Wait(_)) => {
+            Ok(Step::Wait(want)) => {
                 let waited = self.accept.now_ms().saturating_sub(pending.since_ms);
                 if waited > self.accept.timeout_ms() {
                     self.drop_pending(pending, None);
                 } else {
+                    pending.want = want;
                     *slot = Some(pending);
                 }
                 Ok(None)

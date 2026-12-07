@@ -48,7 +48,9 @@ use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::ops::Deref;
 
 use wz_link_lwip::rx_sockets::{SessionRxSocket, SESSION_RX_SLOT_SIZE};
-use wz_link_lwip::{ipv4_addr_from_octets, ipv4_octets, route_source, LinkError, LwipLink};
+use wz_link_lwip::{
+    ipv4_addr_from_octets, ipv4_octets, netif_names_of, route_source, LinkError, LwipLink,
+};
 use wz_runtime_coop::datagram_loss::{lwip_rows, DatagramLoss, LossRows};
 #[cfg(feature = "session-slot")]
 use wz_runtime_coop::ip_stack::{IpDriverOf, IpStack};
@@ -273,6 +275,14 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatag
         Ok(Self::over(net.link().clone(), socket, *at.ip()))
     }
 
+    // As a stream's (`LwipTcpStream`): the netifs lwIP lists that hold the address.
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        match address {
+            IpAddr::V4(address) => netif_names_of(ipv4_addr_from_octets(address.octets()), each),
+            IpAddr::V6(_) => false,
+        }
+    }
+
     fn local(&self) -> SocketAddr {
         socket_addr(self.local.get(), self.port)
     }
@@ -397,6 +407,27 @@ mod tests {
 
     fn at(port: u16) -> SocketAddr {
         SocketAddr::from(([127, 0, 0, 1], port))
+    }
+
+    /// A socket of the stack names the netif that holds an address as lwIP names it, and no netif
+    /// of an address none holds, which is an answer. Turned red by a socket that leaves the
+    /// question to the provided answer (undetermined), or names a netif by another address.
+    #[test]
+    fn a_socket_names_the_netif_that_holds_an_address() {
+        let (_gate, link) = lwip_test_link();
+        let link: Link = Box::leak(Box::new(link));
+        let socket = LwipDatagram::bind(&net(link), at(7486)).expect("bind");
+        let names = |address: [u8; 4]| {
+            let mut named = Vec::new();
+            assert!(
+                socket.interfaces_of(IpAddr::from(address), &mut |name: &str| {
+                    named.push(std::string::String::from(name));
+                })
+            );
+            named
+        };
+        assert_eq!(names([127, 0, 0, 1]), ["lo0"]);
+        assert!(names([192, 0, 2, 1]).is_empty());
     }
 
     /// Everything `socket` is lent now, each taken off its queue.

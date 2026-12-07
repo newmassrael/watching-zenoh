@@ -346,7 +346,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sce_forge_runtime::codec::CodecError;
 
@@ -384,6 +384,7 @@ use wz_session_core::linkstate_oam::{
 use wz_session_core::network_message::NetworkMessage;
 #[cfg(feature = "router-multicast-faces")]
 use wz_session_core::owned_send::OwnedSend;
+use wz_session_core::policy::DeclareQosExt;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 #[cfg(test)]
 use wz_session_core::push_routing_context::read_push_source;
@@ -394,8 +395,9 @@ use wz_session_core::wire_id::peer_key;
 #[cfg(test)]
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 use wz_session_core::wireexpr_resolve::{
-    resolve_parts_in, resolve_plain_parts, resolve_wireexpr, wireexpr_is_empty,
-    wireexpr_names_a_declaration, KeyexprBuf, KeyexprPastBound, MappingSpaces, ViewedParts,
+    resolve_parts_in, resolve_plain_parts, resolve_wireexpr, resolve_wireexpr_in,
+    wireexpr_is_empty, wireexpr_names_a_declaration, KeyexprBuf, KeyexprPastBound, MappingSpaces,
+    ViewedParts,
 };
 
 /// One observation of what a router tells its faces about declarations, target `wz::routing`: a
@@ -414,7 +416,7 @@ macro_rules! route_event {
             $(, $arg)*
         );
         #[cfg(not(feature = "tracing-spans"))]
-        log::debug!(target: "wz::routing", $fmt $(, $arg)*);
+        wz_session_core::diag_debug!(target: "wz::routing", $fmt $(, $arg)*);
     }};
 }
 
@@ -430,6 +432,7 @@ use crate::future_interest::{FutureQablStore, FutureSubStore, InterestOrigin};
 use crate::hash::RemoteKeyHasher;
 use crate::interceptor::keyexpr::{
     declare_queryable_wireexpr, declare_subscriber_wireexpr, resolve_governed_keyexpr,
+    resolve_governed_keyexpr_in,
 };
 #[cfg(feature = "routing-interceptor-hotreload")]
 use crate::interceptor::InterceptorKeyexprCache;
@@ -455,7 +458,7 @@ use crate::routing_region::is_primary_gateway;
 use crate::routing_region::{
     hat_kind, regions_of, GatewayView, HatKind, InterRegionFilter, RegionMap,
 };
-use crate::tick::Tick;
+use crate::tick::{RouterClock, Tick};
 #[cfg(test)]
 use test_engine::SessionFaces;
 use wz_node_time::node_clock::ForwardStamp;
@@ -496,6 +499,10 @@ mod declaration_ids;
 mod egress;
 #[cfg(test)]
 mod egress_tests;
+#[cfg(feature = "shared-key-ids")]
+mod face_key_form;
+#[cfg(all(test, feature = "shared-key-ids"))]
+mod face_key_form_tests;
 mod face_runtime;
 // Each face's rate limits, which the shared chains cannot hold.
 #[cfg(feature = "access-downsampling")]
@@ -580,6 +587,26 @@ struct Egress {
     reliable: bool,
     priority: Priority,
     express: bool,
+}
+
+/// Whether a queryable declared on `declared`, held in the hat of `region`, meets a querier's key
+/// `keyexpr`. The session counts its own queryables that intersect the key, or the complete ones
+/// that include it when the querier asks for those (`zenoh/src/api/session.rs` @
+/// `fn matching_status_local`); the hat counts the queryables of the faces by inclusion, complete
+/// or not.
+fn queryable_meets(
+    region: Region,
+    declared: &str,
+    keyexpr: &str,
+    complete: bool,
+    complete_required: bool,
+) -> bool {
+    let covers = if region == Region::Local && !complete_required {
+        keyexpr_intersects(declared, keyexpr)
+    } else {
+        wz_session_core::keyexpr_match::keyexpr_includes(declared, keyexpr)
+    };
+    covers && (!complete_required || complete)
 }
 
 /// The region a router's CLIENTS land in, which a broker hat serves. It has no
@@ -1498,9 +1525,13 @@ trait DeclPlane {
         keyexpr: &str,
     ) -> Option<Self::Value>;
     /// The self-sourced declaration carrying `value`.
-    fn declare(keyexpr: &str, value: Self::Value) -> Result<DeclareOwned, CodecError>;
+    fn declare(
+        form: DeclareQosExt,
+        keyexpr: &str,
+        value: Self::Value,
+    ) -> Result<DeclareOwned, CodecError>;
     /// The self-sourced retraction.
-    fn undeclare(keyexpr: &str) -> Result<DeclareOwned, CodecError>;
+    fn undeclare(form: DeclareQosExt, keyexpr: &str) -> Result<DeclareOwned, CodecError>;
     /// What self has already advertised into `target` for `keyexpr`, given `derived`, the fold
     /// read before the mutation. For a plane whose fold depends on the held declarations alone,
     /// the fold read before the mutation is what was advertised, because every earlier change
@@ -1632,11 +1663,11 @@ impl DeclPlane for SubPlane {
     ) -> Option<()> {
         fwd.self_advertises_sub_into(target, keyexpr).then_some(())
     }
-    fn declare(keyexpr: &str, (): ()) -> Result<DeclareOwned, CodecError> {
-        build_declare_subscriber(0, 0, Some(keyexpr))
+    fn declare(form: DeclareQosExt, keyexpr: &str, (): ()) -> Result<DeclareOwned, CodecError> {
+        build_declare_subscriber(form, 0, 0, Some(keyexpr))
     }
-    fn undeclare(keyexpr: &str) -> Result<DeclareOwned, CodecError> {
-        build_undeclare_subscriber_with_keyexpr(keyexpr)
+    fn undeclare(form: DeclareQosExt, keyexpr: &str) -> Result<DeclareOwned, CodecError> {
+        build_undeclare_subscriber_with_keyexpr(form, keyexpr)
     }
     const ASKED_FOR: bool = true;
     fn push_asked<
@@ -1702,11 +1733,15 @@ impl DeclPlane for QablPlane {
     ) -> Option<QueryableInfo> {
         fwd.derived_cross_tier_qabl_info(target, keyexpr)
     }
-    fn declare(keyexpr: &str, info: QueryableInfo) -> Result<DeclareOwned, CodecError> {
-        build_declare_queryable_with_info(keyexpr, info)
+    fn declare(
+        form: DeclareQosExt,
+        keyexpr: &str,
+        info: QueryableInfo,
+    ) -> Result<DeclareOwned, CodecError> {
+        build_declare_queryable_with_info(form, keyexpr, info)
     }
-    fn undeclare(keyexpr: &str) -> Result<DeclareOwned, CodecError> {
-        build_undeclare_queryable_with_keyexpr(keyexpr)
+    fn undeclare(form: DeclareQosExt, keyexpr: &str) -> Result<DeclareOwned, CodecError> {
+        build_undeclare_queryable_with_keyexpr(form, keyexpr)
     }
     const ASKED_FOR: bool = true;
     fn push_asked<
@@ -1756,11 +1791,11 @@ impl DeclPlane for TokenPlane {
         fwd.self_advertises_token_into(target, keyexpr)
             .then_some(())
     }
-    fn declare(keyexpr: &str, (): ()) -> Result<DeclareOwned, CodecError> {
-        build_declare_token(0, 0, Some(keyexpr))
+    fn declare(form: DeclareQosExt, keyexpr: &str, (): ()) -> Result<DeclareOwned, CodecError> {
+        build_declare_token(form, 0, 0, Some(keyexpr))
     }
-    fn undeclare(keyexpr: &str) -> Result<DeclareOwned, CodecError> {
-        build_undeclare_token_with_keyexpr(keyexpr)
+    fn undeclare(form: DeclareQosExt, keyexpr: &str) -> Result<DeclareOwned, CodecError> {
+        build_undeclare_token_with_keyexpr(form, keyexpr)
     }
     const ASKED_FOR: bool = true;
     fn push_asked<
@@ -2176,6 +2211,18 @@ impl<F: FaceIo, L: RouterEngine> RouterFaceState<F, L> {
             peer_zid: self.peer_zid,
         }
     }
+
+    /// The spaces a key the face's peer sends is read in: the peer's declarations on the link,
+    /// then the dictionary of key ids every node shares when the link holds one, for an id the
+    /// peer did not declare. The router declares no key expression to a face, so an `M=0` id
+    /// can name only the dictionary's.
+    fn key_spaces(&self) -> MappingSpaces<'_, wz_session_core::bounded::Heap> {
+        #[cfg(feature = "shared-key-ids")]
+        if let Some(ids) = self.runtime.key_form.ids() {
+            return MappingSpaces::peer_only(&self.keyexpr_table).with_shared(ids);
+        }
+        MappingSpaces::peer_only(&self.keyexpr_table)
+    }
 }
 
 /// One EGRESS-only multicast group face — the wz analog of a zenoh
@@ -2303,6 +2350,10 @@ fn classify_inbound<F: FaceIo, L: RouterEngine>(
 /// the face's alias table holds it under.
 type AliasOf<'a, F, L> = (&'a AliasRoutes<F, L>, u64);
 
+/// A Put's key as the face it came from resolves it: the text, and the alias the Put named when it
+/// named one of the face's with no suffix ([`RoutedKey`]).
+type InboundKey<'k, F, L> = (Cow<'k, str>, Option<AliasOf<'k, F, L>>);
+
 /// The key a Put is routed by: its text, and, for a Put that named one of the aliases of the face
 /// it came from with no suffix, the legs that face keeps for the alias, by which the client legs of
 /// the Put's route are found without its text being looked up ([`AliasRoutes`]).
@@ -2327,31 +2378,22 @@ impl<'a, F: FaceIo, L: RouterEngine> RoutedKey<'a, F, L> {
     }
 }
 
-/// The key a Push names by `key`, its parts, against `aliases`, the alias table of the face it
-/// came from, lent where one string already is it: the message's own suffix for a literal, the
-/// face's alias for an alias with no suffix. Only an alias with a suffix is composed, in
-/// `composed`, which on the growable backing is the one allocation of a resolution; one past what
-/// the fixed backing composes is composed as the growable one does.
+/// The key a Push names by `key`, its parts, in `spaces`, the spaces of the face it came from
+/// ([`RouterFaceState::key_spaces`]), lent where one string already is it: the message's own
+/// suffix for a literal, the face's alias or the dictionary's entry for an id with no suffix.
+/// Only an id with a suffix is composed, in `composed`, which on the growable backing is the one
+/// allocation of a resolution; one past what the fixed backing composes is composed as the
+/// growable one does.
 fn lent_keyexpr<'k>(
     key: ViewedParts<'k>,
-    aliases: &'k hashbrown::HashMap<u64, String>,
+    spaces: MappingSpaces<'k, wz_session_core::bounded::Heap>,
     composed: &'k mut KeyexprBuf,
 ) -> Option<Cow<'k, str>> {
-    match resolve_plain_parts(
-        key.senders,
-        key.id,
-        key.suffix,
-        MappingSpaces::peer_only(aliases),
-        composed,
-    ) {
+    match resolve_plain_parts(key.senders, key.id, key.suffix, spaces, composed) {
         Ok(text) => text.map(Cow::Borrowed),
-        Err(KeyexprPastBound) => resolve_parts_in(
-            key.senders,
-            key.id,
-            key.suffix,
-            MappingSpaces::peer_only(aliases),
-        )
-        .map(Cow::Owned),
+        Err(KeyexprPastBound) => {
+            resolve_parts_in(key.senders, key.id, key.suffix, spaces).map(Cow::Owned)
+        }
     }
 }
 
@@ -3112,7 +3154,7 @@ fn local_face_event(msg: NetworkMessage) -> Option<LocalFaceEvent> {
 /// The router: it maintains zenoh's DUAL router meshes — `routers_net`
 /// (Router-tier) and `linkstatepeers_net` (Peer-tier) — from the face lifecycle
 /// and inbound `OAM_LINKSTATE` topology. It is the peer node's forwarder too, built
-/// by [`for_node`](Self::for_node) at Peer. Slice 1a owns
+/// by [`for_node_with_clock`](Self::for_node_with_clock) at Peer. Slice 1a owns
 /// the topology STATE; see the module docs for the deferred slices.
 pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// The routing tables: the hats, the faces and the stores a declaration writes, in one
@@ -3254,7 +3296,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// The per-query timeout (zenoh `queries_default_timeout`, 10s) — how long a
     /// forwarded Query's pending return entry lives before the C5c tick sweep
     /// abandons it. [`route_request`](Self::route_request) stamps each allocated
-    /// entry with [`now`](Self::now)` + this`. `Cell` (it is `Copy`, set through a
+    /// entry with [`now_us`](Self::now_us)` + this`. `Cell` (it is `Copy`, set through a
     /// `&self` config seam).
     query_timeout: LockCell<L, Duration>,
     /// Count of pending queries reaped by the timeout sweep (C5c) — the GC
@@ -3476,6 +3518,11 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     alias_legs_served: Counter,
     #[cfg(test)]
     alias_legs_kept: Counter,
+    /// The heads of a fan-out's key named by the dictionary made (`shared-key-ids`): one for each
+    /// fan-out that sent a face under `shared` the shared bytes, however many such faces of one
+    /// dictionary it sent them to. Counted in test builds only, as the legs above are.
+    #[cfg(all(test, feature = "shared-key-ids"))]
+    named_heads: Counter,
     /// Count of the client carriers made by copying the Put routed: one for each fan-out of a Put
     /// that had to be re-keyed or have its source reset, none for a literal that names no source,
     /// which is lent as it came ([`client_carrier`]).
@@ -3490,14 +3537,14 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// The coalescing window the [`tick_period`](crate::router_inbound::RouterInbound::tick_period)
     /// reports — zenoh's `TREES_COMPUTATION_DELAY_MS`.
     trees_delay: Duration,
-    /// The monotonic clock the pending-query deadlines are stamped from (C5b) and
-    /// reaped against (C5c) — [`Box`]ed so a deterministic test injects a
-    /// controllable `base + offset` closure via [`with_clock`](Self::with_clock),
-    /// exactly as the retired single-net forwarder did. Production is `Instant::now`.
-    clock: Box<dyn Fn() -> Instant + Send + Sync>,
-    /// The instant [`clock`](Self#structfield.clock) read when the router was built, from which
-    /// the tables count their ticks ([`tick_at`](Self::tick_at)): the tables read no clock.
-    epoch: Instant,
+    /// The engine's monotonic clock, the one time the router reads: the pending-query deadlines
+    /// are stamped from it and reaped against it, a held message is aged on it, the interceptors
+    /// measure their rates on it and a slow path is timed on it. The engine hands it in
+    /// ([`with_clock`](Self::with_clock)), so a test that scripts it moves every one of them.
+    clock: RouterClock,
+    /// What [`clock`](Self#structfield.clock) read when the router was built, from which the
+    /// tables count their ticks ([`tick_at`](Self::tick_at)): the tables read no clock.
+    epoch_us: u64,
     /// The snapshot of this node's policies its creator resolved: the node's machines (its table
     /// sharing, its link admission, the rule for a second link to one node) read them here and
     /// never from the build.
@@ -3688,6 +3735,12 @@ const SELF_ECHO_QUEUE_CAP: usize = 256;
 /// milliseconds; a wait this long means a holder was kept from letting go, and was 5 s when a send
 /// waited for a link's room inside them (measured, `docs/router-task-per-face.md`).
 const SLOW_TABLES_WAIT: Duration = Duration::from_millis(250);
+
+/// The time between two readings of the engine's clock ([`RouterClock`]), none when the second
+/// is not after the first.
+fn between(began_us: u64, ended_us: u64) -> Duration {
+    Duration::from_micros(ended_us.saturating_sub(began_us))
+}
 
 /// How long a writer of the routing tables waits before the faces' frames queue behind it
 /// ([`FaceRouter::on_tables_for_a_frame`]). A route holds the tables for microseconds, so a
@@ -4391,14 +4444,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// `snapshot` value "alone" is among the writers only: the readers route by the version
     /// published before, and the write is published when the result is dropped.
     #[cfg_attr(debug_assertions, track_caller)]
-    fn on_tables_mut(&self) -> OnTables<'_, WrittenTables<'_, F, L, C>, F, L, C> {
-        let began = Instant::now();
+    fn on_tables_mut(&self) -> OnWrittenTables<'_, F, L, C> {
+        let began = (self.clock)();
         let guard = self.tables.write();
-        let waited = began.elapsed();
+        let waited = between(began, (self.clock)());
         if waited >= SLOW_TABLES_WAIT {
             // Under `rwlock` the holder is a reader or a writer; under `snapshot` it is a writer,
             // as the readers hold no lock a writer waits for.
-            log::warn!(
+            wz_session_core::diag_warn!(
                 "router: node={} waited {waited:?} for the routing tables ({}), so a holder was \
                  kept from letting them go (a face coming up, a topology list and the tick wait \
                  with it)",
@@ -4617,6 +4670,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> Drop for FaceTelli
     }
 }
 
+/// The forwarder with its tables held for writing ([`FaceRouter::on_tables_mut`]).
+type OnWrittenTables<'a, F, L, C> = OnTables<'a, WrittenTables<'a, F, L, C>, F, L, C>;
+
 /// The tables held for writing. When they are let go the node's own face is told that they may
 /// have changed, if it watches anything and has not been told since it last looked: the
 /// verdicts it owes (a matching listener's) are worked out by the face, outside every lock,
@@ -4775,6 +4831,7 @@ router_entry_points! { on_tables:
         keyexpr: &str,
         locality: wz_session_core::locality::Locality,
     ) -> bool;
+    fn matching_to(&self, plane: MatchPlane, keyexpr: &str, node: &[u8]) -> bool;
     #[cfg(feature = "routing-token-tables")]
     fn local_tokens_alive(&self, keyexpr: &str) -> Vec<String>;
     #[cfg(feature = "routing-token-tables")]
@@ -4898,7 +4955,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         // holds them up.
         deliveries.finish();
         for owed in scope.finish::<F>() {
-            owed.send();
+            owed.send(&*self.clock);
         }
         result
     }
@@ -5022,6 +5079,20 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         self.on_tables().local_get_to(request, node);
     }
 
+    /// The router's `local_get_to_shm`: [`Self::local_get_shm`] addressed to the one node `node`
+    /// names.
+    #[cfg(feature = "transport-shm")]
+    pub fn local_get_to_shm(
+        &self,
+        request: &RequestOwned,
+        node: &[u8],
+        value: wz_session_core::extshm::ShmSendHandle,
+        encoding: &wz_session_core::sample::EncodingHint,
+    ) -> Result<(), CodecError> {
+        self.on_tables()
+            .local_get_to_shm(request, node, value, encoding)
+    }
+
     /// The router's `local_get_shm`, with the deliveries it makes after its tables are let go,
     /// as [`Self::local_get`]'s.
     #[cfg(feature = "transport-shm")]
@@ -5053,6 +5124,31 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         options: &PublishOptions,
     ) -> Result<(), PublishError> {
         self.publishing(|on| on.publish_with(keyexpr, payload, options))
+    }
+
+    /// The router's `publish_to`, with the sends it must wait for made after its tables are
+    /// released.
+    pub fn publish_to(
+        &self,
+        keyexpr: &str,
+        payload: &[u8],
+        options: &PublishOptions,
+        node: &[u8],
+    ) -> Result<(), PublishError> {
+        self.publishing(|on| on.publish_to(keyexpr, payload, options, node))
+    }
+
+    /// The router's `publish_shm_to`, with the sends it must wait for made after its tables are
+    /// released.
+    #[cfg(feature = "transport-shm")]
+    pub fn publish_shm_to(
+        &self,
+        keyexpr: &str,
+        payload: wz_session_core::extshm::ShmSendHandle,
+        options: &PublishOptions,
+        node: &[u8],
+    ) -> Result<(), CodecError> {
+        self.publishing(|on| on.publish_shm_to(keyexpr, payload, options, node))
     }
 
     /// The router's `publish_shm_with`, with the sends it must wait for made after its tables
@@ -5183,16 +5279,36 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             .any(|face| face.runtime.actions.shm_admits(0))
     }
 
-    /// A router driver seeded with the local node (`self_zid`), using the
-    /// production `Instant::now` clock. Self is a `WhatAmI::Router` in BOTH meshes,
-    /// so both nets are constructed with [`WhatAmI::Router`].
-    pub fn new(self_zid: Zid) -> Self {
-        Self::with_clock(self_zid, Box::new(Instant::now))
+    /// [`with_clock`](Self::with_clock) on the test's host clock (`test_engine::host_clock`).
+    #[cfg(test)]
+    pub(crate) fn new(self_zid: Zid) -> Self {
+        Self::with_clock(self_zid, test_engine::host_clock())
     }
 
-    /// The forwarder of a node of role `node_mode`, whose machines read `policy`, the snapshot
-    /// the node's creator resolved from its configuration, and whose clock is bounded by the
-    /// `CLOCK_MAX_FORWARD_STEP_MS` of `limits`, the runtime limits the creator resolved.
+    /// [`for_node_with_clock`](Self::for_node_with_clock) on the test's host clock
+    /// (`test_engine::host_clock`).
+    #[cfg(test)]
+    pub(crate) fn for_node(
+        node_mode: WhatAmI,
+        self_zid: Zid,
+        timestamping: wz_node_time::node_clock::TimestampingEnabled,
+        policy: &wz_session_core::policy::SessionPolicy,
+        limits: &wz_session_core::limits::RuntimeLimits,
+    ) -> Self {
+        Self::for_node_with_clock(
+            node_mode,
+            self_zid,
+            test_engine::host_clock(),
+            timestamping,
+            policy,
+            limits,
+        )
+    }
+
+    /// The forwarder of a node of role `node_mode` on `clock`, the engine's, whose machines read
+    /// `policy`, the snapshot the node's creator resolved from its configuration, and whose node
+    /// clock is bounded by the `CLOCK_MAX_FORWARD_STEP_MS` of `limits`, the runtime limits the
+    /// creator resolved.
     ///
     /// The role decides the hats the node runs:
     ///
@@ -5219,28 +5335,22 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// because the gate is evaluated here against `node_mode`, the role both nets are seeded
     /// with: a host that resolved the boolean itself would assert the role a second time, and
     /// the two assertions could drift.
-    pub fn for_node(
+    pub fn for_node_with_clock(
         node_mode: WhatAmI,
         self_zid: Zid,
+        clock: RouterClock,
         timestamping: wz_node_time::node_clock::TimestampingEnabled,
         policy: &wz_session_core::policy::SessionPolicy,
         limits: &wz_session_core::limits::RuntimeLimits,
     ) -> Self {
-        Self::build(
-            node_mode,
-            self_zid,
-            Box::new(Instant::now),
-            timestamping,
-            policy,
-            limits,
-        )
+        Self::build(node_mode, self_zid, clock, timestamping, policy, limits)
     }
 
-    /// The snapshot a forwarder made by [`new`](Self::new) or [`with_clock`](Self::with_clock),
-    /// which are handed none, resolves: zenoh's own values, the forwarder standing in for zenoh's
+    /// The snapshot a forwarder made by [`with_clock`](Self::with_clock), which is handed none,
+    /// resolves: zenoh's own values, the forwarder standing in for zenoh's
     /// router, until a run-time document is read here. Such a forwarder runs under the build's
     /// runtime limits as well. A node whose creator holds its own snapshots is made by
-    /// [`Self::for_node`].
+    /// [`Self::for_node_with_clock`].
     fn resolve_policy() -> wz_session_core::policy::SessionPolicy {
         wz_session_core::policy::SessionPolicy::of_original(
             wz_session_core::policy::Original::Zenoh,
@@ -5250,6 +5360,12 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// The snapshot of this node's policies.
     pub fn policy(&self) -> &wz_session_core::policy::SessionPolicy {
         &self.policy
+    }
+
+    /// The form this node writes its Declares in and reads an unstamped one by: its snapshot's
+    /// `declare-qos-ext`.
+    pub(crate) fn declare_form(&self) -> DeclareQosExt {
+        self.policy.declare_qos_ext()
     }
 
     /// Whether the node's own session reaches its own entities of `plane`, and counts them where a
@@ -5519,16 +5635,18 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// not ended `waited` after it was asked. A node that stops takes milliseconds, so a line here
     /// is a node loop that is held by something (a lock, a send), named by the node's zid.
     pub fn note_stop_pending(&self, waited: Duration) {
-        log::warn!(
+        wz_session_core::diag_warn!(
             "router: node={} was asked to stop {waited:?} ago and its thread has not ended",
             self.own_zid
         );
     }
 
-    /// As [`new`](Self::new), but with an INJECTED monotonic clock: the engine's own, so that the
-    /// router's deadlines (a destination's hold, a pending query's) run on the clock its sessions
-    /// read, and a test's, which advances "now" across a deadline.
-    pub fn with_clock(self_zid: Zid, clock: Box<dyn Fn() -> Instant + Send + Sync>) -> Self {
+    /// A router driver seeded with the local node (`self_zid`) on `clock`, the engine's: the one
+    /// its sessions read, so that the router's deadlines (a destination's hold, a pending query's)
+    /// and its interceptors' rates run on it, or a test's, which moves "now" across a deadline.
+    /// Self is a `WhatAmI::Router` in BOTH meshes, so both nets are constructed with
+    /// [`WhatAmI::Router`].
+    pub fn with_clock(self_zid: Zid, clock: RouterClock) -> Self {
         Self::build(
             WhatAmI::Router,
             self_zid,
@@ -5541,7 +5659,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
 
     #[cfg(test)]
     fn peer(self_zid: Zid) -> Self {
-        Self::peer_with_clock(self_zid, Box::new(Instant::now))
+        Self::peer_with_clock(self_zid, test_engine::host_clock())
     }
 
     /// The forwarder of a client node ([`for_node`](Self::for_node) at Client) with the shipped
@@ -5560,7 +5678,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// [`peer`](Self::peer) with an injected monotonic clock, for a test that
     /// moves "now" across a query's deadline.
     #[cfg(test)]
-    fn peer_with_clock(self_zid: Zid, clock: Box<dyn Fn() -> Instant + Send + Sync>) -> Self {
+    fn peer_with_clock(self_zid: Zid, clock: RouterClock) -> Self {
         Self::build(
             WhatAmI::Peer,
             self_zid,
@@ -5590,13 +5708,13 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     fn build(
         node_mode: WhatAmI,
         self_zid: Zid,
-        clock: Box<dyn Fn() -> Instant + Send + Sync>,
+        clock: RouterClock,
         timestamping: wz_node_time::node_clock::TimestampingEnabled,
         policy: &wz_session_core::policy::SessionPolicy,
         limits: &wz_session_core::limits::RuntimeLimits,
     ) -> Self {
         let keys = Self::draw_table_keys();
-        let epoch = clock();
+        let epoch_us = clock();
         Self {
             // Shared as the snapshot's `routing-table-sharing` value says; a test names the other
             // value with [`Self::with_table_sharing`].
@@ -5740,11 +5858,13 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             alias_legs_served: Counter::new(),
             #[cfg(test)]
             alias_legs_kept: Counter::new(),
+            #[cfg(all(test, feature = "shared-key-ids"))]
+            named_heads: Counter::new(),
             frame_table_reads: Counter::new(),
             recomputes: Counter::new(),
             trees_delay: Self::DEFAULT_TREES_DELAY,
             clock,
-            epoch,
+            epoch_us,
             policy: *policy,
             limits: wz_session_core::limits::SessionLimits::BUILD,
             #[cfg(feature = "transport-fragmentation")]
@@ -5893,7 +6013,7 @@ impl<
         let self_zid = *net.self_zid();
         // Upstream checks every entry a list tells of, new or not: the list that names a node and
         // the list that carries its locators need not be one, and a node first named without
-        // them is dialled when they arrive (`GossipCore::received` does the same). A node this
+        // them is dialled when they arrive (`GossipTable::received` does the same). A node this
         // one holds a link to is not dialled again; the host weighs each intent against its
         // faces as well, since a link can come up between this answer and the dial.
         for zid in changes.new.iter().chain(changes.updated.iter()) {
@@ -6217,11 +6337,11 @@ impl<
         // that can say which kind of message waited and for how long: a wait here is a loop that
         // served no face meanwhile (measured at 5 s).
         let kind = kind_label(&msg);
-        let began = Instant::now();
+        let began = self.now_us();
         let sent = self.send_to_face_unmeasured(actions, msg, reliable, express, priority);
-        let took = began.elapsed();
+        let took = self.took_since(began);
         if took >= SLOW_TABLES_WAIT {
-            log::warn!(
+            wz_session_core::diag_warn!(
                 "router: node={} a {kind} send waited {took:?} for room on its destination's \
                  link and was {}",
                 self.own_zid,
@@ -6301,6 +6421,12 @@ impl<
     #[cfg(test)]
     fn alias_legs(&self) -> (usize, usize) {
         (self.alias_legs_served.get(), self.alias_legs_kept.get())
+    }
+
+    /// The heads of a fan-out's key named by the dictionary made so far (see the field).
+    #[cfg(all(test, feature = "shared-key-ids"))]
+    fn named_heads(&self) -> usize {
+        self.named_heads.get()
     }
 
     /// The reads of the tables the faces' frames took for their reading messages (see the field).
@@ -6425,7 +6551,7 @@ impl<
         let written = write(self);
         let now = self.queryables_seen();
         if now != held {
-            log::info!("router: holds {now} queryable(s) node={}", self.own_zid);
+            wz_session_core::diag_info!("router: holds {now} queryable(s) node={}", self.own_zid);
         }
         written
     }
@@ -6528,7 +6654,7 @@ impl<
             policy_installed,
             governed,
         ) {
-            log::warn!("{notice}");
+            wz_session_core::diag_warn!("{notice}");
         }
     }
 
@@ -6568,9 +6694,10 @@ impl<
         }
         let link = L::read_guard(&self.mcast_link);
         let facts = JudgedFacts::of_message(msg, reliable);
+        let now = || interceptor_now(&*self.clock);
         let ctx = match keyexpr {
-            Some(keyexpr) => crate::interceptor::GroupContext::resolved(&link, keyexpr, L::now),
-            None => crate::interceptor::GroupContext::of_facts(&link, &facts, L::now),
+            Some(keyexpr) => crate::interceptor::GroupContext::resolved(&link, keyexpr, &now),
+            None => crate::interceptor::GroupContext::of_facts(&link, &facts, &now),
         };
         // The group is one transport, with downsamplers of its own.
         #[cfg(feature = "access-downsampling")]
@@ -6673,7 +6800,11 @@ impl<
             // an unknown face has no relay path anyway
             return InterceptorVerdict::Admit;
         };
-        let ctx = RouterFaceContext { face, known: None };
+        let ctx = RouterFaceContext {
+            face,
+            known: None,
+            clock: &*self.clock,
+        };
         #[cfg(feature = "access-downsampling")]
         {
             let limited = self.face_rate(id, InterceptorFlow::Ingress, &ctx, &facts);
@@ -6691,7 +6822,7 @@ impl<
         // takes the direct path, which is also the whole path with the feature
         // off.
         #[cfg(feature = "routing-interceptor-hotreload")]
-        if let Some(keyexpr) = resolve_governed_keyexpr(&facts, &face.keyexpr_table) {
+        if let Some(keyexpr) = resolve_governed_keyexpr_in(&facts, face.key_spaces()) {
             let mut cache = L::guard(&self.ingress_keyexpr_cache);
             let recomputes = &self.interceptor_cache_recomputes;
             let mut compute = || {
@@ -6792,7 +6923,11 @@ impl<
         let Some(face) = self.tables.faces.get(&id) else {
             return Some((None, band));
         };
-        let ctx = RouterFaceContext { face, known: None };
+        let ctx = RouterFaceContext {
+            face,
+            known: None,
+            clock: &*self.clock,
+        };
         let overwritten = chain.overwritten_qos(&ctx, &JudgedFacts::of_message(message, reliable));
         let Some(qos) = overwritten else {
             return Some((None, band));
@@ -6961,19 +7096,29 @@ impl<
         )
     }
 
-    /// The current instant from the injected clock — the single read site the
-    /// pending-query deadline stamp ([`route_request`](Self::route_request)) and
-    /// the C5c timeout sweep will share, so an injected test clock governs both.
-    fn now(&self) -> Instant {
+    /// The engine's clock now, in microseconds: what the pending-query deadline stamp
+    /// ([`route_request`](Self::route_request)) and the C5c timeout sweep read, so an injected
+    /// test clock governs both.
+    fn now_us(&self) -> u64 {
         (self.clock)()
     }
 
-    /// `at` as the tables count time: nanoseconds since the clock read when the router was built.
-    /// An instant before that is the first tick, and one past what 64 bits of nanoseconds hold
-    /// (some 584 years) the last.
-    fn tick_at(&self, at: Instant) -> Tick {
-        let since = at.saturating_duration_since(self.epoch);
-        Tick(u64::try_from(since.as_nanos()).unwrap_or(u64::MAX))
+    /// `at_us`, a reading of the engine's clock, as the tables count time: microseconds since the
+    /// clock's reading when the router was built. A reading before that is the first tick.
+    fn tick_at(&self, at_us: u64) -> Tick {
+        Tick(at_us.saturating_sub(self.epoch_us))
+    }
+
+    /// How long the engine's clock moved since `began_us`, a reading of it.
+    fn took_since(&self, began_us: u64) -> Duration {
+        between(began_us, self.now_us())
+    }
+
+    /// The reading of the engine's clock `deadline` after now, in microseconds; one past what 64
+    /// bits of microseconds hold is the last.
+    fn deadline_after(&self, deadline: Duration) -> u64 {
+        self.now_us()
+            .saturating_add(u64::try_from(deadline.as_micros()).unwrap_or(u64::MAX))
     }
 
     /// The graph of a region, or `None` for a region with
@@ -7325,7 +7470,11 @@ impl<
         // A declaration for a face that keeps declarations by id is numbered first: the gate then
         // reads the message that goes out.
         let msg = self.number_declaration(state, msg);
-        let context = RouterFaceContext { face: state, known };
+        let context = RouterFaceContext {
+            face: state,
+            known,
+            clock: &*self.clock,
+        };
         self.egress_through(
             id,
             state.send_face(),
@@ -7356,7 +7505,7 @@ impl<
             return false;
         }
         let send = face.send_face();
-        let context = HeldFaceContext::new(send);
+        let context = HeldFaceContext::new(send, &*self.clock);
         self.egress_through(
             face.id,
             send,
@@ -7602,6 +7751,10 @@ impl<
             self.record_route(&mut msg);
             msg
         };
+        // The key named as this face is sent keys, after the egress rules judged its text and
+        // before it is held, so that what is held for the face is what it is sent.
+        let mut msg = msg;
+        face.runtime.name_keys(&mut msg);
         let was_push = matches!(msg, NetworkMessage::Push(_));
         // A message that may not be dropped does not wait for room inside the loop that serves
         // every other face: it leaves now, or it is held for this destination and the face that
@@ -7619,23 +7772,18 @@ impl<
         // A put of the node's own session that would wait for room does not wait here, with the
         // tables held: it is owed to the publisher, who sends it once they are released
         // ([`local_publish`]). Anything else is sent as it always was.
-        let msg = match local_publish::send_or_owe(
-            &face.runtime.actions,
-            msg,
-            reliable,
-            express,
-            priority,
-        ) {
-            Ok(sent) => {
-                if sent {
-                    self.note_sent(was_push);
-                }
-                return sent;
-            }
-            Err(msg) => msg,
+        let sent = if local_publish::defers(&msg) {
+            local_publish::send_or_owe(
+                &face.runtime.actions,
+                msg,
+                reliable,
+                express,
+                priority,
+                &*self.clock,
+            )
+        } else {
+            self.send_to_face_actions(&face.runtime.actions, msg, reliable, express, priority)
         };
-        let sent =
-            self.send_to_face_actions(&face.runtime.actions, msg, reliable, express, priority);
         if sent {
             self.note_sent(was_push);
         }
@@ -7721,7 +7869,7 @@ impl<
         let link_id = match self.tables.faces.get(&face).and_then(|s| s.link) {
             Some(id) => id,
             None => {
-                log::debug!(
+                wz_session_core::diag_debug!(
                     "dropping linkstate from face {} with no graph link (no routing zid)",
                     face.0
                 );
@@ -7931,16 +8079,16 @@ impl<
     /// R2876 (step 3e) — resolve a declaration on `inbound` against the hat
     /// that owns it, without touching any table: a mesh hat's to the source it
     /// names ([`resolve_sourced`](Self::resolve_sourced)), a broker hat's to
-    /// the client face that made it. `keyexpr_of` reads the keyexpr from the
-    /// face's alias table (a declare carries it in its wire expr, an undeclare
-    /// in its ext). `None` for a region this router builds no hat for, an
+    /// the client face that made it. `keyexpr_of` reads the keyexpr in the
+    /// face's key spaces ([`RouterFaceState::key_spaces`]; a declare carries it
+    /// in its wire expr, an undeclare in its ext). `None` for a region this router builds no hat for, an
     /// unresolvable alias, or a source-only or gone face.
     fn resolve_declared(
         &self,
         inbound: FaceId,
         region: Region,
         declare: &DeclareOwned,
-        keyexpr_of: impl FnOnce(&hashbrown::HashMap<u64, String>) -> Option<String>,
+        keyexpr_of: impl FnOnce(MappingSpaces<'_, wz_session_core::bounded::Heap>) -> Option<String>,
     ) -> Option<Declared> {
         match self.tables.hats.get(&region)? {
             Hat::Mesh(_) => self
@@ -7968,7 +8116,7 @@ impl<
                     InboundFace::Held(s) => s,
                     InboundFace::SourceOnly | InboundFace::Gone => return None,
                 };
-                keyexpr_of(&s.keyexpr_table).map(Declared::Face)
+                keyexpr_of(s.key_spaces()).map(Declared::Face)
             }
         }
     }
@@ -8051,8 +8199,9 @@ impl<
     /// and wz, which stores no propagated value, derives it from the state
     /// before the change.
     ///
-    /// `keyexpr_of` reads the keyexpr from the face's alias table (a declare
-    /// carries it in its wire expr, an undeclare in its ext). `None` on a
+    /// `keyexpr_of` reads the keyexpr in the face's key spaces
+    /// ([`RouterFaceState::key_spaces`]; a declare carries it in its wire expr,
+    /// an undeclare in its ext). `None` on a
     /// client tier (no net), an unresolvable alias, a source-only or gone face,
     /// or an unresolvable source.
     fn resolve_sourced(
@@ -8060,7 +8209,7 @@ impl<
         inbound: FaceId,
         tier: Region,
         declare: &DeclareOwned,
-        keyexpr_of: impl FnOnce(&hashbrown::HashMap<u64, String>) -> Option<String>,
+        keyexpr_of: impl FnOnce(MappingSpaces<'_, wz_session_core::bounded::Heap>) -> Option<String>,
     ) -> Option<Sourced> {
         let net = self.plane(tier)?; // Client tier: no net -> slice 1d.
                                      // Resolve the keyexpr against the inbound face's alias table + read its
@@ -8080,7 +8229,7 @@ impl<
                 InboundFace::Held(s) => s,
                 InboundFace::SourceOnly | InboundFace::Gone => return None,
             };
-            let keyexpr = keyexpr_of(&s.keyexpr_table)?;
+            let keyexpr = keyexpr_of(s.key_spaces())?;
             (s.peer_zid, s.link, keyexpr)
         };
         // R2893 — the source is resolved without the graph, and the relay psid
@@ -8229,14 +8378,14 @@ impl<
             _ => return,
         };
         let Some(declared) = self.resolve_declared(inbound, region, declare, |t| {
-            resolve_wireexpr(&wireexpr.body, t)
+            resolve_wireexpr_in(&wireexpr.body, t)
         }) else {
             return;
         };
         let snapshot = self.snapshot_owned::<SubPlane>(declared.keyexpr(), region);
         let registered = self.register_subscriber(inbound, region, reliable, &declared, decl_id);
         self.remember_declared(DeclKind::Subscriber, inbound, region, decl_id, &declared);
-        log::debug!(
+        wz_session_core::diag_debug!(
             "router forward: sub declare on face {inbound:?} region {region} -> {}",
             if registered {
                 "REGISTERED"
@@ -8265,6 +8414,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         // Upstream's `register_subscriber` of a hat is an instrumented function, and a test of
         // upstream counts the events it makes (`routing_spans`).
         let span = routing_spans::register_subscriber(&region, declared.keyexpr());
@@ -8276,7 +8426,7 @@ impl<
                 sourced,
                 MeshHat::subs_mut,
                 (),
-                |ke| build_declare_subscriber(0, 0, Some(ke)),
+                |ke| build_declare_subscriber(form, 0, 0, Some(ke)),
             ),
             Declared::Face(keyexpr) => {
                 let store = self.tables.owner_broker_mut(region).subs_mut();
@@ -8352,6 +8502,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         match declared {
             Declared::Sourced(sourced) => self.commit_withdraw(
                 inbound,
@@ -8359,7 +8510,7 @@ impl<
                 reliable,
                 sourced,
                 MeshHat::subs_mut,
-                build_undeclare_subscriber_with_keyexpr,
+                |ke| build_undeclare_subscriber_with_keyexpr(form, ke),
             ),
             Declared::Face(_) => self
                 .tables
@@ -8401,7 +8552,7 @@ impl<
             _ => return,
         };
         let Some(declared) = self.resolve_declared(inbound, region, declare, |t| {
-            resolve_wireexpr(&wireexpr.body, t)
+            resolve_wireexpr_in(&wireexpr.body, t)
         }) else {
             return;
         };
@@ -8433,6 +8584,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         // The queryable twin of the span `register_subscriber` opens.
         let span = routing_spans::register_queryable(&region, declared.keyexpr());
         let registered = self.moving_queryables(|this| match declared {
@@ -8443,7 +8595,7 @@ impl<
                 sourced,
                 MeshHat::qabls_mut,
                 info,
-                move |ke| build_declare_queryable_with_info(ke, info),
+                move |ke| build_declare_queryable_with_info(form, ke, info),
             ),
             Declared::Face(keyexpr) => {
                 let store = this.tables.owner_broker_mut(region).qabls_mut();
@@ -8518,6 +8670,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         self.moving_queryables(|this| match declared {
             Declared::Sourced(sourced) => this.commit_withdraw(
                 inbound,
@@ -8525,7 +8678,7 @@ impl<
                 reliable,
                 sourced,
                 MeshHat::qabls_mut,
-                build_undeclare_queryable_with_keyexpr,
+                |ke| build_undeclare_queryable_with_keyexpr(form, ke),
             ),
             Declared::Face(keyexpr) => {
                 let store = this.tables.owner_broker_mut(region).qabls_mut();
@@ -8565,7 +8718,7 @@ impl<
             _ => return,
         };
         let Some(declared) = self.resolve_declared(inbound, region, declare, |t| {
-            resolve_wireexpr(&wireexpr.body, t)
+            resolve_wireexpr_in(&wireexpr.body, t)
         }) else {
             return;
         };
@@ -8584,7 +8737,7 @@ impl<
         let displaced = displaced.map(|old| self.snapshot::<TokenPlane>(&old));
         let registered = self.register_token(inbound, region, reliable, &declared, decl_id);
         self.remember_declared(DeclKind::Token, inbound, region, decl_id, &declared);
-        log::debug!(
+        wz_session_core::diag_debug!(
             "router forward: token declare on face {inbound:?} region {region} -> {}",
             if registered {
                 "REGISTERED"
@@ -8627,7 +8780,7 @@ impl<
             _ => return,
         };
         let Some(declared) = self.resolve_declared(inbound, region, declare, |t| {
-            resolve_wireexpr(&wireexpr.body, t)
+            resolve_wireexpr_in(&wireexpr.body, t)
         }) else {
             return;
         };
@@ -8649,6 +8802,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         match declared {
             Declared::Sourced(sourced) => self.commit_register(
                 inbound,
@@ -8657,7 +8811,7 @@ impl<
                 sourced,
                 MeshHat::tokens_mut,
                 (),
-                |ke| build_declare_token(0, 0, Some(ke)),
+                |ke| build_declare_token(form, 0, 0, Some(ke)),
             ),
             Declared::Face(keyexpr) => {
                 // A same-id/same-ke re-declare changes nothing, so it is answered before the
@@ -8765,6 +8919,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         match declared {
             Declared::Sourced(sourced) => self.commit_withdraw(
                 inbound,
@@ -8772,7 +8927,7 @@ impl<
                 reliable,
                 sourced,
                 MeshHat::tokens_mut,
-                build_undeclare_token_with_keyexpr,
+                |ke| build_undeclare_token_with_keyexpr(form, ke),
             ),
             Declared::Face(_) => self
                 .tables
@@ -8805,6 +8960,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         // Interest(Final) (`!c && !f`): a client CANCELLING a prior interest. pico
         // sends one on every publisher/querier drop (`net/primitives.c:
         // _z_remove_interest`, client-gated), so the stored FUTURE interest for
@@ -8852,7 +9008,7 @@ impl<
                 match body
                     .keyexpr
                     .as_option()
-                    .and_then(|w| resolve_wireexpr(&w.body, &s.keyexpr_table))
+                    .and_then(|w| resolve_wireexpr_in(&w.body, s.key_spaces()))
                 {
                     Some(ke) => Some(ke),
                     None => {
@@ -8863,6 +9019,7 @@ impl<
                             self.send_one_to_face(
                                 inbound,
                                 NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                                    form,
                                     interest_id,
                                 ))),
                             );
@@ -9076,7 +9233,7 @@ impl<
             }
             self.send_one_to_face(
                 inbound,
-                NetworkMessage::Declare(Box::new(build_declare_final_reply(interest_id))),
+                NetworkMessage::Declare(Box::new(build_declare_final_reply(form, interest_id))),
             );
         } else if interest.f() {
             // A FUTURE-only interest has nothing to answer now, and is routed to the gateways in
@@ -9164,7 +9321,7 @@ impl<
         };
         match built {
             Ok(interest) => self.send_one_to_face(face, NetworkMessage::Interest(interest)),
-            Err(e) => log::warn!(
+            Err(e) => wz_session_core::diag_warn!(
                 "router forward: own interest {id} on {keyexpr:?} could not be built: {e:?}"
             ),
         }
@@ -9230,6 +9387,7 @@ impl<
     ) where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         // `target: None` is an UNRESTRICTED interest (see `dump_interest_tokens`): upstream's
         // matcher admits every subscriber for an absent resource
         // (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `res.is_none_or`).
@@ -9304,9 +9462,9 @@ impl<
                         self.tables
                             .future_subs_mut()
                             .intern_current_reply(inbound, ke, ());
-                    build_declare_subscriber_reply_with_id(id, sub_id, ke)
+                    build_declare_subscriber_reply_with_id(form, id, sub_id, ke)
                 } else {
-                    build_declare_subscriber_reply(id, ke)
+                    build_declare_subscriber_reply(form, id, ke)
                 }
             },
             |msg| replies.push(msg),
@@ -9336,6 +9494,7 @@ impl<
     ) where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         // `target: None` is an UNRESTRICTED interest (see `dump_interest_tokens`): upstream's
         // matcher admits every queryable for an absent resource
         // (`zenoh/src/net/routing/hat/peer/queries.rs` @ `res.is_none_or`).
@@ -9388,9 +9547,9 @@ impl<
                         .tables
                         .future_qabls_mut()
                         .intern_current_reply(inbound, ke, info);
-                    build_declare_queryable_reply_with_id(id, qabl_id, ke, info)
+                    build_declare_queryable_reply_with_id(form, id, qabl_id, ke, info)
                 } else {
-                    build_declare_queryable_reply(id, ke, info)
+                    build_declare_queryable_reply(form, id, ke, info)
                 }
             },
             |msg| replies.push(msg),
@@ -9427,6 +9586,7 @@ impl<
     ) where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let per_ke = self.interest_token_keys(inbound, target, self_zid);
         // An unrestricted interest cannot aggregate: the aggregate reply is keyed on the
         // interest's own keyexpr, which it does not carry. Upstream never aggregates a token
@@ -9449,9 +9609,9 @@ impl<
                         self.tables
                             .future_tokens_mut()
                             .intern_current_reply(inbound, ke, ());
-                    build_declare_token_reply_with_id(id, token_id, ke)
+                    build_declare_token_reply_with_id(form, id, token_id, ke)
                 } else {
-                    build_declare_token_reply(id, ke)
+                    build_declare_token_reply(form, id, ke)
                 }
             },
             |msg| replies.push(msg),
@@ -10072,7 +10232,7 @@ impl<
         inbound: FaceId,
         push: RoutedPush<'k, '_>,
         composed: &'k mut KeyexprBuf,
-    ) -> Option<(Cow<'k, str>, Option<AliasOf<'k, F, L>>)> {
+    ) -> Option<InboundKey<'k, F, L>> {
         let faces = &self.tables.faces;
         let key = push.key();
         // R2734 — this is the ONE site that recognised the sentinel before the
@@ -10081,7 +10241,7 @@ impl<
         // ask, so the special case is the enum's rather than this function's.
         match classify_inbound(faces, inbound) {
             InboundFace::Held(s) => {
-                let text = lent_keyexpr(key, &s.keyexpr_table, composed)?;
+                let text = lent_keyexpr(key, s.key_spaces(), composed)?;
                 // A key that resolved from an id with no suffix is the face's alias for that id,
                 // whose legs the face keeps.
                 let alias = (key.id != 0 && key.suffix.is_none())
@@ -10645,6 +10805,7 @@ impl<
     /// The native re-advertise of [`recompute_and_advertise_tier`](Self::recompute_and_advertise_tier):
     /// every source's declarations in `tier`, to the tier's new tree children.
     fn re_advertise_natives_into(&self, tier: Region, new_children: &[(Zid, Vec<Zid>)]) {
+        let form = self.declare_form();
         let Some(hat) = self.mesh_hat(tier) else {
             return;
         };
@@ -10657,14 +10818,14 @@ impl<
             psid_of,
             hat.subs.entries(),
             new_children,
-            |ke, _: &()| build_declare_subscriber(0, 0, Some(ke)),
+            |ke, _: &()| build_declare_subscriber(form, 0, 0, Some(ke)),
             |children, declare| self.flood_delta_tier(tier, children, declare),
         );
         re_advertise_interest_into(
             psid_of,
             hat.qabls.entries(),
             new_children,
-            |ke, info: &QueryableInfo| build_declare_queryable_with_info(ke, *info),
+            |ke, info: &QueryableInfo| build_declare_queryable_with_info(form, ke, *info),
             |children, declare| self.flood_delta_tier(tier, children, declare),
         );
         // §5.21 routing-token-tables (slice-2) — re-advertise the native tokens to
@@ -10677,7 +10838,7 @@ impl<
                 psid_of,
                 hat.tokens.entries(),
                 new_children,
-                |ke, _: &()| build_declare_token(0, 0, Some(ke)),
+                |ke, _: &()| build_declare_token(form, 0, 0, Some(ke)),
                 |children, declare| self.flood_delta_tier(tier, children, declare),
             );
         }
@@ -10705,6 +10866,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let origin_tier = tables.faces.get(&origin).map(|s| s.tier);
         let faces = &tables.faces;
@@ -10717,12 +10879,12 @@ impl<
             |_, _, _| (),
         );
         for (face, reply_ke, id, ()) in pushes {
-            match build_declare_subscriber(id, 0, Some(&reply_ke)) {
+            match build_declare_subscriber(form, id, 0, Some(&reply_ke)) {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_pushes.bump();
                 }
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: future sub push build failed for {reply_ke:?}: {e:?}"
                 ),
             }
@@ -10747,6 +10909,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         // A face of a south peer-hat region is offered every registration of a token another
         // region holds, whether or not what self advertises into its region moved, and is told
         // the token if it asked and was not told it yet: the pin propagates each registration to
@@ -10779,12 +10942,12 @@ impl<
             |_, _, _| (),
         );
         for (face, reply_ke, id, ()) in pushes {
-            match build_declare_token(id, 0, Some(&reply_ke)) {
+            match build_declare_token(form, id, 0, Some(&reply_ke)) {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_token_pushes.bump();
                 }
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: future token push build failed for {reply_ke:?}: {e:?}"
                 ),
             }
@@ -10803,6 +10966,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let self_zid = *self.north_net().self_zid();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let origin_tier = tables.faces.get(&origin).map(|s| s.tier);
@@ -10819,12 +10983,12 @@ impl<
             },
         );
         for (face, reply_ke, id, info) in pushes {
-            match build_declare_queryable_with_id_info(id, &reply_ke, info) {
+            match build_declare_queryable_with_id_info(form, id, &reply_ke, info) {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_qabl_pushes.bump();
                 }
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: future qabl push build failed for {reply_ke:?}: {e:?}"
                 ),
             }
@@ -10842,6 +11006,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let hats = &tables.hats;
         let forgets = Arc::make_mut(&mut tables.future_subs)
@@ -10851,7 +11016,7 @@ impl<
         for (face, reply_ke, id) in forgets {
             self.send_one_to_face_about(
                 face,
-                NetworkMessage::Declare(Box::new(build_undeclare_subscriber(id))),
+                NetworkMessage::Declare(Box::new(build_undeclare_subscriber(form, id))),
                 &reply_ke,
             );
         }
@@ -10882,6 +11047,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let self_zid = *self.north_net().self_zid();
         let (forgets, re_pushes) = {
             let tables: &mut Tables<F, L> = &mut self.tables;
@@ -10898,14 +11064,14 @@ impl<
         for (face, reply_ke, id) in forgets {
             self.send_one_to_face_about(
                 face,
-                NetworkMessage::Declare(Box::new(build_undeclare_queryable(id))),
+                NetworkMessage::Declare(Box::new(build_undeclare_queryable(form, id))),
                 &reply_ke,
             );
         }
         for (face, reply_ke, id, info) in re_pushes {
-            match build_declare_queryable_with_id_info(id, &reply_ke, info) {
+            match build_declare_queryable_with_id_info(form, id, &reply_ke, info) {
                 Ok(decl) => self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl))),
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: qabl downgrade re-push build failed for {reply_ke:?}: {e:?}"
                 ),
             }
@@ -11218,9 +11384,12 @@ impl<
         keyexpr: &str,
         after: Option<P::Value>,
     ) {
+        let form = self.declare_form();
         match after {
-            Some(value) => self.flood_self_sourced(target, keyexpr, |ke| P::declare(ke, value)),
-            None => self.flood_self_sourced(target, keyexpr, P::undeclare),
+            Some(value) => {
+                self.flood_self_sourced(target, keyexpr, |ke| P::declare(form, ke, value))
+            }
+            None => self.flood_self_sourced(target, keyexpr, |ke| P::undeclare(form, ke)),
         }
     }
 
@@ -11233,6 +11402,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let pushes = Arc::make_mut(&mut tables.future_subs).pushes_for_new_in(
@@ -11242,12 +11412,12 @@ impl<
             |_, _, _| (),
         );
         for (face, reply_ke, id, ()) in pushes {
-            match build_declare_subscriber(id, 0, Some(&reply_ke)) {
+            match build_declare_subscriber(form, id, 0, Some(&reply_ke)) {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_pushes.bump();
                 }
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: peer-hat sub push build failed for {reply_ke:?}: {e:?}"
                 ),
             }
@@ -11261,6 +11431,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let self_zid = *self.north_net().self_zid();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
@@ -11278,12 +11449,12 @@ impl<
             },
         );
         for (face, reply_ke, id, info) in pushes {
-            match build_declare_queryable_with_id_info(id, &reply_ke, info) {
+            match build_declare_queryable_with_id_info(form, id, &reply_ke, info) {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_qabl_pushes.bump();
                 }
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: peer-hat qabl push build failed for {reply_ke:?}: {e:?}"
                 ),
             }
@@ -11298,6 +11469,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let forgets = Arc::make_mut(&mut tables.future_subs).forgets_for_withdrawn_in(
@@ -11308,7 +11480,7 @@ impl<
         for (face, reply_ke, id) in forgets {
             self.send_one_to_face_about(
                 face,
-                NetworkMessage::Declare(Box::new(build_undeclare_subscriber(id))),
+                NetworkMessage::Declare(Box::new(build_undeclare_subscriber(form, id))),
                 &reply_ke,
             );
         }
@@ -11320,6 +11492,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let forgets = Arc::make_mut(&mut tables.future_qabls).forgets_for_withdrawn_in(
@@ -11330,7 +11503,7 @@ impl<
         for (face, reply_ke, id) in forgets {
             self.send_one_to_face_about(
                 face,
-                NetworkMessage::Declare(Box::new(build_undeclare_queryable(id))),
+                NetworkMessage::Declare(Box::new(build_undeclare_queryable(form, id))),
                 &reply_ke,
             );
         }
@@ -11345,6 +11518,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let pushes = Arc::make_mut(&mut tables.future_tokens).pushes_for_new_in(
@@ -11354,12 +11528,12 @@ impl<
             |_, _, _| (),
         );
         for (face, reply_ke, id, ()) in pushes {
-            match build_declare_token(id, 0, Some(&reply_ke)) {
+            match build_declare_token(form, id, 0, Some(&reply_ke)) {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.future_token_pushes.bump();
                 }
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: peer-hat token push build failed for {reply_ke:?}: {e:?}"
                 ),
             }
@@ -11376,6 +11550,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let forgets = Arc::make_mut(&mut tables.future_tokens).forgets_for_withdrawn_in(
@@ -11403,7 +11578,7 @@ impl<
             .map(|(face, reply_ke, _)| (face, reply_ke))
             .chain(told.into_iter().map(|face| (face, keyexpr.to_owned())));
         for (face, reply_ke) in withdrawals {
-            if let Ok(undeclare) = build_undeclare_token_with_keyexpr(&reply_ke) {
+            if let Ok(undeclare) = build_undeclare_token_with_keyexpr(form, &reply_ke) {
                 self.send_one_to_face(face, NetworkMessage::Declare(Box::new(undeclare)));
             }
         }
@@ -11700,6 +11875,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         // A face of a south peer-hat region is told the withdrawal of what self advertised into
         // its region ([`retract_token_from_asking`](Self::retract_token_from_asking)), and not
@@ -11720,7 +11896,7 @@ impl<
         for (face, reply_ke, id) in forgets {
             self.send_one_to_face_about(
                 face,
-                NetworkMessage::Declare(Box::new(build_undeclare_token(id))),
+                NetworkMessage::Declare(Box::new(build_undeclare_token(form, id))),
                 &reply_ke,
             );
         }
@@ -11737,7 +11913,7 @@ impl<
             .future_tokens
             .unannounced_withdrawals(withdrawn_ke, &announced);
         for face in told {
-            if let Ok(undeclare) = build_undeclare_token_with_keyexpr(withdrawn_ke) {
+            if let Ok(undeclare) = build_undeclare_token_with_keyexpr(form, withdrawn_ke) {
                 self.send_one_to_face(face, NetworkMessage::Declare(Box::new(undeclare)));
             }
         }
@@ -11878,6 +12054,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         let Some(net) = self.plane(tier) else {
             return;
         };
@@ -11889,7 +12066,7 @@ impl<
             return;
         }
         for keyexpr in self.derived_cross_tier_subs_into(tier) {
-            let Ok(declare) = build_declare_subscriber(0, 0, Some(&keyexpr)) else {
+            let Ok(declare) = build_declare_subscriber(form, 0, 0, Some(&keyexpr)) else {
                 continue;
             };
             self.flood_delta_tier(tier, self_delta, &declare);
@@ -11898,7 +12075,7 @@ impl<
             let Some(info) = self.derived_cross_tier_qabl_info(tier, &keyexpr) else {
                 continue;
             };
-            let Ok(declare) = build_declare_queryable_with_info(&keyexpr, info) else {
+            let Ok(declare) = build_declare_queryable_with_info(form, &keyexpr, info) else {
                 continue;
             };
             self.flood_delta_tier(tier, self_delta, &declare);
@@ -11908,7 +12085,7 @@ impl<
         // self's derived cross-tier tokens to self's NEW tree children.
         #[cfg(feature = "routing-token-tables")]
         for keyexpr in self.derived_cross_tier_tokens_into(tier) {
-            let Ok(declare) = build_declare_token(0, 0, Some(&keyexpr)) else {
+            let Ok(declare) = build_declare_token(form, 0, 0, Some(&keyexpr)) else {
                 continue;
             };
             TokenPlane::remember(self, tier, &keyexpr, Some(()));
@@ -12848,6 +13025,36 @@ impl<
         payload: &[u8],
         options: &PublishOptions,
     ) -> Result<(), PublishError> {
+        self.publish_own(keyexpr, payload, options, None)
+    }
+
+    /// [`Self::publish_with`] addressed to the one node `node` names (the session's
+    /// `publish-target`), compared as [`wz_session_core::peer_target::names_node`] compares a node:
+    /// sent to the face whose peer is that node alone, as that face's region is sent a Put, when
+    /// that node declared a subscriber that matches the key ([`Self::matching_to`]), and to nothing
+    /// otherwise; no subscriber the node hosts is handed it, a node no face reaches is sent nothing
+    /// and the Put is not widened. Upstream has no write addressed to a node: a Put is routed by
+    /// its key to each destination face (`zenoh/src/net/routing/dispatcher/pubsub.rs` @
+    /// `fn get_data_route(`), which this route narrows to one, as [`Self::local_get_to`] narrows
+    /// a query. Refused as [`Self::publish_with`] is.
+    pub fn publish_to(
+        &self,
+        keyexpr: &str,
+        payload: &[u8],
+        options: &PublishOptions,
+        node: &[u8],
+    ) -> Result<(), PublishError> {
+        self.publish_own(keyexpr, payload, options, Some(node))
+    }
+
+    /// [`Self::publish_with`], or [`Self::publish_to`] where `to` names a node.
+    fn publish_own(
+        &self,
+        keyexpr: &str,
+        payload: &[u8],
+        options: &PublishOptions,
+        to: Option<&[u8]>,
+    ) -> Result<(), PublishError> {
         #[cfg(feature = "pubsub-delete")]
         use wz_session_core::push_build::{
             build_push_del_literal, build_push_del_literal_with_meta,
@@ -12870,6 +13077,17 @@ impl<
         .map_err(|e| PublishError::from(SendWireError::Codec(e)))?;
         #[cfg(feature = "transport-fragmentation")]
         self.refuse_past_reassembly_bound(&push)?;
+        let egress = Egress {
+            reliable: options.reliable_bool(),
+            priority: options.priority_band(),
+            express: options.qos.is_some_and(|qos| qos.is_express()),
+        };
+        if let Some(node) = to {
+            if options.allowed_destination.allows_remote() {
+                self.route_local_push_to(node, egress, &push, &wire);
+            }
+            return Ok(());
+        }
         // What the session's own subscribers are handed: the key the router names, and the one
         // the session does (the same one when it has no namespace).
         let own = options.loopback_sample(&wire, payload);
@@ -12878,9 +13096,7 @@ impl<
             .local_namespace_is_set()
             .then(|| options.loopback_sample(keyexpr, payload));
         self.route_local_push(
-            options.priority_band(),
-            options.qos.is_some_and(|qos| qos.is_express()),
-            options.reliable_bool(),
+            egress,
             &push,
             &wire,
             options.allowed_destination,
@@ -12901,6 +13117,32 @@ impl<
         payload: wz_session_core::extshm::ShmSendHandle,
         options: &PublishOptions,
     ) -> Result<(), CodecError> {
+        self.publish_shm_own(keyexpr, payload, options, None)
+    }
+
+    /// [`Self::publish_to`] for a payload that is a chunk of shared memory its owner holds, as
+    /// [`Self::publish_shm_with`] is for one routed by its key: the face of the node `node` names
+    /// is sent the descriptor if it negotiated shared memory, the bytes otherwise.
+    #[cfg(feature = "transport-shm")]
+    pub fn publish_shm_to(
+        &self,
+        keyexpr: &str,
+        payload: wz_session_core::extshm::ShmSendHandle,
+        options: &PublishOptions,
+        node: &[u8],
+    ) -> Result<(), CodecError> {
+        self.publish_shm_own(keyexpr, payload, options, Some(node))
+    }
+
+    /// [`Self::publish_shm_with`], or [`Self::publish_shm_to`] where `to` names a node.
+    #[cfg(feature = "transport-shm")]
+    fn publish_shm_own(
+        &self,
+        keyexpr: &str,
+        payload: wz_session_core::extshm::ShmSendHandle,
+        options: &PublishOptions,
+        to: Option<&[u8]>,
+    ) -> Result<(), CodecError> {
         // Only the descriptor is wanted of this reservation: the reference it took goes back
         // when it drops, and each face is sent a reference of its own.
         let descriptor = payload.reserve_for_receiver().descriptor();
@@ -12908,6 +13150,17 @@ impl<
         let wire = self.fwd.wire_key(keyexpr);
         let meta = options.push_metadata();
         let push = wz_session_core::push_build::build_push_shm_literal(&wire, &descriptor, &meta)?;
+        let egress = Egress {
+            reliable: options.reliable_bool(),
+            priority: options.priority_band(),
+            express: options.qos.is_some_and(|qos| qos.is_express()),
+        };
+        if let Some(node) = to {
+            if options.allowed_destination.allows_remote() {
+                self.route_local_push_to(node, egress, &push, &wire);
+            }
+            return Ok(());
+        }
         // What the session's own subscribers are handed: the chunk where it can be viewed, the
         // copy of its bytes the options describe where it cannot.
         let mut own = options.loopback_sample(&wire, payload.bytes());
@@ -12924,9 +13177,7 @@ impl<
             }
         }
         self.route_local_push(
-            options.priority_band(),
-            options.qos.is_some_and(|qos| qos.is_express()),
-            options.reliable_bool(),
+            egress,
             &push,
             &wire,
             options.allowed_destination,
@@ -12942,12 +13193,9 @@ impl<
     /// once, as every Put is, and then goes to the client faces that subscribed
     /// and into every mesh and a multicast group (when `destination` admits a remote one), and
     /// to the subscribers this node hosts (when it admits the session's own).
-    #[allow(clippy::too_many_arguments)]
     fn route_local_push(
         &self,
-        priority: Priority,
-        express: bool,
-        reliable: bool,
+        egress: Egress,
         push: &PushOwned,
         keyexpr: &str,
         destination: wz_session_core::locality::Locality,
@@ -12960,14 +13208,35 @@ impl<
             return;
         };
         let push: &PushOwned = &stamped;
+        // A publication given no time leaves with the node's, and the session's own subscribers
+        // are handed that time too: upstream's session binds one time for both legs
+        // (`zenoh/src/api/session.rs` @ `let timestamp = timestamp.or_else(|| self.0.runtime.new_timestamp());`).
+        // A time the publisher gave is what they are handed whatever the faces are sent, as
+        // upstream hands its own subscribers the publication before the router treats it.
+        let minted = own
+            .timestamp
+            .is_none()
+            .then(|| wz_session_core::push_build::read_publication_timestamp(push))
+            .flatten();
+        let (own_stamped, relative_stamped);
+        let (own, own_relative) = match minted.as_ref() {
+            Some(time) => {
+                let time = Some((time.time, time.zid.as_slice()));
+                own_stamped = SampleRef {
+                    timestamp: time,
+                    ..*own
+                };
+                relative_stamped = SampleRef {
+                    timestamp: time,
+                    ..*own_relative
+                };
+                (&own_stamped, &relative_stamped)
+            }
+            None => (own, own_relative),
+        };
         let settled = ForwardStamp::settled(push);
         // `reliable` follows the inbound frame for a relayed message; a publication of the
         // node's own session is as reliable as its publisher asked it to be.
-        let egress = Egress {
-            reliable,
-            priority,
-            express,
-        };
         if destination.allows_remote() {
             self.deliver_to_client_subscribers(
                 LOCAL_FACE,
@@ -12985,8 +13254,8 @@ impl<
             self.publish_client_push_into_meshes(Region::Local, egress, &settled, keyexpr);
             #[cfg(feature = "router-multicast-faces")]
             self.broadcast_to_mcast_groups(
-                reliable,
-                priority,
+                egress.reliable,
+                egress.priority,
                 push,
                 keyexpr,
                 GroupEgressSource {
@@ -12996,6 +13265,118 @@ impl<
                 },
             );
         }
+    }
+
+    /// Route a Put of this node's own session addressed to the one node `node` names
+    /// ([`publish_to`](Self::publish_to)): stamped as every Put of the session is, and sent to
+    /// that node's face alone, under the rewrite its region sends a Put of this node's with (a
+    /// leaf's, or a mesh's origin with a fresh hop budget), when that node declared a subscriber
+    /// that matches `keyexpr` ([`node_declares`](Self::node_declares)); nothing otherwise.
+    fn route_local_push_to(&self, node: &[u8], egress: Egress, push: &PushOwned, keyexpr: &str) {
+        let Some((face, state)) = self.face_of_node(node) else {
+            return;
+        };
+        if !self.node_declares(face, state, MatchPlane::Subscribers, keyexpr) {
+            return;
+        }
+        let Some(stamped) = self.node_hlc.stamp_own_publication(push) else {
+            return;
+        };
+        let push: &PushOwned = &stamped;
+        let settled = ForwardStamp::settled(push);
+        let rewrite = match self.mesh_hat(state.tier) {
+            Some(hat) => Rewrite::originated(hat.net.node_count() as u16),
+            None => Rewrite::LEAF,
+        };
+        let Some(carrier) = settled.for_relay(keyexpr, rewrite).map(SharedCarrier::new) else {
+            return;
+        };
+        let Egress {
+            reliable,
+            priority,
+            express,
+        } = egress;
+        self.egress_shared(face, state, &carrier, reliable, express, priority);
+    }
+
+    /// The face whose peer is the node `node` names, compared as
+    /// [`wz_session_core::peer_target::names_node`] compares a node, with its state: none for a
+    /// node no face reaches. The node's own face is no node's.
+    fn face_of_node(&self, node: &[u8]) -> Option<(FaceId, &Arc<RouterFaceState<F, L>>)> {
+        self.tables
+            .faces
+            .iter()
+            .find(|(id, state)| {
+                **id != LOCAL_FACE
+                    && state.peer_zid.is_some_and(|zid| {
+                        wz_session_core::peer_target::names_node(node, zid.as_slice())
+                    })
+            })
+            .map(|(id, state)| (*id, state))
+    }
+
+    /// Whether the peer of the face `face`, whose state is `state`, declared what `plane` counts
+    /// on `keyexpr`, the key as the faces read it: in a region the router brokers, a declaration
+    /// that face holds; in a mesh, an entry that node declared under its own id, as upstream counts
+    /// a broker's faces one by one (`zenoh/src/net/routing/hat/broker/pubsub.rs` @
+    /// `self.face_hat(f).remote_subs.values())`) and a mesh's subscribers by the nodes that
+    /// declared them (`zenoh/src/net/routing/hat/router/pubsub.rs` @
+    /// `fn remote_subscribers_matching(`). The region of the node's own face is not read. A
+    /// queryable meets a querier's key as [`matching`](Self::matching) reads it.
+    fn node_declares(
+        &self,
+        face: FaceId,
+        state: &RouterFaceState<F, L>,
+        plane: MatchPlane,
+        keyexpr: &str,
+    ) -> bool {
+        let declared_by = |by: &Zid| state.peer_zid.as_ref() == Some(by);
+        self.tables.hats.iter().any(|(region, hat)| {
+            region != Region::Local
+                && match (hat, plane) {
+                    (Hat::Mesh(hat), MatchPlane::Subscribers) => hat
+                        .subs
+                        .matching_entries(keyexpr, None)
+                        .iter()
+                        .any(|(_, by, _)| declared_by(by)),
+                    (Hat::Mesh(hat), MatchPlane::Queryables { complete_required }) => {
+                        hat.qabls.matching_entries(keyexpr, None).iter().any(
+                            |(declared, by, info)| {
+                                declared_by(by)
+                                    && queryable_meets(
+                                        region,
+                                        declared,
+                                        keyexpr,
+                                        info.complete,
+                                        complete_required,
+                                    )
+                            },
+                        )
+                    }
+                    (Hat::Broker(hat), MatchPlane::Subscribers) => hat
+                        .subs
+                        .keys_intersecting(keyexpr)
+                        .into_iter()
+                        .any(|(_, holders)| holders.contains_key(&face)),
+                    (Hat::Broker(hat), MatchPlane::Queryables { complete_required }) => {
+                        hat.qabls.keys_intersecting(keyexpr).into_iter().any(
+                            |(declared, holders)| {
+                                holders.get(&face).is_some_and(|ids| {
+                                    ids.values().any(|info| {
+                                        queryable_meets(
+                                            region,
+                                            declared,
+                                            keyexpr,
+                                            info.complete,
+                                            complete_required,
+                                        )
+                                    })
+                                })
+                            },
+                        )
+                    }
+                }
+        })
     }
 
     /// The regions this node answers a `linkstate` query for, each with the text of its graph:
@@ -13035,7 +13416,7 @@ impl<
         request: &RequestOwned,
         keyexpr: &str,
         fan: &Arc<QueryFan>,
-        deadline: Instant,
+        deadline: u64,
         calls: &local_publish::DeliveryScope<'_, F, L, C>,
     ) -> usize {
         let target = read_request_target(request);
@@ -13305,20 +13686,10 @@ impl<
         keyexpr: &str,
         locality: wz_session_core::locality::Locality,
     ) -> bool {
-        use wz_session_core::keyexpr_match::keyexpr_includes;
         let wire = self.fwd.wire_key(keyexpr);
         let keyexpr = &*wire;
-        // Whether a queryable of `region` meets the key of a querier. The session counts its own
-        // queryables that intersect the key, or the complete ones that include it when the
-        // querier asks for those (`zenoh/src/api/session.rs` @ `fn matching_status_local`); the
-        // hat counts the queryables of the faces by inclusion, complete or not.
         let meets = |region: Region, declared: &str, complete: bool, complete_required: bool| {
-            let covers = if region == Region::Local && !complete_required {
-                keyexpr_intersects(declared, keyexpr)
-            } else {
-                keyexpr_includes(declared, keyexpr)
-            };
-            covers && (!complete_required || complete)
+            queryable_meets(region, declared, keyexpr, complete, complete_required)
         };
         self.tables.hats.iter().any(|(region, hat)| {
             let admitted = if region == Region::Local {
@@ -13352,6 +13723,22 @@ impl<
                     }
                 }
         })
+    }
+
+    /// Whether the one node `node` names, compared as
+    /// [`wz_session_core::peer_target::names_node`] compares a node, declared what `plane` counts
+    /// on `keyexpr`: what a write filter or a matching listener addressed to that node reads, and
+    /// what decides whether [`publish_to`](Self::publish_to) sends that node a Put. The
+    /// declarations of the face whose peer is that node alone are read
+    /// ([`node_declares`](Self::node_declares)); a node no face reaches declares nothing, and
+    /// none of the node's own session counts. `keyexpr` is the session's, as
+    /// [`matching`](Self::matching) reads it.
+    pub fn matching_to(&self, plane: MatchPlane, keyexpr: &str, node: &[u8]) -> bool {
+        let Some((face, state)) = self.face_of_node(node) else {
+            return false;
+        };
+        let wire = self.fwd.wire_key(keyexpr);
+        self.node_declares(face, state, plane, &wire)
     }
 
     /// Ask a query as the node's own face: the pin routes a node's own get as a request from a
@@ -13405,21 +13792,12 @@ impl<
         routing_spans::query_routed(self.own_zid, LOCAL_FACE, request.rid);
         let qos = wz_session_core::declare_ext_qos::read_request_qos(request);
         let fan = QueryFan::new(LOCAL_FACE, request.rid, qos);
-        let deadline = self.now()
-            + read_request_timeout_ms(request)
+        let deadline = self.deadline_after(
+            read_request_timeout_ms(request)
                 .map(Duration::from_millis)
-                .unwrap_or_else(|| self.query_timeout.get());
-        let face = self
-            .tables
-            .faces
-            .iter()
-            .find(|(id, state)| {
-                **id != LOCAL_FACE
-                    && state.peer_zid.is_some_and(|zid| {
-                        wz_session_core::peer_target::names_node(node, zid.as_slice())
-                    })
-            })
-            .map(|(id, _)| *id);
+                .unwrap_or_else(|| self.query_timeout.get()),
+        );
+        let face = self.face_of_node(node).map(|(id, _)| id);
         let keyexpr = resolve_wireexpr(&request.keyexpr.body, &hashbrown::HashMap::new());
         if let (Some(face), Some(keyexpr)) = (face, keyexpr) {
             self.forward_request_to_face(face, 0, true, request, &keyexpr, &fan, deadline);
@@ -13450,6 +13828,39 @@ impl<
         encoding: &wz_session_core::sample::EncodingHint,
         calls: &local_publish::DeliveryScope<'_, F, L, C>,
     ) -> Result<(), CodecError> {
+        self.with_query_value_shm(request, value, encoding, |request| {
+            self.route_request_held(LOCAL_FACE, Region::Local, true, request, None, calls);
+        })
+    }
+
+    /// [`Self::local_get_to`] for a Query whose value is a chunk of shared memory its owner holds,
+    /// as [`Self::local_get_shm`] is for one routed by its key: the face of the node `node` names is
+    /// sent the descriptor if it negotiated shared memory, the bytes otherwise.
+    #[cfg(feature = "transport-shm")]
+    fn local_get_to_shm(
+        &self,
+        request: &RequestOwned,
+        node: &[u8],
+        value: wz_session_core::extshm::ShmSendHandle,
+        encoding: &wz_session_core::sample::EncodingHint,
+    ) -> Result<(), CodecError> {
+        self.with_query_value_shm(request, value, encoding, |request| {
+            self.route_request_to_node(request, node);
+        })
+    }
+
+    /// Hand `route` the session's `request`, built with no value, with the descriptor of `value`
+    /// attached as its value under `encoding` and its key under the session's namespace if it has
+    /// one, while the relay holds `value` for each face `route` sends it to that reads no shared
+    /// memory. A key the namespace refuses is routed nowhere.
+    #[cfg(feature = "transport-shm")]
+    fn with_query_value_shm(
+        &self,
+        request: &RequestOwned,
+        value: wz_session_core::extshm::ShmSendHandle,
+        encoding: &wz_session_core::sample::EncodingHint,
+        route: impl FnOnce(&RequestOwned),
+    ) -> Result<(), CodecError> {
         // Only the descriptor is wanted of this reservation: the reference it took goes back
         // when it drops, and each face is sent a reference of its own.
         let descriptor = value.reserve_for_receiver().descriptor();
@@ -13464,11 +13875,11 @@ impl<
         if let Some(local) = &self.fwd.local_namespace {
             if wz_session_core::namespace::apply_egress_request(&local.prefix, &mut request).is_ok()
             {
-                self.route_request_held(LOCAL_FACE, Region::Local, true, &request, None, calls);
+                route(&request);
             }
             return Ok(());
         }
-        self.route_request_held(LOCAL_FACE, Region::Local, true, &request, None, calls);
+        route(&request);
         Ok(())
     }
 
@@ -13559,7 +13970,7 @@ impl<
             // difference an integrator can observe -- the queryable HANDLER runs,
             // as it does on a zenoh router.
             match classify_inbound(faces, inbound) {
-                InboundFace::Held(s) => resolve_wireexpr(&request.keyexpr.body, &s.keyexpr_table)
+                InboundFace::Held(s) => resolve_wireexpr_in(&request.keyexpr.body, s.key_spaces())
                     .map(|keyexpr| (s.peer_zid, s.link, keyexpr)),
                 // No routing identity and no alias table: literal-only, exactly as
                 // `resolve_inbound_keyexpr` treats the same face for a Push.
@@ -13634,6 +14045,20 @@ impl<
         // entry Rc-shares it, so the closing final aggregates LAST-OUT across all
         // the legs below (mesh tiers + clients): zenoh's one `Arc<Query>` cloned
         // per branch of `compute_final_route`.
+        // A querier whose face names keys by the dictionary, asking by one of its ids, is answered
+        // under the same id on that key (`shared-key-ids`): the fan keeps how it asked.
+        #[cfg(feature = "shared-key-ids")]
+        let fan = QueryFan::asked(
+            inbound,
+            request.rid,
+            wz_session_core::declare_ext_qos::read_request_qos(request),
+            self.tables.faces.get(&inbound).and_then(|s| {
+                s.runtime
+                    .key_form
+                    .asked_key(&request.keyexpr.body, &keyexpr)
+            }),
+        );
+        #[cfg(not(feature = "shared-key-ids"))]
         let fan = QueryFan::new(
             inbound,
             request.rid,
@@ -13643,10 +14068,11 @@ impl<
         // present, else this relay's configured default: zenoh route_query's
         // `ext_timeout.unwrap_or(queries_default_timeout)`
         // (dispatcher/queries.rs:514), honored at EVERY relay hop.
-        let deadline = self.now()
-            + read_request_timeout_ms(request)
+        let deadline = self.deadline_after(
+            read_request_timeout_ms(request)
                 .map(Duration::from_millis)
-                .unwrap_or_else(|| self.query_timeout.get());
+                .unwrap_or_else(|| self.query_timeout.get()),
+        );
 
         // R2910 — each block's mesh queryables, read once per query from its
         // hat's query-route cache; the target below is applied to these.
@@ -13905,7 +14331,7 @@ impl<
         request: &RequestOwned,
         keyexpr: &str,
         fan: &Arc<QueryFan>,
-        deadline: Instant,
+        deadline: u64,
     ) -> usize {
         let mut forwarded = 0;
         for (block, candidates) in blocks.iter().zip(&route.mesh) {
@@ -14024,7 +14450,7 @@ impl<
         request: &RequestOwned,
         keyexpr: &str,
         fan: &Arc<QueryFan>,
-        deadline: Instant,
+        deadline: u64,
     ) -> usize {
         let mut forwarded = 0;
         for (block, candidates) in blocks.iter().zip(&route.mesh) {
@@ -14076,7 +14502,7 @@ impl<
         request: &RequestOwned,
         keyexpr: &str,
         fan: &Arc<QueryFan>,
-        deadline: Instant,
+        deadline: u64,
     ) -> usize {
         if hops.is_empty() {
             return 0;
@@ -14132,7 +14558,7 @@ impl<
         request: &RequestOwned,
         keyexpr: &str,
         fan: &Arc<QueryFan>,
-        deadline: Instant,
+        deadline: u64,
     ) -> usize {
         let mut template = request.clone();
         if stamped(
@@ -14178,7 +14604,7 @@ impl<
         inbound: FaceId,
         template: &RequestOwned,
         fan: &Arc<QueryFan>,
-        deadline: Instant,
+        deadline: u64,
     ) -> usize {
         if leg.is_empty() {
             return 0;
@@ -14218,7 +14644,7 @@ impl<
         request: &RequestOwned,
         keyexpr: &str,
         fan: &Arc<QueryFan>,
-        deadline: Instant,
+        deadline: u64,
     ) -> usize {
         gateways
             .iter()
@@ -14248,7 +14674,7 @@ impl<
         request: &RequestOwned,
         keyexpr: &str,
         fan: &Arc<QueryFan>,
-        deadline: Instant,
+        deadline: u64,
     ) -> usize {
         if !self.tables.faces.contains_key(&out_face) {
             return 0;
@@ -14320,7 +14746,7 @@ impl<
                 InboundFace::Held(s) => s,
                 InboundFace::SourceOnly | InboundFace::Gone => return,
             };
-            match resolve_wireexpr(&response.keyexpr.body, &s.keyexpr_table) {
+            match resolve_wireexpr_in(&response.keyexpr.body, s.key_spaces()) {
                 Some(k) => Some(k),
                 None => return,
             }
@@ -14340,6 +14766,14 @@ impl<
         ) else {
             return;
         };
+        #[cfg(feature = "shared-key-ids")]
+        let carrier = self.mirror_reply(
+            to,
+            inbound,
+            response.request_id,
+            keyexpr.as_deref(),
+            carrier,
+        );
         // transport-shm -- a reply to a get of the node's own session whose value went through
         // shared memory is read here, from the chunk the pass above holds, as a publication for
         // the node's own subscribers is read: the pass took the reference the sender made for
@@ -14363,6 +14797,54 @@ impl<
         self.send_to_face(to.face, reliable, || {
             NetworkMessage::Response(Box::new(carrier.clone()))
         });
+    }
+
+    /// `carrier`, a reply relayed to the querier `to` on the key `reply`, with that key named as
+    /// the querier's Request named it when the Request came by an id of the dictionary on a face
+    /// that names keys by it (`shared-key-ids`): the same id and rest, the `M` bit turned, read
+    /// from the fan of the branch `qid` on `answerer`. Any other reply keeps the literal, as a
+    /// session's does; a querier whose face names no key by the dictionary takes no look at the
+    /// fan.
+    #[cfg(feature = "shared-key-ids")]
+    fn mirror_reply(
+        &self,
+        to: crate::linkstate_pending::QueryReturn,
+        answerer: FaceId,
+        qid: wz_session_core::wire_id::RequestId,
+        reply: Option<&str>,
+        mut carrier: ResponseOwned,
+    ) -> ResponseOwned {
+        let Some(reply) = reply else {
+            return carrier;
+        };
+        let names_by_ids = self
+            .tables
+            .faces
+            .get(&to.face)
+            .is_some_and(|s| s.runtime.key_form.names_by_ids());
+        if !names_by_ids {
+            return carrier;
+        }
+        let mirrored = L::with(&self.pending, |pending| {
+            pending
+                .asked(answerer, qid)
+                .map(|asked| asked.reply_key(reply))
+        });
+        if let Some(wz_session_core::shared_key_ids::ReplyKey::Mirrored {
+            id,
+            suffix,
+            sender_mapping,
+        }) = mirrored
+        {
+            // A rest the field cannot hold leaves the literal, which every querier reads.
+            let _ = wz_session_core::response_build::set_response_keyexpr_aliased(
+                &mut carrier,
+                id,
+                suffix,
+                sender_mapping,
+            );
+        }
+        carrier
     }
 
     /// A `ResponseFinal` (a queryable's end-of-replies marker) arrived on
@@ -14423,7 +14905,7 @@ impl<
     /// send re-borrows the faces table.
     fn reap_timed_out_queries(&self) {
         let reaped = L::with(&self.pending, |pending| {
-            pending.expired(self.tick_at(self.now()))
+            pending.expired(self.tick_at(self.now_us()))
         });
         if reaped.is_empty() {
             return;
@@ -14701,6 +15183,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        let form = self.declare_form();
         // Not in a hat running wz's link-state peer extension: the replay
         // answers a remote that does not speak link-state (a zenoh-pico peer in
         // peer-to-peer mode), and a subsystem running the extension has none,
@@ -14749,12 +15232,12 @@ impl<
             self.derived_cross_tier_subs_into(tier)
         };
         for keyexpr in subscribers {
-            match build_declare_subscriber(0, 0, Some(&keyexpr)) {
+            match build_declare_subscriber(form, 0, 0, Some(&keyexpr)) {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.face_up_replays.bump();
                 }
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: face-up sub replay build failed for {keyexpr:?}: {e:?}"
                 ),
             }
@@ -14772,12 +15255,12 @@ impl<
             let Some(info) = self.derived_cross_tier_qabl_info(tier, &keyexpr) else {
                 continue;
             };
-            match build_declare_queryable_with_info(&keyexpr, info) {
+            match build_declare_queryable_with_info(form, &keyexpr, info) {
                 Ok(decl) => {
                     self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                     self.face_up_replays.bump();
                 }
-                Err(e) => log::warn!(
+                Err(e) => wz_session_core::diag_warn!(
                     "router forward: face-up qabl replay build failed for {keyexpr:?}: {e:?}"
                 ),
             }
@@ -14834,13 +15317,13 @@ impl<
         #[cfg(feature = "routing-token-tables")]
         if !is_leaf(tier, self.tables.node_mode) && !told_what_it_asks {
             for keyexpr in self.derived_cross_tier_tokens_into(tier) {
-                match build_declare_token(0, 0, Some(&keyexpr)) {
+                match build_declare_token(form, 0, 0, Some(&keyexpr)) {
                     Ok(decl) => {
                         TokenPlane::remember(self, tier, &keyexpr, Some(()));
                         self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                         self.face_up_replays.bump();
                     }
-                    Err(e) => log::warn!(
+                    Err(e) => wz_session_core::diag_warn!(
                         "router forward: face-up token replay build failed for {keyexpr:?}: {e:?}"
                     ),
                 }
@@ -14863,6 +15346,7 @@ impl<
     /// remote), so it ends nothing, and a router, a client and a pair that is not mutually
     /// north-bound are in pull mode, where the remote asks and is answered.
     fn end_initial_declarations(&self, face: FaceId, tier: Region) {
+        let form = self.declare_form();
         let Some(state) = self.tables.faces.get(&face) else {
             return;
         };
@@ -14871,7 +15355,10 @@ impl<
         }
         self.send_one_to_face(
             face,
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(INITIAL_INTEREST_ID))),
+            NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                form,
+                INITIAL_INTEREST_ID,
+            ))),
         );
     }
 
@@ -15154,6 +15641,7 @@ impl<
     /// answers it (`zenoh/src/net/primitives/demux.rs` @
     /// `request was blocked by an interceptor, we need to send response final to avoid timeout error`).
     fn end_refused_ask(&self, id: FaceId, message: &NetworkMessage) {
+        let form = self.declare_form();
         match message {
             NetworkMessage::Request(request) => {
                 let closing = wz_session_core::response_final_build::build_response_final(
@@ -15166,6 +15654,7 @@ impl<
                 self.send_one_to_face(
                     id,
                     NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                        form,
                         interest.interest_id,
                     ))),
                 );
@@ -15237,7 +15726,9 @@ impl<
             DeclareOwnedVariant::CodecZenohDeclToken(_)
                 if declare.interest_id.is_some() && !InterestFlow::Answer.admits(tier, whatami) =>
             {
-                log::debug!("router forward: DROP a token answer from south-bound face {id:?}");
+                wz_session_core::diag_debug!(
+                    "router forward: DROP a token answer from south-bound face {id:?}"
+                );
             }
             #[cfg(feature = "routing-token-tables")]
             DeclareOwnedVariant::CodecZenohDeclToken(_) => {
@@ -15276,7 +15767,7 @@ impl<
         // `new_transport_unicast_face` whatami branch): a Router/Peer face with
         // a routing zid joins the matching net; a Client face — or one whose
         // zid never surfaced — is HELD without a graph link (it routes nothing).
-        let registering = Instant::now();
+        let registering = self.now_us();
         hold_face_link(self.tables.node_mode, actions);
         let whatami = peer_whatami_routing(actions);
         // A face the rules cannot place was refused by `refuses_face` before it got
@@ -15285,7 +15776,9 @@ impl<
         let (tier, remote_is_gateway) = match self.place_face(actions) {
             Ok((region, bound)) => (region, bound.is_south()),
             Err(why) => {
-                log::warn!("router forward: held a face the rules cannot place: {why}");
+                wz_session_core::diag_warn!(
+                    "router forward: held a face the rules cannot place: {why}"
+                );
                 (Region::Local, false)
             }
         };
@@ -15342,7 +15835,7 @@ impl<
             replaced.runtime.close();
         }
         self.shed_registry.add(id, actions.clone());
-        let graph_done = Instant::now();
+        let graph_done = self.now_us();
         // Self gained a routing link in this tier's net (its link-state changed):
         // bootstrap the new face + delta the existing same-tier faces NOW
         // (event-driven), and SCHEDULE that net's recompute (coalesced onto the
@@ -15354,7 +15847,7 @@ impl<
                 self.tables.mesh_mut(tier).trees_dirty = true;
             }
         }
-        let flood_done = Instant::now();
+        let flood_done = self.now_us();
         self.replay_declarations_to_new_face(id, tier);
         self.end_initial_declarations(id, tier);
         // The publishers, queriers and liveliness subscribers the node already has ask the router
@@ -15376,22 +15869,22 @@ impl<
                 pending_dials.remove(&zid)
             });
         }
-        let replay_done = Instant::now();
+        let replay_done = self.now_us();
         self.queue_face_event(FaceEventKind::Up, actions);
-        let took = registering.elapsed();
+        let took = self.took_since(registering);
         let (own, peer) = (self.own_zid, peer_label(peer_zid_routing(actions)));
         if took >= SLOW_TABLES_WAIT {
-            log::warn!(
+            wz_session_core::diag_warn!(
                 "router: node={own} face={} up peer={peer} role={whatami:?} region={tier:?} took \
                  {took:?} to register (graph {:?}, flood {:?}, replay {:?}, event {:?})",
                 id.0,
-                graph_done.duration_since(registering),
-                flood_done.duration_since(graph_done),
-                replay_done.duration_since(flood_done),
-                replay_done.elapsed()
+                between(registering, graph_done),
+                between(graph_done, flood_done),
+                between(flood_done, replay_done),
+                self.took_since(replay_done)
             );
         } else {
-            log::info!(
+            wz_session_core::diag_info!(
                 "router: node={own} face={} up peer={peer} role={whatami:?} region={tier:?}",
                 id.0
             );
@@ -15408,7 +15901,7 @@ impl<
         // Read before the face is dropped from the tables, while its links are still known.
         if let Some(state) = self.tables.faces.get(&id) {
             self.queue_face_event(FaceEventKind::Down, &state.runtime.actions);
-            log::info!(
+            wz_session_core::diag_info!(
                 "router: node={} face={} down peer={} region={:?}",
                 self.own_zid,
                 id.0,
@@ -15957,7 +16450,7 @@ struct FrameRun<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> {
     reliable: bool,
     sn: u64,
     priority: Priority,
-    writing: Option<OnTables<'a, WrittenTables<'a, F, L, C>, F, L, C>>,
+    writing: Option<OnWrittenTables<'a, F, L, C>>,
     writes_held: usize,
     reading: Option<ReadRun<'a, F, L, C>>,
     _routing: egress::Routing,
@@ -15997,7 +16490,9 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
             .get(&id)
             .map(|s| (id, s.tier, peer_whatami_routing(&s.runtime.actions)));
         if face.is_none() {
-            log::debug!("router forward: DROP inbound message(s) from unregistered face {id:?}");
+            wz_session_core::diag_debug!(
+                "router forward: DROP inbound message(s) from unregistered face {id:?}"
+            );
         }
         drop(on);
         Self {
@@ -16064,7 +16559,7 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
         }
         // One message of a face, as upstream's `DeMux::handle_message` opens it.
         let _demux = routing_spans::demux(fwd.own_zid, id);
-        log::debug!(
+        wz_session_core::diag_debug!(
             "router forward: face {id:?} tier {tier:?} inbound {}",
             match message {
                 NetworkMessage::Oam(_) => "Oam".to_string(),
@@ -16144,7 +16639,7 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
                     if InterestFlow::Solicitation.admits(tier, whatami) {
                         on.respond_to_interest(id, interest);
                     } else {
-                        log::debug!(
+                        wz_session_core::diag_debug!(
                             "router forward: DROP an interest from {whatami:?} face {id:?} in {tier}"
                         );
                     }
@@ -16236,7 +16731,7 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
         }
         match record.to_message() {
             Some(message) => self.route(&message),
-            None => log::debug!(
+            None => wz_session_core::diag_debug!(
                 "router forward: DROP a {:?} record no owned form was made of",
                 record.kind()
             ),
@@ -16256,7 +16751,7 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
         self.writing = None;
         self.writes_held = 0;
         let _demux = routing_spans::demux(fwd.own_zid, id);
-        log::debug!("router forward: face {id:?} tier {tier:?} inbound Push");
+        wz_session_core::diag_debug!("router forward: face {id:?} tier {tier:?} inbound Push");
         if self
             .reading
             .as_ref()
@@ -16596,6 +17091,14 @@ struct RouterFaceContext<'a, F: FaceIo, L: RouterEngine> {
     /// context (`RoutingContext::with_expr(.., res.expr())`) and its egress interceptors read it
     /// from there. `None` for a message that arrived, which says its own key.
     known: Option<&'a str>,
+    /// The router's clock, read only when an interceptor times the message.
+    clock: &'a (dyn Fn() -> u64 + Send + Sync),
+}
+
+/// What an interceptor context of the router answers for its `now`: the router's clock, from the
+/// engine's origin, so that every context a chain is called with reads one clock.
+fn interceptor_now(clock: &(dyn Fn() -> u64 + Send + Sync)) -> Duration {
+    Duration::from_micros(clock())
 }
 
 impl<F: FaceIo, L: RouterEngine> InterceptorContext for RouterFaceContext<'_, F, L> {
@@ -16618,12 +17121,12 @@ impl<F: FaceIo, L: RouterEngine> InterceptorContext for RouterFaceContext<'_, F,
     fn full_keyexpr(&self, facts: &JudgedFacts<'_>) -> Option<String> {
         // Delegates to the shared SSOT, alias-resolved against THIS face's
         // table — one governed-kind match for every interceptor context.
-        resolve_governed_keyexpr(facts, &self.face.keyexpr_table)
+        resolve_governed_keyexpr_in(facts, self.face.key_spaces())
             .or_else(|| self.known.map(str::to_owned))
     }
 
     fn now(&self) -> core::time::Duration {
-        L::now()
+        interceptor_now(self.clock)
     }
 }
 
@@ -16674,7 +17177,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> RouterLinkWeightSi
 
 #[cfg(test)]
 mod tests {
-    use super::test_engine::TestLocks;
+    use super::test_engine::{clock_at, TestLocks};
     use super::test_session::TestRouter as RouterForwarder;
     use super::test_session::{recording_actions, RecordingLinkDriver};
     use super::test_session::{SessionLinkActions, TestFace};
@@ -16712,7 +17215,7 @@ mod tests {
                 Option<<TestLocks as RouterEngine>::DialQueue>,
             >,
         >();
-        shared::<Box<dyn Fn() -> Instant + Send + Sync>>();
+        shared::<RouterClock>();
         shared::<
             <TestLocks as wz_session_core::plane_lock::RwLockFamily>::RwLock<
                 wz_session_core::link::LinkSubject,
@@ -17548,7 +18051,13 @@ mod tests {
     /// inbound neighbour is the source).
     fn declare_sub(keyexpr: &str) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
-            build_declare_subscriber(0, 0, Some(keyexpr)).expect("build declare"),
+            build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                0,
+                0,
+                Some(keyexpr),
+            )
+            .expect("build declare"),
         ))
     }
 
@@ -17947,7 +18456,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(2),
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(7))),
+            NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                7,
+            ))),
         );
         assert_eq!(
             fwd.initial_declares_pending(),
@@ -17958,7 +18470,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(2),
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(INITIAL_INTEREST_ID))),
+            NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                INITIAL_INTEREST_ID,
+            ))),
         );
         assert_eq!(fwd.initial_declares_pending(), 0, "the end came in");
 
@@ -19861,6 +20376,65 @@ mod tests {
         );
     }
 
+    /// A downsampling rule on the router's ingress is measured on the clock the router was handed:
+    /// a second Put at the same reading of it is dropped, and one a whole interval later on it is
+    /// relayed, though next to no wall time passed between them. Turned red by a rate measured on
+    /// any other clock, by which the third Put came inside the interval and is dropped.
+    #[cfg(feature = "access-downsampling")]
+    #[test]
+    fn a_downsampling_rule_is_measured_on_the_routers_clock() {
+        use crate::interceptor::downsampling::{DownsamplingMessage, DownsamplingRule};
+        use std::sync::atomic::Ordering;
+        let (clock, now_us) = super::test_engine::scripted_clock();
+        let fwd = RouterForwarder::with_clock(zid(0x01), clock);
+        let (a, _sink_a) = face(zid(0xAA), WIRE_ROUTER); // router source
+        let (c, sink_c) = face(zid(0xCC), WIRE_ROUTER); // router subscriber (tree child)
+        fwd.register(FaceId(0), &a);
+        fwd.register(FaceId(1), &c);
+        advertise_link_back(&fwd, FaceId(0), 0x01, 0xAA, 5);
+        advertise_link_back(&fwd, FaceId(1), 0x01, 0xCC, 5);
+        fwd.tick();
+        forward_one(&fwd, FaceId(1), declare_sub("demo/data"));
+        sink_c.reset();
+        fwd.set_interceptors(InterceptorConfig::default().with_downsampling(vec![
+            DownsamplingRule {
+                key_exprs: vec!["demo/**".to_owned()],
+                min_interval: Duration::from_millis(100),
+                messages: vec![DownsamplingMessage::Put],
+                flows: vec![InterceptorFlow::Ingress],
+                link_protocols: Vec::new(),
+                interfaces: Vec::new(),
+            },
+        ]));
+        let put = || {
+            let push = wz_session_core::push_build::build_push_literal("demo/data", b"v")
+                .expect("build push");
+            NetworkMessage::Push(Box::new(push))
+        };
+        forward_one(&fwd, FaceId(0), put());
+        assert_eq!(sink_c.frame_count(), 1, "the first Put is relayed");
+        forward_one(&fwd, FaceId(0), put());
+        assert_eq!(
+            sink_c.frame_count(),
+            1,
+            "CONTROL: a second Put at the same reading is dropped"
+        );
+        now_us.store(100_000, Ordering::SeqCst);
+        forward_one(&fwd, FaceId(0), put());
+        assert_eq!(
+            sink_c.frame_count(),
+            2,
+            "a Put a whole interval later on the router's clock is relayed"
+        );
+        now_us.store(150_000, Ordering::SeqCst);
+        forward_one(&fwd, FaceId(0), put());
+        assert_eq!(
+            sink_c.frame_count(),
+            2,
+            "one inside the next interval is dropped"
+        );
+    }
+
     /// OPEN-DEBT 655, CLOSED by R2347 — a peer cannot buy its way out of the
     /// egress ACL by choosing its own identity bytes.
     ///
@@ -20361,7 +20935,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(0),
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(copy.interest_id))),
+            NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                copy.interest_id,
+            ))),
         );
         assert_eq!(fwd.pending_interests_len(), 0, "the entry is retired");
         assert_eq!(
@@ -20574,16 +21151,11 @@ mod tests {
     #[cfg(feature = "routing-interest-pending-gc")]
     #[test]
     fn a_silent_gateway_is_abandoned_at_its_deadline_and_the_client_finalized() {
-        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::atomic::Ordering;
         use wz_session_core::interest_build::build_interest_liveliness_get;
 
-        let began = Instant::now();
-        let moved = Arc::new(AtomicU64::new(0));
-        let read = Arc::clone(&moved);
-        let fwd = RouterForwarder::peer_with_clock(
-            zid(0x05),
-            Box::new(move || began + Duration::from_millis(read.load(Ordering::SeqCst))),
-        );
+        let (clock, moved) = super::test_engine::scripted_clock();
+        let fwd = RouterForwarder::peer_with_clock(zid(0x05), clock);
         fwd.set_interest_timeout(Duration::from_millis(2_500));
         let (gateway, _sink_gateway) = face(zid(0xAA), WIRE_ROUTER);
         let (client, sink_client) = face(zid(0xCC), WIRE_CLIENT);
@@ -20594,12 +21166,12 @@ mod tests {
         forward_one(&fwd, FaceId(1), NetworkMessage::Interest(get));
         assert_eq!(fwd.pending_interests_len(), 1);
 
-        moved.store(2_400, Ordering::SeqCst);
+        moved.store(2_400_000, Ordering::SeqCst);
         fwd.tick();
         assert_eq!(fwd.pending_interests_len(), 1, "not before its deadline");
         assert_eq!(sink_client.frame_count(), 0);
 
-        moved.store(2_600, Ordering::SeqCst);
+        moved.store(2_600_000, Ordering::SeqCst);
         fwd.tick();
         assert_eq!(fwd.pending_interests_len(), 0, "abandoned at its deadline");
         assert_eq!(fwd.pending_interests_timed_out(), 1, "and counted");
@@ -20788,7 +21360,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(0),
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(copy.interest_id))),
+            NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                copy.interest_id,
+            ))),
         );
         sink_gateway.reset();
 
@@ -20833,7 +21408,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(0),
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(copy.interest_id))),
+            NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                copy.interest_id,
+            ))),
         );
         client_puts(&fwd, "demo/a");
         assert_eq!(
@@ -20877,7 +21455,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(0),
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(copy.interest_id))),
+            NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                copy.interest_id,
+            ))),
         );
         sink_gateway.reset();
         client_puts(&fwd, "demo/a");
@@ -20917,7 +21498,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(0),
-            NetworkMessage::Declare(Box::new(build_declare_final_reply(copy.interest_id))),
+            NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                copy.interest_id,
+            ))),
         );
         // A second copy of the same resource, never answered.
         let second =
@@ -21833,8 +22417,12 @@ mod tests {
         let unknown = build_push_aliased(6, None, b"x").expect("aliased push");
 
         let mut composed = KeyexprBuf::new();
-        let key = lent_keyexpr(RoutedPush::Held(&literal).key(), &aliases, &mut composed)
-            .expect("a literal resolves");
+        let key = lent_keyexpr(
+            RoutedPush::Held(&literal).key(),
+            MappingSpaces::peer_only(&aliases),
+            &mut composed,
+        )
+        .expect("a literal resolves");
         assert_eq!(&*key, "demo/x");
         let (_, suffix) = id_and_suffix(&literal.keyexpr.body);
         assert_eq!(
@@ -21844,8 +22432,12 @@ mod tests {
         );
 
         let mut composed = KeyexprBuf::new();
-        let key = lent_keyexpr(RoutedPush::Held(&alias).key(), &aliases, &mut composed)
-            .expect("a declared alias resolves");
+        let key = lent_keyexpr(
+            RoutedPush::Held(&alias).key(),
+            MappingSpaces::peer_only(&aliases),
+            &mut composed,
+        )
+        .expect("a declared alias resolves");
         assert_eq!(&*key, "demo/a");
         assert_eq!(
             key.as_ptr(),
@@ -21854,8 +22446,12 @@ mod tests {
         );
 
         let mut composed = KeyexprBuf::new();
-        let key = lent_keyexpr(RoutedPush::Held(&suffixed).key(), &aliases, &mut composed)
-            .expect("an alias and its suffix");
+        let key = lent_keyexpr(
+            RoutedPush::Held(&suffixed).key(),
+            MappingSpaces::peer_only(&aliases),
+            &mut composed,
+        )
+        .expect("an alias and its suffix");
         assert_eq!(&*key, "demo/a/b");
         let at = key.as_ptr();
         drop(key);
@@ -21866,7 +22462,12 @@ mod tests {
         );
 
         let mut composed = KeyexprBuf::new();
-        assert!(lent_keyexpr(RoutedPush::Held(&unknown).key(), &aliases, &mut composed).is_none());
+        assert!(lent_keyexpr(
+            RoutedPush::Held(&unknown).key(),
+            MappingSpaces::peer_only(&aliases),
+            &mut composed
+        )
+        .is_none());
     }
 
     /// The payload the fan-out tests publish.
@@ -22177,7 +22778,12 @@ mod tests {
             &fwd,
             publisher,
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(5, "demo/fan").expect("kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    5,
+                    "demo/fan",
+                )
+                .expect("kexpr"),
             )),
         );
         let aliased = wz_session_core::push_build::build_push_aliased(5, None, FAN_PAYLOAD)
@@ -22245,7 +22851,12 @@ mod tests {
             &fwd,
             publisher,
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(5, "demo/fan").expect("kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    5,
+                    "demo/fan",
+                )
+                .expect("kexpr"),
             )),
         );
         for sink in &sinks {
@@ -22319,7 +22930,12 @@ mod tests {
             &fwd,
             publisher,
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(5, "demo/fan").expect("kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    5,
+                    "demo/fan",
+                )
+                .expect("kexpr"),
             )),
         );
         for sink in &sinks {
@@ -22379,7 +22995,12 @@ mod tests {
         let (fwd, sinks, publisher) = clients_subscribed_to("demo/fan", 2);
         let alias = |keyexpr: &str| {
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(5, keyexpr).expect("kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    5,
+                    keyexpr,
+                )
+                .expect("kexpr"),
             ))
         };
         let aliased_put = || {
@@ -23165,14 +23786,25 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(3, "demo").expect("kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    3,
+                    "demo",
+                )
+                .expect("kexpr"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(0, 3, Some("/**")).expect("compound aliased sub"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    0,
+                    3,
+                    Some("/**"),
+                )
+                .expect("compound aliased sub"),
             )),
         );
         assert_eq!(
@@ -23417,9 +24049,20 @@ mod tests {
             let (f, _sink) = face(zid(0xAA), wire);
             fwd.register(FaceId(0), &f);
             let declare = if stamped {
-                build_declare_token_reply(3, "live/k").expect("token answer")
+                build_declare_token_reply(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    3,
+                    "live/k",
+                )
+                .expect("token answer")
             } else {
-                build_declare_token(0, 0, Some("live/k")).expect("token")
+                build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    0,
+                    0,
+                    Some("live/k"),
+                )
+                .expect("token")
             };
             forward_one(&fwd, FaceId(0), NetworkMessage::Declare(Box::new(declare)));
             let on = fwd.on_tables();
@@ -24013,7 +24656,13 @@ mod tests {
         );
         sink_c.reset(); // clear the empty-dump DeclareFinal
                         // A router-native sub for demo/** sourced from the DISTANT router Rd (node_id 7).
-        let mut decl = build_declare_subscriber(0, 0, Some("demo/**")).expect("build");
+        let mut decl = build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            0,
+            0,
+            Some("demo/**"),
+        )
+        .expect("build");
         set_declare_source(&mut decl, 7).expect("within the bound");
         forward_one(&fwd, FaceId(0), NetworkMessage::Declare(Box::new(decl)));
         assert_eq!(
@@ -24345,6 +24994,80 @@ mod tests {
         );
     }
 
+    /// The session of the node hands its own subscribers the time its publication leaves with: a
+    /// put and a delete given no time are handed the node's, the one the faces are sent, and a put
+    /// given a time is handed that one. Turned red by a node that stamps the Push its faces are sent
+    /// after it made the sample its own subscribers are handed, which then reach them bare.
+    #[cfg(all(
+        feature = "pubsub-delete",
+        feature = "pubsub-timestamp",
+        feature = "time-hlc"
+    ))]
+    #[test]
+    fn the_nodes_own_subscribers_are_handed_the_time_its_publication_leaves_with() {
+        use wz_session_core::sample::TimestampHint;
+        type Heard = Option<(u64, Vec<u8>)>;
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (client, sink) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &client);
+        fwd.tick();
+        forward_one(&fwd, FaceId(0), declare_sub("demo/pub"));
+        let heard: Arc<std::sync::Mutex<Vec<Heard>>> = Arc::default();
+        let kept = heard.clone();
+        fwd.host_subscriber_from(
+            "demo/pub",
+            wz_session_core::locality::Locality::Any,
+            Box::new(move |sample: &SampleRef<'_>| {
+                kept.lock()
+                    .unwrap()
+                    .push(sample.timestamp.map(|(time, id)| (time, id.to_vec())))
+            }),
+        );
+        let publish = |options: PublishOptions| -> (Heard, Heard) {
+            sink.reset();
+            heard.lock().unwrap().clear();
+            fwd.publish_with("demo/pub", b"x", &options)
+                .expect("publish");
+            assert_eq!(sink.frame_count(), 1, "the client face is sent it");
+            let sent = wz_session_core::push_build::read_publication_timestamp(&forwarded_push(
+                &sink.frame_bytes(0),
+            ))
+            .map(|time| (time.time, time.zid.to_vec()));
+            let handed = heard.lock().unwrap().clone();
+            assert_eq!(handed.len(), 1, "the session's subscriber is handed it");
+            (sent, handed[0].clone())
+        };
+
+        for (kind, options) in [
+            ("put", PublishOptions::put()),
+            ("delete", PublishOptions::del()),
+        ] {
+            let (sent, handed) = publish(options);
+            let sent = sent.unwrap_or_else(|| panic!("the node stamps the {kind} it publishes"));
+            assert_eq!(
+                Some(sent.1.as_slice()),
+                fwd.node_hlc.stamp_zid(),
+                "with its own clock"
+            );
+            assert_eq!(
+                handed,
+                Some(sent),
+                "the {kind} is handed the time it is sent with"
+            );
+        }
+
+        // The control: a time the publisher gave is the one both legs carry.
+        let given = fwd.node_hlc.stamp().expect("a router stamps");
+        let given = TimestampHint::new(given.time, &[0xAA]).expect("a timestamp");
+        let (sent, handed) = publish(PublishOptions::put().with_timestamp(given.clone()));
+        let given = Some((given.time, given.zid.to_vec()));
+        assert_eq!(
+            sent, given,
+            "the faces are sent the time the publisher gave"
+        );
+        assert_eq!(handed, given, "and the session's subscribers are handed it");
+    }
+
     /// The key a wire expression names when it is literal.
     #[cfg(feature = "routing-namespace")]
     fn literal_key<S: wz_codecs::wireexpr::WireexprStorage>(
@@ -24483,14 +25206,26 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_token(3, 0, Some("ext/ns/zenoh/t")).expect("token"),
+                build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    3,
+                    0,
+                    Some("ext/ns/zenoh/t"),
+                )
+                .expect("token"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_token(4, 0, Some("other/zenoh/t")).expect("token"),
+                build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    4,
+                    0,
+                    Some("other/zenoh/t"),
+                )
+                .expect("token"),
             )),
         );
         let told = told.lock().unwrap();
@@ -24530,7 +25265,13 @@ mod tests {
                 &fwd,
                 FaceId(0),
                 NetworkMessage::Declare(Box::new(
-                    build_declare_token(id, 0, Some(key)).expect("token"),
+                    build_declare_token(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        0,
+                        Some(key),
+                    )
+                    .expect("token"),
                 )),
             );
         };
@@ -24577,7 +25318,13 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_token(3, 0, Some("demo/t/x")).expect("token"),
+                build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    3,
+                    0,
+                    Some("demo/t/x"),
+                )
+                .expect("token"),
             )),
         );
         let pushes = told
@@ -24612,7 +25359,13 @@ mod tests {
                 &fwd,
                 FaceId(face),
                 NetworkMessage::Declare(Box::new(
-                    build_declare_token(id, 0, Some(key)).expect("token"),
+                    build_declare_token(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        0,
+                        Some(key),
+                    )
+                    .expect("token"),
                 )),
             );
         };
@@ -24648,7 +25401,13 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_token(3, 0, Some("demo/t/x")).expect("token"),
+                build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    3,
+                    0,
+                    Some("demo/t/x"),
+                )
+                .expect("token"),
             )),
         );
         assert!(told.lock().unwrap().is_empty());
@@ -24668,7 +25427,13 @@ mod tests {
                 &fwd,
                 FaceId(0),
                 NetworkMessage::Declare(Box::new(
-                    build_declare_token(id, 0, Some(key)).expect("token"),
+                    build_declare_token(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        0,
+                        Some(key),
+                    )
+                    .expect("token"),
                 )),
             );
         }
@@ -24704,6 +25469,7 @@ mod tests {
         let declare = |id: u64, key: &str, complete: bool| {
             NetworkMessage::Declare(Box::new(
                 build_declare_queryable_with_id_info(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
                     id,
                     key,
                     QueryableInfo {
@@ -24721,7 +25487,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(1),
-            NetworkMessage::Declare(Box::new(build_undeclare_queryable(4))),
+            NetworkMessage::Declare(Box::new(build_undeclare_queryable(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                4,
+            ))),
         );
         // What the waiting client holds, built as the client builds it from what it was sent: a
         // declaration binds its id to its completeness, in place, and an undeclaration drops it.
@@ -24753,7 +25522,10 @@ mod tests {
             forward_one(
                 &fwd,
                 FaceId(1),
-                NetworkMessage::Declare(Box::new(build_undeclare_queryable(id))),
+                NetworkMessage::Declare(Box::new(build_undeclare_queryable(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                ))),
             );
         }
         let mut held = std::collections::BTreeMap::new();
@@ -25376,7 +26148,11 @@ mod tests {
     /// A literal `UndeclareSubscriber` carrying `keyexpr` in its ext_keyexpr.
     fn undeclare_sub(keyexpr: &str) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
-            build_undeclare_subscriber_with_keyexpr(keyexpr).expect("build undeclare"),
+            build_undeclare_subscriber_with_keyexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                keyexpr,
+            )
+            .expect("build undeclare"),
         ))
     }
 
@@ -25632,12 +26408,18 @@ mod tests {
         advertise_link_back(&fwd, FaceId(1), 0x01, 0xBB, 5);
         fwd.tick();
         let kexpr = NetworkMessage::Declare(Box::new(
-            wz_session_core::declare_build::build_declare_kexpr(7, "demo/aliased").expect("kexpr"),
+            wz_session_core::declare_build::build_declare_kexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                7,
+                "demo/aliased",
+            )
+            .expect("kexpr"),
         ));
         forward_one(&fwd, FaceId(0), kexpr);
         sink_p.reset();
         let aliased = NetworkMessage::Declare(Box::new(
-            build_declare_subscriber(0, 7, None).expect("aliased sub"),
+            build_declare_subscriber(wz_session_core::policy::DeclareQosExt::Stamped, 0, 7, None)
+                .expect("aliased sub"),
         ));
         forward_one(&fwd, FaceId(0), aliased);
         assert_eq!(
@@ -25704,12 +26486,18 @@ mod tests {
                 Some((keyexpr, true)) => (
                     keyexpr,
                     true,
-                    NetworkMessage::Declare(Box::new(build_undeclare_queryable(id))),
+                    NetworkMessage::Declare(Box::new(build_undeclare_queryable(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                    ))),
                 ),
                 Some((keyexpr, false)) => (
                     keyexpr,
                     false,
-                    NetworkMessage::Declare(Box::new(build_undeclare_subscriber(id))),
+                    NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                    ))),
                 ),
                 None => {
                     let keyexpr = KEYS[(next() % 2) as usize];
@@ -25720,9 +26508,19 @@ mod tests {
                             complete: next() % 2 == 0,
                             distance: (next() % 3) as u16,
                         };
-                        build_declare_queryable_with_id_info(id, keyexpr, info)
+                        build_declare_queryable_with_id_info(
+                            wz_session_core::policy::DeclareQosExt::Stamped,
+                            id,
+                            keyexpr,
+                            info,
+                        )
                     } else {
-                        build_declare_subscriber(id, 0, Some(keyexpr))
+                        build_declare_subscriber(
+                            wz_session_core::policy::DeclareQosExt::Stamped,
+                            id,
+                            0,
+                            Some(keyexpr),
+                        )
                     };
                     (
                         keyexpr,
@@ -25861,13 +26659,22 @@ mod tests {
             &fwd,
             FaceId(1),
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(7, 0, Some("demo/data")).expect("declare"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    7,
+                    0,
+                    Some("demo/data"),
+                )
+                .expect("declare"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(1),
-            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(7))),
+            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                7,
+            ))),
         );
         sink_c2.reset();
         let push = wz_session_core::push_build::build_push_literal("demo/data", b"payload")
@@ -25901,7 +26708,13 @@ mod tests {
                 &fwd,
                 FaceId(face),
                 NetworkMessage::Declare(Box::new(
-                    build_declare_subscriber(id, 0, Some("demo/data")).expect("declare"),
+                    build_declare_subscriber(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        0,
+                        Some("demo/data"),
+                    )
+                    .expect("declare"),
                 )),
             );
         };
@@ -25939,7 +26752,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(1),
-            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(7))),
+            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                7,
+            ))),
         );
         sink_c2.reset();
         put();
@@ -26053,7 +26869,13 @@ mod tests {
                 &fwd,
                 FaceId(1),
                 NetworkMessage::Declare(Box::new(
-                    build_declare_subscriber(id, 0, Some("demo/data")).expect("declare"),
+                    build_declare_subscriber(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        0,
+                        Some("demo/data"),
+                    )
+                    .expect("declare"),
                 )),
             );
         }
@@ -26066,7 +26888,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(1),
-            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(3))),
+            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                3,
+            ))),
         );
         assert_eq!(
             sink_p.frame_count(),
@@ -26080,7 +26905,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(1),
-            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(4))),
+            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                4,
+            ))),
         );
         assert!(
             sink_p.frame_count() > 0,
@@ -26812,7 +27640,13 @@ mod tests {
         fwd.tick();
         // The distant node 0xDD subscribes demo/data (a sourced DeclareSubscriber
         // whose node_id 7 resolves via the inbound link's psid map to 0xDD).
-        let mut decl = build_declare_subscriber(0, 0, Some("demo/data")).expect("build");
+        let mut decl = build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            0,
+            0,
+            Some("demo/data"),
+        )
+        .expect("build");
         set_declare_source(&mut decl, 7).expect("within the bound");
         forward_one(&fwd, FaceId(1), NetworkMessage::Declare(Box::new(decl)));
         assert_eq!(
@@ -27177,7 +28011,13 @@ mod tests {
         discover_via(&fwd, FaceId(0), 0x01, 0xAA, 0xBB, 7, 5); // Rd(0xBB) via A, psid 7
         fwd.tick();
         // A router-native sub for K sourced from the DISTANT router Rd (node_id 7).
-        let mut decl = build_declare_subscriber(0, 0, Some("demo/data")).expect("build");
+        let mut decl = build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            0,
+            0,
+            Some("demo/data"),
+        )
+        .expect("build");
         set_declare_source(&mut decl, 7).expect("within the bound");
         forward_one(&fwd, FaceId(0), NetworkMessage::Declare(Box::new(decl)));
         assert_eq!(
@@ -27265,7 +28105,11 @@ mod tests {
             vec![zid(0xAA)]
         );
         let undecl = NetworkMessage::Declare(Box::new(
-            build_undeclare_subscriber_with_keyexpr("demo/data").expect("undecl"),
+            build_undeclare_subscriber_with_keyexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                "demo/data",
+            )
+            .expect("undecl"),
         ));
         forward_one(&fwd, FaceId(0), undecl);
         assert!(
@@ -27309,7 +28153,13 @@ mod tests {
     #[cfg(feature = "routing-token-tables")]
     fn declare_token_msg(keyexpr: &str) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
-            build_declare_token(0, 0, Some(keyexpr)).expect("build declare token"),
+            build_declare_token(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                0,
+                0,
+                Some(keyexpr),
+            )
+            .expect("build declare token"),
         ))
     }
 
@@ -27581,14 +28431,26 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_token(7, 0, Some("live/data")).expect("declare token"),
+                build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    7,
+                    0,
+                    Some("live/data"),
+                )
+                .expect("declare token"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(8, 0, Some("live/sub")).expect("declare subscriber"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    8,
+                    0,
+                    Some("live/sub"),
+                )
+                .expect("declare subscriber"),
             )),
         );
         assert_eq!(
@@ -27603,16 +28465,26 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_undeclare_token_on_wire(7, 0, "")
-                    .expect("undeclare token"),
+                wz_session_core::declare_build::build_undeclare_token_on_wire(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    7,
+                    0,
+                    "",
+                )
+                .expect("undeclare token"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_undeclare_subscriber_on_wire(8, 0, "")
-                    .expect("undeclare subscriber"),
+                wz_session_core::declare_build::build_undeclare_subscriber_on_wire(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    8,
+                    0,
+                    "",
+                )
+                .expect("undeclare subscriber"),
             )),
         );
         assert!(
@@ -27780,7 +28652,11 @@ mod tests {
     #[cfg(feature = "routing-token-tables")]
     fn undeclare_token_msg(keyexpr: &str) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
-            build_undeclare_token_with_keyexpr(keyexpr).expect("build undeclare token"),
+            build_undeclare_token_with_keyexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                keyexpr,
+            )
+            .expect("build undeclare token"),
         ))
     }
 
@@ -28178,7 +29054,13 @@ mod tests {
     #[cfg(feature = "routing-token-tables")]
     fn declare_client_token_msg(id: u64, keyexpr: &str) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
-            build_declare_token(id, 0, Some(keyexpr)).expect("build client declare token"),
+            build_declare_token(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+                0,
+                Some(keyexpr),
+            )
+            .expect("build client declare token"),
         ))
     }
 
@@ -28188,7 +29070,10 @@ mod tests {
     #[cfg(feature = "routing-token-tables")]
     fn undeclare_client_token_msg(id: u64) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
-            wz_session_core::declare_build::build_undeclare_token(id),
+            wz_session_core::declare_build::build_undeclare_token(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+            ),
         ))
     }
 
@@ -29387,6 +30272,7 @@ mod tests {
     fn declare_qabl(keyexpr: &str, complete: bool) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
             build_declare_queryable_with_info(
+                wz_session_core::policy::DeclareQosExt::Stamped,
                 keyexpr,
                 QueryableInfo {
                     complete,
@@ -29399,7 +30285,11 @@ mod tests {
 
     fn undeclare_qabl(keyexpr: &str) -> NetworkMessage {
         NetworkMessage::Declare(Box::new(
-            build_undeclare_queryable_with_keyexpr(keyexpr).expect("build undeclare qabl"),
+            build_undeclare_queryable_with_keyexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                keyexpr,
+            )
+            .expect("build undeclare qabl"),
         ))
     }
 
@@ -29511,7 +30401,11 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_undeclare_queryable_with_keyexpr("demo/q").expect("undecl"),
+                build_undeclare_queryable_with_keyexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    "demo/q",
+                )
+                .expect("undecl"),
             )),
         );
         assert!(
@@ -29934,7 +30828,10 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_undeclare_queryable(0),
+                wz_session_core::declare_build::build_undeclare_queryable(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    0,
+                ),
             )),
         );
         assert_eq!(
@@ -29965,7 +30862,11 @@ mod tests {
             vec![zid(0xAA)]
         );
         let undecl = NetworkMessage::Declare(Box::new(
-            build_undeclare_queryable_with_keyexpr("demo/q").expect("undecl"),
+            build_undeclare_queryable_with_keyexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                "demo/q",
+            )
+            .expect("undecl"),
         ));
         forward_one(&fwd, FaceId(0), undecl);
         assert!(
@@ -30065,11 +30966,17 @@ mod tests {
         let (a, _sink) = face(zid(0xAA), WIRE_ROUTER);
         fwd.register(FaceId(0), &a);
         let kexpr = NetworkMessage::Declare(Box::new(
-            wz_session_core::declare_build::build_declare_kexpr(7, "demo/aliased").expect("kexpr"),
+            wz_session_core::declare_build::build_declare_kexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                7,
+                "demo/aliased",
+            )
+            .expect("kexpr"),
         ));
         forward_one(&fwd, FaceId(0), kexpr);
         let aliased = NetworkMessage::Declare(Box::new(
-            build_declare_subscriber(0, 7, None).expect("aliased sub"),
+            build_declare_subscriber(wz_session_core::policy::DeclareQosExt::Stamped, 0, 7, None)
+                .expect("aliased sub"),
         ));
         forward_one(&fwd, FaceId(0), aliased);
         assert_eq!(
@@ -30135,8 +31042,12 @@ mod tests {
                 &fwd,
                 FaceId(0),
                 NetworkMessage::Declare(Box::new(
-                    wz_session_core::declare_build::build_declare_kexpr(id, keyexpr)
-                        .expect("build kexpr"),
+                    wz_session_core::declare_build::build_declare_kexpr(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        keyexpr,
+                    )
+                    .expect("build kexpr"),
                 )),
             );
         }
@@ -30152,23 +31063,39 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_token(0, 7, None)
-                    .expect("aliased token"),
+                wz_session_core::declare_build::build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    0,
+                    7,
+                    None,
+                )
+                .expect("aliased token"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_queryable(0, 8, None)
-                    .expect("aliased queryable"),
+                wz_session_core::declare_build::build_declare_queryable(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    0,
+                    8,
+                    None,
+                )
+                .expect("aliased queryable"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(0, 9, None).expect("aliased sub"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    0,
+                    9,
+                    None,
+                )
+                .expect("aliased sub"),
             )),
         );
         forward_one(
@@ -30229,7 +31156,13 @@ mod tests {
         let (a, _sink) = face(zid(0xAA), WIRE_ROUTER);
         fwd.register(FaceId(0), &a);
         discover_via(&fwd, FaceId(0), 0x01, 0xAA, 0xBB, 7, 5); // psid 7 = 0xBB on A's link
-        let mut decl = build_declare_subscriber(0, 0, Some("demo/sub")).expect("build");
+        let mut decl = build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            0,
+            0,
+            Some("demo/sub"),
+        )
+        .expect("build");
         set_declare_source(&mut decl, 7).expect("within the bound"); // node_id 7 = A's psid for B
         forward_one(&fwd, FaceId(0), NetworkMessage::Declare(Box::new(decl)));
         assert_eq!(
@@ -30259,7 +31192,11 @@ mod tests {
         sink_a.reset();
         sink_c.reset();
         let undecl = NetworkMessage::Declare(Box::new(
-            build_undeclare_subscriber_with_keyexpr("demo/sub").expect("undecl"),
+            build_undeclare_subscriber_with_keyexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                "demo/sub",
+            )
+            .expect("undecl"),
         ));
         forward_one(&fwd, FaceId(0), undecl);
         assert!(
@@ -30327,7 +31264,11 @@ mod tests {
         fwd.register(FaceId(0), &a);
         sink_a.reset();
         let undecl = NetworkMessage::Declare(Box::new(
-            build_undeclare_subscriber_with_keyexpr("never/declared").expect("undecl"),
+            build_undeclare_subscriber_with_keyexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                "never/declared",
+            )
+            .expect("undecl"),
         ));
         forward_one(&fwd, FaceId(0), undecl);
         assert!(fwd
@@ -30349,22 +31290,35 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(7, "demo/aliased")
-                    .expect("kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    7,
+                    "demo/aliased",
+                )
+                .expect("kexpr"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_undeclare_kexpr(7),
+                wz_session_core::declare_build::build_undeclare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    7,
+                ),
             )),
         );
         forward_one(
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(0, 7, None).expect("aliased"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    0,
+                    7,
+                    None,
+                )
+                .expect("aliased"),
             )),
         );
         assert!(
@@ -30848,13 +31802,22 @@ mod tests {
             &fwd,
             FaceId(1),
             NetworkMessage::Declare(Box::new(
-                build_declare_queryable_with_id_info(5, "demo/q", info).expect("declare"),
+                build_declare_queryable_with_id_info(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    5,
+                    "demo/q",
+                    info,
+                )
+                .expect("declare"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(1),
-            NetworkMessage::Declare(Box::new(build_undeclare_queryable(5))),
+            NetworkMessage::Declare(Box::new(build_undeclare_queryable(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                5,
+            ))),
         );
         sink_q.reset();
         sink_h.reset();
@@ -30897,7 +31860,13 @@ mod tests {
                 &fwd,
                 FaceId(face),
                 NetworkMessage::Declare(Box::new(
-                    build_declare_queryable_with_id_info(id, "demo/q", info).expect("declare"),
+                    build_declare_queryable_with_id_info(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        "demo/q",
+                        info,
+                    )
+                    .expect("declare"),
                 )),
             );
         };
@@ -30933,7 +31902,10 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(1),
-            NetworkMessage::Declare(Box::new(build_undeclare_queryable(5))),
+            NetworkMessage::Declare(Box::new(build_undeclare_queryable(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                5,
+            ))),
         );
         sink_h1.reset();
         query();
@@ -31718,12 +32690,10 @@ mod tests {
     /// querier is: the branch is the session's own face's, and the node names it.
     #[test]
     fn a_local_query_kept_past_its_deadline_is_told_the_timeout_then_its_end() {
-        let base = Instant::now();
         let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
-        let offset_clock = offset.clone();
         let fwd = Arc::new(RouterForwarder::with_clock(
             zid(0x01),
-            Box::new(move || base + offset_clock.get()),
+            clock_at(Arc::clone(&offset)),
         ));
         let kept = Arc::new(std::sync::Mutex::new(None));
         let keeper = kept.clone();
@@ -31940,6 +32910,97 @@ mod tests {
         assert!(!fwd.matching(MatchPlane::Subscribers, "demo/p/x", Locality::Any));
     }
 
+    /// A Put the node's own session addresses to one node goes to that node's face alone, and only
+    /// where that node declared a subscriber that matches: C, a client that declared the key, is
+    /// sent the one addressed to it and B, which declared it too, is not; a node that declared
+    /// nothing, or that no face reaches, is sent nothing; a peer of a mesh region is sent the one
+    /// addressed to it by the entry it declared under its own id. The CONTROL is the same Put to
+    /// every node, which both clients are sent. `matching_to` answers each node as the send does,
+    /// a queryable by inclusion as `matching` reads one. Turned red by an addressed Put routed by
+    /// its key (`publish_own` taking `route_local_push` for a node: B is sent C's), a node's
+    /// declarations read off every face (`node_declares`), or the face of a node found by another
+    /// (`face_of_node`).
+    #[test]
+    fn a_put_addressed_to_one_node_goes_to_that_nodes_face_alone() {
+        use wz_session_core::locality::Locality;
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (b, sink_b) = face(zid(0xBB), WIRE_CLIENT);
+        let (c, sink_c) = face(zid(0xCC), WIRE_CLIENT);
+        let (d, sink_d) = face(zid(0xDD), WIRE_CLIENT);
+        let (p, sink_p) = face(zid(0xEE), WIRE_PEER);
+        fwd.register(FaceId(0), &b);
+        fwd.register(FaceId(1), &c);
+        fwd.register(FaceId(2), &d);
+        fwd.register(FaceId(3), &p);
+        fwd.tick();
+        forward_one(&fwd, FaceId(0), declare_sub("demo/**"));
+        forward_one(&fwd, FaceId(1), declare_sub("demo/pub"));
+        forward_one(&fwd, FaceId(3), declare_sub("demo/*"));
+        let sinks = [&sink_b, &sink_c, &sink_d, &sink_p];
+        let sent = |to: Option<u8>| {
+            for sink in sinks {
+                sink.reset();
+            }
+            match to {
+                None => fwd.publish_with(
+                    "demo/pub",
+                    b"x",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                ),
+                Some(node) => fwd.publish_to(
+                    "demo/pub",
+                    b"x",
+                    &PublishOptions::put(),
+                    zid(node).as_slice(),
+                ),
+            }
+            .expect("publish");
+            sinks.map(|sink| sink.frame_count())
+        };
+        let to_every = sent(None);
+        assert_eq!(
+            to_every[..3],
+            [1, 1, 0],
+            "CONTROL: the clients that declared the key are sent the Put to every node"
+        );
+        assert_eq!(sent(Some(0xCC)), [0, 1, 0, 0], "C alone");
+        assert_eq!(sent(Some(0xBB)), [1, 0, 0, 0], "B alone");
+        assert_eq!(sent(Some(0xEE)), [0, 0, 0, 1], "the mesh peer alone");
+        assert_eq!(sent(Some(0xDD)), [0; 4], "a node that declared nothing");
+        assert_eq!(sent(Some(0x99)), [0; 4], "a node no face reaches");
+        let subscribes = |node: u8, key: &str| {
+            fwd.matching_to(MatchPlane::Subscribers, key, zid(node).as_slice())
+        };
+        assert!(subscribes(0xBB, "demo/pub") && subscribes(0xCC, "demo/pub"));
+        assert!(subscribes(0xEE, "demo/pub"));
+        assert!(!subscribes(0xDD, "demo/pub") && !subscribes(0x99, "demo/pub"));
+        assert!(!subscribes(0xCC, "demo/other"), "C declared another key");
+
+        let queryables = MatchPlane::Queryables {
+            complete_required: false,
+        };
+        let complete = MatchPlane::Queryables {
+            complete_required: true,
+        };
+        forward_one(&fwd, FaceId(1), declare_qabl("demo/q/**", true));
+        forward_one(&fwd, FaceId(0), declare_qabl("demo/q/*", false));
+        let answers = |plane: MatchPlane, key: &str, node: u8| {
+            fwd.matching_to(plane, key, zid(node).as_slice())
+        };
+        assert!(answers(queryables, "demo/q/one", 0xCC));
+        assert!(answers(complete, "demo/q/one", 0xCC));
+        assert!(answers(queryables, "demo/q/one", 0xBB));
+        assert!(
+            !answers(complete, "demo/q/one", 0xBB),
+            "B's queryable is not complete"
+        );
+        assert!(
+            !answers(queryables, "demo/q/**", 0xBB),
+            "a queryable narrower than the querier's key does not meet it"
+        );
+        assert!(!answers(queryables, "demo/q/one", 0xDD));
+    }
+
     /// A peer of a router retracts a subscriber and a queryable as a session does, by the id it
     /// numbered them with and no key: the router resolves the key it declared under that id, and
     /// the declaration is gone from the tables.
@@ -31961,7 +33022,13 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(7, 0, Some("demo/s/*")).expect("build"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    7,
+                    0,
+                    Some("demo/s/*"),
+                )
+                .expect("build"),
             )),
         );
         forward_one(
@@ -31969,6 +33036,7 @@ mod tests {
             FaceId(0),
             NetworkMessage::Declare(Box::new(
                 build_declare_queryable_with_id_info(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
                     9,
                     "demo/q",
                     QueryableInfo {
@@ -31985,12 +33053,18 @@ mod tests {
         forward_one(
             &fwd,
             FaceId(0),
-            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(7))),
+            NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                7,
+            ))),
         );
         forward_one(
             &fwd,
             FaceId(0),
-            NetworkMessage::Declare(Box::new(build_undeclare_queryable(9))),
+            NetworkMessage::Declare(Box::new(build_undeclare_queryable(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                9,
+            ))),
         );
         assert!(!fwd.matching(MatchPlane::Subscribers, "demo/s/x", Locality::Any));
         assert!(!fwd.matching(queryables, "demo/q", Locality::Any));
@@ -32341,32 +33415,34 @@ mod tests {
         );
     }
 
-    /// The tables count time in nanoseconds from the clock's reading when the router was built,
-    /// and an instant before that is their first tick. Turned red by a tick counted from another
-    /// instant, in another unit, or wrapped below the build.
+    /// The tables count time in microseconds from the clock's reading when the router was built,
+    /// and a reading before that is their first tick. Turned red by a tick counted from another
+    /// reading, in another unit, or wrapped below the build.
     #[test]
     fn the_tables_count_ticks_from_the_routers_build() {
-        let base = Instant::now() + Duration::from_secs(1);
-        let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
-        let offset_clock = offset.clone();
-        let router =
-            RouterForwarder::with_clock(zid(0x01), Box::new(move || base + offset_clock.get()));
+        let built = Duration::from_secs(1);
+        let offset = Arc::new(LockCell::<TestLocks, _>::new(built));
+        let router = RouterForwarder::with_clock(zid(0x01), clock_at(Arc::clone(&offset)));
         let fwd = router.on_tables();
-        assert_eq!(fwd.tick_at(base), Tick(0), "the build is the first tick");
         assert_eq!(
-            fwd.tick_at(base + Duration::from_millis(3)),
-            Tick(3_000_000),
-            "a tick is a nanosecond"
-        );
-        assert_eq!(
-            fwd.tick_at(base - Duration::from_millis(1)),
+            fwd.tick_at(1_000_000),
             Tick(0),
-            "an instant before the build is the first tick"
+            "the build is the first tick"
         );
-        offset.set(Duration::from_micros(5));
         assert_eq!(
-            fwd.tick_at(fwd.now()),
-            Tick(5_000),
+            fwd.tick_at(1_003_000),
+            Tick(3_000),
+            "a tick is a microsecond"
+        );
+        assert_eq!(
+            fwd.tick_at(999_000),
+            Tick(0),
+            "a reading before the build is the first tick"
+        );
+        offset.set(built + Duration::from_micros(5));
+        assert_eq!(
+            fwd.tick_at(fwd.now_us()),
+            Tick(5),
             "the clock moves the tick"
         );
     }
@@ -32378,8 +33454,8 @@ mod tests {
     fn each_router_hashes_under_keys_of_its_own() {
         use std::hash::BuildHasher;
         let key = "demo/**";
-        let a = RouterForwarder::with_clock(zid(0x01), Box::new(Instant::now));
-        let b = RouterForwarder::with_clock(zid(0x01), Box::new(Instant::now));
+        let a = RouterForwarder::new(zid(0x01));
+        let b = RouterForwarder::new(zid(0x01));
         let (a, b) = (a.on_tables(), b.on_tables());
         assert_ne!(
             a.tables.keys.hash_one(key),
@@ -32399,12 +33475,9 @@ mod tests {
         // ResponseFinal never arrives is reaped at — not before — its deadline by
         // the tick, which synthesizes an Err("Timeout") Response + the closing
         // ResponseFinal back to the querier (rid rewritten), freeing the entry.
-        // Deterministic via the injected clock (base + controllable offset).
-        let base = Instant::now();
+        // Deterministic via the injected clock (a controllable offset).
         let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
-        let offset_clock = offset.clone();
-        let fwd =
-            RouterForwarder::with_clock(zid(0x01), Box::new(move || base + offset_clock.get()));
+        let fwd = RouterForwarder::with_clock(zid(0x01), clock_at(Arc::clone(&offset)));
         // R2889 — router mesh (751 rule 8b: no query relay within the peer region).
         let (a, sink_a) = face(zid(0xAA), WIRE_ROUTER); // querier
         let (c, sink_c) = face(zid(0xCC), WIRE_ROUTER); // queryable (never replies)
@@ -32644,11 +33717,8 @@ mod tests {
         // carried ext_timeout (`ext_timeout.unwrap_or(queries_default_timeout)`,
         // dispatcher/queries.rs:514) — the router must honor it, not its 10s
         // knob: a 5ms ext on an un-answered query is reaped at 5ms.
-        let base = Instant::now();
         let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
-        let offset_clock = offset.clone();
-        let fwd =
-            RouterForwarder::with_clock(zid(0x01), Box::new(move || base + offset_clock.get()));
+        let fwd = RouterForwarder::with_clock(zid(0x01), clock_at(Arc::clone(&offset)));
         // R2889 — router mesh (751 rule 8b: no query relay within the peer region).
         let (a, sink_a) = face(zid(0xAA), WIRE_ROUTER); // querier
         let (c, _sc) = face(zid(0xCC), WIRE_ROUTER); // queryable (never replies)
@@ -32964,7 +34034,12 @@ mod tests {
         // The inbound face declares an expr-id alias 7 -> "demo/data" (the wire's
         // bandwidth-efficient shape), populating the face's keyexpr_table.
         let kexpr = NetworkMessage::Declare(Box::new(
-            wz_session_core::declare_build::build_declare_kexpr(7, "demo/data").expect("kexpr"),
+            wz_session_core::declare_build::build_declare_kexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                7,
+                "demo/data",
+            )
+            .expect("kexpr"),
         ));
         forward_one(&fwd, FaceId(0), kexpr);
         let (tx, mut rx) = group_tap();
@@ -33639,7 +34714,13 @@ mod tests {
             fwd,
             FaceId(face),
             NetworkMessage::Declare(Box::new(
-                build_declare_queryable_with_id_info(id, keyexpr, info).expect("declare qabl"),
+                build_declare_queryable_with_id_info(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    keyexpr,
+                    info,
+                )
+                .expect("declare qabl"),
             )),
         );
     }
@@ -33737,7 +34818,13 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(1, 0, Some("home/**")).expect("declare"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    1,
+                    0,
+                    Some("home/**"),
+                )
+                .expect("declare"),
             )),
         );
         let put = |ke: &str| {
@@ -33770,8 +34857,12 @@ mod tests {
             &fwd,
             FaceId(1),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(9, "demo/example")
-                    .expect("decl kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    9,
+                    "demo/example",
+                )
+                .expect("decl kexpr"),
             )),
         );
         sink_h.reset();
@@ -33830,7 +34921,10 @@ mod tests {
             &fwd,
             FaceId(0),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_undeclare_queryable(8),
+                wz_session_core::declare_build::build_undeclare_queryable(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    8,
+                ),
             )),
         );
         assert_eq!(fwd.queryables_seen(), 2, "the withdrawn one is gone");
@@ -33913,7 +35007,13 @@ mod tests {
             fwd,
             FaceId(face),
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(id, 0, Some(keyexpr)).expect("declare subscriber"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    0,
+                    Some(keyexpr),
+                )
+                .expect("declare subscriber"),
             )),
         );
     }
@@ -34263,8 +35363,12 @@ mod tests {
             &fwd,
             FaceId(1),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(9, "home/temp")
-                    .expect("declare kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    9,
+                    "home/temp",
+                )
+                .expect("declare kexpr"),
             )),
         );
         let push = wz_session_core::push_build::build_push_aliased(9, None, b"payload")
@@ -34287,8 +35391,12 @@ mod tests {
             &fwd,
             FaceId(1),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(9, "home")
-                    .expect("declare kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    9,
+                    "home",
+                )
+                .expect("declare kexpr"),
             )),
         );
         let push = wz_session_core::push_build::build_push_aliased(9, Some("/temp"), b"payload")
@@ -34310,15 +35418,22 @@ mod tests {
             &fwd,
             FaceId(1),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_declare_kexpr(9, "home/temp")
-                    .expect("declare kexpr"),
+                wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    9,
+                    "home/temp",
+                )
+                .expect("declare kexpr"),
             )),
         );
         forward_one(
             &fwd,
             FaceId(1),
             NetworkMessage::Declare(Box::new(
-                wz_session_core::declare_build::build_undeclare_kexpr(9),
+                wz_session_core::declare_build::build_undeclare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    9,
+                ),
             )),
         );
         let push = wz_session_core::push_build::build_push_aliased(9, None, b"payload")

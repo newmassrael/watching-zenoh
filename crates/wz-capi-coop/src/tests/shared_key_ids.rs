@@ -239,7 +239,7 @@ fn counts_a_subscriber_declared_by_id(
                 key,
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a session with ids left declares")
@@ -570,7 +570,14 @@ fn a_filtered_plain_put_names_its_key_as_the_links_form_says() {
         ]
         .map(|(key, wire)| {
             let filter = listener
-                .declare_write_filter(FilterPlane::Subscribers, key, &wire, None, false, None)
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    key,
+                    &wire,
+                    None,
+                    Locality::Remote,
+                    None,
+                )
                 .expect("a session with ids left declares")
                 .id;
             (key, filter)
@@ -806,6 +813,63 @@ fn a_dictionary_over_the_configs_limit_is_refused_at_the_open() {
     });
 }
 
+/// The ids of the key expressions a stand-in that announces itself a peer is declared, then told
+/// went, by a session opened under `form` holding [`dictionary`] that holds a key of the
+/// dictionary and then one outside it, and lets go of them in the same order. Answers the ids the
+/// two holds were given and what the stand-in recorded, declared and retracted.
+fn keyexprs_told_under(sim: &Sim, form: KeyWireForm) -> ([u64; 2], Vec<u64>, Vec<u64>) {
+    let router = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
+    let engine = open_keyed(sim, sim.config(), Some(dictionary()), policy_of(form))
+        .expect("the session opens");
+    let held = engine
+        .acquire_keyexpr("lab/rig/alpha")
+        .expect("a session with ids left declares");
+    let outside = engine
+        .acquire_keyexpr("lab/mark")
+        .expect("a session with ids left declares");
+    let ids = [held.mapping_id(), outside.mapping_id()].map(u64::from);
+    // The two go on one link in the order they were held, so the second's arrival is the first's.
+    sim.reads_until(&engine, "the peer to be declared the key outside", || {
+        router.seen(|seen| seen.keyexprs.contains(&ids[1]))
+    });
+    held.release(&*engine);
+    outside.release(&*engine);
+    sim.reads_until(&engine, "the peer to be told the key outside went", || {
+        router.seen(|seen| seen.undeclared_keyexprs.contains(&ids[1]))
+    });
+    let (declared, retracted) =
+        router.seen(|seen| (seen.keyexprs.clone(), seen.undeclared_keyexprs.clone()));
+    (ids, declared, retracted)
+}
+
+/// Under `shared`, a peer holds the dictionary, so a key of it is named by its id alone and its
+/// declaration and retraction are not sent; a key outside it is declared and retracted as
+/// upstream does. The CONTROL is the declared form, under which both are. Turned red by a link
+/// that declares or retracts a key of the dictionary to a peer that holds it
+/// (`SessionLinkActions::send_declare_keyexpr`, `send_undeclare_kexpr`).
+#[test]
+fn a_shared_link_declares_and_retracts_only_the_keys_outside_the_dictionary() {
+    each_seed(|seed| {
+        let ([held, outside], declared, retracted) =
+            keyexprs_told_under(&Sim::new(seed), KeyWireForm::Shared);
+        assert_eq!(
+            declared,
+            [outside],
+            "the dictionary's key ({held}) is not declared"
+        );
+        assert_eq!(retracted, [outside], "nor retracted");
+
+        let ([held, outside], declared, retracted) =
+            keyexprs_told_under(&Sim::new(seed), KeyWireForm::Declared);
+        assert_eq!(
+            declared,
+            [held, outside],
+            "CONTROL: upstream's form declares both"
+        );
+        assert_eq!(retracted, [held, outside]);
+    });
+}
+
 /// The key every Interest below asks about: an entry of the dictionary of its own (id 41).
 const ASKED: &str = "lab/rig/alpha";
 
@@ -848,7 +912,7 @@ fn filter_by(engine: &IpEngine, declared: ExprId) {
                 suffix: None,
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares");
@@ -980,7 +1044,14 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
             let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
             // Declared on the key's own declaration, which the filter's row names its puts by.
             let filter = listener
-                .declare_write_filter(FilterPlane::Subscribers, "lab/p", &wire, None, false, None)
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "lab/p",
+                    &wire,
+                    None,
+                    Locality::Remote,
+                    None,
+                )
                 .expect("a session with ids left declares")
                 .id;
             sim.turns_until("the client's subscriber to open the filter", || {

@@ -188,8 +188,20 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                session on its drive thread too.
  *   no call      waits for a transport event: a step waits for nothing, a
  *                send the transport cannot take now is held up to the link's
- *                bound and refused past it, and the close offers its Close
- *                once.
+ *                bound, and a put or a delete past it is refused with
+ *                ZEXT_ERR_TRANSPORT_TX_FAILED, Z_CONGESTION_CONTROL_DROP as
+ *                BLOCK: none is dropped and answered Z_OK, as zenoh-pico
+ *                answers no send it did not make. A put whose fragments
+ *                the bound does not hold at once is refused at the first
+ *                fragment it has no room for, the ones before it sent; the
+ *                same put made again after a step goes on from that
+ *                fragment, so a sample past the bound is sent whole once
+ *                over the steps it takes. Any other message of the session
+ *                lets the cut one go. The close offers its Close
+ *                once. In a build without app-transport the session's links
+ *                are the system's sockets, whose room the system makes: a
+ *                put waits for it, and a DROP one is dropped, as in a
+ *                session the library drives.
  *   before the   session holds a transport (a link up, a listener that
  *   transport    listens, or a group joined), a declaration is kept and
  *                declared once a link comes up; a put, a delete or a get is

@@ -242,6 +242,14 @@ enum Question<'q, 'b> {
     MulticastInterfaces {
         out: &'q mut Fold<'b, MulticastInterface>,
     },
+    /// The name of every interface that holds `address`, a canonical address, or of every
+    /// interface when it is the unspecified one, handed to `each`; `unnamed` notes an entry that
+    /// would be named and whose name is not text.
+    NamesOfAddress {
+        address: IpAddr,
+        each: &'q mut dyn FnMut(&str),
+        unnamed: &'q mut bool,
+    },
 }
 
 /// What a walk saw of the interface a question names: whether an entry of it was listed, and
@@ -310,6 +318,19 @@ impl Question<'_, '_> {
                 let index = entry.interface_index();
                 if out.held().iter().all(|taken| taken.index != index) {
                     out.keep(MulticastInterface { index, ipv4 });
+                }
+            }
+            Question::NamesOfAddress {
+                address,
+                each,
+                unnamed,
+            } => {
+                if !address.is_unspecified() && entry.address != Some(*address) {
+                    return;
+                }
+                match core::str::from_utf8(entry.name) {
+                    Ok(name) => each(name),
+                    Err(_) => **unnamed = true,
                 }
             }
         }
@@ -403,6 +424,26 @@ fn indices_of_address_in(source: Source<'_>, address: IpAddr, out: &mut [u32]) -
         },
     );
     read.then_some(fold.kept)
+}
+
+/// The name of every interface `source` lists that holds `address`, handed to `each` once for
+/// each of its entries that holds it; for the unspecified address, every entry's, as a socket bound
+/// to it is on every interface, as upstream names it (`commons/zenoh-util/src/net/mod.rs` @
+/// `pub fn get_interface_names_by_addr(addr: IpAddr) -> ZResult<Vec<String>> {`). `false` when
+/// the entries could not be read, or one that would be named has a name that is not text, which
+/// leaves the answer undetermined rather than short of that interface.
+#[cfg(unix)]
+fn names_of_address_in(source: Source<'_>, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+    let mut unnamed = false;
+    let read = ask(
+        source,
+        &mut Question::NamesOfAddress {
+            address: address.to_canonical(),
+            each,
+            unnamed: &mut unnamed,
+        },
+    );
+    read && !unnamed
 }
 
 /// The first IPv4 address of every interface `source` lists that can carry multicast, one for each
@@ -607,6 +648,18 @@ impl InterfaceTable {
         )
         .unwrap_or_default()
     }
+
+    /// The name of every interface that holds `address`, handed to `each` once for each row that
+    /// holds it, in the table's order; for the unspecified address every row's, as a socket bound
+    /// to it is on every interface. An IPv4 address an IPv6 socket reports in its mapped form is
+    /// the IPv4 address. `false` when a row that would be named has a name that is not text.
+    pub fn names_of_address(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        names_of_address_in(
+            &|visit: &mut dyn FnMut(Entry<'_>)| self.each(visit),
+            address,
+            each,
+        )
+    }
 }
 
 /// The IP address a `sockaddr` of the table carries, or `None` for a null pointer or a family
@@ -731,6 +784,15 @@ pub fn interface_indices_of_address(
     indices_of_address_in(&each_interface, address, out).ok_or(IfaceResolveError::Undetermined)
 }
 
+/// The names of the interfaces that hold `address`, read from the host's list now where the
+/// system holds it and handed to `each`: what a socket of this host answers of the NICs its end
+/// sits on (`StreamSocket::interfaces_of`, `DatagramSocket::interfaces_of`), with the rule of
+/// `InterfaceTable::names_of_address`. `false` when the list could not be read.
+#[cfg(unix)]
+pub fn interface_names_of_address(address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+    names_of_address_in(&each_interface, address, each)
+}
+
 /// The first IPv4 address of the interface named `name`, as zenoh reads an interface's name in
 /// its scouting config (`commons/zenoh-util/src/net/mod.rs` @
 /// `pub fn get_interface(name: &str) -> ZResult<Option<IpAddr>> {`): none for a name the host does
@@ -745,8 +807,9 @@ pub fn interface_ipv4_of_name(name: &str) -> Option<Ipv4Addr> {
     }
 }
 
-/// Windows lists no interface by flags here: a scouting window asks on its group socket alone, as
-/// the host crate's reading answers there.
+/// Windows lists no interface by flags here: a scouting window asks by the group family's
+/// wildcard, its egress the system's choice, as zenoh-pico's scout asks there with no interface
+/// iterator.
 #[cfg(windows)]
 pub fn multicast_interface_addresses(out: &mut [MulticastInterface]) -> Option<Kept> {
     let _ = out;
@@ -807,6 +870,19 @@ pub fn interface_indices_of_address(
     Ok(fold.kept)
 }
 
+/// The adapters that hold `address`, by `AdapterName`, read from the adapter table of both
+/// families and handed to `each` (`adapter_names_of`); a table that cannot be read is
+/// undetermined, not "on no adapter".
+#[cfg(windows)]
+pub fn interface_names_of_address(address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+    use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
+    let Some(rows) = read_adapter_rows(u32::from(AF_UNSPEC)) else {
+        return false;
+    };
+    adapter_names_of(&rows, address, each);
+    true
+}
+
 /// See the Unix form: an adapter is named by its `AdapterName`, its `FriendlyName` or its
 /// `Description`, read from the IPv4 adapter table as zenoh reads it there; a table that cannot
 /// be read names none.
@@ -841,6 +917,21 @@ fn adapter_ipv4_of_name(rows: &[AdapterRow], name: &str) -> Option<Ipv4Addr> {
                 IpAddr::V6(_) => None,
             })
         })
+}
+
+/// The `AdapterName` of every adapter that holds `address`, handed to `each` in the table's order,
+/// and of every adapter for the unspecified address, as upstream names them on Windows
+/// (`commons/zenoh-util/src/net/mod.rs` @
+/// `pub fn get_interface_names_by_addr(addr: IpAddr) -> ZResult<Vec<String>> {`). An IPv4 address
+/// an IPv6 socket reports in its mapped form is the IPv4 address.
+#[cfg(any(windows, all(test, feature = "host-multicast")))]
+fn adapter_names_of(rows: &[AdapterRow], address: IpAddr, each: &mut dyn FnMut(&str)) {
+    let address = address.to_canonical();
+    for row in rows {
+        if address.is_unspecified() || row.unicast.contains(&address) {
+            each(&row.names[0]);
+        }
+    }
 }
 
 /// The index of every adapter that holds `address`, in the table's order.
@@ -993,6 +1084,55 @@ mod tests {
         text.parse().expect("an address")
     }
 
+    /// The Windows adapter table names the adapters that hold an address by their `AdapterName`,
+    /// as upstream does: one for each that holds it, an IPv4 address in its mapped form as the
+    /// IPv4 one, every adapter for the unspecified address, and none for an address no adapter
+    /// holds. Turned red by a name other than the `AdapterName` (`names[0]`), a mapped address
+    /// compared as it is, or the unspecified address naming none.
+    #[test]
+    fn an_address_names_every_adapter_that_holds_it_by_its_adapter_name() {
+        use alloc::borrow::ToOwned;
+        use alloc::string::String;
+        use alloc::vec::Vec;
+
+        let names = |adapter: &str| {
+            [
+                adapter.to_owned(),
+                "Ethernet".to_owned(),
+                "Intel(R) Ethernet".to_owned(),
+            ]
+        };
+        let rows = alloc::vec![
+            AdapterRow {
+                ipv6_if_index: 1,
+                unicast: alloc::vec![ip("127.0.0.1"), ip("::1")],
+                names: names("{LOOPBACK}"),
+            },
+            AdapterRow {
+                ipv6_if_index: 12,
+                unicast: alloc::vec![ip("fe80::5"), ip("10.0.0.5")],
+                names: names("{A}"),
+            },
+            AdapterRow {
+                ipv6_if_index: 14,
+                unicast: alloc::vec![ip("fe80::5")],
+                names: names("{B}"),
+            },
+        ];
+        let of = |address: &str| {
+            let mut named: Vec<String> = Vec::new();
+            adapter_names_of(&rows, ip(address), &mut |name: &str| {
+                named.push(name.to_owned());
+            });
+            named
+        };
+        assert_eq!(of("10.0.0.5"), ["{A}"]);
+        assert_eq!(of("::ffff:10.0.0.5"), ["{A}"], "the mapped form");
+        assert_eq!(of("fe80::5"), ["{A}", "{B}"]);
+        assert!(of("192.0.2.1").is_empty());
+        assert_eq!(of("0.0.0.0"), ["{LOOPBACK}", "{A}", "{B}"]);
+    }
+
     /// The Windows adapter table's answer: an address selects the `Ipv6IfIndex` of every adapter
     /// that holds it, for an IPv4 address as for an IPv6 one, and one no adapter holds selects none.
     #[test]
@@ -1064,6 +1204,78 @@ mod tests {
                 row("v6only", 6, MULTICAST, Some("fd00::6")),
                 row("v6only", 6, MULTICAST, Some("fe80::5")),
             ])
+        }
+
+        /// The names of the interfaces that hold an address, `table`'s and none other's.
+        fn names(address: &str) -> (bool, alloc::vec::Vec<alloc::string::String>) {
+            let mut named = alloc::vec::Vec::new();
+            let answered = table().names_of_address(ip(address), &mut |name: &str| {
+                named.push(name.to_owned());
+            });
+            (answered, named)
+        }
+
+        /// An address names every interface that holds it, once for each of its entries that holds
+        /// it: one two interfaces hold names both, an IPv4 address in its mapped form is the IPv4
+        /// one, the unspecified address names every entry (upstream's wildcard rule), and one no
+        /// interface holds names none, which is an answer. Turned red by a walk that compares the
+        /// address as an IPv6 socket reports it, that names nothing of the unspecified address, or
+        /// that answers `false` for an address no interface holds.
+        #[test]
+        fn an_address_names_every_interface_that_holds_it() {
+            let one = |name: &str| (true, alloc::vec![name.to_owned()]);
+            assert_eq!(names("10.0.0.5"), one("eth0"));
+            assert_eq!(names("::ffff:10.0.0.5"), one("eth0"), "the mapped form");
+            assert_eq!(names("::1"), one("lo"));
+            assert_eq!(
+                names("fe80::5"),
+                (true, alloc::vec!["eth0".to_owned(), "v6only".to_owned()])
+            );
+            assert_eq!(names("192.0.2.1"), (true, alloc::vec::Vec::new()));
+            let every: alloc::vec::Vec<alloc::string::String> =
+                table().rows.iter().map(|row| row.name.clone()).collect();
+            assert_eq!(names("0.0.0.0"), (true, every.clone()));
+            assert_eq!(names("::"), (true, every));
+        }
+
+        /// An entry that would be named and whose name is not text leaves the answer undetermined
+        /// rather than short of that interface; an entry that would not be named is not read. A
+        /// list that cannot be read is undetermined too. Turned red by a walk that skips such a
+        /// name and answers `true`.
+        #[test]
+        fn a_name_that_is_not_text_leaves_the_answer_undetermined() {
+            let source = |visit: &mut dyn FnMut(Entry<'_>)| {
+                visit(Entry {
+                    name: b"eth\xff",
+                    index: Some(7),
+                    up: true,
+                    running: true,
+                    multicast: true,
+                    address: Some(ip("10.0.0.7")),
+                });
+                true
+            };
+            let mut named = 0;
+            assert!(!names_of_address_in(
+                &source,
+                ip("10.0.0.7"),
+                &mut |_: &str| {
+                    named += 1;
+                }
+            ));
+            assert!(names_of_address_in(
+                &source,
+                ip("10.0.0.8"),
+                &mut |_: &str| {
+                    named += 1;
+                }
+            ));
+            assert!(!names_of_address_in(
+                &|_: &mut dyn FnMut(Entry<'_>)| false,
+                ip("10.0.0.7"),
+                &mut |_: &str| named += 1,
+            ));
+            assert_eq!(named, 0, "nothing named");
         }
 
         /// A scouting window asks on the first IPv4 address of each interface that is up, running

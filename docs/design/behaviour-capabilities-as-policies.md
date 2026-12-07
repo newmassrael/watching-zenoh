@@ -104,7 +104,7 @@ the policies 4.8 names, runs the five 4.7 names one way, and keeps its own behav
 | scouting-ext-read-past | deploy/wz-config.toml:2440 | off: `vendor/zenoh-pico/src/protocol/codec/message.c` @ `_z_msg_ext_skip_non_mandatories(zbf, 0x06);` | none | yes: session, open, visible |
 | tx-probe | deploy/wz-config.toml:2110 | off: the peer writes each socket in turn under one transmit lock | none | yes: session, open, timing |
 | tx-expiry-run | deploy/wz-config.toml:2124 | off: a send that cannot write fails and the lease decides | tx-expiry-keeps-session deploy/wz-config.toml:6185, default off | already gated: the run closes only a session that policy keeps |
-| tx-fragment-credit | deploy/wz-config.toml:2137 | off: a chain draws on no budget and has no stop fragment | none | yes: session, open, visible (the stop fragment) |
+| tx-fragment-credit | deploy/wz-config.toml:2137 | off: a chain draws on no budget (the stop fragment of a cut chain is the capability's, sent whatever the policy) | none | yes: session, open, visible (the stop fragment) |
 | tx-held-wait | deploy/wz-config.toml:2149 | off: a dropping send that finds the lock held drops | held-publish-drop deploy/wz-config.toml:6986 decides where a held publish is dropped, not whether it waits | yes: session, open, timing |
 | tx-stream-owed | deploy/wz-config.toml:2162 | off: a link write waits until the batch is taken whole | none | yes: link, open, timing |
 | dial-in-flight | deploy/wz-config.toml:2176 | off: connect and wait in one call | none | yes: link, open, timing |
@@ -202,19 +202,27 @@ names `standard` on a pico build moves the acceptor to zenoh's.
 
 ### 4.4 The release library
 
-`host-peer-ext` keeps every capability it names and adds the behaviour capabilities it lacks
-(multicast-declarations, local-subscriber, local-queryable, scout-group-socket,
-scout-rx-verdicts), less `testing-doors` and `transmit-hold`; it states no
-behaviour policy, so a session opens as zenoh-pico's. Because the release library has
-`config-policy` and `config-document`, rule 3 does not turn them on.
+The release library (`configs/profiles/host-peer-ext-admin.conf` and its single-threaded arm
+`host-peer-ext-admin-st.conf`) carries every behaviour capability whose policy chooses it at the
+open (owner, 2026-12-03: the release DLL carries every capability, and the session's document or
+policies turn each behaviour on); it states no behaviour policy, so each stays at its default, the
+behaviour of zenoh-pico's session, and a session opens as zenoh-pico's. `accept-cookie` is carried
+under `handshake-cookie = fixed`, zenoh-pico's acceptor, and `concurrent-reads` in the
+multi-threaded arm alone, which it implies. Because the release library has `config-policy` and
+`config-document`, rule 3 does not turn them on. It leaves out `face-send-places`, a choice of the
+build; and `local-subscriber`, `local-queryable` and `multicast-declarations`, which
+map switches of zenoh-pico's the package's `config.h` states (`docs/release-proof-pico-windows.md`
+section 9.1 gives each reason).
 
 A new profile `extended` states every policy of section 3 on and every other policy as
 `standard` does, so a document turns on wz's behaviours with one line (`zext/profile`). The
 `standard` and `fixed-keys` profiles state each new policy `off`.
 
-`scripts/lib/pico_windows_package.py` holds the release library's behaviours apart as a ratchet
-(`RELEASE_BEHAVIOURS`); those rows become doors of the release (`RELEASE_DOORS`) in the change that
-declares the policies, as their code no longer acts unasked.
+`scripts/lib/pico_windows_package.py` holds each behaviour the release library carries apart over
+its twin by a ratchet row of each width (`RELEASE_BEHAVIOURS`, `deploy/pico_host_ceiling.json`),
+unfilled until its first reading on Windows: a behaviour has no size budget, its rows only refuse
+growth. A capability that acts only where a config or an endpoint the program writes asks for it is
+a door of the release instead (`RELEASE_DOORS`), held to a budget.
 
 ### 4.5 MCU images
 

@@ -86,9 +86,11 @@ fn config() -> CoopConfig {
         limits,
         initial_interest: false,
         reply_keys: Default::default(),
+        wire_dialect: Default::default(),
         liveliness_to_self: None,
         namespace: None,
         gossip: None,
+        node: None,
         transport_mode: None,
         compression: None,
         usrpwd: None,
@@ -127,7 +129,7 @@ fn open_in(memory: &'static dyn ArenaMemory) -> Result<EngineHold<Engine>, OpenE
         Engine::open_region(rows, HeldPlaces::NONE).expect("the engine's places lay out"),
     ));
     Engine::open_made_in(
-        wz_runtime_posix::links::PosixLinks::new(LOOPBACK, PosixTcpDial)
+        wz_runtime_posix::links::PosixLinks::new(LOOPBACK, PosixTcpDial::DEFAULT)
             .counted_by::<wz_capi_coop::LinkCount>()
             .waited_by_owner()
             .closed(),

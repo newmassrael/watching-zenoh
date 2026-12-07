@@ -255,7 +255,7 @@ fn a_write_filter_undeclared_after_a_step_ended_the_session_lets_go_of_its_liste
                 "demo/ended/f",
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a row is free")
@@ -299,7 +299,7 @@ fn an_ended_sessions_filter_goes_with_its_key_given_back() {
                 held: None,
                 plane: FilterPlane::Subscribers,
                 interest: InterestRule::Aggregated,
-                count_local: false,
+                destination: Locality::Remote,
                 schema: None,
                 links: wz_session_core::link_restriction::LinkRestriction::Any,
                 node: None,

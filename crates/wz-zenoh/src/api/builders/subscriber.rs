@@ -252,6 +252,8 @@ where
                     key_expr: key_expr.into_owned(),
                     kind: SubscriberKind::Subscriber,
                     undeclare_on_drop: true,
+                    #[cfg(feature = "advanced-host")]
+                    retraction: None,
                 },
                 handler: receiver,
                 callback_sync_group,

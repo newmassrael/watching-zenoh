@@ -458,6 +458,7 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
             mtu: 0,
             group: None,
             cause: wz_session_core::link::LinkCause::UNSTATED,
+            closed_whole: false,
         };
         let went = row;
         let mut place = Untold::new();
@@ -550,7 +551,7 @@ const THREE: &[&str] = &["tcp/127.0.0.1:1", "tcp/127.0.0.1:2", "tcp/127.0.0.1:3"
 /// Links whose every dial is refused at once.
 fn refusing() -> Refusals {
     Refusals {
-        inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        inner: host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         dials: Arc::new(AtomicUsize::new(0)),
         waits_taken: Arc::new(AtomicUsize::new(0)),
     }
@@ -724,7 +725,7 @@ fn links_without_a_resolver_refuse_a_host_name_before_any_dial() {
 
     let dials = Arc::new(AtomicUsize::new(0));
     let links = Refusals {
-        inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        inner: host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         dials: dials.clone(),
         waits_taken: Arc::new(AtomicUsize::new(0)),
     };
@@ -809,7 +810,7 @@ fn an_origin_past_the_sessions_ring_is_refused_before_anything_is_dialled() {
         let dials = Arc::new(AtomicUsize::new(0));
         let refused = CoopEngine::<_, _>::open_made_in(
             Refusals {
-                inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+                inner: host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
                 dials: dials.clone(),
                 waits_taken: Arc::new(AtomicUsize::new(0)),
             },

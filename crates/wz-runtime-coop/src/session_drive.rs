@@ -234,8 +234,11 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// link for something of its own. A wait on its input would end at once and the step
     /// that follows would read nothing, so its owner leaves it out of the wait; the step that
     /// gives a buffer back is woken by the holder's own input, and the link is waited on again
-    /// once a buffer is free. The provided form answers `false`: a link that receives into a
-    /// buffer of its own always can. Only a build that accepts links has pools.
+    /// once a buffer is free. A `udp/` port's link answers so as well while a new source its
+    /// read took off the socket it shares with the port waits for the port's accept, which no
+    /// wait on the socket finds: its owner gathers a wait anew, which asks the port. The provided
+    /// form answers `false`: a link that receives into a buffer of its own always can. Only a
+    /// build that accepts links has pools.
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         false
@@ -523,6 +526,59 @@ pub trait LinkWaits: Send + Sync {
     fn any_ready(&self, on: &[LinkWait]) -> bool {
         let _ = on;
         true
+    }
+
+    /// A readiness set of this stack's, made for one thread that owns some of a session's links
+    /// and waits on them alone ([`ReadySet`]): each link registered once, for as long as the
+    /// thread owns it, rather than gathered into a wait at every pass. `None` for a stack that
+    /// has none, whose links the session's reader keeps waiting on as it gathers its waits; the
+    /// provided form has none.
+    fn ready_set(&self) -> Option<Box<dyn ReadySet>> {
+        None
+    }
+
+    /// Whether [`Self::ready_set`] makes a set, told without making one: what decides, at a start
+    /// of a session's read task, whether its links go to threads that own them. The provided form
+    /// makes one to tell.
+    fn makes_ready_sets(&self) -> bool {
+        self.ready_set().is_some()
+    }
+}
+
+/// A readiness set: the links one thread owns, each held once under a key of the owner's
+/// (`LinkWaits::ready_set`), and a wake of the set's own, waited on together by one wait that
+/// answers the keys of the links found ready. A link is held and let go of, and the set woken,
+/// from any thread; the wait is made by the set's owner alone. A link's readiness is level: one
+/// whose input stays unread is found ready again by the next wait. What a wait answers is a hint,
+/// as every wait's is: the step that follows reads the link.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub trait ReadySet: Send + Sync {
+    /// Hold `on` under `key`, waited on for its input and, where `room`, for room as well; a
+    /// link held already keeps its key and has what it is waited on for changed. A wait under way
+    /// sees the change by its end at the latest. `false` where the stack refused, the link then
+    /// not held.
+    fn hold(&self, on: WaitOn, key: usize, room: bool) -> bool;
+
+    /// Let go of `on`, held before; nothing for a link not held.
+    fn let_go(&self, on: WaitOn);
+
+    /// End the wait under way, or the next one where none is.
+    fn wake(&self);
+
+    /// Wait up to `timeout_ms` for a link held to be ready, or for the wake: the keys of the
+    /// links found ready written to the front of `keys`, how many, at most its length. A wake
+    /// found is taken and answers no key; a wait that failed answers none, and the owner's step
+    /// reads each of its links as after a bound.
+    fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize;
+
+    /// The set itself as a handle the host's readiness waits on, by the stack's number for it
+    /// (an `epoll` or a `kqueue` descriptor): ready while a link it holds is ready or its wake
+    /// was made, so a driver of an executor waits on it in the owner's place and the owner's next
+    /// [`Self::wait`], bounded at nothing, takes what it found. `None` for a set no readiness of
+    /// the host names, whose owner is looked at again after a millisecond; the provided form has
+    /// none.
+    fn handle(&self) -> Option<usize> {
+        None
     }
 }
 
@@ -1955,6 +2011,18 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = groups;
     }
 
+    /// Have the links the stack dials from now on wake `waker` whenever a call other than a
+    /// link's read moves its work where no wait on its input finds it: a QUIC connection's input
+    /// a write over it took off its socket into its stack, where only the link's read finds it.
+    /// The session's wake is what the node gives, before it dials, so a wait over its links ends
+    /// for that work as it ends for their input. The ports take it apart
+    /// ([`LinkListener::wake_on_progress`]). The default keeps nothing: a stack whose links'
+    /// work every wait on their input finds.
+    #[cfg(feature = "quic")]
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        let _ = waker;
+    }
+
     /// [`Self::open_initiator`], begun without waiting for the link's connection to be made: the
     /// dial is asked again ([`PendingDial::poll`]) until its link is made or refused, so a dial that
     /// is slow to be answered or refused (a stream's connect) does not hold whoever holds the
@@ -1975,6 +2043,10 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         to: Locator,
         peer: crate::stream_link::DialPeer<'_>,
     ) -> Result<Self::Dial, LinkOpenError> {
+        // A stack that does not hand the endpoint on sizes no stream by it.
+        #[cfg(feature = "stream-socket-buffers")]
+        crate::stream_link::refuse_stated_buffers(peer.endpoint())?;
+        #[cfg(not(feature = "stream-socket-buffers"))]
         let _ = peer;
         self.begin_initiator(to)
     }
@@ -1987,6 +2059,24 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
         let _ = at;
         Err(LinkOpenError::Unsupported)
+    }
+
+    /// [`Self::open_listener`] on `at` for `endpoint`, the text the session listens on: what the
+    /// session calls for every port, as [`Self::begin_initiator_for`] is for a dial. A stack that
+    /// listens on a stream it sizes by the endpoint hands the text on
+    /// (`StreamDial::listen_for`); the provided form refuses an endpoint that states a buffer
+    /// (`stream-socket-buffers`), as a stack that hands no text on sizes nothing by it.
+    #[cfg(feature = "alloc")]
+    fn open_listener_for(
+        &self,
+        at: Locator,
+        endpoint: &str,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        #[cfg(feature = "stream-socket-buffers")]
+        crate::stream_link::refuse_stated_buffers(endpoint)?;
+        #[cfg(not(feature = "stream-socket-buffers"))]
+        let _ = endpoint;
+        self.open_listener(at)
     }
 
     /// The multicast group `group` names, joined: the transport ([`Self::Group`]) a group session
@@ -2039,16 +2129,17 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         crate::dial::begin::<N, Self>(peer, self)
     }
 
-    /// [`Self::open_listener`] over the stack a link stated to ride `carrier` rides
+    /// [`Self::open_listener_for`] over the stack a link stated to ride `carrier` rides
     /// (`link-settings`), as [`Self::begin_dial_on`] dials.
     #[cfg(all(feature = "link-settings", feature = "alloc"))]
     fn open_listener_on(
         &self,
         at: Locator,
+        endpoint: &str,
         carrier: wz_session_core::link_settings::LinkCarrier,
     ) -> Result<Self::Listener, LinkOpenError> {
         let _ = carrier;
-        self.open_listener(at)
+        self.open_listener_for(at, endpoint)
     }
 
     /// [`Self::open_group`] over the stack a link stated to ride `carrier` rides
@@ -2106,10 +2197,45 @@ pub trait LinkListener<
 
     /// Whether a connection lies on the port only while its wait ([`Self::input_wait`]) finds it
     /// ready, so the node asks for one only after a wait did: a stream port's queue of
-    /// connections. `false` for a port whose accept does work of its own, or takes what a link
-    /// read off a socket they share, which the node asks at every step.
+    /// connections. `false` for a port whose accept does work of its own, which the node asks at
+    /// every step. Asked at each wait, so a port whose accept has work of its own under way only
+    /// at times (a secure channel's handshake, a QUIC endpoint's) answers `false` while it has,
+    /// and `true` otherwise: a session with such a port open is asked nothing at every step while
+    /// none is under way.
     fn asked_when_ready(&self) -> bool {
         false
+    }
+
+    /// Whether an accept may leave work of the port's own under way that no wait it named finds:
+    /// a handshake the accept begins, or sources its read sorted past the one it took. The node
+    /// reads [`Self::asked_when_ready`] again after each accept of such a port, and asks it at
+    /// every step once the answer turned. The provided answer is no, for a port whose answer no
+    /// accept changes, so a build whose ports all answer no asks nothing after an accept.
+    fn accept_may_start_work(&self) -> bool {
+        false
+    }
+
+    /// Whether the port's wait ([`Self::input_wait`]) ends for room on what it names as well as
+    /// for its input: a secure channel's handshake under way whose flight the stream below had no
+    /// room for, which only room moves on. The provided form waits for input alone, as does every
+    /// port of a build that links no secure channel (`secure-stream`).
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        false
+    }
+
+    /// Have the port wake `waker` from now on whenever work of its own moves where no wait on
+    /// its input ([`Self::input_wait`]) finds it: a connection that came, or a handshake that
+    /// ended, in a call over another user of a socket they share, or input of a link it took that
+    /// such a call took off the socket into the link's stack, where only the link's read finds
+    /// it. The session's wake is what the node gives it, so a wait over the session's links ends
+    /// for that work as it ends for their input. The provided form keeps nothing: a port whose
+    /// work every wait on its input finds, or whose links tell of it, as a `udp/` port's do: a
+    /// link that read a new source off the socket they share waits as a link waits for a buffer
+    /// ([`SessionDatagramLink::waits_for_buffer`]), and the port names no wait and is asked at
+    /// every step while the source waits for it ([`Self::asked_when_ready`]).
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        let _ = waker;
     }
 
     /// How long, in milliseconds, until the listener is to be asked for a connection whatever
@@ -2212,6 +2338,28 @@ where
         }
     }
 
+    fn accept_may_start_work(&self) -> bool {
+        match self {
+            Self::Stack(port) => port.accept_may_start_work(),
+            Self::Own(port) => port.accept_may_start_work(),
+        }
+    }
+
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        match self {
+            Self::Stack(port) => port.waits_for_room(),
+            Self::Own(port) => port.waits_for_room(),
+        }
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        match self {
+            Self::Stack(port) => port.wake_on_progress(waker),
+            Self::Own(port) => port.wake_on_progress(waker),
+        }
+    }
+
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]
     fn step_due_ms(&self) -> Option<u64> {
         match self {
@@ -2249,6 +2397,19 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind, T: LinkListener<P, N> + 
 
     fn asked_when_ready(&self) -> bool {
         (**self).asked_when_ready()
+    }
+
+    fn accept_may_start_work(&self) -> bool {
+        (**self).accept_may_start_work()
+    }
+
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        (**self).waits_for_room()
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        (**self).wake_on_progress(waker);
     }
 
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]
@@ -3273,7 +3434,6 @@ impl<
     fn holds_input(&self) -> bool {
         self.session.link.holds_input() && !self.transport.rx().waits_for_chain_buffer()
     }
-
     fn holds_whole_unit(&self) -> bool {
         self.session.link.holds_whole_unit() && !self.transport.rx().waits_for_chain_buffer()
     }
@@ -3375,6 +3535,20 @@ where
         self,
         place: &mut MaybeUninit<wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S>>,
     ) -> &mut wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S> {
+        place.write(self)
+    }
+}
+
+/// A stage its session chose at its open (`wz_session_core::unicast_rx::ChosenStage`) is its own
+/// maker, as each stage it may hold is: the pump holds it as the receive's stage.
+#[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
+impl<R, O> MakeRouter<wz_session_core::unicast_rx::ChosenStage<R, O>>
+    for wz_session_core::unicast_rx::ChosenStage<R, O>
+{
+    fn make_in(
+        self,
+        place: &mut MaybeUninit<wz_session_core::unicast_rx::ChosenStage<R, O>>,
+    ) -> &mut wz_session_core::unicast_rx::ChosenStage<R, O> {
         place.write(self)
     }
 }

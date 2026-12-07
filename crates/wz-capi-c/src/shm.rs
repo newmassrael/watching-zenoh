@@ -1962,9 +1962,9 @@ impl Promotion {
                 let shared = Arc::downgrade(&state.shared);
                 Arc::new(move || shared.upgrade().is_some_and(|shared| shared.has_shm_peer()))
             }
-            #[cfg(feature = "router-node")]
+            #[cfg(wz_tokio_node)]
             crate::session::SessionHandle::Node(node) => {
-                let forwarder = Arc::downgrade(&node.shared_forwarder());
+                let forwarder = node.forwarder().downgrade();
                 Arc::new(move || {
                     forwarder
                         .upgrade()

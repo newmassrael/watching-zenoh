@@ -295,13 +295,15 @@ impl SessionAdmin {
 
     /// What the space publishes of the change `event` of the face `face`, as upstream's session
     /// publishes its transport and link events (`zenoh/src/api/admin.rs:193-301`): each key under
-    /// the session's prefix and the JSON put there, `None` for a delete. A face's change tells its
-    /// transport and each of its links, the transport first where it comes and last where it goes;
-    /// a change of one link of a face that stands tells that link alone. Upstream tells a lost
-    /// last link and then its transport (`io/zenoh-transport/src/unicast/universal/transport.rs:185-219`)
-    /// but a transport it closes alone (`:154-176`); the face's down here does not say which, so it
-    /// tells both. A face whose role the
-    /// wire does not name tells nothing, as it is answered nothing.
+    /// the session's prefix and the JSON put there, `None` for a delete. A unicast face that comes
+    /// tells its transport and then its links, as upstream tells a new transport and then its first
+    /// link (`io/zenoh-transport/src/unicast/manager.rs:537-541`); one lost with its last link
+    /// tells each link and then its transport
+    /// (`io/zenoh-transport/src/unicast/universal/transport.rs:185-221`), and one closed whole its
+    /// transport alone (`:154-176`). A change of one link of a face that stands tells that link
+    /// alone. A member of a group tells its transport alone, as upstream's group tells no link of
+    /// its members (`io/zenoh-transport/src/multicast/transport.rs:436-452`). A face whose role
+    /// the wire does not name tells nothing, as it is answered nothing.
     #[cfg(feature = "local-subscriber")]
     pub(super) fn told(
         &self,
@@ -313,17 +315,21 @@ impl SessionAdmin {
         };
         let arrival = event.is_arrival();
         let transport = transport_key(face);
-        let mut told: Vec<(String, Option<String>)> = face
-            .links
-            .iter()
-            .map(|link| {
-                let link = LinkFields::of(face, link);
-                (
-                    format!("{}/{transport}/{}", self.prefix, link.key()),
-                    arrival.then(|| link.json()),
-                )
-            })
-            .collect();
+        let links_told = !face.is_multicast && (arrival || !event.of_face() || !face.closed_whole);
+        let mut told: Vec<(String, Option<String>)> = if links_told {
+            face.links
+                .iter()
+                .map(|link| {
+                    let link = LinkFields::of(face, link);
+                    (
+                        format!("{}/{transport}/{}", self.prefix, link.key()),
+                        arrival.then(|| link.json()),
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         if event.of_face() {
             let body = arrival.then(|| transport_json(face, whatami, self.shm));
             let at = if arrival { 0 } else { told.len() };
@@ -395,6 +401,7 @@ mod tests {
             is_multicast: false,
             is_shm: false,
             links,
+            closed_whole: false,
         }
     }
 
@@ -517,12 +524,12 @@ mod tests {
     }
 
     /// A face that comes is told as its transport put and then each of its links put, under the
-    /// keys the queryables answer them by; one that goes as each link deleted and then its
-    /// transport. Turned red by a change told under another key, a delete that carries a body,
-    /// or a transport told after its links where it comes.
+    /// keys the queryables answer them by; one lost with its last link as each link deleted and
+    /// then its transport. Turned red by a change told under another key, a delete that carries a
+    /// body, or a transport told after its links where it comes.
     #[cfg(feature = "local-subscriber")]
     #[test]
-    fn a_face_that_comes_and_goes_is_told_as_its_transport_and_links() {
+    fn a_face_that_comes_and_is_lost_is_told_as_its_transport_and_links() {
         let admin = SessionAdmin::new(&zid(0x01), false);
         let face = face(false, vec![tcp_link()]);
         let mut answered = Replies::default();
@@ -548,6 +555,52 @@ mod tests {
                 (answered.0[1].0.clone(), None),
                 (answered.0[0].0.clone(), None)
             ]
+        );
+    }
+
+    /// A face whose transport was closed whole is told as its transport deleted and no link, as
+    /// upstream closes a transport without deleting its links; a member of a group tells its
+    /// transport alone whether it comes or goes, as upstream's group tells no link of its members.
+    /// The CONTROL is the same face lost with its link, told with it. Turned red by a departure
+    /// that tells the links of a transport closed whole, or a member's link told.
+    #[cfg(feature = "local-subscriber")]
+    #[test]
+    fn a_transport_closed_whole_and_a_groups_member_are_told_without_their_links() {
+        let admin = SessionAdmin::new(&zid(0x01), false);
+        let lost = face(false, vec![tcp_link()]);
+        let transport = format!(
+            "@/1/session/transport/unicast/{}",
+            zid_to_zenoh_hex(&lost.zid)
+        );
+        assert_eq!(
+            admin.told(FaceEventKind::Down, &lost).len(),
+            2,
+            "CONTROL: a face lost with its link tells it"
+        );
+        let closed = FaceSnapshot {
+            closed_whole: true,
+            ..lost
+        };
+        assert_eq!(
+            admin.told(FaceEventKind::Down, &closed),
+            vec![(transport, None)]
+        );
+        let member = FaceSnapshot {
+            is_multicast: true,
+            closed_whole: false,
+            ..closed
+        };
+        let member_transport = format!(
+            "@/1/session/transport/multicast/{}",
+            zid_to_zenoh_hex(&member.zid)
+        );
+        let came = admin.told(FaceEventKind::Up, &member);
+        assert_eq!(came.len(), 1, "{came:?}");
+        assert_eq!(came[0].0, member_transport);
+        assert!(came[0].1.is_some(), "a member that comes is put");
+        assert_eq!(
+            admin.told(FaceEventKind::Down, &member),
+            vec![(member_transport, None)]
         );
     }
 

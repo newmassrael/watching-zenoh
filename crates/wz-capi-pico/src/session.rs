@@ -74,7 +74,9 @@ use wz_capi_port::ReadTaskStartRefused;
 ))]
 use wz_platform::tls_material::SessionTls;
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::policy::{Original, SessionPolicy, SnResolution};
+use wz_session_core::policy::{
+    HandshakeCookie, Original, SessionPolicy, SnResolution, TxExpiryKeepsSession,
+};
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
 use wz_session_core::WhatAmI;
 
@@ -190,7 +192,8 @@ pub(crate) const fn pico_unicast_batch(limits: &SessionLimits) -> u16 {
 }
 
 /// The batch size pico's Join advertises on a group: its `BATCH_MULTICAST_SIZE` as the open's
-/// snapshot `limits` holds it (`PICO_MULTICAST_BATCH_BYTES`).
+/// snapshot `limits` holds it (`PICO_MULTICAST_BATCH_BYTES`), pico's CMake default unless the
+/// config states another up to the build's capacity.
 #[cfg(feature = "multicast-transport")]
 const fn pico_multicast_batch(limits: &SessionLimits) -> u16 {
     pico_batch(limits.pico_multicast_batch_bytes())
@@ -286,7 +289,9 @@ fn pico_session_timeouts(
 /// switches of pico's (`BATCH_MULTICAST_SIZE`, `Z_TRANSPORT_LEASE` in its CMakeLists), so they are
 /// the numbers the open's snapshot `limits` holds for them (`PICO_LEASE_MS`,
 /// `PICO_MULTICAST_BATCH_BYTES`), pico's own by default: pico refuses a
-/// member whose Join states another batch size. The join interval and the two resolutions are
+/// member whose Join states another batch size, so a session opens at the batch of a pico built
+/// with its CMake defaults and a config states another, up to the build's capacity, for a group
+/// whose members are built with one. The join interval and the two resolutions are
 /// fixed in pico's config template, not switches; the open's `sn-resolution` policy
 /// ([`wz_session_core::policy::SnResolution`]) states another width of the sequence number for a
 /// group whose members are built with one, as pico refuses a Join that states another than its own.
@@ -361,6 +366,24 @@ pub(crate) const fn opening_policy() -> SessionPolicy {
     SessionPolicy::of_original(STANDS_IN_FOR)
 }
 
+// A session that states nothing opens at zenoh-pico's own value of each policy zenoh-pico gives
+// one, in every build of this ABI and so in one that keeps only its defaults (the session core's
+// `original-zenoh-pico`, which this crate names on its dependency), unless the build's environment
+// states the policy or the value's allowance. Asserted in the library, not in a test: a test
+// build's dev-dependency on `policy-selection` widens every domain and would hide a narrow one.
+const _: () = assert!(
+    TxExpiryKeepsSession::STATED
+        || TxExpiryKeepsSession::own_allowance_stated(STANDS_IN_FOR)
+        || opening_policy().tx_expiry_keeps_session(),
+    "a session of the pico ABI opens at zenoh-pico's own tx-expiry-keeps-session, `on`"
+);
+const _: () = assert!(
+    HandshakeCookie::STATED
+        || HandshakeCookie::own_allowance_stated(STANDS_IN_FOR)
+        || matches!(opening_policy().handshake_cookie(), HandshakeCookie::Fixed),
+    "a session of the pico ABI opens at zenoh-pico's own handshake-cookie, `fixed`"
+);
+
 /// The policies a session opens under ([`opening_policy`]) with `policies` written over them,
 /// returned, and the limits they state written over `limits` in place. The one composition the
 /// doors' check and the open share; on a refusal what was written is no resolution.
@@ -408,6 +431,8 @@ pub(crate) fn resolve_open(
 /// allocation fails. A build that needs fewer, an MCU's, states fewer in its Kconfig; the pico
 /// preset's Kconfig (`CONFIG_WZ_LIMITS_ZENOH_PICO`) states zenoh-pico's own bounds, such as the
 /// ten peers of `Z_LISTEN_MAX_CONNECTION_NB`. A config only lowers them (`crate::config_limits`).
+/// A parameter with an opening is the one a session opens under the build's value, its capacity
+/// (the group batch, `PICO_MULTICAST_BATCH_BYTES`): its build value is that opening.
 /// The process pools are sized by the same (`crate::process_pool`).
 ///
 /// The bound is what a table holds, not what the open writes: where the session's tables take
@@ -996,7 +1021,11 @@ pub unsafe extern "C" fn z_open(
             Ok(request) => request,
             Err(code) => return code,
         };
-        return open_on_coop(zs, request, None);
+        let opened = open_on_coop(zs, request, None);
+        // What the open told the library's log is handed on as it returns, on the caller's
+        // thread, which holds nothing of the session now.
+        wz_session_core::diag::flush();
+        opened
     })
 }
 
@@ -1051,7 +1080,10 @@ pub(crate) unsafe fn open_before_links(
     request: OpenRequest,
     before: &mut dyn BeforeLinks,
 ) -> ZResult {
-    open_on_coop(zs, request, Some(before))
+    let opened = open_on_coop(zs, request, Some(before));
+    // As `z_open` hands on what its open told the library's log.
+    wz_session_core::diag::flush();
+    opened
 }
 
 /// The config [`z_open`] is moved, taken out of the caller's place, or the code `z_open` answers
@@ -2794,8 +2826,10 @@ pub(crate) struct OpenRequest {
 /// as a peer, accepted or opened, with that Final
 /// (`vendor/zenoh-pico/src/session/interest.c` @
 /// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`), and sends none in client
-/// mode, which the rule the flag turns on does not either. One value for both engines, so a
-/// session answers a peer alike whichever engine the build opens it on.
+/// mode, which the rule the flag turns on does not either. Its first transport, to which it
+/// pushes nothing, is told none by the session's wire dialect
+/// (`WireDialect::ends_a_push_with_the_initial_final`). The cooperative engine alone reads it:
+/// the tokio engine's runtime holds no wire dialect and tells every peer link the Final.
 const ENDS_PEER_PUSH_WITH_INITIAL_FINAL: bool = true;
 
 /// `links` whose opens wait on the clock of the session they are for: its time base's, for a
@@ -3215,11 +3249,24 @@ const fn dial_role_shape(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
-    Ok(wz_capi_coop::arena::PlanShape::dial_only(
+    Ok(may_gossip(wz_capi_coop::arena::PlanShape::dial_only(
         REGION_DIALS,
         pico_unicast_batch(limits),
         policy,
-    ))
+    )))
+}
+
+/// `shape`, one that may gossip where the build gossips (`gossip`): a peer's config states the
+/// policy its gossip runs under, whose rows a region of the shape then holds
+/// (`PlanShape::gossiping`), and a session that does not gossip, a client's among them, opens in
+/// it too.
+#[cfg(any(wz_preset_regions, test))]
+const fn may_gossip(shape: wz_capi_coop::arena::PlanShape) -> wz_capi_coop::arena::PlanShape {
+    if cfg!(feature = "gossip") {
+        shape.gossiping()
+    } else {
+        shape
+    }
 }
 
 /// How many shapes the build holds for a peer that listens on nothing and dials several endpoints,
@@ -3245,12 +3292,12 @@ const fn dialled_peer_shape(
         Ok(faces) => faces,
         Err(refused) => return Some(Err(refused)),
     };
-    Some(Ok(wz_capi_coop::arena::PlanShape::dialling(
+    Some(Ok(may_gossip(wz_capi_coop::arena::PlanShape::dialling(
         REGION_DIALS,
         faces,
         pico_unicast_batch(limits),
         policy,
-    )))
+    ))))
 }
 
 /// The shapes of a build that holds more than one, in order: `first`, then each of `listed` the
@@ -3354,13 +3401,13 @@ const fn listener_shape(
         Ok(handshakes) => handshakes,
         Err(refused) => return Err(refused),
     };
-    Ok(wz_capi_coop::arena::PlanShape::listening(
+    Ok(may_gossip(wz_capi_coop::arena::PlanShape::listening(
         if dials { REGION_DIALS } else { 0 },
         faces_besides_dial(Some(faces), dials),
         handshakes,
         pico_unicast_batch(limits),
         policy,
-    ))
+    )))
 }
 
 /// [`listener_shape`] on a `udp/` endpoint (`udp-listen`).
@@ -3384,11 +3431,11 @@ const fn group_shape(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
-    Ok(wz_capi_coop::arena::PlanShape::joining(
+    Ok(may_gossip(wz_capi_coop::arena::PlanShape::joining(
         pico_unicast_batch(limits),
         pico_multicast_batch(limits) as usize,
         policy,
-    ))
+    )))
 }
 
 /// The shapes of every session this build opens on the cooperative engine under `limits` and
@@ -3691,7 +3738,8 @@ static PRESET_OPEN: PresetOpen = PresetOpen {
 /// it does not use and a page no row uses is never resident; the process pools' region is
 /// reserved from the same memory (`crate::process_pool`).
 #[cfg(all(feature = "os-host", any(unix, windows)))]
-pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &crate::os::HostPages;
+pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
+    &wz_capi_coop::arena::HostPages;
 
 /// An image's session arena is its heap's, written where a row must read empty, and so is its
 /// process pools' region.
@@ -4515,11 +4563,16 @@ unsafe fn open_on_coop(
                 // The session limits the config states, which the engine's tables are held to.
                 limits,
                 // A peer this session meets as a peer is told the Final of the initial interest
-                // after its replay, as on the tokio engine.
+                // after its replay, but over its first transport (see the flag).
                 initial_interest: ENDS_PEER_PUSH_WITH_INITIAL_FINAL,
                 // The pico ABI reads which reply keys a query accepts as zenoh-pico does: only a
                 // bare `_anyke`, and each token of a liveliness get judged against its key.
                 reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
+                // zenoh-pico's wire where it and zenoh write an act apart: a get's consolidation
+                // in pico's numbers, a query's Final with no QoS of its query's, nothing asked of
+                // a peer's new link for its liveliness subscribers, and a close that tells the
+                // peers of its links nothing.
+                wire_dialect: wz_session_core::wire_dialect::WireDialect::Pico,
                 // A snapshot asks the session's peers alone, as zenoh-pico's get sends its
                 // Interest and reads no token of its own
                 // (`vendor/zenoh-pico/src/net/liveliness.c` @
@@ -4533,6 +4586,8 @@ unsafe fn open_on_coop(
                 // zenoh-pico has no gossip: its peers are introduced by scouting alone.
                 #[cfg(not(feature = "gossip"))]
                 gossip: None,
+                // zenoh-pico's sessions forward between none of their faces.
+                node: None,
                 // zenoh-pico's unicast transport is the universal one: it offers neither QoS nor the
                 // lean transport.
                 transport_mode: None,
@@ -5030,6 +5085,9 @@ pub unsafe extern "C" fn z_close(zs: *mut z_loaned_session_t, _options: *const c
         // (`SessionDrive::close`).
         handle.drive.close();
         handle.ext.close_listeners();
+        // What the close told the library's log, the ends of the session's links among it, is
+        // handed on as it returns, on the caller's thread.
+        wz_session_core::diag::flush();
         Z_OK
     })
 }
@@ -5225,7 +5283,11 @@ pub unsafe extern "C" fn zp_spin_once(zs: *const z_loaned_session_t) -> bool {
     // Upstream: `if (!z_session_is_closed(zs)) { return _z_runtime_spin_once(..); } return
     // false;`, so a closed session answers `false` like a null one. The engine answers the
     // rest: one that drives itself answers "alive", one the program steps runs the turn.
-    crate::ffi::guard_val(|| session_handle(zs).is_some_and(|handle| handle.drive.spin_once()))
+    let spun =
+        crate::ffi::guard_val(|| session_handle(zs).is_some_and(|handle| handle.drive.spin_once()));
+    // The turn is over: what it told the library's log is handed on, on the program's thread.
+    wz_session_core::diag::flush();
+    spun
 }
 
 // --- the single-threaded entry points (pico `Z_FEATURE_MULTI_THREAD == 0`) --
@@ -5295,7 +5357,10 @@ pub unsafe extern "C" fn zp_read(
 ) -> ZResult {
     guarded(|| {
         let single = !options.is_null() && (*options).single_read;
-        match session_handle(zs).map(|handle| handle.drive.read(single)) {
+        let read = session_handle(zs).map(|handle| handle.drive.read(single));
+        // The read is over: what it told the library's log is handed on, on the program's thread.
+        wz_session_core::diag::flush();
+        match read {
             Some(Ok(())) => Z_OK,
             _ => Z_ERR_SESSION_CLOSED,
         }
@@ -5728,18 +5793,24 @@ fn entity_id_of(
 ///
 /// The struct is `{ z_locality_t allowed_origin; }` under
 /// `Z_FEATURE_LOCAL_SUBSCRIBER` (4 B) and `{ uint8_t __dummy; }` without it (1 B
-/// MEASURED), and this crate follows the switch with `local-subscriber`. Without
-/// it the field a caller could set does not exist and the subscriber is remote
-/// only, as pico's is with no local path compiled in.
+/// MEASURED), and this crate follows the switch with `locality-options-sub`. Without
+/// it the field a caller could set does not exist and the subscriber takes the
+/// locality of every entity of the build: remote only without `local-subscriber`,
+/// as pico's is with no local path compiled in, and every one with it.
 #[repr(C)]
 pub struct z_subscriber_options_t {
-    #[cfg(feature = "local-subscriber")]
+    #[cfg(feature = "locality-options-sub")]
     pub allowed_origin: crate::locality::z_locality_t,
-    #[cfg(not(feature = "local-subscriber"))]
+    #[cfg(not(feature = "locality-options-sub"))]
     pub __dummy: u8,
 }
 
-crate::locality::locality_option_field!(z_subscriber_options_t, allowed_origin, "local-subscriber");
+crate::locality::locality_option_field!(
+    z_subscriber_options_t,
+    allowed_origin,
+    "locality-options-sub",
+    "local-subscriber"
+);
 
 /// pico `z_open_options_t`, 16 B measured:
 /// `{ bool auto_start_read_task; bool auto_start_lease_task; z_task_attr_t* }`.
@@ -5805,7 +5876,7 @@ pub struct zp_task_lease_options_t {
 const _: () = {
     assert!(
         core::mem::size_of::<z_subscriber_options_t>()
-            == if cfg!(feature = "local-subscriber") {
+            == if cfg!(feature = "locality-options-sub") {
                 4
             } else {
                 1
@@ -5843,10 +5914,10 @@ const _: () = assert!(
         }
 );
 
-/// The defaults [`z_subscriber_options_default`] writes: with `local-subscriber` an
+/// The defaults [`z_subscriber_options_default`] writes: with `locality-options-sub` an
 /// `allowed_origin` of `z_locality_default()`, `Z_LOCALITY_ANY`.
 static SUBSCRIBER_DEFAULTS: Defaults = Defaults::of::<z_subscriber_options_t>(&[
-    #[cfg(feature = "local-subscriber")]
+    #[cfg(feature = "locality-options-sub")]
     crate::option_defaults::preset!(z_subscriber_options_t, allowed_origin: crate::locality::z_locality_t = crate::locality::Z_LOCALITY_ANY),
 ]);
 
@@ -5942,7 +6013,7 @@ mod option_default_tests {
         unsafe {
             #[allow(unused_variables)]
             let want = zeroed_with(|want: &mut z_subscriber_options_t| {
-                #[cfg(feature = "local-subscriber")]
+                #[cfg(feature = "locality-options-sub")]
                 {
                     want.allowed_origin = crate::locality::Z_LOCALITY_ANY;
                 }
@@ -6181,15 +6252,45 @@ mod build_numbers {
         );
     }
 
-    /// `PICO_MULTICAST_BATCH_BYTES` with nothing stated: a group's Join states the build's batch
-    /// size.
+    /// `PICO_MULTICAST_BATCH_BYTES` with nothing stated: a group's Join states zenoh-pico's CMake
+    /// default, 2048, or the build's capacity where that is less, so a session joins a group of
+    /// zenoh-pico built with its CMake defaults whatever capacity the build has. Turned red by a
+    /// session that opens at the capacity (a release's 8192), whose Join such a group refuses.
     #[cfg(feature = "multicast-transport")]
     #[test]
-    fn pico_multicast_batch_bytes_with_nothing_stated_holds_the_builds_value() {
+    fn pico_multicast_batch_bytes_with_nothing_stated_opens_at_picos_cmake_default() {
         let profile = pico_group(SnResolution::Bits32, &SessionLimits::defaults());
         assert_eq!(
             usize::from(profile.batch_size),
-            caps::PICO_MULTICAST_BATCH_BYTES
+            wz_session_core::limit_binding::opening_value(2048, caps::PICO_MULTICAST_BATCH_BYTES)
+        );
+    }
+
+    /// The shape a group's session is laid out by holds the session's group batch, which sizes
+    /// the buffer its group's datagrams are read into (`wz_capi_coop::arena`, the least of it and
+    /// the session's value), and not the build's capacity: zenoh-pico's CMake default with nothing
+    /// stated, the capacity once the config states it. Turned red by a group shape sized by the
+    /// capacity (`caps::PICO_MULTICAST_BATCH_BYTES`), which in a build whose capacity is past the
+    /// opening (the release's 8192) lays a session out with a buffer its batch never fills.
+    #[cfg(feature = "multicast-transport")]
+    #[test]
+    fn a_groups_receive_buffer_is_laid_out_at_the_sessions_batch() {
+        let policy = opening_policy();
+        let Ok(opened) = group_shape(&SessionLimits::BUILD, &policy) else {
+            panic!("a session that joins a group has a shape");
+        };
+        assert_eq!(
+            opened.group_batch,
+            wz_session_core::limit_binding::opening_value(2048, caps::PICO_MULTICAST_BATCH_BYTES)
+        );
+        stated(
+            |limits| limits.select_pico_multicast_batch_bytes(caps::PICO_MULTICAST_BATCH_BYTES),
+            |limits| {
+                let Ok(raised) = group_shape(&limits, &policy) else {
+                    panic!("a session that joins a group has a shape");
+                };
+                assert_eq!(raised.group_batch, caps::PICO_MULTICAST_BATCH_BYTES);
+            },
         );
     }
 

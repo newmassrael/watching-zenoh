@@ -1670,9 +1670,9 @@ const _: LimitDomain = PicoUnicastBatchBytes::DOMAIN;
 pub type PicoUnicastBatchBytesHeld =
     Limited<PicoUnicastBatchBytes, { PicoUnicastBatchBytes::HELD }>;
 
-/// `PICO_MULTICAST_BATCH_BYTES`: The batch size, in bytes, a session of the zenoh-pico
-/// interface advertises in the Join of a multicast group, as zenoh-pico's
-/// BATCH_MULTICAST_SIZE.
+/// `PICO_MULTICAST_BATCH_BYTES`: The most batch size, in bytes, a session of the zenoh-pico
+/// interface may advertise in the Join of a multicast group, as zenoh-pico's
+/// BATCH_MULTICAST_SIZE, and the size of the buffers a group's datagrams are read into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PicoMulticastBatchBytes;
 
@@ -1681,10 +1681,11 @@ impl LimitSpec for PicoMulticastBatchBytes {
     const LIMIT: &'static str = "PICO_MULTICAST_BATCH_BYTES";
     const DRIVEN: Option<Driven> = None;
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = None;
+    const CAPACITY: Option<usize> = Some(caps::PICO_MULTICAST_BATCH_BYTES);
     const DOMAIN: LimitDomain =
         LimitDomain::of_parameter(1, 65535, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
-    const DEFAULT: usize = caps::PICO_MULTICAST_BATCH_BYTES;
+    const DEFAULT: usize =
+        crate::limit_binding::opening_value(2048, caps::PICO_MULTICAST_BATCH_BYTES);
 }
 
 const _: LimitDomain = PicoMulticastBatchBytes::DOMAIN;
@@ -4212,7 +4213,7 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
 /// snapshot holds it and a document that states it is refused by name. The build's value is
 /// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the
 /// most the process reserves.
-pub static CAPACITY_LIMITS: [&str; 42] = [
+pub static CAPACITY_LIMITS: [&str; 50] = [
     "MATCH_MEMO_FIXED_SLOTS",
     "MATCH_MEMO_KEY_BYTES",
     "HELD_SESSIONS",
@@ -4251,10 +4252,18 @@ pub static CAPACITY_LIMITS: [&str; 42] = [
     "MAX_RAWETH_ENDPOINT_LEN",
     "MAX_GROUP_MEMBERS",
     "MAX_MEMBER_KEYEXPRS",
+    "MAX_GOSSIP_NODES",
+    "MAX_GOSSIP_LOCATORS",
     "MAX_SCOUT_INTERFACES",
     "MAX_PEER_NODES",
     "HANDSHAKE_COOKIE_BYTES",
     "EVENT_RECORD_ARGS",
+    "LOG_RECORDS_HELD",
+    "LOG_MESSAGE_BYTES",
+    "QUIC_SENT_ROWS",
+    "QUIC_RANGE_ROWS",
+    "QUIC_SEND_RING_BYTES",
+    "QUIC_RECEIVE_RING_BYTES",
 ];
 
 /// The capacities of the process pools whose count the config of the process's first open

@@ -11,6 +11,7 @@ use wz_capi_port::{
     FilterId, FilterPlane, FilteredPut, KeyHold, PeerLists, SessionApi, SessionDrive, WireKey,
 };
 use wz_session_core::declare_form::InterestAsk;
+use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::reliability::Reliability;
 
@@ -29,7 +30,7 @@ fn filter_on(engine: &Engine, key: &str) -> FilterId {
                 suffix: Some(key),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -50,7 +51,7 @@ fn filter_named(engine: &Engine, key: &str, wire: &WireKey) -> FilterId {
                 suffix: Some(key),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")

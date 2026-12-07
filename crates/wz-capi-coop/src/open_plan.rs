@@ -23,6 +23,7 @@ use wz_session_core::retry_period::RetryPolicy;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::transport_mode::UnsupportedCapability;
+use wz_session_core::wire_dialect::WireDialect;
 use wz_session_core::WhatAmI;
 
 use crate::arena::{admitted_faces, admitted_handshakes, ArenaRefused};
@@ -42,7 +43,9 @@ impl EngineBuild for CoopBuild {
         // (`scout-survey`) plans it, for its ABI to find a client's node with before the open.
         scout: cfg!(feature = "scout-survey"),
         gossip: cfg!(feature = "gossip"),
-        router_node: false,
+        // The session routes between its faces as a node of the plan's role (`router`,
+        // `CoopConfig::node`), which keeps its south apart as the plan states.
+        router_node: cfg!(feature = "router"),
         // The roles the document enables and the runtime limits the plan resolved become the
         // config's clock (`PlannedOpen::of`) where the build's clock stamps.
         timestamping: cfg!(feature = "timestamping"),
@@ -64,9 +67,15 @@ impl EngineBuild for CoopBuild {
         // The shared memory `transport/shared_memory/enabled` asks for becomes the session's
         // (`PlannedOpen::of`), whose open makes its auth segment, as the tokio engine's does.
         shared_memory: cfg!(feature = "transport-shm"),
-        // What follows is the zenoh-c ABI's default the engine does not take from a document yet
-        // (docs/design/tokio-engine-exit.md, T4): each is refused by the key that asks for it.
-        multicast_compression: false,
+        // A group the document compresses (`transport/multicast/compression/enabled`) has its
+        // profile say so (`GroupProfile::compression`), and the session wraps each of its batches
+        // in the lz4 batch codec the unicast links use, the JOIN and the Close among them.
+        multicast_compression: cfg!(feature = "transport-compression"),
+        // A document's socket buffers of each stream kind (`OpenPlan::link_socket_buffers`), which
+        // an ABI that opens from a plan makes its `tcp/` dial and the dial under its `tls/`
+        // channel of (`PosixTcpDial::of_layer`); a build without them reports the keys among the
+        // plan's ignored ones.
+        link_socket_buffers: cfg!(feature = "stream-socket-buffers"),
     };
 }
 
@@ -83,6 +92,9 @@ pub struct CoopChoices {
     pub initial_interest: bool,
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     pub reply_keys: ReplyKeyDialect,
+    /// The wire the session writes where zenoh and zenoh-pico write the same act apart
+    /// ([`CoopConfig::wire_dialect`]).
+    pub wire_dialect: WireDialect,
     /// Whether the session's own tokens answer its own liveliness gets
     /// ([`CoopConfig::liveliness_to_self`]).
     pub liveliness_to_self: Option<crate::LivelinessToSelf>,
@@ -126,6 +138,10 @@ pub enum PlanNotOpened {
     /// link that offered no compression its peer was told to expect would run uncompressed, and
     /// nothing would say so. Kept in every build, so a match on the refusals is one in each.
     NotInBuild(UnsupportedCapability),
+    /// The plan opens a node (a router, or a peer or a client that keeps its south apart:
+    /// `OpenPlan::node_role`) and asks it for what this engine's router does not carry yet,
+    /// named. Kept in every build, as [`Self::NotInBuild`] is.
+    NotOnNode(&'static str),
 }
 
 impl PlannedOpen {
@@ -176,6 +192,23 @@ impl PlannedOpen {
                 feature: "admin-space",
             }));
         }
+        #[cfg(feature = "router")]
+        let node = match plan.node_role(plan.role) {
+            Some(_) => {
+                if let Some(ask) = uncarried_on_node(&plan) {
+                    return Err(PlanNotOpened::NotOnNode(ask));
+                }
+                Some(crate::NodeAsk {
+                    south: plan.gateway_south,
+                    timestamping: plan.timestamping,
+                    runtime_limits: plan.runtime_limits,
+                })
+            }
+            None => None,
+        };
+        // A plan read for a build without the router opens no node: it carries none.
+        #[cfg(not(feature = "router"))]
+        let node = None;
         #[cfg(feature = "interceptors")]
         let traffic_policy = traffic_policy_of(&plan.policy).map_err(PlanNotOpened::Refused)?;
         // A plan read for a build without the interceptors that stated a policy was refused.
@@ -249,6 +282,7 @@ impl PlannedOpen {
             limits: plan.session_limits,
             initial_interest: choices.initial_interest,
             reply_keys: choices.reply_keys,
+            wire_dialect: choices.wire_dialect,
             liveliness_to_self: choices.liveliness_to_self,
             namespace,
             #[cfg(feature = "gossip")]
@@ -256,6 +290,7 @@ impl PlannedOpen {
             // A plan read for a build without gossip holds none.
             #[cfg(not(feature = "gossip"))]
             gossip: None,
+            node,
             // The unicast transport the document's links offer: the QoS transport unless it turns
             // it off, as upstream's transport manager reads `transport/unicast/qos/enabled` and
             // `transport/unicast/lowlatency`. A mode the engine does not run is refused at the open
@@ -324,6 +359,17 @@ impl PlannedOpen {
             admin_space: plan.admin_space,
         })
     }
+}
+
+/// What `plan`, which opens a node, asks of it that this engine's router does not carry yet,
+/// named; `None` for a plan that asks nothing of the kind.
+#[cfg(feature = "router")]
+fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
+    // The router holds no group as a face yet, so a node would route nothing into one.
+    if !plan.groups.is_empty() {
+        return Some("a multicast group");
+    }
+    None
 }
 
 /// The traffic policy `policy` states of the kinds this build runs, `None` for none; refused as
@@ -532,6 +578,7 @@ mod tests {
             idle_wait_ms: 7,
             initial_interest: true,
             reply_keys: ReplyKeyDialect::Zenoh,
+            wire_dialect: WireDialect::Zenoh,
             #[cfg(feature = "liveliness-to-self")]
             liveliness_to_self: Some(crate::LivelinessToSelf),
             #[cfg(not(feature = "liveliness-to-self"))]
@@ -561,6 +608,72 @@ mod tests {
     }
 
     const ROUTER: &[&str] = &["tcp/127.0.0.1:7447"];
+
+    /// A router that listens on nothing and scouts nothing, beside `extra`, a document's keys.
+    #[cfg(feature = "router")]
+    fn alone(mode: &str, extra: &str) -> String {
+        format!(
+            r#"{{ mode: "{mode}", listen: {{ endpoints: [] }}, scouting: {{ multicast: {{ enabled: false }} }}, {extra} }}"#
+        )
+    }
+
+    /// A router's plan opens a node of its role, keeping its south apart as the plan states (the
+    /// preset, for a document that states none), and a client's opens none. Turned red by a
+    /// factory that leaves `CoopConfig::node` unset for a router (the session would route nothing)
+    /// or sets it for a session that is no node.
+    #[cfg(feature = "router")]
+    #[test]
+    fn a_routers_plan_opens_a_node_and_a_clients_does_not() {
+        let router = opened(&alone("router", ""), Some("router"), &[]);
+        assert_eq!(router.config.whatami, WhatAmI::Router);
+        let node = router.config.node.as_ref().expect("a router is a node");
+        assert_eq!(
+            node.south,
+            wz_session_core::region_partition::SouthPartition::Auto
+        );
+        let client = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
+        assert!(client.config.node.is_none(), "CONTROL: a client is no node");
+    }
+
+    /// A node's plan that states the aggregation of the session's declarations opens as a node
+    /// that keeps it, as a peer's does: its router hosts each aggregate as one subscriber
+    /// (`CoopEngine::set_declaration_aggregation`). The CONTROL is the same document for a peer,
+    /// which is no node. Turned red by `uncarried_on_node` refusing the aggregation
+    /// (`NotOnNode`), or a factory that drops it for a node.
+    #[cfg(feature = "router")]
+    #[test]
+    fn a_nodes_plan_that_states_an_aggregation_opens_a_node_that_keeps_it() {
+        let extra = r#"aggregation: { subscribers: ["a/**"], publishers: ["b/**"] }"#;
+        let peer = opened(&alone("peer", extra), Some("peer"), &[]);
+        assert!(peer.config.node.is_none(), "CONTROL: a peer is no node");
+        assert_eq!(peer.session.aggregation.subscribers(), ["a/**"], "CONTROL");
+        let router = opened(&alone("router", extra), Some("router"), &[]);
+        assert!(router.config.node.is_some(), "a router is a node");
+        assert_eq!(router.session.aggregation.subscribers(), ["a/**"]);
+        assert_eq!(router.session.aggregation.publishers(), ["b/**"]);
+    }
+
+    /// A node's plan that states a namespace opens as a node under it, which its router's face for
+    /// the session carries (`CoopConfig::link_namespace`). The CONTROL is the same document for
+    /// a peer, which is no node and opens under it too. Turned red by `uncarried_on_node`
+    /// refusing the namespace (`NotOnNode`), or a factory that drops it for a node.
+    #[cfg(all(feature = "router", feature = "routing-namespace"))]
+    #[test]
+    fn a_nodes_plan_that_states_a_namespace_opens_a_node_under_it() {
+        let namespace = |open: &PlannedOpen| {
+            open.config
+                .namespace
+                .as_ref()
+                .map(|ns| ns.as_str().to_owned())
+        };
+        let extra = r#"namespace: "ns/a""#;
+        let peer = opened(&alone("peer", extra), Some("peer"), &[]);
+        assert!(peer.config.node.is_none(), "CONTROL: a peer is no node");
+        assert_eq!(namespace(&peer).as_deref(), Some("ns/a"), "CONTROL");
+        let router = opened(&alone("router", extra), Some("router"), &[]);
+        assert!(router.config.node.is_some(), "a router is a node");
+        assert_eq!(namespace(&router).as_deref(), Some("ns/a"));
+    }
 
     /// A peer's endpoints that all state the same `#exit_on_failure` tail run under it: one
     /// endpoint whose tail makes its failure fatal makes the connect required over the peer's
@@ -938,6 +1051,48 @@ mod tests {
         );
     }
 
+    /// `transport/multicast/compression/enabled` on a peer that joins a group reaches the group's
+    /// profile in a build with the lz4 wrap (`transport-compression`), and fails the open by its key
+    /// in one without it: a group's members cannot settle the wrap by handshake, so a member that
+    /// dropped the switch would be one the others cannot read. A peer that joins no group has
+    /// nothing to compress and opens either way. Turned red by a build that states it carries the
+    /// wrap and leaves it out of the group, or that opens a compressing group it cannot wrap.
+    #[cfg(all(feature = "listen", feature = "group"))]
+    #[test]
+    fn a_compressing_group_is_carried_or_refused_by_the_build() {
+        let stated = |endpoints: &str| {
+            format!(
+                r#"{{ mode: "peer", listen: {{ endpoints: [{endpoints}] }}, scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }}, transport: {{ multicast: {{ compression: {{ enabled: true }} }} }} }}"#
+            )
+        };
+        let joining = plan(
+            &stated(r#""udp/224.0.0.224:7446#iface=lo""#),
+            Some("peer"),
+            &[],
+        );
+        #[cfg(feature = "transport-compression")]
+        {
+            let open = PlannedOpen::of(joining.expect("a compressing group plans"), choices())
+                .expect("a compressing group opens");
+            assert_eq!(
+                open.config.groups.len(),
+                1,
+                "the one group the document lists"
+            );
+            assert!(
+                open.config.groups[0].profile.compression,
+                "the group compresses as the document states"
+            );
+        }
+        #[cfg(not(feature = "transport-compression"))]
+        assert_eq!(
+            joining.err(),
+            Some(OpenRefusal::MulticastCompressionNotInBuild)
+        );
+        // No group is joined, so the key governs nothing.
+        assert!(plan(&stated(""), Some("peer"), &[]).is_ok());
+    }
+
     /// A build without `admin-space` refuses a document that enables the admin space, naming the
     /// feature, and opens one that leaves it off. Turned red by a factory that drops the statement.
     #[cfg(not(feature = "admin-space"))]
@@ -1064,6 +1219,43 @@ mod tests {
         );
         assert!(open.config.shared_memory.is_none());
         assert!(!CoopBuild::CARRIES.shared_memory);
+    }
+
+    /// A build with `stream-socket-buffers` acts on a document's socket buffers of each stream kind:
+    /// the plan carries them for the ABI to make its dials of and lists none among the ignored; a
+    /// build without it carries none and lists the keys it was given, and a document that states
+    /// none is the CONTROL of either. Turned red by `CoopBuild::CARRIES` stating the buffers apart
+    /// from the feature.
+    #[test]
+    fn the_documents_stream_buffers_are_acted_on_where_the_build_sizes_streams() {
+        use wz_open_plan::zenoh_config::LinkSocketBuffers;
+
+        const KEY: &str = "transport/link/tcp/so_rcvbuf";
+        let unstated = plan(r#"{ mode: "client" }"#, Some("client"), ROUTER).expect("a plan");
+        assert_eq!(
+            unstated.link_socket_buffers,
+            LinkSocketBuffers::default(),
+            "CONTROL"
+        );
+        assert!(!unstated.ignored.iter().any(|key| *key == KEY), "CONTROL");
+        let stated = plan(
+            r#"{ mode: "client", transport: { link: { tcp: { so_rcvbuf: 4096 } } } }"#,
+            Some("client"),
+            ROUTER,
+        )
+        .expect("a plan");
+        let sizes = cfg!(feature = "stream-socket-buffers");
+        assert_eq!(CoopBuild::CARRIES.link_socket_buffers, sizes);
+        assert_eq!(
+            stated.link_socket_buffers.tcp_so_rcvbuf,
+            sizes.then_some(4096)
+        );
+        assert_eq!(
+            stated.ignored.iter().any(|key| *key == KEY),
+            !sizes,
+            "{:?}",
+            stated.ignored
+        );
     }
 
     #[test]

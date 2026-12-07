@@ -149,9 +149,9 @@ compile_error!(
 
 // The memory a session's open reserves for what its limits size, and the rows it is laid out by.
 pub mod arena;
-// The calls the engine's rows are made through, as the round and the queries' plane name them:
-// only a build that keeps one of them names them. A get's call is its row's, read by the round
-// where the build keeps one and by the read that hands each record out otherwise.
+// The calls the engine's rows are made through, as the queries' plane names them: only a build
+// that keeps queryables names them. A get's call is its row's, read by the read that hands each
+// record out.
 #[cfg(feature = "queryable")]
 mod calls;
 mod engine;
@@ -259,9 +259,9 @@ mod form_precedence_tests {
         assert_eq!(<RowPolicy as Storage>::TAKEN, Taken::AtFirstUse);
     }
 }
-/// The storage policy of the tables the session core's queries' plane and round keep for the
-/// engine (the Finals its queryables hold and the requests they refused, the round's records,
-/// callbacks and keys, the publishes it keeps for its other faces) and of the texts of its
+/// The storage policy of the tables the session core's queries' plane keeps for the engine (the
+/// Finals its queryables hold and the requests they refused, the publishes it keeps for its other
+/// faces) and of the texts of its
 /// endpoints (`wz_runtime_coop::transport::TransportFaces::Policy`): lent, where the open lends
 /// them from its arena or the region places them, whichever policy the registry's tables are of;
 /// and taken at each table's first row where the tables take their memory on use. A get's rows
@@ -306,15 +306,15 @@ impl ChainGrowth for wz_session_core::table_growth::GrowingTable {
 // How the engine's calls stand to its threads, and the locks that choice decides.
 mod form;
 
-/// How the handles on the parts of one link of the engine's sessions are counted: what a stack
-/// the engine opens its links over is counted by (`counted_by`) before it is handed to the open.
-/// One task's count where one thread steps the session, or where the build gives no value a lock
-/// of its own; one face's where several threads drive the session's faces, each face's link
-/// handles moved between threads with the face whole. The terms are the form's (`threads`
-/// without the round, which the build script keeps where the target has no host's lock), whose
-/// lock kind counts a link's parts so. Each part
-/// made of the tables the open lent and of nothing else: the open lends them before any link
-/// opens, so no stack of the engine names the heap for a link's cell or buffers.
+/// How the handles on the parts of one link of the engine's sessions are counted: what a stack the
+/// engine opens its links over is counted by (`counted_by`) before it is handed to the open. One
+/// task's count where one thread steps the session, or where the build gives no value a lock of its
+/// own; one face's where several threads drive the session's faces, each face's link handles moved
+/// between threads with the face whole. The terms are the form's (`threads` outside the one-lock
+/// form, which the build script takes where the target has no host's lock), whose lock kind counts
+/// a link's parts so. Each part made of the tables the open lent and of nothing else: the open
+/// lends them before any link opens, so no stack of the engine names the heap for a link's cell or
+/// buffers.
 #[cfg(all(feature = "threads", not(wz_one_lock), not(wz_on_use)))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneFace>;
 /// How the handles on the parts of one link of the engine's sessions are counted: one task's,
@@ -338,8 +338,8 @@ pub mod host_serial;
     any(target_os = "linux", target_os = "android", target_os = "macos")
 ))]
 pub mod host_unixpipe;
-// Where the session's ports are reached, which a Hello, the admin space and the session's answer
-// to where it listens name.
+// Where the session's ports are reached, which a Hello, the admin space, the session's answer to
+// where it listens and a node's link-state name.
 #[cfg(any(
     feature = "host-locators",
     all(feature = "admin-space", feature = "listen")
@@ -384,19 +384,16 @@ pub use wz_runtime_coop::raweth_group;
 mod tests;
 
 /// Whether this build carries out a publish's admission retry (policy
-/// `publisher-admission-retry`): with `admission-retry`, on the arm whose faces' legs are sent
-/// apart, of a build that takes faces on its ports. Any other build refuses a stated retry by
-/// name, whatever the session's policy.
-pub const CARRIES_ADMISSION_RETRY: bool = cfg!(all(
-    feature = "admission-retry",
-    wz_face_places,
-    feature = "listen"
-));
+/// `publisher-admission-retry`): with `admission-retry`, on a build that takes faces on its
+/// ports, whether its faces' legs are sent apart or under the session's lock. Any other build
+/// refuses a stated retry by name, whatever the session's policy.
+pub const CARRIES_ADMISSION_RETRY: bool =
+    cfg!(all(feature = "admission-retry", feature = "listen"));
 
 /// Whether this build carries out a publish that states the all-or-none form (policy
-/// `multi-route-atomic-tx`): with `atomic-tx`, on the arm whose faces' legs are sent apart, of a
-/// build that takes faces on its ports and judges no send by an egress gate. Any other build
-/// refuses the form by name, whatever the session's policy.
+/// `multi-route-atomic-tx`): with `atomic-tx`, on a build that takes faces on its ports, whether
+/// its faces' legs are sent apart or under the session's lock. Any other build refuses the form by
+/// name, whatever the session's policy.
 pub const CARRIES_ATOMIC_TX: bool = cfg!(wz_atomic_tx);
 
 #[cfg(feature = "time-base")]
@@ -404,6 +401,14 @@ pub use engine::ClockMoves;
 /// A time base the program supplies as a session's clock and the word its reads wait on.
 #[cfg(feature = "time-base")]
 pub mod time_base;
+/// The process's owners of faces turned by a driver of the program's executor.
+#[cfg(feature = "driven-reader")]
+pub use engine::drive_read_team;
+/// How many threads own faces in the process, the pool every session's faces go to.
+#[cfg(feature = "read-team")]
+pub use engine::name_read_team;
+/// How many threads step the faces of the process's sessions at once.
+pub use engine::read_team_width;
 /// Why the share of the rows kept for history caches a session states was refused.
 #[cfg(feature = "queryable")]
 pub use engine::HistoryShareRefused;
@@ -413,12 +418,16 @@ pub use engine::LeaseTask;
 /// Why a door of the read task run on the program's thread refused.
 #[cfg(feature = "threads")]
 pub use engine::ProgramTaskRefused;
+/// Why the process's runtime variable refused an open ([`OpenError::RuntimeVariable`]).
+#[cfg(wz_owners)]
+pub use engine::RuntimeVariableRefused;
 pub use engine::{
-    ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
-    EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, LeaseBesideRead,
-    LivelinessToSelf, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil,
-    PaceRule, Refusal, ScoutAnswerAsk, SessionCompression, SessionMaxLinks, SessionNamespace,
-    SessionPubKey, SessionShm, SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StepReport,
+    BlockedOwner, ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks,
+    DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused,
+    LeaseBesideRead, LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds,
+    OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal, ScoutAnswerAsk, SessionCompression,
+    SessionMaxLinks, SessionNamespace, SessionPubKey, SessionShm, SessionTrafficPolicy,
+    SessionTransport, SessionUsrPwd, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane

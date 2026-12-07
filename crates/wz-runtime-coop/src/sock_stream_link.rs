@@ -231,6 +231,12 @@ where
     fn input_wait(&self) -> Option<WaitOn> {
         self.listener.input_wait()
     }
+
+    // A connection is the family's listener's queue's alone, and its accept does no work of its
+    // own past naming the ends: asked once a wait finds the queue ready.
+    fn asked_when_ready(&self) -> bool {
+        true
+    }
 }
 
 /// The links of the stack `S` and the links of the family `F` beside them: a locator of the
@@ -398,6 +404,11 @@ where
         self.links.lend_groups(groups);
     }
 
+    #[cfg(feature = "quic")]
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        self.links.wake_on_progress(waker);
+    }
+
     fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
         self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE)
     }
@@ -411,6 +422,22 @@ where
             Some(at) => self.dial(at).map(S::Dial::from),
             None => self.links.begin_initiator_for(to, peer),
         }
+    }
+
+    // The stack beside is handed the text its stream may be sized by; a socket of the family
+    // states none.
+    #[cfg(feature = "stream-socket-buffers")]
+    fn open_listener_for(
+        &self,
+        at: Locator,
+        endpoint: &str,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        if F::at(at).is_some() {
+            return self.open_listener(at);
+        }
+        self.links
+            .open_listener_for(at, endpoint)
+            .map(ListenerBeside::Stack)
     }
 
     fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {

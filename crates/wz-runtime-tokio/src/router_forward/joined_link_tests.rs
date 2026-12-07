@@ -30,7 +30,7 @@ use wz_session_core::qos::Priority;
 
 use crate::accept_loop::{FaceForwarder, FaceId};
 use crate::multilink::{join_link, JoinOutcome};
-use crate::router_forward::RouterForwarder;
+use crate::router_forward::{router_clock, TokioRouter};
 use crate::session_glue::SessionLinkActions;
 use crate::test_fixtures::recording_actions_over;
 
@@ -40,10 +40,11 @@ fn zid_of(b: u8) -> Zid {
 
 /// The forwarder of a peer node, with zenoh's own policies, the shipped `timestamping.enabled`
 /// map and the build's limits.
-fn peer_node(self_zid: Zid) -> RouterForwarder {
-    RouterForwarder::for_node(
+fn peer_node(self_zid: Zid) -> TokioRouter {
+    TokioRouter::for_node_with_clock(
         WhatAmI::Peer,
         self_zid,
+        router_clock(),
         wz_node_time::node_clock::TimestampingEnabled::default(),
         &wz_session_core::policy::SessionPolicy::of_original(
             wz_session_core::policy::Original::Zenoh,
@@ -55,7 +56,7 @@ fn peer_node(self_zid: Zid) -> RouterForwarder {
 /// A primary link of a peer named `peer`, a second link joined to its session, and the first's
 /// face registered in `fwd` as face 0; the joined link's id is 5.
 fn a_session_of_two_links(
-    fwd: &RouterForwarder,
+    fwd: &TokioRouter,
     peer: u8,
 ) -> (Arc<SessionLinkActions>, Arc<SessionLinkActions>) {
     let (primary, _) = recording_actions_over(LinkKind::Tcp);
@@ -82,7 +83,7 @@ fn a_session_of_two_links(
 
 /// Route `message` as one reliable frame face `on` received, lent through the face's read as
 /// the accept loop lends a frame's records.
-fn deliver(fwd: &RouterForwarder, on: FaceId, message: NetworkMessage) {
+fn deliver(fwd: &TokioRouter, on: FaceId, message: NetworkMessage) {
     let batch = message
         .encode_to_vec()
         .expect("a message a test writes encodes");
@@ -115,8 +116,13 @@ fn a_put_on_a_joined_link_is_routed_as_the_primary_faces() {
     });
     client.fact_peer_whatami(|s| *s = Some(0b10));
     fwd.register(FaceId(1), &client);
-    let subscribe = wz_session_core::declare_build::build_declare_subscriber(1, 0, Some("demo/**"))
-        .expect("declare");
+    let subscribe = wz_session_core::declare_build::build_declare_subscriber(
+        wz_session_core::policy::DeclareQosExt::Stamped,
+        1,
+        0,
+        Some("demo/**"),
+    )
+    .expect("declare");
     deliver(
         &fwd,
         FaceId(1),

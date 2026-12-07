@@ -55,18 +55,24 @@ add/add conflict that names the file). Exactly these keys; an unknown key is ref
 
 ```toml
 summary = "The reassembly router: a door that ..."   # required; one or more sentences
-change  = "addition"            # required: "addition" or "break"
-reason  = "..."                 # required for "break", refused for "addition"
+change  = "addition"            # required: "addition", "meaning" or "break"
+reason  = "..."                 # required for "meaning" and "break", refused for "addition"
+approved_by = "..."             # required for "meaning" and "break", refused for "addition"
 adds    = ["reassembly-router"] # optional: capabilities to number, catalog ids
 retires = ["tx-probe"]          # optional: capabilities to retire, catalog ids
 release = false                 # optional: the current major has shipped (section 4.4)
 ```
 
 - `summary` becomes the revision's line of history (what `revision.rs` prose says today).
-- `change = "addition"` is any change `capi_abi_baseline_gate.py` classifies as an addition; a
-  record with no `adds` and no `retires` is still a revision move (a new door, a member appended
-  to a sized struct). `"break"` is any other change, and `reason` is the `--reason` the
-  baseline gate records.
+- `change = "addition"` is any change `capi_abi_baseline_gate.py` classifies as an addition: a
+  new name, or a capability the record numbers; a record with no `adds` and no `retires` is
+  still a revision move (a new door, a member appended to a sized struct). `"meaning"` changes
+  what a door does as its documentation states it and leaves every signature, value and layout
+  as it was: no probe sees it, so the record is the only place it is declared. It moves the
+  revision and never the major. `"break"` is a change of a signature, a value or a layout, or a
+  retired capability, and `reason` is the `--reason` the baseline gate records.
+- A meaning and a break are the coordinator's to approve: `approved_by` names who approved it,
+  on one line, and `reason` says why. The revision's line of history carries both.
 - `adds`: each id is a `[[capability]]` of `deploy/wz-config.toml` whose `abis` hold `"pico"`
   and which has no id in the register.
 - `retires`: each id has an id in the register and is not retired.
@@ -197,7 +203,7 @@ to main (it left the pre-commit hook with the owner decision of 2026-12-05 that 
 verification to minutes):
 
 1. **records**: each pending record parses with exactly the keys of section 3, and its `adds`,
-   `retires` and `reason` hold the rules there;
+   `retires`, `reason` and `approved_by` hold the rules there;
 2. **generated**: the generated files of section 5 but the baselines are, all of them, byte for
    byte what `generate` writes from the register, or all of them what it writes from the register
    and the pending records (section 6.1); the register is in the one form the filer writes;
@@ -213,15 +219,24 @@ verification to minutes):
 
 `capi_abi_baseline_gate.py` keeps every rule it has; it reads the revision, major and released
 majors from the generated file through the package script's readers, as today from `revision.rs`.
+It also holds the declared kind to the headers (its section "Declared changes"), over every arm
+and target and the records of one landing together: a break the probe finds needs a
+`"break"` record, an addition needs an `"addition"` or a `"break"`, an `"addition"` needs a new
+name or a capability it numbers, and a `"break"` needs a break or a capability it retires; the
+numbers the landing writes (`ZEXT_ABI_REVISION`, `ZEXT_ABI_MAJOR`, the interface minor) are no
+change a record declares. On a lane tree that holds pending records, `--check` judges these rules
+in place of reading the difference as a stale baseline; `--write` writes nothing when they fail,
+so a landing whose record misnames its change is refused.
 
 ## 8. Acceptance criteria
 
 Each is held by a case of `abi_register.py --selftest` (fixture trees in a temporary
 directory) or a named test, which the step that implements it adds:
 
-- **AC1** A record with an unknown key, a missing `summary` or `change`, a break without
-  `reason`, an addition with one, an `adds` id the catalog lacks or numbered already, or a
-  `retires` id unnumbered or retired, is refused by name.
+- **AC1** A record with an unknown key, a missing `summary` or `change`, a meaning or a break
+  without `reason` or `approved_by`, an `approved_by` on two lines, an addition with either,
+  an `adds` id the catalog lacks or numbered already, or a `retires` id unnumbered or retired,
+  is refused by name.
 - **AC2** Filing a tree with one record moves the revision by one and gives each added id the
   next free id; retired ids are never given again; a tree with no record files nothing and
   writes nothing.
@@ -243,6 +258,13 @@ directory) or a named test, which the step that implements it adds:
   `every_pico_capability_of_the_catalog_has_one_id`, `a_retired_id_is_never_given_again`,
   `the_table_is_the_headers_ids`, `each_id_answers_its_feature`.
 - **AC9** A refused filing returns the item and leaves the candidate's tree as it was.
+- **AC10** `capi_abi_baseline_gate.py --selftest` refuses, with no compiler: a break under an
+  addition record or a meaning record, a new name under a meaning alone, a change no record
+  declares, an addition record with no new name and no capability, and a break record with no
+  break and no retired capability; it passes each kind matched to its change, a meaning with no
+  change of the surface, an addition and a meaning landing together, and a change of the
+  landing's numbers alone. `abi_register.py --selftest` holds that a meaning keeps a released
+  major and that the revision's line carries the approval.
 
 ## 9. Steps, each landing alone
 
@@ -278,7 +300,23 @@ numbers main holds today, and from the second on only the filer writes them.
 
 ## 11. Not in scope
 
-- `capi-c` keeps its revision by hand (`WZ_CAPI_C_ABI_REVISION`, `capi_c_abi_pin.EXPECTED_REVISION`).
-  The register is keyed by family (`docs/abi/<family>/register.toml`) so it can join later.
+- `capi-c` joined the register on 2026-12-07, after the owner's decision of 2026-12-06 that the
+  interface of the library is stable and that a change of meaning or a break names who approved
+  it: `docs/abi/capi-c/register.toml`, family `capi-c` of `abi_register.py`. Its revisions 1 to 21
+  were backfilled from the history prose of `crates/wz-capi-c/src/abi.rs` and the revision of each
+  door from `capi_c_abi_pin.EXPECTED_SYMBOLS`, so no number moved. Its rows are `[[symbol]]`
+  rows, the `wz_capi_c_*` doors `wz_capi_c.h` declares (read with no compiler; the built
+  library's export list stays `capi_c_abi_pin.py`'s, by `nm`). The filer generates
+  `WZ_CAPI_C_ABI_REVISION` into `crates/wz-capi-c/include/wz_capi_c_revision.h` (included by
+  `wz_capi_c.h`) and `crates/wz-capi-c/src/revision_generated.rs` (included by `abi.rs`), and
+  `capi_c_abi_pin.py` and `abi_stamp_gate.py` read the revision and the doors from the register.
+  A pending record of the family names `family = "capi-c"`; a record without one is capi-pico's.
+  It has no baselines, so its filing needs no compiler.
+- `wz-capi-dissect` and `wz-capi-replay` keep their revisions by hand (`capi_abi_pin.py`,
+  `capi_replay_abi_pin.py`): each pins a record layout beside its symbols, a row kind no register
+  has, and the dissect pin's table is read from the script's syntax by its port in
+  `tools/wz-verify` (`capi_abi_pin.rs`), which would move in the same commit. The register is
+  keyed by family (`docs/abi/<family>/register.toml`) so either can join later.
+  `wz-capi-pico-lib` and `wz-capi-pico-ext` are forms of the pico ABI, whose family covers them.
 - Text conflicts in lists a lane appends to by name (the catalog, Cargo features) are ordinary
   merges; no number is in them.

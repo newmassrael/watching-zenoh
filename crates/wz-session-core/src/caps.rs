@@ -623,6 +623,15 @@ pub const MAX_GROUP_MEMBERS: usize = generated::MAX_GROUP_MEMBERS;
 /// room is, and a key the member names by it is dropped, as one naming an undeclared id is.
 pub const MAX_MEMBER_KEYEXPRS: usize = generated::MAX_MEMBER_KEYEXPRS;
 
+/// The nodes a session's gossip holds beside its own: the rows of the nodes a face reached or a
+/// list told of. A node told of when every row is held is not kept, not dialled and counted, and
+/// is told of again by the next list that names it.
+pub const MAX_GOSSIP_NODES: usize = generated::MAX_GOSSIP_NODES;
+
+/// The locators a session's gossip keeps of one node, in the order the node advertised them. A
+/// locator past them, or longer than a locator's row, is skipped whole and counted.
+pub const MAX_GOSSIP_LOCATORS: usize = generated::MAX_GOSSIP_LOCATORS;
+
 /// The interfaces a scouting window asks on: the rows its ask sockets are held in, beside the
 /// group's socket. An interface past them is left out and counted, as zenoh-pico's scout leaves
 /// out one past `Z_MAX_NUM_SCOUT_INTERFACES`.
@@ -795,6 +804,15 @@ pub const EVENT_RING_SLOTS: usize = generated::EVENT_RING_SLOTS;
 /// the count is one byte of a record's meta word.
 pub const EVENT_RECORD_ARGS: usize = generated::EVENT_RECORD_ARGS;
 
+/// How many records of the library's log the process holds until they are handed to the program's
+/// sink (`log-sink`). Each is a place of [`LOG_MESSAGE_BYTES`], so it sizes the ring's memory.
+/// At least `1`.
+pub const LOG_RECORDS_HELD: usize = generated::LOG_RECORDS_HELD;
+
+/// The most bytes of one message of the library's log (`log-sink`), before its NUL: a longer one
+/// is cut and marked. At least `16`.
+pub const LOG_MESSAGE_BYTES: usize = generated::LOG_MESSAGE_BYTES;
+
 /// How many clock sources an application can register with the node at once, when `clock-source` is
 /// on (`wz_node_time::clock_registry`). `0` registers none and leaves the system clock the only
 /// source. A count of entries in a table whose rows are allocated when they are registered.
@@ -896,10 +914,12 @@ pub const DECLARATION_SYNC_RX_NO_PROGRESS_MS: usize = generated::DECLARATION_SYN
 /// `msg._body._init._batch_size = Z_BATCH_UNICAST_SIZE;`). At most `u16::MAX`.
 pub const PICO_UNICAST_BATCH_BYTES: usize = generated::PICO_UNICAST_BATCH_BYTES;
 
-/// The batch size a group session of the pico ABI advertises in its Join, pico's
-/// `BATCH_MULTICAST_SIZE`, which pico requires every member to state alike
-/// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)`).
-/// At most `u16::MAX`.
+/// The most batch size a group session of the pico ABI may advertise in its Join, pico's
+/// `BATCH_MULTICAST_SIZE`, and what a group's datagrams are read into. pico requires every member
+/// to state one batch alike
+/// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)`),
+/// so a session opens at pico's CMake default where this is more (`[limit.opening]` of
+/// `deploy/wz-config.toml`), and its config states up to this. At most `u16::MAX`.
 pub const PICO_MULTICAST_BATCH_BYTES: usize = generated::PICO_MULTICAST_BATCH_BYTES;
 
 /// The lease, in milliseconds, a session of the pico ABI advertises, unicast and in a Join: pico's
@@ -936,3 +956,20 @@ pub const PICO_KEEPALIVES_PER_LEASE: usize = generated::PICO_KEEPALIVES_PER_LEAS
 /// accept (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `z_clock_advance_ms(&recv_deadline, Z_TRANSPORT_ACCEPT_TIMEOUT);`).
 pub const PICO_ACCEPT_TIMEOUT_MS: usize = generated::PICO_ACCEPT_TIMEOUT_MS;
+
+/// The packets a QUIC connection of a fixed-memory build has in flight that its peer must
+/// acknowledge: the rows of its table of what it sent (`wz-quic`'s `SENT_ROWS`, which reads this
+/// limit from the same declaration). The session core holds no such table.
+pub const QUIC_SENT_ROWS: usize = generated::QUIC_SENT_ROWS;
+
+/// The gaps a QUIC connection of a fixed-memory build keeps in what it received, for each of its
+/// packet numbers, its stream and a CRYPTO stream (`wz-quic`'s `RANGE_ROWS`).
+pub const QUIC_RANGE_ROWS: usize = generated::QUIC_RANGE_ROWS;
+
+/// The bytes of its stream a QUIC connection of a fixed-memory build holds written and not yet
+/// acknowledged (`wz-quic`'s `SEND_RING_BYTES`).
+pub const QUIC_SEND_RING_BYTES: usize = generated::QUIC_SEND_RING_BYTES;
+
+/// The bytes of its stream a QUIC connection of a fixed-memory build holds received and not yet
+/// read, the window it states to its peer (`wz-quic`'s `RECEIVE_RING_BYTES`).
+pub const QUIC_RECEIVE_RING_BYTES: usize = generated::QUIC_RECEIVE_RING_BYTES;

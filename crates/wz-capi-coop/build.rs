@@ -17,11 +17,13 @@
 //! whose tests have `std` and the lockset check. No feature can say it, since the target is what
 //! gives the locks; a leg of the non-default tests gate builds the crate's tests so. A build whose
 //! faces join a second link to their peer (`transport-multilink` with `listen`, the cfg
-//! `wz_face_joins`) takes the one-lock form on any target: the rows of a face's links share the
-//! face's kernel, which no row's own locks guard. A build with the router role (`router`) makes
-//! no such joins, as its router writes the legs of a face's records through the other faces' own
-//! send places with nothing of the session held, which the one-lock form has none of: its session
-//! refuses more than one link to a peer at its open (`OpenError::RouterMultiLink`).
+//! `wz_face_joins`) keeps the form its target gives: the rows of a face's links share the face's
+//! kernel, whose values a joined row's read reaches only as its handshake's, before the join, and a
+//! joined link goes under the send place of the face it joined, which the face's sends on it hold
+//! (the cfg `wz_joins_apart`, where those places are locks other threads wait on;
+//! `docs/design/coop-multilink-face-locks.md`). A build with the router role (`router`) makes no
+//! such joins: its session refuses more than one link to a peer at its open
+//! (`OpenError::RouterMultiLink`).
 //!
 //! And of how the direct form's sends hold the faces they send on, where the read takes faces
 //! past the dial role's (`listen`, `group`): each face's send place apart, taken before the
@@ -76,6 +78,12 @@
 //! (`links = "wz_router_core"`), for the same reason: another crate in the graph can turn on the
 //! core's feature an item is under while this crate's `router` asks for none of them.
 //!
+//! And of whether a peer's gossip (`gossip`) is held in rows the open reserves, as the cfg
+//! `wz_gossip_rows` reads it: where what the peers add is held to the build's rows (not
+//! `grow-with-peers`, `crate::PeerGrowth`), the session's gossip is `wz-router-core`'s table of
+//! rows, lent by the session's plan (`src/engine/gossip/held.rs`); elsewhere its core over the
+//! graph of the heap.
+//!
 //! And of whether the session's state owns a plane its engine reaches by a handle that counts
 //! nothing, as the cfg `wz_state_planes`: the queryables' (`queryable`), the watchers of its faces
 //! (`connectivity`) and the declaration watches (`remote-declaration-watch`,
@@ -87,7 +95,7 @@
 /// (`DEP_WZ_ROUTER_CORE_<KEY>`, `1` declared), and the cfg this crate writes that item under
 /// (`src/engine/router_role.rs`): Cargo unifies the router core's features across the graph, so this
 /// crate's `router` cannot say which items the core it is built with declares.
-const ROUTER_ITEMS: [(&str, &str); 7] = [
+const ROUTER_ITEMS: [(&str, &str); 8] = [
     (
         "DEP_WZ_ROUTER_CORE_TRANSPORT_STATS",
         "wz_router_transport_stats",
@@ -113,6 +121,10 @@ const ROUTER_ITEMS: [(&str, &str); 7] = [
         "DEP_WZ_ROUTER_CORE_ROUTER_MULTICAST_FACES",
         "wz_router_multicast_faces",
     ),
+    (
+        "DEP_WZ_ROUTER_CORE_SHARED_KEY_IDS",
+        "wz_router_shared_key_ids",
+    ),
 ];
 
 /// The environment word that withholds the face's locks a host's target would give ([`withheld`]).
@@ -128,6 +140,7 @@ const INTEREST_FUTURE: &str = "DEP_WZ_SESSION_CORE_INTEREST_FUTURE";
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_one_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
+    println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
     println!("cargo:rustc-check-cfg=cfg(wz_atomic_tx)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
@@ -137,11 +150,18 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_alone)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
-    println!("cargo:rustc-check-cfg=cfg(wz_watches)");
+    println!("cargo:rustc-check-cfg=cfg(wz_owners)");
+    println!("cargo:rustc-check-cfg=cfg(wz_pushes_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     println!("cargo:rustc-check-cfg=cfg(wz_owed_let_go)");
     println!("cargo:rustc-check-cfg=cfg(wz_own_snapshot)");
+    println!("cargo:rustc-check-cfg=cfg(wz_gossip_rows)");
+    // A peer's gossip holds its nodes in the rows the open reserved, where what the peers add is
+    // held to the build's rows; a build that grows with its peers keeps the graph of the heap.
+    if set("CARGO_FEATURE_GOSSIP") && !set("CARGO_FEATURE_GROW_WITH_PEERS") {
+        println!("cargo:rustc-cfg=wz_gossip_rows");
+    }
     // A snapshot of a session whose own tokens answer it holds a leg on the session itself, and
     // its place past the faces' in a get's column: where the build tells the session its own
     // tokens (`liveliness-to-self`) and asks snapshots (`liveliness-get`).
@@ -179,11 +199,15 @@ fn main() {
     if face_joins {
         println!("cargo:rustc-cfg=wz_face_joins");
     }
-    // The kernel the rows of a face's links share is under no row's own locks: its values are
-    // reached under the session's one lock, which every row's step and send takes.
-    let one_lock = threads && (!face_locks || face_joins);
+    let one_lock = threads && !face_locks;
     if one_lock {
         println!("cargo:rustc-cfg=wz_one_lock");
+    }
+    // A face's sends write on the links that joined it under the face's own place, which another
+    // thread's send holds as it waits for nothing of the joined row's: such a link goes under that
+    // place. In the one-lock form the session's lock holds both.
+    if face_joins && threads && !one_lock {
+        println!("cargo:rustc-cfg=wz_joins_apart");
     }
     // Each link's send place is a lock another thread waits on only where the read task reads
     // beside the program's calls under the face's locks.
@@ -201,15 +225,12 @@ fn main() {
             println!("cargo:rustc-cfg=wz_one_send_place");
         }
     }
-    // A publish to all of its faces or none promises each face's room under that face's own place,
-    // so only a build whose faces' places are apart carries it, on a session that takes faces on
-    // its ports; a link's egress gate judges a send that the promise does not pass through, so a
-    // build with one carries none.
-    if set("CARGO_FEATURE_ATOMIC_TX")
-        && face_places
-        && set("CARGO_FEATURE_LISTEN")
-        && !set("CARGO_FEATURE_INTERCEPTORS")
-    {
+    // A publish to all of its faces or none promises each face's room under the hold every send on
+    // that face is made under, and sends it under its promise: the face's own place where the
+    // places are apart, the session's lock where the faces share it as their one place. A session
+    // that takes faces on its ports carries it in either form. A link's egress gate is asked of
+    // each face's Push before its room is.
+    if set("CARGO_FEATURE_ATOMIC_TX") && set("CARGO_FEATURE_LISTEN") {
         println!("cargo:rustc-cfg=wz_atomic_tx");
     }
     // One form of an operation's writes for each form of the locks. Where a writer can stand behind
@@ -243,11 +264,24 @@ fn main() {
     // steps every face under the session's lock, so its reads wait for the seat as one reader's do.
     if set("CARGO_FEATURE_CONCURRENT_READS") && !one_lock {
         println!("cargo:rustc-cfg=wz_leaders");
-        // A thread of a read team that stepped a quiet face while another read sat in the seat
-        // waits on that face itself (`src/engine/watch.rs`): only a session that takes faces has
-        // faces of its own to watch.
-        if set("CARGO_FEATURE_READ_TEAM") && takes_faces && threads {
-            println!("cargo:rustc-cfg=wz_watches");
+        // The threads of a read team past its first own faces, each waiting on its own in a
+        // readiness set of its stack's (`src/engine/owners.rs`): only a session that takes faces
+        // has faces of its own to give them, and only a host's stack (POSIX or Windows) makes a
+        // set, whose monotonic clock the owners read a stuck turn on.
+        let family = std::env::var("CARGO_CFG_TARGET_FAMILY").unwrap_or_default();
+        let host = family
+            .split(',')
+            .any(|family| family == "unix" || family == "windows");
+        if set("CARGO_FEATURE_READ_TEAM") && takes_faces && threads && host {
+            println!("cargo:rustc-cfg=wz_owners");
+        }
+        // A read team's threads hand a link's Pushes with nothing of the session held, over the
+        // subscribers' rows the tables publish (`src/engine/published.rs`): the team steps faces
+        // side by side on every message, where a lock taken for each Push makes a convoy. A
+        // program's read beside one read task meets the session's lock seldom, and its build
+        // keeps the one hand of a Push under the lock and no second copy of the lend.
+        if set("CARGO_FEATURE_READ_TEAM") {
+            println!("cargo:rustc-cfg=wz_pushes_apart");
         }
     }
     println!(

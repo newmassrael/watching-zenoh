@@ -256,6 +256,13 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
         }
     }
 
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        match self {
+            Self::Own(socket) => socket.interfaces_of(address, each),
+            Self::Lane { socket, .. } => socket.interfaces_of(address, each),
+        }
+    }
+
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), S::Error> {
         match self {
             Self::Own(socket) => socket.send_to(to, bytes),
@@ -363,6 +370,15 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
     fn holds_datagram(&self) -> bool {
         match self {
             Self::Own(socket) => socket.holds_datagram(),
+            Self::Lane { .. } => false,
+        }
+    }
+
+    // A lane takes no source: the port it shares answers for its own.
+    #[cfg(feature = "udp-listen")]
+    fn holds_port_source(&self) -> bool {
+        match self {
+            Self::Own(socket) => socket.holds_port_source(),
             Self::Lane { .. } => false,
         }
     }

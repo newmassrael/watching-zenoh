@@ -783,6 +783,16 @@ ZEXT_API z_result_t ZEXT_CALL zext_advanced_subscriber_get_losses(
 
 /* ================================================ a session's region
  *
+ * A session on the cooperative engine reserves all its memory at z_open: one
+ * arena laid out by the bounds the session opens under. On a host the arena is
+ * the system's fresh pages: z_open takes its whole address space and every
+ * bound (on Windows its commit charge too), and nothing is allocated after it.
+ * A page becomes resident only when the session first writes it, so the
+ * resident set grows with the rows in use, up to the reservation, and a bound
+ * the session never reaches costs no resident memory. On Linux a first write
+ * may meet no free memory where the reservation did not refuse; a program that
+ * needs the whole guarantee at the open hands a region of its own (below).
+ *
  * In a library built with the object-pool-region capability, a config may
  * name a region of the program's memory that the session opened from it
  * reserves its arena in, in place of the build's memory. The library keeps

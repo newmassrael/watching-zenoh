@@ -455,6 +455,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "querier-matching-includes": {
+              "description": "Which queryables of a peer a matching status read by key, or a matching listener declared on a key, counts for a querier.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
             "multicast-declarations": {
               "description": "Whether a session declares on a multicast group as zenoh-pico's multicast declarations switch does.",
               "enum": [
@@ -588,7 +600,7 @@
               "x-zext-wire": "visible"
             },
             "tx-fragment-credit": {
-              "description": "Whether a session holds a budget of fragments and tells a peer that a chain was cut.",
+              "description": "Whether a session holds a budget of fragments.",
               "enum": [
                 "off",
                 "on"
@@ -683,6 +695,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
             },
+            "concurrent-reads": {
+              "description": "Whether reads of the session from several threads lead and follow each other.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
             "query-replies-with-final": {
               "description": "Whether the replies a queryable's callbacks make leave with the query's Final.",
               "enum": [
@@ -694,6 +718,18 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
+            },
+            "reassembly-router": {
+              "description": "Where a session's links rejoin their fragmented messages.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             },
             "multicast-send-hold": {
               "description": "What a group's send does when its socket has no room for a datagram.",
@@ -750,6 +786,18 @@
                 "on"
               ],
               "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "declare-qos-ext": {
+              "description": "How a session's Declares state their QoS.",
+              "enum": [
+                "stamped",
+                "implied"
+              ],
+              "default": "stamped",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -1920,7 +1968,7 @@
               "x-zext-wire": "negotiated"
             },
             "PICO_MULTICAST_BATCH_BYTES": {
-              "description": "The batch size, in bytes, a session of the zenoh-pico interface advertises in the Join of a multicast group, as zenoh-pico's BATCH_MULTICAST_SIZE.",
+              "description": "The most batch size, in bytes, a session of the zenoh-pico interface may advertise in the Join of a multicast group, as zenoh-pico's BATCH_MULTICAST_SIZE, and the size of the buffers a group's datagrams are read into.",
               "type": "integer",
               "minimum": 1,
               "maximum": 65535,

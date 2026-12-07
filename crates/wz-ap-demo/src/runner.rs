@@ -1759,6 +1759,14 @@ fn install_session_handles(
     let advanced_recovery = declare_spec.advanced_recovery;
     let advanced_recovery_heartbeat = declare_spec.advanced_recovery_heartbeat;
     let advanced_recovery_periodic_ms = declare_spec.advanced_recovery_periodic_ms;
+    // One reading of the five for the lines either engine prints (`advanced_lines`).
+    let advanced_asked = crate::advanced_lines::SubscriberAsked {
+        history_max: advanced_history_max,
+        history_max_age: advanced_history_max_age,
+        recovery: advanced_recovery,
+        recovery_heartbeat: advanced_recovery_heartbeat,
+        recovery_periodic_ms: advanced_recovery_periodic_ms,
+    };
     let subscriber = key.and_then(|filter| {
         let key_for_callback = filter.clone();
         // R311ou — `--key` now declares a ROUTED subscriber: register the local
@@ -2264,17 +2272,16 @@ fn install_session_handles(
                 // assertion is a BYTE-EXACTNESS claim about what a foreign
                 // zenoh-ext cache replayed, and a length alone cannot carry it.
                 log::info!(
-                    "wz-ap-demo: ADVANCED SAMPLE filter='{}' keyexpr='{}' payload='{}'",
-                    key_for_sample,
-                    sample.keyexpr,
-                    String::from_utf8_lossy(&sample.payload),
+                    "{}",
+                    crate::advanced_lines::sample(
+                        &key_for_sample,
+                        &sample.keyexpr,
+                        &sample.payload
+                    )
                 );
             },
             move |miss| {
-                log::info!(
-                    "wz-ap-demo: ADVANCED MISS filter='{key_for_miss}' missed={}",
-                    miss.nb(),
-                );
+                log::info!("{}", crate::advanced_lines::miss(&key_for_miss, miss.nb()));
             },
         );
         match declared {
@@ -2288,14 +2295,12 @@ fn install_session_handles(
                 // existing substring assertion moves
                 // (`feedback_extend_a_log_line_at_the_end`).
                 log::info!(
-                    "wz-ap-demo: DECLARED ADVANCED SUBSCRIBER keyexpr='{filter}' \
-                     history_max={advanced_history_max:?} \
-                     history_max_age={advanced_history_max_age:?} \
-                     recovery={advanced_recovery} \
-                     recovery_heartbeat={advanced_recovery_heartbeat} \
-                     recovery_periodic_ms={advanced_recovery_periodic_ms:?} \
-                     heartbeat_channel_live={}",
-                    sub.heartbeat_channel_is_live(),
+                    "{}",
+                    crate::advanced_lines::subscriber_declared(
+                        filter,
+                        &advanced_asked,
+                        sub.heartbeat_channel_is_live()
+                    )
                 );
                 Some(sub)
             }
@@ -2315,13 +2320,8 @@ fn install_session_handles(
     #[cfg(not(feature = "advanced"))]
     if let Some(filter) = advanced_subscriber_keyexpr {
         log::warn!(
-            "wz-ap-demo: --advanced-subscribe='{filter}' is INERT (built without \
-             the `advanced` feature); no history GET will be issued \
-             (ignored: history_max={advanced_history_max:?} \
-             history_max_age={advanced_history_max_age:?} \
-             recovery={advanced_recovery} \
-             recovery_heartbeat={advanced_recovery_heartbeat} \
-             recovery_periodic_ms={advanced_recovery_periodic_ms:?})"
+            "{}",
+            crate::advanced_lines::subscriber_inert(filter, &advanced_asked)
         );
     }
 
@@ -2457,17 +2457,7 @@ fn spawn_background_tasks(
     // The `advanced`-OFF arm, loud for the same reason as the subscriber twin.
     #[cfg(not(feature = "advanced"))]
     if let Some(spec) = advanced_publish_spec {
-        log::warn!(
-            "wz-ap-demo: --advanced-publish='{}' is INERT (built without the \
-             `advanced` feature); no cache will be declared. Also ignored: \
-             value='{}' count={} cache_max={:?} interval_ms={} heartbeat_ms={:?}",
-            spec.keyexpr,
-            spec.value,
-            spec.count,
-            spec.cache_max,
-            spec.interval_ms,
-            spec.heartbeat_ms,
-        );
+        log::warn!("{}", crate::advanced_lines::publisher_inert(&spec));
     }
 
     // R311ot — no declare_task: all outbound declares (subscriber / queryable /
@@ -4069,7 +4059,7 @@ async fn resolve_dial_targets(
 /// hold-only). It accepts and also dials out to form a mesh. Binds `listen`, parses the
 /// `dial_targets` (TCP socket addresses for this atom), then runs the library
 /// [`peer_loop`](wz::runtime_tokio::accept_loop::peer_loop) with a
-/// [`RouterForwarder`](wz::runtime_tokio::router_forward::RouterForwarder) at node mode
+/// [`TokioRouter`](wz::runtime_tokio::router_forward::TokioRouter) at node mode
 /// Peer (item 751 step 7): each held face feeds a peer-hat topology graph, the
 /// peer periodically floods its own link-state so neighbours converge, and an
 /// inbound link-state is re-flooded onward (transitive mesh propagation). Each
@@ -4685,7 +4675,7 @@ async fn run_peer_until(
     use crate::args::NodeKind;
     use std::time::Duration;
     use wz::runtime_tokio::accept_loop::{peer_loop, AcceptEvent, FaceSources};
-    use wz::runtime_tokio::router_forward::RouterForwarder;
+    use wz::runtime_tokio::router_forward::TokioRouter;
     use wz::runtime_tokio::routing_policy::{
         default_autoconnect_matcher, interval_from_freq, AutoConnect, DownsamplingMessage,
         DownsamplingRule, InterceptorConfig, InterceptorFlow, InterceptorLink, LowPassMessage,
@@ -4796,9 +4786,10 @@ async fn run_peer_until(
     // (`RouterForwarder::for_node` at Client); a peer runs the peer hat.
     // The forwarder's machines read the node's snapshot, the one its sessions are handed, and its
     // clock the node's runtime limits.
-    let forwarder = RouterForwarder::for_node(
+    let forwarder = TokioRouter::for_node_with_clock(
         role,
         Zid::from_slice(&params.zid),
+        wz::runtime_tokio::router_forward::router_clock(),
         opts.timestamping.map_for(role),
         &params.policy,
         &tuning.runtime_limits,
@@ -5273,7 +5264,7 @@ async fn run_peer_until(
             // set; e.g. storage_manager under `storage-backend`). Empty without the
             // feature so the answerer's `plugins` param stays signature-stable.
             #[cfg(feature = "adminspace-plugins-handlers")]
-            let plugins = wz::runtime_tokio::compiled_plugins(&version);
+            let plugins = wz::runtime_tokio::compiled_plugins();
             #[cfg(not(feature = "adminspace-plugins-handlers"))]
             let plugins: Vec<wz::runtime_tokio::adminspace::AdminPlugin> = Vec::new();
             // R311y473 — the LIVE held-face enumeration, replacing the empty slice
@@ -6333,7 +6324,7 @@ async fn run_peer_until(
 
 /// P4 §5.21 ACTIVATION — router-hat MODE (`--router-hat <listen>`): the first wz
 /// run-mode to present a TRUE wire `WhatAmI::Router` and drive the dual-mesh
-/// [`RouterForwarder`](wz::runtime_tokio::router_forward::RouterForwarder) (the
+/// [`TokioRouter`](wz::runtime_tokio::router_forward::TokioRouter) (the
 /// zenoh `hat/router` port) over real transport. The dial+accept
 /// [`peer_loop`](wz::runtime_tokio::accept_loop::peer_loop) host, and since
 /// R2886 the one router run-mode (`--router` is its other spelling): like the
@@ -6641,7 +6632,7 @@ async fn run_router_hat_until(
     let _ = scout_listen;
     use std::time::Duration;
     use wz::runtime_tokio::accept_loop::{peer_loop_shared, AcceptEvent, FaceSources};
-    use wz::runtime_tokio::router_forward::RouterForwarder;
+    use wz::runtime_tokio::router_forward::TokioRouter;
     use wz::runtime_tokio::routing_policy::Zid;
     // Cadence of the OBSERVE-only application driver (a pure router originates no
     // data); matches the peer's so the witnesses log promptly after convergence.
@@ -6737,9 +6728,10 @@ async fn run_router_hat_until(
     // The router's machines read the node's snapshot, the one its sessions are handed, and its
     // clock the node's runtime limits.
     let forwarder = Arc::new(
-        RouterForwarder::for_node(
+        TokioRouter::for_node_with_clock(
             wz::runtime_tokio::session_glue::WhatAmI::Router,
             Zid::from_slice(&params.zid),
+            wz::runtime_tokio::router_forward::router_clock(),
             node_timestamping,
             &params.policy,
             &opts.tuning.runtime_limits,
@@ -7338,7 +7330,7 @@ async fn run_router_hat_until(
             };
             // R311y237 — the router node's compiled-in plugin registry.
             #[cfg(feature = "adminspace-plugins-handlers")]
-            let plugins = wz::runtime_tokio::compiled_plugins(&version);
+            let plugins = wz::runtime_tokio::compiled_plugins();
             #[cfg(not(feature = "adminspace-plugins-handlers"))]
             let plugins: Vec<wz::runtime_tokio::adminspace::AdminPlugin> = Vec::new();
             // R2636 (open-debt item 748) — the router's `sessions[]` transport
@@ -8692,8 +8684,8 @@ fn admin_metadata_json_of(
 /// route this host through `Session::declare_adminspace_with_permissions_source`,
 /// or give the run-mode its own flag plus config — and this is the second. The
 /// first would have to widen the library declare to accept a DYNAMIC plugin
-/// registry, because this host's answer is `compiled_plugins_dyn(&version,
-/// storage_started)` plus the dlopen'd records; that is a library change made for
+/// registry, because this host's answer is `compiled_plugins_dyn(storage_started)`
+/// plus the dlopen'd records; that is a library change made for
 /// one caller, where `--no-admin-read` is already one spelling meaning one thing
 /// across `--peer` and `--router-hat`.
 ///
@@ -9172,7 +9164,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
     // say the host has no volumes, which is a different claim from "no storages".
     // Refreshed at exactly the site `storage_started` is, so the sub-tree and the
     // Started bit can never disagree about which moment they describe.
-    let storage_leaves = Arc::new(std::sync::Mutex::new(manager.admin_status_leaves(&version)));
+    let storage_leaves = Arc::new(std::sync::Mutex::new(manager.admin_status_leaves()));
     // The intent stash the config-write handler fills, drained + applied in the
     // dispatch closure. A std `Mutex` (Send + Sync), NOT the wz `sync::Mutex` aliased
     // at the top of this module — the buffer crosses the Send+'static handler boundary.
@@ -9261,15 +9253,14 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
 
         // ── admin GET queryable (Send+'static: captures storage_started + Strings) ──
         // Mirrors run_peer's --config-queryable handler (runner.rs answer path) but
-        // swaps compiled_plugins -> compiled_plugins_dyn(&version, storage_started) so
+        // swaps compiled_plugins -> compiled_plugins_dyn(storage_started) so
         // the plugins leg reports Started iff a storage is live.
         let get_started = storage_started.clone();
         // R311y828 — the sub-tree snapshot, cloned per declare like the flag above.
         let get_leaves = storage_leaves.clone();
         // R2645 — no `get_zid`: the ctx this host used to build by hand is now the
         // library's, and it derives the zid from the session's own params.
-        let get_version = version.clone();
-        // Cloned per-declare like `get_version`: the closure is `Send + 'static`,
+        // Cloned per-declare: the closure is `Send + 'static`,
         // so it owns a handle rather than borrowing. R2820 — a handle to the
         // LIVE records, re-read per GET, since a config write changes them.
         let get_plugin_records = plugin_records.clone();
@@ -9294,7 +9285,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
         //
         // ⚠ The key is unchanged: the seam derives `admin_queryable_key(zid, whatami)`,
         // which is the same function that built `queryable_key` above.
-        let get_version_arg = get_version.clone();
+        let get_version_arg = version.clone();
         let get_stats = node_stats.clone();
         let _admin_queryable: Option<Queryable> = match session.declare_adminspace_with_live_inputs(
             get_version_arg,
@@ -9303,7 +9294,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                 // The DYNAMIC registry: storage_manager is Started when a storage is
                 // live (!manager.is_empty(), reflected into storage_started), Loaded
                 // otherwise. This is what binds the witness to REAL add_storage.
-                let mut plugins = compiled_plugins_dyn(&get_version, get_started.load(Relaxed));
+                let mut plugins = compiled_plugins_dyn(get_started.load(Relaxed));
                 // R311y828 — and the subsystem's OWN admin sub-tree, which is what
                 // makes `storage_manager` introspectable rather than merely listed.
                 // Matched by id rather than by index: the registry gains entries
@@ -9319,7 +9310,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                 // R311y492 — the dlopen'd plugins join the SAME slice as the
                 // statically composed subsystems, which is the whole point: one
                 // admin surface, and the only difference visible on the wire is
-                // the `path` field (a real `.so` vs `"__static__"`).
+                // the `path` field (a real `.so` vs `"__static_lib__"`).
                 plugins.extend(
                     get_plugin_records
                         .lock()
@@ -9462,7 +9453,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
             storage_started.store(!manager.is_empty(), Relaxed);
             *storage_leaves
                 .lock()
-                .expect("storage admin leaves poisoned") = manager.admin_status_leaves(&version);
+                .expect("storage admin leaves poisoned") = manager.admin_status_leaves();
         }
 
         // ── the per-iteration dispatch closure ──
@@ -9477,11 +9468,10 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
         let session_for_dispatch = session.clone();
         let dispatch_pending = pending.clone();
         let dispatch_started = storage_started.clone();
-        // R311y828 — the sub-tree snapshot, refreshed next to the flag below, and
-        // the version it stamps. Cloned per iteration like every other capture here
-        // rather than borrowed, so the closure's captures stay uniform.
+        // R311y828 — the sub-tree snapshot, refreshed next to the flag below.
+        // Cloned per iteration like every other capture here rather than
+        // borrowed, so the closure's captures stay uniform.
         let dispatch_leaves = storage_leaves.clone();
-        let dispatch_version = version.clone();
         let dispatch_zid = node_zid;
         // The operator-chosen host volume every AddStorage is mapped onto (Copy).
         let dispatch_volume_id = hosted_volume_id;
@@ -9780,8 +9770,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
             // pre-add snapshot (or the reverse after a `storage-del`).
             *dispatch_leaves
                 .lock()
-                .expect("storage admin leaves poisoned") =
-                manager.admin_status_leaves(&dispatch_version);
+                .expect("storage admin leaves poisoned") = manager.admin_status_leaves();
         };
 
         // Drive this client session to terminal (it ends when the pico one-shot

@@ -169,7 +169,8 @@ struct FilterRecord {
     /// literal, as the declaring ABI made it.
     mapping_id: wz_session_core::wire_id::ExprId,
     plane: FilterPlane,
-    count_local: bool,
+    /// Whose declarations it counts ([`crate::faces::filter_counts`]).
+    counted: Locality,
     listeners: Vec<MatchId>,
     /// The words the ABI keeps of the filter's entity, a loan of its key and its facts, in a box
     /// that stays where it is while the record moves.
@@ -215,15 +216,15 @@ impl EngineState {
         self.next_local_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// A write filter on `keyexpr` counting what `plane` names, the session's own too with
-    /// `count_local`: its id, and the record kept of it. The node holds no write back, so the
+    /// A write filter on `keyexpr` counting what `plane` names, of whom `counted` says: its id,
+    /// and the record kept of it. The node holds no write back, so the
     /// record is all there is of the filter.
     fn filter_declared(
         &self,
         keyexpr: &str,
         mapping_id: wz_session_core::wire_id::ExprId,
         plane: FilterPlane,
-        count_local: bool,
+        counted: Locality,
         schema: Option<&[u8]>,
     ) -> wz_capi_port::Declared<FilterId> {
         // Named whole, as the node names every key: the text its record keeps, at one address
@@ -245,7 +246,7 @@ impl EngineState {
                 key,
                 mapping_id,
                 plane,
-                count_local,
+                counted,
                 listeners: Vec::new(),
                 words: Box::new(wz_capi_port::FilterWords::new(id)),
                 schema: schema.map(Box::from),
@@ -267,12 +268,11 @@ impl EngineState {
         Some((record.key.to_string(), wire))
     }
 
-    /// What filter `id` counts, on which key and whether the session's own count; `None` when
-    /// no filter is `id`.
-    fn filter_facts(&self, id: FilterId) -> Option<(FilterPlane, String, bool)> {
+    /// What filter `id` counts, on which key and of whom; `None` when no filter is `id`.
+    fn filter_facts(&self, id: FilterId) -> Option<(FilterPlane, String, Locality)> {
         let filters = self.filters.lock().unwrap_or_else(PoisonError::into_inner);
         let record = filters.get(&id)?;
-        Some((record.plane, record.key.to_string(), record.count_local))
+        Some((record.plane, record.key.to_string(), record.counted))
     }
 
     /// Put the matching listener `listener` on filter `id`'s record, which retires it with the
@@ -520,13 +520,9 @@ impl wz_capi_port::SessionApi for RouterState {
         // What the filter's record counts, on its key, as a listener of the key would; the record
         // then holds it, and retires it with the filter, as zenoh-pico's filter takes its
         // callbacks with it.
-        let (plane, key, count_local) = self.engine.filter_facts(filter).ok_or(Refusal::Closed)?;
-        let id = wz_capi_port::SessionApi::declare_matching_listener(
-            self,
-            plane,
-            &key,
-            sink,
-            count_local,
+        let (plane, key, counted) = self.engine.filter_facts(filter).ok_or(Refusal::Closed)?;
+        let id = wz_capi_port::SessionApi::declare_matching_listener_in(
+            self, plane, &key, sink, counted,
         )?;
         if !self.engine.filter_holds_listener(filter, id) {
             // The filter went meanwhile: the listener goes too.
@@ -547,16 +543,20 @@ impl wz_capi_port::SessionApi for RouterState {
         keyexpr: &str,
         wire: &WireKey,
         _ask: Option<InterestAsk<'_>>,
-        count_local: bool,
+        destination: Locality,
         schema: Option<&[u8]>,
     ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
         // A node holds no write back: the router forwards by what the faces declared, and asks
         // nothing, so the filter takes no entity id. It keeps the key, which its entity is lent,
-        // what it counts, which its matching listeners read, and its entity's schema.
-        let count_local = count_local && crate::faces::counts_own(self.session_policy(), plane);
+        // what it counts, which its matching listeners read, and its entity's schema. The node's
+        // own entities count only where its snapshot has its own put or get reach them.
+        let counted = crate::faces::filter_counts(
+            destination.allows_local() && crate::faces::counts_own(self.session_policy(), plane),
+            destination.allows_remote(),
+        );
         Ok(self
             .engine
-            .filter_declared(keyexpr, wire.mapping_id, plane, count_local, schema))
+            .filter_declared(keyexpr, wire.mapping_id, plane, counted, schema))
     }
 
     // The record's box holds the words, which stay where they are while the record moves.
@@ -1424,12 +1424,6 @@ impl RouterState {
     }
 }
 
-// A client of the registry offers QoS in its handshake, and a node built without
-// `transport-qos` answers it with an unsupported capability and no link: a `wz-capi-core` test
-// build that leaves the feature out (the crate's default does) has no link to test over.
-#[cfg(all(test, feature = "transport-qos"))]
-mod port_tests;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1468,7 +1462,7 @@ mod tests {
         let wz_capi_port::Declared {
             id: filter,
             key: lent,
-        } = state.filter_declared(key, 0, FilterPlane::Subscribers, false, None);
+        } = state.filter_declared(key, 0, FilterPlane::Subscribers, Locality::Remote, None);
         assert_eq!(lent.own, None, "a node names every key whole");
         assert_ne!(
             lent.start,
@@ -1482,7 +1476,7 @@ mod tests {
                         &format!("demo/node/other/{at}"),
                         0,
                         FilterPlane::Subscribers,
-                        false,
+                        Locality::Remote,
                         None,
                     )
                     .id

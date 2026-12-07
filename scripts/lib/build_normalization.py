@@ -372,7 +372,7 @@ SHIP_TO = "_"
 #: user or package; every reader takes the roles from here.
 SHIP_ROLES = ("checkout", "artifacts", "workspace", "target", "cargo-home", "sysroot", "rustc")
 #: The role of the toolchain's virtual root `/rustc/<commit>`, under which its library sources keep
-#: their public names (`shipped_names.TOOLCHAIN_LIBRARY`).
+#: their public names (`shipped_names.toolchain_library`).
 SHIP_TOOLCHAIN_ROLE = "rustc"
 #: A name the rule gives a source file (`ship_name`), and a token it gives a broad prefix
 #: (`ship_role_token`): no role is twelve hex digits, so the two never meet.

@@ -22,12 +22,23 @@ pico-client-coop-scout 41
 pico-peer-coop 38
 pico-peer 70
 pico-default 111
+# The control of the extensions: the seconds the default read while it carried them, until a
+# shard's lines are read.
+pico-peer-all 111
 capic-client 54
 capic-client-small 52
 capic-scout 55
 capic-peer 33
 capic-router-node 107
 capic-default 161
+# The control of the extensions the default carried: the default's seconds while it had them.
+capic-default-ext 161
 capic-default-lean 93
+# The cooperative twins: their partners' seconds until a shard's lines are read.
+capic-client-coop 54
+capic-client-small-coop 52
+capic-scout-coop 55
+capic-peer-coop 33
+capic-default-lean-coop 93
 statement-pico-stated 11
 statement-capic-shm-arm 34

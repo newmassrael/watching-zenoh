@@ -40,9 +40,13 @@
 //! engine copies a remainder: the tokio engine's writer keeps its own offset.
 //!
 //! The remainder is the stream's send buffer, so the stream's room is the room left in it: a
-//! frame has room while the remainder leaves room for the largest frame within the bound, whether
-//! or not the program takes bytes this moment, as a socket is writable while its send buffer has
-//! room ([`AppLinkTable::poll_stream_room`](wz_session_core::app_link_table::AppLinkTable::poll_stream_room)).
+//! frame has room while the remainder leaves room for one frame of the link's within the bound,
+//! whether or not the program takes bytes this moment, as a socket is writable while its send
+//! buffer has room ([`AppLinkTable::poll_stream_room`](wz_session_core::app_link_table::AppLinkTable::poll_stream_room)).
+//! A frame is the most one frame of the session's negotiated batch takes, which the link tells
+//! the stream once the session is established ([`StreamSocket::set_send_low_water`]), and the
+//! largest a stream carries before; a sender that waits for room from outside the link's loop
+//! ([`AppWaits`]) waits for the same room.
 //! A message that may be dropped is dropped only once that room is gone for its wait, and a
 //! blocking one waits only then, as zenoh drops and waits only on a queue that is full.
 //!
@@ -105,10 +109,6 @@ use wz_session_core::transport_refusal::LinkOpenError;
 /// The longest an open waits for the program to report the link up, in milliseconds: the
 /// connect timeout of a zenoh-pico session, which this engine's dial is held to as a whole.
 const OPEN_WAIT_MS: u64 = 10_000;
-
-/// The most a stream link writes in one frame: a batch of the largest length its prefix states,
-/// with the prefix. A stream has room while what it holds for the program leaves room for one.
-const FRAME_MAX: usize = STREAM_RX_CAPACITY;
 
 /// Why a call on a link over the program's transport failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -545,6 +545,14 @@ struct Port {
 }
 
 impl Port {
+    /// Whether the listener is asked for a link once a wait found it ready
+    /// (`LinkListener::asked_when_ready`): a link the program accepted wakes the listener's
+    /// wait, while on a transport bound to a drive thread the program hands it in between steps,
+    /// where no wait sees it come, and the listener is asked at every step.
+    fn asked_when_ready(&self) -> bool {
+        !self.held.transport.waits_are_looks()
+    }
+
     /// A port whose listen waited until the program said it listens.
     fn listening(held: Held) -> Self {
         Self {
@@ -761,20 +769,18 @@ impl Held {
         )
     }
 
-    /// Wait up to `timeout_ms` for a stream's room for a frame ([`FRAME_MAX`]), offering what is
-    /// held on the way: `true` once the table answers that the remainder leaves room for one within
-    /// the link's bound, or the link has ended, which the send that follows reports.
+    /// Wait up to `timeout_ms` for a stream's room for a frame of its link's ([`until_room`]),
+    /// offering what is held on the way.
     fn wait_room(&self, timeout_ms: u64) -> bool {
-        let mut room = false;
-        let timeout_ms = looked(&self.transport, timeout_ms);
-        self.waits.wait_while(timeout_ms, |waker| {
-            let _ = self.flush();
-            room = self
-                .transport
-                .with(|table| table.poll_stream_room(self.handle, FRAME_MAX, waker));
-            !room
-        });
-        room
+        until_room(
+            &self.transport,
+            self.handle,
+            &self.waits,
+            timeout_ms,
+            || {
+                let _ = self.flush();
+            },
+        )
     }
 
     /// The error a call fails with on a link the program's transport no longer carries: the cause
@@ -829,6 +835,27 @@ fn until_writable(
         !writable
     });
     writable
+}
+
+/// Wait up to `timeout_ms` for room on `handle` for a frame of its link's, calling `offer` before
+/// each look: `true` once the table answers that what the link holds leaves room for one within
+/// its bound (`AppLinkTable::poll_stream_room`), a link that is not a stream once it is writable,
+/// or once the link has ended, which the send that follows reports.
+fn until_room(
+    transport: &AppTransport,
+    handle: LinkHandle,
+    waits: &wait::Waits,
+    timeout_ms: u64,
+    mut offer: impl FnMut(),
+) -> bool {
+    let mut room = false;
+    let timeout_ms = looked(transport, timeout_ms);
+    waits.wait_while(timeout_ms, |waker| {
+        offer();
+        room = transport.with(|table| table.poll_stream_room(handle, waker));
+        !room
+    });
+    room
 }
 
 /// The waits of the links of one program's transport ([`LinkWaits`]): the transport, and its one
@@ -910,11 +937,13 @@ impl LinkWaits for AppWaits {
         });
     }
 
+    // The room a sender outside the link's loop waits for is the room the link's own write asks
+    // for (`Held::wait_room`): a frame behind what the link holds, not an empty remainder.
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         let WaitOn::AppLink(handle) = on else {
             return true;
         };
-        until_writable(
+        until_room(
             &self.transport,
             handle,
             &self.wake,
@@ -995,6 +1024,15 @@ impl StreamSocket for AppStreamSocket {
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         let room = self.held.wait_room(timeout_us.div_ceil(1_000));
         (room, if room { 0 } else { timeout_us })
+    }
+
+    // The mark is kept in the link's row, beside the bound it is judged against, so a sender that
+    // waits for room from outside the link's loop (`AppWaits`) reads it too.
+    fn set_send_low_water(&self, bytes: usize) {
+        let handle = self.held.handle;
+        self.held
+            .transport
+            .with(|table| table.set_send_low_water(handle, bytes));
     }
 
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, AppLinkError> {
@@ -1717,8 +1755,9 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
     /// group of links given none has the transport's own buffer.
     group_rx: N::Groups,
     /// The port of each group the links joined, which a group on another's port is refused by:
-    /// the program tells no datagram's destination.
-    joined: JoinedPorts,
+    /// the program tells no datagram's destination. A place for each group a session joins at
+    /// most: one task cell each (`caps::MAX_TASKS`).
+    joined: JoinedPorts<{ wz_session_core::caps::MAX_TASKS }>,
     /// The place the links hold their sockets in.
     place: PhantomData<fn() -> P>,
 }
@@ -2146,6 +2185,10 @@ where
         Some(WaitOn::AppLink(self.port.held.handle))
     }
 
+    fn asked_when_ready(&self) -> bool {
+        self.port.asked_when_ready()
+    }
+
     fn opening(&self) -> PortOpen {
         self.port.opening()
     }
@@ -2184,6 +2227,10 @@ where
 
     fn input_wait(&self) -> Option<WaitOn> {
         self.listener.input_wait()
+    }
+
+    fn asked_when_ready(&self) -> bool {
+        self.listener.port.asked_when_ready()
     }
 
     fn opening(&self) -> PortOpen {
@@ -2469,7 +2516,7 @@ mod tests {
         let (script, over) = transport();
         *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
         let stream = AppStreamDial {
-            transport: session(&over, 2 * FRAME_MAX),
+            transport: session(&over, 2 * wz_session_core::app_link_table::STREAM_FRAME_MAX),
             waits: AppWaits::new(Arc::clone(&over)),
             open_bound: None,
         }
@@ -2491,6 +2538,55 @@ mod tests {
         let mut buf = [0u8; 4];
         assert_eq!(stream.try_read(&mut buf), Ok(None));
         assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdef");
+    }
+
+    /// A stream told the frame of its session's batch has room for one behind what it holds while
+    /// its bound leaves room for it, where the largest frame a stream carries finds none, and a
+    /// sender that waits for room from outside the link's loop finds the same room. The CONTROL
+    /// is the stream before it is told, under the same bound and with the same bytes held, which
+    /// has none either way. Turned red by a room asked for the largest frame after the link told
+    /// its own, or a wait from outside that asks for an empty remainder.
+    #[test]
+    fn a_stream_has_room_for_a_frame_of_the_batch_its_link_states() {
+        const BATCH: usize = 1024;
+        let (script, over) = transport();
+        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+        let waits = AppWaits::new(Arc::clone(&over));
+        let stream = AppStreamDial {
+            transport: session(&over, 4 * BATCH),
+            waits: waits.clone(),
+            open_bound: None,
+        }
+        .dial(PEER)
+        .unwrap();
+        let outside = WaitOn::AppLink(stream.held.handle);
+        assert_eq!(stream.write(&[0x5a; BATCH]), Ok(BATCH), "held, not failed");
+        assert_eq!(
+            stream.wait_writable(0),
+            (false, 0),
+            "CONTROL: no room behind what is held for the largest frame"
+        );
+        assert!(!waits.wait_room(outside, 0), "CONTROL: nor from outside");
+        stream.set_send_low_water(BATCH);
+        assert_eq!(
+            stream.wait_writable(0),
+            (true, 0),
+            "room for a frame of the batch"
+        );
+        assert!(waits.wait_room(outside, 0), "and from outside");
+        assert_eq!(stream.write(&[0x5a; 2 * BATCH]), Ok(2 * BATCH));
+        assert_eq!(
+            stream.wait_writable(0),
+            (true, 0),
+            "three held, room for the fourth"
+        );
+        assert_eq!(stream.write(&[0x5a; 1]), Ok(1));
+        assert_eq!(
+            stream.wait_writable(0),
+            (false, 0),
+            "no room for a whole frame more"
+        );
+        assert!(!waits.wait_room(outside, 0), "nor from outside");
     }
 
     /// A write past the room the link's bound leaves takes what fits and no more, and the link
@@ -3195,6 +3291,36 @@ mod tests {
         // A listener the program closed is broken for good, and the engine lets it go.
         transport.event(listening, ProgramEvent::Closed).unwrap();
         assert!(matches!(listener.accept(), Err(LinkOpenError::Unsupported)));
+    }
+
+    /// A listener of the program's, of either kind, is asked for a link once a wait found the
+    /// program's accept, which wakes the wait; on a transport bound to a drive thread, whose
+    /// program hands its accepts in between steps where no wait sees them, it is asked at every
+    /// step. Turned red by a listener that answers either way for both
+    /// (`Port::asked_when_ready`).
+    #[test]
+    fn a_listener_is_asked_when_ready_unless_its_transport_is_bound_to_a_drive_thread() {
+        let (_script, transport) = bindable();
+        let links = AppLinks::new(session(&transport, 64));
+        let stream = links.open_listener(Locator::tcp(PEER)).expect("listening");
+        let datagram = links
+            .open_listener(Locator::udp(PEER))
+            .expect("a udp/ listen is carried");
+        assert!(
+            stream.asked_when_ready(),
+            "a stream listener, its accept waited for"
+        );
+        assert!(datagram.asked_when_ready(), "a datagram listener, likewise");
+        let word = transport.bind_drive().expect("the test's thread binds");
+        assert!(
+            !stream.asked_when_ready(),
+            "a bound transport's stream listener is asked at every step"
+        );
+        assert!(
+            !datagram.asked_when_ready(),
+            "and so is its datagram listener"
+        );
+        transport.release_drive(word);
     }
 
     #[test]

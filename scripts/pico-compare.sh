@@ -69,18 +69,24 @@
 #                                             PICO_CMP_STEPS and PICO_CMP_FAN_IN say otherwise its boots run the round
 #                                             trip and three fan-ins (1:0,4:0,4:1: publishers and microseconds of work
 #                                             in the subscriber's callback), the cells of an engine swap
-#                                             (deploy/engine_swap_perf.json)
+#                                             (deploy/engine_swap_perf.json), which the run writes as the
+#                                             table holds them (swap-cells.json, printed;
+#                                             engine_swap_perf_gate.py --fill puts them in)
 #   scripts/pico-compare.sh fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs]
 #                                             several publishers of large samples to one subscriber (defaults 4
 #                                             rounds of each arm, 3 publishers of 4,000,000 bytes at 20 Hz for 10 s,
 #                                             congestion control block): one program (conformance/host-bench/
-#                                             wz_fanin.rs) built over upstream's zenoh and with the family patched in,
-#                                             as `parity rust` builds upstream's examples, run by
+#                                             wz_fanin.rs) built over upstream's zenoh (arm P), with the family patched
+#                                             in on the tokio engine (W) and on the cooperative one (C), as `parity
+#                                             rust` builds upstream's examples, for the arms [pairs] names, run by
 #                                             scripts/host-bench/fanin.py in rounds that alternate the arms over TCP
 #                                             loopback; a round is a DEFECT of its arm when a sample arrives corrupt,
 #                                             duplicated, reordered or foreign, or, under block, does not arrive.
 #                                             Left under target/pico-compare/fanin-runs/host-<time>/ (report.txt,
-#                                             rounds.jsonl, record.txt); exit 0 clean, 1 a defect, 2 not run
+#                                             rounds.jsonl, record.txt); exit 0 clean, 1 a defect, 2 not run. Pairs
+#                                             WW,CC are the engine pair: the run also writes rows.json and the cells
+#                                             of the Rust API's engine swap (swap-cells.json, printed;
+#                                             engine_swap_perf_gate.py --fill puts them in)
 #   scripts/pico-compare.sh perf [reps] [sizes]
 #                                             the performance matrix of the pico ABI (docs/pico-perf-matrix.md):
 #                                             round trip p50/p90/p99, throughput in messages and bytes a second,
@@ -2666,39 +2672,20 @@ wz_cargo_args_$variant=-p wz-capi-c $words"
 # zenoh: upstream's examples package of the pinned tree, generated twice (z8_upstream_suite.py examples): `stock`
 # over upstream's zenoh from the registry, `wz` with the family patched in and wz-capi-core given the preset's
 # features. One manifest but for that, upstream's release profile and Cargo.lock, the repository's compiler.
-# parity_build_rust <dir> [program...]: the programs built, PARITY_PROGRAMS when none is named (`fanin` names
-# its own, which the package holds beside upstream's).
+# parity_build_rust <dir> [program...]: the programs built for arms P and W (parity_build_rust_arm), PARITY_PROGRAMS
+# when none is named.
 parity_build_rust() {
-    local dir="$1" args env_lines feats arm variant pkg example programs=() wanted=() build_env=() arm_env=()
+    local dir="$1" args env_lines feats arm wanted=() build_env=()
     shift
     wanted=("$@")
     [ "${#wanted[@]}" -gt 0 ] || wanted=("${PARITY_PROGRAMS[@]}")
+    # Read here for the record of the build; each arm reads what it is built with itself.
     args="$(parity_preset_args zenoh)" || exit 2
     env_lines="$(parity_preset_env zenoh)" || exit 2
     [ -z "$env_lines" ] || mapfile -t build_env <<<"$env_lines"
     feats="$(sed -n 's/.*--features \([^ ]*\).*/\1/p' <<<"$args")"
-    for example in "${wanted[@]}"; do
-        programs+=(--example "$example")
-    done
-    for arm in stock wz; do
-        variant=P
-        arm_env=()
-        if [ "$arm" = wz ]; then
-            variant=W
-            arm_env=("${build_env[@]}")
-        fi
-        pkg="$(python3 -I scripts/lib/z8_upstream_suite.py examples --arm "$arm" --core-features "$feats" 2>"$dir/generate-$arm.log")" \
-            || parity_fail "the $arm examples package was not generated (see $dir/generate-$arm.log)"
-        # The package's directory is the last line printed (a first clone of the tree may print before it).
-        pkg="${pkg##*$'\n'}"
-        [ -f "$pkg/Cargo.toml" ] || parity_fail "the $arm examples package is not at '$pkg'"
-        (cd "$pkg" && env "${arm_env[@]}" cargo build --release --target-dir "$pkg/target" "${programs[@]}") \
-            >"$dir/build-rust-$arm.log" 2>&1 \
-            || parity_fail_log "$dir/build-rust-$arm.log" "the $arm examples did not build (see $dir/build-rust-$arm.log)"
-        for example in "${wanted[@]}"; do
-            cp "$pkg/target/release/examples/$example" "$dir/bin/${example}_$variant" \
-                || parity_fail "$example of the $arm arm did not copy"
-        done
+    for arm in P W; do
+        parity_build_rust_arm "$dir" "$arm" "${wanted[@]}"
     done
     PARITY_REFERENCE="zenoh-$(sed -n 's/^UPSTREAM_VERSION = "\([^"]*\)".*/\1/p' scripts/lib/upstream_feature_census.py)"
     PARITY_IMAGE="wz-zenoh_defconfig"
@@ -2707,6 +2694,46 @@ parity_build_rust() {
     PARITY_NOTES="original=upstream's examples package over zenoh from the registry; size cells read z_put
 wz_cargo_args=wz-capi-core features $feats (from: $args), unified with what the family's crates select
 wz_build_env=${build_env[*]}"
+}
+
+# parity_build_rust_arm <dir> <arm> <program...>: one arm of the examples package built and its programs copied to
+# <dir>/bin/<program>_<arm>. P is `stock`, upstream's zenoh; W is `wz`, the family patched in on its default engine,
+# with wz-capi-core given the preset's features; C is the family on the cooperative engine (`--engine coop`: the
+# family's default with `engine-coop` in place of `engine-tokio`), which names no crate of the tokio engine. W and C
+# are built under the preset's limits and policies alike, so the two differ by the engine alone.
+parity_build_rust_arm() {
+    local dir="$1" variant="$2" args env_lines feats name pkg example programs=() build_env=() generate=()
+    shift 2
+    case "$variant" in
+        P) name=stock; generate=(--arm stock) ;;
+        W) name=wz; generate=(--arm wz) ;;
+        C) name=coop; generate=(--arm wz --engine coop) ;;
+        *) parity_fail "no examples arm $variant (P, W or C)" ;;
+    esac
+    if [ "$variant" != P ]; then
+        env_lines="$(parity_preset_env zenoh)" || exit 2
+        [ -z "$env_lines" ] || mapfile -t build_env <<<"$env_lines"
+    fi
+    if [ "$variant" = W ]; then
+        args="$(parity_preset_args zenoh)" || exit 2
+        feats="$(sed -n 's/.*--features \([^ ]*\).*/\1/p' <<<"$args")"
+        generate+=(--core-features "$feats")
+    fi
+    for example in "$@"; do
+        programs+=(--example "$example")
+    done
+    pkg="$(python3 -I scripts/lib/z8_upstream_suite.py examples "${generate[@]}" 2>"$dir/generate-$name.log")" \
+        || parity_fail "the $name examples package was not generated (see $dir/generate-$name.log)"
+    # The package's directory is the last line printed (a first clone of the tree may print before it).
+    pkg="${pkg##*$'\n'}"
+    [ -f "$pkg/Cargo.toml" ] || parity_fail "the $name examples package is not at '$pkg'"
+    (cd "$pkg" && env "${build_env[@]}" cargo build --release --target-dir "$pkg/target" "${programs[@]}") \
+        >"$dir/build-rust-$name.log" 2>&1 \
+        || parity_fail_log "$dir/build-rust-$name.log" "the $name examples did not build (see $dir/build-rust-$name.log)"
+    for example in "$@"; do
+        cp "$pkg/target/release/examples/$example" "$dir/bin/${example}_$variant" \
+            || parity_fail "$example of the $name arm did not copy"
+    done
 }
 
 # parity_build_arms <dir> <family>: the family's arms built afresh into <dir>, with the heap shim and the launcher.
@@ -2779,7 +2806,18 @@ parity() {
     python3 -I "$root/scripts/lib/kit_compare.py" --run "$run" --ref "$PARITY_REFERENCE" --format rows >"$run/rows.json" \
         || parity_fail "the rows of $run could not be written"
     cat "$run/record.txt" "$run/verdict.txt"
-    echo "pico-compare: parity run $run (verdict.txt, rows.json, record.txt)"
+    local outputs="verdict.txt, rows.json, record.txt"
+    # The engine pair's run writes the swap cells it reads as the swap table holds them, printed here
+    # so that the log carries them: `engine_swap_perf_gate.py --fill` of that file puts them in the
+    # table, with no figure copied by hand.
+    if [ "$family" = c-engines ]; then
+        python3 -I "$root/scripts/lib/engine_swap_perf_gate.py" --cells-of-run "$run" >"$run/swap-cells.json" \
+            || parity_fail "the swap cells of $run could not be written"
+        echo "pico-compare: the swap cells of $run (engine_swap_perf_gate.py --fill <this>):"
+        cat "$run/swap-cells.json"
+        outputs+=", swap-cells.json"
+    fi
+    echo "pico-compare: parity run $run ($outputs)"
     return "$rc"
 }
 
@@ -3068,28 +3106,48 @@ batch_build_arms() {
 
 # ── fanin: several publishers of large samples to one subscriber ──────────────────────────────────────────────
 #
-# fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs]: wz_fanin built for both arms of the Rust
-# family (parity_build_rust), then scripts/host-bench/fanin.py over TCP loopback on this host. With
-# PICO_CMP_NO_BUILD=1 the programs a previous fanin built are run again.
+# fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs]: wz_fanin built for each arm the pairs name
+# (parity_build_rust_arm: P upstream's zenoh, W the family on the tokio engine, C the family on the cooperative one),
+# then scripts/host-bench/fanin.py over TCP loopback on this host. Pairs that hold WW and CC are the engine pair:
+# the run reads the cells of the Rust API's engine swap (deploy/engine_swap_perf.json) and writes them as the table
+# holds them (swap-cells.json). With PICO_CMP_NO_BUILD=1 the programs a previous fanin built are run again.
 fanin_build() {
-    local dir="$1"
+    local dir="$1" arm
+    shift
     rm -rf "$dir"
     mkdir -p "$dir/bin"
     bash scripts/provision-kconfiglib.sh >"$dir/build-kconfiglib.log" 2>&1 \
         || parity_fail "kconfiglib did not install (see $dir/build-kconfiglib.log)"
-    parity_build_rust "$dir" wz_fanin
+    for arm in "$@"; do
+        parity_build_rust_arm "$dir" "$arm" wz_fanin
+    done
+}
+
+# fanin_arms <pairs>: the arms the comma-separated pairs name, in the order P W C.
+fanin_arms() {
+    local arm
+    for arm in P W C; do
+        [[ "$1" != *"$arm"* ]] || printf '%s\n' "$arm"
+    done
 }
 
 fanin() {
     local rounds="${1:-4}" pubs="${2:-3}" size="${3:-4000000}" hz="${4:-20}" seconds="${5:-10}" cc="${6:-block}"
     local pairs="${7:-PP,WW}"
-    local dir="$out/fanin" run rc
+    local dir="$out/fanin" run rc arm family=fanin arms=()
+    mapfile -t arms < <(fanin_arms "$pairs")
+    [[ ",$pairs," != *,WW,* || ",$pairs," != *,CC,* ]] || family=fanin-engines
     if [ "${PICO_CMP_NO_BUILD:-0}" = 1 ]; then
-        [ -x "$dir/bin/wz_fanin_P" ] && [ -x "$dir/bin/wz_fanin_W" ] \
-            || parity_fail "PICO_CMP_NO_BUILD=1 and no wz_fanin of an earlier fanin under $dir/bin"
+        for arm in "${arms[@]}"; do
+            [ -x "$dir/bin/wz_fanin_$arm" ] \
+                || parity_fail "PICO_CMP_NO_BUILD=1 and no wz_fanin_$arm of an earlier fanin under $dir/bin"
+        done
         PARITY_REFERENCE="(not rebuilt)" PARITY_IMAGE="(not rebuilt)" PARITY_NOTES="programs of an earlier fanin build"
     else
-        bench_build_locked fanin_build "$dir"
+        bench_build_locked fanin_build "$dir" "${arms[@]}"
+        PARITY_REFERENCE="zenoh-$(sed -n 's/^UPSTREAM_VERSION = "\([^"]*\)".*/\1/p' scripts/lib/upstream_feature_census.py)"
+        PARITY_IMAGE="wz-zenoh_defconfig"
+        PARITY_NOTES="arms=${arms[*]}: P upstream's zenoh, W the family on the tokio engine, C the family on the cooperative engine"
     fi
     run="$(bench_run_dir fanin)"
     python3 -I "$root/scripts/host-bench/fanin.py" --bin-dir "$dir/bin" --run "$run" --rounds "$rounds" \
@@ -3097,6 +3155,8 @@ fanin() {
     rc=$?
     [ -d "$run" ] || parity_fail "the rounds did not start (fanin.py exit $rc)"
     {
+        echo "run=${run##*/}"
+        echo "family=$family"
         echo "tree=$(git rev-parse HEAD)"
         echo "host=$(hostname)"
         echo "kernel=$(uname -r)"
@@ -3108,7 +3168,17 @@ fanin() {
         echo "$PARITY_NOTES"
         echo "fanin_exit=$rc"
     } >"$run/record.txt"
-    echo "pico-compare: fanin run $run (report.txt, rounds.jsonl, record.txt)"
+    local outputs="report.txt, rounds.jsonl, record.txt"
+    # The engine pair's run writes the swap cells it reads as the swap table holds them, printed so that the log
+    # carries them, as parity's c-engines does.
+    if [ "$family" = fanin-engines ]; then
+        python3 -I "$root/scripts/lib/engine_swap_perf_gate.py" --cells-of-run "$run" >"$run/swap-cells.json" \
+            || parity_fail "the swap cells of $run could not be written"
+        echo "pico-compare: the swap cells of $run (engine_swap_perf_gate.py --fill <this>):"
+        cat "$run/swap-cells.json"
+        outputs+=", rows.json, swap-cells.json"
+    fi
+    echo "pico-compare: fanin run $run ($outputs)"
     return "$rc"
 }
 

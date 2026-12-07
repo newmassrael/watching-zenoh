@@ -25,135 +25,24 @@
 # decision 2026-12-05). That is the intended coupling: a host that does not run
 # wz is a red, not a note.
 #
-# Triggers. A push to main that touches what the leg builds or the gate that
-# declares it, and a manual dispatch for a narrowed or repeated run. "What the
-# leg builds" is the dependency closure of its crates, not only the crates it is
-# about: `scripts/lib/platform_trigger_paths_gate.py` derives that closure and
-# fails when a crate in it has no path here.
+# Triggers. A nightly schedule over the whole tree, and a manual dispatch for a
+# narrowed or repeated run (see `on:` below). Until 2026-12-07 a push to main that
+# touched what the leg builds started it, under a path list
+# `scripts/lib/platform_trigger_paths_gate.py` derived from the leg's dependency
+# closure; a scheduled run builds the whole tree, so that gate now holds only that
+# the workflow keeps its schedule.
 
 name: Platform
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/platform.yml"
-      - "scripts/lib/platform_surface_matrix.py"
-      - "scripts/lib/upstream_link_axis_gate.py"
-      - "scripts/pico-c-program.sh"
-      - "scripts/lib/rust-toolchain-pinned.sh"
-      # The router's pin: the release record the router steps read its channel from, and its reader.
-      - "scripts/lib/upstream_releases.json"
-      - "scripts/lib/upstream_release_distance.py"
-      # What the Windows package of the pico library is made from beyond the crates below: its
-      # packager and the steps that run it, the preset and the configuration reader that resolve its
-      # features, the header tree and licences it copies, and the schemas it ships.
-      - ".github/actions/pico-windows-package/**"
-      - "scripts/lib/pico_windows_package.py"
-      # The ship rule every crate of the library is compiled with and the check of what it ships.
-      - "scripts/lib/build_normalization.py"
-      - "scripts/lib/shipped_names.py"
-      # The pinning repository whose package the pinned-library job builds under its own name.
-      - "examples/pinned-library/**"
-      # zenoh-pico's own programs run on the package (`pico-upstream-windows`): the runner, the
-      # units it links beside them, which live under crates/wz-capi-pico below, and the integration
-      # lane's file it reads the client test's replacements from.
-      - "scripts/lib/pico_upstream_programs.py"
-      - "crates/wz-integration-tests/tests/it/files/pico_upstream_api_tests_on_wz.rs"
-      # The ceiling the nostd rows hold the release DLL to: its table, the rule of a row, the
-      # verdict it imports, and the script that builds zenoh-pico for the reading.
-      - "deploy/pico_host_ceiling.json"
-      - "scripts/lib/pico_host_ceiling.py"
-      - "scripts/lib/kit_compare.py"
-      - "scripts/host-bench/windows/size_ceiling.ps1"
-      - "scripts/lib/wz_config.py"
-      - "scripts/lib/upstream_switch_map.py"
-      - "scripts/requirements-kconfig.txt"
-      # The one preparation of that interpreter, which every job reaching the reader uses.
-      - ".github/actions/kconfig-interpreter/**"
-      - "scripts/provision-kconfiglib.sh"
-      - "configs/**"
-      - "deploy/Kconfig*"
-      - "deploy/wz-config.toml"
-      - "deploy/wz-config.schema.json"
-      - "deploy/message-catalog.schema.json"
-      - "vendor/zenoh-pico"
-      - "LICENSE"
-      - "LICENSE-COMMERCIAL.md"
-      - "crates/wz-runtime-tokio/**"
-      - "crates/wz-session-core/**"
-      - "crates/wz-auth/**"
-      - "crates/wz-storage/**"
-      - "crates/wz-admin/**"
-      - "crates/wz-integration-tests/**"
-      - "crates/wz-capi-core/**"
-      - "crates/wz-capi-port/**"
-      - "crates/wz-platform/**"
-      - "crates/wz-capi-coop/**"
-      - "crates/wz-session-mcu/**"
-      - "crates/wz-command-seal/**"
-      - "crates/wz-runtime-coop/**"
-      - "crates/wz-runtime-posix/**"
-      - "crates/wz-capi-pico/**"
-      - "crates/wz-capi-c/**"
-      - "crates/zenoh-pico-sys/**"
-      - "crates/wz-host-interop-tests/**"
-      - "crates/wz/**"
-      - "crates/wz-access-control/**"
-      - "crates/wz-capi-dissect/**"
-      - "crates/wz-capi-replay/**"
-      - "crates/wz-replay/**"
-      - "crates/wz-analyze/**"
-      - "crates/wz-packet-socket/**"
-      - "crates/wz-host-net/**"
-      - "crates/wz-link-cause/**"
-      - "crates/wz-tls-pem/**"
-      - "crates/wz-tls-rustls/**"
-      - "crates/wz-ext-pubsub/**"
-      - "crates/wz-node-time/**"
-      - "crates/wz-workload/**"
-      - "crates/wz-tls-record/**"
-      - "crates/wz-capture/**"
-      - "crates/wz-app-frame/**"
-      - "crates/wz-app-schema/**"
-      - "crates/wz-cdylib-build/**"
-      - "crates/wz-abi-stamp/**"
-      - "crates/wz-conformance-build/**"
-      # The patched copies of three crates.io packages the lane builds (THIRD_PARTY.md): a change to
-      # one is a change to what the macOS and Windows legs compile.
-      - "third-party/quinn-udp/**"
-      - "third-party/ring/**"
-      - "third-party/socket2/**"
-      - "crates/wz-codecs/**"
-      - "crates/wz-codecs-test-support/**"
-      - "crates/wz-codegen-build/**"
-      - "crates/wz-mesh-client/**"
-      - "crates/wz-packet-fixtures/**"
-      - "crates/wz-rest/**"
-      - "crates/wz-routing-graph/**"
-      - "crates/wz-router-core/**"
-      - "crates/wz-runtime-core/**"
-      - "crates/wz-heap/**"
-      - "crates/wz-runtime-tokio-test-support/**"
-      - "crates/wz-session-core-test-support/**"
-      - "crates/wz-session-wire-fixtures/**"
-      - "crates/wz-statechart-bridge/**"
-      - "crates/wz-switchboard-schema/**"
-      - "vendor/sce"
-      - "crates/Cargo.toml"
-      - "crates/Cargo.lock"
-      # The pico library without `std` (`os-host`): its host's locks, threads and clocks, and
-      # the configuration its profile is built with.
-      - "crates/wz-host-sync/**"
-      - "crates/wz-zenoh-buffers/**"
-      - "crates/wz-zenoh-collections/**"
-      - "crates/wz-zenoh-core/**"
-      - "crates/wz-zenoh-keyexpr/**"
-      - "crates/wz-zenoh-result/**"
-      - "crates/wz-zenoh-runtime/**"
-      - "crates/wz-zenoh-shm/**"
-      - "crates/.cargo/capi-nostd.toml"
-      - "rust-toolchain.toml"
+  # Once a night over the whole tree, and a manual dispatch for a narrowed or repeated run.
+  # A push to main may hold about six of the account's twenty concurrent jobs
+  # (docs/verdicts-in-the-fleet.md, "One push in six slots") and a run of this workflow is
+  # 23 jobs, so the hosts this tree's machines cannot run are judged once a day, at 02:43 UTC,
+  # off the hour every schedule asks for and apart from nightly.yml's 00:13 run. A red is printed
+  # on the push runs that follow it by ci.yml's `nightly-verdict` job.
+  schedule:
+    - cron: "43 2 * * *"
   workflow_dispatch:
     inputs:
       host:
@@ -168,9 +57,17 @@ on:
 
 # Latest-only and never cancelling a run in flight, the policy `ci.yml` records
 # (owner decision, 2026-10-01): a waiting run is replaced by the newest, a
-# running one is left to finish and be read.
+# running one is left to finish and be read. The group is one per event, as
+# ci.yml's is: a waiting run is replaced only by a newer run of its own kind, so
+# a manual dispatch never takes the place of the night's run, nor the night's of
+# a dispatch. On 2026-12-06, when a push still started this workflow, 82 of its
+# 88 runs ended `cancelled` and every one of them had run no job: a waiting run
+# replaced by a newer push. The six that started all finished; a run in flight
+# was never cancelled, but a push lands more often than this workflow ends. A push
+# starts no run of it now; the one Windows question a push asks, whether the
+# pico DLL builds and passes its test, is ci.yml's `pico-dll-windows`.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
 
 permissions:
@@ -963,8 +860,8 @@ jobs:
       # doors (zext_transport_*, zext.h), over a stream pair with injected partial
       # sends and would-blocks, a datagram pair and a two-member group, each carrying a
       # put and a query. It is the Windows DLL's evidence that a host program can hand the
-      # library its own network stack. The cdylib is built with the app-transport
-      # capability for it, which the script takes as its third argument. A GATE since two
+      # library its own network stack. The cdylib is the default build with the
+      # app-transport capability over it, which the script takes as its third argument. A GATE since two
       # consecutive hosted runs read it green on both hosts (Platform runs 44891883427
       # and 44895098014, from the job logs); a red here now fails the run: a session over
       # a transport the program supplies no longer carries a put or a query on a host it
@@ -973,7 +870,7 @@ jobs:
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
         timeout-minutes: 25
         shell: bash
-        run: bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_app_transport.c "a pico C program over a transport it supplies" app-transport
+        run: bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_app_transport.c "a pico C program over a transport it supplies" default,app-transport
 
   # The pico C ABI on the cooperative engine, the single-threaded arm: the program drives its
   # session with `zp_read`, `zp_send_keep_alive` and `zp_spin_once` from its own loop, and every
@@ -1001,7 +898,8 @@ jobs:
   capi-coop:
     name: C ABI cooperative engine (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    # The sum of its steps' bounds, since each step runs after a red one before it.
+    timeout-minutes: 210
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -1089,9 +987,9 @@ jobs:
           [ "$host" = PASS ] || overall=FAIL
           # The library without `std` stands on these: the host's lock, condition variable, parker,
           # threads and clocks (`wz-host-sync`: pthreads, or Win32 on Windows), and its global
-          # allocator (`src/os/no_std_host.rs`: the C library's heap, or the process heap on
-          # Windows), whose tests are compiled in every test build of the library. A filter that
-          # runs no test is not a pass, so the allocator's count is read from the harness's line.
+          # allocator (`wz-cdylib-runtime`: the C library's heap, or the process heap on
+          # Windows), beside the report its panic handler writes. A run of no test is not a pass,
+          # so the count is read from the harness's line.
           # Its `std` build is the lock every C ABI crate holds with `std` (`std`'s where it lies in
           # its own bytes, the in-place one on macOS), whose tests count what a first take
           # allocates and read a panicked holder's lock as poisoned.
@@ -1102,12 +1000,12 @@ jobs:
           [ "$sync" = PASS ] || overall=FAIL
           heap=FAIL
           heap_log="$(mktemp)"
-          if (cd crates && cargo test -p wz-capi-pico --lib os::no_std_host::) > "$heap_log" 2>&1 \
+          if (cd crates && cargo test -p wz-cdylib-runtime --lib) > "$heap_log" 2>&1 \
               && grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$heap_log"; then
             heap=PASS
           fi
           cat "$heap_log"
-          verdict "the global allocator of the library without std (os::no_std_host):" "$heap"
+          verdict "the global allocator of the library without std (wz-cdylib-runtime):" "$heap"
           [ "$heap" = PASS ] || overall=FAIL
           for features in os-host os-host,app-transport; do
             built=FAIL
@@ -1116,6 +1014,39 @@ jobs:
             [ "$built" = PASS ] || overall=FAIL
           done
           [ "$overall" = PASS ]
+
+      # `serial/` and `unixpipe/` of `wz-capi-c` on the cooperative engine (`os-host`), on each
+      # host `wz-runtime-posix` opens them on: a pseudo-terminal and a pair of named FIFOs on Linux
+      # and macOS, and on Windows a COM port the runner does not have, which the build refuses as a
+      # line that did not open and not as a scheme its links do not carry. A filter that runs no
+      # test is not a pass, so each host's count of tests is read from the harness's line.
+      - name: the C library's serial and unixpipe links on the cooperative engine (observed)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
+        timeout-minutes: 30
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            features=os-host,peer,transport_serial
+            expected=1
+            set -- a_serial_listener_on_a_port_the_host_has_not_is_refused_as_a_line
+          else
+            features=os-host,peer,transport_serial,transport_unixpipe
+            expected=2
+            set -- a_serial_listener_opens_on_a_tty_and_refuses_what_is_none \
+              a_client_reaches_a_peer_over_unixpipe
+          fi
+          links=FAIL
+          links_log="$(mktemp)"
+          if (cd crates && cargo test -p wz-capi-c --no-default-features --features "$features" \
+              --lib -- "$@") > "$links_log" 2>&1 \
+              && grep -Eq "test result: ok\. $expected passed" "$links_log"; then
+            links=PASS
+          fi
+          cat "$links_log"
+          echo "capi-coop on ${RUNNER_OS}: wz-capi-c links ($features): $links"
+          echo "capi-coop on ${RUNNER_OS}: wz-capi-c links ($features): $links" >> "$GITHUB_STEP_SUMMARY"
+          [ "$links" = PASS ]
 
       - name: the cooperative engine's teardown over tcp (observed)
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
@@ -1221,6 +1152,39 @@ jobs:
             verdict "PASS (ran=$ran in $targets targets)"
           else
             verdict "FAIL (rc=$rc, ran=$ran in $targets targets, it ran: $merged)"
+            exit 1
+          fi
+
+      # zenoh-c's shared-memory arm (`zenoh-c-shared-memory`) on the cooperative engine, on Windows
+      # alone, beside the `capi` job's arm on the tokio engine: the library moves onto this engine,
+      # and its segments must map on Windows before it does (docs/design/tokio-engine-exit.md, 5.2
+      # and A7). The segment is the named file mapping `wz-shm-host` makes through `zenoh-shm`, as
+      # on the tokio engine; on Linux the row table runs the sessions' shared-memory tests
+      # (scripts/lib/nondefault_test_legs.toml). `peer`: its sessions listen. A pass needs the
+      # library's tests to have run and among them its shared-memory ones (`shm::` and the
+      # sessions' `shared_memory` tests), so a feature set that compiled them out is no pass.
+      - name: the zenoh-c library's shared memory on the cooperative engine (observed)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' && runner.os == 'Windows' }}
+        timeout-minutes: 30
+        continue-on-error: true
+        shell: bash
+        run: |
+          # One verdict line: the library's tests ran, its shared-memory ones among them.
+          verdict() {
+            echo "capi-coop on ${RUNNER_OS}: zenoh-c's shared memory on the cooperative engine: $1"
+            echo "capi-coop on ${RUNNER_OS}: zenoh-c's shared memory on the cooperative engine: $1" >> "$GITHUB_STEP_SUMMARY"
+          }
+          log="$(mktemp)"
+          rc=0
+          (cd crates && cargo test -p wz-capi-c --no-default-features \
+            --features os-host,peer,zenoh-c-shared-memory --lib) > "$log" 2>&1 || rc=$?
+          cat "$log"
+          ran="$(sed -n 's/^test result: [a-zA-Z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$log" | awk '{ s += $1 } END { print s + 0 }')"
+          shm_ran="$(grep -Ec '^test (shm::[^ ]*|[^ ]*shared_memory[^ ]*) \.\.\. ok$' "$log" || true)"
+          if [ "$rc" = 0 ] && [ "$ran" -gt 0 ] && [ "$shm_ran" -gt 0 ]; then
+            verdict "PASS (ran=$ran, shared memory ran=$shm_ran)"
+          else
+            verdict "FAIL (rc=$rc, ran=$ran, shared memory ran=$shm_ran)"
             exit 1
           fi
 
@@ -1458,6 +1422,15 @@ jobs:
         shell: bash
         run: bash scripts/pico-c-program.sh crates/wz-capi-pico/examples/c/redial.c "example of a client that dials its lost link again" "$WZ_EXAMPLE_FEATURES"
 
+      # Observed, as every new program of this job starts, until two consecutive hosted runs read
+      # it green on both hosts.
+      - name: example, a session configured from one file (observed)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
+        timeout-minutes: 15
+        continue-on-error: true
+        shell: bash
+        run: bash scripts/pico-c-program.sh crates/wz-capi-pico/examples/c/config_file.c "example of a session configured from one file" "$WZ_EXAMPLE_FEATURES"
+
       # The platform exports the periodic task stands on (its timer, lock, task and event
       # wait), on the Linux row too, which the `capi` job does not run.
       - name: every platform export (gated)
@@ -1674,6 +1647,7 @@ jobs:
       # switch of zenoh-pico's on (the judge holds it). It runs whatever the step above found, so a red release row still
       # reads the rows that say where the bytes are; a reading the step above did not leave fails it.
       - name: the release DLL's twin and each door and behaviour over it, held to their ceiling rows (gated)
+        id: size-features
         if: ${{ !cancelled() && steps.package.outcome == 'success' && matrix.form == 'single' }}
         shell: bash
         env:
@@ -1682,23 +1656,35 @@ jobs:
           work="$(cygpath -u "$RUNNER_TEMP")/pico-size-$WZ_PACKAGE_ARCH"
           python scripts/lib/pico_windows_package.py --size-features "$(cygpath -w "$work/reading")"
 
+      # The DLL and the PDB of each library a red row of the step above reads, which it keeps beside
+      # its reading and no other step builds again, so the row is read function by function from this
+      # run with the two `size_ledger_gate.py --explain --dll` runs the step printed under it.
+      - name: Upload the libraries the red ceiling rows read
+        if: ${{ !cancelled() && steps.size-features.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-size-libraries-${{ matrix.arch }}
+          path: ${{ runner.temp }}/pico-size-${{ matrix.arch }}/reading/libraries
+          if-no-files-found: warn
+          retention-days: 7
+
   # The Windows packages of the release's second library, zenoh-pico's single-threaded arm
   # (`host-peer-ext-admin-st`, pico_windows_package.py RELEASE_PROFILES), one per width, built and tested
   # by the action `package-windows` runs, as the release workflow's `windows-packages` builds them: the
   # zip extracted and held to its manifest and to its one threading arm (its build statement, its
   # config.h and the door of that arm its library exports), the layout pins compiled against its
   # headers, and its example, a program of one session per process, run as two processes, and the
-  # check program, for both builds. Observed, as each new package has started: the job is
-  # `continue-on-error` until two consecutive hosted runs read both rows green, and then a red fails
-  # the run as `package-windows` does (the release workflow's rows already fail the release on
-  # one). It reads no size: the ceiling's rows hold the
-  # multi-threaded release DLL, and the single-threaded library's rows are not declared yet
-  # (docs/release-proof-pico-windows.md W04). No Rust cache, as for `package-windows`.
+  # check program, for both builds. A gate, as `package-windows` is: a red row fails the run. It was
+  # observed while new, and read green on both rows on the three Platform runs on main after the link
+  # of the library without the C runtime resolved a float's remainder again (47725216179,
+  # 47735287512 and 47740171324, 2026-12-07), each row in 8 to 10 minutes. It reads no size: the
+  # ceiling's rows hold the multi-threaded release DLL, and the single-threaded library's rows are
+  # not declared yet (docs/release-proof-pico-windows.md W04). No Rust cache, as for
+  # `package-windows`.
   package-windows-single-thread:
     name: pico library package ${{ matrix.arch }} single single-thread (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 120
-    continue-on-error: true
     if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
     strategy:
       fail-fast: false
@@ -1890,7 +1876,8 @@ jobs:
   # library, in the step summary.
   #
   # The router is built in the observed step with `cargo install` on its own release's channel, as
-  # the interop job builds it, and no cache is saved for it. The step is an observation while it is
+  # the interop job builds it, and no cache is saved for it; the router and the run are the action
+  # `.github/actions/pico-upstream-programs`, which ci.yml's `pico-dll-windows` runs too. The step is an observation while it is
   # new (deploy/soft_jobs.json): it becomes a gate once two consecutive main runs read every verdict
   # line of both widths PASS. `scripts/pico-upstream-programs.sh` makes the same run of the same
   # profile's library without `std` on a Linux host.
@@ -1901,7 +1888,11 @@ jobs:
     # The step below and the toolchain before it; the step plays zenoh-pico's test scripts too,
     # the restore and routed cases among them minutes each.
     timeout-minutes: 330
-    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    # Not held to the package job's verdict: a row of the other form, or a step after the upload
+    # (the sanitizer, the size ceiling), fails that job with this width's package made and tested,
+    # and a skip here would hide these programs behind it. Where no package was uploaded the
+    # download below fails.
+    if: ${{ !cancelled() && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1920,64 +1911,21 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        shell: bash
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Set up Python (the runner and the configuration reader are python)
-        uses: actions/setup-python@v5
-        with:
-          python-version-file: .github/python-version
-
-      # The router's version is read from the script that owns it and its channel from the
-      # release record (scripts/lib/upstream_releases.json), as the interop job reads them.
-      - name: Read the router's pin (version from the builder script, channel from the release record)
-        shell: bash
-        run: |
-          version="$(grep -m1 '^ZENOHD_VERSION=' scripts/build-zenohd.sh | sed 's/.*:-\([0-9][0-9.]*\)}.*/\1/')"
-          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::scripts/build-zenohd.sh declares no ZENOHD_VERSION default (read: ${version})"; exit 1; }
-          # Asked for this version, the record also refuses a builder script and a record that
-          # name different releases. Windows' python ends its line with CR, which is dropped.
-          channel="$(python scripts/lib/upstream_release_distance.py --toolchain "eclipse-zenoh/zenoh@${version}" | tr -d '\r')" \
-            || { echo "::error::the release record does not answer for zenoh ${version} (scripts/lib/upstream_releases.json)"; exit 1; }
-          [ -n "$channel" ] || { echo "::error::the release record holds no channel for zenoh ${version}"; exit 1; }
-          echo "ZENOHD_VERSION=${version}" >> "$GITHUB_ENV"
-          echo "ZENOHD_CHANNEL=${channel}" >> "$GITHUB_ENV"
-          echo "router pin: zenohd ${version} on channel ${channel}"
-
-      - name: Install the router's Rust toolchain
-        shell: bash
-        run: rustup toolchain install "$ZENOHD_CHANNEL" --profile minimal
-
       - name: Download the release package of this width
         uses: actions/download-artifact@v4
         with:
           name: pico-windows-package-${{ matrix.arch }}-single
           path: ${{ runner.temp }}/pico-package
 
+      # The router and zenoh-pico's programs, by the action ci.yml's `pico-dll-windows` runs on
+      # every push without the control.
       - name: zenoh-pico's own programs on the release DLL (observed)
         timeout-minutes: 300
         continue-on-error: true
-        shell: bash
-        env:
-          WZ_PACKAGE_ARCH: ${{ matrix.arch }}
-        run: |
-          temp="$(cygpath -u "$RUNNER_TEMP")"
-          verdict() {
-            echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1"
-            echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1" >> "$GITHUB_STEP_SUMMARY"
-          }
-          if ! cargo "+$ZENOHD_CHANNEL" install zenohd --version "$ZENOHD_VERSION" --locked --root "$temp/zenohd"; then
-            verdict "zenohd $ZENOHD_VERSION did not build: NOT-MEASURED"
-            exit 1
-          fi
-          set -- "$temp"/pico-package/*-windows-"$WZ_PACKAGE_ARCH"-nostd-*.zip
-          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-            verdict "the download holds no single nostd package of this width: NOT-MEASURED"
-            exit 1
-          fi
-          python scripts/lib/pico_upstream_programs.py --package "$(cygpath -w "$1")" \
-            --zenohd "$(cygpath -w "$temp/zenohd/bin/zenohd.exe")"
+        uses: ./.github/actions/pico-upstream-programs
+        with:
+          arch: ${{ matrix.arch }}
+          package: ${{ runner.temp }}/pico-package
 
   # zenoh-pico's programs of its single-threaded arm on the release's single-threaded library
   # (scripts/lib/pico_upstream_programs.py reads the package's arm from its header and plays that arm's
@@ -2012,35 +1960,6 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        shell: bash
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Set up Python (the runner and the configuration reader are python)
-        uses: actions/setup-python@v5
-        with:
-          python-version-file: .github/python-version
-
-      # The router's version is read from the script that owns it and its channel from the
-      # release record (scripts/lib/upstream_releases.json), as the interop job reads them.
-      - name: Read the router's pin (version from the builder script, channel from the release record)
-        shell: bash
-        run: |
-          version="$(grep -m1 '^ZENOHD_VERSION=' scripts/build-zenohd.sh | sed 's/.*:-\([0-9][0-9.]*\)}.*/\1/')"
-          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::scripts/build-zenohd.sh declares no ZENOHD_VERSION default (read: ${version})"; exit 1; }
-          # Asked for this version, the record also refuses a builder script and a record that
-          # name different releases. Windows' python ends its line with CR, which is dropped.
-          channel="$(python scripts/lib/upstream_release_distance.py --toolchain "eclipse-zenoh/zenoh@${version}" | tr -d '\r')" \
-            || { echo "::error::the release record does not answer for zenoh ${version} (scripts/lib/upstream_releases.json)"; exit 1; }
-          [ -n "$channel" ] || { echo "::error::the release record holds no channel for zenoh ${version}"; exit 1; }
-          echo "ZENOHD_VERSION=${version}" >> "$GITHUB_ENV"
-          echo "ZENOHD_CHANNEL=${channel}" >> "$GITHUB_ENV"
-          echo "router pin: zenohd ${version} on channel ${channel}"
-
-      - name: Install the router's Rust toolchain
-        shell: bash
-        run: rustup toolchain install "$ZENOHD_CHANNEL" --profile minimal
-
       - name: Download the single-threaded release package of this width
         uses: actions/download-artifact@v4
         with:
@@ -2049,37 +1968,22 @@ jobs:
 
       - name: zenoh-pico's own single-threaded programs on the release DLL (observed)
         timeout-minutes: 120
-        shell: bash
-        env:
-          WZ_PACKAGE_ARCH: ${{ matrix.arch }}
-        run: |
-          temp="$(cygpath -u "$RUNNER_TEMP")"
-          verdict() {
-            echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1"
-            echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1" >> "$GITHUB_STEP_SUMMARY"
-          }
-          if ! cargo "+$ZENOHD_CHANNEL" install zenohd --version "$ZENOHD_VERSION" --locked --root "$temp/zenohd"; then
-            verdict "zenohd $ZENOHD_VERSION did not build: NOT-MEASURED"
-            exit 1
-          fi
-          set -- "$temp"/pico-package/*-windows-"$WZ_PACKAGE_ARCH"-nostd-*.zip
-          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-            verdict "the download holds no single nostd package of this width: NOT-MEASURED"
-            exit 1
-          fi
-          python scripts/lib/pico_upstream_programs.py --package "$(cygpath -w "$1")" \
-            --zenohd "$(cygpath -w "$temp/zenohd/bin/zenohd.exe")"
+        uses: ./.github/actions/pico-upstream-programs
+        with:
+          arch: ${{ matrix.arch }}
+          package: ${{ runner.temp }}/pico-package
 
   # The superseded generations of this workflow's two saved classes, deleted as
   # soon as the savers finish. The why, the least-privilege argument and the
   # rule are written once, on the `evict-superseded` job of ci.yml, and
-  # `workflow_cache_budget_gate.py` holds this job's script to that one.
+  # `workflow_cache_budget_gate.py` holds this job's script to that one. Here the
+  # run on main is the scheduled one, as ci.yml's is the push.
   evict-superseded:
     name: evict superseded cache generations
     needs:
       - leg
       - interop
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:

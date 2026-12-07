@@ -7,9 +7,17 @@
 //! own outside a runtime.
 
 use wz_router_core::router_engine::RouterEngine;
+use wz_router_core::tick::RouterClock;
 
 use crate::accept_loop::{DialIntent, DialIntentOrigin, DialIntentReceiver, DialIntentSender};
 use crate::sync::PlainLocks;
+
+/// The clock this engine hands the router it runs ([`RouterClock`]): the one its interceptor
+/// contexts read (`interceptor_now`), in microseconds from the same origin, so a chain called
+/// through a face of the router and through a session measures a rate on one clock.
+pub fn router_clock() -> RouterClock {
+    std::sync::Arc::new(|| u64::try_from(crate::interceptor_now().as_micros()).unwrap_or(u64::MAX))
+}
 
 impl RouterEngine for PlainLocks {
     type Wake = tokio::sync::Notify;
@@ -21,10 +29,6 @@ impl RouterEngine for PlainLocks {
     type Runtime = crate::runtime_impl::TokioRuntime;
 
     const REASSEMBLY_CHAIN_CAP: usize = crate::reassembly::REASSEMBLY_CHAIN_CAP;
-
-    fn now() -> core::time::Duration {
-        crate::interceptor_now()
-    }
 
     /// The process's reader, whose storage holds the default client set (the POSIX client)
     /// unless the application replaced it. The router core's `transport-shm` is turned on by
@@ -152,7 +156,7 @@ mod tests {
     /// Turned red by a router clock with an origin of its own, which starts later.
     #[test]
     fn the_router_reads_the_interceptors_clock() {
-        let engine = PlainLocks::now();
+        let engine = Duration::from_micros(router_clock()());
         let interceptors = crate::interceptor_now();
         assert!(
             engine <= interceptors,

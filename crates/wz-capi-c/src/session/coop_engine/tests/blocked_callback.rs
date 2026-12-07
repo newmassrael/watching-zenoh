@@ -15,20 +15,28 @@
 //! milliseconds"`), which a block past the lease always reaches.
 //!
 //! Each dialer is a second session of this engine on a thread of its own: it dials the listener,
-//! publishes every 200 ms and reads its link by the peers it lists, so it judges the listener's
-//! lease as any peer does. The callback states that it ran and how long it blocked, and each
-//! dialer first lists the listener, so a pass cannot be a callback that never blocked or a dialer
-//! that never held the link.
+//! publishes every 200 ms and is told when its link goes by a watch of its session's faces, so
+//! it judges the listener's lease as any peer does. The callback states that it ran and how long
+//! it blocked, and each dialer first lists the listener, so a pass cannot be a callback that never
+//! blocked or a dialer that never held the link.
 //!
-//! There is a dialer for each thread the listener's read is (`READERS`), and each thread's first
-//! callback blocks: a read of a team of threads steps a face lent to a blocked thread on no other,
-//! and the thread left free reads the other faces and keeps the session's turns, so the control
-//! silences the listener only once every thread of its read is blocked.
+//! The going of the link is told, not looked for: a dialer whose lease of the listener ran out
+//! dials it again at once, and the listener takes the new link while its callbacks block, on the
+//! thread of its read that serves its ports and owns no face (`wz-capi-coop`'s
+//! `src/engine/owners.rs`), which no callback blocks. The dialer then lists no peer for the
+//! length of one handshake, which a look every 200 ms does not meet.
+//!
+//! There is a dialer for each thread of the listener's read that reads faces (`READERS`), and
+//! each thread's first callback blocks: a read of a team of threads steps a face lent to a blocked
+//! thread on no other, and a thread left free reads the other faces and sends their keep-alives,
+//! so the control silences the listener only once every thread that reads its faces is blocked.
 
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 
 use super::*;
 use crate::abi::{
@@ -49,9 +57,9 @@ const LEASE: Duration = Duration::from_secs(10);
 /// silent while its callback blocks is caught before the callback returns.
 const BLOCK: Duration = Duration::from_secs(13);
 
-/// The threads the listener's read is, as zenoh-c's library runs its receive tasks on two
-/// (`wz-capi-coop`'s `read-team`, which this library's cooperative engine runs), each of
-/// which one dialer's sample blocks; a read of one thread is blocked by the first.
+/// The threads of the listener's read that read faces, as zenoh-c's library runs its receive
+/// tasks on two (`wz-capi-coop`'s `read-team`, which this library's cooperative engine runs),
+/// each of which one dialer's sample blocks; a read of one thread is blocked by the first.
 const READERS: usize = 2;
 
 /// What the listener's callbacks state: whether one ran, how long the first blocked and when the
@@ -167,7 +175,7 @@ fn subscribe_blocking(
 }
 
 /// The dialer: a client of `endpoint` that publishes on [`KEY`] every 200 ms until `stop`, once
-/// it lists the listener (`ready`), and writes when it first lists none (`ended`).
+/// it lists the listener (`ready`), and writes when a face of its session first goes (`ended`).
 fn dialer(
     endpoint: String,
     ready: Arc<AtomicBool>,
@@ -190,6 +198,21 @@ fn dialer(
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+        // Watched before the dialer says it holds the link, so no going of it is untold.
+        let engine = crate::session::session_handle(z_session_loan(&session))
+            .expect("the dialer's session")
+            .engine();
+        let lost = ended.clone();
+        let Ok(watch) = wz_capi_port::SessionApi::watch_faces(
+            &*engine,
+            FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
+                if kind == FaceEventKind::Down {
+                    lost.lock().unwrap().get_or_insert_with(Instant::now);
+                }
+            })),
+        ) else {
+            panic!("the dialer's faces are watched");
+        };
         ready.store(true, Ordering::SeqCst);
         let mut view: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
@@ -201,11 +224,10 @@ fn dialer(
                 (&mut payload as *mut crate::abi::z_owned_bytes_t).cast::<z_moved_bytes_t>(),
                 std::ptr::null_mut(),
             );
-            if peers(&session) == 0 {
-                ended.lock().unwrap().get_or_insert_with(Instant::now);
-            }
             std::thread::sleep(Duration::from_millis(200));
         }
+        wz_capi_port::SessionApi::unwatch_faces(&*engine, watch);
+        drop(engine);
         z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
     }
 }
@@ -232,10 +254,7 @@ struct Run {
 /// A listener whose keep-alives go where `lease` says, dialled by [`READERS`] dialers, each
 /// thread of its read blocked for [`BLOCK`] by the first sample it takes.
 fn run(lease: Option<LeaseBesideRead>) -> Run {
-    let endpoint = format!(
-        "[\"tcp/127.0.0.1:{}\"]",
-        wz_runtime_tokio_test_support::free_port()
-    );
+    let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
     let blocked: &'static Blocked = Box::leak(Box::default());
     let mut listening = listener(&endpoint, lease);
     let mut subscriber = subscribe_blocking(&listening, blocked);
@@ -322,9 +341,9 @@ fn a_callback_that_blocks_past_the_lease_leaves_the_peers_hearing_the_session() 
 }
 
 /// The control: the same listener with its keep-alives left to its read, zenoh-pico's contract,
-/// falls silent while every thread of its read is blocked and each dialer's lease of it runs out.
-/// Turned red by a harness whose blocks leave a thread of the read free, which would make the
-/// test above prove nothing.
+/// falls silent while every thread that reads its faces is blocked and each dialer's lease of it
+/// runs out. Turned red by a harness whose blocks leave a thread that reads a face free, or whose
+/// dialer misses its link's going, either of which would make the test above prove nothing.
 #[test]
 fn a_callback_that_blocks_past_the_lease_silences_a_session_whose_read_keeps_it() {
     let run = run(None);

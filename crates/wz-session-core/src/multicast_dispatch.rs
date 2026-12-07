@@ -264,6 +264,21 @@ impl MulticastConfig {
         }
     }
 
+    /// Whether a table of `fixed` rows that grows as `Grow` says holds the cap this config
+    /// states: `Err` when the config asks for more members than the fixed rows and the table does
+    /// not grow, which no host can honour by any means but a larger build. A config that states no
+    /// cap, or a table that grows, fits. The one rule of [`MulticastDispatcher::stated_cap_fits`]
+    /// and of a host that judges a group before it joins it.
+    pub fn cap_fits<Grow: TableGrowth>(&self, fixed: usize) -> Result<(), MaxSessionsBeyondTable> {
+        match self.max_sessions {
+            Some(stated) if !Grow::GROWS && stated > fixed => Err(MaxSessionsBeyondTable {
+                stated,
+                rows: fixed,
+            }),
+            _ => Ok(()),
+        }
+    }
+
     /// This config with each member's declarations kept apart ([`Self::scope_members`]).
     pub const fn scoping_members(self) -> Self {
         Self {
@@ -2297,17 +2312,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// members than the table has fixed rows and the table does not grow, which no host can honour
     /// by any means but a larger build. A config that states no cap, or a table that grows, fits.
     pub fn stated_cap_fits(&self) -> Result<(), MaxSessionsBeyondTable> {
-        let Some(stated) = self.config.max_sessions else {
-            return Ok(());
-        };
-        if Grow::GROWS || stated <= MAX_PEERS {
-            Ok(())
-        } else {
-            Err(MaxSessionsBeyondTable {
-                stated,
-                rows: MAX_PEERS,
-            })
-        }
+        self.config.cap_fits::<Grow>(MAX_PEERS)
     }
 
     /// zenoh's order of a Join's judgements: whether the Join from `src` is turned away before its
@@ -2812,7 +2817,7 @@ where
     if lets_go && judged.reliable_gap(reliable).is_some() {
         return true;
     }
-    let (peer_idx, sn_mask) = match judged {
+    let (peer_idx, sn_mask, follows) = match judged {
         HeadIngest::Judged {
             peer_idx,
             verdict: crate::sn::RxAdmit::Stale,
@@ -2822,8 +2827,10 @@ where
             return false;
         }
         HeadIngest::Judged {
-            peer_idx, sn_mask, ..
-        } => (peer_idx, sn_mask),
+            peer_idx,
+            sn_mask,
+            verdict,
+        } => (peer_idx, sn_mask, verdict == crate::sn::RxAdmit::Accept),
         HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => return false,
     };
     let honours_markers = dispatcher.get().peer_honours_fragment_markers(peer_idx);
@@ -2897,6 +2904,7 @@ where
             honours_markers,
             reliable,
             sn,
+            follows,
             more,
             priority,
             markers,
@@ -2945,7 +2953,8 @@ pub fn abort_peer_chains<const SLOTS: usize, const CAP: usize, S, P>(
 
 /// One fragment a group member sent, as the members' chains read it once the member's gate
 /// admitted its head: the member's row, whether the member marks its chains, the fragment's head
-/// and payload, and the mask of the member's sequence-number ring.
+/// and payload, whether the gate found it the next on its channel, and the mask of the member's
+/// sequence-number ring.
 #[cfg(all(
     feature = "reassembly",
     feature = "storage-profile",
@@ -2959,6 +2968,7 @@ pub(crate) struct MemberFragment<'a> {
     pub(crate) honours_markers: bool,
     pub(crate) reliable: bool,
     pub(crate) sn: u64,
+    pub(crate) follows: bool,
     pub(crate) more: bool,
     pub(crate) priority: crate::qos::Priority,
     pub(crate) markers: crate::extfragment::FragmentMarkers,
@@ -3039,11 +3049,14 @@ where
         face: crate::driver_loop::ChainFace<'_>,
         sink: &mut F,
     ) {
+        // The Router judges a continuation against its chain's last, as zenoh's defragmentation
+        // does.
         let MemberFragment {
             member,
             honours_markers,
             reliable,
             sn,
+            follows: _,
             more,
             priority,
             markers,
@@ -3110,24 +3123,24 @@ where
             honours_markers,
             reliable,
             sn,
+            follows,
             more,
             priority,
             markers,
             payload,
-            sn_mask,
+            ..
         } = fragment;
         let mut dropped_by_decode = None;
         let rejoined = self.fragment(
             member,
             FaceFragment {
                 reliable,
-                sn,
+                follows,
                 more,
                 priority,
                 markers: honours_markers.then_some(markers),
                 payload,
             },
-            sn::to_wire(sn_mask),
             |chain| {
                 dropped_by_decode = crate::driver_loop::walk_rejoined(
                     chain,
@@ -3694,8 +3707,13 @@ mod tests {
     ))]
     fn ns_decl_sub(keyexpr: &str, id: u64) -> crate::network_message::NetworkMessage {
         crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_declare_subscriber(id, 0, Some(keyexpr))
-                .expect("the subscriber builds"),
+            crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+                0,
+                Some(keyexpr),
+            )
+            .expect("the subscriber builds"),
         ))
     }
 
@@ -3711,7 +3729,10 @@ mod tests {
     ))]
     fn ns_undecl_sub(id: u64) -> crate::network_message::NetworkMessage {
         crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_undeclare_subscriber(id),
+            crate::declare_build::build_undeclare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+            ),
         ))
     }
 
@@ -3974,6 +3995,30 @@ mod tests {
             assert_eq!(unstated.member_cap::<GrowingTable>(4), 4);
             assert_eq!(stated.member_cap::<GrowingTable>(4), 9);
         }
+    }
+
+    /// A config's cap is judged by the rows and the growth of the table alone, the same for a host
+    /// that judges a group before it joins it as for the table built from the config. Turned red
+    /// by a judgment that refuses a growing table, lets a fixed one hold more than its rows,
+    /// refuses a cap at its rows, or names another count than the config's and the table's.
+    #[test]
+    fn a_configs_cap_is_judged_as_the_table_built_from_it_judges_it() {
+        let config = |cap| MulticastConfig::new(5_000).with_max_sessions(cap);
+        assert_eq!(
+            config(Some(5)).cap_fits::<FixedTable>(4),
+            Err(MaxSessionsBeyondTable { stated: 5, rows: 4 })
+        );
+        assert_eq!(config(Some(4)).cap_fits::<FixedTable>(4), Ok(()));
+        assert_eq!(config(None).cap_fits::<FixedTable>(4), Ok(()));
+        for cap in [None, Some(3), Some(4), Some(5)] {
+            assert_eq!(
+                config(cap).cap_fits::<FixedTable>(4),
+                MulticastDispatcher::<4>::new(config(cap)).stated_cap_fits(),
+                "{cap:?}"
+            );
+        }
+        #[cfg(feature = "alloc")]
+        assert_eq!(config(Some(1_000)).cap_fits::<GrowingTable>(4), Ok(()));
     }
 
     /// zenoh's order: a Join from an address no member holds meets the cap before its terms are
@@ -5664,7 +5709,10 @@ mod tests {
             &mut d,
             SRC_A,
             &[
-                NetworkMessage::Declare(Box::new(build_declare_kexpr(5, "demo/keyexpr").unwrap())),
+                NetworkMessage::Declare(Box::new(
+                    build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 5, "demo/keyexpr")
+                        .unwrap(),
+                )),
                 NetworkMessage::Push(Box::new(build_push_aliased(5, None, b"payload").unwrap())),
             ],
         );
@@ -5735,8 +5783,13 @@ mod tests {
         assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
         let mut named = |src, key: &str| -> Vec<Option<String>> {
             let messages = [
-                NetworkMessage::Declare(Box::new(build_declare_kexpr(2, key).unwrap())),
-                NetworkMessage::Declare(Box::new(build_declare_queryable(3, 2, None).unwrap())),
+                NetworkMessage::Declare(Box::new(
+                    build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 2, key).unwrap(),
+                )),
+                NetworkMessage::Declare(Box::new(
+                    build_declare_queryable(crate::policy::DeclareQosExt::Stamped, 3, 2, None)
+                        .unwrap(),
+                )),
                 NetworkMessage::Request(Box::new(
                     build_request_query(
                         1,
@@ -5793,7 +5846,8 @@ mod tests {
             &mut d,
             SRC_A,
             &[NetworkMessage::Declare(Box::new(
-                build_declare_kexpr(5, "demo/keyexpr").unwrap(),
+                build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 5, "demo/keyexpr")
+                    .unwrap(),
             ))],
         );
         assert!(d.close_by_src(SRC_A), "peer A must evict");
@@ -5840,7 +5894,12 @@ mod tests {
         let mut fill = vec![];
         for id in 1..=MAX_ALIASES_PER_PEER as crate::wire_id::ExprId {
             fill.push(NetworkMessage::Declare(Box::new(
-                build_declare_kexpr(id, &format!("demo/{id}")).unwrap(),
+                build_declare_kexpr(
+                    crate::policy::DeclareQosExt::Stamped,
+                    id,
+                    &format!("demo/{id}"),
+                )
+                .unwrap(),
             )));
         }
         let _ = lent_from(&mut d, SRC_A, &fill);
@@ -5853,7 +5912,12 @@ mod tests {
             SRC_A,
             &[
                 NetworkMessage::Declare(Box::new(
-                    build_declare_kexpr(over, "demo/overflow").unwrap(),
+                    build_declare_kexpr(
+                        crate::policy::DeclareQosExt::Stamped,
+                        over,
+                        "demo/overflow",
+                    )
+                    .unwrap(),
                 )),
                 NetworkMessage::Push(Box::new(build_push_aliased(over, None, b"x").unwrap())),
                 NetworkMessage::Push(Box::new(build_push_aliased(1, None, b"x").unwrap())),
@@ -5964,8 +6028,13 @@ mod tests {
     ))]
     fn decl_sub_literal(id: u64, ke: &str) -> crate::network_message::NetworkMessage {
         crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_declare_subscriber(id, 0, Some(ke))
-                .expect("the subscriber builds"),
+            crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+                0,
+                Some(ke),
+            )
+            .expect("the subscriber builds"),
         ))
     }
 
@@ -5984,8 +6053,13 @@ mod tests {
         suffix: Option<&str>,
     ) -> crate::network_message::NetworkMessage {
         crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_declare_subscriber(id, alias_id, suffix)
-                .expect("the subscriber builds"),
+            crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+                alias_id,
+                suffix,
+            )
+            .expect("the subscriber builds"),
         ))
     }
 
@@ -5999,7 +6073,10 @@ mod tests {
     ))]
     fn undecl_sub(id: u64) -> crate::network_message::NetworkMessage {
         crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_undeclare_subscriber(id),
+            crate::declare_build::build_undeclare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+            ),
         ))
     }
 
@@ -6061,7 +6138,8 @@ mod tests {
             SRC_A,
             alloc::vec![
                 crate::network_message::NetworkMessage::Declare(Box::new(
-                    build_declare_kexpr(7, "demo/data").unwrap(),
+                    build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 7, "demo/data")
+                        .unwrap(),
                 )),
                 decl_sub_aliased(3, 7, None),
             ],
@@ -6150,7 +6228,8 @@ mod tests {
             SRC_A,
             alloc::vec![
                 crate::network_message::NetworkMessage::Declare(Box::new(
-                    build_declare_kexpr(7, "demo/aliased").unwrap(),
+                    build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 7, "demo/aliased")
+                        .unwrap(),
                 )),
                 decl_sub_literal(3, "demo/data"),
             ],
@@ -6396,11 +6475,16 @@ mod tests {
         }
         let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let mut member = crate::multicast_member_scope::MemberTags::new().admit();
-        let wire = crate::declare_build::build_declare_subscriber(2, 0, Some("demo/mc/a"))
-            .expect("the subscriber builds")
-            .try_as_borrowed()
-            .expect("a view")
-            .encode_to_vec();
+        let wire = crate::declare_build::build_declare_subscriber(
+            crate::policy::DeclareQosExt::Stamped,
+            2,
+            0,
+            Some("demo/mc/a"),
+        )
+        .expect("the subscriber builds")
+        .try_as_borrowed()
+        .expect("a view")
+        .encode_to_vec();
         let declare = wz_codecs::declare::DeclareView::decode(
             &mut sce_forge_runtime::codec::SceCursor::new(&wire),
         )

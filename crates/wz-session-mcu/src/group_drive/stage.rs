@@ -62,7 +62,10 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
             .unwrap_or(PushOutcome::Pushed);
         match outcome {
             PushOutcome::Pushed => self.count_sent(conduit, &message.count),
-            PushOutcome::Congested | PushOutcome::Held => self.count_drop(conduit),
+            // A group closes nothing on a blocking message's expiry: its cut chain is a drop.
+            PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held => {
+                self.count_drop(conduit)
+            }
             PushOutcome::Refused(_) => {}
         }
         outcome
@@ -140,7 +143,9 @@ impl<T: GroupTransport + 'static, P: GroupTxPace + 'static> ReadyDriver<T, P> {
 impl<R: SessionRuntime, D: PlaceWire> MulticastReplyEnqueue for GroupTxCore<R, D> {
     // Framed as a link frames its owned sends (`owned_send::with_send`).
     fn enqueue(&self, send: OwnedSend) {
-        let _ = with_send(&send, |message| self.admit_reply(&message));
+        let _ = with_send(&send, self.declare_form(), |message| {
+            self.admit_reply(&message)
+        });
     }
 
     // Written from where the reply lies into the frame by the writer of its kind, as a link's
@@ -360,6 +365,10 @@ impl<T: GroupTransport> GroupTransport for GroupLink<T> {
     fn frame_budget(&self) -> Option<u16> {
         self.cell().transport.borrow().frame_budget()
     }
+
+    fn group_addr(&self) -> Option<SocketAddr> {
+        self.cell().transport.borrow().group_addr()
+    }
 }
 
 #[cfg(test)]
@@ -480,6 +489,49 @@ mod tests {
 
         fn frame_budget(&self) -> Option<u16> {
             self.0.borrow().budget
+        }
+    }
+
+    /// A transport that reaches its group at the address it holds, where it holds one, and does
+    /// nothing else.
+    struct Addressed(Option<SocketAddr>);
+
+    impl GroupTransport for Addressed {
+        fn open(&mut self) -> bool {
+            true
+        }
+
+        fn close(&mut self) {}
+
+        fn service(&self) {}
+
+        fn carrier_up(&self) -> bool {
+            true
+        }
+
+        fn send_to_group(&mut self, _datagram: &[u8]) {}
+
+        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+            false
+        }
+
+        fn group_addr(&self) -> Option<SocketAddr> {
+            self.0
+        }
+    }
+
+    /// A group's address is its transport's own answer through the handle its session and its
+    /// face share, and none through it from a transport that states none. Turned red by a handle
+    /// that leaves the call to the provided answer (`GroupLink`).
+    #[test]
+    fn a_groups_address_is_its_transports_through_the_shared_handle() {
+        let at = SocketAddr::from(([224, 0, 0, 1], 40_000));
+        for stated in [Some(at), None] {
+            let cell = GroupLinkCell::new(Addressed(stated));
+            // SAFETY: the cell lies on this frame, which outlives the handle, and is reached
+            // through shared references alone.
+            let link = unsafe { GroupLink::at(core::ptr::NonNull::from(&cell)) };
+            assert_eq!(link.group_addr(), stated);
         }
     }
 
@@ -761,7 +813,11 @@ mod tests {
         let stage_placed = joined(&wire, &SessionLimits::defaults());
         let stage = &stage_placed.core;
         let first = put("first");
-        let offer = || with_send(&first, |message| stage.offer_reply(&message));
+        let offer = || {
+            with_send(&first, stage.declare_form(), |message| {
+                stage.offer_reply(&message)
+            })
+        };
         assert_eq!(offer(), Some(ReplyOffer::Refused));
         assert!(wire.borrow().seen.is_empty(), "nothing written");
         assert_eq!(stage.dropped(), 0, "a refused offer is no drop");
@@ -809,11 +865,12 @@ mod tests {
         use wz_session_core::owned_send::OwnedSend;
 
         let reply = DeclarationReply::Final { interest_id: 3 };
-        let owned = reply.owned().expect("a final has its owned Declare");
         let lent_wire = wire(8);
         let lent_placed = joined(&lent_wire, &SessionLimits::defaults());
         let lent = &lent_placed.core;
-        lent.enqueue_reply(MulticastReply::Declaration(reply));
+        let form = lent.declare_form();
+        let owned = reply.owned(form).expect("a final has its owned Declare");
+        lent.enqueue_reply(MulticastReply::Declaration(reply, form));
         let owned_wire = wire(8);
         let by_owned_placed = joined(&owned_wire, &SessionLimits::defaults());
         let by_owned = &by_owned_placed.core;

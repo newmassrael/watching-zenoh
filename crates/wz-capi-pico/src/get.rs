@@ -831,9 +831,9 @@ pub struct z_get_options_t {
     pub congestion_control: crate::qos::z_congestion_control_t,
     pub priority: crate::qos::z_priority_t,
     pub is_express: bool,
-    /// Only with `local-queryable`, between `is_express` and `target` as pico
+    /// Only with `locality-options-query`, between `is_express` and `target` as pico
     /// declares it; `target` moves from 32 to 36 and nothing after it moves.
-    #[cfg(feature = "local-queryable")]
+    #[cfg(feature = "locality-options-query")]
     pub allowed_destination: crate::locality::z_locality_t,
     pub target: z_query_target_t,
     pub timeout_ms: u64,
@@ -888,7 +888,7 @@ const _: () = {
     // The local queryable's field takes the padding after `is_express`.
     assert!(
         core::mem::offset_of!(z_get_options_t, target)
-            == if cfg!(feature = "local-queryable") {
+            == if cfg!(feature = "locality-options-query") {
                 36
             } else {
                 32
@@ -973,7 +973,7 @@ macro_rules! shape_defaults {
                 $options,
                 is_express: bool = $crate::get::GetShape::defaults().qos.is_express
             ),
-            #[cfg(feature = "local-queryable")]
+            #[cfg(feature = "locality-options-query")]
             $crate::option_defaults::preset!(
                 $options,
                 allowed_destination: $crate::locality::z_locality_t =
@@ -1238,10 +1238,11 @@ impl GetMoved {
     /// room.
     ///
     /// `allowed_destination` is the shape's ([`PicoQueryQos::destination`]):
-    /// `Locality::Remote` without `local-queryable`, where pico's field does not exist
-    /// (`Z_FEATURE_LOCAL_QUERYABLE` defaults to 0) and a default pico build has no
-    /// local queryable for a get to reach; the caller's own value with it, where a
-    /// get reaches the session's own queryables inside the call, on the calling
+    /// the caller's own value with `locality-options-query`, and without the field
+    /// (`Z_FEATURE_LOCAL_QUERYABLE` defaults to 0) `Locality::Remote` where the build has
+    /// no `local-queryable`, as a default pico build has no local queryable for a get to
+    /// reach, and `Locality::Any` where it has, the session's policy deciding. A get that
+    /// reaches the session's own queryables does so inside the call, on the calling
     /// thread, as pico's `_z_session_deliver_query_locally` does. See the
     /// argument above [`reply_callback`] for what each arm means for the
     /// reply callback.
@@ -1301,12 +1302,10 @@ impl GetMoved {
             opts.set_source_info(si);
         }
 
-        // `Z_QUERY_TARGET_BEST_MATCHING` is deliberately NOT representable in wz's
-        // `QueryTarget`: pico's encoder clears the target ext when the value is
-        // BEST_MATCHING (`protocol/definitions/network.c:27`), so "no ext" IS how
-        // BEST_MATCHING is transmitted and leaving `opts.target` unset reproduces
-        // those bytes exactly. An unknown value takes the same path as pico's own
-        // `!=` predicate would.
+        // `Z_QUERY_TARGET_BEST_MATCHING` is the default `QueryTarget` leaves unset, and an
+        // unknown value takes the same path. A target set here is the get's own, kept with
+        // it as pico keeps `pq->_target`; its Request carries none in the session's wire
+        // dialect (`WireDialect::requests_carry_target`), as pico's carries none.
         match target {
             Z_QUERY_TARGET_ALL => opts.set_target(QueryTarget::All),
             Z_QUERY_TARGET_ALL_COMPLETE => opts.set_target(QueryTarget::AllComplete),
@@ -1417,15 +1416,17 @@ impl GetShape {
                     congestion_control: field(options, facts.congestion_control),
                     priority: field(options, facts.priority),
                     is_express: field(options, facts.is_express),
-                    #[cfg(feature = "local-queryable")]
+                    #[cfg(feature = "locality-options-query")]
                     destination: crate::locality::locality_from_pico(field(
                         options,
                         facts.destination,
                     )),
-                    // Without the field a get reaches remote queryables only, as pico's does
-                    // without `Z_FEATURE_LOCAL_QUERYABLE`.
-                    #[cfg(not(feature = "local-queryable"))]
-                    destination: Locality::Remote,
+                    // Without the field a get takes the locality of every entity of the build:
+                    // remote only without the delivery, as pico's without
+                    // `Z_FEATURE_LOCAL_QUERYABLE`, and every one with it, the session's policy
+                    // deciding.
+                    #[cfg(not(feature = "locality-options-query"))]
+                    destination: crate::locality::default_locality!("local-queryable"),
                 },
             }
         }
@@ -1445,8 +1446,8 @@ pub(crate) struct ShapeFacts {
     pub(crate) congestion_control: usize,
     pub(crate) priority: usize,
     pub(crate) is_express: usize,
-    /// Only with `local-queryable`: without it the structs have no such field.
-    #[cfg(feature = "local-queryable")]
+    /// Only with `locality-options-query`: without it the structs have no such field.
+    #[cfg(feature = "locality-options-query")]
     pub(crate) destination: usize,
 }
 
@@ -1459,7 +1460,7 @@ pub(crate) static GET_SHAPE: ShapeFacts = ShapeFacts {
     congestion_control: field_at!(z_get_options_t, congestion_control: crate::qos::z_congestion_control_t),
     priority: field_at!(z_get_options_t, priority: crate::qos::z_priority_t),
     is_express: field_at!(z_get_options_t, is_express: bool),
-    #[cfg(feature = "local-queryable")]
+    #[cfg(feature = "locality-options-query")]
     destination: field_at!(z_get_options_t, allowed_destination: crate::locality::z_locality_t),
 };
 
@@ -1832,7 +1833,8 @@ pub(crate) struct PicoQueryQos {
     /// Bypass batching for lower latency.
     pub(crate) is_express: bool,
     /// Where the query may go: the options' `allowed_destination` with
-    /// `local-queryable`, remote only without it. Not a QoS field, but declared by
+    /// `locality-options-query`, and without it the locality of every entity of the build
+    /// (`default_locality`). Not a QoS field, but declared by
     /// the same two structs and inherited by a querier's gets the same way.
     pub(crate) destination: Locality,
 }
@@ -3273,7 +3275,7 @@ mod tests {
                 want.priority = Z_PRIORITY_DEFAULT;
                 want.target = Z_QUERY_TARGET_BEST_MATCHING;
                 want.accept_replies = Z_REPLY_KEYEXPR_MATCHING_QUERY;
-                #[cfg(feature = "local-queryable")]
+                #[cfg(feature = "locality-options-query")]
                 {
                     want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
                 }
@@ -3289,7 +3291,7 @@ mod tests {
                 want.priority = Z_PRIORITY_DEFAULT;
                 want.target = Z_QUERY_TARGET_BEST_MATCHING;
                 want.accept_replies = Z_REPLY_KEYEXPR_MATCHING_QUERY;
-                #[cfg(feature = "local-queryable")]
+                #[cfg(feature = "locality-options-query")]
                 {
                     want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
                 }

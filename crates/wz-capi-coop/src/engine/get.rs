@@ -6,8 +6,8 @@
 //! callback that row's record ([`ReplyRow`]), whose life is the row's latch (P11), as a
 //! subscriber's is. A reply let through to the get, what the get held back and its timeout are
 //! each handed to the callback by a call begun on the latch under the session's lock and made
-//! after it ([`GetCall`]); the call that ends last of a get retired while it ran leaves the row
-//! for the session's walk (`SessionTables::release_drained_get`).
+//! after it ([`GetCall`]); the call that ends last of a get retired while it ran lets its row go
+//! where it lies (`SessionTables::release_get_over`).
 //!
 //! A get ends in one of two ways, and its calls tell them apart. Ended by its answer or its
 //! deadline, it still hands what it held back and its timeout, by calls the deliveries begin before
@@ -47,6 +47,10 @@ pub(crate) struct GetShown {
     /// get's first leg is asked; let go of after the callback, so a cancel waiting on it returns
     /// after the callback's drop. None for a get of no token.
     link: Option<TokenLink>,
+    /// What completes the timestamp stack of each reply as it is admitted, ahead of the
+    /// consolidation that may hold it, when the get's options state it.
+    #[cfg(feature = "pubsub-ts-stack")]
+    arrival: Option<wz_session_core::reply_sink::ReplyArrival>,
 }
 
 impl GetShown {
@@ -58,6 +62,8 @@ impl GetShown {
             #[cfg(feature = "advanced")]
             _hold: None,
             link: None,
+            #[cfg(feature = "pubsub-ts-stack")]
+            arrival: None,
         }
     }
 
@@ -73,6 +79,21 @@ impl GetShown {
     /// The get's link, where its row lies.
     pub(crate) fn link(&self) -> Option<&TokenLink> {
         self.link.as_ref()
+    }
+
+    /// The get shown so, its replies' stacks completed by `arrival` as each is admitted.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub(crate) fn arriving(
+        self,
+        arrival: Option<wz_session_core::reply_sink::ReplyArrival>,
+    ) -> Self {
+        Self { arrival, ..self }
+    }
+
+    /// What completes the stack of each of the get's replies as it is admitted, if anything.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub(crate) fn arrival(&self) -> Option<&wz_session_core::reply_sink::ReplyArrival> {
+        self.arrival.as_ref()
     }
 
     /// The get shown so, holding the place of the column that owns it while its row stands.

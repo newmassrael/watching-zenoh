@@ -51,13 +51,14 @@ static INDEX_PATHS: LazyLock<[Re; 2]> = LazyLock::new(|| {
     ]
 });
 /// Commands that can only read the checkout.
-static WORKTREE_CMD: LazyLock<[Re; 5]> = LazyLock::new(|| {
+static WORKTREE_CMD: LazyLock<[Re; 6]> = LazyLock::new(|| {
     [
         Re::new(r"cargo\s+fmt", pyre::NONE),
         Re::new(r"cargo\s+clippy", pyre::NONE),
         Re::new(r"mnemosyne-cli\s+validate-workspace", pyre::NONE),
         Re::new(r"\bvalidate_once\.py\b", pyre::NONE),
         Re::new(r"\brustfmt(?![\w.-])", pyre::NONE),
+        Re::new(r"cargo\s+metadata", pyre::NONE),
     ]
 });
 static COMMENT_OR_ECHO: LazyLock<Re> =
@@ -245,6 +246,24 @@ fn cases() -> Vec<(&'static str, bool, String)> {
             sec(c1, Some("worktree"), "rustfmt --check --edition 2021 src/lib.rs\n"),
         ),
         (
+            "worktree declared over the package graph of a lock's directory",
+            true,
+            sec(
+                c1,
+                Some("worktree"),
+                &format!("{SELECT}(cd \"$lock_dir\" && cargo metadata --locked --offline)\n"),
+            ),
+        ),
+        (
+            "index-paths declared over the package graph of the checkout",
+            false,
+            sec(
+                c1,
+                Some("index-paths"),
+                &format!("{SELECT}(cd \"$lock_dir\" && cargo metadata --locked --offline)\n"),
+            ),
+        ),
+        (
             "an index query for rustfmt config files is not rustfmt",
             true,
             sec(
@@ -406,7 +425,7 @@ mod tests {
         let report = HookGradedSurface.selftest(&cx);
         assert_eq!(
             report.stdout,
-            "  hook-surface: selftest passed (19 cases, both verdicts)\n"
+            "  hook-surface: selftest passed (21 cases, both verdicts)\n"
         );
     }
 

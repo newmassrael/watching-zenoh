@@ -46,8 +46,9 @@ pub struct HostGroups<S> {
     /// The port each group was joined on at its first join: a join again after the link was lost
     /// binds the same one, so a group named on port 0 is addressed by one port for as long as the
     /// session holds it, as the tokio runtime's group face keeps it; and a group on the port of
-    /// another is refused where the sockets tell no groups apart.
-    ports: JoinedPorts,
+    /// another is refused where the sockets tell no groups apart. A place for each group a
+    /// session's plan counts (`arena::GROUP_FACES`), which refuses a group past them before this.
+    ports: JoinedPorts<{ crate::arena::GROUP_FACES }>,
     sockets: PhantomData<fn() -> S>,
 }
 
@@ -192,6 +193,21 @@ mod tests {
             groups().join(&read("udp/239.255.77.12:0#iface=::1"), GroupBuffer::Unsized),
             Err(LinkOpenError::Refused)
         ));
+    }
+
+    /// A group on the loopback's all-hosts group on port 0, pinned to the loopback by its name, as
+    /// the session tests of the host name one, is joined, open, and given a port of its own.
+    /// Turned red by a joiner that refuses a group the host's sockets join.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_group_pinned_to_the_loopback_by_name_is_joined_and_open() {
+        let mut joined = groups()
+            .join(&read("udp/224.0.0.1:0#iface=lo"), GroupBuffer::Unsized)
+            .expect("the group is joined on the loopback");
+        assert!(joined.open(), "both halves of the group stand");
+        assert_ne!(joined.group().port(), 0, "the port the host gave");
+        joined.send_to_group(b"join");
+        assert!(joined.carrier_up(), "a send to the group fails nothing");
     }
 
     /// The host's groups with the `reth/` groups of its raw packet sockets beside them, as an ABI

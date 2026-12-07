@@ -29,13 +29,13 @@
 
 use core::cell::RefCell;
 use core::ffi::c_int;
-use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use core::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use core::ops::Deref;
 
 #[cfg(feature = "static-link-storage")]
 use wz_link_lwip::tcp::TcpSocketPool;
 use wz_link_lwip::tcp::{LwipTcpListener, LwipTcpSocket, TcpError, TcpState};
-use wz_link_lwip::{ipv4_addr_from_octets, ipv4_octets, route_source, LwipLink};
+use wz_link_lwip::{ipv4_addr_from_octets, ipv4_octets, netif_names_of, route_source, LwipLink};
 use wz_runtime_coop::session_drive::LinkProto;
 use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -90,6 +90,15 @@ where
     }
 
     const WRITES_NOW: bool = true;
+
+    // The netifs lwIP lists that hold this end's address. The port's lwIP has no IPv6, so an IPv6
+    // address is one it cannot say anything of.
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        match address {
+            IpAddr::V4(address) => netif_names_of(ipv4_addr_from_octets(address.octets()), each),
+            IpAddr::V6(_) => false,
+        }
+    }
 
     // What the connection has room for now, `0` when it has none: the link owes the rest, and a
     // peer that never makes room is ended by the session's lease, not by a bound of the write's.

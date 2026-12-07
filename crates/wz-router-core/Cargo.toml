@@ -49,12 +49,11 @@ routing-peer = [
     "wz-session-core/session-unicast",
     "wz-session-core/codec-push",
     # The route cores (`linkstate_routes`): the query and reply bodies they synthesize and relay,
-    # the codec error their builders answer, and the log of what they drop.
+    # the codec error their builders answer, and the diagnostics of what they drop.
     "wz-session-core/codec-request",
     "wz-session-core/codec-response",
     "wz-session-core/codec-response-final",
     "dep:sce-forge-runtime",
-    "dep:log",
     # The runtime whose mutex the registry of links is kept under (`router_engine`).
     "dep:wz-runtime-core",
 ]
@@ -66,7 +65,6 @@ routing-regions = [
     "wz-session-core/alloc",
     # A node's south partition may be its own list of subregions, not only the `auto` preset.
     "wz-session-core/south-subregions",
-    "dep:log",
 ]
 # The gossip of a peer (`gossip`): the sans-I/O core that tells a new link the nodes this one
 # knows and names the nodes worth dialling, and the policy `scouting/gossip` resolves to. It
@@ -75,9 +73,10 @@ gossip = [
     "dep:wz-routing-graph",
     "dep:wz-session-core",
     "dep:wz-codecs",
-    "dep:log",
     "wz-session-core/alloc",
     "wz-session-core/codec-linkstate",
+    # The parts and the sink a table of rows writes its lists with (`gossip::rows`).
+    "dep:sce-forge-runtime",
 ]
 # The instruments of the route memo (`route_cache`): the asks a memo answered off its version, the
 # form its changes leave routes out in, and the keys of a router of the tests. An engine's tests
@@ -88,6 +87,9 @@ route-instruments = []
 # compile only beside a secure channel, which this crate is not, so the face's close target is
 # there where the session core carries them (`build.rs`, `wz_close_ingress`).
 resource-snapshot = ["wz-session-core?/resource-snapshot"]
+# The key ids every node of a deployment shares: the router reads a peer's id of the dictionary
+# its face's link holds (`docs/design/router-face-key-form.md`).
+shared-key-ids = ["wz-session-core?/shared-key-ids"]
 transport-stats = ["wz-session-core?/transport-stats"]
 transport-shm = ["wz-session-core?/transport-shm"]
 session-extshm = ["transport-shm", "wz-session-core?/session-extshm"]
@@ -173,7 +175,6 @@ router = [
     "wz-node-time/codec-push",
     "dep:getrandom",
     "dep:arc-swap",
-    "dep:log",
     "wz-session-core/declare-final",
     "wz-session-core/keyexpr-includes",
 ]
@@ -203,9 +204,6 @@ transport-qos = ["wz-session-core?/transport-qos"]
 # The node roles and the sets of them a policy names (`gossip`), and the wire expression a
 # declaration names (`interceptors`).
 wz-codecs = { path = "../wz-codecs", default-features = false, optional = true }
-# Why a topology list was not sent (`gossip`), and a message of unknown source at a region
-# boundary (`routing-regions`).
-log = { version = "0.4", optional = true }
 # The admin space's session row (`adminspace-core`).
 wz-admin = { path = "../wz-admin", default-features = false, optional = true }
 # The link-state peers' ids and the versioned table the interest table is kept in.

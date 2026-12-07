@@ -6,7 +6,7 @@
 
 menu "wz policies"
 
-comment "Each policy is behaviour beyond upstream; the default of every one is upstream's."
+comment "Each policy is behaviour beyond upstream; the default of every one is zenoh-pico's own."
 
 config WZ_POLICY_RUN_TIME_SELECTION
 	def_bool WZ_CAP_CONFIG_POLICY
@@ -94,7 +94,7 @@ config WZ_POLICY_TX_NO_PROGRESS_DEADLINE_ALLOWS_ON
 
 config WZ_POLICY_TX_EXPIRY_KEEPS_SESSION
 	bool "tx-expiry-keeps-session"
-	default n
+	default y
 	help
 	  What happens when a blocking message finds no room within its deadline. Off,
 	  the session is closed as unresponsive and the send reports success. On, the
@@ -1305,7 +1305,7 @@ config WZ_POLICY_HANDSHAKE_STRAY_MESSAGE_ALLOWS_IGNORE_AND_REPLAY
 
 choice WZ_POLICY_HANDSHAKE_COOKIE
 	prompt "handshake-cookie"
-	default WZ_POLICY_HANDSHAKE_COOKIE_STATELESS
+	default WZ_POLICY_HANDSHAKE_COOKIE_FIXED
 	help
 	  What cookie a node puts in the InitAck of a link it accepts, and what it takes
 	  back. `stateless` is upstream's: the cookie carries what the acceptor
@@ -1511,6 +1511,42 @@ config WZ_POLICY_WRITE_FILTER_SCOPE_ALLOWS_OFF
 	default y
 	help
 	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_QUERIER_MATCHING_INCLUDES
+	bool "querier-matching-includes"
+	default n
+	help
+	  Which queryables of a peer a matching status read by key, or a matching
+	  listener declared on a key, counts for a querier. Off, as zenoh-pico, a
+	  queryable whose key meets the querier's counts, and for a querier that asks for
+	  complete queryables only a complete one whose key includes the querier's. On,
+	  as zenoh's and zenoh-c's sessions, only a queryable whose key includes the
+	  querier's counts, complete or not, so a narrower queryable that answers part of
+	  the key does not. Where a get is sent is the same under either value, and so is
+	  the status a querier reads off its own write filter. The cooperative engine
+	  reads the policy; on the tokio engine each ABI's own door fixes the rule,
+	  zenoh-pico's the first and zenoh's and zenoh-c's the second.
+	  Upstream: zenoh-pico counts a peer's queryable toward a querier's matching
+	  status when the peer declared it in answer to the querier's Interest on its
+	  key, which a queryable whose key meets the querier's is, a complete one only
+	  where the querier asks for complete ones
+	  (`vendor/zenoh-pico/src/net/filtering.c` @ `(!ctx->is_complete ||`).
+
+config WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_OFF
+	bool "querier-matching-includes allows off" if WZ_POLICY_QUERIER_MATCHING_INCLUDES
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_ON
+	bool "querier-matching-includes allows on" if !WZ_POLICY_QUERIER_MATCHING_INCLUDES
+	default y
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
@@ -1882,14 +1918,13 @@ config WZ_POLICY_TX_FRAGMENT_CREDIT
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
 	depends on WZ_CAP_TX_FRAGMENT_CREDIT
 	help
-	  Whether a session holds a budget of fragments and tells a peer that a chain was
-	  cut. Off, as zenoh-pico, a chain is never cut for want of credit, and one its
-	  link cuts ends where it was cut. On, a chain draws on the session's fragment
-	  budget, and a chain cut once some of it left is ended by a stop fragment the
-	  peer reads. A build without the tx-fragment-credit capability has only off.
-	  Upstream: zenoh-pico's chain of fragments draws on no budget and ends at the
-	  fragment whose write failed, with no fragment that tells the peer the chain
-	  was cut.
+	  Whether a session holds a budget of fragments. Off, as zenoh-pico, a chain is
+	  never cut for want of credit. On, a chain draws on the session's fragment
+	  budget, and one the budget cuts once some of it left is ended by a stop
+	  fragment the peer reads, as every chain its link cuts is in a build with the
+	  tx-fragment-credit capability, whatever this policy says. A build without the
+	  capability has only off.
+	  Upstream: zenoh-pico's chain of fragments draws on no budget.
 
 config WZ_POLICY_TX_FRAGMENT_CREDIT_ALLOWS_OFF
 	bool "tx-fragment-credit allows off" if WZ_POLICY_TX_FRAGMENT_CREDIT
@@ -2140,6 +2175,41 @@ config WZ_POLICY_ACCEPT_PENDING_CLOSE_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_CONCURRENT_READS
+	bool "concurrent-reads"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_CONCURRENT_READS
+	help
+	  Whether reads of the session from several threads lead and follow each other. Off,
+	  as zenoh-pico runs one read task a session, the session has one reader: the read
+	  task, its threads all, for its whole run, or one read of the program's at a time;
+	  a read of the program's beside it reads nothing and answers at once, and the read
+	  task begins its run once a read of the program's under way has returned. On, each
+	  read waits for the reader's seat, leads a pass, claims the faces with input and
+	  reads them while the next read leads, so faces are read in parallel, each by one
+	  thread at a time. A build without the concurrent-reads capability has only off.
+	  Upstream: zenoh-pico runs one read task a session and reads its transport's
+	  buffer under no lock (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+	  `z_result_t _zp_unicast_read(`), so a program's read beside the task is the
+	  program's to order.
+
+config WZ_POLICY_CONCURRENT_READS_ALLOWS_OFF
+	bool "concurrent-reads allows off" if WZ_POLICY_CONCURRENT_READS
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CONCURRENT_READS_ALLOWS_ON
+	bool "concurrent-reads allows on" if !WZ_POLICY_CONCURRENT_READS
+	default y
+	depends on WZ_CAP_CONCURRENT_READS
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_QUERY_REPLIES_WITH_FINAL
 	bool "query-replies-with-final"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
@@ -2165,6 +2235,43 @@ config WZ_POLICY_QUERY_REPLIES_WITH_FINAL_ALLOWS_ON
 	bool "query-replies-with-final allows on" if !WZ_POLICY_QUERY_REPLIES_WITH_FINAL
 	default y
 	depends on WZ_CAP_QUERY_REPLIES_WITH_FINAL
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REASSEMBLY_ROUTER
+	bool "reassembly-router"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_REASSEMBLY_ROUTER
+	help
+	  Where a session's links rejoin their fragmented messages. Off, as zenoh-pico,
+	  each link rejoins its messages in one buffer for each reliability, claimed of
+	  the session's chain buffers at a message's first fragment, with no quota and no
+	  deadline, and a first fragment that finds none free closes the session; a
+	  group's members rejoin theirs in buffers of their own in the group's row. On,
+	  each face's reassembly Router rejoins them: the session's chain buffers shared
+	  by its faces, a quota of chains a face, a deadline a chain, and a reliable first
+	  fragment that finds no buffer free left unread on its link until one is given
+	  back. A build without the reassembly-router capability has only off.
+	  Upstream: zenoh-pico rejoins a peer's fragmented messages in one buffer for
+	  each reliability, allocated at a message's first fragment, with no quota, no
+	  deadline and no wait for a buffer, and drops the peer whose buffer it cannot
+	  allocate (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+	  `static z_result_t _z_unicast_handle_fragment_inner(`).
+
+config WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_OFF
+	bool "reassembly-router allows off" if WZ_POLICY_REASSEMBLY_ROUTER
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_ON
+	bool "reassembly-router allows on" if !WZ_POLICY_REASSEMBLY_ROUTER
+	default y
+	depends on WZ_CAP_REASSEMBLY_ROUTER
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -2209,9 +2316,11 @@ config WZ_POLICY_LINK_ADMISSION
 	help
 	  How many links a session keeps to one remote node. Off, as zenoh-pico's peer,
 	  every link that ends its handshake is a face of its own, so two nodes that dial
-	  each other hold two faces. On, each link is asked about in its handshake, and a
-	  second link to a node the session holds is refused with MAX_LINKS, one link
-	  being kept at both ends as the link-tie-order policy decides. A build without
+	  each other hold two faces. On, as zenoh's and zenoh-c's sessions hold one
+	  transport to a node, each link is asked about in its handshake, and a second
+	  link to a node the session holds is refused with MAX_LINKS: of two links that
+	  went the same way the first up is kept, and of two nodes that dialled each other
+	  the link the link-tie-order policy names is kept at both ends. A build without
 	  the link-admission capability has only off.
 	  Upstream: Each link zenoh-pico's peer accepts or dials is a peer of its own
 	  (`vendor/zenoh-pico/src/transport/peer.c` @
@@ -2334,6 +2443,46 @@ config WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_ON
 	depends on WZ_CAP_OUTBOUND_KEY_CANON
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_DECLARE_QOS_EXT
+	prompt "declare-qos-ext"
+	default WZ_POLICY_DECLARE_QOS_EXT_IMPLIED
+	help
+	  How a session's Declares state their QoS. `stamped` is upstream's: every
+	  Declare the session writes carries the QoS extension of a declaration, control
+	  priority and blocking, and a Declare that arrives without one is read at the
+	  default QoS. `implied`, as zenoh-pico, writes no QoS extension on a Declare,
+	  so its bytes are zenoh-pico's, and a Declare that arrives without one is read as
+	  a declaration's QoS, as zenoh-pico sends its own. Either way the session sends
+	  its own Declares at control priority and blocking.
+	  Upstream: Makes each Declare with the QoS of a declaration, control priority
+	  and blocking, which its codec writes as the QoS extension because it is not
+	  the default (`commons/zenoh-codec/src/network/declare.rs` @
+	  `if ext_qos != &declare::ext::QoSType::DEFAULT {`).
+
+config WZ_POLICY_DECLARE_QOS_EXT_STAMPED
+	bool "stamped"
+
+config WZ_POLICY_DECLARE_QOS_EXT_IMPLIED
+	bool "implied"
+
+endchoice
+
+config WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_STAMPED
+	bool "declare-qos-ext allows stamped" if !WZ_POLICY_DECLARE_QOS_EXT_STAMPED
+	default y
+	help
+	  Whether `stamped` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED
+	bool "declare-qos-ext allows implied" if !WZ_POLICY_DECLARE_QOS_EXT_IMPLIED
+	default y
+	help
+	  Whether `implied` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 

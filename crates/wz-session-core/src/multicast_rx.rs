@@ -4180,11 +4180,21 @@ mod declared_lent_tests {
             0x00,
         ]);
         unit.extend(wz_codecs_test_support::TestWire::wire(
-            &crate::declare_build::build_declare_kexpr(5, "myns/k").expect("an alias"),
+            &crate::declare_build::build_declare_kexpr(
+                crate::policy::DeclareQosExt::Stamped,
+                5,
+                "myns/k",
+            )
+            .expect("an alias"),
         ));
         unit.extend(wz_codecs_test_support::TestWire::wire(
-            &crate::declare_build::build_declare_subscriber(9, 0, Some("other/s"))
-                .expect("a subscription"),
+            &crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                9,
+                0,
+                Some("other/s"),
+            )
+            .expect("a subscription"),
         ));
         unit.extend(wz_codecs_test_support::TestWire::wire(
             &crate::push_build::build_push_aliased(5, Some("/a"), b"v").expect("an aliased put"),

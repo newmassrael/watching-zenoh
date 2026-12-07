@@ -56,6 +56,9 @@ libc = { version = "0.2", default-features = false }
 # body, asking for the counter's frequency once a process. No `std`, nothing allocated.
 [target.'cfg(windows)'.dependencies]
 wz-host-sync = { path = "../wz-host-sync" }
+# A Windows socket a session's waits hold reads through a receive standing on the session's
+# completion port, into the buffer its link owns (`windows::posted`): the links' posted reads.
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["posted-reads"] }
 
 # The Windows host's (`src/windows/`): the system's random number generator, the precise system
 # time and Winsock, each feature one namespace the module calls into
@@ -150,6 +153,10 @@ serial = ["alloc", "wz-runtime-coop/serial"]
 # with (`ws`: `PosixWsOpen` on a POSIX host, `windows::ws::WindowsWsOpen` on Windows). The heap
 # profile's, as the engine's WebSocket links are.
 ws = ["alloc", "wz-runtime-coop/ws"]
+# The two buffers of a stream socket a `tcp/` or `tls/` endpoint's `#config` states
+# (`so_sndbuf`, `so_rcvbuf`): the host's TCP dial and listener size each socket so before it
+# connects or binds (`stream`, `windows::stream`), as upstream's tcp link sizes its own.
+stream-socket-buffers = ["wz-runtime-coop/stream-socket-buffers"]
 
 # The host's named FIFOs as the ends of the cooperative engine's `unixpipe/` links (`unixpipe`:
 # `PosixFifo`, opened and locked as zenoh's unixpipe link opens its own, on Linux, Android and

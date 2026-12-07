@@ -188,6 +188,28 @@ u32_t wz_lwip_route_src(u32_t dst) {
     return ip4_addr_get_u32(netif_ip4_addr(n));
 }
 
+/* The name lwIP gives the `nth` netif, in its list's order, that holds the IPv4
+ * address `addr` (lwIP-native word), or of every netif when `addr` is 0, the
+ * unspecified address, which a socket bound to it is on every interface by.
+ * Written NUL-terminated into `name`, NETIF_NAMESIZE bytes, as
+ * `netif_index_to_name` writes it: the netif's two letters and its number. 0
+ * when there is no such netif, so a caller asks from 0 until it is told 0. The
+ * walk and the address are macros, which is why this is C. */
+int wz_lwip_netif_name_of(u32_t addr, u8_t nth, u8_t *name) {
+    struct netif *n;
+    NETIF_FOREACH(n) {
+        if (addr != 0 && ip4_addr_get_u32(netif_ip4_addr(n)) != addr) {
+            continue;
+        }
+        if (nth != 0) {
+            nth--;
+            continue;
+        }
+        return netif_index_to_name(netif_get_index(n), (char *)name) != NULL;
+    }
+    return 0;
+}
+
 /* ARCHITECTURE section 9.1 -- a pbuf whose memory IS one slot of a transmit pool
  * (`sources/network/session_tx_pool_mcu.scxml`, `wz-link-lwip`'s `tx_pool`).
  *

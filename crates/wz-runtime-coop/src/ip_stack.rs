@@ -293,6 +293,9 @@ pub struct IpLinks<
     datagrams: core::marker::PhantomData<fn() -> U>,
     /// The kind the composer holds, and the place the links' sockets are held in.
     added: core::marker::PhantomData<fn() -> (X, P)>,
+    /// What the platform's sockets keep for the links of the tables the session lent
+    /// ([`DatagramSocket::reserve_links`]), given back as these links are dropped with it.
+    reserved: crate::udp_link::LinkReserve,
 }
 
 /// What every link of a stack is given besides its socket: the buffers its frames are encoded
@@ -558,6 +561,7 @@ where
             group_rx: Default::default(),
             datagrams: core::marker::PhantomData,
             added: core::marker::PhantomData,
+            reserved: crate::udp_link::LinkReserve::NONE,
         }
     }
 }
@@ -617,6 +621,7 @@ where
             group_rx: Default::default(),
             datagrams: self.datagrams,
             added: core::marker::PhantomData,
+            reserved: self.reserved,
         }
     }
 
@@ -636,6 +641,7 @@ where
             group_rx: self.group_rx,
             datagrams: self.datagrams,
             added: core::marker::PhantomData,
+            reserved: self.reserved,
         }
     }
 
@@ -654,6 +660,7 @@ where
             group_rx: self.group_rx,
             datagrams: self.datagrams,
             added: self.added,
+            reserved: self.reserved,
         }
     }
 
@@ -685,6 +692,7 @@ where
             group_rx: self.group_rx,
             datagrams: self.datagrams,
             added: core::marker::PhantomData,
+            reserved: self.reserved,
         }
     }
 
@@ -712,6 +720,7 @@ where
             group_rx: self.group_rx,
             datagrams: self.datagrams,
             added: core::marker::PhantomData,
+            reserved: self.reserved,
         }
     }
 
@@ -866,6 +875,12 @@ where
     /// Every link these links open from now on, dialled or taken off a port that is listened on
     /// after this, takes its buffers through `tables`.
     fn lend_buffers(&mut self, tables: N::Buffers) {
+        // Kept before a link takes its buffers of the tables, for as many links as they hold, so
+        // a link taken off a port after the open keeps nothing of the heap either.
+        self.reserved = match tables.tables() {
+            Some(lent) => U::reserve_links(lent.links()),
+            None => crate::udp_link::LinkReserve::NONE,
+        };
         self.shape.lent = tables;
     }
 
@@ -989,11 +1004,21 @@ where
         self.begin_initiator_for(to, DialPeer::NONE)
     }
 
+    /// [`Self::open_listener_for`] of a port no endpoint's text names.
+    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
+        self.open_listener_for(at, "")
+    }
+
     /// A `tcp/` listener over the stack's stream dial, a `tls/` one over its secure channel's
     /// (the channel's own listening half, which completes each handshake before the link sees the
-    /// connection), or, with `udp-listen`, a `udp/` one over one datagram socket, whose peers are
-    /// told apart by the address each datagram came from (`UdpPort`).
-    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
+    /// connection), each handed `endpoint` (`StreamDial::listen_for`), or, with `udp-listen`, a
+    /// `udp/` one over one datagram socket, whose peers are told apart by the address each
+    /// datagram came from (`UdpPort`).
+    fn open_listener_for(
+        &self,
+        at: Locator,
+        endpoint: &str,
+    ) -> Result<Self::Listener, LinkOpenError> {
         let Some(ip) = at.as_ip() else {
             return Err(LinkOpenError::Unsupported);
         };
@@ -1014,8 +1039,12 @@ where
                     added: core::marker::PhantomData,
                 }));
             }
-            LinkProto::Tcp if D::CARRIED => PortListener::Tcp(self.dial.listen(ip.at)?),
-            LinkProto::Tls if L::CARRIED => PortListener::Tls(self.tls.listen(ip.at)?),
+            LinkProto::Tcp if D::CARRIED => {
+                PortListener::Tcp(self.dial.listen_for(ip.at, endpoint)?)
+            }
+            LinkProto::Tls if L::CARRIED => {
+                PortListener::Tls(self.tls.listen_for(ip.at, endpoint)?)
+            }
             _ => return Err(LinkOpenError::Unsupported),
         };
         let port = StreamPort {
@@ -1255,8 +1284,24 @@ where
             .map(Some)
     }
 
+    // A source a read took off the socket first waits in the book, where no wait on the socket
+    // finds it: the port names no wait until a take finds none, and is looked at again as a port
+    // that names none is (`LinkSupervisor::idle_wait`), not waited on for a datagram gone.
     fn input_wait(&self) -> Option<WaitOn> {
-        self.port.input_wait()
+        if self.port.holds_fresh() {
+            None
+        } else {
+            self.port.input_wait()
+        }
+    }
+
+    // A source a wait on the socket finds is taken once the wait found it; one in the book is
+    // asked for at every step until a take finds none. An accept that took a source is followed
+    // by another while the wait's find stands, so a source past it is taken as well, and no
+    // accept of a udp port leaves work of its own under way
+    // (`LinkListener::accept_may_start_work`).
+    fn asked_when_ready(&self) -> bool {
+        !self.port.holds_fresh()
     }
 }
 
@@ -1324,9 +1369,40 @@ where
     }
 
     // A plain stream's connection is the listener's queue's alone, which its wait reports; a
-    // secure channel's accept runs the handshake's steps of its own, so it is asked at every step.
+    // secure channel's accept runs the handshake's steps of its own, so it is asked at every step
+    // while one is under way.
     fn asked_when_ready(&self) -> bool {
-        matches!(self.listener, PortListener::Tcp(_))
+        match &self.listener {
+            PortListener::Tcp(_) => true,
+            #[cfg(feature = "secure-stream")]
+            PortListener::Tls(listener) => listener.asked_when_ready(),
+            // A build that links no secure channel cannot tell a handshake under way.
+            #[cfg(not(feature = "secure-stream"))]
+            PortListener::Tls(_) => false,
+        }
+    }
+
+    // A secure channel's accept begins handshakes of its own; a plain stream's takes the queued
+    // connection and leaves nothing under way. A build that links no secure channel has a
+    // handshake under way on no port, whose answer no accept changes.
+    #[cfg(feature = "secure-stream")]
+    fn accept_may_start_work(&self) -> bool {
+        matches!(self.listener, PortListener::Tls(_))
+    }
+
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        match &self.listener {
+            PortListener::Tcp(_) => false,
+            PortListener::Tls(listener) => listener.waits_for_room(),
+        }
+    }
+
+    #[cfg(feature = "secure-stream")]
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        if let PortListener::Tls(listener) = &self.listener {
+            listener.wake_on_progress(waker);
+        }
     }
 }
 
@@ -1376,6 +1452,19 @@ where
 
     fn asked_when_ready(&self) -> bool {
         on_port!(self, port => port.asked_when_ready())
+    }
+
+    fn accept_may_start_work(&self) -> bool {
+        on_port!(self, port => port.accept_may_start_work())
+    }
+
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        on_port!(self, port => port.waits_for_room())
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        on_port!(self, port => port.wake_on_progress(waker));
     }
 }
 
@@ -4140,6 +4229,99 @@ mod tests {
         assert_eq!(sized.sink().link_rx_capacity(), 512);
     }
 
+    /// A stack whose session lends it tables has its platform keep what that many links take
+    /// beside their buffers, and gives it back as the stack goes; a stack lent no tables asks
+    /// nothing. Turned red by a lend that keeps for another count than the tables' links, one that
+    /// asks with no tables, or links that keep it past their drop.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn lent_tables_keep_what_their_links_take_until_the_links_go() {
+        use crate::udp_link::LinkReserve;
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use wz_session_core::bounded::{Arena, ARENA_ALIGN};
+
+        static KEPT: AtomicUsize = AtomicUsize::new(0);
+
+        fn give_back(links: usize) {
+            KEPT.fetch_sub(links, Ordering::Relaxed);
+        }
+
+        /// A datagram socket of a platform that keeps something for each link, counted in
+        /// `KEPT`.
+        struct Keeping(SocketAddr);
+
+        impl DatagramSocket for Keeping {
+            type Error = ();
+            type Waits = crate::session_drive::NoWaits;
+            type Net = ();
+
+            fn reserve_links(links: usize) -> LinkReserve {
+                KEPT.fetch_add(links, Ordering::Relaxed);
+                LinkReserve::new(links, give_back)
+            }
+            fn bind(_net: &(), at: SocketAddr) -> Result<Self, ()> {
+                Ok(Self(at))
+            }
+            fn local(&self) -> SocketAddr {
+                self.0
+            }
+            fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), ()> {
+                Ok(())
+            }
+            fn wait_readable(&self, _timeout_ms: c_int) {}
+            fn times_out(&self) -> bool {
+                false
+            }
+            fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+                Ok(None)
+            }
+            fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+                Ok(None)
+            }
+        }
+
+        #[derive(Clone, Copy)]
+        #[repr(C, align(16))]
+        struct Block([u8; ARENA_ALIGN]);
+
+        let (rx_len, slot_len, links_lent) = (66, 34, 3);
+        let bytes = Arena::counted_cells_bytes(rx_len, links_lent)
+            .and_then(|rx| Arena::byte_cells_bytes(2 * slot_len, links_lent).map(|tx| rx + tx))
+            .expect("within the address space");
+        let region: &'static mut [Block] =
+            alloc::vec![Block([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
+        // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` bytes, and is
+        // leaked, so nothing else uses it and it outlives every link that claims from it.
+        let mut arena =
+            unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
+        let tables = LinkTables::new(
+            arena
+                .lend_counted_cells_of(rx_len, links_lent)
+                .expect("the receive table"),
+            arena
+                .lend_byte_cells(2 * slot_len, links_lent)
+                .expect("the outbound table"),
+            slot_len,
+        );
+        assert_eq!(
+            tables.links(),
+            links_lent,
+            "CONTROL: the tables hold three links"
+        );
+
+        let mut links = IpLinks::<Keeping, Dial>::new(NODE, Dial);
+        links.lend_buffers(None);
+        assert_eq!(KEPT.load(Ordering::Relaxed), 0, "no tables, nothing kept");
+        links.lend_buffers(Some(tables));
+        assert_eq!(
+            KEPT.load(Ordering::Relaxed),
+            links_lent,
+            "kept for each link of the tables"
+        );
+        drop(links);
+        assert_eq!(KEPT.load(Ordering::Relaxed), 0, "given back with the links");
+    }
+
     /// Links counted as several threads count a link's handles place each link in a cell of a
     /// table of atomic flags, which the link's sink owns and its pump reads: the cell goes back
     /// when the sink goes, and a link past the cells is refused as exhausted.
@@ -4499,15 +4681,17 @@ mod tests {
         use alloc::rc::Rc;
         use alloc::vec;
         use alloc::vec::Vec;
-        use core::cell::RefCell;
+        use core::cell::{Cell, RefCell};
 
         type Queue = Rc<RefCell<VecDeque<(Vec<u8>, SocketAddr)>>>;
         type Sent = Rc<RefCell<Vec<(SocketAddr, Vec<u8>)>>>;
 
-        /// A socket that hands out what the test queued, in order, and keeps what it sends.
+        /// A socket that hands out what the test queued, in order, keeps what it sends, and counts
+        /// its receives, each of which a host's socket makes as one system call.
         struct Inbox {
             queued: Queue,
             sent: Sent,
+            recvs: Rc<Cell<usize>>,
         }
 
         impl DatagramSocket for Inbox {
@@ -4520,6 +4704,7 @@ mod tests {
                 Ok(Self {
                     queued: Queue::default(),
                     sent: Sent::default(),
+                    recvs: Rc::default(),
                 })
             }
             fn local(&self) -> SocketAddr {
@@ -4536,7 +4721,12 @@ mod tests {
             fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
                 self.try_recv(buf)
             }
+            // A socket a wait may name, as a host's is.
+            fn input_wait(&self) -> Option<WaitOn> {
+                Some(WaitOn::Socket(7))
+            }
             fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+                self.recvs.set(self.recvs.get() + 1);
                 Ok(self.queued.borrow_mut().pop_front().map(|(bytes, from)| {
                     buf[..bytes.len()].copy_from_slice(&bytes);
                     (bytes.len(), from)
@@ -4561,11 +4751,19 @@ mod tests {
         /// are, its port over rows of two peers and slots enough for one peer's whole backlog beside
         /// the slot read into.
         fn listener() -> (Port, Queue, Sent) {
+            let (listener, queued, sent, _) = counted_listener();
+            (listener, queued, sent)
+        }
+
+        /// [`listener`], with the count of its socket's receives.
+        fn counted_listener() -> (Port, Queue, Sent, Rc<Cell<usize>>) {
             let queued = Queue::default();
             let sent = Sent::default();
+            let recvs = Rc::<Cell<usize>>::default();
             let socket = Inbox {
                 queued: Rc::clone(&queued),
                 sent: Rc::clone(&sent),
+                recvs: Rc::clone(&recvs),
             };
             let (ports, _slots) =
                 crate::udp_link::leaked_ports(2, crate::udp_link::PORT_PEER_BACKLOG + 2, 64);
@@ -4575,7 +4773,35 @@ mod tests {
                 shape: LinkShape::default(),
                 added: core::marker::PhantomData,
             };
-            (listener, queued, sent)
+            (listener, queued, sent, recvs)
+        }
+
+        /// A udp port with no source waiting in its book is asked once a wait finds its socket
+        /// ready, so the steps whose waits found nothing read its socket not once: the session
+        /// asks such a port on no step a wait found nothing (`LinkSupervisor::accept_at`), which
+        /// these steps follow. CONTROL: the same port asked at every step, as it was before it
+        /// answered it is asked when ready, makes one receive at each step, the count the steps
+        /// save. Each receive of the socket is one system call on a host, so the count is that of
+        /// the calls. Turned red by a port that answers it is asked at every step with nothing
+        /// waiting (`DatagramPort::asked_when_ready`), or by an ask that makes no receive.
+        #[test]
+        fn an_idle_udp_port_reads_its_socket_on_no_step_a_wait_found_nothing() {
+            const STEPS: usize = 8;
+            let (listener, _queued, _sent, recvs) = counted_listener();
+            for _ in 0..STEPS {
+                if !listener.asked_when_ready() {
+                    assert!(matches!(listener.accept(), Ok(None)), "nothing queued");
+                }
+            }
+            assert_eq!(recvs.get(), 0, "no receive in {STEPS} idle steps");
+            for _ in 0..STEPS {
+                assert!(matches!(listener.accept(), Ok(None)), "nothing queued");
+            }
+            assert_eq!(
+                recvs.get(),
+                STEPS,
+                "CONTROL: one receive at each of {STEPS} steps that ask the port"
+            );
         }
 
         /// Everything `link` reads now, a datagram at a time.
@@ -4639,6 +4865,70 @@ mod tests {
                 LinkSendOutcome::Sent
             ));
             assert_eq!(*sent.borrow(), [(PEER_B, b"to-b".to_vec())]);
+        }
+
+        /// A new source whose `InitSyn` a peer's link read off the socket it shares with the port
+        /// waits in the port's book, where no wait on the socket finds it: until the listener's
+        /// take finds none, the port names no wait and is asked at every step, and the peer's link
+        /// waits as a link waits for a buffer, which gives its owner's wait on its kept set way to
+        /// one gathered anew. CONTROL: before the source came and once it is taken, the port names
+        /// its socket and is asked once a wait finds it, and the link waits for nothing. Turned red
+        /// by a port that names its socket while a source waits (`DatagramPort::input_wait`), one
+        /// asked only when ready meanwhile (`DatagramPort::asked_when_ready`), or a link that does
+        /// not wait for the port (`DatagramFlow::waits_for_buffer`).
+        #[cfg(feature = "session-unicast-accept")]
+        #[test]
+        fn a_source_a_peers_link_read_waits_for_the_port_that_names_no_wait() {
+            let (listener, queued, _sent) = listener();
+            queued.borrow_mut().push_back((SYN.to_vec(), PEER_A));
+            let a = listener
+                .accept()
+                .expect("a readable port")
+                .expect("A's link");
+            assert!(listener.accept().expect("a readable port").is_none());
+            assert_eq!(read_all(&a), [SYN.to_vec()], "A's own InitSyn");
+            let on = listener.input_wait();
+            assert!(on.is_some(), "CONTROL: the port names its socket");
+            assert!(
+                listener.asked_when_ready(),
+                "CONTROL: asked once a wait finds it ready"
+            );
+            assert!(
+                !a.pump().waits_for_buffer(),
+                "CONTROL: A's link waits for nothing"
+            );
+
+            queued.borrow_mut().push_back((SYN.to_vec(), PEER_B));
+            assert!(
+                read_all(&a).is_empty(),
+                "A's read takes B's InitSyn off the socket and does not read it"
+            );
+            assert_eq!(
+                listener.input_wait(),
+                None,
+                "no wait on the socket finds B's source"
+            );
+            assert!(
+                !listener.asked_when_ready(),
+                "the port is asked at every step"
+            );
+            assert!(
+                a.pump().waits_for_buffer(),
+                "A's link waits for the port to take B"
+            );
+
+            let b = listener
+                .accept()
+                .expect("a readable port")
+                .expect("B's link");
+            assert!(
+                listener.accept().expect("a readable port").is_none(),
+                "a take that finds none"
+            );
+            assert_eq!(listener.input_wait(), on, "the port names its socket again");
+            assert!(listener.asked_when_ready());
+            assert!(!a.pump().waits_for_buffer(), "A's link waits for nothing");
+            assert!(!b.pump().waits_for_buffer());
         }
 
         /// A datagram from a source with no link that opens no session is dropped and counted, and
@@ -4835,8 +5125,9 @@ mod tests {
 
     /// The port a stack listens on is the variant its locator names, and answers as that
     /// variant: a `tcp/` port is bound where its stream listener is and asked for a connection
-    /// only once a wait found it ready, a `udp/` one is bound where its datagram socket chose and
-    /// asked at every step. Turned red by an arm of `on_port` that answers for another variant.
+    /// only once a wait found it ready, a `udp/` one is bound where its datagram socket chose and,
+    /// with no source waiting in its book, asked once a wait found its socket ready too. Turned
+    /// red by an arm of `on_port` that answers for another variant.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_port_is_the_variant_its_locator_names() {
@@ -4880,6 +5171,10 @@ mod tests {
         assert!(matches!(tcp, LinkPort::Stream(_)));
         assert_eq!(tcp.local(), Locator::tcp(SocketAddr::new(NODE, 7447)));
         assert!(tcp.asked_when_ready(), "a stream port is asked when ready");
+        assert!(
+            !tcp.accept_may_start_work(),
+            "a plain stream port's accept leaves nothing under way"
+        );
         assert!(matches!(tcp.accept(), Ok(None)), "no connection queued");
         let udp = links
             .open_listener(Locator::udp(SocketAddr::new(NODE, 0)))
@@ -4887,8 +5182,12 @@ mod tests {
         assert!(matches!(udp, LinkPort::Datagram(_)));
         assert_eq!(udp.local(), Locator::udp(SocketAddr::new(NODE, 40_001)));
         assert!(
-            !udp.asked_when_ready(),
-            "a datagram port is asked at every step"
+            udp.asked_when_ready(),
+            "a datagram port with no source waiting is asked when ready"
+        );
+        assert!(
+            !udp.accept_may_start_work(),
+            "a datagram port's accept leaves nothing a next accept does not take"
         );
     }
     /// A stream port's listener whose connections are secure channels, as far as the stack sees
@@ -4904,6 +5203,11 @@ mod tests {
         }
         fn accept(&self) -> Result<Option<Channel>, LinkOpenError> {
             Ok(self.0.accept()?.map(Channel))
+        }
+        // As a secure channel's whose handshake is under way.
+        #[cfg(feature = "secure-stream")]
+        fn asked_when_ready(&self) -> bool {
+            false
         }
     }
 
@@ -4946,12 +5250,42 @@ mod tests {
     /// A `tcp/` and a `tls/` port of one stack are one port type over the stream of each: each
     /// is bound where its listener is and names its own protocol, the plain one is asked for a
     /// connection once a wait found it ready and the secure one, whose accept runs the channel's
-    /// steps, at every step; each accepted connection is the stream link of its port's protocol
-    /// (the channel's with the key its peer proved); a connection the session's tables have no
-    /// buffers left for is taken off its port, refused and not left queued, and the next one is
-    /// accepted once a link gives its buffers back. Turned red by a port that answers the protocol
-    /// of another (`StreamPort::local`, `asked_when_ready`), or an accept that claims the buffers
-    /// before it takes the connection off the port.
+    /// steps, at every step while its listener says one is under way; each accepted connection is
+    /// the stream link of its port's protocol (the channel's with the key its peer proved); a
+    /// connection the session's tables have no buffers left for is taken off its port, refused and
+    /// not left queued, and the next one is accepted once a link gives its buffers back. Turned
+    /// red by a port that answers the protocol of another (`StreamPort::local`,
+    /// `asked_when_ready`), or an accept that claims the buffers before it takes the connection
+    /// off the port.
+    /// A stack whose dial sizes no socket refuses to listen on a `tcp/` or `tls/` endpoint that
+    /// states a buffer, handing the text to the dial and the channel it listens over, and listens
+    /// on one that states none. Turned red by a stack that listens with `StreamDial::listen`,
+    /// which drops the endpoint.
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "stream-socket-buffers"
+    ))]
+    #[test]
+    fn a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer() {
+        let links =
+            IpLinks::<Datagrams, QueuedStreams>::new(NODE, QueuedStreams).with_tls(QueuedChannels);
+        assert!(matches!(
+            links.open_listener_for(Locator::tcp(LISTENING), "tcp/127.0.0.1:7447#so_rcvbuf=1"),
+            Err(LinkOpenError::Unsupported)
+        ));
+        assert!(matches!(
+            links.open_listener_for(Locator::tls(LISTENING), "tls/127.0.0.1:7447#so_sndbuf=1"),
+            Err(LinkOpenError::Unsupported)
+        ));
+        assert!(
+            links
+                .open_listener_for(Locator::tcp(LISTENING), "tcp/127.0.0.1:7447")
+                .is_ok(),
+            "CONTROL: a port whose endpoint states no buffer"
+        );
+    }
+
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_stream_port_accepts_the_link_of_the_protocol_its_locator_names() {
@@ -4994,8 +5328,17 @@ mod tests {
         assert_eq!(tls.local(), Locator::tls(LISTENING));
         assert!(tcp.asked_when_ready(), "a plain port is asked when ready");
         assert!(
+            !tcp.accept_may_start_work(),
+            "a plain port's accept leaves nothing under way"
+        );
+        assert_eq!(
+            tls.accept_may_start_work(),
+            cfg!(feature = "secure-stream"),
+            "a secure port's accept begins handshakes, where the build links a channel"
+        );
+        assert!(
             !tls.asked_when_ready(),
-            "a secure port's accept has steps of its own"
+            "a secure port answers as its listener, whose handshake is under way"
         );
 
         let plain = tcp

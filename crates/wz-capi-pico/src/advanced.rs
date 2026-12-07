@@ -258,7 +258,7 @@ pub struct ze_advanced_publisher_sample_miss_detection_options_t {
 /// pico `ze_advanced_publisher_options_t` (`api/advanced_publisher.h:124-130`),
 /// 88 B measured with `publisher_options@0 / cache@24 / sample_miss_detection@56
 /// / publisher_detection@72 / publisher_detection_metadata@80`. With
-/// `local-subscriber` the embedded options are 32 B, so 96 B with every later
+/// `locality-options-sub` the embedded options are 32 B, so 96 B with every later
 /// field 8 B on.
 ///
 /// `publisher_options` is the PLAIN publisher's own options type, not a second
@@ -1051,7 +1051,7 @@ mod option_default_tests {
                 {
                     want.publisher_options.reliability = crate::pubsub::Z_RELIABILITY_RELIABLE;
                 }
-                #[cfg(feature = "local-subscriber")]
+                #[cfg(feature = "locality-options-sub")]
                 {
                     want.publisher_options.allowed_destination = crate::locality::Z_LOCALITY_ANY;
                 }
@@ -2275,10 +2275,10 @@ const _: () = {
 const _: () = {
     use core::mem::size_of;
     // The embedded `z_publisher_options_t` gains `allowed_destination` with
-    // `local-subscriber` (24 -> 32 B), which moves everything after it.
+    // `locality-options-sub` (24 -> 32 B), which moves everything after it.
     assert!(
         size_of::<ze_advanced_publisher_options_t>()
-            == if cfg!(feature = "local-subscriber") {
+            == if cfg!(feature = "locality-options-sub") {
                 96
             } else {
                 88
@@ -2347,14 +2347,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_get_matching_status(
     matching_status: *mut crate::matching::z_matching_status_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        if matching_status.is_null() {
-            return Z_ERR_NULL;
-        }
-        let Some(filter) = advanced_publisher_filter(publisher) else {
-            return Z_ERR_NULL;
-        };
-        (*matching_status).matching = filter.matches();
-        Z_OK
+        crate::matching::status_on_filter(advanced_publisher_filter(publisher), matching_status)
     })
 }
 

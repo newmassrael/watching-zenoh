@@ -26,7 +26,7 @@ use alloc::vec::Vec;
 
 use wz_platform::tls_material::{CapiTlsConfig, SessionTls, TlsRole};
 use wz_runtime_coop::locator_text::parse_listen_locator;
-use wz_runtime_coop::session_drive::Locator;
+use wz_runtime_coop::session_drive::{Locator, WaitOn};
 use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen, StreamSocket};
 use wz_runtime_coop::tls_stream::{ChannelPolicy, ClockedAccept, TlsDial, TlsListener, TlsStream};
 use wz_runtime_coop::ClockSource;
@@ -448,6 +448,15 @@ where
         &self,
         at: SocketAddr,
     ) -> Result<Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+        self.listen_for(at, "")
+    }
+
+    // The channel listens over its dial's port, sized by the endpoint as that dial sizes one.
+    fn listen_for(
+        &self,
+        at: SocketAddr,
+        endpoint: &str,
+    ) -> Result<Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
         let (listener, roots) = match self.own_listens.iter().find(|(own, _)| *own == at) {
             Some((_, own)) => {
                 let (listener, roots) = own.as_ref().ok_or(LinkOpenError::Unsupported)?;
@@ -459,7 +468,7 @@ where
             ),
         };
         state_the_time::<H>(roots);
-        let inner = listener.listen_counted(at)?;
+        let inner = listener.listen_counted_for(at, endpoint)?;
         Ok(Box::new(Timed::<D::Stream, C, H> {
             inner,
             roots,
@@ -494,6 +503,18 @@ impl<S: StreamSocket + 'static, C: ClockSource + Clone, H: HostChannel> StreamLi
         let accepted = self.inner.accept();
         self.tell_the_log();
         accepted
+    }
+
+    fn input_wait(&self) -> Option<WaitOn> {
+        self.inner.input_wait()
+    }
+
+    fn asked_when_ready(&self) -> bool {
+        self.inner.asked_when_ready()
+    }
+
+    fn waits_for_room(&self) -> bool {
+        self.inner.waits_for_room()
     }
 }
 

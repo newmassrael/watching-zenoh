@@ -15,7 +15,7 @@ is a request and not a check.
 
 ## What it checks
 
-For every job whose `env` holds a `WZ_<X>_SHARDS`:
+For every job of every hosted workflow (`runci_plan.HOSTED_WORKFLOWS`) whose `env` holds a `WZ_<X>_SHARDS`:
 
     1. it also holds `WZ_<X>_SHARD`, and that value is `${{ matrix.shard }}`
     2. the job's `strategy.matrix.shard` is exactly `[0, 1, ..., N-1]` for the N it names
@@ -33,8 +33,10 @@ import sys
 
 import yaml
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from runci_plan import HOSTED_WORKFLOWS  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-CI_YML = ROOT / ".github/workflows/ci.yml"
 MATRIX_REF = "${{ matrix.shard }}"
 SHARDS = re.compile(r"^(WZ_[A-Z0-9_]+)_SHARDS$")
 
@@ -102,15 +104,18 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
-    workflow = yaml.safe_load(CI_YML.read_text(encoding="utf-8"))
-    problems = findings(workflow)
+    workflows = {(ROOT / p).name: yaml.safe_load((ROOT / p).read_text(encoding="utf-8")) or {}
+                 for p in HOSTED_WORKFLOWS}
+    problems = [f"{name}: {problem}" for name, workflow in workflows.items()
+                for problem in findings(workflow)]
     for problem in problems:
         print(f"shard-matrix-binding: FAIL -- {problem}", file=sys.stderr)
     if problems:
         return 1
     sharded = sorted(
-        name
-        for name, job in workflow["jobs"].items()
+        f"{wf}:{name}"
+        for wf, workflow in workflows.items()
+        for name, job in (workflow.get("jobs") or {}).items()
         if isinstance(job, dict) and any(SHARDS.match(key) for key in (job.get("env") or {}))
     )
     if not sharded:

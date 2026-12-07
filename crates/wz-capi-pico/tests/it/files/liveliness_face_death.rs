@@ -89,7 +89,7 @@ unsafe extern "C" fn on_liveliness(sample: *const z_loaned_sample_t, ctx: *mut c
 }
 
 use crate::relay::Relay;
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// The peer: a session of this library that dials `port` (the relay) and declares ONE liveliness
 /// token. Returned open, with its token, so the test decides how it dies.
