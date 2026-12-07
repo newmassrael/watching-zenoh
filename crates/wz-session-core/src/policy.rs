@@ -619,6 +619,20 @@ mod tests {
             original_default("tls-material-at-link", Original::ZenohPico),
             None
         );
+        // zenoh-pico's Mbed TLS makes nothing of roots that hold no certificate; zenoh's dial,
+        // and zenoh-c's, which is zenoh's, verifies against the public authorities alone.
+        assert_eq!(
+            original_default("tls-empty-roots-refused", Original::ZenohPico),
+            Some("on")
+        );
+        assert_eq!(
+            original_default("tls-empty-roots-refused", Original::Zenoh),
+            None
+        );
+        assert_eq!(
+            original_default("tls-empty-roots-refused", Original::ZenohC),
+            None
+        );
         assert_eq!(
             original_default("no-such-policy", Original::ZenohPico),
             None
@@ -688,6 +702,12 @@ mod tests {
             build
                 .select_tls_material_at_link(own_or_build(original, TlsMaterialAtLink::STATED))
                 .expect("inside the domain");
+            build
+                .select_tls_empty_roots_refused(own_or_build(
+                    original,
+                    TlsEmptyRootsRefused::STATED,
+                ))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -710,6 +730,7 @@ mod tests {
                     "listen-in-background",
                     "accept-pending-close",
                     "tls-material-at-link",
+                    "tls-empty-roots-refused",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",

@@ -282,9 +282,10 @@ fn secure_listener(endpoint: &str) -> Option<(Secure, &str)> {
 struct Material<'a> {
     /// The certificate material.
     tls: Cow<'a, CapiTlsConfig>,
-    /// Whether a dial may be made of it: `false` where a file of the dial's half was left unread
+    /// Whether a dial may be made of it: `false` where a file of the dial's half could not be read
     /// (`tls-material-at-link`), so each secure dial is refused, never made of the public roots
-    /// in place of the roots that could not be read.
+    /// in place of the roots that could not be read; and where its roots file holds nothing and
+    /// the session refuses such roots (`tls-empty-roots-refused`).
     dials: bool,
     /// The first secure listener the plan states, and the address upstream names it by, which a
     /// listener's half that cannot be made refuses the open at.
@@ -298,45 +299,63 @@ struct Material<'a> {
 /// lacks what upstream's server reads, or whose file the open left unread, refuses the open in
 /// upstream's words at the first such listener ([`listener_refused`]). A file of the dial's half
 /// left unread leaves the dial unmade ([`Material::dials`]); a certificate or roots file that
-/// holds nothing is the PEM of no certificate, as upstream reads an empty file.
+/// holds nothing is the PEM of no certificate, as upstream reads an empty file, which a dial takes
+/// for the public authorities alone unless the session refuses such roots
+/// (`CapiTlsConfig::refuse_empty_roots`, the `tls-empty-roots-refused` policy).
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
 fn material(plan: &OpenPlan) -> ZResult<Material<'_>> {
-    let unread = &plan.tls_unread;
-    let mutual = plan.tls.require_client_auth;
-    let dials = unread.root_ca_certificate.is_none()
+    material_of(&plan.tls, &plan.tls_unread, &plan.listen)
+}
+
+/// [`material`] of the plan's certificate material `stated`, the files of it the open left
+/// `unread`, and the endpoints it `listen`s on.
+#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+fn material_of<'a>(
+    stated: &'a CapiTlsConfig,
+    unread: &TlsUnread,
+    listen: &[String],
+) -> ZResult<Material<'a>> {
+    let mutual = stated.require_client_auth;
+    let empty = Some(TlsFileUnread::Empty);
+    let roots_read = match &unread.root_ca_certificate {
+        None => true,
+        Some(TlsFileUnread::Empty) => !stated.refuse_empty_roots,
+        Some(TlsFileUnread::Failed(_)) => false,
+    };
+    let dials = roots_read
         && !(mutual
             && (unread.connect_certificate.is_some() || unread.connect_private_key.is_some()));
-    let Some((secure, address)) = plan.listen.iter().find_map(|at| secure_listener(at)) else {
+    let read_empty = |pem: &Option<Vec<u8>>, kept: &Option<TlsFileUnread>| {
+        if *kept == empty {
+            Some(Vec::new())
+        } else {
+            pem.clone()
+        }
+    };
+    let Some((secure, address)) = listen.iter().find_map(|at| secure_listener(at)) else {
         return Ok(Material {
             tls: Cow::Owned(CapiTlsConfig {
                 listen_cert_pem: None,
                 listen_key_pem: None,
-                ..plan.tls.clone()
+                root_ca_pem: read_empty(&stated.root_ca_pem, &unread.root_ca_certificate),
+                ..stated.clone()
             }),
             dials,
             listener: None,
         });
     };
     let addr = resolved(secure, address)?;
-    if let Some(why) = listen_half_refused(&plan.tls, unread) {
+    if let Some(why) = listen_half_refused(stated, unread) {
         return Err(listener_refused(secure, addr, &why));
     }
-    let empty = Some(TlsFileUnread::Empty);
     let tls = if unread.listen_certificate == empty || unread.root_ca_certificate == empty {
-        let read_empty = |pem: &Option<Vec<u8>>, kept: &Option<TlsFileUnread>| {
-            if *kept == empty {
-                Some(Vec::new())
-            } else {
-                pem.clone()
-            }
-        };
         Cow::Owned(CapiTlsConfig {
-            listen_cert_pem: read_empty(&plan.tls.listen_cert_pem, &unread.listen_certificate),
-            root_ca_pem: read_empty(&plan.tls.root_ca_pem, &unread.root_ca_certificate),
-            ..plan.tls.clone()
+            listen_cert_pem: read_empty(&stated.listen_cert_pem, &unread.listen_certificate),
+            root_ca_pem: read_empty(&stated.root_ca_pem, &unread.root_ca_certificate),
+            ..stated.clone()
         })
     } else {
-        Cow::Borrowed(&plan.tls)
+        Cow::Borrowed(stated)
     };
     Ok(Material {
         tls,
@@ -1147,6 +1166,82 @@ mod tests {
             ..mutual
         };
         assert_eq!(refused(&rooted, &read), None);
+    }
+
+    /// A roots file that holds nothing, read at the link as the zenoh preset reads it, is roots of
+    /// no certificate: a dial takes them for the public authorities alone and is made, as zenoh's
+    /// is, unless the session refuses such roots (`tls-empty-roots-refused`), where the dial is
+    /// left unmade; a roots file that could not be read leaves it unmade either way, and a roots
+    /// file read whole makes it (the CONTROL). Made into the secure channel, the dial's roots are
+    /// there exactly where the dial is. Turned red by an empty roots file taken for one that could
+    /// not be read (`material_of`'s `roots_read`), by a refusal that ignores the policy, or by the
+    /// dial's roots read as a listener's (`HostTls::dial_of` asking `HostChannel::roots`).
+    #[test]
+    fn a_dial_whose_root_file_holds_nothing_trusts_the_public_authorities() {
+        use wz_open_plan::open_plan::{TlsFileUnread, TlsUnread};
+        use wz_platform::tls_material::CapiTlsConfig;
+
+        let material = Material::issued("empty-roots");
+        let root = std::fs::read(material.path("root.pem")).expect("the root's PEM");
+        let rooted = CapiTlsConfig {
+            root_ca_pem: Some(root),
+            ..CapiTlsConfig::default()
+        };
+        let made = |tls: &CapiTlsConfig, unread: &TlsUnread| {
+            let made = super::material_of(tls, unread, &[]).expect("no listener to refuse");
+            (made.dials, made.tls.root_ca_pem.clone())
+        };
+        let (dials, _) = made(&rooted, &TlsUnread::default());
+        assert!(dials, "CONTROL: roots read whole make the dial");
+        let empty = TlsUnread {
+            root_ca_certificate: Some(TlsFileUnread::Empty),
+            ..TlsUnread::default()
+        };
+        let unrooted = CapiTlsConfig::default();
+        assert_eq!(made(&unrooted, &empty), (true, Some(Vec::new())));
+        let refusing = CapiTlsConfig {
+            refuse_empty_roots: true,
+            ..CapiTlsConfig::default()
+        };
+        assert!(!made(&refusing, &empty).0, "the session refuses such roots");
+        let failed = TlsUnread {
+            root_ca_certificate: Some(TlsFileUnread::Failed(String::from("gone"))),
+            ..TlsUnread::default()
+        };
+        assert!(!made(&unrooted, &failed).0, "roots that could not be read");
+
+        #[cfg(feature = "transport_tls")]
+        {
+            let channel = |tls: &CapiTlsConfig, dials: bool| {
+                super::SecureChannel::from_config_at_link(
+                    super::TcpDial,
+                    tls,
+                    1_000,
+                    &super::host::clock(),
+                    dials,
+                )
+                .expect("no listener to refuse")
+                .dial_roots()
+                .is_some()
+            };
+            let no_certificate = CapiTlsConfig {
+                root_ca_pem: Some(Vec::new()),
+                ..CapiTlsConfig::default()
+            };
+            assert!(channel(&rooted, true), "CONTROL");
+            assert!(
+                channel(&no_certificate, true),
+                "the public authorities alone"
+            );
+            let refused = CapiTlsConfig {
+                refuse_empty_roots: true,
+                ..no_certificate
+            };
+            assert!(
+                !channel(&refused, true),
+                "roots the session refuses make no dial"
+            );
+        }
     }
 
     /// Upstream's PEM reader's words of each PEM error, as its server quotes them. Turned red by

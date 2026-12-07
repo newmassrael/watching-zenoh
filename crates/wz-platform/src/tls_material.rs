@@ -64,6 +64,11 @@ pub struct CapiTlsConfig {
     /// [`Self::root_ca_pem`], mirroring pico, which uses the one CA value for
     /// both roles.
     pub require_client_auth: bool,
+    /// Whether a dial refuses [`Self::root_ca_pem`] when it holds no certificate (the session's
+    /// `tls-empty-roots-refused` policy, zenoh-pico's reading). Off, as zenoh, such a dial
+    /// verifies the server against the library's public authorities alone, as one with no roots
+    /// does. A listener under mutual TLS refuses such roots either way.
+    pub refuse_empty_roots: bool,
 }
 
 /// A PEM field as `None` or `Some(<n> bytes)`: the size says whether material arrived, the
@@ -89,6 +94,7 @@ impl core::fmt::Debug for CapiTlsConfig {
             .field("listen_cert_pem", &PemSize(&self.listen_cert_pem))
             .field("listen_key_pem", &PemSize(&self.listen_key_pem))
             .field("require_client_auth", &self.require_client_auth)
+            .field("refuse_empty_roots", &self.refuse_empty_roots)
             .finish()
     }
 }
@@ -146,6 +152,18 @@ impl SessionTls {
             .iter()
             .find(|own| own.role == role && own.endpoint == endpoint)
             .map_or(&self.session, |own| &own.tls)
+    }
+
+    /// The same material, whose dials refuse roots that hold no certificate where `refuse` says
+    /// so ([`CapiTlsConfig::refuse_empty_roots`]): the session's policy, stated over the session's
+    /// material and each endpoint's alike.
+    #[must_use]
+    pub fn refusing_empty_roots(mut self, refuse: bool) -> Self {
+        self.session.refuse_empty_roots = refuse;
+        for own in &mut self.endpoints {
+            own.tls.refuse_empty_roots = refuse;
+        }
+        self
     }
 }
 
@@ -243,5 +261,41 @@ mod tests {
             .for_link(TlsRole::Dial, "tls/127.0.0.1:7447")
             .root_ca_pem
             .is_none());
+    }
+
+    /// The session's refusal of roots that hold no certificate is stated over its own material
+    /// and each endpoint's alike, and nothing else of them moves. Turned red by an endpoint's
+    /// material left out (`SessionTls::refusing_empty_roots`).
+    #[test]
+    fn a_refusal_of_empty_roots_is_stated_over_every_link_of_the_session() {
+        let tls = SessionTls {
+            session: CapiTlsConfig::default(),
+            endpoints: alloc::vec![EndpointTls {
+                endpoint: String::from("tls/127.0.0.1:7447"),
+                row: 0,
+                role: TlsRole::Dial,
+                tls: CapiTlsConfig {
+                    root_ca_pem: Some(b"own".to_vec()),
+                    ..CapiTlsConfig::default()
+                },
+            }],
+        };
+        let refused = |tls: &SessionTls| {
+            [
+                tls.session.refuse_empty_roots,
+                tls.endpoints[0].tls.refuse_empty_roots,
+            ]
+        };
+        assert_eq!(refused(&tls), [false, false], "CONTROL");
+        let refusing = tls.refusing_empty_roots(true);
+        assert_eq!(refused(&refusing), [true, true]);
+        assert_eq!(
+            refusing.endpoints[0].tls.root_ca_pem.as_deref(),
+            Some(&b"own"[..])
+        );
+        assert_eq!(
+            refused(&refusing.refusing_empty_roots(false)),
+            [false, false]
+        );
     }
 }

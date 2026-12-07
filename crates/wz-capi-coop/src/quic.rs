@@ -70,7 +70,8 @@ fn dial_trust(
 ) -> Result<RustlsTrust, HostTlsError<RustlsError, MaterialError>> {
     let mutual = config.require_client_auth;
     let roots = match config.root_ca_pem.as_deref() {
-        Some(bundle) => Some(RustlsTls::roots(bundle)?),
+        Some(bundle) if config.refuse_empty_roots => Some(RustlsTls::roots(bundle)?),
+        Some(bundle) => Some(RustlsTls::dial_roots(bundle)?),
         None => RustlsTls::public_roots()?,
     };
     let identity = match config.client_auth_pair() {
@@ -99,8 +100,10 @@ fn listen_trust(
             ))
         }
     };
+    // The roots are a listener's to read only where the config makes one: a mutual dial alone
+    // reads them as its dial does.
     let roots = match (mutual, config.root_ca_pem.as_deref()) {
-        (true, Some(bundle)) => Some(RustlsTls::roots(bundle)?),
+        (true, Some(bundle)) if identity.is_some() => Some(RustlsTls::roots(bundle)?),
         (true, None) if identity.is_some() => {
             return Err(HostTlsError::Config(
                 "mutual TLS on a listener needs the roots that vouch for a client",

@@ -2371,4 +2371,35 @@ config WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED
+	bool "tls-empty-roots-refused"
+	default n
+	help
+	  Whether a dial refuses roots that hold no certificate: a root_ca_certificate
+	  file, or its base64 form, with no PEM certificate in it. Off, as zenoh, such a
+	  dial verifies the server against the public authorities alone, as one whose
+	  config names no roots does. On, as zenoh-pico, each such dial is refused: roots
+	  named and none got are taken for a mistake. A listener under mutual TLS refuses
+	  such roots either way, as it has nothing to verify a client by.
+	  Upstream: zenoh's dial verifies a server against the public authorities and
+	  the certificates its roots hold, so roots that hold none leave it the public
+	  authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @
+	  `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`).
+
+config WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_OFF
+	bool "tls-empty-roots-refused allows off" if WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON
+	bool "tls-empty-roots-refused allows on" if !WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED
+	default y
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 endmenu

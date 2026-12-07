@@ -464,6 +464,46 @@ fn a_policy_opens_only_the_ends_its_material_makes() {
     assert!(Roots::of(None).is_ok());
 }
 
+/// Roots for a dial that hold no certificate are the public authorities alone, as zenoh's dial
+/// reads them, where the same PEM read as the roots a listener verifies clients by is refused (the
+/// CONTROL, `Roots::of`); a dial's roots that hold a certificate add it to the authorities, and a
+/// PEM that does not parse is refused for a dial too. Turned red by a dial's roots read as a
+/// listener's (`Roots::for_dial` asking for a client verifier), or a PEM error taken for roots
+/// that hold nothing.
+#[test]
+fn roots_for_a_dial_that_hold_no_certificate_are_the_public_authorities() {
+    use rustls::pki_types::pem::Error as PemError;
+
+    let public = webpki_roots::TLS_SERVER_ROOTS.len();
+    assert!(
+        matches!(
+            Roots::of(Some(b"no PEM here")),
+            Err(MaterialError {
+                part: MaterialPart::Roots,
+                cause: MaterialCause::Verifier(rustls::server::VerifierBuilderError::NoRootAnchors)
+            })
+        ),
+        "CONTROL: the roots a listener verifies clients by"
+    );
+    for empty in [&b""[..], b"no PEM here"] {
+        let roots = Roots::for_dial(empty).expect("roots that hold no certificate");
+        assert_eq!(roots.servers().roots.len(), public);
+        assert!(roots.clients().is_none());
+    }
+    let ca = Authority::new();
+    let pem = ca.cert.pem();
+    let rooted = Roots::for_dial(pem.as_bytes()).expect("roots of one authority");
+    assert_eq!(rooted.servers().roots.len(), public + 1);
+    let cut = &pem[..pem.rfind("-----END").expect("an end marker")];
+    assert!(matches!(
+        Roots::for_dial(cut.as_bytes()),
+        Err(MaterialError {
+            part: MaterialPart::Roots,
+            cause: MaterialCause::Pem(PemError::MissingSectionEnd { .. })
+        })
+    ));
+}
+
 /// Material that does not parse is refused with the PEM it was read from and the PEM reader's own
 /// error, kept whole: a chain cut before its end, a key PEM that holds no key and one cut before
 /// its end, and roots cut before their end; the whole material is the control. Turned red by a

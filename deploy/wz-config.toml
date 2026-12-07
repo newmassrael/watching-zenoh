@@ -8121,6 +8121,35 @@ read and holds what no channel can be made of fails the open either way.
 # (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `.map_err(|e| zerror!("Invalid TLS private key file: {}", e))?)`).
 zenoh = "on"
 
+[[policy]]
+id = "tls-empty-roots-refused"
+kind = "bool"
+kconfig = "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED"
+# Off is zenoh's, and zenoh-c's, whose TLS link is zenoh's; zenoh-pico's own refuses, below.
+default = "off"
+upstream = "zenoh's dial verifies a server against the public authorities and the certificates its roots hold, so roots that hold none leave it the public authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: it decides what a dial verifies a server against, not the bytes sent.
+wire = "none"
+since = 2
+help = '''
+Whether a dial refuses roots that hold no certificate: a root_ca_certificate
+file, or its base64 form, with no PEM certificate in it. Off, as zenoh, such a
+dial verifies the server against the public authorities alone, as one whose
+config names no roots does. On, as zenoh-pico, each such dial is refused: roots
+named and none got are taken for a mistake. A listener under mutual TLS refuses
+such roots either way, as it has nothing to verify a client by.
+'''
+
+[policy.original_default]
+# zenoh-pico reads the roots with Mbed TLS, which makes nothing of a file that holds no
+# certificate and fails the link
+# (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+# `int ret = mbedtls_x509_crt_parse_file(&ctx->_ca_cert, ca_cert_str);`).
+zenoh-pico = "on"
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and
@@ -8205,6 +8234,7 @@ handshake-regions = "off"
 ext-body-rules = "off"
 outbound-key-canon = "off"
 tls-material-at-link = "off"
+tls-empty-roots-refused = "off"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
 # and send no declarations needs, each argued in docs/design/fixed-keys-profile.md.
@@ -8282,6 +8312,7 @@ handshake-regions = "off"
 ext-body-rules = "off"
 outbound-key-canon = "off"
 tls-material-at-link = "off"
+tls-empty-roots-refused = "off"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
 # on wz's own behaviours in one line. A build that leaves out one of those capabilities refuses the
@@ -8356,6 +8387,7 @@ handshake-regions = "on"
 ext-body-rules = "on"
 outbound-key-canon = "on"
 tls-material-at-link = "off"
+tls-empty-roots-refused = "off"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────
 #

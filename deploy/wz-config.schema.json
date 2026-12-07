@@ -766,6 +766,18 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "none"
+            },
+            "tls-empty-roots-refused": {
+              "description": "Whether a dial refuses roots that hold no certificate: a root_ca_certificate file, or its base64 form, with no PEM certificate in it.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
             }
           },
           "additionalProperties": false

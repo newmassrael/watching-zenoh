@@ -1152,6 +1152,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("accept-pending-close", Original::ZenohC, "on"),
     ("accept-pending-close", Original::Zenoh, "on"),
     ("tls-material-at-link", Original::Zenoh, "on"),
+    ("tls-empty-roots-refused", Original::ZenohPico, "on"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -1432,6 +1433,11 @@ pub struct SessionPolicy {
     /// failing that dial alone (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
     /// `let client_config = TlsClientConfig::new(&epconf)`).
     tls_material_at_link: TlsMaterialAtLinkBound,
+    /// `tls-empty-roots-refused`. Upstream: zenoh's dial verifies a server against the
+    /// public authorities and the certificates its roots hold, so roots that hold none
+    /// leave it the public authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs`
+    /// @ `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`).
+    tls_empty_roots_refused: TlsEmptyRootsRefusedBound,
 }
 
 impl SessionPolicy {
@@ -1500,6 +1506,7 @@ impl SessionPolicy {
             ext_body_rules: Bound::build_default(),
             outbound_key_canon: Bound::build_default(),
             tls_material_at_link: Bound::build_default(),
+            tls_empty_roots_refused: Bound::build_default(),
         }
     }
 
@@ -1524,6 +1531,7 @@ impl SessionPolicy {
             listen_in_background: Bound::inside(ListenInBackground::of_original(original)),
             accept_pending_close: Bound::inside(AcceptPendingClose::of_original(original)),
             tls_material_at_link: Bound::inside(TlsMaterialAtLink::of_original(original)),
+            tls_empty_roots_refused: Bound::inside(TlsEmptyRootsRefused::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -2376,6 +2384,20 @@ impl SessionPolicy {
         value: TlsMaterialAtLink,
     ) -> Result<(), OutsideDomain<TlsMaterialAtLink>> {
         self.tls_material_at_link = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `tls-empty-roots-refused` as this snapshot holds it: `true` for `on`.
+    pub const fn tls_empty_roots_refused(&self) -> bool {
+        self.tls_empty_roots_refused.get().is_on()
+    }
+
+    /// Selects `tls-empty-roots-refused`, when the build's domain holds `value`.
+    pub fn select_tls_empty_roots_refused(
+        &mut self,
+        value: TlsEmptyRootsRefused,
+    ) -> Result<(), OutsideDomain<TlsEmptyRootsRefused>> {
+        self.tls_empty_roots_refused = Bound::select(value)?;
         Ok(())
     }
 }
@@ -8300,6 +8322,134 @@ impl PolicyField for TlsMaterialAtLink {
     }
 }
 
+/// `tls-empty-roots-refused` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TlsEmptyRootsRefused {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl TlsEmptyRootsRefused {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for TlsEmptyRootsRefused {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<TlsEmptyRootsRefused> for bool {
+    fn from(value: TlsEmptyRootsRefused) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for TlsEmptyRootsRefused {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `tls-empty-roots-refused` is held: in no byte when its domain is one value.
+type TlsEmptyRootsRefusedBound = Bound<TlsEmptyRootsRefused, { TlsEmptyRootsRefused::HELD }>;
+
+impl PolicyValue for TlsEmptyRootsRefused {
+    const POLICY: &'static str = "tls-empty-roots-refused";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "tls-empty-roots-refused\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl TlsEmptyRootsRefused {
+    /// Whether the build's environment states `tls-empty-roots-refused` (`WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+}
+
+const _: () = assert!(
+    TlsEmptyRootsRefused::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<TlsEmptyRootsRefused>(TlsEmptyRootsRefused::DEFAULT as usize),
+    "the default of tls-empty-roots-refused is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for TlsEmptyRootsRefused {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_tls_empty_roots_refused(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.tls_empty_roots_refused.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
 const CARRIED: [bool; 25] = [
@@ -8346,7 +8496,7 @@ const fn count_set(flags: &[bool]) -> usize {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 36 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 37 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -8437,6 +8587,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     #[cfg(feature = "carries-outbound-key-canon")]
     PolicyEntry::of::<OutboundKeyCanon>(),
     PolicyEntry::of::<TlsMaterialAtLink>(),
+    PolicyEntry::of::<TlsEmptyRootsRefused>(),
 ];
 
 /// The profile `standard`: Every policy at upstream's behaviour, stated explicitly, so a
@@ -8532,11 +8683,12 @@ const PROFILE_STANDARD: Profile = Profile {
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "off"),
         Statement::new("tls-material-at-link", "off"),
+        Statement::new("tls-empty-roots-refused", "off"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 36 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 37 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -8634,11 +8786,12 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "off"),
         Statement::new("tls-material-at-link", "off"),
+        Statement::new("tls-empty-roots-refused", "off"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 36 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 37 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -8732,11 +8885,12 @@ const PROFILE_EXTENDED: Profile = Profile {
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "on"),
         Statement::new("tls-material-at-link", "off"),
+        Statement::new("tls-empty-roots-refused", "off"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 36 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 37 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

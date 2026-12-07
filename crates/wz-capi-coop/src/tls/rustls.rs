@@ -68,6 +68,25 @@ impl HostChannel for RustlsTls {
         Ok(kept)
     }
 
+    /// The public authorities and the roots `roots` (PEM) names, for a dial, where a bundle that
+    /// holds no certificate is the public authorities alone, as zenoh's dial reads it; made once
+    /// for each distinct bundle.
+    fn dial_roots(
+        roots: &[u8],
+    ) -> Result<&'static Roots, HostTlsError<RustlsError, MaterialError>> {
+        type Entry = (Vec<u8>, &'static Roots);
+        static MADE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+        let mut made = MADE.lock();
+        if let Some((_, kept)) = made.iter().find(|(r, _)| r == roots) {
+            return Ok(kept);
+        }
+        let kept: &'static Roots = Box::leak(Box::new(
+            Roots::for_dial(roots).map_err(HostTlsError::Material)?,
+        ));
+        made.push((roots.to_vec(), kept));
+        Ok(kept)
+    }
+
     /// The public authorities alone, made once: a dial with no roots of its config's own reaches
     /// a server they vouch for, as zenoh's does.
     fn public_roots() -> Result<Option<&'static Roots>, HostTlsError<RustlsError, MaterialError>> {

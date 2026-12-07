@@ -115,6 +115,16 @@ pub trait HostChannel: 'static {
         roots: &[u8],
     ) -> Result<&'static Self::Roots, HostTlsError<Self::Error, Self::Material>>;
 
+    /// The roots a dial verifies a server against when its config names the PEM bundle `roots` and
+    /// leaves a bundle that holds no certificate to the library (`CapiTlsConfig::refuse_empty_roots`
+    /// off): those of [`Self::roots`], unless the library seeds a dial with public authorities and
+    /// takes such a bundle for those alone, as zenoh's dial does.
+    fn dial_roots(
+        roots: &[u8],
+    ) -> Result<&'static Self::Roots, HostTlsError<Self::Error, Self::Material>> {
+        Self::roots(roots)
+    }
+
     /// The roots a dial verifies a server against when its config names none: `None` for a
     /// library that trusts only what a config names, so such a dial is refused.
     fn public_roots(
@@ -371,7 +381,8 @@ where
         // is not whole is not presented, which the channel refuses (a mutual policy missing its
         // identity never connects).
         let roots = match config.root_ca_pem.as_deref() {
-            Some(bundle) => H::roots(bundle)?,
+            Some(bundle) if config.refuse_empty_roots => H::roots(bundle)?,
+            Some(bundle) => H::dial_roots(bundle)?,
             None => match H::public_roots()? {
                 Some(roots) => roots,
                 None => return Ok((None, None)),

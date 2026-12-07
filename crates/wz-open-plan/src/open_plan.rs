@@ -958,6 +958,8 @@ fn tls_of<E: EngineBuild>(
             &mut unread.listen_private_key,
         )?,
         require_client_auth: node.tls_enable_mtls.unwrap_or(false),
+        // The session's policy, not the document's material: the open states it over this.
+        refuse_empty_roots: false,
     };
     Ok((tls, unread))
 }
@@ -1527,7 +1529,7 @@ impl OpenPlan {
         // like a credential file when it cannot be read, or kept unread for its link where the
         // session's policy reads it there.
         let at_link = session_policy.tls_material_at_link();
-        let (tls, tls_unread) = match node
+        let (mut tls, tls_unread) = match node
             .as_ref()
             .map(|node| tls_of::<E>(node, at_link))
             .transpose()
@@ -1535,6 +1537,9 @@ impl OpenPlan {
             Ok(tls) => tls.unwrap_or_default(),
             Err(_) => return Err(OpenRefusal::TlsMaterial),
         };
+        // Whether a dial refuses roots that hold no certificate, as zenoh-pico's does and zenoh's
+        // does not.
+        tls.refuse_empty_roots = session_policy.tls_empty_roots_refused();
         let read_files = node
             .as_ref()
             .map_or_else(Vec::new, files_read_by_resolve::<E>);
@@ -2709,6 +2714,44 @@ mod tests {
                     assert_eq!(refusal, OpenRefusal::TlsMaterial);
                 }
             }
+        }
+    }
+
+    /// Whether a dial refuses roots that hold no certificate is the session's policy, written over
+    /// the material the document states: off for zenoh's and zenoh-c's sessions, whose dials
+    /// verify against the public authorities alone, and on for zenoh-pico's, where the build
+    /// states none and its domain holds the value. Turned red by `resolve_under` leaving the
+    /// material's own value whatever the snapshot holds, or by an original's own value moving.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn the_session_policy_decides_whether_a_dial_refuses_empty_roots() {
+        use wz_session_core::policy::TlsEmptyRootsRefused;
+        use wz_session_core::policy_binding::PolicyValue;
+
+        if !TlsEmptyRootsRefused::STATED {
+            assert!(!SessionPolicy::of_original(Original::Zenoh).tls_empty_roots_refused());
+            assert!(!SessionPolicy::of_original(Original::ZenohC).tls_empty_roots_refused());
+            if TlsEmptyRootsRefused::DOMAIN.contains(TlsEmptyRootsRefused::On) {
+                assert!(SessionPolicy::of_original(Original::ZenohPico).tls_empty_roots_refused());
+            }
+        }
+        for original in [Original::Zenoh, Original::ZenohC, Original::ZenohPico] {
+            let plan = OpenPlan::resolve::<Everything>(
+                WhatAmI::Client,
+                StatedEndpoints {
+                    connect: vec![DIAL.to_owned()],
+                    listen: Vec::new(),
+                },
+                None,
+                original,
+            )
+            .expect("a plan of no document");
+            assert_eq!(
+                plan.tls.refuse_empty_roots,
+                plan.session_policy.tls_empty_roots_refused(),
+                "{}",
+                original.id()
+            );
         }
     }
 

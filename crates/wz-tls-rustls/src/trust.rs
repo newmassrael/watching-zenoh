@@ -194,32 +194,35 @@ impl Roots {
     /// no verifier of, is refused with the cause ([`MaterialError`] of [`MaterialPart::Roots`]): a
     /// config that names roots and gets none is a mistake, not the public posture.
     pub fn of(pem: Option<&[u8]>) -> Result<Self, MaterialError> {
-        let refused = |cause| MaterialError::of(MaterialPart::Roots, cause);
-        let mut servers = RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        let Some(pem) = pem else {
+            return Ok(Self {
+                servers: Arc::new(public_authorities()),
+                clients: None,
+            });
         };
-        let clients = match pem {
-            None => None,
-            Some(pem) => {
-                let mut own = RootCertStore::empty();
-                for cert in CertificateDer::pem_slice_iter(pem) {
-                    let cert = cert.map_err(|error| refused(MaterialCause::Pem(error)))?;
-                    own.add(cert.clone())
-                        .map_err(|error| refused(MaterialCause::Unusable(error)))?;
-                    servers
-                        .add(cert)
-                        .map_err(|error| refused(MaterialCause::Unusable(error)))?;
-                }
-                let verifier =
-                    WebPkiClientVerifier::builder_with_provider(Arc::new(own), provider())
-                        .build()
-                        .map_err(|error| refused(MaterialCause::Verifier(error)))?;
-                Some(verifier)
-            }
-        };
+        let (servers, own) = read_roots(pem)?;
+        let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(own), provider())
+            .build()
+            .map_err(|error| {
+                MaterialError::of(MaterialPart::Roots, MaterialCause::Verifier(error))
+            })?;
         Ok(Self {
             servers: Arc::new(servers),
-            clients,
+            clients: Some(verifier),
+        })
+    }
+
+    /// The roots a dial verifies a server against when its config names the PEM certificates
+    /// `pem`: the public authorities and those certificates, as [`Self::of`] makes them, where
+    /// PEM that holds none leaves the public authorities alone, as zenoh's dial reads its roots
+    /// (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`).
+    /// PEM that does not parse, or holds a certificate that is no authority, is refused as `of`
+    /// refuses it. They verify no client.
+    pub fn for_dial(pem: &[u8]) -> Result<Self, MaterialError> {
+        let (servers, _) = read_roots(pem)?;
+        Ok(Self {
+            servers: Arc::new(servers),
+            clients: None,
         })
     }
 
@@ -232,6 +235,30 @@ impl Roots {
     pub(crate) fn clients(&self) -> Option<Arc<dyn ClientCertVerifier>> {
         self.clients.clone()
     }
+}
+
+/// The public authorities a server's chain may reach.
+fn public_authorities() -> RootCertStore {
+    RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    }
+}
+
+/// The public authorities with the certificates `pem` holds, and those certificates alone: PEM
+/// that does not parse, or a certificate that is no authority, is refused with the cause.
+fn read_roots(pem: &[u8]) -> Result<(RootCertStore, RootCertStore), MaterialError> {
+    let refused = |cause| MaterialError::of(MaterialPart::Roots, cause);
+    let mut servers = public_authorities();
+    let mut own = RootCertStore::empty();
+    for cert in CertificateDer::pem_slice_iter(pem) {
+        let cert = cert.map_err(|error| refused(MaterialCause::Pem(error)))?;
+        own.add(cert.clone())
+            .map_err(|error| refused(MaterialCause::Unusable(error)))?;
+        servers
+            .add(cert)
+            .map_err(|error| refused(MaterialCause::Unusable(error)))?;
+    }
+    Ok((servers, own))
 }
 
 /// What a chain-verified channel presents and verifies against: the material of a zenoh-pico

@@ -119,6 +119,57 @@ fn a_configs_material_makes_the_quic_dial_and_listener_that_meet() {
     assert!(reaches(&stranger, &both).is_err());
 }
 
+/// A dial's roots that hold no certificate are the public authorities alone, unless the config
+/// refuses such roots (`refuse_empty_roots`, the `tls-empty-roots-refused` policy): the TLS is
+/// made, and its dial does not reach a listener whose chain no public authority vouches for, where
+/// a dial with the listener's root does (the CONTROL). A mutual listener refuses such roots either
+/// way, and a mutual config that only dials reads them as a dial. Turned red by a dial's roots read
+/// as a listener's (`dial_trust` asking `RustlsTls::roots`), by a refusal that ignores the config,
+/// or by roots read for a listener the config does not make (`listen_trust`).
+#[test]
+fn a_dials_roots_that_hold_no_certificate_are_the_public_authorities() {
+    let ours = pem();
+    let listener = host(&config(None, Some(&ours)));
+    assert_eq!(
+        reaches(&host(&config(Some(&ours), None)), &listener),
+        Ok(()),
+        "CONTROL"
+    );
+    let empty = CapiTlsConfig {
+        root_ca_pem: Some(Vec::new()),
+        verify_name_on_connect: true,
+        ..CapiTlsConfig::default()
+    };
+    assert!(
+        reaches(&host(&empty), &listener).is_err(),
+        "a public authority vouched for a chain of its own root"
+    );
+    let refused = CapiTlsConfig {
+        refuse_empty_roots: true,
+        ..empty.clone()
+    };
+    assert!(matches!(quic_tls(&refused), Err(HostTlsError::Material(_))));
+    for refuse_empty_roots in [false, true] {
+        let mutual_listener = CapiTlsConfig {
+            require_client_auth: true,
+            root_ca_pem: Some(Vec::new()),
+            refuse_empty_roots,
+            ..config(None, Some(&ours))
+        };
+        assert!(
+            matches!(quic_tls(&mutual_listener), Err(HostTlsError::Material(_))),
+            "a mutual listener with nothing to verify a client by, refusing such roots: {refuse_empty_roots}"
+        );
+    }
+    let mutual_dial = CapiTlsConfig {
+        require_client_auth: true,
+        connect_cert_pem: Some(ours.chain.clone()),
+        connect_key_pem: Some(ours.key.clone()),
+        ..empty
+    };
+    assert!(quic_tls(&mutual_dial).is_ok());
+}
+
 /// A role whose material the config does not give is not carried: no listener without a pair, and
 /// half a pair or a mutual listener without roots refuses the value. Turned red by a listener made
 /// with no certificate, or half a pair taken for none.

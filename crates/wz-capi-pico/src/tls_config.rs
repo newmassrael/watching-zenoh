@@ -358,6 +358,9 @@ fn resolve(
             Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
         ))?,
         require_client_auth: mutual,
+        // The session's policy, not the keys' material: the open states it over this
+        // (`SessionTls::refusing_empty_roots`).
+        refuse_empty_roots: false,
     })
 }
 
