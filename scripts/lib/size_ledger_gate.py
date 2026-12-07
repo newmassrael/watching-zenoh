@@ -209,7 +209,9 @@ transports, the links, the codec, the doors, ...), and held per job
 the families of a job that has them (the doors', from docs/design/edge-parity.md), and per side an
 ordered table of rows: a byte goes to the first row whose `owner`, a regular expression, matches
 its owner label (`piece_label`: a wz `crate::module`, a zenoh-pico file, or the label of a byte of
-no source line) and whose `name`, when stated, matches a name of its body (`job_of`). A byte of a
+no source line) and whose `name`, when stated, matches a name of its body as `--bodies` shows it,
+demangled (`job_of`, `job_names`). A row that states a name and places no byte of the API twin
+fails the twin's reading (`idle_name_rows`), as its name then reaches nothing. A byte of a
 job with families no family row places is that job's `other` family, and a byte no row places is
 the job `other`, reported and held like any job, so an owner a change brings is seen, not
 dropped. zenoh-pico's rows
@@ -391,7 +393,7 @@ import subprocess
 import sys
 import tempfile
 import zlib
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -3176,38 +3178,93 @@ def job_keys(table: dict) -> list[str]:
     return out + [JOB_OTHER]
 
 
-def job_of(rows: Iterable[JobRow], families: Mapping[str, list[str]], label: str,
-           names: Iterable[str]) -> tuple[str, str | None]:
-    """The job and the family of a byte of owner label `label` in a body of `names`: the first row
-    that places it; a job with families whose row names none puts it in its `other` family; no row
-    puts it in the job `other`, which is reported and ratcheted like every job, never dropped."""
+def job_row(rows: Iterable[JobRow], label: str, names: Iterable[str]) -> int | None:
+    """The place in `rows` of the first row that places a byte of owner label `label` in a body
+    of `names`, `None` where none does."""
     names = tuple(names)
-    for row in rows:
+    for at, row in enumerate(rows):
         if row.owner.search(label) and (row.name is None
                                         or any(row.name.search(name) for name in names)):
-            if row.family is None and row.job in families:
-                return row.job, JOB_OTHER
-            return row.job, row.family
-    return JOB_OTHER, None
+            return at
+    return None
+
+
+def row_job(rows: Sequence[JobRow], families: Mapping[str, list[str]],
+            at: int | None) -> tuple[str, str | None]:
+    """The job and the family of a byte the row at `at` of `rows` places (`job_row`): a job with
+    families whose row names none puts it in its `other` family; no row puts it in the job
+    `other`, which is reported and ratcheted like every job, never dropped."""
+    if at is None:
+        return JOB_OTHER, None
+    row = rows[at]
+    if row.family is None and row.job in families:
+        return row.job, JOB_OTHER
+    return row.job, row.family
+
+
+def job_of(rows: Sequence[JobRow], families: Mapping[str, list[str]], label: str,
+           names: Iterable[str]) -> tuple[str, str | None]:
+    """The job and the family of a byte of owner label `label` in a body of `names`, by the first
+    row that places it (`job_row`, `row_job`)."""
+    return row_job(rows, families, job_row(rows, label, names))
+
+
+@dataclass(frozen=True)
+class JobReading:
+    """One side's bytes of each job and each family, and the places in its job table of the rows
+    that placed a byte."""
+    jobs: dict[str, int]
+    placing: frozenset[int]
+
+
+# What a demangler writes where the source has no name: a closure, a shim, a constant
+# (`{closure#0}`, `{shim:vtable#0}`; `{{closure}}` in the legacy form).
+_DEMANGLER_TAG = re.compile(r"\{[a-z]+(?::[a-z]+)?#\d+\}|\{\{[a-z]+\}\}")
+
+
+def job_names(body: Body, demangled: Mapping[str, str]) -> tuple[str, ...]:
+    """The names of `body` a job row's `name` reads: each symbol's function (`clone_base`) as
+    `--bodies` shows it, demangled (`demangled`; a name it does not hold, a C name among them,
+    stands for itself), less the tags the demangler writes for what has no name in the source
+    (`_DEMANGLER_TAG`). A v0 mangling writes an identifier after its length (`10open_group`), so
+    a pattern written against the source's names would not match the mangled text; a tag is no
+    such name, and `{closure#0}` would place every closure's bytes by the word `closure`. The
+    generic arguments stay: the bytes of `drop_glue::<T>` are T's, as the mangling names T."""
+    return tuple(sorted({_DEMANGLER_TAG.sub("", demangled.get(base, base))
+                         for base in (clone_base(symbol.name) for symbol in body.names)}))
 
 
 def job_bytes(pieces: Iterable[Piece], rows: tuple[JobRow, ...],
-              families: Mapping[str, list[str]], keys: list[str]) -> dict[str, int]:
+              families: Mapping[str, list[str]], keys: list[str],
+              demangled: Mapping[str, str]) -> JobReading:
     """One side's bytes of each job and each family (`keys`), each piece by its owner label
-    (`piece_label`) and the names of its body."""
+    (`piece_label`) and the names of its body (`job_names`), and the rows that placed them."""
     out = {key: 0 for key in keys}
-    seen: dict[tuple[str, tuple[str, ...]], tuple[str, str | None]] = {}
+    placing: set[int] = set()
+    seen: dict[tuple[str, tuple[str, ...]], int | None] = {}
     for piece in pieces:
         label = piece_label(piece)
-        names = tuple(sorted({clone_base(symbol.name) for symbol in piece.body.names}))
-        placed = seen.get((label, names))
-        if placed is None:
-            placed = seen[(label, names)] = job_of(rows, families, label, names)
-        job, family = placed
+        names = job_names(piece.body, demangled)
+        if (label, names) not in seen:
+            seen[(label, names)] = job_row(rows, label, names)
+        at = seen[(label, names)]
+        if at is not None:
+            placing.add(at)
+        job, family = row_job(rows, families, at)
         out[job] += piece.size
         if family is not None:
             out[f"{job}/{family}"] += piece.size
-    return out
+    return JobReading(out, frozenset(placing))
+
+
+def idle_name_rows(table: dict, side: str, placing: frozenset[int]) -> list[str]:
+    """The rows of a side's job table that state a `name` and placed no byte (`JobReading`): a
+    carve-out of an owner's bytes whose name reaches no body, as a name written against text the
+    reading does not show would. A row of an owner alone may place nothing in a case whose build
+    has none of that owner's code, which the area rules' note already says."""
+    return [f"{side} row {at + 1} {json.dumps(row, sort_keys=True)}"
+            for at, row in enumerate(table["jobs"][side])
+            if "name" in row and at not in placing]
 
 
 def lowered(at_most: Mapping[str, object], reading: Mapping[str, int]) -> dict[str, int]:
@@ -4598,8 +4655,25 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
         notes += said
     keys = job_keys(table)
     families = job_families(table)
-    by_job = {side: job_bytes(counted.pieces[side], job_rows(table, side), families, keys)
-              for side in SIDES}
+    # zenoh-pico's names are C names, which a job row reads as they are.
+    demangled, said = demangle_names(clone_base(symbol.name) for piece in counted.pieces["wz"]
+                                     for symbol in piece.body.names)
+    notes += said
+    read_jobs = {side: job_bytes(counted.pieces[side], job_rows(table, side), families, keys,
+                                 demangled if side == "wz" else {})
+                 for side in SIDES}
+    by_job = {side: reading.jobs for side, reading in read_jobs.items()}
+    # The like-for-like twin builds every door and transport the job rows name, so a named row
+    # that places none of its bytes names nothing; another case may lack the code a row names.
+    idle = [row for side in SIDES for row in idle_name_rows(table, side, read_jobs[side].placing)]
+    if idle:
+        said_idle = (f"job rows whose name matches no body that their owner holds, so they place "
+                     f"no byte (a name is read against the demangled names --bodies shows): "
+                     f"{'; '.join(idle)}")
+        if case.id == like_profile_case(ledger_cases(table)):
+            findings.append(said_idle)
+        else:
+            notes.append(said_idle)
     ceiling = table["jobs"]["ceilings"].get(case.id)
     print(f"  size-ledger: {case.id}: function bytes by job (`jobs` of "
           f"{LEDGER.relative_to(ROOT)}), each byte by its owner and the names of its body:")
@@ -4873,6 +4947,13 @@ def twin_case(case_id: str, ledger_ids: Iterable[str]) -> str | None:
     found = pico_windows_package.FEATURE_CASES.get(case_id)
     if found is None or found[1] is not None:
         return None
+    return like_profile_case(ledger_ids)
+
+
+def like_profile_case(ledger_ids: Iterable[str]) -> str | None:
+    """The one ledger case built on Linux from the profile the Windows release is built from
+    (`pico_windows_package.LIKE_PROFILE`), `None` where the ledger holds none or several: the
+    API twin, whose jobs every landing reads."""
     ids = set(ledger_ids)
     twins = [case.id for case in cost.CASES
              if case.features_from == pico_windows_package.LIKE_PROFILE and case.id in ids]
@@ -7660,12 +7741,54 @@ def cmd_selftest() -> int:
            and shown_lines_[-1]
            == "             4  (no source line or frame: by the body's symbols)")
 
-    by_job_ = job_bytes([job_piece("a::cells", "c", 4), job_piece("a::b", "z_bytes_len", 5),
-                         job_piece("a::b", "z_put", 6), job_piece("b::c", "y", 7)],
-                        job_rows_, families_, job_keys_)
+    read_job_ = job_bytes([job_piece("a::cells", "c", 4), job_piece("a::b", "z_bytes_len", 5),
+                           job_piece("a::b", "z_put", 6), job_piece("b::c", "y", 7)],
+                          job_rows_, families_, job_keys_, {})
+    by_job_ = read_job_.jobs
     expect("a side's bytes sum by job and by family, and an owner no row places is counted in "
-           "other, not dropped",
-           by_job_ == {"doors": 11, "doors/payload": 5, "doors/other": 6, "heap": 4, "other": 7})
+           "other, not dropped; each row that placed a byte is named",
+           by_job_ == {"doors": 11, "doors/payload": 5, "doors/other": 6, "heap": 4, "other": 7}
+           and read_job_.placing == frozenset({0, 1, 2}))
+
+    # A row's name is read against the demangled names --bodies shows: a v0 mangling writes an
+    # identifier after its length, which no word boundary precedes.
+    group_rows_ = {"jobs": {"wz": [
+        {"job": "multicast", "owner": "^a::state$", "name": "\\bopen_group\\b"},
+        {"job": "tasks", "owner": "^a::state$"}]}}
+    group_mangled_ = "_RNvMNtCs4fqI2P2rA04_1a5stateNtB2_5State10open_group"
+    group_piece_ = [job_piece("a::state", group_mangled_ + ".llvm.42", 9)]
+    group_keys_ = ["multicast", "tasks", "other"]
+    group_read_ = job_bytes(group_piece_, job_rows(group_rows_, "wz"), {}, group_keys_,
+                            {group_mangled_: "<a::state::State>::open_group"})
+    group_unread_ = job_bytes(group_piece_, job_rows(group_rows_, "wz"), {}, group_keys_, {})
+    expect("a job row's name matches the demangled name of a v0 symbol, its clone suffix cut, "
+           "where the mangled text alone falls through to the owner's next row",
+           group_read_.jobs == {"multicast": 9, "tasks": 0, "other": 0}
+           and group_read_.placing == frozenset({0})
+           and group_unread_.jobs == {"multicast": 0, "tasks": 9, "other": 0})
+    tag_rows_ = {"jobs": {"wz": [
+        {"job": "doors", "family": "ownership", "owner": "^a$", "name": "closure|_drop"},
+        {"job": "doors", "owner": "^a$"}]}}
+    tag_names_ = {"_Rc": "<a::Answerer>::answer::{closure#0}",
+                  "_Rs": "<a::make::{closure#1} as core::ops::FnOnce>::call_once::{shim:vtable#0}",
+                  "_Rd": "a::closure_drop",
+                  "_Rg": "core::ptr::drop_glue::<a::closures::Held>"}
+    tag_read_ = job_bytes([job_piece("a", "_Rc", 1), job_piece("a", "_Rs", 2),
+                           job_piece("a", "_Rd", 4), job_piece("a", "_Rg", 8)],
+                          job_rows(tag_rows_, "wz"), {"doors": ["ownership"]},
+                          ["doors", "doors/ownership", "doors/other", "other"], tag_names_)
+    expect("a demangler's tag for what has no name in the source ({closure#0}, {shim:vtable#0}) "
+           "matches no row's name, where a name of the source and a generic argument do",
+           tag_read_.jobs == {"doors": 15, "doors/ownership": 12, "doors/other": 3, "other": 0})
+    expect("a row that states a name and placed no byte is named, a row of an owner alone is not",
+           idle_name_rows(group_rows_, "wz", group_unread_.placing)
+           == ['wz row 1 {"job": "multicast", "name": "\\\\bopen_group\\\\b", '
+               '"owner": "^a::state$"}']
+           and idle_name_rows(group_rows_, "wz", group_read_.placing) == [])
+    expect("the API twin is the one ledger case built from the release's profile",
+           like_profile_case(["pico-api-coop-nostd", "pico-client-coop-nostd"])
+           == "pico-api-coop-nostd"
+           and like_profile_case(["pico-client-coop-nostd"]) is None)
     ceiling_ = {"date": "2026-11-30", "targets": {"doors": 9},
                 "wz_at_most": {"doors": 10, "doors/payload": 6, "doors/other": None, "heap": 4,
                                "other": 0}}
