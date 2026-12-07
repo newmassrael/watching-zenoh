@@ -1068,11 +1068,16 @@ The steps the exit waits on:
 
 ### 5.2 Windows
 
-- **The host layer waits on Winsock with `WSAPoll`** (`docs/c-abi-engine-and-memory.md:264-267`). The
-  pico DLL ships on it. A wait is linear in the faces, where the tokio engine waits through mio on IOCP.
-  A router or a zenoh-c node with many faces on Windows is the cell most likely to lose, and only
-  pico's cells are measured on Windows today (`deploy/pico_perf_ceiling_windows.json`,
-  `deploy/pico_perf_ceiling_windows_x86.json`).
+- **The host layer waits on a session's I/O completion port** (`crates/wz-runtime-posix/src/windows/posted.rs`,
+  `docs/win-budget/win-io-structure.md` step W5). Each socket a session's waits hold is associated
+  with the port once and keeps one overlapped operation standing: a receive into its link's buffer,
+  a listener's `AcceptEx`, or a receive of no bytes behind a read made in the call. The wait is one
+  dequeue whatever the count of faces, with no 64-socket set, and the wake is a posted packet, as the
+  tokio engine waits through mio on IOCP. A thread's own wait on one socket still polls it
+  (`WSAPoll`), and a wait for room on a link that owes its stack the rest of a frame bounds the
+  dequeue at a look of a millisecond until W8 posts the send. The faces-scaling cells are to measure
+  on pc3-win (`win-io-structure.md` section 6); only pico's cells are measured on Windows today
+  (`deploy/pico_perf_ceiling_windows.json`, `deploy/pico_perf_ceiling_windows_x86.json`).
 - **zenoh-c's shared-memory arm is built and tested on Windows** (`platform.yml:792-809`). T4's shared
   memory must map on Windows before T6.
 - **Links with no Windows form.** Unix sockets, vsock and unixpipe have none. Their zenoh-c features
