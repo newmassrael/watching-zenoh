@@ -887,7 +887,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         let face = self.records.face;
         match kind {
-            // Handed to its subscribers one row at a time (`pinned`), none of it into the round.
+            // Handed to its subscribers one row at a time (`pinned`).
             RecordKind::Push => {
                 self.engine.hand_lent_push_held(held, face, record);
                 AfterRecord::NOTHING
@@ -1005,8 +1005,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// A Request, under `held`: its query read under the session's lock and handed to each
-    /// queryable it reaches with the lock let go of, its Final owed after (`queries`), none of it
-    /// into the round. A Request no queryable is handed sends what its dispatch owes; one the lent
+    /// queryable it reaches with the lock let go of, its Final owed after (`queries`). A Request no
+    /// queryable is handed sends what its dispatch owes; one the lent
     /// form does not represent is handed by its owned projection.
     #[cfg(feature = "queryable")]
     // Out of line, as each kind's own arm: its room stays in its own frame, so the dispatch's frame
@@ -1049,8 +1049,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// A Response, under `held`: its reply read under the session's lock and handed to the get it
-    /// answers with the lock let go of (`replies`), none of it into the round; one the lent form
-    /// does not represent is handed by its owned projection.
+    /// answers with the lock let go of (`replies`); one the lent form does not represent is handed
+    /// by its owned projection.
     #[cfg(feature = "query")]
     // Out of line, as each kind's own arm: its room stays in its own frame, so the dispatch's frame
     // holds no kind's room.
@@ -3724,9 +3724,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What the node the face reached makes of `input`, read off its link (`over` once its
-    /// handshake is over): a handshake over at a node another face holds stands the face by for
-    /// it, and a face that stands by dials again once no face holds the node, as the round's read
-    /// of a face reads it (`LinkSupervisor::read_dial_node`). A taken face's input is as it came.
+    /// handshake is over): a handshake over at a node another face holds stands the face by for it,
+    /// and a face that stands by dials again once no face holds the node, as the supervisor's read
+    /// of a dialled node reads it (`LinkSupervisor::read_dial_node`). A taken face's input is as it
+    /// came.
     #[cfg(feature = "listen")]
     fn read_node(&self, core: &mut Core<L, C, Abi>, input: LinkInput, over: bool) -> LinkInput {
         let at = self.at();
@@ -10809,7 +10810,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         // A face a blocking send waits on for its room is passed over by a droppable leg before
-        // its place is taken, as the round's fan-out passes it (`BehindWaiters`): the room the
+        // its place is taken (`BehindWaiters`): the room the
         // wait is for is not given to the droppable send that happens to look first.
         #[cfg(wz_behind_waiters)]
         let mut behind = BehindWaiters::new(droppable, self.wait_before_drop_us);

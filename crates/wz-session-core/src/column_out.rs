@@ -3,9 +3,7 @@
 //! What a subscriber's machine, held by its engine as a column of the subscriber's row, hands on
 //! once the session's lock is let go ([`ColumnOut`]): a record the machine holds, handed to the
 //! subscriber's callback where it lies; a hole, told to its miss listeners; a get it asks; a
-//! source's periodic job to start or stop. The
-//! session's round keeps each as a record of no bytes, so what the machine hands on keeps one order
-//! with the samples of the round (`crate::round`).
+//! source's periodic job to start or stop.
 
 use crate::entity_global_id::EntityGlobalId;
 
