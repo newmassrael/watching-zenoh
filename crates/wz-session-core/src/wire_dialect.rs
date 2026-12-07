@@ -37,16 +37,15 @@ impl WireDialect {
     /// The byte a Query's consolidation field carries for `mode`, in this dialect's column of the
     /// table of both numberings (`CONSOLIDATION_BYTES`).
     pub const fn consolidation_byte(self, mode: ConsolidationMode) -> u8 {
-        let mut at = 0;
-        while at < CONSOLIDATION_BYTES.len() {
-            let (named, zenoh, pico) = CONSOLIDATION_BYTES[at];
-            if named as u8 == mode as u8 {
+        let mut rest: &[(ConsolidationMode, u8, u8)] = &CONSOLIDATION_BYTES;
+        while let [(named, zenoh, pico), tail @ ..] = rest {
+            if *named as u8 == mode as u8 {
                 return match self {
-                    Self::Zenoh => zenoh,
-                    Self::Pico => pico,
+                    Self::Zenoh => *zenoh,
+                    Self::Pico => *pico,
                 };
             }
-            at += 1;
+            rest = tail;
         }
         // Every mode has its row: the table names each of them.
         0
@@ -61,17 +60,16 @@ impl WireDialect {
     /// `if ((pen_qry->_consolidation == Z_CONSOLIDATION_MODE_LATEST) ||`). The argument is the whole
     /// z64 the field carries.
     pub const fn consolidation_of(self, byte: u64) -> Option<ConsolidationMode> {
-        let mut at = 0;
-        while at < CONSOLIDATION_BYTES.len() {
-            let (named, zenoh, pico) = CONSOLIDATION_BYTES[at];
+        let mut rest: &[(ConsolidationMode, u8, u8)] = &CONSOLIDATION_BYTES;
+        while let [(named, zenoh, pico), tail @ ..] = rest {
             let written = match self {
-                Self::Zenoh => zenoh,
-                Self::Pico => pico,
+                Self::Zenoh => *zenoh,
+                Self::Pico => *pico,
             };
             if written as u64 == byte {
-                return Some(named);
+                return Some(*named);
             }
-            at += 1;
+            rest = tail;
         }
         None
     }
