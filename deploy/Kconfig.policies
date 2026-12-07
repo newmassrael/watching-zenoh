@@ -1514,6 +1514,42 @@ config WZ_POLICY_WRITE_FILTER_SCOPE_ALLOWS_OFF
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_QUERIER_MATCHING_INCLUDES
+	bool "querier-matching-includes"
+	default n
+	help
+	  Which queryables of a peer a matching status read by key, or a matching
+	  listener declared on a key, counts for a querier. Off, as zenoh-pico, a
+	  queryable whose key meets the querier's counts, and for a querier that asks for
+	  complete queryables only a complete one whose key includes the querier's. On,
+	  as zenoh's and zenoh-c's sessions, only a queryable whose key includes the
+	  querier's counts, complete or not, so a narrower queryable that answers part of
+	  the key does not. Where a get is sent is the same under either value, and so is
+	  the status a querier reads off its own write filter. The cooperative engine
+	  reads the policy; on the tokio engine each ABI's own door fixes the rule,
+	  zenoh-pico's the first and zenoh's and zenoh-c's the second.
+	  Upstream: zenoh-pico counts a peer's queryable toward a querier's matching
+	  status when the peer declared it in answer to the querier's Interest on its
+	  key, which a queryable whose key meets the querier's is, a complete one only
+	  where the querier asks for complete ones
+	  (`vendor/zenoh-pico/src/net/filtering.c` @ `(!ctx->is_complete ||`).
+
+config WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_OFF
+	bool "querier-matching-includes allows off" if WZ_POLICY_QUERIER_MATCHING_INCLUDES
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_ON
+	bool "querier-matching-includes allows on" if !WZ_POLICY_QUERIER_MATCHING_INCLUDES
+	default y
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_MULTICAST_DECLARATIONS
 	bool "multicast-declarations"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION

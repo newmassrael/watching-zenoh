@@ -1249,7 +1249,7 @@ CASES: tuple[Case, ...] = (
               "pico-client-coop's capabilities and its 441 C exports, and `rust_eh_personality`: "
               "the prebuilt `core`'s unwind tables name it and LTO keeps the reference "
               "(measured: undefined in the first build, so no C program linked), so the library "
-              "defines it, as an abort that nothing reaches (`src/os/no_std_host.rs`), and a "
+              "defines it, as an abort that nothing reaches (`wz-cdylib-runtime`), and a "
               "`#[no_mangle]` item of a cdylib is exported. `_Unwind_Resume`, which the prebuilt "
               "crates' cleanup paths call, is defined too, local to the library and so not "
               "exported: left undefined, the C compiler's as-needed link mapped `libgcc_s` into "
@@ -3941,13 +3941,16 @@ def cmd_selftest() -> int:
                   f'[target.{win}]\nrunner = "wine"\n', f'[target.{win}]\nlinker = "bin/lld"\n',
                   f'[target.{win}]\nlinker = 1\n', f'[target.{win}]\nlinker = ""\n',
                   '[env]\nX = "1"\n', '[target]\nrustflags = ["x"]\n',
-                  '[[target]]\nrustflags = ["x"]\n', 'target = "x"\n',
-                  "[target.'cfg(unix)']\nrustflags = [\n  \"x\",\n]\n"):
+                  '[[target]]\nrustflags = ["x"]\n', 'target = "x"\n'):
         try:
             read_config_tables(shape)
             expect(f"the configuration {shape!r} is refused", False)
         except ValueError:
             expect(f"the configuration {shape!r} is refused", True)
+    expect("flags written one a line are the flags of the same array on one line",
+           read_config_tables("[target.'cfg(unix)']\nrustflags = [\n  \"x\",\n  \"y\",\n]\n")
+           == read_config_tables("[target.'cfg(unix)']\nrustflags = [\"x\", \"y\"]\n")
+           == [ConfigTable("cfg(unix)", ("x", "y"))])
     try:
         read_config_tables(f'[target.{win}]\nlinker = "rust-lld"\nrunner = "wine"\n')
         unknown_key = ""

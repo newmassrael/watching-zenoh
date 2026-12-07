@@ -72,6 +72,7 @@ impl RuntimeBuilder {
         Ok(Runtime(Arc::new(RuntimeInner {
             config: self.config,
             core: OnceLock::new(),
+            node: OnceLock::new(),
         })))
     }
 }
@@ -80,6 +81,9 @@ struct RuntimeInner {
     config: zenoh_config::Config,
     /// The node, once started.
     core: OnceLock<RuntimeCore>,
+    /// The session that stands for the node, once started, which what the node runs for itself is
+    /// declared on ([`Session::start_node`]); kept for as long as the runtime.
+    node: OnceLock<Session>,
 }
 
 /// A node. Cloning it is one more handle to the same node.
@@ -111,7 +115,12 @@ impl Runtime {
                 None,
             )
         })?;
+        let node = Session::on(core.clone(), false)?;
         if self.0.core.set(core).is_err() {
+            bail!("the runtime is started already")
+        }
+        node.start_node();
+        if self.0.node.set(node).is_err() {
             bail!("the runtime is started already")
         }
         Ok(())
@@ -222,7 +231,9 @@ impl Wait for InitBuilder {
         if core.is_closed() {
             bail!("the runtime is closed")
         }
-        Session::on(core.clone(), false)
+        let session = Session::on(core.clone(), false)?;
+        session.start_own_admin();
+        Ok(session)
     }
 }
 

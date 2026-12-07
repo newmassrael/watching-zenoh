@@ -37,6 +37,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-capi-replay` | excluded: analyzer | The C ABI of capture replay; follows `wz-replay`. |
 | `wz-capture` | excluded: analyzer | The analyzer (pcap reading, dissection, flow verdicts); its place in the migration is the open point of section 8. |
 | `wz-cdylib-build` | excluded: build | Build-script helper that links the C ABI libraries. |
+| `wz-cdylib-runtime` | S7 | |
 | `wz-codecs` | S9 | |
 | `wz-command-seal` | S6 | |
 | `wz-codecs-test-support` | excluded: test | Helpers for the generated codecs' tests. |
@@ -44,6 +45,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-conformance-build` | excluded: build | Builds the conformance proformas into the test suite. |
 | `wz-conformance-suite` | excluded: test | The conformance requirements and proformas, read and held to their formats. |
 | `wz-dgram-dest` | S9 | |
+| `wz-driver-tokio` | S7 | |
 | `wz-e2e-admin-probe` | excluded: test | An end-to-end test binary. |
 | `wz-e2e-declare-observer` | excluded: test | An end-to-end test binary. |
 | `wz-e2e-harness` | excluded: test | Scaffolding shared by the end-to-end test binaries. |
@@ -62,6 +64,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-host-interop-tests` | excluded: test | Router interop tests for macOS and Windows hosts. |
 | `wz-host-net` | S9 | |
 | `wz-host-sync` | S9 | |
+| `wz-host-test-support` | excluded: test | The host's free ports and TLS fixtures for the tests of either engine; names no engine and pulls in no tokio. |
 | `wz-integration-tests` | excluded: test | The merged integration test binaries. |
 | `wz-link-cause` | S9 | |
 | `wz-link-lwip` | S9 | |
@@ -80,6 +83,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-platform` | S7 | |
 | `wz-plugin-abi` | S10 | |
 | `wz-plugin-example` | excluded: example | An example plugin of the plugin ABI. |
+| `wz-quic` | S9 | |
 | `wz-replay` | excluded: analyzer | Capture replay; its place in the migration follows `wz-capture`. |
 | `wz-rest` | S10 | |
 | `wz-router-core` | S4, S5, S10 | |
@@ -101,6 +105,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-spi-scb` | S9 | |
 | `wz-statechart-bridge` | S9 | |
 | `wz-storage` | S6 | |
+| `wz-storage-host` | S6 | |
 | `wz-switchboard-codegen` | S10 | |
 | `wz-switchboard-example` | excluded: example | An example of the switchboard. |
 | `wz-switchboard-schema` | S10 | |

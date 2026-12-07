@@ -214,6 +214,12 @@ threads = []
 # as upstream zenoh's transmit task sends them apart from the task that calls the callbacks. Off,
 # which is zenoh-pico's one executor, the read sends them and the type the config holds has no value.
 lease-beside-read = ["threads"]
+# `driven-reader`: the session's read made turn by turn by a driver of the program's executor
+# (`CoopEngine::arm_driven_reader`, `wz_capi_port::DrivenSession`): each turn steps the session
+# with no wait and hands the driver the handles the read would wait on next, so the program's async
+# runtime waits on them with its own readiness and no thread of the library's reads. Off, a read
+# task is the library's thread or one the program makes.
+driven-reader = ["threads"]
 # `concurrent-reads`: reads of one session from several threads at once (a program's read beside the
 # read task, or several program threads), which lead and follow each other on the reader's seat
 # (`src/engine/leader_seat.rs`): the read in the seat waits on every face no other read steps,
@@ -256,9 +262,10 @@ growing-chains = ["grow-with-peers"]
 # face leaves the next face it owes a turn to the read that leads the next pass, so the faces of
 # two peers are stepped, their callbacks run, at once, however late a thread of the team comes to
 # the seat: upstream's receive tasks, one a link, on a runtime of two threads (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`), which the
-# zenoh-c preset on a host keeps. A thread that stepped a quiet face while another read sits in the
-# seat watches that face alone until a read needs it back (`src/engine/watch.rs`), so a message to
-# it costs that thread one wait and wakes no other. Off, which is zenoh-pico's one read task, a pass claims every face
+# zenoh-c preset on a host keeps. Where the stack makes readiness sets, each thread past the first
+# owns the faces the seat gives it as their links come up and waits on them alone in its own set
+# (`src/engine/owners.rs`), so a message to it costs that thread one wait; a team given no set leads
+# and follows as above. Off, which is zenoh-pico's one read task, a pass claims every face
 # it owes a turn and one thread steps them in turn.
 read-team = ["concurrent-reads"]
 # The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os`
@@ -526,6 +533,13 @@ get-to-peer = ["query"]
 # message is handed out, in every form (`LINK_PEER_CARRIED`). Without it no message names one and
 # the views keep no byte of it, as the zenoh-pico preset builds it.
 link-peer = ["wz-session-core/link-peer"]
+# `pubsub-ts-stack`: the timestamp stack of a get and its replies (`wz-session-core`'s
+# `pubsub-ts-stack`). A get whose options state a hook for its replies' arrival
+# (`QueryOptions::with_reply_arrival`) has each reply's stack completed by it as the reply is
+# admitted, ahead of the consolidation that may hold it until the get ends, as upstream's node
+# records a reply's receive. Without it no stack is read or written, as the zenoh-pico preset
+# builds it.
+pubsub-ts-stack = ["wz-session-core/pubsub-ts-stack"]
 # The answering end of a peer's Interest on a link (`wz-session-core`'s `interest-answer`): what
 # the application registers after a peer asked is staged for that peer's face before each drain.
 # Neither `listen` nor `group` turns it on, as zenoh-pico's unicast session answers none
@@ -933,6 +947,7 @@ shared-key-ids = [
     "wz-runtime-coop/shared-key-ids",
     "wz-session-core/shared-key-ids",
     "wz-capi-port/shared-key-ids",
+    "wz-router-core?/shared-key-ids",
 ]
 # The session's transport counters (`CoopEngine::transport_stats`): each link's session counts
 # what it sends, receives and drops, as the tokio engine's sessions do under the same session-core

@@ -1181,6 +1181,8 @@ impl Original {
 pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("tx-expiry-keeps-session", Original::ZenohPico, "on"),
     ("handshake-cookie", Original::ZenohPico, "fixed"),
+    ("querier-matching-includes", Original::ZenohC, "on"),
+    ("querier-matching-includes", Original::Zenoh, "on"),
     ("local-subscriber", Original::ZenohC, "on"),
     ("local-subscriber", Original::Zenoh, "on"),
     ("local-queryable", Original::ZenohC, "on"),
@@ -1359,6 +1361,12 @@ pub struct SessionPolicy {
     /// match, and then sends the put or the query to every peer the session holds
     /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`).
     write_filter_scope: WriteFilterScopeBound,
+    /// `querier-matching-includes`. Upstream: zenoh-pico counts a peer's queryable toward a
+    /// querier's matching status when the peer declared it in answer to the querier's
+    /// Interest on its key, which a queryable whose key meets the querier's is, a complete
+    /// one only where the querier asks for complete ones
+    /// (`vendor/zenoh-pico/src/net/filtering.c` @ `(!ctx->is_complete ||`).
+    querier_matching_includes: QuerierMatchingIncludesBound,
     /// `multicast-declarations`. Upstream: zenoh-pico's default build sends a multicast
     /// group no Interest and no keyexpr declaration, and its write filter holds no write
     /// back for a group (`vendor/zenoh-pico/cmake/feature_config.cmake` @
@@ -1514,6 +1522,7 @@ impl SessionPolicy {
             key_wire_form: Bound::build_default(),
             held_publish_drop: Bound::build_default(),
             write_filter_scope: Bound::build_default(),
+            querier_matching_includes: Bound::build_default(),
             multicast_declarations: Bound::build_default(),
             local_subscriber: Bound::build_default(),
             local_queryable: Bound::build_default(),
@@ -1556,6 +1565,9 @@ impl SessionPolicy {
         Self {
             tx_expiry_keeps_session: Bound::inside(TxExpiryKeepsSession::of_original(original)),
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
+            querier_matching_includes: Bound::inside(QuerierMatchingIncludes::of_original(
+                original,
+            )),
             local_subscriber: Bound::inside(LocalSubscriber::of_original(original)),
             local_queryable: Bound::inside(LocalQueryable::of_original(original)),
             scout_wildcard_ask: Bound::inside(ScoutWildcardAsk::of_original(original)),
@@ -2052,6 +2064,20 @@ impl SessionPolicy {
         value: WriteFilterScope,
     ) -> Result<(), OutsideDomain<WriteFilterScope>> {
         self.write_filter_scope = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `querier-matching-includes` as this snapshot holds it: `true` for `on`.
+    pub const fn querier_matching_includes(&self) -> bool {
+        self.querier_matching_includes.get().is_on()
+    }
+
+    /// Selects `querier-matching-includes`, when the build's domain holds `value`.
+    pub fn select_querier_matching_includes(
+        &mut self,
+        value: QuerierMatchingIncludes,
+    ) -> Result<(), OutsideDomain<QuerierMatchingIncludes>> {
+        self.querier_matching_includes = Bound::select(value)?;
         Ok(())
     }
 
@@ -5003,6 +5029,136 @@ impl PolicyField for WriteFilterScope {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.write_filter_scope.get()
+    }
+}
+
+/// `querier-matching-includes` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuerierMatchingIncludes {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl QuerierMatchingIncludes {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_QUERIER_MATCHING_INCLUDES");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for QuerierMatchingIncludes {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<QuerierMatchingIncludes> for bool {
+    fn from(value: QuerierMatchingIncludes) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for QuerierMatchingIncludes {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `querier-matching-includes` is held: in no byte when its domain is one value.
+type QuerierMatchingIncludesBound =
+    Bound<QuerierMatchingIncludes, { QuerierMatchingIncludes::HELD }>;
+
+impl PolicyValue for QuerierMatchingIncludes {
+    const POLICY: &'static str = "querier-matching-includes";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "querier-matching-includes\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl QuerierMatchingIncludes {
+    /// Whether the build's environment states `querier-matching-includes` (`WZ_POLICY_QUERIER_MATCHING_INCLUDES`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_QUERIER_MATCHING_INCLUDES").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+}
+
+const _: () = assert!(
+    QuerierMatchingIncludes::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<QuerierMatchingIncludes>(QuerierMatchingIncludes::DEFAULT as usize),
+    "the default of querier-matching-includes is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for QuerierMatchingIncludes {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_querier_matching_includes(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.querier_matching_includes.get()
     }
 }
 
@@ -8370,6 +8526,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<KeyWireForm>(),
     PolicyEntry::of::<HeldPublishDrop>(),
     PolicyEntry::of::<WriteFilterScope>(),
+    PolicyEntry::of::<QuerierMatchingIncludes>(),
     #[cfg(feature = "carries-multicast-declarations")]
     PolicyEntry::of::<MulticastDeclarations>(),
     #[cfg(feature = "carries-local-subscriber")]
@@ -8465,6 +8622,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("key-wire-form", "declared"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
+        Statement::new("querier-matching-includes", "off"),
         #[cfg(feature = "carries-multicast-declarations")]
         Statement::new("multicast-declarations", "off"),
         #[cfg(feature = "carries-local-subscriber")]
@@ -8567,6 +8725,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("key-wire-form", "shared"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "off"),
+        Statement::new("querier-matching-includes", "off"),
         #[cfg(feature = "carries-multicast-declarations")]
         Statement::new("multicast-declarations", "off"),
         #[cfg(feature = "carries-local-subscriber")]
@@ -8665,6 +8824,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("key-wire-form", "declared"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
+        Statement::new("querier-matching-includes", "off"),
         #[cfg(feature = "carries-multicast-declarations")]
         Statement::new("multicast-declarations", "on"),
         #[cfg(feature = "carries-local-subscriber")]

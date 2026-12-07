@@ -115,6 +115,9 @@ storage-mgr-garbage-collection = ["storage-mgr-wildcard-updates"]
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc"] }
 # The service gate's warnings (a backend that cannot list its keys, a refused write).
 log = "0.4"
+# The lock a hosted storage's data is shared under by its capture, its answer and its drivers: the
+# host's lock where the build has one, the critical section an MCU image links otherwise.
+wz-platform = { path = "../wz-platform", default-features = false }
 # Round 311vh — xxh3 hasher for the storage-replication digest primitives
 # (storage_replication.rs). Optional, pulled only by `storage-replication`.
 # default-features = false keeps it no_std (xxh3 is a pure computation, no
@@ -132,6 +135,8 @@ wz-session-core = { path = "../wz-session-core" }
 # The replication and aligner codecs are pinned byte for byte to the real `bincode` 1.3 by
 # their tests, over serde mirrors of the types.
 bincode = "1.3"
+# The tests share a storage's data under the host's lock.
+wz-platform = { path = "../wz-platform" }
 serde = { version = "1", features = ["derive"] }
 
 [lints]

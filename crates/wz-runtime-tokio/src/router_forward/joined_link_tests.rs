@@ -30,7 +30,7 @@ use wz_session_core::qos::Priority;
 
 use crate::accept_loop::{FaceForwarder, FaceId};
 use crate::multilink::{join_link, JoinOutcome};
-use crate::router_forward::TokioRouter;
+use crate::router_forward::{router_clock, TokioRouter};
 use crate::session_glue::SessionLinkActions;
 use crate::test_fixtures::recording_actions_over;
 
@@ -41,9 +41,10 @@ fn zid_of(b: u8) -> Zid {
 /// The forwarder of a peer node, with zenoh's own policies, the shipped `timestamping.enabled`
 /// map and the build's limits.
 fn peer_node(self_zid: Zid) -> TokioRouter {
-    TokioRouter::for_node(
+    TokioRouter::for_node_with_clock(
         WhatAmI::Peer,
         self_zid,
+        router_clock(),
         wz_node_time::node_clock::TimestampingEnabled::default(),
         &wz_session_core::policy::SessionPolicy::of_original(
             wz_session_core::policy::Original::Zenoh,

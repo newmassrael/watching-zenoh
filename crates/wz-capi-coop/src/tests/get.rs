@@ -249,6 +249,35 @@ fn a_get_is_answered_and_ends_with_its_final() {
     });
 }
 
+/// A get's consolidation goes out in the numbering of the session's wire dialect: `Latest` is 3 in
+/// zenoh's and 2 in zenoh-pico's, which writes its API's enum as it is. The CONTROL is zenoh's
+/// byte. Turned red by an engine that writes a get's parts in zenoh's dialect whatever its config
+/// states (`ask_legs` in `engine.rs`).
+#[test]
+fn a_gets_consolidation_goes_out_in_the_sessions_wire_dialect() {
+    use wz_session_core::query_mode::ConsolidationMode;
+    use wz_session_core::wire_dialect::WireDialect;
+    each_seed(|seed| {
+        for (dialect, byte) in [(WireDialect::Zenoh, 3), (WireDialect::Pico, 2)] {
+            let sim = Sim::new(seed);
+            let config = CoopConfig {
+                wire_dialect: dialect,
+                ..sim.config()
+            };
+            let (router, engine) = opened(&sim, config, Command::Answer("demo/g/**", b"r"));
+            let opts = remote_get().with_consolidation(ConsolidationMode::Latest);
+            let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
+            assert_eq!(issued, Ok(1), "one leg: the link's peer");
+            sim.reads_until(&engine, "the get to end", || ended(&leg));
+            assert_eq!(
+                router.seen(|s| s.consolidations.clone()),
+                vec![Some(byte)],
+                "{dialect:?}"
+            );
+        }
+    });
+}
+
 /// A get's leg carries the request id of the get's row in the session's tables, and a get asked
 /// in the row the first gave back carries the row's next generation. The CONTROL is the first get's
 /// end. Turned red by a leg asked under an id its face counts itself, which numbers the two gets

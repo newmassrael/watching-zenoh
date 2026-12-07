@@ -906,13 +906,25 @@ impl Keeping {
         (arrival.len, arrival.from)
     }
 
-    /// [`DatagramSocket::try_recv`] of `socket` into `buf`, as it is.
+    /// [`DatagramSocket::try_recv`] of `socket` into `buf`, as it is; on a socket whose
+    /// receives complete into the buffer they are given, the datagram a receive posted into `buf`
+    /// completed with, or one posted there.
+    ///
+    /// `buf` is the receive half's buffer, the same one at each call: it lies on the heap, apart
+    /// from the half, which reads it only after a call that answered a datagram and gives it back
+    /// only once the socket is closed (`HostGroupReceive::give_back_rx`).
     #[cfg(not(feature = "group-destinations"))]
     fn try_recv<S: MulticastSocket>(
         &mut self,
         socket: &S,
         buf: &mut [u8],
     ) -> Result<Option<(usize, SocketAddr)>, S::Error> {
+        if S::COMPLETES_INTO_BUFFER {
+            // SAFETY: the buffer is handed to every receive of the socket as above, which is the
+            // contract a receive posted into it holds the caller to; the socket's drop ends the
+            // receive before the buffer goes.
+            return unsafe { socket.recv_posted(buf) };
+        }
         socket.try_recv(buf)
     }
 
@@ -1588,6 +1600,15 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         self.kept = self.lent.take();
     }
 
+    /// The buffer the session lent, given back as the group is left. A receive posted into it
+    /// writes it until the socket that posted it is closed, so the socket goes first.
+    fn give_back_rx(&mut self) -> Option<ByteBuf> {
+        if S::COMPLETES_INTO_BUFFER && self.rx.is_lent() {
+            self.stop();
+        }
+        self.rx.give_back()
+    }
+
     /// Receive nothing more. Closing the joined socket is leaving the group: the host drops its
     /// memberships with it.
     fn stop(&mut self) {
@@ -1622,7 +1643,7 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
     // Asked once the group is left, when no receive reads into the buffer again. A receive half
     // taken out of the transport keeps its buffer, which goes with it.
     fn give_back_rx(&mut self) -> Option<ByteBuf> {
-        self.receive.as_mut()?.rx.give_back()
+        self.receive.as_mut()?.give_back_rx()
     }
 
     fn open(&mut self) -> bool {
@@ -1701,6 +1722,11 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
             None => false,
         }
     }
+
+    // The port is the joined socket's as bound, which a group named on port 0 was given.
+    fn group_addr(&self) -> Option<SocketAddr> {
+        Some(self.group)
+    }
 }
 
 #[cfg(feature = "host-multicast")]
@@ -1746,7 +1772,15 @@ wz_runtime_coop::with_heap_link_seams! {
 
         // The buffer is the half's once it is taken out, and goes back with it.
         fn give_back_rx(&mut self) -> Option<ByteBuf> {
-            self.rx.give_back()
+            HostGroupReceive::give_back_rx(self)
+        }
+
+        // A receive posted into the buffer that completed: the datagram lies there already.
+        fn holds_input(&self) -> bool {
+            S::COMPLETES_INTO_BUFFER
+                && self.read.as_ref().is_some_and(|read| {
+                    read.posted_read() == wz_runtime_coop::session_drive::PostedRead::Done
+                })
         }
 
         fn failed(&self) -> bool {
@@ -1755,12 +1789,6 @@ wz_runtime_coop::with_heap_link_seams! {
 
         fn awaits_input(&self) -> bool {
             self.waits && self.read.is_some()
-        }
-
-        fn rest_input_wait(&mut self) {
-            if let Some(read) = self.read.as_ref().filter(|_| self.waits) {
-                read.rest_input_wait();
-            }
         }
 
         fn await_input(
@@ -2918,6 +2946,24 @@ mod tests {
             SocketAddr::from((GROUP, bound.read.local().port()))
         );
         assert_eq!(laid.write.local().ip(), bound.write.local().ip());
+    }
+
+    /// A link on the loopback's all-hosts group on port 0, pinned to the loopback by its name, as
+    /// the session tests of the host name one, is bound, joined and sends to its group. Turned red
+    /// by a link the loopback refuses at its bind, its join, its egress or its first send.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_link_pinned_to_the_loopback_by_name_binds_joins_and_sends() {
+        let cfg = SocketConfig {
+            iface: Some("lo"),
+            ..SocketConfig::default()
+        };
+        let link = bind_link::<PosixUdpSocket>(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 1)), 0, &cfg)
+            .expect("a link bound on the loopback");
+        assert_ne!(link.group.port(), 0, "the port the host gave");
+        link.write
+            .send_to(link.group, b"join")
+            .expect("a datagram sent to the group");
     }
 
     /// A link whose group is not one is not joined: the kernel refuses the membership, and the

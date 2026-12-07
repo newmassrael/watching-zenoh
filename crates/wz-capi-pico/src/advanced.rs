@@ -2347,14 +2347,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_get_matching_status(
     matching_status: *mut crate::matching::z_matching_status_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        if matching_status.is_null() {
-            return Z_ERR_NULL;
-        }
-        let Some(filter) = advanced_publisher_filter(publisher) else {
-            return Z_ERR_NULL;
-        };
-        (*matching_status).matching = filter.matches();
-        Z_OK
+        crate::matching::status_on_filter(advanced_publisher_filter(publisher), matching_status)
     })
 }
 

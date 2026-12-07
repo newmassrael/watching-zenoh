@@ -1320,7 +1320,7 @@ impl DoorNode {
 
     /// What `zext_declare_publisher` admitted, or the code it was refused with.
     #[cfg(any(feature = "publication-options", feature = "switch-doors"))]
-    const fn of(stated: Result<Option<SessionZid>, ZResult>) -> Self {
+    pub(crate) const fn of(stated: Result<Option<SessionZid>, ZResult>) -> Self {
         Self { stated }
     }
 
@@ -1492,7 +1492,8 @@ pub unsafe extern "C" fn zext_publisher_options_default(options: *mut zext_publi
     unsafe { crate::option_defaults::write_defaults(options.cast(), &PUBLISHER_DEFAULTS) };
 }
 
-/// `z_declare_publisher` with `ext` stated beside its options. A set of links limits every put
+/// `z_declare_publisher` with `ext` stated beside its options: a row of the one declaration body
+/// (`crate::door::declare_stated`), as its upstream door is. A set of links limits every put
 /// and delete of the publisher to those links, which its write filter keeps, admitted as
 /// `crate::link_sets` admits a set. A destination makes every put and delete of the publisher go
 /// to that node's link alone, to no group and to none of the session's own subscribers, and its
@@ -1520,7 +1521,15 @@ pub unsafe extern "C" fn zext_declare_publisher(
         let (links, node) = unsafe { declared_on(zs, ext) };
         // SAFETY: the caller's.
         unsafe {
-            crate::pubsub::declare_publisher_ext(zs, publisher, keyexpr, options, links, node)
+            crate::door::declare_stated(
+                &crate::pubsub::PUBLISHER,
+                zs,
+                publisher.cast(),
+                keyexpr,
+                core::ptr::null_mut(),
+                options.cast(),
+                crate::door::Stated { links, node },
+            )
         }
     })
 }
@@ -2238,6 +2247,51 @@ mod tests {
         }
     }
 
+    /// A publisher's door refused for what it states (a struct shorter than its base here) is a
+    /// row of the declaration body all the same: its kind takes the options' moved encoding before
+    /// the refusal is answered, and its block is left null. Turned red by a door that answers its
+    /// statement's refusal before its kind took what the options moved in, or that leaves the
+    /// block as it was.
+    #[test]
+    fn a_publisher_refused_for_its_statement_takes_its_encoding_and_leaves_its_block_null() {
+        const STALE: *mut core::ffi::c_void = 0xAA as *mut core::ffi::c_void;
+        let mut encoding = crate::encoding::z_owned_encoding_t::null_value();
+        // SAFETY: a live encoding block and a NUL-terminated text.
+        let made =
+            unsafe { crate::encoding::z_encoding_from_str(&mut encoding, c"text/plain".as_ptr()) };
+        assert_eq!(made, Z_OK);
+        assert!(
+            !encoding.handle.is_null(),
+            "CONTROL: the encoding holds a value"
+        );
+        // SAFETY: a zeroed options value the default writes over.
+        let mut options: crate::pubsub::z_publisher_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: a live options value.
+        unsafe { crate::pubsub::z_publisher_options_default(&mut options) };
+        options.encoding = core::ptr::from_mut(&mut encoding).cast();
+        let short = zext_publisher_options_t {
+            struct_size: 1,
+            ..zext_publisher_options_t::default()
+        };
+        let mut out = crate::pubsub::z_owned_publisher_t {
+            handle: STALE,
+            _pad: [STALE; 3],
+        };
+        // SAFETY: a null session and key; a live block, options and statement.
+        let code = unsafe {
+            zext_declare_publisher(
+                core::ptr::null(),
+                &mut out,
+                core::ptr::null(),
+                &options,
+                &short,
+            )
+        };
+        assert_eq!(code, Z_EINVAL, "the statement's refusal, not the session's");
+        assert!(encoding.handle.is_null(), "the moved encoding was taken");
+        assert!(out.handle.is_null() && out._pad.iter().all(|word| word.is_null()));
+    }
+
     /// The declaring door refuses a null out-parameter. Turned red by a door that writes through
     /// it.
     #[test]
@@ -2400,10 +2454,7 @@ mod sessions {
     /// addressed to no one.
     #[test]
     fn a_write_is_sent_as_its_statements_say() {
-        let locator = format!(
-            "tcp/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let locator = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
         let heard = Mutex::new(Vec::<Heard>::new());
         let ctx = core::ptr::from_ref(&heard).cast_mut().cast::<c_void>();
         // SAFETY: every pointer is to a live value of this frame; each owned block starts null
@@ -2681,10 +2732,7 @@ mod sessions {
     /// a door that sends a write with two attachments, or writes a report short of its size.
     #[test]
     fn a_write_refused_spends_what_it_moved_in() {
-        let locator = format!(
-            "tcp/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let locator = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
         // SAFETY: as above.
         unsafe {
             let session = open(Z_CONFIG_LISTEN_KEY, &locator, c"off");
@@ -2820,10 +2868,7 @@ mod sessions {
     /// status that counts every face (`declares_at`).
     #[test]
     fn a_publisher_declared_for_one_node_writes_to_it_alone() {
-        let locator = format!(
-            "tcp/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let locator = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
         let (to_x, to_y) = (
             Mutex::new(Vec::<Heard>::new()),
             Mutex::new(Vec::<Heard>::new()),

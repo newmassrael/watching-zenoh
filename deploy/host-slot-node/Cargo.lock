@@ -866,6 +866,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-codegen-build"
+version = "0.1.0"
+
+[[package]]
 name = "wz-command-seal"
 version = "0.1.0"
 dependencies = [
@@ -991,6 +995,7 @@ dependencies = [
  "sce-rust-runtime",
  "tokio",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-ext-pubsub",
  "wz-link-cause",
  "wz-node-time",

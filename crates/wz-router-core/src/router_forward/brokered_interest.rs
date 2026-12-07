@@ -148,8 +148,8 @@ fn interest_kinds_of(body: &InterestBodyOwned) -> Option<InterestKinds> {
 /// that asked for KEYEXPRS names its resource by an id the gateway declared on THAT link
 /// (`zenoh/src/net/routing/dispatcher/resource.rs` @ `pub fn decl_key(`, which declares one
 /// whenever the face's interests asked for keyexprs), and the same id means nothing, or
-/// something else, on the link to the client. So the token is resolved against the gateway
-/// face's alias table and rebuilt as a literal reply under the client's own interest id.
+/// something else, on the link to the client. So the token is resolved in the gateway face's
+/// key spaces ([`RouterFaceState::key_spaces`]) and rebuilt as a literal reply under the client's own interest id.
 ///
 /// Subscriber and queryable answers never reach this: they are ingested rather than relayed.
 ///
@@ -159,7 +159,7 @@ fn interest_kinds_of(body: &InterestBodyOwned) -> Option<InterestKinds> {
 fn relay_answer_for_client(
     form: wz_session_core::policy::DeclareQosExt,
     declare: &DeclareOwned,
-    upstream_aliases: &hashbrown::HashMap<u64, String>,
+    upstream: MappingSpaces<'_, wz_session_core::bounded::Heap>,
     client_interest_id: u64,
 ) -> Option<DeclareOwned> {
     let rebuilt = match &declare.body {
@@ -168,7 +168,7 @@ fn relay_answer_for_client(
                 form,
                 client_interest_id,
                 t.id,
-                &resolve_wireexpr(&t.keyexpr.body, upstream_aliases)?,
+                &resolve_wireexpr_in(&t.keyexpr.body, upstream)?,
             )
         }
         _ => {
@@ -282,7 +282,7 @@ impl<
         if upstreams.is_empty() {
             return 0;
         }
-        let deadline = self.tick_at(self.now() + self.broker.timeout.get());
+        let deadline = self.tick_at(self.deadline_after(self.broker.timeout.get()));
         let mut sent = 0usize;
         for up in upstreams {
             let up_id = self.mint_interest_id();
@@ -628,7 +628,7 @@ impl<
             relay_answer_for_client(
                 self.declare_form(),
                 declare,
-                &state.keyexpr_table,
+                state.key_spaces(),
                 interest.src_interest_id,
             )
         });
@@ -665,7 +665,7 @@ impl<
     /// pending.
     pub(super) fn reap_timed_out_interests(&self) {
         let reaped = L::with(&self.broker.pending, |pending| {
-            pending.expired(self.tick_at(self.now()))
+            pending.expired(self.tick_at(self.now_us()))
         });
         for interest in &reaped {
             self.finish_brokered_interest(interest);

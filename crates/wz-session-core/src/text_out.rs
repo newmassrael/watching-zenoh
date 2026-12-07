@@ -689,13 +689,15 @@ mod tests {
     }
 
     /// The host library writes every address of the corpus as the corpus says, so a link's end
-    /// reads the same whichever form the build links. Turned red by a host writer handed the
-    /// wrong family number or the address's bytes in the wrong order.
+    /// reads the same whichever form the build links. Each is written into a buffer of no zero
+    /// byte, so the text ends at the NUL the library wrote. Turned red by a host writer handed the
+    /// wrong family number or the address's bytes in the wrong order, or one that measures the
+    /// text past its NUL.
     #[cfg(feature = "host-address-text")]
     #[test]
     fn the_host_writes_every_address_of_the_corpus_as_the_corpus_says() {
         for &(ip, text) in crate::address_text::corpus::ADDRESSES {
-            let mut held = [0u8; IP_TEXT_ROOM];
+            let mut held = [b'x'; IP_TEXT_ROOM];
             assert_eq!(
                 crate::address_text::host::write_ip(ip, &mut held),
                 text,

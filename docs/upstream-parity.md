@@ -981,6 +981,23 @@ What the length row costs, stated: a group endpoint longer than `MAX_GROUP_ENDPO
 by upstream, is refused by wz until the configuration states a larger limit. Its fields are sized
 from that limit, so an interface name or a list of `join` groups that fits the endpoint fits them.
 
+Where the two originals disagree on the wire, each preset writes and reads its own original's
+form, chosen in one place (`WireDialect` in `crates/wz-session-core/src/wire_dialect.rs`, set by
+the ABI's open): no row above, since no preset departs from its original. A Query's consolidation
+byte is the case that matters for interoperation. zenoh numbers `Auto` 0 and `None`, `Monotonic`,
+`Latest` 1 to 3 (`commons/zenoh-codec/src/zenoh/query.rs:37-42` and `:55-61`, @
+`ConsolidationMode::Latest => 3,`); zenoh-pico writes its API enum as it is, `NONE` 0 to
+`LATEST` 2, and leaves the field out for `AUTO` (`vendor/zenoh-pico/src/protocol/codec/message.c:407-417`
+@ `_Z_RETURN_IF_ERR(_z_uint8_encode(wbf, msg->_consolidation));`,
+`vendor/zenoh-pico/include/zenoh-pico/api/constants.h:184-188` @
+`Z_CONSOLIDATION_MODE_LATEST = 2,`). The pico preset writes and reads pico's numbers and the
+zenoh and zenoh-c presets zenoh's, so a pico-preset node and a zenoh peer read one another's
+consolidation exactly as stock zenoh-pico and zenoh do: one mode off, `Latest` asked by pico read
+as `Monotonic` by zenoh. The query Final's QoS extension (pico writes none), the liveliness
+Interest a peer sends on each new link (a pico peer sends none), the Close a session's close
+writes on its links (pico writes none) and the initial `DeclareFinal` over a peer's first
+transport (pico pushes nothing to it) follow the same dialect.
+
 ## 8. Limits of an original, measured on wz
 
 A limit an original's users meet, each measured on wz with the original as the control: the

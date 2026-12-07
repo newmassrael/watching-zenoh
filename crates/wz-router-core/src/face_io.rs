@@ -133,6 +133,12 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
     #[cfg(feature = "resource-snapshot")]
     fn message_reading(&self) -> wz_session_core::resource_snapshot::BuildMessageReading;
 
+    /// What the face's link knows of the key ids every node of the deployment shares, as the
+    /// engine that made the link installed it before the link carried anything; `None` while the
+    /// face holds no link.
+    #[cfg(feature = "shared-key-ids")]
+    fn link_keys(&self) -> Option<wz_session_core::shared_key_ids::LinkKeys>;
+
     /// Whether the session negotiated shared memory.
     #[cfg(feature = "transport-shm")]
     fn is_shm(&self) -> bool;
