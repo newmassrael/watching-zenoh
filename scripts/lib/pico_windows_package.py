@@ -14,6 +14,7 @@ width of Windows: x64 and x86.
     pico_windows_package.py --build OUT --preset ORIGINAL [--with FEATURE] [--arch x64|x86] [--form single]
     pico_windows_package.py --type-check ID [ID ...] [--arch x64|x86] [--form single|split]
     pico_windows_package.py --type-check-release
+    pico_windows_package.py --dll-check-release
     pico_windows_package.py --check
     pico_windows_package.py --measure [--arch x64|x86]
     pico_windows_package.py --size-plan ZIP PLAN
@@ -54,6 +55,15 @@ exit 1 when any failed.
 `--type-check-release` is `--type-check` of every profile a release ships (`RELEASE_PROFILES`)
 in the form a release ships, for x64 (`release_type_checks`): Layer C1pw runs it on a Linux host,
 so a Windows compile error of a release package is found on the change that makes it.
+
+`--dll-check-release` links, on a Linux host, the DLL of every profile a release ships for x64 in its
+debug and its release build, composed as `--build` composes the link (`dll_check_commands`), and
+holds the DLL and its import library to what `--build` refuses a package's for
+(`linked_findings`): an import of Visual Studio's C runtime, a mapped path of the build or an
+internal name, and a name of the core in its strings. The native libraries a Linux host cannot
+compile for Windows (`UNBUILT_LINKS`, Mbed TLS and its C side) are stood in for and their symbols
+left unresolved, so what is read is the DLL less their objects, which the Windows package job
+reads. Layer C1pd runs it. One verdict line each; exit 1 when any failed.
 
 `--check` stages the texts a package ships that are its source's and no build's (zenoh-pico's
 headers, wz's headers, the configuration documents, the usage notes, the examples and the written
@@ -3181,6 +3191,96 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
     return 1 if failed else 0
 
 
+# The directory under cargo's target directory the DLL checks link in, apart from the builds and the
+# type checks.
+DLL_CHECK_DIR = "pico-dll-check"
+# What a DLL check gives the linker beside the build's own arguments (`LINK_ARGS`): a native library
+# it does not build (`UNBUILT_LINKS`) leaves the symbols of its objects undefined, and the linker
+# writes the DLL with them unresolved. The check reads what the rest of the DLL carries; whether the
+# whole DLL links is the Windows package job's.
+DLL_CHECK_LINK_ARGS = ("-C", "link-arg=/FORCE:UNRESOLVED")
+
+
+def dll_check_commands(features: list[str], env: dict[str, str], target: str, target_root: pathlib.Path,
+                       ship_config: pathlib.Path) -> list[tuple[str, list[str], dict[str, str]]]:
+    """The links `--dll-check-release` runs of a profile's one library for `target`: each build of
+    `NOSTD_BUILDS`, composed as `build` composes that library's link
+    (`capi_library_build.cargo_command`: the profile, the configuration and the ship rule's
+    `ship_config`, the profile's feature list and its environment `env` with the debug
+    information of `DEBUG_INFO_ENV`, the debug build's own beside it, `LINK_ARGS`), in a target
+    directory of its own, with the native libraries of `UNBUILT_LINKS` stood in for
+    (`unbuilt_config`) and `DLL_CHECK_LINK_ARGS`. Each link is (which build, the command, its
+    environment over the caller's)."""
+    configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG, ship_config,
+                                         *(unbuilt_config(target, links) for _, links in UNBUILT_LINKS)]
+    out = []
+    for where, profile_args in NOSTD_BUILDS:
+        profile = profile_args[profile_args.index("--profile") + 1] if "--profile" in profile_args else None
+        build_env = {**env, **DEBUG_INFO_ENV, **(NOSTD_DEBUG_ENV if where == "debug" else {})}
+        out.append((where, capi_library_build.cargo_command(
+            CRATES / "Cargo.toml", LIB_CRATE, target, list(configs), library_args(features), profile=profile,
+            tool="rustc", target_dir=target_root / DLL_CHECK_DIR, message_format="json-render-diagnostics",
+            rustc_args=(*LINK_ARGS, *DLL_CHECK_LINK_ARGS)), build_env))
+    return out
+
+
+def linked_findings(linked: LinkedLibrary, rule: shipped_names.Rule, own: tuple[str, ...]) -> list[str]:
+    """What `build` refuses a package for in the DLL and the import library of the one library's link
+    `linked`: an import or an export that keeps the DLL from loading on a machine without Visual
+    Studio (`library_findings`), a mapped path of the build or an internal name (`rule`), and a
+    name of the core (`shipped_names.core_name_findings`), the package's own words `own` apart.
+    Each finding names its file by its file name."""
+    out = [f"{linked.dll.name}: {finding}" for finding in library_findings(linked.dll.read_bytes())]
+    for path in (linked.dll, linked.implib):
+        out += shipped_names.path_findings(path, rule, path.parent)
+        out += shipped_names.core_name_findings(path.read_bytes(), path.name, own)
+    return out
+
+
+def release_dll_checks() -> tuple[list[str], list[str]]:
+    """What `--dll-check-release` links, as `dll_check` takes it: every profile a release ships
+    (`RELEASE_PROFILES`), for each width of `RELEASE_CHECK_ARCHES`, in the one form a release
+    ships, whose library is the one library."""
+    return list(RELEASE_PROFILES), list(RELEASE_CHECK_ARCHES)
+
+
+def dll_check(profiles: list[str], arches: list[str]) -> int:
+    """`--dll-check-release`: each link `dll_check_commands` composes of each registered profile
+    of `profiles` for each width of `arches`, on any host the target's standard library is
+    installed on, the DLL and its import library held to `linked_findings` under the ship rule of
+    the library's graph (`ship_rule`) and the default names' own words, each link with its verdict
+    line; 1 when any failed. A link that fails is refused (exit 2). The profile is resolved as
+    `build` resolves it, and an environment that states a limit or a policy is refused as there."""
+    stated = stated_in_environment(dict(os.environ))
+    if stated:
+        raise Refusal(f"the environment states {', '.join(stated)}; the package's build is its profile's "
+                      "alone, so unset them")
+    decl = wz_config.load_decl()
+    table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+    own = package_own_words((LIBRARY,), DEFAULT_EXT_HEADER, LIB_CRATE, ())
+    failed = 0
+    for arch in arches:
+        target = ARCHES[arch][0]
+        try:
+            lib_crate = capi_library_build.library_crate(CRATES / "Cargo.toml", LIB_CRATE, target, LIBRARY)
+        except capi_library_build.Refusal as err:
+            raise Refusal(str(err)) from err
+        target_root = pathlib.Path(lib_crate.metadata["target_directory"])
+        ship_config, ship_check = ship_rule(((LIB_CRATE, lib_crate.metadata),), target,
+                                            target_root / DLL_CHECK_DIR, (LIBRARY,))
+        for name in profiles:
+            plan = resolve_build(decl, "--profile", name)
+            features = library_features(plan["features"], table)
+            for where, cmd, env in dll_check_commands(features, plan["env"], target, target_root, ship_config):
+                report = run(cmd, CRATES, {**os.environ, **env})
+                found = linked_findings(reported_link(report, LIBRARY, f"{where} build"), ship_check, own)
+                for finding in found:
+                    print(f"  pico-dll-check: {finding}", file=sys.stderr)
+                failed += bool(found)
+                say(f"pico-dll-check: {name} {arch} {where}: {'FAIL' if found else 'OK'}")
+    return 1 if failed else 0
+
+
 def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
           with_features: tuple[str, ...] = (), naming: Naming = Naming(), *,
           licensing: Licensing) -> pathlib.Path:
@@ -5324,6 +5424,48 @@ def selftest() -> int:
            pe_imports(clean) == system and pe_exports(clean) == ["z_open", "z_close"])
     expect("a DLL that imports the system's DLLs alone, of any case, and exports the C ABI is no finding",
            library_findings(clean) == [])
+    # The DLL check (`--dll-check-release`, Layer C1pd): the DLL a Linux host links, held to what a
+    # package's DLL is refused for. A log module in the core's name among its strings, as a change of
+    # the tree once compiled into the library, is a finding; the library's own names are not.
+    with tempfile.TemporaryDirectory() as tmp:
+        linked = LinkedLibrary(pathlib.Path(tmp) / f"{LIBRARY}.dll", pathlib.Path(tmp) / f"{LIBRARY}.dll.lib",
+                               pathlib.Path(tmp) / f"{LIBRARY}.pdb")
+        own_words = package_own_words((LIBRARY,), DEFAULT_EXT_HEADER, LIB_CRATE, ())
+        linked.implib.write_bytes(b"!<arch>\n" + f"{LIBRARY}.dll\0z_open\0__IMPORT_DESCRIPTOR_{LIBRARY}\0".encode())
+        linked.dll.write_bytes(pe_with_tables(system, ["z_open"]) + f"\0{LIBRARY}.pdb\0link\0log\0".encode())
+        expect(f"a DLL and an import library that carry the library's own names alone hold nothing "
+               f"({linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words)})",
+               linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words) == [])
+        linked.dll.write_bytes(pe_with_tables(system, ["z_open"]) + b"\0wz::link\0wz::log\0")
+        found = [finding.split(": ")[:2] for finding in linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)),
+                                                                        own_words)]
+        expect(f"a log module in the core's name among a DLL's strings is a finding of the DLL ({found})",
+               found == [[linked.dll.name, shipped_names.CORE_NAME_KIND]] * 2)
+        linked.dll.write_bytes(pe_with_tables(system + ["VCRUNTIME140.dll"], ["z_open"]))
+        expect("a DLL the Linux host links that imports Visual Studio's C runtime is a finding",
+               len(linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words)) == 1)
+    ship = pathlib.Path("/t/ship.toml")
+    links = dll_check_commands(["os-host", "door"], {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
+                               pathlib.Path("/t"), ship)
+    expect("the DLL check links the one library once for each build",
+           [where for where, _, _ in links] == [where for where, _ in NOSTD_BUILDS])
+    linked_cmd = {where: (cmd, env) for where, cmd, env in links}
+    expect("the DLL check's release link is the package's, the ship rule's configuration and the stand-ins "
+           "among its configuration, and the unresolved symbols of what it stands in for allowed",
+           linked_cmd["release"][0] == capi_library_build.cargo_command(
+               CRATES / "Cargo.toml", LIB_CRATE, "x86_64-pc-windows-msvc",
+               [capi_library_build.NOSTD_CONFIG, ship,
+                *(unbuilt_config("x86_64-pc-windows-msvc", stood_in) for _, stood_in in UNBUILT_LINKS)],
+               library_args(["os-host", "door"]), profile=NOSTD_PROFILE, tool="rustc",
+               target_dir=pathlib.Path("/t") / DLL_CHECK_DIR, message_format="json-render-diagnostics",
+               rustc_args=(*LINK_ARGS, *DLL_CHECK_LINK_ARGS)))
+    expect("the DLL check's links carry the profile's environment and the package's debug information, the "
+           "debug build's own beside it",
+           linked_cmd["release"][1] == {"WZ_LIMIT_X": "3", **DEBUG_INFO_ENV}
+           and linked_cmd["debug"][1] == {"WZ_LIMIT_X": "3", **DEBUG_INFO_ENV, **NOSTD_DEBUG_ENV}
+           and "--profile" not in linked_cmd["debug"][0])
+    expect("the DLL check links every release profile for x64",
+           release_dll_checks() == (list(RELEASE_PROFILES), ["x64"]) and RELEASE_FORMS == ("single",))
     expect("an x86 image (PE32) is read as an x64 one is",
            library_findings(pe_with_tables(system, ["z_open"], pe32=True)) == []
            and pe_imports(pe_with_tables(["bcrypt.dll"], [], pe32=True)) == ["bcrypt.dll"])
@@ -6619,6 +6761,8 @@ def main(argv: list[str]) -> int:
             return type_check(names, arches, forms)
         if len(argv) == 2 and argv[1] == "--type-check-release":
             return type_check(*release_type_checks())
+        if len(argv) == 2 and argv[1] == "--dll-check-release":
+            return dll_check(*release_dll_checks())
         if len(argv) == 2 and argv[1] == "--check":
             return check()
         if len(argv) >= 2 and argv[1] == "--measure":
