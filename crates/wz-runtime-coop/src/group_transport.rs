@@ -996,6 +996,15 @@ impl SplitGroup for NoGroup {
     }
 }
 
+/// What a session states of one group beside its endpoint: the choices of the group's sockets that
+/// the endpoint's keys do not carry. `Default` states none, and the joiner takes the session's.
+#[cfg(feature = "session-unicast")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GroupOptions {
+    /// The `multicast-loopback` value the group's sockets take in place of the session's.
+    pub loopback: Option<wz_session_core::policy::MulticastLoopback>,
+}
+
 /// What joins the multicast groups a stack's links are asked for
 /// ([`SessionLinks::open_group`](crate::session_drive::SessionLinks::open_group)) when the stack
 /// itself is a host's sockets: the joining is the host's (its interface table, its membership
@@ -1016,9 +1025,15 @@ pub trait GroupJoiner {
     /// buffer the transport receives into, as its session gave it ([`GroupSource::buffer`]): the
     /// session's, or the length of one of the transport's own ([`GroupRx::given`]). A buffer of
     /// its own the heap refuses is [`LinkOpenError::Exhausted`](wz_session_core::transport_refusal::LinkOpenError).
+    ///
+    /// `options` is what the session states of this group beside its endpoint; a joiner that
+    /// cannot carry out a choice it states refuses the group as
+    /// [`LinkOpenError::Unsupported`](wz_session_core::transport_refusal::LinkOpenError::Unsupported)
+    /// rather than join it without that choice.
     fn join(
         &self,
         group: &wz_session_core::group_locator::GroupLocator,
+        options: GroupOptions,
         rx: GroupBuffer,
     ) -> Result<Self::Transport, wz_session_core::transport_refusal::LinkOpenError>;
 
@@ -1053,9 +1068,10 @@ impl GroupJoiner for NoGroups {
     fn join(
         &self,
         group: &wz_session_core::group_locator::GroupLocator,
+        options: GroupOptions,
         rx: GroupBuffer,
     ) -> Result<NoGroup, wz_session_core::transport_refusal::LinkOpenError> {
-        let _ = (group, rx);
+        let _ = (group, options, rx);
         Err(wz_session_core::transport_refusal::LinkOpenError::Unsupported)
     }
 }
@@ -1155,6 +1171,30 @@ impl<const N: usize> JoinedPorts<N> {
         Ok(None)
     }
 
+    /// Whether a group of `group`'s address and non-zero port is kept on another interface than
+    /// the one `group` names: one group joined on two interfaces, which a receive that keeps each
+    /// datagram by its destination alone cannot tell apart. Port 0 asks for a port of its own.
+    pub fn joined_on_another_interface(
+        &self,
+        group: &wz_session_core::group_locator::UdpGroup,
+    ) -> bool {
+        if group.group().port() == 0 {
+            return false;
+        }
+        let places: &core::cell::Cell<[JoinedPort]> = &self.0;
+        places.as_slice_of_cells().iter().any(|place| {
+            let joined = place.get();
+            core::str::from_utf8(joined.endpoint())
+                .ok()
+                .and_then(|text| wz_session_core::group_locator::parse_group_locator(text).ok())
+                .is_some_and(|kept| {
+                    kept.udp().is_some_and(|kept| {
+                        kept.group() == group.group() && kept.iface() != group.iface()
+                    })
+                })
+        })
+    }
+
     /// Keep `port` as the one `group` was joined on, at its first join ([`Self::port_of`], which
     /// found a free place for it).
     pub fn keep(&self, group: &wz_session_core::group_locator::UdpGroup, port: u16) {
@@ -1198,6 +1238,40 @@ fn keep_in(
 mod tests {
     use super::*;
     use core::net::Ipv6Addr;
+
+    /// A group kept on another interface is found by its address and its port alone: the same
+    /// interface, another group, another port and port 0 are not. Turned red by a lookup that
+    /// compares endpoints, or reads the interface of a free place.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_group_kept_on_another_interface_is_found_by_its_address_and_port() {
+        use wz_session_core::group_locator::{parse_group_locator, UdpGroup};
+
+        let udp = |endpoint: &str| -> UdpGroup {
+            parse_group_locator(endpoint)
+                .expect("a group endpoint")
+                .udp()
+                .expect("a UDP group")
+                .clone()
+        };
+        let ports = JoinedPorts::<4>::default();
+        let elsewhere = udp("udp/239.1.1.1:7447#iface=eth1");
+        assert!(!ports.joined_on_another_interface(&elsewhere), "none kept");
+        ports.keep(&udp("udp/239.1.1.1:7447#iface=eth0"), 7447);
+        assert!(ports.joined_on_another_interface(&elsewhere));
+        for (other, why) in [
+            ("udp/239.1.1.1:7447#iface=eth0", "the same interface"),
+            ("udp/239.1.1.2:7447#iface=eth1", "another group"),
+            ("udp/239.1.1.1:7448#iface=eth1", "another port"),
+        ] {
+            assert!(!ports.joined_on_another_interface(&udp(other)), "{why}");
+        }
+        ports.keep(&udp("udp/239.1.1.4:0#iface=eth0"), 40000);
+        assert!(
+            !ports.joined_on_another_interface(&udp("udp/239.1.1.4:0#iface=eth1")),
+            "port 0 asks for a port of its own"
+        );
+    }
 
     /// A group on the port of another group the session joined is refused where the links tell
     /// no groups apart and let be where they do; the same endpoint again finds the port it kept,
@@ -1961,7 +2035,7 @@ mod tests {
                 .expect("a group endpoint");
         for rx in [GroupBuffer::Unsized, GroupBuffer::Sized(48)] {
             assert!(matches!(
-                NoGroups.join(&group, rx),
+                NoGroups.join(&group, GroupOptions::default(), rx),
                 Err(wz_session_core::transport_refusal::LinkOpenError::Unsupported)
             ));
         }

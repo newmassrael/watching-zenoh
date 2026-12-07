@@ -148,7 +148,12 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * or bound; a listener whose address names no node is refused the same way
  * by the cooperative engine. In a build with the switch-doors capability its
  * zext/entity-links states the rows zext_config_set_entity_links is lent (see
- * there); a build without it refuses the member. */
+ * there); a build without it refuses the member. In a build with the
+ * session-groups capability its zext/groups states group rows (zext_config_group,
+ * zext/links.h), and listen/endpoints may name several groups beside at most
+ * one unicast locator: Z_CONFIG_LISTEN_KEY takes the unicast one, else the
+ * first group, and each other group is an unnamed row; a build without it
+ * refuses zext/groups and, as above, a listen/endpoints of more than one. */
 #if defined(ZEXT_FEATURE_CONFIG_POLICY) && ZEXT_FEATURE_CONFIG_POLICY == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_policy(z_loaned_config_t *config, const char *policy,

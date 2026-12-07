@@ -220,6 +220,8 @@ pub(super) fn member_config(member: u8, endpoint: &str) -> CoopConfig {
             profile: profile(),
             is_shm: false,
             declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
         }],
         ..client_config()
     }
