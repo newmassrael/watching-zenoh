@@ -16,7 +16,6 @@
 //! state per stream are allocated once, when the receiver is made. The time is the program's time
 //! base, or the library's clock, read in 32-bit milliseconds and extended past their wrap here.
 
-use alloc::format;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 
@@ -27,6 +26,7 @@ use wz_app_frame::transfer_reassembly::{
     Counts, Ended, Ending, OffsetUnit, Outcome, Phase, Reassembler, Receipt, Refusal, Segment,
     TransferShape, TransferTimeouts,
 };
+use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
 use crate::additional::{Clock, TimeBaseLoan};
@@ -805,18 +805,19 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
         let profile = match SegmentProfile::parse(text) {
             Ok(profile) => profile,
             Err(why) => {
-                write_refusal(refusal, &format!("segment profile: {why}"));
+                write_refusal(refusal, &sentence!["segment profile: ", why]);
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
         if shape.streams != protection.streams() {
             write_refusal(
                 refusal,
-                &format!(
-                    "shape: {} stream(s), and the protection keeps {}",
+                &sentence![
+                    "shape: ",
                     shape.streams,
+                    " stream(s), and the protection keeps ",
                     protection.streams()
-                ),
+                ],
             );
             return Z_ERR_CONFIG_INVALID_VALUE;
         }
@@ -824,11 +825,12 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
             if bytes != shape.segment_bytes as u64 {
                 write_refusal(
                     refusal,
-                    &format!(
-                        "shape: segments of {} bytes, and the segment profile's offsets count \
-                         segments of {bytes}",
-                        shape.segment_bytes
-                    ),
+                    &sentence![
+                        "shape: segments of ",
+                        shape.segment_bytes,
+                        " bytes, and the segment profile's offsets count segments of ",
+                        bytes
+                    ],
                 );
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
