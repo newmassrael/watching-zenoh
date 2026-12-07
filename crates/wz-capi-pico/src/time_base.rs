@@ -560,7 +560,7 @@ mod tests {
         time_base: Option<&zext_owned_time_base_t>,
     ) -> crate::session::z_owned_session_t {
         use crate::config::{zp_config_insert, Z_CONFIG_LISTEN_KEY};
-        let port = wz_runtime_tokio_test_support::free_port();
+        let port = wz_host_test_support::free_port();
         let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).expect("a locator");
         let mut config: z_owned_config_t = core::mem::zeroed();
         assert_eq!(z_config_default(&mut config), Z_OK);

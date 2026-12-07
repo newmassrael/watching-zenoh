@@ -99,6 +99,15 @@ inflates the work remaining rather than hiding it, and each such pair can be
 retired into NO_PUBLIC_PATH with that as its reason. Narrowing it needs module
 reachability, which is the rustdoc-shaped question this file avoided; the
 retirement path exists so the number can still reach zero.
+
+The other direction is read, because it under-reports: a feature that gates a
+module which is not `pub` takes away every item of the module, and an item of
+an `impl` there carries no attribute of its own while it is still a method of a
+type a consumer may name. So such a module is followed, out of line and inline,
+to any depth, and each `pub` item of an `impl` in it is a site of the feature
+(`gated_module_items`). A free `pub` item there is not: a consumer reaches it
+only through a `pub use`, which needs the feature's attribute and is a site of
+its own.
 """
 
 from __future__ import annotations
@@ -106,6 +115,7 @@ from __future__ import annotations
 import collections
 import functools
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -459,6 +469,17 @@ TEST_ONLY_REACH: dict[str, frozenset[str]] = {
     # Both are test-only crates and the predicate above holds them.
     "wz-runtime-tokio-test-support": frozenset(
         {"wz-e2e-harness", "wz-integration-tests", "wz-host-interop-tests"}
+    ),
+    # The port pickers and TLS fixtures that left `wz-runtime-tokio-test-support` for a crate
+    # naming no engine; that crate re-exports them through a normal edge, so its closure is
+    # this one's too, and it is a test-only crate the predicate above holds.
+    "wz-host-test-support": frozenset(
+        {
+            "wz-runtime-tokio-test-support",
+            "wz-e2e-harness",
+            "wz-integration-tests",
+            "wz-host-interop-tests",
+        }
     ),
 }
 
@@ -1257,6 +1278,151 @@ def attached(lines: list[str], start: int) -> str | None:
     return None
 
 
+#: A module declared without `pub` (private, or `pub(...)`), out of line (`mod m;`) or inline
+#: (`mod m {`). A feature that gates one takes away every item in it, the public ones too.
+HIDDEN_MOD = re.compile(r"^\s*(?:pub\s*\([^)]*\)\s*)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*([;{])")
+#: Any module declared out of line, inside a module a feature gates: it is gated with it.
+OUT_OF_LINE_MOD = re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
+PATH_ATTR = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
+#: The first line of an `impl` block's header, inherent or of a trait.
+IMPL_HEADER = re.compile(r"^(?:unsafe\s+)?impl\b")
+
+
+def item_at(lines: list[str], start: int) -> int | None:
+    """The index of the line holding the item the attribute at `start` is attached to: the
+    attribute's own last line when the item shares it, else the first line past the stack that is
+    no attribute, blank or comment, as `attached` reads it."""
+    text, last = attribute_span(lines, start)
+    if after_attributes(text) is not None:
+        return last
+    j = last + 1
+    while j < len(lines):
+        s = lines[j].strip()
+        if s == "" or s.startswith("//"):
+            j += 1
+            continue
+        if s.startswith("#["):
+            stacked, end = attribute_span(lines, j)
+            if after_attributes(stacked) is not None:
+                return end
+            j = end + 1
+            continue
+        return j
+    return None
+
+
+def module_file(root: pathlib.Path, rel: str, name: str, path: str | None) -> str | None:
+    """The file of module `name` declared out of line in `rel`, as rustc finds it: beside a crate
+    root or a `mod.rs`, below a directory named for any other file, or where a `#[path]` names
+    it; None where no such file is there."""
+    here = pathlib.PurePosixPath(rel)
+    if path is not None:
+        candidates = [here.parent / path]
+    else:
+        beside_root = here.name in ("lib.rs", "main.rs", "mod.rs")
+        below = here.parent if beside_root else here.parent / here.stem
+        candidates = [below / f"{name}.rs", below / name / "mod.rs"]
+    for candidate in candidates:
+        if (root / candidate).is_file():
+            return os.path.normpath(str(candidate))
+    return None
+
+
+def in_impl_block(lines: list[str], at: int) -> bool:
+    """True when the item at `lines[at]` is an item of an `impl` block (a method, an associated
+    const or type), read off rustfmt's layout: the block that holds it opens at the nearest line
+    above it indented less, and its header starts on the first line at that indentation which is
+    no `{`, `where` or closer of a header wrapped onto lines of its own."""
+    column = len(lines[at]) - len(lines[at].lstrip())
+    if column == 0:
+        return False
+    depth: int | None = None
+    for j in range(at - 1, -1, -1):
+        s = lines[j].strip()
+        if s == "" or s.startswith(("//", "#[", "#![")):
+            continue
+        indent = len(lines[j]) - len(lines[j].lstrip())
+        if depth is None:
+            if indent >= column:
+                continue
+            depth = indent
+        elif indent > depth:
+            continue
+        elif indent < depth:
+            return False
+        if s == "{" or s.startswith(("where", ")", ">")):
+            continue
+        return IMPL_HEADER.match(s) is not None
+    return False
+
+
+def methods_below(
+    root: pathlib.Path, rel: str, lines: list[str], begin: int, end: int, seen: set[str]
+) -> list[tuple[str, int, str]]:
+    """(file, line, text) of every `pub` item of an `impl` block in `lines[begin:end]` of `rel`
+    and in every module those lines declare out of line, at any depth: what a feature that gates
+    the module around them takes away from a type the consumer may name. A free `pub` item there
+    is out of a consumer's reach unless a `pub use` names it, and that re-export needs the
+    feature's attribute of its own, a site in its own right. `seen` keeps a file from being read
+    twice."""
+    found: list[tuple[str, int, str]] = []
+    for n in range(begin, end):
+        line = lines[n]
+        if PUBLIC_ITEM.match(line) and in_impl_block(lines, n):
+            found.append((rel, n + 1, line))
+        declared = OUT_OF_LINE_MOD.match(line)
+        if declared is None:
+            continue
+        stack = " ".join(
+            lines[k] for k in range(max(begin, n - 8), n) if lines[k].strip().startswith("#[")
+        )
+        named = PATH_ATTR.search(stack)
+        child = module_file(root, rel, declared.group(1), named.group(1) if named else None)
+        if child is None or child in seen:
+            continue
+        seen.add(child)
+        try:
+            inner = (root / child).read_text(encoding="utf-8").split("\n")
+        except (UnicodeDecodeError, OSError):
+            continue
+        found.extend(methods_below(root, child, inner, 0, len(inner), seen))
+    return found
+
+
+def gated_module_items(
+    root: pathlib.Path, rel: str, lines: list[str], start: int
+) -> list[tuple[str, int, str]]:
+    """The `pub` items a module takes away with it when the attribute at `start` is attached to
+    the declaration of a module that is not `pub` itself; nothing for any other item.
+
+    Such a declaration is a private item, so the module is no site of the denominator, and
+    every item inside carries no attribute of the feature: read item by item, a feature that
+    gates a module of `pub` methods of a public type would gate nothing. Each of them is a
+    site of the feature here, as the doc above counts a `pub` item of a private module."""
+    at = item_at(lines, start)
+    if at is None:
+        return []
+    declared = HIDDEN_MOD.match(lines[at])
+    if declared is None:
+        return []
+    if declared.group(2) == "{":
+        opened = sum(len(lines[k]) + 1 for k in range(at)) + lines[at].index("{", declared.start(2))
+        text = "\n".join(lines)
+        closed = _matching_bracket(text, opened)
+        end = text.count("\n", 0, closed) + 1 if closed is not None else len(lines)
+        return methods_below(root, rel, lines, at + 1, end, {rel})
+    stack = " ".join(lines[k] for k in range(start, at))
+    named = PATH_ATTR.search(stack)
+    child = module_file(root, rel, declared.group(1), named.group(1) if named else None)
+    if child is None:
+        return []
+    try:
+        inner = (root / child).read_text(encoding="utf-8").split("\n")
+    except (UnicodeDecodeError, OSError):
+        return []
+    return methods_below(root, child, inner, 0, len(inner), {rel, child})
+
+
 def scan(
     root: pathlib.Path, files: list[str], dirs: dict[str, str], nondefault: dict[str, set[str]]
 ) -> tuple[
@@ -1318,6 +1484,18 @@ def scan(
                     if f in nondefault.get(pkg, ()):
                         denom.add((pkg, f))
                         sites[(pkg, f)].append(shape)
+            elif kind in ("private-item", "restricted-item") and pkg is not None:
+                for where, at, item in gated_module_items(root, rel, lines, i):
+                    counts["method-in-gated-module"] += 1
+                    shape = Shape(
+                        where=f"{where}:{at}",
+                        compound=bool(COMPOUND.search(text)),
+                        column=len(item) - len(item.lstrip()),
+                    )
+                    for f in feats:
+                        if f in nondefault.get(pkg, ()) and shape not in sites[(pkg, f)]:
+                            denom.add((pkg, f))
+                            sites[(pkg, f)].append(shape)
     return counts, denom, unclassified, sites
 
 
@@ -2550,6 +2728,7 @@ def _fixture() -> dict[str, str]:
     """One file per class, plus the shapes an earlier scanner got WRONG."""
     a = _ATTR.format(f="alpha")
     b = _ATTR.format(f="beta")
+    g = _ATTR.format(f="gamma")
 
     return {
         "demo/src/pub_item.rs": f"{a}\npub fn reach() {{}}\n",
@@ -2606,6 +2785,23 @@ def _fixture() -> dict[str, str]:
         "demo/src/macro_value.rs": (
             f"fn f() {{\n    {b}\n    addr_of_mut!((*at).x).write(None);\n}}\n"
         ),
+        # Modules the feature gates that are not `pub`: out of line, inline and
+        # `pub(crate)`, and one a `#[path]` places. The methods of their `impl`s are
+        # the feature's sites; their free `pub` items, a private method and a
+        # function nested in a function are not.
+        "demo/src/gated_mod.rs": (
+            f"{g}\nmod hidden;\n{g}\npub(crate) mod shared {{\n    pub fn free_in_inline() {{}}\n"
+            "    pub struct T;\n    impl T {\n        pub fn inline_method(&self) {}\n    }\n}\n"
+            f'{g}\n#[path = "elsewhere/pathed.rs"]\nmod pathed;\n'
+        ),
+        "demo/src/gated_mod/hidden.rs": (
+            "pub struct Inner;\n\nimpl Inner {\n    pub fn reach_in(&self) {}\n"
+            "    fn private(&self) {}\n}\n\nimpl<T>\n    Wrapped<T>\nwhere\n    T: Clone,\n{\n"
+            "    pub fn wrapped(&self) {}\n}\n\nfn outer() {\n    pub fn nested() {}\n}\n\n"
+            "pub fn free() {}\n\nmod deeper;\n"
+        ),
+        "demo/src/gated_mod/hidden/deeper.rs": "impl super::Inner {\n    pub fn deeper(&self) {}\n}\n",
+        "demo/src/elsewhere/pathed.rs": "impl crate::Thing {\n    pub fn pathed(&self) {}\n}\n",
     }
 
 
@@ -3630,7 +3826,7 @@ def attribute_selftest() -> int:
 def selftest() -> int:
     """Every class, both denominator members, and the two late repairs."""
     dirs = {"demo": "demo"}
-    nondefault = {"demo": {"alpha", "beta"}}
+    nondefault = {"demo": {"alpha", "beta", "gamma"}}
     with tempfile.TemporaryDirectory() as tmp:
         home = pathlib.Path(tmp)
         fixture = _fixture()
@@ -3645,9 +3841,12 @@ def selftest() -> int:
         # pub_item, stacked, wrapped, commented, wrapped_stack's first attribute
         "public-item": 5,
         "macro-invocation": 1,
-        "restricted-item": 1,
-        # private, macro_rules
-        "private-item": 2,
+        # restricted, gated_mod's `shared`
+        "restricted-item": 2,
+        # private, macro_rules, gated_mod's `hidden` and `pathed`
+        "private-item": 4,
+        # gated_mod's
+        "method-in-gated-module": 5,
         # expr, field, assertion, guard, inline, param, macro_value
         "not-an-item": 7,
         "UNCLASSIFIED": 1,
@@ -3669,12 +3868,24 @@ def selftest() -> int:
         return 1
     if attribute_selftest() != 0:
         return 1
-    if denom != {("demo", "alpha"), ("demo", "beta")}:
+    if denom != {("demo", "alpha"), ("demo", "beta"), ("demo", "gamma")}:
         print(
             f"feature-public-surface: SELFTEST FAIL -- the denominator must "
             f"hold the public item's feature AND the macro invocation's, and "
             f"it held {sorted(denom)}. A macro can expand to a public item, so "
             f"leaving it out is the under-reporting direction."
+        )
+        return 1
+    followed = set()
+    for shape in sites[("demo", "gamma")]:
+        rel, _, line = shape.where.rpartition(":")
+        followed.add(fixture[rel].split("\n")[int(line) - 1].split("fn ")[1].split("(")[0])
+    if followed != {"reach_in", "wrapped", "deeper", "pathed", "inline_method"}:
+        print(
+            f"feature-public-surface: SELFTEST FAIL -- a feature that gates a module "
+            f"that is not `pub` must charge it the methods of the `impl`s inside, "
+            f"at any depth and where a `#[path]` puts the file, and nothing else "
+            f"there; the scan charged {sorted(followed)}"
         )
         return 1
     if [rel for rel, _l, _w in unclassified] != ["demo/src/weird.rs"]:

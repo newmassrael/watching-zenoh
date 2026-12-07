@@ -5184,20 +5184,20 @@ def statement_vectors(decl: dict) -> list[dict]:
             if value == pol["default"]:
                 continue
             cid = pol.get("capability")
-            if cid is None:
-                add(f"{pol['id']} {value}", ABIS[turn % len(ABIS)], [], {pol["kconfig"]: value})
-                turn += 1
-                continue
-            # Read on an ABI where stating the value moves the build: one whose build with the
-            # capability alone already runs it (nothing selects a policy after it) states the
-            # build of the capability alone, which `{cid} alone` already has.
+            features = [] if cid is None else [cid]
+            # Read on an ABI where stating the value moves the build: one that already runs it
+            # unstated (its original's own value, or the capability's where nothing selects a
+            # policy after the build) states the build `nothing stated` or `{cid} alone` has.
             # Where every ABI with the capability runs the value with nothing stated, the
             # vector states the build of the capability alone, its twin by that rule.
-            reaching = [abi for abi in ABIS if abi in decl["caps"][cid]["abis"]]
+            reaching = [abi for abi in ABIS if cid is None or abi in decl["caps"][cid]["abis"]]
             abis = [abi for abi in reaching
-                    if unstated_policy_value(pol, abi, [cid], {}) != value] or reaching
+                    if unstated_policy_value(pol, abi, features, {}) != value] or reaching
             abi = abis[turn % len(abis)]
             turn += 1
+            if cid is None:
+                add(f"{pol['id']} {value}", abi, [], {pol["kconfig"]: value})
+                continue
             add(f"{pol['id']} {value} with {cid}", abi, [cid], {pol["kconfig"]: value})
             refuse(f"{pol['id']} {value} without {cid}", abi, [], {pol["kconfig"]: value},
                    f"turns on what capability {cid} carries")
@@ -5643,6 +5643,38 @@ def own_defaults(pol: dict) -> dict[str, str]:
     return {original: own[original] for original in BASE_ABI if original in own}
 
 
+def rust_of_original_init(field: str, name: str) -> list[str]:
+    """`<field>: Bound::inside(<name>::of_original(original)),`, a field of the struct literal
+    `SessionPolicy::of_original` returns, as rustfmt lays it out: on one line when the call's
+    argument fits the call width and the line fits; else the inner call's argument alone on the
+    next line when that call's head fits the call width and its line leaves room for the two
+    closing parentheses; else the argument alone on the next line. A field none of those holds
+    is refused: rustfmt would then move the value after the `:` or nest the call again, which
+    this generator does not lay out."""
+    indent = "            "
+    arg = f"{name}::of_original(original)"
+    one = f"{indent}{field}: Bound::inside({arg}),"
+    if len(arg) <= RUST_FN_CALL_WIDTH and len(one) <= RUST_MAX_WIDTH:
+        return [one]
+    callee = f"{name}::of_original("
+    head = f"{indent}{field}: Bound::inside({callee}"
+    if len(callee) <= RUST_FN_CALL_WIDTH and len(head) + len("))") <= RUST_MAX_WIDTH:
+        return [head, f"{indent}    original,", f"{indent})),"]
+    opened, alone = f"{indent}{field}: Bound::inside(", f"{indent}    {arg},"
+    if len(opened) <= RUST_MAX_WIDTH and len(alone) <= RUST_MAX_WIDTH:
+        return [opened, alone, f"{indent}),"]
+    raise ValueError(f"`{field}` is wider than the layouts of SessionPolicy::of_original")
+
+
+def _refuses_of_original_init(field: str, name: str) -> bool:
+    """Whether `rust_of_original_init` refuses `field` (the selftest's probe of the refusal)."""
+    try:
+        rust_of_original_init(field, name)
+    except ValueError:
+        return True
+    return False
+
+
 def session_of_original_rust(pols: list[dict]) -> list[str]:
     """`SessionPolicy::of_original`: the snapshot an ABI that stands in for an original opens its
     sessions from; preceded by a blank line."""
@@ -5654,9 +5686,9 @@ def session_of_original_rust(pols: list[dict]) -> list[str]:
     owned = [pol for pol in pols if own_defaults(pol)]
     if not owned:
         return out + ["        let _ = original;", "        Self::from_build()", "    }"]
-    inits = [f"{snake(p['id'])}: Bound::inside({camel(p['id'])}::of_original(original))"
-             for p in owned]
-    return (out + ["        Self {"] + [f"            {init}," for init in inits]
+    inits = [line for pol in owned
+             for line in rust_of_original_init(snake(pol["id"]), camel(pol["id"]))]
+    return (out + ["        Self {"] + inits
             + ["            ..Self::from_build()", "        }", "    }"])
 
 
@@ -8308,6 +8340,12 @@ def cmd_selftest() -> int:
            not any(v["env"].get(pol["kconfig"], pol["default"]) != policy_values(pol)[0]
                    and pol["capability"] not in v["features"]
                    for v in vectors if not v.get("refused") for pol in carried_pols))
+    plain_pols = [pol for pol in decl["policies"] if "capability" not in pol]
+    expect("a policy's other value is read on an ABI that does not run it with nothing stated",
+           all(unstated_policy_value(pol, vector_cases[f"{pol['id']} {value}"]["abi"], [], {})
+               != value
+               for pol in plain_pols for value in policy_values(pol) if value != pol["default"]
+               if any(unstated_policy_value(pol, abi, [], {}) != value for abi in ABIS)))
     vectors = [v for v in vectors if not v.get("refused")]
     by_case = {(v["abi"], v["case"]): v["digest"] for v in vectors}
     twins = [(abi, case, twin) for (abi, case) in by_case for c, twin in same_as.items()
@@ -8865,6 +8903,23 @@ Close early.
            and "eager_flush: Bound::inside" not in orust
            and "    pub const fn of_original(original: Original) -> Self {\n"
                "        let _ = original;\n        Self::from_build()\n" in emit_rust_policies(pdecl))
+    expect("a field of an original's session is laid out as rustfmt lays it out: one line, the "
+           "inner argument alone past the line or the call width, or the argument alone; and "
+           "refused past those",
+           rust_of_original_init("wire_mode", "WireMode")
+           == ["            wire_mode: Bound::inside(WireMode::of_original(original)),"]
+           and rust_of_original_init("querier_matching_includes", "QuerierMatchingIncludes")
+           == ["            querier_matching_includes: Bound::inside("
+               "QuerierMatchingIncludes::of_original(",
+               "                original,", "            )),"]
+           and rust_of_original_init("b", "B" * 42)
+           == ["            b: Bound::inside(" + "B" * 42 + "::of_original(",
+               "                original,", "            )),"]
+           and rust_of_original_init("f" * 20, "N" * 37)
+           == ["            " + "f" * 20 + ": Bound::inside(",
+               "                " + "N" * 37 + "::of_original(original),", "            ),"]
+           and _refuses_of_original_init("f" * 74, "N" * 5)
+           and _refuses_of_original_init("f", "N" * 61))
 
     def mode_of(abi: str, features: list[str], env: dict[str, str]) -> str:
         statement = env_statement(odecl, abi, features, env, {})

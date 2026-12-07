@@ -63,6 +63,9 @@ pub(crate) struct Owners {
     /// The faces given to each owner, counted: an owner that finds the count moved looks for its
     /// new faces.
     given: [AtomicUsize; MOST_OWNERS],
+    /// How many threads of the read task own faces: none where its stack made its team no
+    /// readiness set, whose threads then lead and follow each other on the reader's seat.
+    width: AtomicUsize,
 }
 
 impl Owners {
@@ -72,7 +75,20 @@ impl Owners {
             of_row: core::array::from_fn(|_| AtomicU32::new(NOBODY)),
             faces: core::array::from_fn(|_| AtomicUsize::new(0)),
             given: core::array::from_fn(|_| AtomicUsize::new(0)),
+            width: AtomicUsize::new(0),
         }
+    }
+
+    /// The read task now has `width` threads that own faces, at most [`MOST_OWNERS`]; none once it
+    /// stopped. Written under the read task's lock, as its sets are made and taken out.
+    pub(crate) fn set_width(&self, width: usize) {
+        self.width.store(width.min(MOST_OWNERS), Ordering::Release);
+    }
+
+    /// How many threads of the read task own faces (`Self::set_width`), read with no lock: a pass
+    /// that reads it as the task starts or stops only claims a face one pass sooner or later.
+    pub(crate) fn width(&self) -> usize {
+        self.width.load(Ordering::Acquire)
     }
 
     /// Of the owners `0..width`, the one holding the fewest faces, the first of those that hold
@@ -205,6 +221,22 @@ mod tests {
         assert_eq!(owners.given(1), 2, "two gifts to the second owner");
         assert_eq!(owners.rows_of(1, RUN).collect::<Vec<_>>(), [4, last]);
         assert_eq!(owners.rows_of(0, RUN).collect::<Vec<_>>(), [0]);
+    }
+
+    /// The width a start writes is read until the stop clears it, bounded by the places owners
+    /// have. CONTROL: none before a start. Turned red by a width past the bound, which the seat
+    /// would read as owners there are not, or one the stop leaves, which keeps a team that leads
+    /// and follows from leaving a face to its other thread.
+    #[test]
+    fn the_width_of_a_team_is_read_until_its_stop() {
+        let owners = Owners::new();
+        assert_eq!(owners.width(), 0, "CONTROL: no team yet");
+        owners.set_width(2);
+        assert_eq!(owners.width(), 2, "two threads own faces");
+        owners.set_width(MOST_OWNERS + 1);
+        assert_eq!(owners.width(), MOST_OWNERS, "no more owners than places");
+        owners.set_width(0);
+        assert_eq!(owners.width(), 0, "the stop leaves none");
     }
 
     /// A row or an owner past the record is never written. Turned red by a give that marks a row

@@ -34,7 +34,7 @@ use wz_capi_c::put::z_put;
 use wz_capi_c::result::{Z_ENETWORK, Z_OK};
 use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber};
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// Open with `entries` inserted as json5 values, returning the result code and the session.
 unsafe fn open_with(entries: &[(&str, String)]) -> (i8, Opened) {
