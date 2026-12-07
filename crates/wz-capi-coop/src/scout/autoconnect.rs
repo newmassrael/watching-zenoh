@@ -14,7 +14,6 @@
 use core::time::Duration;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 
 use wz_capi_port::{EngineCallbacks, ScoutAsk, SessionDrive};
 use wz_platform::caller_span::CallerSpan;
@@ -31,8 +30,8 @@ use crate::{CoopEngine, CoopLinks, EngineHold};
 /// The bytes a datagram of a survey is read into: the most one UDP datagram carries.
 const DATAGRAM_BYTES: usize = 65_535;
 
-/// How often a dial under way is looked at for its peer having come up.
-const DIAL_LOOK: Duration = Duration::from_millis(10);
+/// How often, in milliseconds, a dial under way is looked at for its peer having come up.
+const DIAL_LOOK_MS: u32 = 10;
 
 /// What the autoconnect's ask sockets are opened with ([`AskSockets`]), held for the session's
 /// life.
@@ -106,7 +105,11 @@ impl Connecting {
                         },
                         &mut buffer,
                         |hello| {
-                            if admit(hello) && connect(&engine, hello, open_wait, &stop_now) {
+                            let dials = EngineDials {
+                                engine: &engine,
+                                clock: &clock,
+                            };
+                            if admit(hello) && connect(&dials, hello, open_wait, &stop_now) {
                                 reaching.store(true, Ordering::Release);
                             }
                             true
@@ -146,42 +149,88 @@ impl Drop for Connecting {
     }
 }
 
-/// Open a face of `engine`'s session to the node `hello` names, unless the session reaches it
-/// already or the Hello names no locator, which zenoh passes over too (`if hello.locators.is_empty() {`).
-/// Each locator is dialled in turn until the node is reached through one within `open_wait` of
-/// its dial; a dial the session refuses is passed over at once. Whether the session reaches the
-/// node once it returns.
-fn connect<L, C, Abi>(
-    engine: &CoopEngine<L, C, Abi>,
-    hello: &ScoutedHello,
-    open_wait: Duration,
-    stop: &dyn Fn() -> bool,
-) -> bool
+/// What a dial of the autoconnect reads and waits by: the session it opens a face of, and the
+/// host's clock and rest, so the wait for a node to come up is counted on the clock the survey
+/// runs on.
+trait DialHost {
+    /// Open a face of the session to `locator`: whether the session took the dial.
+    fn attach(&self, locator: &str) -> bool;
+    /// Whether the session holds an established peer of zid `zid`.
+    fn reaches(&self, zid: &[u8]) -> bool;
+    /// The host's clock, in microseconds.
+    fn now_us(&self) -> u64;
+    /// Let `ms` milliseconds of the host's clock pass.
+    fn rest(&self, ms: u32);
+}
+
+/// The autoconnect's dials on the host: `engine`'s session over the survey's `clock`, resting on
+/// the survey's own thread.
+struct EngineDials<'a, K, L, C, Abi>
 where
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
+    engine: &'a CoopEngine<L, C, Abi>,
+    clock: &'a K,
+}
+
+impl<K, L, C, Abi> DialHost for EngineDials<'_, K, L, C, Abi>
+where
+    K: ClockSource,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+{
+    fn attach(&self, locator: &str) -> bool {
+        self.engine.attach_face(locator).is_ok()
+    }
+
+    fn reaches(&self, zid: &[u8]) -> bool {
+        reaches(self.engine, zid)
+    }
+
+    fn now_us(&self) -> u64 {
+        self.clock.now_us()
+    }
+
+    fn rest(&self, ms: u32) {
+        std::thread::sleep(Duration::from_millis(u64::from(ms)));
+    }
+}
+
+/// Open a face of `host`'s session to the node `hello` names, unless the session reaches it
+/// already or the Hello names no locator, which zenoh passes over too (`if hello.locators.is_empty() {`).
+/// Each locator is dialled in turn until the node is reached through one within `open_wait` of
+/// its dial on the host's clock; a dial the session refuses is passed over at once. Whether the
+/// session reaches the node once it returns.
+fn connect(
+    host: &impl DialHost,
+    hello: &ScoutedHello,
+    open_wait: Duration,
+    stop: &dyn Fn() -> bool,
+) -> bool {
     let zid = hello.zid.as_slice();
-    if reaches(engine, zid) {
+    if host.reaches(zid) {
         return true;
     }
     if hello.locators.is_empty() {
         return false;
     }
+    let wait_us = u64::try_from(open_wait.as_micros()).unwrap_or(u64::MAX);
     for locator in &hello.locators {
-        if engine.attach_face(locator).is_err() {
+        if !host.attach(locator) {
             continue;
         }
-        let deadline = Instant::now() + open_wait;
-        while Instant::now() < deadline {
-            if reaches(engine, zid) {
+        let deadline_us = host.now_us().saturating_add(wait_us);
+        while host.now_us() < deadline_us {
+            if host.reaches(zid) {
                 return true;
             }
             if stop() {
                 return false;
             }
-            std::thread::sleep(DIAL_LOOK);
+            host.rest(DIAL_LOOK_MS);
         }
     }
     false
@@ -200,3 +249,6 @@ where
     });
     found
 }
+
+#[cfg(test)]
+mod tests;
