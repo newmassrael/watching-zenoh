@@ -642,12 +642,10 @@ of the links that joined it. No link moves between rows, which its pinned cell a
 - **A send pinned to a priority** goes on the link whose band holds it where an endpoint states a
   band (`?prio=`): `a_send_at_a_priority_rides_the_link_whose_band_holds_it`
   (`crates/wz-capi-coop/src/tests/multilink_join.rs:336`).
-- **Not with the router role (a parity gap: upstream's router holds several links to a peer).** A
-  build of `wz-capi-coop` with `router` makes no face joins (`build.rs`: `wz_face_joins` needs
-  `router` off), and its open refuses a `max_links` above one by name
-  (`OpenError::RouterMultiLink`); the router writes a face's legs through the other faces' own
-  send places with nothing of the session held (`docs/design/t5-router-on-coop.md` section 2),
-  and lifting the refusal is a row of the router's.
+- **With the router role**, as upstream's router holds several links to a peer: a build of
+  `wz-capi-coop` with `router` joins links too, and its router reads a joined link as the face's
+  it joined (`CoopEngine::hold_joined_in_router`; S4 of
+  `docs/design/coop-multilink-face-locks.md`).
 
 **What e2 waits on.** D3-8 (`docs/design/d3-one-call-path.md`, the doors over `SessionApi`: the
 cooperative engine's `SessionEngine` and `SessionDrive` impls go, and with U1 S3b `Core` and
@@ -658,8 +656,8 @@ tree and is the move of the kernel into the row alone.
 
 **State: e2a, e2b and e2c are in.** The decision is `DirectIo::join_held_face`
 (`crates/wz-capi-coop/src/engine/direct.rs:5046`), the carriage over the joined links
-`DirectFace::carry_over` (`:3922`), held by `kernel_holds` (`:3851`); the router build refuses a
-count above one (`OpenError::RouterMultiLink`, `crates/wz-capi-coop/src/engine.rs:11427`). The
+`DirectFace::carry_over` (`:3922`), held by `kernel_holds` (`:3851`); the router build joins as well
+(S4 of `docs/design/coop-multilink-face-locks.md`). The
 tests of e2b and e2c are `crates/wz-capi-coop/src/tests/multilink_join.rs:91-557`, the band test
 of the bullet above among them (`:336`, under `session-extqos`). `transport_multilink` is in the
 ratchet's `forward` for `wz-capi-c` (`deploy/tokio_exit_ratchet.json`).

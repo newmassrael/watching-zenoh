@@ -21,9 +21,8 @@
 //! kernel, whose values a joined row's read reaches only as its handshake's, before the join, and a
 //! joined link goes under the send place of the face it joined, which the face's sends on it hold
 //! (the cfg `wz_joins_apart`, where those places are locks other threads wait on;
-//! `docs/design/coop-multilink-face-locks.md`). A build with the router role (`router`) makes no
-//! such joins: its session refuses more than one link to a peer at its open
-//! (`OpenError::RouterMultiLink`).
+//! `docs/design/coop-multilink-face-locks.md`). A build with the router role (`router`) joins
+//! them too, and its router reads a joined link as the face's it joined.
 //!
 //! And of how the direct form's sends hold the faces they send on, where the read takes faces
 //! past the dial role's (`listen`, `group`): each face's send place apart, taken before the
@@ -193,9 +192,7 @@ fn main() {
     let threads = set("CARGO_FEATURE_THREADS");
     // A second link to a peer a face is up to joins that face where the session holds faces beside
     // the dial role's: the rows of the link and of the face share the face's kernel.
-    let face_joins = set("CARGO_FEATURE_TRANSPORT_MULTILINK")
-        && set("CARGO_FEATURE_LISTEN")
-        && !set("CARGO_FEATURE_ROUTER");
+    let face_joins = set("CARGO_FEATURE_TRANSPORT_MULTILINK") && set("CARGO_FEATURE_LISTEN");
     if face_joins {
         println!("cargo:rustc-cfg=wz_face_joins");
     }

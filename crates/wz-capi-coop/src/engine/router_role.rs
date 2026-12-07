@@ -2079,7 +2079,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .turned()
                 .filter(|face| face.gated().load(Ordering::Acquire))
             {
-                if RouterInbound::read_gate(&*role.router, Self::router_face_id(face)).is_none() {
+                if RouterInbound::read_gate(&*role.router, Self::router_gate_id(face)).is_none() {
                     Self::ungate(role, face);
                 }
             }
@@ -2103,7 +2103,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(role) = self.router.get() else {
             return;
         };
-        let id = Self::router_face_id(face);
+        let id = Self::router_gate_id(face);
         let Some(gate) = RouterInbound::read_gate(&*role.router, id) else {
             return;
         };
@@ -2246,6 +2246,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(router) = self.router() else {
             return;
         };
+        #[cfg(wz_face_joins)]
+        if self.hold_joined_in_router(router, face) {
+            return;
+        }
         let routed = face.routed();
         let id = Self::router_face_id(face);
         if routed.load(Ordering::Relaxed) && (!up || brought_up) {
@@ -2307,9 +2311,69 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Have the router hold `face`'s link beside the face it joined, while it is joined: what the
+    /// link carries is routed as that face's, and the router sends to the peer through the face,
+    /// as upstream's transport adds a link to the one it holds
+    /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `async fn add_link(`) and its
+    /// routing is told nothing of the link (`zenoh/src/net/primitives/demux.rs` @
+    /// `fn new_link(&self, _link: Link) {}`). Let go of once the link leaves the face. Whether
+    /// the row's link is held so: `false` lets `Self::hold_in_router` hand the router a link of
+    /// the row's own.
+    #[cfg(wz_face_joins)]
+    fn hold_joined_in_router(
+        &self,
+        router: &CoopRouter<L, C, Abi>,
+        face: &direct::DirectFace<L, C, Abi>,
+    ) -> bool {
+        let routed = face.routed();
+        let as_joined = face.routed_joined();
+        let id = Self::router_face_id(face);
+        match face.joined_face() {
+            Some(joined) => {
+                if !as_joined.load(Ordering::Relaxed) {
+                    // A link joins as it comes up, so what the router held of the row is a link
+                    // before it, which the look that brought this one up let go of.
+                    if routed.load(Ordering::Relaxed) {
+                        RouterInbound::deregister(router, id);
+                    }
+                    RouterInbound::register_joined(
+                        router,
+                        id,
+                        Self::router_face_id(joined),
+                        &CoopFace::of(face),
+                    );
+                    as_joined.store(true, Ordering::Relaxed);
+                    routed.store(true, Ordering::Relaxed);
+                }
+                true
+            }
+            None => {
+                if as_joined.swap(false, Ordering::Relaxed) {
+                    RouterInbound::deregister_joined(router, id);
+                    routed.store(false, Ordering::Relaxed);
+                    if let Some(role) = self.router.get() {
+                        Self::ungate(role, face);
+                    }
+                }
+                false
+            }
+        }
+    }
+
     /// The id the router holds `face` by: its row.
     pub(super) fn router_face_id(face: &direct::DirectFace<L, C, Abi>) -> RouterFaceId {
         RouterFaceId(face.row() as u64)
+    }
+
+    /// The id whose gate `face`'s reads wait on (`RouterInbound::read_gate`): the face's own, or,
+    /// for a link that joined another row's face, that face's, which the router counts what the
+    /// link carries against.
+    fn router_gate_id(face: &direct::DirectFace<L, C, Abi>) -> RouterFaceId {
+        #[cfg(wz_face_joins)]
+        if let Some(joined) = face.joined_face() {
+            return Self::router_face_id(joined);
+        }
+        Self::router_face_id(face)
     }
 }
 
