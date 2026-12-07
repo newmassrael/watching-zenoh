@@ -1116,6 +1116,7 @@ impl Iterator for FragmentChain<'_> {
 /// the `more` flag and the first-fragment marker are decided in one place and
 /// a lent chain is the heap chain byte for byte.
 #[cfg(feature = "transport-fragmentation")]
+#[derive(Debug, Clone, Copy)]
 pub struct FragmentPlan {
     len: usize,
     off: usize,
@@ -1232,6 +1233,12 @@ impl FragmentPlan {
     /// that ends inside it.
     pub fn measure(&mut self, len: usize) {
         self.len = len;
+    }
+
+    /// Whether the message the plan cuts is `len` bytes long, as a fragment's write answers it:
+    /// what tells a message written again into a plan made before apart from another one.
+    pub fn measured_as(&self, len: usize) -> bool {
+        self.len == len
     }
 
     /// Whether the plan waits for [`Self::measure`]: one measured by its first fragment

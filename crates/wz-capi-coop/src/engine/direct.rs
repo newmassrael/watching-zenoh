@@ -10567,11 +10567,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 RoomAsk::Tries
             });
+            // The leg's sends are named by its plan's slot and its ticket, which no other writer
+            // holds while this one writes the plan, and which this writer comes back with once
+            // it waited for room (`SessionLinkActions::set_chain_sender`). The reader, which
+            // does not come back, names none.
+            let sender = if self.reads_here() {
+                0
+            } else {
+                ((slot.at() as u64).saturating_add(1) << 32) | u64::from(leg.ticket)
+            };
+            let named = wire.actions.set_chain_sender(sender);
             let (refused, stopped) = if refused_by_test {
                 (None, 0)
             } else {
                 write_entries(slot.plan(), leg.entries, &wire.actions, noted)
             };
+            wire.actions.set_chain_sender(named);
             wire.actions.set_room_ask(before);
             left = stopped;
             // The session's reader waits for no room, as the room its links lack is made by the
@@ -11378,6 +11389,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut leg: impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
         let face = self.direct.dial();
+        let sender = self.chain_sender();
         self.until_room(
             0,
             |spent, _, no_room| {
@@ -11399,10 +11411,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 } else {
                     wz_session_core::session_actions::RoomAsk::Tries
                 });
+                let named = alone.actions.set_chain_sender(sender);
                 // A refusal before this leg was another send's.
                 let _ = alone.actions.take_room_refused();
                 let sent = leg(tx);
                 let refused = alone.actions.take_room_refused();
+                alone.actions.set_chain_sender(named);
                 alone.actions.set_room_ask(before);
                 if refused {
                     no_room.insert(0);

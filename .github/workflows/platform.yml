@@ -65,7 +65,7 @@ on:
 # replaced by a newer push. The six that started all finished; a run in flight
 # was never cancelled, but a push lands more often than this workflow ends. A push
 # starts no run of it now; the one Windows question a push asks, whether the
-# release DLL builds and passes its test, is ci.yml's `release-dll-windows`.
+# pico DLL builds and passes its test, is ci.yml's `pico-dll-windows`.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
@@ -1788,7 +1788,7 @@ jobs:
   #
   # The router is built in the observed step with `cargo install` on its own release's channel, as
   # the interop job builds it, and no cache is saved for it; the router and the run are the action
-  # `.github/actions/pico-upstream-programs`, which ci.yml's `release-dll-windows` runs too. The step is an observation while it is
+  # `.github/actions/pico-upstream-programs`, which ci.yml's `pico-dll-windows` runs too. The step is an observation while it is
   # new (deploy/soft_jobs.json): it becomes a gate once two consecutive main runs read every verdict
   # line of both widths PASS. `scripts/pico-upstream-programs.sh` makes the same run of the same
   # profile's library without `std` on a Linux host.
@@ -1824,7 +1824,7 @@ jobs:
           name: pico-windows-package-${{ matrix.arch }}-single
           path: ${{ runner.temp }}/pico-package
 
-      # The router and zenoh-pico's programs, by the action ci.yml's `release-dll-windows` runs on
+      # The router and zenoh-pico's programs, by the action ci.yml's `pico-dll-windows` runs on
       # every push without the control.
       - name: zenoh-pico's own programs on the release DLL (observed)
         timeout-minutes: 300

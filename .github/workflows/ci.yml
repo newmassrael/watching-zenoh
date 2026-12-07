@@ -69,9 +69,10 @@ on:
 #                         to C0g)
 #   gate-provenance       the static gates of Layer C0
 #   feature-gates-peel-2  clippy over the workspace (C2), and C4, C4b, C1i, C1bo, C1cj
-#   release-dll-windows   the x64 release DLL package built and tested on Windows, and
-#                         zenoh-pico's programs on it (owner, 2026-12-07: the release DLL is
-#                         kept ready ahead of size and speed, so it took capability-cost's place)
+#   pico-dll-windows      the x64 DLL packages of host-peer-all, every pico extension on, in
+#                         both threading arms, built and tested on Windows, and zenoh-pico's
+#                         programs on them (owner, 2026-12-07: the Windows DLL is kept ready
+#                         ahead of size and speed, so it took capability-cost's place); observed
 #   nightly-verdict       the newest nights' reds
 # evict-superseded waits for every saver, so it never holds a runner beside them. What a push
 # still judges of each job the night took is written per job in that document. Every lane of a
@@ -1918,33 +1919,40 @@ jobs:
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1200 90 20 '${{ job.status }}'
 
-  # The release DLL, on every push (owner, 2026-12-07: the Windows release package is kept ready at
-  # all times, ahead of its size and speed). Until this job it was built only by the Platform
-  # workflow, once a night, and a link without the C runtime that stopped resolving a symbol left
-  # every package row red for a week while nothing a push ran asked. The x64 package a release ships
-  # (the one library without `std`, zenoh-pico's multi-threaded arm) is built and given its
-  # regression test by the action the Platform workflow's `package-windows` and the release
-  # workflow's `windows-packages` run, so none of the three builds it differently, and uploaded with
-  # its symbols, so a push's DLL can be fetched from its run. zenoh-pico's own programs then run on
-  # it by the action the Platform workflow's `pico-upstream-windows` runs.
+  # The pico DLL, on every push (owner, 2026-12-07: the Windows DLL is kept ready at all times, ahead
+  # of its size and speed). Until 2026-12-07 it was built only by the Platform workflow, once a night,
+  # and a link without the C runtime that stopped resolving a symbol left every package row red for a
+  # week while nothing a push ran asked. The build is `host-peer-all`, every extension of the pico ABI
+  # on (configs/profiles/host-peer-all.conf), in both of zenoh-pico's threading arms (`host-peer-all`
+  # and `host-peer-all-st`), x64: the superset whatever subset a shipping repository turns on
+  # (pico_windows_package.py --profile-file) is built from, so a push that breaks any extension's
+  # DLL is read on that push. The release profiles stay the Platform workflow's `package-windows`
+  # and the release workflow's `windows-packages`. Each package is built and given its regression
+  # test by the action those two run, so none of them builds a package differently, and uploaded
+  # with its symbols, so a push's DLL can be fetched from its run; zenoh-pico's own programs then run
+  # on each by the action the Platform workflow's `pico-upstream-windows` runs, in the arm the
+  # package is.
   #
-  # The build and the regression test are a GATE, as in `package-windows`. The programs are
-  # observed, as they are there (deploy/soft_jobs.json), and run without the control, which plays
-  # each scenario first with zenoh-pico in the library's place to tell a host that cannot carry a
-  # scenario from a red of the library: that is a fact of the runner image, not of the commit, and
+  # OBSERVED, the whole job, as each new package has started (deploy/soft_jobs.json): neither build
+  # had run on a hosted Windows runner when this job took them, and a red one would cover every other
+  # red of every push run. Every step after the first package runs whatever an earlier one found, so
+  # one red does not hide the other build's verdict. The programs run without the control, which
+  # plays each scenario first with zenoh-pico in the library's place to tell a host that cannot carry
+  # a scenario from a red of the library: that is a fact of the runner image, not of the commit, and
   # the Platform workflow reads it every night on the same scenarios. MEASURED on Platform run
-  # 46359901659 (2026-11-30, the last green one), x64: the checkout 1.0 min, the package and its
-  # test 6.2, the toolchains 0.7, the router's build 7.1, zenoh-pico's build 2.1, the scenarios on
-  # the library 13.1 and the control 30.0. About 31 minutes without the control and 61 with it, over
-  # the push's 60. No size is read here: those are `package-windows`' own steps, 31 minutes of
-  # them, every night; x86 and the single-threaded library stay there too.
-  release-dll-windows:
-    name: release DLL package x64 and zenoh-pico's programs on it (windows-latest)
+  # 46359901659 (2026-11-30, the last green one), x64, multi-threaded: the checkout 1.0 min, the
+  # package and its test 6.2, the toolchains 0.7, the router's build 7.1, zenoh-pico's build 2.1,
+  # the scenarios on the library 13.1 and the control 30.0. The single-threaded arm's package job
+  # took 7 to 9 minutes on the Platform runs of 2026-12-06 before its link failed, and its programs
+  # have no green run to read. Expected near 41 minutes; the two programs steps' own 28 and 8 keep
+  # the job inside the push's 60 (PUSH TIME) whatever a scenario does. No size is read here: those
+  # are `package-windows`' own steps, every night.
+  pico-dll-windows:
+    name: pico DLL packages x64 of host-peer-all, both arms, and zenoh-pico's programs on them (windows-latest)
     if: github.event_name != 'schedule'
     runs-on: windows-latest
-    # The push's ceiling (PUSH TIME); the programs step's own 40 bounds the observation, so a slow
-    # scenario ends that step and not the package's verdict.
     timeout-minutes: 60
+    continue-on-error: true
     steps:
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
@@ -1958,40 +1966,68 @@ jobs:
         with:
           submodules: recursive
 
-      - name: build the release package and run its regression test
-        id: package
+      - name: build the multi-threaded package and run its regression test
+        id: package-mt
         uses: ./.github/actions/pico-windows-package
         with:
           arch: x64
           form: single
+          profile: host-peer-all
 
-      - name: Upload the package
+      - name: build the single-threaded package and run its regression test
+        id: package-st
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/pico-windows-package
+        with:
+          arch: x64
+          form: single
+          profile: host-peer-all-st
+
+      # The package's zip and its `.zip.sha256`, and its symbols kept apart (`symbols/`), one
+      # artifact per package.
+      - name: Upload the multi-threaded package and its symbols
+        if: ${{ !cancelled() && steps.package-mt.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: pico-windows-package-x64-single
+          name: pico-windows-package-x64-host-peer-all
           path: |
-            ${{ steps.package.outputs.directory }}/*.zip
-            ${{ steps.package.outputs.directory }}/*.zip.sha256
+            ${{ steps.package-mt.outputs.directory }}/*.zip
+            ${{ steps.package-mt.outputs.directory }}/*.zip.sha256
+            ${{ steps.package-mt.outputs.symbols }}/*.zip
+            ${{ steps.package-mt.outputs.symbols }}/*.zip.sha256
           if-no-files-found: error
           retention-days: 7
 
-      - name: Upload the symbols kept apart
+      - name: Upload the single-threaded package and its symbols
+        if: ${{ !cancelled() && steps.package-st.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: pico-windows-symbols-x64-single
+          name: pico-windows-package-x64-host-peer-all-st
           path: |
-            ${{ steps.package.outputs.symbols }}/*.zip
-            ${{ steps.package.outputs.symbols }}/*.zip.sha256
+            ${{ steps.package-st.outputs.directory }}/*.zip
+            ${{ steps.package-st.outputs.directory }}/*.zip.sha256
+            ${{ steps.package-st.outputs.symbols }}/*.zip
+            ${{ steps.package-st.outputs.symbols }}/*.zip.sha256
           if-no-files-found: error
           retention-days: 7
 
-      - name: zenoh-pico's programs on the release DLL x64, without the control (observed)
-        timeout-minutes: 40
-        continue-on-error: true
+      # The router is built by the first of the two; the second finds it installed.
+      - name: zenoh-pico's programs on the multi-threaded DLL, without the control
+        if: ${{ !cancelled() && steps.package-mt.outcome == 'success' }}
+        timeout-minutes: 28
         uses: ./.github/actions/pico-upstream-programs
         with:
           arch: x64
-          package: ${{ steps.package.outputs.directory }}
+          package: ${{ steps.package-mt.outputs.directory }}
+          control: "false"
+
+      - name: zenoh-pico's single-threaded programs on the single-threaded DLL, without the control
+        if: ${{ !cancelled() && steps.package-st.outcome == 'success' }}
+        timeout-minutes: 8
+        uses: ./.github/actions/pico-upstream-programs
+        with:
+          arch: x64
+          package: ${{ steps.package-st.outputs.directory }}
           control: "false"
 
   # Layer C1co, in a job of its own: the pico build without `peer`, on each engine, dials the
