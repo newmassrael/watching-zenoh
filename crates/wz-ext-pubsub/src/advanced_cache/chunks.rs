@@ -225,6 +225,8 @@ fn linked(link: u32) -> Option<ChunkId> {
 }
 
 /// The bytes of chunk `id`, to read: nothing for an index of no chunk.
+// Out of line: every walk of a queue or a chain reads its chunks through this one body.
+#[inline(never)]
 fn chunk(table: &CacheTable, id: ChunkId) -> &[u8] {
     match (table.place(id), table.chunk_size(id)) {
         // SAFETY: the chunk lies in the table's span, and a queue reads only chunks it holds,
@@ -235,6 +237,8 @@ fn chunk(table: &CacheTable, id: ChunkId) -> &[u8] {
 }
 
 /// The bytes of chunk `id`, to write: nothing for an index of no chunk.
+// Out of line: every write of a queue or a sample reaches its chunks through this one body.
+#[inline(never)]
 fn chunk_mut(table: &mut CacheTable, id: ChunkId) -> &mut [u8] {
     match (table.place(id), table.chunk_size(id)) {
         // SAFETY: as `chunk`'s; the table is borrowed mutably, so no other slice of it is formed.
@@ -249,6 +253,8 @@ fn chained(table: &CacheTable, id: ChunkId) -> &[u8] {
 }
 
 /// The chunk after `id` in its chain.
+// Out of line: one body for every step along a chain.
+#[inline(never)]
 fn after(table: &CacheTable, id: ChunkId) -> Option<ChunkId> {
     // SAFETY: a queue walks only the chains it holds, kept or admitted.
     unsafe { table.next(id) }
