@@ -5752,6 +5752,9 @@ mod multilink_join;
 // link sends.
 #[cfg(feature = "interceptors")]
 mod access_rules;
+// The same rules narrowed by the NICs the host's stack names, over loopback.
+#[cfg(all(feature = "interceptors", feature = "listen", feature = "threads"))]
+mod access_rules_host;
 // The rate and size limits and the QoS overwrite of the session's traffic policy, on each face
 // and each link.
 #[cfg(any(
