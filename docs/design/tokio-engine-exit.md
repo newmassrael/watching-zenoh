@@ -318,6 +318,67 @@ Everything else goes:
   the gossip core and the storage service. They are called code, so they survive in the crates they
   move to.
 
+### 2.6 Form C: the wait the engine hands its driver
+
+Form C needs no second read. The engine already gathers, at one place, what a read waits on and for
+how long; form C hands that value to a driver of the program's instead of waiting on it.
+
+- **Where the wait is.** A read of the cooperative engine makes one wait for each pass of its pump
+  (`pump_wait`, `crates/wz-capi-coop/src/engine/direct.rs`). The wait is one of two:
+  - gathered under the session's lock (`Core::idle_wait` over `LinkSupervisor::idle_wait`): each
+    face's input, room where a link owes its stack the rest of a frame, each port's connection, each
+    group's input, and the session's wake beside them;
+  - the kept set the read task keeps across its steady passes (`pass_on_kept`).
+  Its value is an `IdleWait` (`crates/wz-runtime-coop/src/faces.rs`): `Input { on, ms }`,
+  `Sleep(ms)` or `None`. Forms A and B make it in the host's `LinkWaits::wait_ready`. One other
+  place waits: a session whose transport is its group waits in that group's receive (`link_wait`,
+  its `awaits`).
+- **The boundary of form C is that one value.** A session armed for a driver of the program's
+  (`handed-wait`) gathers its wait as forms A and B do, with no bound of its own
+  (`NO_STEP_BOUND_MS`), so the bound is the configuration's `idle_wait_ms` and the dues. The pass
+  then hands a copy of the wait to the driver and makes it as a look of no time: what is ready now is
+  read by the same pass, and nothing in the pass waits. A handed pass gathers its wait whole under the
+  lock: the kept set serves none, and none waits in a group's receive, whose input is one of the
+  entries. Nothing the engine decides moves: the entries and the bound are the ones form B waits on.
+- **The handle shape.** `HandedWait { on, ms }` in `wz-runtime-coop`'s `session_drive`, beside
+  `LinkWaits`. Each entry of `on` is a `LinkWait`: a `WaitOn` (a socket's descriptor, the session
+  wake's descriptor, a program link's handle, a Windows event) and whether room ends the wait as well
+  as input. The driver owns the buffer and hands it to each step, which refills it in place, so a
+  steady session allocates nothing per step.
+- **The next due time is `ms`**: how long the driver may leave the session unstepped while no entry
+  is ready. It is `0` where the gathered wait was `None` (a link holds input already, or something
+  is due now), so the driver steps again at once, after it yields. A `Sleep(ms)` hands no entry and
+  its time. This is `StepReport::next_due_ms` of form A, read at the wait itself rather than worked
+  out again.
+- **The step** (`HandsWaits::step_handing`) is one read that never waits: it tries the reader's
+  seat rather than waits for it, and a seat taken answers `ms` `0`. It answers `false` once the
+  session is closed or no driver is armed, and the driver ends.
+- **The driver's loop**, one task for each session: step; hold the entries; look at them for no time;
+  step again where one is ready; else wait for the first of an entry's readiness and `ms`. An entry
+  with no descriptor (a program link's) bounds the wait at a millisecond, as `PosixWaits::wait`
+  bounds it. The look closes the gap an edge-triggered reactor leaves: input that arrived before an
+  entry was held, or that a step left unread when it read to its bound, gives no new edge.
+- **Registration.** `wz-driver-tokio` keeps one readiness set of the host's kernel
+  (`wz-runtime-posix`'s `KernelSet`: `epoll` on Linux and Android, `kqueue` on macOS), which keeps
+  each descriptor's readiness level. It registers that set's one descriptor with tokio's reactor
+  (`AsyncFd`). Each step holds every entry named (an add, or a change of one held already) and lets
+  go of every entry no longer named. A descriptor closed and reused between two steps left the set
+  with its close, so holding it adds it again; a set that skipped an entry because its number was
+  held before would miss it.
+- **The wakers are L3's** (2.3). An API call that must end the driver's wait (a stop, a deadline
+  brought nearer, a row given back) wakes the session's wake, which is one of the entries.
+- **The read task and the driver exclude each other** (`ReadTask`): arming a driver is refused
+  while a read task serves the session, and starting a read task is refused while a driver is armed.
+  A stop disarms the driver and wakes it, and its next step answers `false`. A stop does not wait
+  for the driver: a step is a read, which a close already meets on another thread.
+- **D4** holds as it does with one reader: a callback runs on the driver's task, so a wait inside it
+  that only the driver could end is refused by name (`crates/wz-zenoh/src/api/handlers/callback.rs`).
+- **Size.** `handed-wait` is off by default and needs `threads`. A build without it carries none of
+  this, so the default images do not move.
+- **Not in this step:** `wz-zenoh` opening a session for the program's driver (its open's
+  `start_read_task` off and the session handed to the program); macOS run, not only built; the
+  measured comparison of form C with form B (A5).
+
 ## 3. Steps
 
 Each step lands alone, keeps every lane green, and deletes what it replaces in the same commit series.
