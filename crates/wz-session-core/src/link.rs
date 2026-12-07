@@ -651,6 +651,18 @@ pub enum RoomWait {
 /// is the bound the writer kept before the key was read.
 pub const BATCHING_TIME_LIMIT_US: u64 = 200;
 
+/// How soon after the last write of a link's batches a sender's own message still joins the open
+/// batch rather than writing it: 8 microseconds. Messages that come faster than a write is made
+/// are a stream, and a write per message would be a system call per message; a request and its
+/// reply are a round trip apart, tens of microseconds, and leave at once.
+///
+/// The floor of the link writer's rule for a sender that writes its own message on its thread,
+/// and the whole rule of a window the session's senders pace where the link has no writer
+/// (`SessionLinkActions::pace_link_window`): what such a sender leaves in the batch is written
+/// by the next sender past the floor, by a batch that fills, or by the thread that writes it at
+/// the batching time limit.
+pub const SENDER_QUIET_FLOOR_US: u64 = 8;
+
 /// What the flush a link's writer runs at idle found (`BoxedLinkDriver::set_idle_flush`):
 /// whether every open batch frame was taken, or a producer held one and it was left open.
 ///

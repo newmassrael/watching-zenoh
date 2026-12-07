@@ -4131,6 +4131,121 @@ fn close_and_drain<W: crate::runtime_cell::WordCell>(word: &W, bit: u64, drain: 
     end_drain(word);
 }
 
+/// When the window the session's senders pace was last written, before its first write: a sender
+/// then finds the link quiet whatever the clock reads.
+#[cfg(all(
+    feature = "transport-batching",
+    feature = "session-unicast",
+    feature = "alloc",
+    target_has_atomic = "ptr"
+))]
+const NEVER_WRITTEN: u64 = u64::MAX;
+
+/// The link's window where the session's own senders write it
+/// (`SessionLinkActions::pace_link_window`), for a link with no writer of its own to pull what the
+/// session stages: whether they pace it, when it was last written, whether a sender left a frame in
+/// it that no write carries yet, and the wake of the thread that writes such a frame when no
+/// sender does.
+#[cfg(all(
+    feature = "transport-batching",
+    feature = "session-unicast",
+    feature = "alloc",
+    target_has_atomic = "ptr"
+))]
+struct PacedWindow<R: SessionRuntime> {
+    /// Read by every send that stages into the window.
+    on: R::Flag,
+    /// On the session's clock in microseconds, [`NEVER_WRITTEN`] before the first write.
+    written_us: R::Word,
+    owed: R::Flag,
+    wake: PacedWake,
+}
+
+#[cfg(all(
+    feature = "transport-batching",
+    feature = "session-unicast",
+    feature = "alloc",
+    target_has_atomic = "ptr"
+))]
+impl<R: SessionRuntime> PacedWindow<R> {
+    fn new() -> Self {
+        Self {
+            on: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+            written_us: <R::Word as crate::runtime_cell::WordCell>::new(NEVER_WRITTEN),
+            owed: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+            wake: PacedWake::new(),
+        }
+    }
+}
+
+/// The wake of a paced window's flusher, kept once and for the session's life: the sender that
+/// leaves the first frame owed reads it under no lock the session's other holders share (its own
+/// face's alone, where the faces send apart), so it is written once and never moved or let go of
+/// while the window stands.
+#[cfg(all(
+    feature = "transport-batching",
+    feature = "session-unicast",
+    feature = "alloc",
+    target_has_atomic = "ptr"
+))]
+struct PacedWake(core::sync::atomic::AtomicPtr<alloc::sync::Arc<dyn Fn() + Send + Sync>>);
+
+#[cfg(all(
+    feature = "transport-batching",
+    feature = "session-unicast",
+    feature = "alloc",
+    target_has_atomic = "ptr"
+))]
+impl PacedWake {
+    fn new() -> Self {
+        Self(core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()))
+    }
+
+    /// Keep `wake` where no wake is kept; one already kept stays.
+    fn keep(&self, wake: alloc::sync::Arc<dyn Fn() + Send + Sync>) {
+        let boxed = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(wake));
+        if self
+            .0
+            .compare_exchange(
+                core::ptr::null_mut(),
+                boxed,
+                core::sync::atomic::Ordering::AcqRel,
+                core::sync::atomic::Ordering::Acquire,
+            )
+            .is_err()
+        {
+            // SAFETY: `boxed` came from `Box::into_raw` above and was not published.
+            drop(unsafe { alloc::boxed::Box::from_raw(boxed) });
+        }
+    }
+
+    /// Call the kept wake, where one is.
+    fn wake(&self) {
+        let kept = self.0.load(core::sync::atomic::Ordering::Acquire);
+        // SAFETY: a pointer that is not null was published by `keep` from `Box::into_raw` and is
+        // let go of only by `drop`, which no borrow of `self` outlives.
+        if let Some(wake) = unsafe { kept.as_ref() } {
+            wake();
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "transport-batching",
+    feature = "session-unicast",
+    feature = "alloc",
+    target_has_atomic = "ptr"
+))]
+impl Drop for PacedWake {
+    fn drop(&mut self) {
+        let kept = *self.0.get_mut();
+        if !kept.is_null() {
+            // SAFETY: published by `keep` from `Box::into_raw`, and this is its one release.
+            drop(unsafe { alloc::boxed::Box::from_raw(kept) });
+        }
+    }
+}
+
 /// R2920 — the session's TX conduits: one [`BatchTx`] behind its own lock
 /// per priority (one in all, without `transport-qos`), and the batching
 /// windows they share.
@@ -4175,6 +4290,14 @@ pub struct TxConduits<R: SessionRuntime> {
         feature = "liveliness-token",
     ))]
     sending: [R::Flag; TX_CONDUITS],
+    /// The link's window where the session's own senders write it.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "session-unicast",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
+    paced: PacedWindow<R>,
 }
 
 /// A sender inside its conduit, marked for as long as this lives: set when the sender has taken
@@ -4296,6 +4419,13 @@ impl<R: SessionRuntime> TxConduits<R> {
             sending: core::array::from_fn(|_| {
                 <R::Flag as crate::runtime_cell::FlagCell>::new(false)
             }),
+            #[cfg(all(
+                feature = "transport-batching",
+                feature = "session-unicast",
+                feature = "alloc",
+                target_has_atomic = "ptr"
+            ))]
+            paced: PacedWindow::new(),
         }
     }
 
@@ -4506,6 +4636,142 @@ impl<R: SessionRuntime> TxConduits<R> {
     #[cfg(all(feature = "transport-batching", feature = "session-unicast"))]
     pub(crate) fn set_auto(&self, auto: bool) {
         self.set_window(WINDOW_LINK, auto);
+    }
+
+    /// Whether the session's own senders write the link's window (`PacedWindow`): never in a
+    /// build that has no such window.
+    #[cfg(all(feature = "transport-batching", feature = "session-unicast"))]
+    pub(crate) fn paced(&self) -> bool {
+        #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+        {
+            crate::runtime_cell::FlagCell::load(
+                &self.paced.on,
+                core::sync::atomic::Ordering::SeqCst,
+            )
+        }
+        #[cfg(not(all(feature = "alloc", target_has_atomic = "ptr")))]
+        {
+            false
+        }
+    }
+
+    /// Open the link's window for the session's senders to pace, `wake` called when a sender
+    /// leaves a frame in it where none was owed. The first wake given is the one kept.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "session-unicast",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
+    pub(crate) fn pace(&self, wake: alloc::sync::Arc<dyn Fn() + Send + Sync>) {
+        self.paced.wake.keep(wake);
+        crate::runtime_cell::FlagCell::store(
+            &self.paced.on,
+            true,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+        self.set_auto(true);
+    }
+
+    /// Close the window the senders paced and run `drain`, which writes what it holds, counted
+    /// as a drain under way as a window closed by its caller is: nothing is owed after it.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "session-unicast",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
+    pub(crate) fn end_pace(&self, drain: impl FnOnce()) {
+        crate::runtime_cell::FlagCell::store(
+            &self.paced.on,
+            false,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+        self.close_and_drain(WINDOW_LINK, drain);
+        crate::runtime_cell::FlagCell::store(
+            &self.paced.owed,
+            false,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    /// Whether a sender at `now_us` finds the link quiet: the paced window was not written within
+    /// the quiet floor ([`crate::link::SENDER_QUIET_FLOOR_US`]) before it.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "session-unicast",
+        feature = "alloc",
+        target_has_atomic = "ptr",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    pub(crate) fn paced_quiet(&self, now_us: u64) -> bool {
+        let last = crate::runtime_cell::WordCell::load(
+            &self.paced.written_us,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+        last == NEVER_WRITTEN || now_us.saturating_sub(last) >= crate::link::SENDER_QUIET_FLOOR_US
+    }
+
+    /// The paced window is written at `now_us`: nothing a sender left in it is owed any more.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "session-unicast",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
+    pub(crate) fn paced_written(&self, now_us: u64) {
+        crate::runtime_cell::FlagCell::store(
+            &self.paced.owed,
+            false,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+        crate::runtime_cell::WordCell::store(
+            &self.paced.written_us,
+            now_us,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    /// A sender left a frame in the paced window that no write carries: the flusher is woken
+    /// where nothing was owed before, so a burst wakes it once.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "session-unicast",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
+    pub(crate) fn owe_paced(&self) {
+        if self.paced_owed() {
+            return;
+        }
+        crate::runtime_cell::FlagCell::store(
+            &self.paced.owed,
+            true,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+        self.paced.wake.wake();
+    }
+
+    /// Whether a sender left a frame in the paced window that no write carries yet.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "session-unicast",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
+    pub(crate) fn paced_owed(&self) -> bool {
+        crate::runtime_cell::FlagCell::load(&self.paced.owed, core::sync::atomic::Ordering::SeqCst)
     }
 
     /// Whether the face's read holds its replies ([`WINDOW_REPLIES`]). Gated as the conduit of a

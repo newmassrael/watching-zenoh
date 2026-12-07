@@ -6222,4 +6222,258 @@ mod tests {
             }
         }
     }
+
+    /// A session's own senders pacing its link's window (`SessionLinkActions::pace_link_window`),
+    /// on a clock the test moves: a put made while the link was written within the quiet floor
+    /// joins the open batch and wakes the flusher once, and the batch leaves by the flush the
+    /// wake owes, by the next put past the floor, or by the window's end. Each case is measured
+    /// against the same session's puts before it paced the window, each a write of its own.
+    #[cfg(all(
+        feature = "switchboard",
+        feature = "held-sessions",
+        feature = "transport-batching",
+        target_has_atomic = "ptr",
+        not(feature = "session-slot")
+    ))]
+    mod paced_window {
+        extern crate std;
+
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::vec::Vec;
+
+        use wz_session_core::link::SENDER_QUIET_FLOOR_US;
+        use wz_session_core::session_init_params::{SessionInitParams, TxQueueConf};
+        use wz_session_core::signing_key::SigningKey;
+
+        use super::Pipe;
+        use crate::ip_link::{owned_link, OwnedLink};
+        use crate::link_body::LinkBody;
+        use crate::link_cells::OneTask;
+        use crate::link_storage::TxRegion;
+        use crate::owned_session::{owned_actions, OwnedLinkParts};
+        use crate::session_runtime::SessionHandle;
+        use crate::stream_link::{StreamFlow, STREAM_RX_CAPACITY};
+        use crate::sync::Shared;
+        use crate::time::{ClockSource, CoopTime};
+        use crate::CoopRuntime;
+
+        /// Where each test's clock starts, in microseconds.
+        const START_US: u64 = 1_000_000;
+
+        /// The puts of a burst, more than one so the batch the window holds is told apart from a
+        /// write of one.
+        const BURST: u8 = 5;
+
+        /// A clock the test moves, each test's own.
+        #[derive(Clone, Copy)]
+        struct Hand(&'static AtomicU64);
+
+        impl ClockSource for Hand {
+            fn now_us(&self) -> u64 {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+
+        impl Hand {
+            fn advance_us(self, us: u64) {
+                self.0.fetch_add(us, Ordering::SeqCst);
+            }
+        }
+
+        type Heap = LinkBody<Pipe>;
+
+        /// What the test's pipe under `link`, made as a stream, recorded.
+        fn pipe(link: &Heap) -> &super::PipeState {
+            match link {
+                LinkBody::Stream(flow) => flow.pipe(),
+                _ => panic!("the test's link is made over a stream"),
+            }
+        }
+
+        /// How many writes reached the stream.
+        fn writes(link: &Heap) -> usize {
+            pipe(link).writes.borrow().len()
+        }
+
+        /// Whether the write `at` carries `payload`.
+        fn carries(link: &Heap, at: usize, payload: &[u8]) -> bool {
+            pipe(link).writes.borrow()[at]
+                .windows(payload.len())
+                .any(|bytes| bytes == payload)
+        }
+
+        /// The payload of the `n`th put, which no other put and no header byte repeats.
+        fn payload(n: u8) -> Vec<u8> {
+            std::vec![0xE0 | n; 4]
+        }
+
+        /// A session whose queue batches (`TxQueueConf::batching`), as the window the senders
+        /// pace needs.
+        fn params() -> SessionInitParams {
+            SessionInitParams {
+                whatami: wz_session_core::WhatAmI::Peer,
+                zid: [0x0A, 0x0B, 0x0C, 0x0D].into(),
+                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                req_id_res: 2,
+                batch_size: 1024,
+                lease_ms: 10_000,
+                keep_alive: wz_session_core::session_init_params::KeepAliveConf::PICO,
+                initial_sn: 0,
+                cookie: wz_session_core::session_init_params::cookie_bytes([0u8; 16]),
+                tx_queue: TxQueueConf {
+                    batching: true,
+                    ..TxQueueConf::of_snapshot(
+                        &wz_session_core::policy::SessionPolicy::defaults(),
+                        &wz_session_core::limits::SessionLimits::BUILD,
+                    )
+                },
+                link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
+                policy: wz_session_core::policy::SessionPolicy::defaults(),
+                limits: wz_session_core::limits::SessionLimits::BUILD,
+                cookie_signing_key: SigningKey::new(std::vec![7u8; 32])
+                    .expect(">=32-byte key")
+                    .into(),
+                region: None,
+                key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
+            }
+        }
+
+        /// The session's parts and its handle on its actions, the handle declared first so it
+        /// goes first.
+        type Owned = (
+            SessionHandle<Hand, Heap, Shared>,
+            OwnedLinkParts<Hand, Heap, Shared, OwnedLink<Heap, OneTask>>,
+        );
+
+        /// An established session over a stream that takes every byte, on `runtime`'s clock.
+        fn established(runtime: &CoopRuntime<Hand>) -> Owned {
+            let link = crate::link_cells::CellRc::try_boxed(Heap::from(StreamFlow::with_buffers(
+                Pipe::<false>::default(),
+                STREAM_RX_CAPACITY,
+                TxRegion::heap(4, 2048),
+            )))
+            .expect("the heap has room");
+            let Ok(opened) = owned_link(link) else {
+                panic!("a link made just now has one handle");
+            };
+            let (_key, parts) =
+                owned_actions::<Hand, Heap, Shared, _>(opened, params(), CoopTime::new(runtime))
+                    .expect("the heap has room");
+            let actions = parts.actions().clone();
+            actions.enter_established();
+            (actions, parts)
+        }
+
+        /// A wake that counts its calls in `woken`.
+        fn counting(woken: &Arc<AtomicUsize>) -> Arc<dyn Fn() + Send + Sync> {
+            let woken = Arc::clone(woken);
+            Arc::new(move || {
+                woken.fetch_add(1, Ordering::SeqCst);
+            })
+        }
+
+        /// Put the payloads of `puts` on the session, one put each.
+        fn put(actions: &SessionHandle<Hand, Heap, Shared>, puts: core::ops::Range<u8>) {
+            for n in puts {
+                actions
+                    .send_push_literal("home/paced", &payload(n), true)
+                    .expect("a stream that takes bytes is written");
+            }
+        }
+
+        /// A burst at one instant leaves in two writes where the window is paced: the first put
+        /// at once, the link quiet, and the rest together by the one flush their wake owes, which
+        /// is rung once. The same session's burst before it paced the window is a write a put.
+        /// Turned red by a paced put that writes the link it found written within the floor
+        /// (`TxConduits::paced_quiet`), a burst that rings the wake for each put
+        /// (`TxConduits::owe_paced`), or a flush that writes nothing owed.
+        #[test]
+        fn a_burst_in_a_paced_window_leaves_in_two_writes() {
+            static NOW: AtomicU64 = AtomicU64::new(START_US);
+            let runtime = CoopRuntime::try_new(Hand(&NOW)).expect("the heap has room");
+            let (actions, held) = established(&runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            put(&actions, 0..BURST);
+            assert_eq!(
+                writes(&link),
+                usize::from(BURST),
+                "CONTROL: a window nobody paces writes each put"
+            );
+
+            let woken = Arc::new(AtomicUsize::new(0));
+            actions.pace_link_window(counting(&woken));
+            let before = writes(&link);
+            put(&actions, BURST..2 * BURST);
+            assert_eq!(writes(&link) - before, 1, "the first put leaves at once");
+            assert!(carries(&link, before, &payload(BURST)));
+            assert_eq!(woken.load(Ordering::SeqCst), 1, "the burst rings once");
+
+            assert!(actions.flush_paced(), "the burst's rest was owed");
+            assert_eq!(writes(&link) - before, 2, "the rest leave in one write");
+            for n in BURST + 1..2 * BURST {
+                assert!(carries(&link, before + 1, &payload(n)), "put {n} in it");
+            }
+            assert!(!actions.flush_paced(), "nothing is owed after it");
+            assert_eq!(writes(&link) - before, 2);
+            assert_eq!(woken.load(Ordering::SeqCst), 1);
+        }
+
+        /// A put made once the quiet floor has passed since the link's last write writes what the
+        /// window held with it; one a microsecond short of the floor is held. Turned red by a
+        /// floor read as passed only past it, or one read before it.
+        #[test]
+        fn a_put_past_the_quiet_floor_writes_what_the_window_held() {
+            static NOW: AtomicU64 = AtomicU64::new(START_US);
+            let clock = Hand(&NOW);
+            let runtime = CoopRuntime::try_new(clock).expect("the heap has room");
+            let (actions, held) = established(&runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            let woken = Arc::new(AtomicUsize::new(0));
+            actions.pace_link_window(counting(&woken));
+
+            put(&actions, 0..1);
+            assert_eq!(writes(&link), 1, "a lone put leaves at once");
+            clock.advance_us(SENDER_QUIET_FLOOR_US - 1);
+            put(&actions, 1..2);
+            assert_eq!(writes(&link), 1, "short of the floor, the put is held");
+            assert_eq!(woken.load(Ordering::SeqCst), 1);
+            clock.advance_us(1);
+            put(&actions, 2..3);
+            assert_eq!(writes(&link), 2, "at the floor, the put writes the window");
+            assert!(carries(&link, 1, &payload(1)), "with the put it held");
+            assert!(carries(&link, 1, &payload(2)));
+            assert!(!actions.flush_paced(), "the put's write left nothing owed");
+            assert_eq!(writes(&link), 2);
+        }
+
+        /// The window's end writes what it holds, and every put after it is a write of its own,
+        /// the clock standing still. Turned red by an end that leaves the held batch in the
+        /// window, or one that leaves the window open.
+        #[test]
+        fn the_paced_window_s_end_writes_what_it_holds() {
+            static NOW: AtomicU64 = AtomicU64::new(START_US);
+            let runtime = CoopRuntime::try_new(Hand(&NOW)).expect("the heap has room");
+            let (actions, held) = established(&runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            let woken = Arc::new(AtomicUsize::new(0));
+            actions.pace_link_window(counting(&woken));
+            put(&actions, 0..2);
+            assert_eq!(writes(&link), 1, "the second put is held");
+
+            actions.end_paced_window();
+            assert_eq!(writes(&link), 2, "the end writes it");
+            assert!(carries(&link, 1, &payload(1)));
+            put(&actions, 2..2 + BURST);
+            assert_eq!(
+                writes(&link),
+                2 + usize::from(BURST),
+                "a write a put once the window is closed"
+            );
+            assert_eq!(woken.load(Ordering::SeqCst), 1, "and nothing more rings");
+        }
+    }
 }

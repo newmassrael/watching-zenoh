@@ -783,7 +783,7 @@ const LONE_STAGED_MAX: u64 = 2;
 /// messages take longer than this to make (an unoptimised build, a slow core, a contended host)
 /// finds every gap of its own stream past it, so a queue that knows what its link hears also
 /// asks for a turn of the conversation (`Lanes::a_sender_may_write`).
-const INLINE_MIN_QUIET_NS: u64 = 8_000;
+const INLINE_MIN_QUIET_NS: u64 = wz_session_core::link::SENDER_QUIET_FLOOR_US * 1_000;
 
 /// What a link's reader has taken off the wire, counted one per frame: shared by the reader,
 /// which counts, and the link's outbound queue ([`OutboundTx::set_hearing`]), which reads it to
