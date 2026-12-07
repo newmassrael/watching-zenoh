@@ -62,9 +62,11 @@ mod tests {
 
     #[test]
     fn a_dial_opens_the_link_its_protocol_names_in_a_cell_of_the_programs_tables() {
-        let mut stack = WindowsStack::new(LOOPBACK, &RX, &TX, WindowsTcpDial);
+        let mut stack = WindowsStack::new(LOOPBACK, &RX, &TX, WindowsTcpDial::DEFAULT);
         holds_windows_drivers(&stack);
-        let listener = WindowsTcpListener::bind(SocketAddr::new(LOOPBACK, 0)).expect("a listener");
+        let listener =
+            WindowsTcpListener::bind(SocketAddr::new(LOOPBACK, 0), crate::SocketBuffers::DEFAULT)
+                .expect("a listener");
         let at = listener.local();
         let tcp = stack
             .bind(Locator::tcp(at))

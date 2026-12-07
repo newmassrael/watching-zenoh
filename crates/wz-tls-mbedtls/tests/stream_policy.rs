@@ -82,7 +82,7 @@ fn chain_dial(
     mutual_as: Option<&End>,
 ) -> TlsDial<PosixTcpDial> {
     TlsDial::chain(
-        PosixTcpDial,
+        PosixTcpDial::DEFAULT,
         ChainTrust {
             identity: mutual_as.map(identity),
             roots: Some(roots(authority)),
@@ -97,7 +97,7 @@ fn chain_dial(
 /// vouches for.
 fn chain_listener(server: &End, mutual_roots: Option<&Authority>) -> TlsDial<PosixTcpDial> {
     TlsDial::chain(
-        PosixTcpDial,
+        PosixTcpDial::DEFAULT,
         ChainTrust {
             identity: Some(identity(server)),
             roots: mutual_roots.map(roots),
@@ -336,7 +336,7 @@ fn a_mutual_dial_presents_its_chain_and_a_policy_missing_a_half_is_unsupported()
     // Mutual TLS with no chain of the end's own is a configuration error, not a plain dial: it
     // never connects (the port has no listener to take the connection, and none is asked).
     let half = TlsDial::chain(
-        PosixTcpDial,
+        PosixTcpDial::DEFAULT,
         ChainTrust {
             identity: None,
             roots: Some(roots(&authority)),
@@ -410,7 +410,7 @@ fn a_peer_that_stalls_or_speaks_junk_is_dropped_and_the_next_is_served() {
         timeout_ms: 300,
     };
     // The typed listener, not the boxed one a dial's `listen` returns, so its counters are read.
-    let inner = PosixTcpDial.listen(at(0)).expect("the port opens");
+    let inner = PosixTcpDial::DEFAULT.listen(at(0)).expect("the port opens");
     let listener = chain_listener(&server, None)
         .with_accept(quick)
         .listener(inner)
@@ -468,7 +468,7 @@ fn a_stalled_handshake_is_timed_by_the_sessions_clock_and_not_by_the_wall() {
     let authority = Authority::new();
     let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
     let now_us = Arc::new(AtomicU64::new(0));
-    let inner = PosixTcpDial.listen(at(0)).expect("the port opens");
+    let inner = PosixTcpDial::DEFAULT.listen(at(0)).expect("the port opens");
     let listener = chain_listener(&server, None)
         .with_accept(ClockedAccept {
             clock: HandClock(now_us.clone()),
@@ -570,7 +570,7 @@ fn a_pinned_listener_names_the_client_by_the_zid_of_its_key() {
     let device = Box::leak(Box::new(
         Identity::generate(c"CN=wz-listener").expect("the listener's identity"),
     ));
-    let listener = TlsDial::new(PosixTcpDial, device)
+    let listener = TlsDial::new(PosixTcpDial::DEFAULT, device)
         .with_accept(ACCEPT)
         .listen(at(0))
         .expect("the port opens");
@@ -622,7 +622,7 @@ fn a_dial_that_cannot_accept_does_not_take_the_port() {
     let device = Box::leak(Box::new(
         Identity::generate(c"CN=wz-dial-only").expect("an identity"),
     ));
-    let dial_only = TlsDial::new(PosixTcpDial, device);
+    let dial_only = TlsDial::new(PosixTcpDial::DEFAULT, device);
     assert!(matches!(
         dial_only.listen(at(0)),
         Err(LinkOpenError::Unsupported)

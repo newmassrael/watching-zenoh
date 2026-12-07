@@ -42,7 +42,7 @@ const HANDSHAKES: usize = 4;
 /// The open of a session over the host's links and their `ws/` links, under `config`.
 fn open_on(config: CoopConfig) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
-    let links = host_links(Ipv4Addr::LOCALHOST, PosixTcpDial).waited_by_owner();
+    let links = host_links(Ipv4Addr::LOCALHOST, PosixTcpDial::DEFAULT).waited_by_owner();
     let links = PosixWsLinks::<()>::new((), PosixWsOpen, HANDSHAKES)
         .counted_by::<crate::LinkCount, _>(links)
         .waited_by_owner();

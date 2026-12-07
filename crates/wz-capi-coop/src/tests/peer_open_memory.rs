@@ -188,7 +188,7 @@ fn print_what_a_peer_of_zenohs_document_reserves_and_makes_resident() {
         let PlannedOpen { config, policy, .. } = planned(&[], &["tcp/127.0.0.1:0"]);
         let before = resident_kib();
         let engine = Engine::open_in(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
             PosixClock,
             PosixEntropy,
             config,

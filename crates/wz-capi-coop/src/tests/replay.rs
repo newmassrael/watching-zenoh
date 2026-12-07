@@ -255,7 +255,7 @@ fn a_session_replays_at_the_pace_of_the_snapshot_it_is_handed() {
     }
     let router = Router::start(CatchAll::None);
     let engine = Engine::open_with_policy(
-        super::host_links(super::LOOPBACK, super::PosixTcpDial).waited_by_owner(),
+        super::host_links(super::LOOPBACK, super::PosixTcpDial::DEFAULT).waited_by_owner(),
         super::PosixClock,
         super::PosixEntropy,
         config(&router),
@@ -298,7 +298,7 @@ fn a_session_replays_at_the_pace_limits_of_the_snapshot_it_is_handed() {
     }
     let router = Router::start(CatchAll::None);
     let engine = Engine::open_with_policy(
-        super::host_links(super::LOOPBACK, super::PosixTcpDial).waited_by_owner(),
+        super::host_links(super::LOOPBACK, super::PosixTcpDial::DEFAULT).waited_by_owner(),
         super::PosixClock,
         super::PosixEntropy,
         CoopConfig {
@@ -568,7 +568,7 @@ fn a_session_declared_into_before_its_links_open_tells_its_first_peer_all_before
     let engine = (|| config)
         .open_with(|input| {
             Engine::assemble(
-                super::host_links(super::LOOPBACK, PosixTcpDial).waited_by_owner(),
+                super::host_links(super::LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
                 PosixClock,
                 PosixEntropy,
                 input,

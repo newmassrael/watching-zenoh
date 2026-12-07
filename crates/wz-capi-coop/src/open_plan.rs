@@ -72,10 +72,13 @@ impl EngineBuild for CoopBuild {
         // The mode of the FIFOs of the `unixpipe/` links an ABI lays over its sockets
         // (`host_unixpipe::with_unixpipe`, `with_file_mask`).
         unixpipe_mode: cfg!(feature = "unixpipe-host"),
+        // The socket buffers the plan reads (`OpenPlan::link_socket_buffers`) are given to every
+        // socket an ABI's `tcp/` dial and the dial under its `tls/` channel open, each kind its
+        // own (`wz_runtime_posix::stream::PosixTcpDial::with_buffers`).
+        link_socket_buffers: true,
         // What follows is the zenoh-c ABI's default the engine does not take from a document yet
         // (docs/design/tokio-engine-exit.md, T4): each is refused by the key that asks for it.
         multicast_compression: false,
-        link_socket_buffers: false,
         link_expiry: false,
         // What the engine has no part for: it waits on no interest's answers, its router keeps no
         // weights of its links and routes a peer peer-to-peer, and it hosts no plugin.

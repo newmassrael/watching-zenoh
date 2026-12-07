@@ -258,7 +258,7 @@ mod resident {
         let config = listening();
         let policy = crate::engine::resolve_policy(&config);
         let engine = Engine::open_in(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
             PosixClock,
             PosixEntropy,
             config,

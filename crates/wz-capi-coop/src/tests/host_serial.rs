@@ -46,7 +46,7 @@ const STALL: Duration = Duration::from_secs(20);
 /// The open of a session over the host's links and its ttys, under `config`.
 fn open_on(config: CoopConfig) -> Result<EngineHold<Engine>, OpenError> {
     let policy = crate::engine::resolve_policy(&config);
-    let links = host_links(LOOPBACK, PosixTcpDial)
+    let links = host_links(LOOPBACK, PosixTcpDial::DEFAULT)
         .waited_by_owner()
         .placed_in::<Place>();
     Engine::open_with_policy(

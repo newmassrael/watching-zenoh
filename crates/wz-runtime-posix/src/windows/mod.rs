@@ -178,6 +178,9 @@ pub enum WindowsNetError {
     Connect(i32),
     /// `setsockopt(TCP_NODELAY)` failed with this code.
     NoDelay(i32),
+    /// `setsockopt(SO_SNDBUF)` or `setsockopt(SO_RCVBUF)` of a stream socket, before it connects
+    /// or listens, failed with this code.
+    Buffer(i32),
     /// `getpeername` failed with this code.
     PeerName(i32),
     /// A stream's `WSASend` failed with this code.
@@ -202,6 +205,7 @@ impl WindowsNetError {
             | Self::Recv(code)
             | Self::Connect(code)
             | Self::NoDelay(code)
+            | Self::Buffer(code)
             | Self::PeerName(code)
             | Self::Write(code) => Some(code),
             Self::InterfaceFamily | Self::NoPortChosen => None,
@@ -1138,7 +1142,7 @@ mod tests {
         /// and its port number.
         fn named_port() -> (stream::WindowsTcpListener, u16, LinkWait) {
             let listener =
-                stream::WindowsTcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                stream::WindowsTcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), crate::SocketBuffers::DEFAULT)
                     .expect("a listener");
             let port = listener.local().port();
             let on = LinkWait::input(listener.input_wait().expect("a port names its event"));

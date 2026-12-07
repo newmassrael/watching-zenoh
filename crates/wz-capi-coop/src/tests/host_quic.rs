@@ -48,7 +48,7 @@ const STALL: Duration = Duration::from_secs(20);
 /// TLS of `material`.
 fn open_on(config: CoopConfig, material: &CapiTlsConfig) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
-    let links = host_links(Ipv4Addr::LOCALHOST, PosixTcpDial)
+    let links = host_links(Ipv4Addr::LOCALHOST, PosixTcpDial::DEFAULT)
         .waited_by_owner()
         .placed_in::<Place>();
     let host = QuicHost::new((), quic_tls(material).expect("the config's TLS"));

@@ -136,7 +136,7 @@ fn listen(config: Arc<ServerConfig>) -> (u16, thread::JoinHandle<Result<Vec<u8>,
 }
 
 fn dial(device: &'static Identity) -> TlsDial<PosixTcpDial> {
-    TlsDial::new(PosixTcpDial, device).with_budget(HandshakeBudget {
+    TlsDial::new(PosixTcpDial::DEFAULT, device).with_budget(HandshakeBudget {
         wait_ms: 100,
         waits: 50,
     })
@@ -238,8 +238,8 @@ fn a_tls_locator_opens_the_stream_link_over_the_channel_on_the_hosts_links() {
     let (port, served) = listen(router_config(&router, device.certificate_der()));
 
     // The heap profile's links over the host's sockets, given the channel for `tls/`.
-    let links =
-        IpLinks::<PosixUdpSocket, PosixTcpDial>::new(LOOPBACK, PosixTcpDial).with_tls(dial(device));
+    let links = IpLinks::<PosixUdpSocket, PosixTcpDial>::new(LOOPBACK, PosixTcpDial::DEFAULT)
+        .with_tls(dial(device));
     let link = links
         .open_initiator(Locator::tls(at(port)))
         .expect("the secure stream link opens")

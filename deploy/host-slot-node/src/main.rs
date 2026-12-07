@@ -408,7 +408,7 @@ fn run(args: Args) -> i32 {
         declared: &DECLARED,
         clock: Clock::default(),
         #[cfg(not(feature = "tls"))]
-        stack: Stack::new(args.local, &NODE.rx, &NODE.tx, PosixTcpDial)
+        stack: Stack::new(args.local, &NODE.rx, &NODE.tx, PosixTcpDial::DEFAULT)
             .with_idle_wait_ms(IDLE_WAIT_MS),
         #[cfg(feature = "tls")]
         stack: tls::stack(args.local, &NODE.rx, &NODE.tx, &RINGS, channel_identity)

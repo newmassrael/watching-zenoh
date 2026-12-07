@@ -112,7 +112,7 @@ fn base_config() -> CoopConfig {
 
 fn open(dial: TlsDial<PosixTcpDial>, config: CoopConfig) -> Result<EngineHold<Engine>, OpenError> {
     Engine::open(
-        IpLinks::new(LOOPBACK, PosixTcpDial)
+        IpLinks::new(LOOPBACK, PosixTcpDial::DEFAULT)
             .counted_by::<wz_capi_coop::LinkCount>()
             .with_tls(dial)
             .waited_by_owner()
@@ -169,7 +169,7 @@ fn roots(authority: &Authority) -> &'static Trust {
 /// vouches for.
 fn listener_dial(server: &End, mutual_roots: Option<&Authority>) -> TlsDial<PosixTcpDial> {
     TlsDial::chain(
-        PosixTcpDial,
+        PosixTcpDial::DEFAULT,
         ChainTrust {
             identity: Some(identity(server)),
             roots: mutual_roots.map(roots),
@@ -184,7 +184,7 @@ fn listener_dial(server: &End, mutual_roots: Option<&Authority>) -> TlsDial<Posi
 /// address it dials, presenting `mutual_as` under mutual TLS.
 fn client_dial(authority: &Authority, mutual_as: Option<&End>) -> TlsDial<PosixTcpDial> {
     TlsDial::chain(
-        PosixTcpDial,
+        PosixTcpDial::DEFAULT,
         ChainTrust {
             identity: mutual_as.map(identity),
             roots: Some(roots(authority)),
@@ -384,7 +384,7 @@ fn a_client_that_does_not_trust_the_listeners_root_never_opens() {
 
 /// A pinned dial: the identity is the zid, and the listener lists the port when it can accept.
 fn pinned(identity: &'static Identity, accepts: bool) -> TlsDial<PosixTcpDial> {
-    let dial = TlsDial::new(PosixTcpDial, identity);
+    let dial = TlsDial::new(PosixTcpDial::DEFAULT, identity);
     if accepts {
         dial.with_accept(ACCEPT)
     } else {

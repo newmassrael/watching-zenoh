@@ -96,11 +96,14 @@ mod posix_host {
     pub(super) type SockStream = wz_runtime_posix::sock_stream::PosixSockStream;
 
     /// Links bound on every IPv4 interface of the host, counted as the engine's sessions count the
-    /// parts of a link, and joining the session's groups under `policy` where the build joins
-    /// them; a dial to an IPv6 locator binds the unspecified IPv6 address, so both families are
-    /// reached.
-    pub(super) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Joined {
-        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial())
+    /// parts of a link, its `tcp/` sockets given `buffers`, and joining the session's groups
+    /// under `policy` where the build joins them; a dial to an IPv6 locator binds the
+    /// unspecified IPv6 address, so both families are reached.
+    pub(super) fn links(
+        policy: &wz_session_core::policy::SessionPolicy,
+        buffers: wz_runtime_posix::SocketBuffers,
+    ) -> Joined {
+        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(buffers))
             .counted_by::<wz_capi_coop::LinkCount>();
         #[cfg(feature = "multicast-transport")]
         let counted = counted
@@ -110,8 +113,9 @@ mod posix_host {
         counted
     }
 
-    pub(super) fn tcp_dial() -> TcpDial {
-        wz_runtime_posix::stream::PosixTcpDial
+    /// The host's `tcp/` dial, whose sockets are given `buffers`.
+    pub(super) fn tcp_dial(buffers: wz_runtime_posix::SocketBuffers) -> TcpDial {
+        wz_runtime_posix::stream::PosixTcpDial::with_buffers(buffers)
     }
 
     /// `links`, and links over the host's Unix-domain stream sockets beside them, each listener
@@ -216,11 +220,14 @@ mod windows_host {
     pub(super) type Joined = Counted;
 
     /// Links bound on every IPv4 interface of the host, counted as the engine's sessions count the
-    /// parts of a link, and joining the session's groups under `policy` where the build joins
-    /// them; a dial to an IPv6 locator binds the unspecified IPv6 address, so both families are
-    /// reached.
-    pub(super) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Joined {
-        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial())
+    /// parts of a link, its `tcp/` sockets given `buffers`, and joining the session's groups
+    /// under `policy` where the build joins them; a dial to an IPv6 locator binds the
+    /// unspecified IPv6 address, so both families are reached.
+    pub(super) fn links(
+        policy: &wz_session_core::policy::SessionPolicy,
+        buffers: wz_runtime_posix::SocketBuffers,
+    ) -> Joined {
+        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(buffers))
             .counted_by::<wz_capi_coop::LinkCount>();
         #[cfg(feature = "multicast-transport")]
         let counted = counted
@@ -230,8 +237,9 @@ mod windows_host {
         counted
     }
 
-    pub(super) fn tcp_dial() -> TcpDial {
-        wz_runtime_posix::windows::stream::WindowsTcpDial
+    /// The host's `tcp/` dial, whose sockets are given `buffers`.
+    pub(super) fn tcp_dial(buffers: wz_runtime_posix::SocketBuffers) -> TcpDial {
+        wz_runtime_posix::windows::stream::WindowsTcpDial::with_buffers(buffers)
     }
 
     /// The links `S` with WebSocket links over Winsock's TCP beside them, which `ws/` locators
@@ -1307,6 +1315,9 @@ fn open_planned(
     // made with below once the plan is the open's.
     #[cfg(all(feature = "transport_unixpipe", unix))]
     let unixpipe_file_mask = plan.unixpipe_file_mask;
+    // The kernel buffers the document states for the sockets of each kind of IP stream link,
+    // which the `tcp/` dial and the dial under the `tls/` channel are made with below.
+    let buffers = plan.link_socket_buffers;
     let PlannedOpen {
         config,
         policy,
@@ -1361,7 +1372,13 @@ fn open_planned(
     let opened_policy = policy;
     #[cfg(feature = "peer")]
     let scouting_policy = policy;
-    let links = host::links(&policy);
+    let links = host::links(
+        &policy,
+        wz_runtime_posix::SocketBuffers {
+            send: buffers.tcp_so_sndbuf,
+            receive: buffers.tcp_so_rcvbuf,
+        },
+    );
     // The `tls/` links' secure channel over the host's streams, for the dial and the listen. A
     // material that cannot make one (a key that is not a key, roots that hold no certificate)
     // refuses the open as material that cannot be read does, and never degrades to a session
@@ -1370,7 +1387,10 @@ fn open_planned(
     #[cfg(feature = "transport_tls")]
     let links = links.with_tls(
         wz_capi_coop::tls::HostTls::from_config(
-            host::tcp_dial(),
+            host::tcp_dial(wz_runtime_posix::SocketBuffers {
+                send: buffers.tls_so_sndbuf,
+                receive: buffers.tls_so_rcvbuf,
+            }),
             &tls,
             config.timeouts.accepting_inactivity_ms,
             &clock,

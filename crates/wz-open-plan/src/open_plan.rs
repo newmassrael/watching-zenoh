@@ -68,9 +68,9 @@ use crate::session_defaults::{
 use crate::startup_phase::{DialPhase, ListenPhase, PhasePolicy};
 use crate::zenoh_config::{
     admit_connect_list, config_key_in_build, default_listen_endpoint, honours_config_key,
-    ConfigIngestError, ShmInitMode, ZenohConfigIngest, ZenohNodeConfig, HONOURED_CONFIG_KEYS,
-    HONOURED_KEY_PROBES, UNHONOURED_READER_GAP, UNHONOURED_UPSTREAM_CONFIG_KEYS,
-    UPSTREAM_INERT_CONFIG_KEYS, WZ_EXTENSION_CONFIG_KEYS,
+    ConfigIngestError, LinkSocketBuffers, ShmInitMode, ZenohConfigIngest, ZenohNodeConfig,
+    HONOURED_CONFIG_KEYS, HONOURED_KEY_PROBES, UNHONOURED_READER_GAP,
+    UNHONOURED_UPSTREAM_CONFIG_KEYS, UPSTREAM_INERT_CONFIG_KEYS, WZ_EXTENSION_CONFIG_KEYS,
 };
 
 /// What the engine that opens a plan carries of the capabilities a document can ask for. A
@@ -1363,6 +1363,13 @@ pub struct OpenPlan {
     /// `None` when the document states none, which leaves the engine's own mode; a build without
     /// the link refuses the key (`OpenRefusal::LinkNotInBuild`).
     pub unixpipe_file_mask: Option<u32>,
+    /// The kernel buffers of every `tcp/` and every `tls/` link's socket:
+    /// `transport/link/{tcp,tls}/{so_rcvbuf,so_sndbuf}`, which upstream renders into the
+    /// configuration of every endpoint of the kind (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @
+    /// `ps.push((TCP_SO_RCV_BUF, &rx_buffer_size));`). A size the document does not state is
+    /// `None`, the kernel's own; an engine that cannot give them refuses the keys
+    /// ([`EngineCarries::link_socket_buffers`]).
+    pub link_socket_buffers: LinkSocketBuffers,
     /// The transmit-queue keys the document states away from upstream's defaults, laid over the
     /// ABI's transmit model when the plan becomes the open's arguments.
     pub tx_queue: StatedTxQueue,
@@ -1717,6 +1724,9 @@ impl OpenPlan {
         let unixpipe_file_mask = node
             .as_ref()
             .and_then(|node| node.unixpipe_file_access_mask);
+        let link_socket_buffers = node
+            .as_ref()
+            .map_or_else(LinkSocketBuffers::default, |node| node.link_socket_buffers);
         let tx_queue = node
             .as_ref()
             .map_or_else(StatedTxQueue::default, StatedTxQueue::of);
@@ -1992,6 +2002,7 @@ impl OpenPlan {
             accept,
             link_rx,
             unixpipe_file_mask,
+            link_socket_buffers,
             tx_queue,
             offer,
             max_links,
@@ -2720,6 +2731,47 @@ mod tests {
         )
         .expect("a plan");
         assert!(plan.ignored.is_empty(), "{:?}", plan.ignored);
+    }
+
+    /// The plan carries the socket buffers a document states for its `tcp/` and `tls/` links,
+    /// each kind its own, and none when the document states none (the CONTROL). Turned red by
+    /// `resolve` leaving them out or crossing the two kinds.
+    #[test]
+    fn the_plan_carries_the_documents_link_socket_buffers() {
+        let plan = |document: &str| {
+            plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], document).expect("a plan")
+        };
+        let unstated = plan(&format!("{{ {OFF} }}"));
+        assert_eq!(
+            unstated.link_socket_buffers,
+            LinkSocketBuffers::default(),
+            "CONTROL"
+        );
+        let tcp = plan(&format!(
+            "{{ {OFF}, transport: {{ link: {{ tcp: {{ so_rcvbuf: 4096, so_sndbuf: 8192 }} }} }} }}"
+        ));
+        assert_eq!(
+            tcp.link_socket_buffers,
+            LinkSocketBuffers {
+                tcp_so_rcvbuf: Some(4096),
+                tcp_so_sndbuf: Some(8192),
+                ..LinkSocketBuffers::default()
+            }
+        );
+        // A build without the `tls/` link refuses its keys, so only a build with it plans them.
+        #[cfg(feature = "transport-link-tls")]
+        {
+            let tls = plan(&format!(
+                "{{ {OFF}, transport: {{ link: {{ tls: {{ so_rcvbuf: 16384 }} }} }} }}"
+            ));
+            assert_eq!(
+                tls.link_socket_buffers,
+                LinkSocketBuffers {
+                    tls_so_rcvbuf: Some(16384),
+                    ..LinkSocketBuffers::default()
+                }
+            );
+        }
     }
 
     /// The plan carries the node's `timestamping/drop_future_timestamp` and the

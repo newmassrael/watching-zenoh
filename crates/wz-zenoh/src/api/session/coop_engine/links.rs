@@ -168,7 +168,11 @@ pub(super) type Links = Pipe;
 /// A `ws/` listener answers as many opening requests at once as the session admits handshakes
 /// (`transport/unicast/accept_pending`), read as the open's config reads it.
 pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
-    let links = host::links();
+    let buffers = plan.link_socket_buffers;
+    let links = host::links(wz_runtime_posix::SocketBuffers {
+        send: buffers.tcp_so_sndbuf,
+        receive: buffers.tcp_so_rcvbuf,
+    });
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     let material = material(plan)?;
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
@@ -176,16 +180,21 @@ pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
     #[cfg(feature = "transport_tls")]
     let links = {
         let timeout_ms = plan.accept.timeout_ms;
+        // The sockets under the channel are given the buffers the document states for `tls/`.
+        let dial = TcpDial::with_buffers(wz_runtime_posix::SocketBuffers {
+            send: buffers.tls_so_sndbuf,
+            receive: buffers.tls_so_rcvbuf,
+        });
         let made = if at_link {
             SecureChannel::from_config_at_link(
-                TcpDial,
+                dial,
                 &material.tls,
                 timeout_ms,
                 clock,
                 material.dials,
             )
         } else {
-            SecureChannel::from_config(TcpDial, &material.tls, timeout_ms, clock)
+            SecureChannel::from_config(dial, &material.tls, timeout_ms, clock)
         };
         links.with_tls(made.map_err(|refused| {
             in_upstreams_words(&material, at_link, refused).unwrap_or_else(|refused| {
@@ -1266,7 +1275,7 @@ mod tests {
         {
             let channel = |tls: &CapiTlsConfig, dials: bool| {
                 super::SecureChannel::from_config_at_link(
-                    super::TcpDial,
+                    super::TcpDial::DEFAULT,
                     tls,
                     1_000,
                     &super::host::clock(),

@@ -86,12 +86,12 @@ mod posix_host {
     /// The host's datagram socket a scout asks and listens on.
     pub(super) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
 
-    /// Links bound on every IPv4 interface of the host; a dial to an IPv6 locator binds the
-    /// unspecified IPv6 address, so both families are reached.
-    pub(super) fn links() -> Links {
+    /// Links bound on every IPv4 interface of the host, their `tcp/` sockets given `buffers`; a
+    /// dial to an IPv6 locator binds the unspecified IPv6 address, so both families are reached.
+    pub(super) fn links(buffers: wz_runtime_posix::SocketBuffers) -> Links {
         Made::new(
             core::net::Ipv4Addr::UNSPECIFIED,
-            wz_runtime_posix::stream::PosixTcpDial,
+            wz_runtime_posix::stream::PosixTcpDial::with_buffers(buffers),
         )
         .counted_by::<wz_capi_coop::LinkCount>()
         .closed()
@@ -127,10 +127,10 @@ mod windows_host {
     pub(super) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
 
     /// See the POSIX host's.
-    pub(super) fn links() -> Links {
+    pub(super) fn links(buffers: wz_runtime_posix::SocketBuffers) -> Links {
         Made::new(
             core::net::Ipv4Addr::UNSPECIFIED,
-            wz_runtime_posix::windows::stream::WindowsTcpDial,
+            wz_runtime_posix::windows::stream::WindowsTcpDial::with_buffers(buffers),
         )
         .counted_by::<wz_capi_coop::LinkCount>()
         .closed()
@@ -1167,28 +1167,36 @@ mod tests {
         );
     }
 
-    /// A document that states a link kind's key this engine does not act on is refused by the key,
-    /// where the same peer without it opens (the CONTROL). Turned red by an open that reads the key
-    /// and leaves it undone (`refuse_unmapped` handed another engine's carriage, or `resolve`
-    /// leaving the key out of `ignored`).
+    /// A document that states a key this engine does not act on is refused by the key, where the
+    /// same peer without it opens (the CONTROL); a `tcp/` link's socket buffers, which the engine
+    /// gives the sockets of its dial and its listener, open as the peer without them does. Turned
+    /// red by an open that reads a key and leaves it undone (`refuse_unmapped` handed another
+    /// engine's carriage, or `resolve` leaving the key out of `ignored`), or by the engine
+    /// refusing the buffers it gives.
     #[test]
-    fn a_link_kinds_key_the_engine_does_not_act_on_refuses_the_open() {
+    fn a_key_the_engine_does_not_act_on_refuses_the_open_and_a_socket_buffer_opens() {
         let opened = crate::open(peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), ""))
             .wait()
             .expect("CONTROL: the peer opens");
         drop(opened);
+        let mut buffered = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
+        buffered
+            .insert_json5("transport/link/tcp/so_rcvbuf", "65536")
+            .expect("a key zenoh reads");
+        let opened = crate::open(buffered)
+            .wait()
+            .expect("a socket buffer the engine gives opens");
+        drop(opened);
+        const NOT_ACTED_ON: &str = "routing/interests/timeout";
         let mut config = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
         config
-            .insert_json5("transport/link/tcp/so_rcvbuf", "4096")
+            .insert_json5(NOT_ACTED_ON, "5000")
             .expect("a key zenoh reads");
         let refused = crate::open(config)
             .wait()
             .err()
             .expect("a key the engine does not act on refuses the open");
-        assert!(
-            refused.to_string().contains("transport/link/tcp/so_rcvbuf"),
-            "{refused}"
-        );
+        assert!(refused.to_string().contains(NOT_ACTED_ON), "{refused}");
     }
 
     /// The ids `session` sees as peers, once it sees one or after five seconds.

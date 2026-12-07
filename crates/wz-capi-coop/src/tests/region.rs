@@ -214,7 +214,7 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
             .expect("the engine's places lay out"),
     ));
     let engine = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         || super::config(&router),

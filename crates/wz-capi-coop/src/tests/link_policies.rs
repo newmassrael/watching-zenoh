@@ -109,7 +109,7 @@ impl SessionLinks<LinkCount> for Told {
 fn told_under(policy: SessionPolicy) -> Heard {
     let heard = Arc::new(Mutex::new(Heard::default()));
     let links = Told {
-        inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        inner: host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         heard: heard.clone(),
     };
     let refused = CoopEngine::<_, _>::open_with_policy(
