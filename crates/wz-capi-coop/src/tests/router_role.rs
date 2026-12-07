@@ -3459,16 +3459,23 @@ mod node_shared_key_ids {
         });
     }
 
+    /// A node of role peer under `form` with the dictionary, and B and C, clients under `shared`
+    /// with it, dialling the node, once it holds both faces.
+    fn node_with_b_and_c(sim: &Sim, form: KeyWireForm) -> [HandedSession; 3] {
+        let (node, node_at) = peer_node_under(sim, form, true, Vec::new());
+        let b = shared_client(sim, 3, 0xb2, &node_at);
+        let c = shared_client(sim, 4, 0xc3, &node_at);
+        sim.turns_until("the node to hold B and C", || node.faces_up() == 2);
+        [node, b, c]
+    }
+
     /// What C, a client under `shared` with the dictionary, heard through a node under `form`
     /// with the dictionary: B's put on `lab/rig/alpha`, the node's own on `lab/rig/gamma` and
     /// B's on `lab/mark`, each put whole by its session and named on each link as that link's
     /// form says. Sorted, since the node's own put and B's reach C on two paths.
     fn heard_through_a_node_under(seed: u64, form: KeyWireForm) -> Vec<Vec<u8>> {
         let sim = Sim::new(seed);
-        let (node, node_at) = peer_node_under(&sim, form, true, Vec::new());
-        let b = shared_client(&sim, 3, 0xb2, &node_at);
-        let c = shared_client(&sim, 4, 0xc3, &node_at);
-        sim.turns_until("the node to hold B and C", || node.faces_up() == 2);
+        let [node, b, c] = node_with_b_and_c(&sim, form);
         let at_c = hearing(&c, "lab/**");
         sim.turns_to_rest();
         put(&b, "lab/rig/alpha", b"alpha");
@@ -3504,6 +3511,176 @@ mod node_shared_key_ids {
             assert_eq!(
                 heard_through_a_node_under(seed, KeyWireForm::Declared),
                 [b"alpha".to_vec(), b"gamma".to_vec(), b"mark".to_vec()],
+            );
+        });
+    }
+
+    /// The key and payload of each reply C's get on `lab/rig/alpha` was handed through a node
+    /// under `form`, once it ended, sorted: B and the node each answer on `lab/rig/**` under
+    /// the asked key. C names the query by the dictionary's id; under `shared` the node asks B
+    /// by it too, and B's reply mirrors it.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn answered_through_a_node_under(seed: u64, form: KeyWireForm) -> Vec<(String, Vec<u8>)> {
+        use wz_capi_port::ReplyCallback;
+        use wz_session_core::query_mode::ConsolidationMode;
+        use wz_session_core::query_options::QueryOptions;
+        use wz_session_core::query_sink::AnswerParts;
+        use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+
+        fn answering(session: &HandedSession, name: &'static str) {
+            session
+                .declare_entity_on_wire(
+                    "lab/rig/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Queryable {
+                        complete: false,
+                        history: false,
+                        allowed_origin: Locality::Any,
+                        sink: crate::tests::answering(session.holder(), move |_query, out| {
+                            out.send(AnswerParts::keyed("lab/rig/alpha", name.as_bytes()))
+                                .expect("a reply under the query's key");
+                        }),
+                    },
+                )
+                .expect("the session declares the queryable");
+        }
+
+        struct End(Arc<Mutex<bool>>);
+        impl Drop for End {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() = true;
+            }
+        }
+        let sim = Sim::new(seed);
+        let [node, b, c] = node_with_b_and_c(&sim, form);
+        answering(&b, "b");
+        answering(&node, "node");
+        // The router holds both queryables before C asks.
+        sim.turns_to_rest();
+        let replies = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
+        let ended = Arc::new(Mutex::new(false));
+        let end = End(ended.clone());
+        let into = replies.clone();
+        c.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "lab/rig/alpha",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(
+                    &QueryOptions::get()
+                        .with_timeout_ms(60_000)
+                        .with_consolidation(ConsolidationMode::None),
+                ),
+            },
+            None,
+            ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                let _held = &end;
+                if reply.kind == ReplyKind::Put {
+                    into.lock()
+                        .unwrap()
+                        .push((reply.keyexpr.to_owned(), reply.payload.to_vec()));
+                }
+            }),
+        )
+        .expect("C asks a get");
+        sim.turns_until("C's get to end", || *ended.lock().unwrap());
+        let mut replies = replies.lock().unwrap().clone();
+        replies.sort();
+        replies
+    }
+
+    /// A node under `shared` reads C's query by the dictionary's id, asks B by it, reads B's
+    /// reply that mirrors the id and relays it to C, which reads each reply under the asked key.
+    /// Turned red by a Request named so that B reads no key (`FaceKeyForm::name`: B is not
+    /// asked), a mirrored reply the node does not resolve by the dictionary (`key_spaces` on a
+    /// Response: C is handed the node's reply alone), or a reply named so that C reads no key
+    /// (`FaceRouter::mirror_reply`).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_get_through_a_node_under_shared_is_answered_under_the_asked_key() {
+        each_seed(|seed| {
+            assert_eq!(
+                answered_through_a_node_under(seed, KeyWireForm::Shared),
+                [
+                    ("lab/rig/alpha".to_owned(), b"b".to_vec()),
+                    ("lab/rig/alpha".to_owned(), b"node".to_vec()),
+                ],
+            );
+        });
+    }
+
+    /// The CONTROL of the test above: the same get through a node under `declared`, which asks
+    /// B and relays its reply whole.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_get_through_a_node_under_declared_is_answered_the_same() {
+        each_seed(|seed| {
+            assert_eq!(
+                answered_through_a_node_under(seed, KeyWireForm::Declared),
+                [
+                    ("lab/rig/alpha".to_owned(), b"b".to_vec()),
+                    ("lab/rig/alpha".to_owned(), b"node".to_vec()),
+                ],
+            );
+        });
+    }
+
+    /// What C's liveliness subscriber on `lab/rig/**` was told through a node under `form`, in
+    /// order: B's token on `lab/rig/alpha`, the node's own on `lab/rig/gamma`, then B's
+    /// retraction. C's subscriber and B's token are named by the dictionary on their links.
+    #[cfg(feature = "liveliness")]
+    fn told_through_a_node_under(seed: u64, form: KeyWireForm) -> Vec<String> {
+        use super::routed_tokens::{living, token, told};
+
+        let sim = Sim::new(seed);
+        let [node, b, c] = node_with_b_and_c(&sim, form);
+        let at_c = living(&c, "lab/rig/**", false);
+        // The router holds C's subscriber before any token.
+        sim.turns_to_rest();
+        let of_b = token(&b, "lab/rig/alpha");
+        sim.turns_until("C to be told B's token", || told(&at_c).len() == 1);
+        token(&node, "lab/rig/gamma");
+        sim.turns_until("C to be told the node's token", || told(&at_c).len() == 2);
+        assert_eq!(
+            b.undeclare_entity(of_b),
+            wz_capi_port::Retraction::Retracted
+        );
+        sim.turns_until("C to be told B's token went", || told(&at_c).len() == 3);
+        sim.turns_to_rest();
+        told(&at_c)
+    }
+
+    /// A node under `shared` reads B's token and C's liveliness subscriber by the dictionary,
+    /// and tells C each token and B's retraction under its key. Turned red by a declaration
+    /// named so that C reads no key (`FaceKeyForm::name` in `egress_through`), or an interest
+    /// or a token the node does not read by the dictionary (`key_spaces`): C is told nothing.
+    #[cfg(feature = "liveliness")]
+    #[test]
+    fn a_token_through_a_node_under_shared_is_told_under_its_key() {
+        each_seed(|seed| {
+            assert_eq!(
+                told_through_a_node_under(seed, KeyWireForm::Shared),
+                [
+                    "Put lab/rig/alpha",
+                    "Put lab/rig/gamma",
+                    "Delete lab/rig/alpha"
+                ],
+            );
+        });
+    }
+
+    /// The CONTROL of the test above: the same tokens through a node under `declared`.
+    #[cfg(feature = "liveliness")]
+    #[test]
+    fn a_token_through_a_node_under_declared_is_told_the_same() {
+        each_seed(|seed| {
+            assert_eq!(
+                told_through_a_node_under(seed, KeyWireForm::Declared),
+                [
+                    "Put lab/rig/alpha",
+                    "Put lab/rig/gamma",
+                    "Delete lab/rig/alpha"
+                ],
             );
         });
     }

@@ -1626,8 +1626,12 @@
 
 # A node that holds the dictionary (`shared-key-ids`) reads a peer's put named by its ids, on a
 # face it took and on one it dialled, and one without the dictionary routes none of them; a node
-# under `shared` routes puts to faces that read keys by the dictionary.
+# under `shared` routes puts, gets and their replies (`query`, `queryable`) and tokens
+# (`liveliness`) between faces that read keys by the dictionary.
 "wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6" = "wz-capi-coop|hook|tests::router_role::node_shared_key_ids::|"
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 liveliness" = ""
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 query" = ""
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 queryable" = ""
 "wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 router" = ""
 "wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 shared-key-ids" = ""
 
