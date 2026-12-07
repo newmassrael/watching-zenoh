@@ -120,6 +120,22 @@ pub struct CoopChoices {
     /// Whether the session's keep-alives are sent beside the read
     /// ([`CoopConfig::lease_beside_read`]): the ABI's contract, which no document states.
     pub lease_beside_read: Option<LeaseBesideRead>,
+    /// The node the session opens to, which the ABI's lookup found at the plan's endpoints
+    /// (`crate::scout::lookup`), in its sixteen-byte zid: every endpoint is dialled for it
+    /// ([`CoopConfig::dial_for`]), and a lost link is not dialled again, as zenoh's client does not
+    /// reconnect to a node it scouted. `None` for an open the ABI looked nothing up for.
+    pub found: Option<[u8; 16]>,
+}
+
+/// The scouting a session of `plan` looks its node up with: the plan's, for a client that states
+/// no endpoint to dial and scouts, as zenoh's client looks for its node
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `if listen || peers.is_empty() {`); `None` for
+/// every other open, which dials what it states. A build without `scout-survey` reads no such plan:
+/// its reader refuses a client with nothing to dial.
+pub fn lookup_of(plan: &OpenPlan) -> Option<&wz_open_plan::scouting_plan::ScoutingPlan> {
+    plan.scouting.as_ref().filter(|scouting| {
+        plan.role == WhatAmI::Client && plan.connect.is_empty() && scouting.scouts()
+    })
 }
 
 /// A plan made into what this engine opens: the session's config, the policies its machines run
@@ -187,6 +203,25 @@ impl PlannedOpen {
             .find_map(|endpoint| crate::endpoint_tails::uncarried_key(endpoint))
         {
             return Err(PlanNotOpened::EndpointKey(key));
+        }
+        // A session that opens to a node it looked up dials no endpoint again after a loss, as
+        // zenoh's client redials only the endpoints its config states
+        // (`zenoh/src/net/runtime/orchestrator.rs` @ `pub(super) fn closed_session(session: &RuntimeSession) {`).
+        let looked_up = choices.found.is_some() || lookup_of(&plan).is_some();
+        // A client that looks its node up behind its open opens alone where the build attaches
+        // the face its lookup finds (`crate::scout::scouted`).
+        #[cfg(feature = "scout-autoconnect")]
+        let looks_up = lookup_of(&plan).is_some();
+        #[cfg(not(feature = "scout-autoconnect"))]
+        let looks_up = false;
+        // Looking again after a loss attaches a face beside the dial role's, which a build
+        // without the autoconnect's faces cannot.
+        #[cfg(not(feature = "scout-autoconnect"))]
+        if looked_up && plan.session_policy.lookup_after_loss() {
+            return Err(PlanNotOpened::NotInBuild(UnsupportedCapability {
+                capability: "lookup-after-loss",
+                feature: "scout-autoconnect",
+            }));
         }
         let dial_set = dial_set(plan.role);
         let max_faces = faces_beside_dial_role(&plan, dial_set)?;
@@ -298,10 +333,12 @@ impl PlannedOpen {
             // A lost link's endpoints are dialled again from the re-dial schedule's first period,
             // each round after it grown by the connect schedule's rule, which zenoh's runtime
             // re-dials a lost peer by.
-            redial_ms: connect.redial.map(|schedule| schedule.period_init_ms),
-            // Every endpoint the plan states may answer as any node; a lookup that opens to the
-            // node it found states it (`crate::scout::lookup`).
-            dial_for: None,
+            redial_ms: connect
+                .redial
+                .filter(|_| !looked_up)
+                .map(|schedule| schedule.period_init_ms),
+            dial_for: choices.found,
+            looks_up,
             idle_wait_ms: choices.idle_wait_ms,
             listen: engine_texts(plan.listen),
             accept_pending,
@@ -526,6 +563,12 @@ fn faces_beside_dial_role(plan: &OpenPlan, dial_set: DialSet) -> Result<usize, P
             admitted
         });
     }
+    // A client that looks its node up holds the one face its lookup attaches, a single link as
+    // zenoh's client holds (`crate::scout::scouted`).
+    #[cfg(feature = "scout-autoconnect")]
+    if lookup_of(plan).is_some() {
+        return Ok(admitted_sessions(plan)?.min(1));
+    }
     #[cfg(feature = "listen")]
     if dial_set == DialSet::Every {
         let admitted = admitted_sessions(plan)?;
@@ -664,6 +707,7 @@ mod tests {
             liveliness_to_self: None,
             clock_moves: None,
             lease_beside_read: None,
+            found: None,
         }
     }
 
@@ -1096,6 +1140,83 @@ mod tests {
             retry_of(PhaseBudget::from_ms(-5)),
             OpenRetry::Endless,
             "every negative is upstream's unbounded"
+        );
+    }
+
+    /// An open to a node the ABI's lookup found dials each of its endpoints for that node and
+    /// dials none again after a loss, as zenoh's client does not reconnect to a node it scouted;
+    /// an open of the same plan that found nothing redials them (the CONTROL). Turned red by a
+    /// found node left off the config, or a redial kept for it.
+    #[test]
+    fn an_open_to_a_found_node_dials_for_it_and_redials_nothing() {
+        let node = [0xA7; 16];
+        let of = |found| {
+            let plan = plan(r#"{ mode: "client" }"#, Some("client"), ROUTER)
+                .expect("a document this engine reads");
+            PlannedOpen::of(plan, CoopChoices { found, ..choices() })
+                .expect("a plan this engine opens")
+                .config
+        };
+        let control = of(None);
+        assert!(
+            control.redial_ms.is_some(),
+            "CONTROL: a client redials its endpoints"
+        );
+        assert_eq!(control.dial_for, None);
+        let found = of(Some(node));
+        assert_eq!(found.dial_for, Some(node));
+        assert!(!found.looks_up, "its open is its endpoints'");
+        assert_eq!(
+            found.redial_ms, None,
+            "a lost link to a found node is not dialled again"
+        );
+    }
+
+    /// A client that states no endpoint and scouts looks its node up: its plan names the scouting
+    /// it looks with, its open redials nothing, and where the build attaches faces it holds the
+    /// one its lookup attaches and opens alone; one that states an endpoint looks nothing up. Under the
+    /// `lookup-after-loss` policy a build without the autoconnect's faces refuses the open by the
+    /// feature. Turned red by a client that states an endpoint read as looking, a lookup's open that
+    /// redials, or the policy opened in a build that cannot look again.
+    #[cfg(feature = "scout-survey")]
+    #[test]
+    fn a_client_that_states_no_endpoint_looks_its_node_up() {
+        let looking = |document: &str| {
+            plan(document, Some("client"), &[]).expect("a document this engine reads")
+        };
+        let plan_of = looking(r#"{ mode: "client" }"#);
+        assert!(lookup_of(&plan_of).is_some());
+        assert!(
+            lookup_of(&plan(r#"{ mode: "client" }"#, Some("client"), ROUTER).expect("read"))
+                .is_none(),
+            "a client that states where to go looks nothing up"
+        );
+        let open = PlannedOpen::of(plan_of, choices()).expect("a plan this engine opens");
+        assert_eq!(open.config.redial_ms, None);
+        assert!(open.config.endpoints.is_empty());
+        #[cfg(feature = "scout-autoconnect")]
+        assert_eq!(open.config.max_faces, 1, "the one face its lookup attaches");
+        assert_eq!(
+            open.config.looks_up,
+            cfg!(feature = "scout-autoconnect"),
+            "it opens alone where its lookup attaches the face it finds"
+        );
+        let again = PlannedOpen::of(
+            looking(r#"{ mode: "client", zext: { policies: { "lookup-after-loss": "on" } } }"#),
+            choices(),
+        );
+        #[cfg(feature = "scout-autoconnect")]
+        assert!(again.is_ok(), "a build that attaches faces looks again");
+        #[cfg(not(feature = "scout-autoconnect"))]
+        assert!(
+            matches!(
+                again,
+                Err(PlanNotOpened::NotInBuild(UnsupportedCapability {
+                    feature: "scout-autoconnect",
+                    ..
+                }))
+            ),
+            "a build that cannot look again refuses the policy by its feature"
         );
     }
 

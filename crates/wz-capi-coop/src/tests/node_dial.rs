@@ -108,6 +108,38 @@ fn a_link_is_dialled_for_the_sessions_node_or_its_endpoints_own() {
     }
 }
 
+/// A client whose node is looked up behind its open, stating nothing to dial, opens alone with no
+/// face up; one that is not fails its open, as zenoh's client fails an open that reaches no node
+/// (the CONTROL, read first). Turned red by a looked-up client refused at its open, or a client
+/// that states nothing opened without its lookup.
+#[cfg(feature = "listen")]
+#[test]
+fn a_client_whose_node_is_looked_up_opens_alone() {
+    let opened = |looks_up: bool| {
+        let sim = Sim::new(SEED);
+        sim.spend_idle_waits();
+        let config = CoopConfig {
+            endpoints: Vec::new(),
+            looks_up,
+            max_faces: 1,
+            redial_ms: None,
+            ..sim.config()
+        };
+        let policy = crate::engine::resolve_policy(&config);
+        SimEngine::open_with_policy(sim.links(), sim.clock(), sim.entropy(), config, policy)
+            .map(|engine| engine.faces_up())
+    };
+    assert!(
+        matches!(opened(false), Err(crate::OpenError::NoEndpoint)),
+        "CONTROL: a client with nothing to dial reaches no node"
+    );
+    assert_eq!(
+        opened(true).expect("a looked-up client opens alone"),
+        0,
+        "with no face up until its lookup attaches one"
+    );
+}
+
 /// A session that dials its endpoints for a node opens to that node, and one that dials them for
 /// another node than the one that answers there does not open: its link closes at the InitAck.
 /// Turned red by a session's node left off its dials (`OpenedAs::node` not read), or read for no

@@ -83,6 +83,7 @@ fn base_config() -> CoopConfig {
         open_timeout_ms: 5_000,
         redial_ms: None,
         dial_for: None,
+        looks_up: false,
         idle_wait_ms: 100,
         listen: Vec::new(),
         accept_pending: admitted_handshakes(&wz_session_core::limits::SessionLimits::defaults())

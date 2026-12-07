@@ -668,6 +668,13 @@ pub struct CoopConfig<E = Vec<String>> {
     /// opens to the node its scouting found states it (`crate::scout::lookup`); `None` for a
     /// session whose endpoints may answer as any node.
     pub dial_for: Option<[u8; 16]>,
+    /// Whether the session's node is looked up behind its open (`crate::scout::scouted`), as
+    /// zenoh's client finds the node it connects to when it states none
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `if listen || peers.is_empty() {`): a client that
+    /// states nothing to dial opens alone, and its lookup attaches a face to the node it finds,
+    /// which a build without faces beside the dial role's (`listen`) cannot, and so opens no such
+    /// session. `false` for a session whose open is its endpoints'.
+    pub looks_up: bool,
     /// The longest a read waits for its link to have something to read before it steps the
     /// session, in milliseconds; a read returns as soon as something is there. The wait is made
     /// with nothing of the session held, on a link whose network stack lets its owner wait
@@ -915,6 +922,7 @@ impl CoopConfig {
             open_timeout_ms,
             redial_ms,
             dial_for,
+            looks_up,
             idle_wait_ms,
             listen,
             accept_pending,
@@ -958,6 +966,7 @@ impl CoopConfig {
             open_timeout_ms,
             redial_ms,
             dial_for,
+            looks_up,
             idle_wait_ms,
             listen: Counted::of(listen.iter().map(String::as_str)),
             accept_pending,
@@ -10185,13 +10194,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's `listen-in-background` policy a peer or a router that states nothing to open
     /// starts, as zenoh's does (`zenoh/src/net/runtime/orchestrator.rs` @
     /// `async fn start_peer(&self) -> ZResult<()> {`); otherwise a session with nothing to
-    /// dial, listen on or join ends at its open, as zenoh-pico's does. A client never does:
-    /// zenoh's client fails an open that reaches no node.
+    /// dial, listen on or join ends at its open, as zenoh-pico's does. A client does only where
+    /// its node is looked up behind its open ([`CoopConfig::looks_up`]), the lookup failing the
+    /// open that finds no node: zenoh's client fails an open that reaches no node.
     pub(super) fn starts_alone(&self) -> bool {
+        if self.engine.transport.endpoints.dials() != 0 {
+            return false;
+        }
+        #[cfg(feature = "listen")]
+        if self.engine.config.looks_up {
+            return true;
+        }
         #[cfg(feature = "listen-in-background")]
         {
-            self.engine.transport.endpoints.dials() == 0
-                && self.engine.config.whatami != WhatAmI::Client
+            self.engine.config.whatami != WhatAmI::Client
                 && self.engine.policy.listen_in_background()
         }
         #[cfg(not(feature = "listen-in-background"))]
