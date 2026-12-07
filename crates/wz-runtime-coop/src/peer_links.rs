@@ -66,8 +66,8 @@ pub struct PeerLinks {
 #[cfg(feature = "reassembly")]
 impl PeerLinks {
     /// The extension of a session that holds up to `max_links` links to one peer, over a fresh key
-    /// drawn from the host's entropy. Refused when the host gives none, as upstream's manager is
-    /// not built then.
+    /// drawn from the host's entropy. Refused when the host gives none, as upstream builds no
+    /// manager then.
     pub fn new(max_links: MaxLinks) -> Result<Self, AuthError> {
         Ok(Self {
             key: generate_keypair(KEY_SIZE)?,

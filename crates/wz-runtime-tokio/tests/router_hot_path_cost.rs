@@ -43,7 +43,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use wz_runtime_tokio::accept_loop::{FaceForwarder, FaceId};
-use wz_runtime_tokio::router_forward::RouterForwarder;
+use wz_runtime_tokio::router_forward::TokioRouter;
 use wz_runtime_tokio::routing_policy::Zid;
 use wz_runtime_tokio::session_glue::{
     BoxedLinkDriver, HostSink, IterationEvent, LinkSendOutcome, SessionLinkActions,
@@ -123,7 +123,7 @@ fn client_over(link: &Arc<CountingLink>, peer: Zid) -> Arc<SessionLinkActions> {
 
 /// `messages` as one frame face `face` received: each record lent where the frame lies, through
 /// the face's read, as the face's receive lends a frame's records.
-fn forward_frame(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessage>) {
+fn forward_frame(fwd: &TokioRouter, face: FaceId, messages: Vec<NetworkMessage>) {
     let batch: Vec<u8> = messages
         .iter()
         .flat_map(|message| {
@@ -175,7 +175,7 @@ struct Measured {
 /// message of each frame is built outside the counted span, so that what is counted is the router's
 /// forward and not the test's construction of its input.
 fn measure(case: &str, congestion: CongestionControl, subscribers: usize, n: usize) -> Measured {
-    let fwd = RouterForwarder::new(zid(0x01));
+    let fwd = TokioRouter::new(zid(0x01));
     let publisher_link = Arc::new(CountingLink {
         frames: AtomicUsize::new(0),
     });
