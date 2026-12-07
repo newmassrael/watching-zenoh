@@ -6039,3 +6039,12 @@ fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_lock
         cfg!(any(feature = "listen", feature = "group"))
     );
 }
+
+/// How many threads step the faces at once is asked of every build: a build whose read task makes
+/// no team that leads and follows or owns faces answers one. Turned red by a width answered for a
+/// team the build does not make.
+#[cfg(not(all(feature = "read-team", wz_leaders)))]
+#[test]
+fn a_build_without_a_read_team_steps_faces_on_one_thread() {
+    assert_eq!(crate::read_team_width(), 1);
+}

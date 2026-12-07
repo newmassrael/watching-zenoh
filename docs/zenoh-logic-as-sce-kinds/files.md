@@ -229,6 +229,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/replies.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/room_wait.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/router_role.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/runtime_variable.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/seat.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/state_places.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/told.rs` | S7 | |
@@ -1602,9 +1603,13 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh-ext/src/advanced_subscriber.rs` | S6 | |
 | `crates/wz-zenoh-ext/src/advanced_subscriber/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh-ext/src/lib.rs` | S6 | |
+| `crates/wz-zenoh-ext/src/publication_cache.rs` | S6 | |
 | `crates/wz-zenoh-ext/src/publisher_ext.rs` | S6 | |
+| `crates/wz-zenoh-ext/src/querying_subscriber.rs` | S6 | |
+| `crates/wz-zenoh-ext/src/querying_subscriber/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh-ext/src/serialization.rs` | S6 | |
 | `crates/wz-zenoh-ext/src/serialization/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh-ext/src/session_ext.rs` | S6 | |
 | `crates/wz-zenoh-ext/src/subscriber_ext.rs` | S6 | |
 | `crates/wz-zenoh-keyexpr/src/key_expr/borrowed.rs` | S6 | |
 | `crates/wz-zenoh-keyexpr/src/key_expr/canon.rs` | S6 | |
