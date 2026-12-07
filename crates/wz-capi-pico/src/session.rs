@@ -59,11 +59,11 @@ use crate::prelude::*;
 // The read-task doors' refusals, which only the multi-threaded arm has.
 #[cfg(feature = "multi-thread")]
 use crate::result::Z_EINVAL;
+#[cfg(feature = "multi-thread")]
+use crate::result::Z_ERR_SYSTEM_GENERIC;
 use crate::result::{
     ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_OK,
 };
-#[cfg(feature = "multi-thread")]
-use crate::sync::Z_ERR_SYSTEM_GENERIC;
 use wz_capi_port::BatchStep;
 #[cfg(feature = "multi-thread")]
 use wz_capi_port::ReadTaskStartRefused;

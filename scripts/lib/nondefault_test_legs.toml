@@ -1047,6 +1047,14 @@
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 open-plan" = ""
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 timestamping" = ""
 
+# A node that states the `govern-multicast` policy on beside a group is refused by the policy's
+# name, which only a build with the router, the reader and group governance reaches.
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729" = "wz-capi-coop|hook|open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them|"
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729 access-acl-multicast" = ""
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729 listen" = ""
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729 open-plan" = ""
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729 router" = ""
+
 # A node's plan that states a namespace (`routing-namespace`) or an aggregation of its
 # declarations opens a node that keeps it.
 "wz-capi-coop:open_plan::tests::a_nodes_plan_:f4865bfd" = "wz-capi-coop|hook|open_plan::tests::a_nodes_plan_|"
@@ -1502,6 +1510,23 @@
 "wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 query" = ""
 "wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 queryable" = ""
 "wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 transport-stats" = ""
+
+# A group beside a traffic policy in a build that cannot govern it: the policy leaves it alone
+# and the open says so.
+"wz-capi-coop:tests::group_rules:::8eb0dba0" = "wz-capi-coop|hook|tests::group_rules::|"
+"wz-capi-coop:tests::group_rules:::8eb0dba0 app-transport" = ""
+"wz-capi-coop:tests::group_rules:::8eb0dba0 group" = ""
+"wz-capi-coop:tests::group_rules:::8eb0dba0 interceptors" = ""
+
+# A group governed by the session's traffic policy, in both directions, with the rate, overwrite
+# and query kinds the rules judge on it.
+"wz-capi-coop:tests::group_rules:::9822528a" = "wz-capi-coop|hook|tests::group_rules::|"
+"wz-capi-coop:tests::group_rules:::9822528a access-acl-multicast" = ""
+"wz-capi-coop:tests::group_rules:::9822528a access-downsampling" = ""
+"wz-capi-coop:tests::group_rules:::9822528a access-qos-overwrite" = ""
+"wz-capi-coop:tests::group_rules:::9822528a app-transport" = ""
+"wz-capi-coop:tests::group_rules:::9822528a query" = ""
+"wz-capi-coop:tests::group_rules:::9822528a queryable" = ""
 
 # Two sessions over the host's QUIC connections (`tests::host_quic`): over a link of datagrams
 # alone (`quic-datagram`, `rel=0`) puts cross both ways, one in fragments, and over the
@@ -2455,9 +2480,16 @@
 "wz-capi-pico:--test=no_heap_after_open:50997a15" = "wz-capi-pico|lane|--test=no_heap_after_open|"
 "wz-capi-pico:--test=no_heap_after_open:50997a15 app-transport" = ""
 "wz-capi-pico:--test=object_pool_doors:a031b592" = "wz-capi-pico|hook|--test=object_pool_doors|"
+"wz-capi-pico:--test=object_pool_doors:a031b592 config-limits" = ""
 "wz-capi-pico:--test=object_pool_doors:a031b592 object-pool" = ""
 "wz-capi-pico:--test=object_pool_doors:d3759313" = "wz-capi-pico|hook|--test=object_pool_doors|"
+"wz-capi-pico:--test=object_pool_doors:d3759313 config-limits" = ""
 "wz-capi-pico:--test=object_pool_doors:d3759313 object-pool-region" = ""
+
+# The pools of a build that does not read the limits key: an open asks the build's held values
+# and is refused by pools reserved below them (`object_pool_unread_limits`).
+"wz-capi-pico:--test=object_pool_unread_limits:a031b592" = "wz-capi-pico|hook|--test=object_pool_unread_limits|"
+"wz-capi-pico:--test=object_pool_unread_limits:a031b592 object-pool" = ""
 
 # The four instruments of the observation plane together, and the links between them: the
 # clock's time on an event, a supervision expiry written as an event, the ring's loss count in
@@ -5203,6 +5235,7 @@
 # that carries them all, beside the default build, whose capability policies admit `off` alone.
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3" = "wz-session-core|hook|policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it|"
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-accept-pending-close" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-access-acl-multicast" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-miss-self-retract" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-node-clock" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-source-retention" = ""

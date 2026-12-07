@@ -1097,7 +1097,7 @@ transport-multilink = ["wz-runtime-coop/transport-multilink"]
 # rules before it is handed out, and one they refuse is handed nowhere; each message a link sends
 # is judged by its egress rules, and one they refuse is sent nowhere (`wz-router-core`'s chain over
 # the policy engine). A group's member is judged by no rule, as upstream governs no multicast
-# transport. The open plan reads the document's policy into the config, and refuses a kind this
+# transport, unless the session governs its groups (`access-acl-multicast`). The open plan reads the document's policy into the config, and refuses a kind this
 # build does not run. Off, the config's field holds no value, and a plan that states a policy is
 # refused. A rule narrowed by `interfaces` reads the NICs each link keeps from its making
 # (`link-interfaces`); a link whose stack cannot name them still matches it.
@@ -1107,6 +1107,18 @@ interceptors = [
     "wz-router-core/access-acl",
     "wz-open-plan?/interceptors",
     "wz-open-plan?/access-acl",
+]
+# The traffic policy held to the session's multicast groups too, when its `govern-multicast`
+# policy is on (`wz-session-core`'s `carries-access-acl-multicast`): a member's record is judged by
+# the ingress rules, and what the session sends to a group by the egress rules, with the link the
+# group runs over as the subject. Upstream installs no interceptor on a multicast transport, so
+# this is wz beyond it, and the policy is off unless a session states it. Off, the policy has only
+# `off` and a group is judged by no rule.
+access-acl-multicast = [
+    "interceptors",
+    "group",
+    "wz-router-core/access-acl-multicast",
+    "wz-session-core/carries-access-acl-multicast",
 ]
 # The rate limits of the traffic policy (zenoh's `downsampling`): each face's link runs the
 # ingress rules' limits with instants of its own, and each link the egress rules' in its gate, as
@@ -1238,8 +1250,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The tests run the engine against a router stand-in over the host's UDP sockets: a session that
 # accepts, which the engine itself never is, and holds a queryable a get asks. Its `ws/` and
 # `unixsock-stream/` links are composed beside the host's as an ABI composes them
-# (`tests::host_ws`, `tests::host_unixsock`).
-wz-runtime-posix = { path = "../wz-runtime-posix", features = ["ws", "unixsock-stream"] }
+# (`tests::host_ws`, `tests::host_unixsock`). On Windows a read team's owners wait on ports of their
+# own (`owner-ports`), as the presets with `read-team` build them.
+wz-runtime-posix = { path = "../wz-runtime-posix", features = ["ws", "unixsock-stream", "owner-ports"] }
 # The session's node clock is an HLC in a test build, so a test of the clock the open builds
 # reads its stamps.
 wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-hlc"] }

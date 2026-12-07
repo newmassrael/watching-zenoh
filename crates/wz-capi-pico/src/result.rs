@@ -202,6 +202,19 @@ pub const Z_ERR_FAILED_TO_SPAWN_TASK: ZResult = -121;
 /// `z_result_t _z_undeclare_subscriber(_z_subscriber_t *sub) {`).
 pub const Z_ERR_ENTITY_UNKNOWN: ZResult = -110;
 
+/// The system refused. Matches pico `_Z_ERR_SYSTEM_GENERIC` (`utils/result.h:84`), what
+/// `_Z_CHECK_SYS_ERR` returns for any non-zero `pthread_*` result, and what a config file the
+/// system would not read answers. Reproduced exactly rather than collapsed onto
+/// [`Z_ERR_GENERIC`]: a caller distinguishing "the system refused" from "zenoh refused" reads this
+/// code, and pico's own value is the only one that answers correctly. A code of every build, as
+/// the calls that answer it are not all of the multi-threaded arm.
+pub const Z_ERR_SYSTEM_GENERIC: ZResult = -80;
+
+/// A wait reached its deadline. Matches pico `Z_ETIMEDOUT` (`utils/result.h:96`): the one
+/// non-generic outcome `z_condvar_wait_until` reports, and the reason it exists as a distinct
+/// export from `z_condvar_wait`.
+pub const Z_ETIMEDOUT: ZResult = -71;
+
 // The library's own codes. They lie in -64 to -9: zenoh-pico's result codes run from -128 to -65
 // (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_NOT_READY = -65,`), and -8 to
 // -1 are its key expression canon statuses, which `z_keyexpr_is_canon` and the canonizing doors

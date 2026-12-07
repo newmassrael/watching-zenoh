@@ -70,13 +70,6 @@ use crate::api::{
     Id,
 };
 
-// The host this build runs on: one name for the two hosts' modules, which the lint of module
-// names holds apart even where their `cfg`s are disjoint.
-#[cfg(not(windows))]
-use posix_host as host;
-#[cfg(windows)]
-use windows_host as host;
-
 /// The cooperative engine as this ABI reads a plan for it: [`CoopBuild`]'s carriage, with links
 /// that read the certificate material where each is made, from what the plan kept unread
 /// (`links::made`), where the build has a `tls/` or a `quic/` link.
@@ -91,24 +84,25 @@ impl EngineBuild for ZenohCoop {
 
 /// What the host gives the engine: its sockets as the session's links, `tcp/` ones and, where the
 /// build carries them (`transport_udp`), `udp/` ones; the clock that times them; and the random
-/// source a zid is minted from.
-#[cfg(not(windows))]
-mod posix_host {
+/// source a zid is minted from. They are `wz-runtime-posix`'s by the names it gives them on either
+/// host (`wz_runtime_posix::host`): a POSIX host's sockets, clock and kernel random source, or
+/// Winsock's, the performance counter and the system's generator.
+mod host {
     use wz_capi_coop::ComposedLinks;
 
     #[cfg(feature = "transport_udp")]
-    type Made = wz_runtime_posix::links::PosixLinks;
+    type Made = wz_runtime_posix::host::Links;
     #[cfg(not(feature = "transport_udp"))]
-    type Made = wz_runtime_posix::links::PosixStreamLinks;
+    type Made = wz_runtime_posix::host::StreamLinks;
     /// [`Made`], counted as the engine's sessions count the parts of a link.
     #[cfg(feature = "transport_udp")]
-    pub(super) type Counted = wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount>;
+    pub(super) type Counted = wz_runtime_posix::host::Links<wz_capi_coop::LinkCount>;
     #[cfg(not(feature = "transport_udp"))]
-    pub(super) type Counted = wz_runtime_posix::links::PosixStreamLinks<wz_capi_coop::LinkCount>;
+    pub(super) type Counted = wz_runtime_posix::host::StreamLinks<wz_capi_coop::LinkCount>;
     pub(super) type Links = <super::group::Joined as ComposedLinks>::Closed;
-    pub(super) type Clock = wz_runtime_posix::PosixClock;
+    pub(super) type Clock = wz_runtime_posix::host::Clock;
     /// The host's datagram socket a scout asks and listens on, and a group is joined on.
-    pub(super) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
+    pub(super) type Multicast = wz_runtime_posix::host::UdpSocket;
 
     /// Links bound on every IPv4 interface of the host, joining the session's groups under
     /// `policy`, each `tcp/` socket given `layer` where its endpoint states no buffer; a dial to
@@ -119,7 +113,7 @@ mod posix_host {
     ) -> Links {
         let counted = Made::new(
             core::net::Ipv4Addr::UNSPECIFIED,
-            wz_runtime_posix::stream::PosixTcpDial::of_layer(layer),
+            wz_runtime_posix::host::TcpDial::of_layer(layer),
         )
         .counted_by::<wz_capi_coop::LinkCount>();
         super::group::joined(counted, policy)
@@ -128,56 +122,11 @@ mod posix_host {
     }
 
     pub(super) fn clock() -> Clock {
-        wz_runtime_posix::PosixClock
+        wz_runtime_posix::host::Clock
     }
 
-    pub(super) fn entropy() -> wz_runtime_posix::PosixEntropy {
-        wz_runtime_posix::PosixEntropy
-    }
-}
-
-/// The host's half on Windows, as `posix_host` is on a POSIX host: Winsock's sockets, the
-/// performance counter and the system's generator.
-#[cfg(windows)]
-mod windows_host {
-    use wz_capi_coop::ComposedLinks;
-
-    #[cfg(feature = "transport_udp")]
-    type Made = wz_runtime_posix::windows::links::WindowsLinks;
-    #[cfg(not(feature = "transport_udp"))]
-    type Made = wz_runtime_posix::windows::links::WindowsStreamLinks;
-    #[cfg(feature = "transport_udp")]
-    pub(super) type Counted =
-        wz_runtime_posix::windows::links::WindowsLinks<wz_capi_coop::LinkCount>;
-    #[cfg(not(feature = "transport_udp"))]
-    pub(super) type Counted =
-        wz_runtime_posix::windows::links::WindowsStreamLinks<wz_capi_coop::LinkCount>;
-    pub(super) type Links = <super::group::Joined as ComposedLinks>::Closed;
-    pub(super) type Clock = wz_runtime_posix::windows::WindowsClock;
-    /// The host's datagram socket a scout asks and listens on, and a group is joined on.
-    pub(super) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
-
-    /// See the POSIX host's.
-    pub(super) fn links(
-        policy: &wz_session_core::policy::SessionPolicy,
-        layer: wz_session_core::locator_grammar::StreamBuffers,
-    ) -> Links {
-        let counted = Made::new(
-            core::net::Ipv4Addr::UNSPECIFIED,
-            wz_runtime_posix::windows::stream::WindowsTcpDial::of_layer(layer),
-        )
-        .counted_by::<wz_capi_coop::LinkCount>();
-        super::group::joined(counted, policy)
-            .closed()
-            .waited_by_owner()
-    }
-
-    pub(super) fn clock() -> Clock {
-        wz_runtime_posix::windows::WindowsClock
-    }
-
-    pub(super) fn entropy() -> wz_runtime_posix::windows::WindowsEntropy {
-        wz_runtime_posix::windows::WindowsEntropy
+    pub(super) fn entropy() -> wz_runtime_posix::host::Entropy {
+        wz_runtime_posix::host::Entropy
     }
 }
 
@@ -1894,7 +1843,7 @@ mod tests {
     /// endpoint's own `#config` is laid over them key by key, each read back from the kernel
     /// against a socket set to the same size directly; a peer that states none keeps the kernel's
     /// own (the CONTROL). Turned red by the host's dial made without the plan's layer
-    /// (`PosixTcpDial::DEFAULT` in `posix_host::links`), or by the layer laid over the endpoint.
+    /// (`TcpDial::DEFAULT` in `host::links`), or by the layer laid over the endpoint.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_listeners_socket_takes_the_documents_buffers_under_its_endpoints() {

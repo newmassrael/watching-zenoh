@@ -41,7 +41,7 @@ use wz_runtime_coop::session_runtime::new_session_in_slot;
 use wz_runtime_coop::{ClockSource, CoopRuntime, CoopTime, RuntimeCell};
 use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
+use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome, TxLent, TxSlot, TxSlotGrant};
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
@@ -134,18 +134,18 @@ impl BoxedLinkDriver for Nowhere {
 
     fn close_blocking(&self) {}
 
-    fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+    fn tx_lend(&self, _want: usize, _priority: Priority) -> Option<TxLent> {
         if self.lent.replace(true) {
             return None;
         }
-        Some(TxSlotGrant {
-            slot: TxSlot(0),
-            headroom: 0,
+        Some(TxLent {
+            grant: TxSlotGrant {
+                slot: TxSlot(0),
+                headroom: 0,
+            },
+            base: self.slot.get().cast::<u8>(),
+            len: TX_SLOT_BYTES,
         })
-    }
-
-    fn tx_slot_storage(&self, _slot: TxSlot) -> (*mut u8, usize) {
-        (self.slot.get().cast::<u8>(), TX_SLOT_BYTES)
     }
 
     fn tx_slot_send(

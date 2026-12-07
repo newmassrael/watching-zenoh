@@ -2007,7 +2007,7 @@ where
         // which is how an operator comes to believe a group is covered by an ACL it is outside,
         // so this says it, once per install, and names the way to change it.
         #[cfg(feature = "access-acl-multicast")]
-        let govern_multicast = config.govern_multicast;
+        let govern_multicast = self.policy.govern_multicast();
         #[cfg(not(feature = "access-acl-multicast"))]
         let govern_multicast = false;
         if let Some(notice) = crate::interceptor::group_policy_notice(
@@ -2017,12 +2017,13 @@ where
         ) {
             log::warn!("{notice}");
         }
-        // A GROUP session is governed only when the host asked for it. Upstream installs no
-        // interceptor on a multicast transport, so a config written for the node's unicast
-        // sessions must leave a group's traffic alone unless it says otherwise; an inert config
-        // here keeps both chains empty, which is the fast path and the flag staying false.
+        // A GROUP session is governed only where its `govern-multicast` policy is on. Upstream
+        // installs no interceptor on a multicast transport, so a config written for the node's
+        // unicast sessions must leave a group's traffic alone unless the policy says otherwise; an
+        // inert config here keeps both chains empty, which is the fast path and the flag staying
+        // false.
         #[cfg(feature = "access-acl-multicast")]
-        let config = if Tp::acl_group_link(&self.transport).is_some() && !config.govern_multicast {
+        let config = if Tp::acl_group_link(&self.transport).is_some() && !govern_multicast {
             crate::interceptor::InterceptorConfig::default()
         } else {
             config

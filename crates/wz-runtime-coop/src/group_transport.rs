@@ -23,7 +23,7 @@
 //! performs its `open_multicast_link` and `release_multicast_link` duties, so a
 //! transport is the session's link only between the two.
 
-use core::net::{Ipv4Addr, SocketAddr};
+use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 // A buffer a session lends exists only where the crate carries sessions.
 #[cfg(feature = "session-unicast")]
@@ -214,6 +214,32 @@ pub trait GroupTransport {
     fn group_addr(&self) -> Option<SocketAddr> {
         None
     }
+
+    /// Name to `each` the NICs that hold `address`, as the stack the group's sockets live in
+    /// knows them, and answer whether the stack could say: asked once per join, for the subject
+    /// the group is judged as where its `#iface=` names its NIC by an address
+    /// ([`group_subject`]). A stack that answers `true` and names none says no NIC holds the
+    /// address; `false`, the provided answer, leaves it undetermined, which a rule narrowed by
+    /// `interfaces` reads as matching. A transport over another names that one's answer.
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        let _ = (address, each);
+        false
+    }
+}
+
+/// The subject a group joined over `transport` is judged as by a traffic policy: a link of
+/// `kind` on `iface`, its locator's `#iface=` (`LinkSubject::group`), an address there resolved
+/// to the NICs the transport's stack names for it, each once, and undetermined where the stack
+/// cannot say.
+#[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
+pub fn group_subject<T: GroupTransport + ?Sized>(
+    transport: &T,
+    kind: wz_session_core::link::LinkKind,
+    iface: Option<&str>,
+) -> wz_session_core::link::LinkSubject {
+    wz_session_core::link::LinkSubject::group(kind, iface, |address| {
+        crate::erased_socket::interface_names(|each| transport.interfaces_of(address, each))
+    })
 }
 
 /// A group's transport whose half that receives can be taken out of it, of a type the transport
@@ -734,6 +760,10 @@ impl<T: GroupTransport + ?Sized> GroupTransport for alloc::boxed::Box<T> {
     fn group_addr(&self) -> Option<SocketAddr> {
         (**self).group_addr()
     }
+
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        (**self).interfaces_of(address, each)
+    }
 }
 
 /// The transport of a stack that joins no group (`SessionLinks::Group`): no value of it can be
@@ -864,6 +894,10 @@ impl<A: GroupTransport, B: GroupTransport> GroupTransport for EitherGroup<A, B> 
 
     fn group_addr(&self) -> Option<SocketAddr> {
         on_group!(self, group => group.group_addr())
+    }
+
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        on_group!(self, group => group.interfaces_of(address, each))
     }
 }
 
@@ -1609,6 +1643,136 @@ mod tests {
                 alloc::boxed::Box::new(Addressed(at));
             assert_eq!(addr_of(&boxed), Some(at), "boxed");
         }
+    }
+
+    /// A transport whose stack names `eth0`, `eth1` and `eth0` again for 192.0.2.7 and says no
+    /// NIC holds any other address.
+    #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
+    struct Nics;
+
+    #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
+    impl GroupTransport for Nics {
+        fn open(&mut self) -> bool {
+            true
+        }
+
+        fn close(&mut self) {}
+
+        fn service(&self) {}
+
+        fn carrier_up(&self) -> bool {
+            true
+        }
+
+        fn send_to_group(&mut self, _datagram: &[u8]) {}
+
+        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+            false
+        }
+
+        fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+            if address == IpAddr::from([192, 0, 2, 7]) {
+                each("eth0");
+                each("eth1");
+                each("eth0");
+            }
+            true
+        }
+    }
+
+    /// The NICs a subject names, as a rule reads them.
+    #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
+    fn nics(subject: &wz_session_core::link::LinkSubject) -> Option<alloc::vec::Vec<&str>> {
+        subject
+            .interfaces
+            .as_ref()
+            .map(|names| names.iter().map(alloc::string::String::as_str).collect())
+    }
+
+    /// A group joined on a NIC named by its name is a UDP link on that NIC as written, whatever
+    /// the stack names for addresses. Turned red by a name read as an address, or a kind left
+    /// unstated.
+    #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
+    #[test]
+    fn a_group_joined_on_a_named_nic_is_judged_on_that_nic() {
+        use wz_session_core::link::LinkKind;
+        let subject = group_subject(&Nics, LinkKind::Udp, Some("lo"));
+        assert_eq!(subject.kind, Some(LinkKind::Udp));
+        assert_eq!(nics(&subject), Some(alloc::vec!["lo"]));
+    }
+
+    /// A group joined on a NIC named by an address is on the NICs the transport's stack names for
+    /// it, each once, through each holder that wraps the transport; an address no NIC holds is on
+    /// none, which is a definite answer. Turned red by a holder that leaves the call to the
+    /// provided answer (`EitherGroup`, `Box`), or by a NIC kept once per entry of the stack's
+    /// list.
+    #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
+    #[test]
+    fn a_group_joined_on_an_address_is_judged_on_the_nics_that_hold_it() {
+        use wz_session_core::link::LinkKind;
+        let held = Some(alloc::vec!["eth0", "eth1"]);
+        let at = Some("192.0.2.7");
+        assert_eq!(nics(&group_subject(&Nics, LinkKind::Udp, at)), held);
+        assert_eq!(
+            nics(&group_subject(
+                &EitherGroup::<Nics, Socket>::Left(Nics),
+                LinkKind::Udp,
+                at
+            )),
+            held
+        );
+        assert_eq!(
+            nics(&group_subject(
+                &EitherGroup::<Socket, Nics>::Right(Nics),
+                LinkKind::Udp,
+                at
+            )),
+            held
+        );
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        {
+            let boxed: alloc::boxed::Box<dyn GroupTransport> = alloc::boxed::Box::new(Nics);
+            assert_eq!(
+                nics(&group_subject(&boxed, LinkKind::Udp, at)),
+                held,
+                "boxed"
+            );
+        }
+        assert_eq!(
+            nics(&group_subject(&Nics, LinkKind::Udp, Some("192.0.2.8"))),
+            Some(alloc::vec![]),
+            "an address no NIC holds"
+        );
+    }
+
+    /// A group joined with no `#iface=` is on the NIC the kernel's route picks, which nothing here
+    /// reads: undetermined, not none. Turned red by an empty set in its place, which a rule
+    /// narrowed by `interfaces` would read as no NIC.
+    #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
+    #[test]
+    fn a_group_joined_without_an_iface_is_on_an_undetermined_nic() {
+        use wz_session_core::link::LinkKind;
+        let subject = group_subject(&Nics, LinkKind::Udp, None);
+        assert_eq!(subject.kind, Some(LinkKind::Udp));
+        assert_eq!(nics(&subject), None);
+    }
+
+    /// A transport whose stack cannot say which NICs hold an address leaves a group joined on that
+    /// address undetermined, as the CONTROL, a stack that answers, does not. Turned red by an
+    /// unanswered ask read as an answer of none.
+    #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
+    #[test]
+    fn a_transport_that_cannot_answer_leaves_an_address_undetermined() {
+        use wz_session_core::link::LinkKind;
+        let at = Some("192.0.2.7");
+        assert_eq!(
+            nics(&group_subject(&Socket::default(), LinkKind::Udp, at)),
+            None
+        );
+        assert!(
+            nics(&group_subject(&Nics, LinkKind::Udp, at)).is_some(),
+            "the CONTROL"
+        );
     }
 
     /// A receive half handed out boxed answers every read as the half it boxes, those the trait

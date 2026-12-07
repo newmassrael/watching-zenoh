@@ -67,7 +67,15 @@
 //! (`hello_advances_window`).
 
 #[cfg(feature = "scout-rx-verdicts")]
-use crate::scouting_message::{parse_scouting, ScoutingFrame};
+use crate::session_zid::SessionZid;
+#[cfg(feature = "scout-rx-verdicts")]
+use sce_forge_runtime::codec::SceCursor;
+#[cfg(feature = "scout-rx-verdicts")]
+use wz_codecs::scouting_hello::ScoutingHelloView;
+#[cfg(feature = "scout-rx-verdicts")]
+use wz_codecs::scouting_scout::ScoutingScoutView;
+#[cfg(feature = "scout-rx-verdicts")]
+use wz_codecs::wire_const;
 
 /// Why a datagram observed during a scouting window advanced nothing.
 ///
@@ -168,29 +176,54 @@ pub fn hello_advances_window(exit_on_first: bool, locator_count: usize) -> bool 
 /// locator-less Hello only ever REACHES here from the arm that declines it.
 #[cfg(feature = "scout-rx-verdicts")]
 pub fn classify_ignored_scout_rx(zid: &[u8], datagram: &[u8]) -> ScoutRxIgnored {
-    match parse_scouting(datagram) {
-        Err(_) => ScoutRxIgnored::Undecodable,
-        Ok(ScoutingFrame::Scout { body, .. }) => match body.zid.as_option() {
-            Some(seen) if seen.as_ref() == zid => ScoutRxIgnored::SelfEcho,
-            _ => ScoutRxIgnored::ForeignScout,
-        },
-        Ok(ScoutingFrame::Unknown { mid }) => ScoutRxIgnored::UnknownMid { mid },
-        // R2610 — a Hello the cycle COULD read and still declined; see the
-        // precondition above. The L flag clear and an empty list are the same
-        // statement, so the decoded list is what is counted.
-        Ok(ScoutingFrame::Hello { ref body, .. })
-            if body.locators.as_option().map_or(0, |locs| locs.len()) == 0 =>
-        {
-            ScoutRxIgnored::LocatorlessHello
+    // Read from the views the two documents decode, which hold nothing: the verdicts are those of
+    // [`parse_scouting`](crate::scouting_message::parse_scouting), whose owning of a chain and a
+    // body refuses nothing a view admits on a build with an allocator, the only one this module has.
+    let Some(&header) = datagram.first() else {
+        return ScoutRxIgnored::Undecodable;
+    };
+    match header & 0x1F {
+        wire_const::S_MID_SCOUT => {
+            let Ok(scout) = ScoutingScoutView::decode(&mut SceCursor::new(datagram)) else {
+                return ScoutRxIgnored::Undecodable;
+            };
+            match scout
+                .body
+                .zid
+                .as_option()
+                .map(|seen| seen.inner().as_slice())
+            {
+                Some(seen) if SessionZid::new(seen).is_err() => ScoutRxIgnored::Undecodable,
+                Some(seen) if seen == zid => ScoutRxIgnored::SelfEcho,
+                _ => ScoutRxIgnored::ForeignScout,
+            }
         }
-        // See "Precondition" above: the caller's own Hello decoder refused it.
-        Ok(_) => ScoutRxIgnored::Undecodable,
+        wire_const::S_MID_HELLO => {
+            let Ok(hello) = ScoutingHelloView::decode(&mut SceCursor::new(datagram)) else {
+                return ScoutRxIgnored::Undecodable;
+            };
+            // A Hello the cycle COULD read and still declined; see the precondition above. The
+            // L flag clear and an empty list are the same statement, so the decoded
+            // list is what is counted. Any other Hello is one the caller's own decoder refused.
+            let advertised = hello
+                .body
+                .locators
+                .as_option()
+                .map_or(0, |list| list.inner().len());
+            if advertised == 0 && SessionZid::new(hello.body.zid.inner().as_slice()).is_ok() {
+                ScoutRxIgnored::LocatorlessHello
+            } else {
+                ScoutRxIgnored::Undecodable
+            }
+        }
+        mid => ScoutRxIgnored::UnknownMid { mid },
     }
 }
 
 #[cfg(all(test, feature = "scout-rx-verdicts"))]
 mod tests {
     use super::*;
+    use crate::scouting_message::{parse_scouting, ScoutingFrame};
     use alloc::vec;
     use alloc::vec::Vec;
 
@@ -292,17 +325,21 @@ mod tests {
     /// locator list are two spellings of one fact, and bytes that disagree
     /// decode to a shape no window ever observes.
     fn hello_datagram(locators: &[&str]) -> Vec<u8> {
+        hello_datagram_naming(&[0x07, 0x08], locators)
+    }
+
+    /// [`hello_datagram`] from the node `zid`.
+    fn hello_datagram_naming(zid: &[u8], locators: &[&str]) -> Vec<u8> {
         use crate::transport_profile::owned::HelloOwned;
         use wz_codecs::locator::LocatorOwned;
 
-        const ZID: &[u8] = &[0x07, 0x08];
         let l_flag = u8::from(!locators.is_empty());
         let owned: HelloOwned = HelloOwned {
             version: 0x09,
             // whatami=router | zid_len_m1 << 4, the layout `scout_responder`
             // reads back.
-            cbyte: 0x01 | (((ZID.len() as u8) - 1) << 4),
-            zid: crate::codec_owned::owned_bytes(ZID).unwrap(),
+            cbyte: 0x01 | (((zid.len() as u8) - 1) << 4),
+            zid: crate::codec_owned::owned_bytes(zid).unwrap(),
             num_locators: (!locators.is_empty())
                 .then_some(locators.len() as u64)
                 .into(),
@@ -359,6 +396,81 @@ mod tests {
             classify_ignored_scout_rx(OUR_ZID, &hello_datagram(&["udp/127.0.0.1:7447"])),
             ScoutRxIgnored::Undecodable,
         );
+    }
+
+    /// A Scout that names a zid no node has is refused as the participant's decoder refuses it,
+    /// not compared with ours.
+    #[test]
+    fn a_scout_naming_no_node_is_undecodable() {
+        assert_eq!(
+            classify_ignored_scout_rx(OUR_ZID, &scout_datagram(&[0, 0, 0, 0])),
+            ScoutRxIgnored::Undecodable,
+        );
+    }
+
+    /// The same refusal on the Hello arm: a locator-less Hello from no node is no peer.
+    #[test]
+    fn a_locator_less_hello_naming_no_node_is_undecodable() {
+        assert_eq!(
+            classify_ignored_scout_rx(OUR_ZID, &hello_datagram_naming(&[0, 0], &[])),
+            ScoutRxIgnored::Undecodable,
+        );
+    }
+
+    /// The verdict the owned read of the scouting namespace gives, which the views keep.
+    fn by_the_owned_read(zid: &[u8], datagram: &[u8]) -> ScoutRxIgnored {
+        match parse_scouting(datagram) {
+            Err(_) => ScoutRxIgnored::Undecodable,
+            Ok(ScoutingFrame::Scout { body, .. }) => match body.zid.as_option() {
+                Some(seen) if seen.as_ref() == zid => ScoutRxIgnored::SelfEcho,
+                _ => ScoutRxIgnored::ForeignScout,
+            },
+            Ok(ScoutingFrame::Unknown { mid }) => ScoutRxIgnored::UnknownMid { mid },
+            Ok(ScoutingFrame::Hello { ref body, .. })
+                if body.locators.as_option().map_or(0, |locs| locs.len()) == 0 =>
+            {
+                ScoutRxIgnored::LocatorlessHello
+            }
+            Ok(_) => ScoutRxIgnored::Undecodable,
+        }
+    }
+
+    /// The views give every verdict the owned read gives: each datagram of every arm, each of its
+    /// prefixes and each one-bit change of it, which reach the decoders' refusals, the zid's and
+    /// the flags that move a field in or out.
+    #[test]
+    fn every_cut_and_flip_of_each_datagram_reads_as_the_owned_read_does() {
+        let corpus = [
+            scout_datagram(OUR_ZID),
+            scout_datagram(THEIR_ZID),
+            scout_datagram(&[0, 0, 0, 0]),
+            hello_datagram(&[]),
+            hello_datagram(&["udp/127.0.0.1:7447"]),
+            hello_datagram_naming(&[0, 0], &[]),
+            vec![0x1E, 0x00, 0x00],
+        ];
+        let mut compared = 0usize;
+        let mut check = |datagram: &[u8]| {
+            assert_eq!(
+                classify_ignored_scout_rx(OUR_ZID, datagram),
+                by_the_owned_read(OUR_ZID, datagram),
+                "datagram {datagram:02x?}",
+            );
+            compared += 1;
+        };
+        for datagram in &corpus {
+            for len in 0..=datagram.len() {
+                check(&datagram[..len]);
+            }
+            for at in 0..datagram.len() {
+                for bit in 0..8 {
+                    let mut flipped = datagram.clone();
+                    flipped[at] ^= 1 << bit;
+                    check(&flipped);
+                }
+            }
+        }
+        assert!(compared > corpus.len());
     }
 }
 

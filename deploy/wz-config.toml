@@ -2637,6 +2637,18 @@ abis = ["core", "c"]
 implies = []
 help = "The traffic policy a node's config states: access_control, low_pass_filter, downsampling and the qos/network overwrite, enforced on every face; a build without it refuses a config that states one, by its key."
 
+# Off in every original: no upstream installs a traffic policy on a multicast group
+# (`zenoh/src/net/routing/interceptor/access_control.rs` @ `fn new_transport_multicast`).
+[[capability]]
+id = "access-acl-multicast"
+kconfig = "WZ_CAP_ACCESS_ACL_MULTICAST"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh", "zenoh-c"]
+abis = ["core", "c"]
+implies = ["interceptors", "multicast-transport"]
+help = "The traffic policy held to a session's multicast groups too, by the link a group runs over and its keys, when the govern-multicast policy is on (wz-own). Without it a group's traffic is judged by no rule, as upstream's."
+
 [[capability]]
 id = "multicast-locator-keys"
 kconfig = "WZ_CAP_MULTICAST_LOCATOR_KEYS"
@@ -5540,16 +5552,21 @@ read = "snapshot"
 # whole, so a peer reads the same frames, sent earlier.
 wire = "none"
 help = '''
-How many outbound slots, each of the batch a session advertises, the links of a
-session share when its engine lends their buffers from the session's memory at
-open. A link holds one from the moment it encodes a frame until the frame is
-written; a frame the stream took in part keeps it until the link's later steps
-have written the rest. A batch frame left open for later messages keeps one only
-while the pool keeps another free, and is sent with the messages it holds
-otherwise. A link that finds every slot held is congested, as one whose stream
-takes nothing is: a droppable message is dropped. A pool as large as the links a
-session may hold keeps every link's slot its own, and is held to them. At least
-1; a session may lower it and never raise it.
+How many spare outbound slots, each of the batch a session advertises, the links
+of a session share beyond the place each link holds of its own, when its engine
+lends their buffers from the session's memory at open: the pool is the links and
+the fewer of this and the links, as a spare slot no link can borrow is memory
+nothing uses. A link claims its place as it opens, and a session with no place
+left refuses the link. A link borrows a spare slot from the moment it encodes a
+frame until the frame is written; the rest of a frame the stream took in part
+moves into the link's place and the spare slot is given back, and the link
+borrows none until its later steps have written the rest, so a peer that reads
+slowly holds no slot the other links send from. A batch frame left open for
+later messages keeps one only while the pool keeps another free, and is sent
+with the messages it holds otherwise. A link that finds every spare slot held,
+or still owes the rest of a frame, is congested, as one whose stream takes
+nothing is: a droppable message is dropped. At least 1; a session may lower it
+and never raise it.
 '''
 
 [limit.upstream]
@@ -5558,7 +5575,7 @@ reason = "No key of upstream's configuration states it: a zenoh transport builds
 
 [limit.pico_preset]
 value = 2
-reason = "zenoh-pico encodes every message of a unicast transport into the transport's one write buffer and writes it to its peers before it takes the next (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._wbuf = _z_wbuf_make(wbuf_size, false);`, `vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`): one slot written into and one held by a frame a stream took in part."
+reason = "zenoh-pico encodes every message of a unicast transport into the transport's one write buffer and writes it to its peers before it takes the next (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._wbuf = _z_wbuf_make(wbuf_size, false);`, `vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`): one slot written into, and one a batch frame left open for later messages keeps, which a link keeps only while another is free, so the one written into is never waited on. The rest of a frame a stream took in part waits in its link's own place, which this count leaves out."
 
 [[limit]]
 id = "REASSEMBLY_CHAINS"
@@ -7087,7 +7104,9 @@ interface that can carry multicast. On, it is refused before any socket
 exists, and so is a link whose iface key this build cannot honour, so a node
 never joins a group or sends to it on an interface nobody named. The refusal
 is an invalid-input error from the link's open. Scouting is not a link and is
-not refused. Only the tokio engine reads this policy.
+not refused. The tokio engine reads this policy, and so does the cooperative
+engine for a group it joins on the host's sockets; a group an image joins on its
+own stack does not read it.
 '''
 
 [[policy]]
@@ -8454,6 +8473,30 @@ the wait ends. A build without the multicast-send-hold capability has only off.
 '''
 
 [[policy]]
+id = "govern-multicast"
+kind = "bool"
+kconfig = "WZ_POLICY_GOVERN_MULTICAST"
+default = "off"
+capability = "access-acl-multicast"
+upstream = "Installs no access control, downsampling, low-pass or QoS overwrite on a multicast group, in either direction (`zenoh/src/net/routing/interceptor/access_control.rs` @ `fn new_transport_multicast`), so a policy written for a node's unicast sessions leaves its groups alone."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "visible"
+since = 2
+help = '''
+Whether the session's traffic policy holds its multicast groups too. Off, as
+upstream, a group's records are handed unjudged and what the session sends to a
+group asks no rule. On, the access control, the rate and size limits and the
+QoS overwrite judge a group's traffic in both directions, with the link the
+group runs over as its subject: its protocol, and the interface its iface key
+names. A rule scoped by a zid, a user or a certificate never matches a group,
+whose members are not authenticated. A node refuses to open with it on and a
+group until its router holds group faces. A build without the
+access-acl-multicast capability has only off.
+'''
+
+[[policy]]
 id = "link-admission"
 kind = "bool"
 kconfig = "WZ_POLICY_LINK_ADMISSION"
@@ -8718,6 +8761,7 @@ accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
 multicast-send-hold = "off"
+govern-multicast = "off"
 reassembly-router = "off"
 link-admission = "off"
 handshake-regions = "off"
@@ -8800,6 +8844,7 @@ accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
 multicast-send-hold = "off"
+govern-multicast = "off"
 reassembly-router = "off"
 link-admission = "off"
 handshake-regions = "off"
@@ -8879,6 +8924,7 @@ accept-pending-close = "on"
 concurrent-reads = "on"
 query-replies-with-final = "on"
 multicast-send-hold = "on"
+govern-multicast = "on"
 reassembly-router = "on"
 link-admission = "on"
 handshake-regions = "on"

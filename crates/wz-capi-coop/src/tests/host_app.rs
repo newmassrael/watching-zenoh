@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
@@ -27,7 +27,7 @@ use wz_session_core::WhatAmI;
 use super::{app_links, client_config, config_zid, AppLinks};
 use crate::{CoopConfig, CoopEngine, EngineHold};
 
-type Engine = CoopEngine<AppLinks, PosixClock>;
+type Engine = CoopEngine<AppLinks, host::Clock>;
 
 /// How long a wait for an event of the sessions may take before the test calls the run stalled: a
 /// guard against a hang, never a verdict.
@@ -182,7 +182,7 @@ fn open_on(bridge: &Arc<Bridge>, side: Side, config: CoopConfig) -> (Stepped, Ar
         &config.limits,
     ))
     .waited_by_owner();
-    let engine = CoopEngine::open(links, PosixClock, PosixEntropy, config)
+    let engine = CoopEngine::open(links, host::Clock, host::Entropy, config)
         .expect("the session opens over the program's transport");
     (Stepped::new(engine), transport)
 }

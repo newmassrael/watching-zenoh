@@ -774,10 +774,10 @@ mod refusal {
     /// `LWIP_LINK_TX_SLOTS` (one, which lwIP copies out at the send), and it is exactly
     /// that full when the next ask is refused, which is the fill-to-N half of the
     /// exhaustion case R5 (the refusals counted below are its N+1).
-    fn hold_every_slot(side: &Side) -> Vec<wz_session_core::link::TxSlotGrant> {
+    fn hold_every_slot(side: &Side) -> Vec<wz_session_core::link::TxLent> {
         let mut held = Vec::new();
-        while let Some(grant) = side.sink().tx_slot_acquire(8, Priority::DEFAULT) {
-            held.push(grant);
+        while let Some(lent) = side.sink().tx_lend(8, Priority::DEFAULT) {
+            held.push(lent);
             assert!(
                 held.len() <= wz_session_lwip::datagram::LWIP_LINK_TX_SLOTS,
                 "the link lends a bounded number of slots"
@@ -834,8 +834,8 @@ mod refusal {
             "a refused send puts nothing on the wire"
         );
 
-        for grant in held {
-            initiator.sink().tx_slot_abort(grant.slot);
+        for lent in held {
+            initiator.sink().tx_slot_abort(lent.grant.slot);
         }
         let (sent, n) = m.count(|| initiator.actions.send_push_literal(KEY, b"leaves", true));
         sent.expect("with the slots given back the next Put leaves");
@@ -887,8 +887,8 @@ mod refusal {
             wz_session_lwip::datagram::LWIP_LINK_TX_SLOTS,
             "the refused send left every slot the link has"
         );
-        for grant in held {
-            initiator.sink().tx_slot_abort(grant.slot);
+        for lent in held {
+            initiator.sink().tx_slot_abort(lent.grant.slot);
         }
         initiator
             .actions

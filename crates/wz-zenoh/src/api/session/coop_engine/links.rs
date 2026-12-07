@@ -47,16 +47,12 @@ use zenoh_result::ZResult;
 use super::host;
 
 // How the host opens the connections a secure channel runs over.
-#[cfg(all(feature = "transport_tls", not(windows)))]
-use wz_runtime_posix::stream::PosixTcpDial as TcpDial;
-#[cfg(all(feature = "transport_tls", windows))]
-use wz_runtime_posix::windows::stream::WindowsTcpDial as TcpDial;
+#[cfg(feature = "transport_tls")]
+use wz_runtime_posix::host::TcpDial;
 
 // The datagram sockets the host's QUIC connections run over.
-#[cfg(all(feature = "transport_quic", not(windows)))]
-use wz_runtime_posix::net::PosixUdpSocket as Udp;
-#[cfg(all(feature = "transport_quic", windows))]
-use wz_runtime_posix::windows::net::WindowsUdpSocket as Udp;
+#[cfg(feature = "transport_quic")]
+use wz_runtime_posix::host::UdpSocket as Udp;
 
 // The WebSocket links the host lays over its TCP connections.
 #[cfg(all(feature = "transport_ws", windows))]

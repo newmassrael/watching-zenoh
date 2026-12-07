@@ -23,7 +23,7 @@ use wz_capi_pico::result::{ZResult, ZEXT_ERR_LOG_REENTERED, Z_OK};
 use wz_session_core::caps::LOG_MESSAGE_BYTES;
 
 /// The target the tests write their own records to.
-const TARGET: &str = "wz::sink-test";
+const TARGET: &str = "sink-test";
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -153,9 +153,11 @@ impl std::fmt::Display for Counted<'_> {
 }
 
 /// A record at the level reaches the sink with its level, module and message at the next
-/// delivery; one below it is not formatted, and is once the level is lowered; with no sink set
-/// nothing is formatted, and the sink let go of had its `drop` run once. Turned red by a level
-/// read the wrong way round, a record formatted for no sink, or a sink dropped twice or never.
+/// delivery, and one written with no target under "session"; one below the level is not formatted,
+/// and is once the level is lowered; with no sink set nothing is formatted, and the sink let go of
+/// had its `drop` run once. Turned red by a level read the wrong way round, a record without a
+/// target handed on under its module's path, a record formatted for no sink, or a sink dropped
+/// twice or never.
 #[test]
 fn a_record_at_the_level_reaches_the_sink_and_one_below_is_not_formatted() {
     let _alone = alone();
@@ -174,6 +176,17 @@ fn a_record_at_the_level_reaches_the_sink_and_one_below_is_not_formatted() {
     assert_eq!(
         kept.messages(TARGET),
         [(ZEXT_LOG_LEVEL_WARN, "lost 3".to_owned())]
+    );
+
+    // A record that names no target reaches the sink under "session", never the path of the module
+    // that wrote it.
+    wz_session_core::diag_warn!("untargeted {}", 7177);
+    wz_session_core::diag::flush();
+    assert!(
+        kept.messages("session")
+            .contains(&(ZEXT_LOG_LEVEL_WARN, "untargeted 7177".to_owned())),
+        "{:?}",
+        kept.records.lock().unwrap_or_else(PoisonError::into_inner)
     );
 
     assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_DEBUG), Z_OK);
@@ -308,7 +321,7 @@ fn an_open_refused_by_its_endpoint_tells_the_sink_why() {
         z_open(&mut session, z_config_move(&mut cfg), std::ptr::null())
     };
     assert_ne!(opened, Z_OK, "nothing listens on the port");
-    let link = kept.of("wz::link");
+    let link = kept.of("link");
     assert!(
         link.iter()
             .any(|seen| seen.level == ZEXT_LOG_LEVEL_WARN && seen.message.contains("to dial: ")),
@@ -426,14 +439,14 @@ fn in_sessions_the_application_drives_records_are_handed_on_their_drive_threads(
                 close.store(true, Ordering::SeqCst);
                 let me = std::thread::current().id();
                 while !kept
-                    .of("wz::link")
+                    .of("link")
                     .iter()
                     .any(|seen| seen.thread == me && seen.message.contains("ended: "))
                 {
                     assert!(
                         Instant::now() < deadline,
                         "no link's end reached the sink on the dialer's step: {:?}",
-                        kept.of("wz::link")
+                        kept.of("link")
                     );
                     zext_session_step(z_session_loan(&session), 10, std::ptr::null_mut());
                 }

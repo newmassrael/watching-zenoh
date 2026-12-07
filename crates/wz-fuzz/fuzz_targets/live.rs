@@ -294,6 +294,9 @@ fn question_everything(
             "live_set_selector_memories: answered {rc}"
         );
         let _ = wz_dissect_live_lost(handle);
+        let mut settled = 0u64;
+        let rc = wz_dissect_live_settled_ns(handle, &mut settled);
+        assert!(is_dissect_code(rc), "live_settled_ns: answered {rc}");
     }
 }
 

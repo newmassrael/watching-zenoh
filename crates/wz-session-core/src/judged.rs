@@ -156,7 +156,8 @@ impl JudgedKey<'_> {
 }
 
 /// The facts of one message a policy judges. Made by [`Self::of_record`] for a record the receive
-/// lent and by [`Self::of_message`] for a message held whole, and by nothing else.
+/// lent, by [`Self::of_message`] for a message held whole, and by `Self::of_sent` for one a link or
+/// a group sends written from its parts, and by nothing else.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct JudgedFacts<'a> {
     kind: JudgedKind,
@@ -257,9 +258,9 @@ impl<'a> JudgedFacts<'a> {
         }
     }
 
-    /// The facts of a message a link sends written from its parts, with no message built to read
-    /// them off: its kind, the key it names as it is sent, and its frame's reliability. What a
-    /// data message carries beside its key is added by [`Self::carrying`].
+    /// The facts of a message a link or a group sends written from its parts, with no message
+    /// built to read them off: its kind, the key it names as it is sent, and its frame's
+    /// reliability. What a data message carries beside its key is added by [`Self::carrying`].
     #[cfg(all(
         wz_egress_gate,
         any(
@@ -271,7 +272,7 @@ impl<'a> JudgedFacts<'a> {
             feature = "declare-interest"
         )
     ))]
-    pub(crate) fn of_sent(kind: JudgedKind, key: Option<JudgedKey<'a>>, reliable: bool) -> Self {
+    pub fn of_sent(kind: JudgedKind, key: Option<JudgedKey<'a>>, reliable: bool) -> Self {
         Self {
             key,
             ..Self::bare(kind, reliable)
@@ -282,7 +283,7 @@ impl<'a> JudgedFacts<'a> {
     /// bytes and its attachment, measured only by a build that reads attachments, as
     /// [`Self::attachment_len`] says.
     #[cfg(all(wz_egress_gate, any(feature = "codec-push", feature = "codec-request")))]
-    pub(crate) fn carrying(self, qos: QosLevel, payload_len: usize, attachment: &[u8]) -> Self {
+    pub fn carrying(self, qos: QosLevel, payload_len: usize, attachment: &[u8]) -> Self {
         #[cfg(not(feature = "attachment-bytes"))]
         let _ = attachment;
         Self {

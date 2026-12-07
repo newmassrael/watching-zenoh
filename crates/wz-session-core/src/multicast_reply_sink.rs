@@ -237,6 +237,11 @@ impl<Q> MulticastReplySink<Q> {
             form: crate::declare_ext_qos::DeclareForm::of(form),
         }
     }
+
+    /// The enqueue backing the sink wraps, as its holder made it.
+    pub fn queue(&self) -> &Q {
+        &self.queue
+    }
 }
 
 impl<Q: MulticastReplyEnqueue> MulticastReplySink<Q> {

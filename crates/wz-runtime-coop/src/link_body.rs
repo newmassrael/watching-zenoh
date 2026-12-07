@@ -286,6 +286,70 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
         on_flow!(self, flow => flow.tx_slot_send(slot, start, len, reliability, priority))
     }
 
+    // A datagram socket takes each datagram whole at its send, so only a stream has a frame to
+    // finish before it begins another.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    fn tx_offer(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        priority: Priority,
+    ) -> Option<LinkSendOutcome> {
+        match self {
+            LinkBody::Datagram(flow) => {
+                Some(flow.tx_slot_send(slot, start, len, reliability, priority))
+            }
+            LinkBody::Stream(flow) => flow.tx_offer(slot, start, len, reliability, priority),
+            LinkBody::Added(link) => link.tx_offer(slot, start, len, reliability, priority),
+        }
+    }
+
+    // Copied into a slot and offered as a lent frame is, through this body's own entries, so a
+    // stream still writing an earlier frame answers `None` and the sender keeps the bytes.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    fn tx_offer_copied(
+        &self,
+        bytes: &[u8],
+        reliability: Reliability,
+        priority: Priority,
+    ) -> Option<LinkSendOutcome> {
+        if let LinkBody::Added(link) = self {
+            return link.tx_offer_copied(bytes, reliability, priority);
+        }
+        crate::link_storage::offer_copied(self, bytes, reliability, priority)
+    }
+
+    // A stream keeps the Close apart to write it last, behind the rest of a frame it is writing;
+    // a datagram socket takes each datagram whole and at once, whatever its band, so its Close is
+    // sent as any datagram of the link is.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    fn tx_last(&self, close: &[u8], reliability: Reliability, at_once: bool) -> LinkSendOutcome {
+        match self {
+            LinkBody::Stream(flow) => flow.tx_last(close),
+            LinkBody::Added(link) => link.tx_last(close, reliability, at_once),
+            LinkBody::Datagram(_) => self.send_blocking(close, reliability),
+        }
+    }
+
+    fn tx_kept_none(&self) {
+        match self {
+            LinkBody::Stream(flow) => flow.tx_kept_none(),
+            LinkBody::Added(link) => link.tx_kept_none(),
+            LinkBody::Datagram(_) => {}
+        }
+    }
+
+    // A datagram socket takes each datagram at once, and never waits for its peer to read.
+    fn set_lease(&self, lease_ms: u64) {
+        match self {
+            LinkBody::Stream(flow) => flow.set_lease(lease_ms),
+            LinkBody::Added(link) => link.set_lease(lease_ms),
+            LinkBody::Datagram(_) => {}
+        }
+    }
+
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_abort(&self, slot: TxSlot) {
         on_flow!(self, flow => flow.tx_slot_abort(slot))

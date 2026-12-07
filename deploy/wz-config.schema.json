@@ -743,6 +743,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
             },
+            "govern-multicast": {
+              "description": "Whether the session's traffic policy holds its multicast groups too.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "link-admission": {
               "description": "How many links a session keeps to one remote node.",
               "enum": [
@@ -1561,7 +1573,7 @@
               "x-zext-wire": "none"
             },
             "TX_POOL_SLOTS": {
-              "description": "How many outbound slots, each of the batch a session advertises, the links of a session share when its engine lends their buffers from the session's memory at open.",
+              "description": "How many spare outbound slots, each of the batch a session advertises, the links of a session share beyond the place each link holds of its own, when its engine lends their buffers from the session's memory at open: the pool is the links and the fewer of this and the links, as a spare slot no link can borrow is memory nothing uses.",
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295,
