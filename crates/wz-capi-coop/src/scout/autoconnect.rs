@@ -17,10 +17,11 @@ use std::sync::Arc;
 
 use wz_capi_port::{EngineCallbacks, ScoutAsk, SessionDrive};
 use wz_platform::caller_span::CallerSpan;
+use wz_runtime_coop::faces::NodeZid;
 use wz_runtime_coop::ClockSource;
 use wz_runtime_posix::group::MulticastSocket;
 use wz_runtime_posix::scouting::ReadableAmong;
-use wz_session_core::credential_identity::canonical_zid;
+use wz_session_core::credential_identity::{canonical_zid, zid_from_wire};
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::scouting_host::ScoutedHello;
 
@@ -153,8 +154,9 @@ impl Drop for Connecting {
 /// host's clock and rest, so the wait for a node to come up is counted on the clock the survey
 /// runs on.
 trait DialHost {
-    /// Open a face of the session to `locator`: whether the session took the dial.
-    fn attach(&self, locator: &str) -> bool;
+    /// Open a face of the session to `locator`, for the node `node` names where it names one:
+    /// whether the session took the dial.
+    fn attach(&self, locator: &str, node: Option<NodeZid>) -> bool;
     /// Whether the session holds an established peer of zid `zid`.
     fn reaches(&self, zid: &[u8]) -> bool;
     /// The host's clock, in microseconds.
@@ -182,8 +184,12 @@ where
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
-    fn attach(&self, locator: &str) -> bool {
-        self.engine.attach_face(locator).is_ok()
+    fn attach(&self, locator: &str, node: Option<NodeZid>) -> bool {
+        match node {
+            Some(node) => self.engine.attach_face_for(locator, node),
+            None => self.engine.attach_face(locator),
+        }
+        .is_ok()
     }
 
     fn reaches(&self, zid: &[u8]) -> bool {
@@ -222,8 +228,11 @@ fn connect(
         return false;
     }
     let wait_us = u64::try_from(open_wait.as_micros()).unwrap_or(u64::MAX);
+    // Each dial is for the node that answered, so a locator another node answers at brings up no
+    // face, as upstream's dial of a scouted node (`open_transport_unicast_with_zid`).
+    let node = zid_from_wire(zid);
     for locator in &hello.locators {
-        if !host.attach(locator) {
+        if !host.attach(locator, node) {
             continue;
         }
         let deadline_us = host.now_us().saturating_add(wait_us);

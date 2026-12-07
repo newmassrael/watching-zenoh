@@ -23,6 +23,8 @@ struct Dials {
     up_at_us: Cell<Option<u64>>,
     /// Each dial asked, with the instant it was asked at.
     dialled: RefCell<Vec<(String, u64)>>,
+    /// The node each dial was asked for, in the order of `dialled`.
+    nodes: RefCell<Vec<Option<NodeZid>>>,
 }
 
 impl Dials {
@@ -33,6 +35,7 @@ impl Dials {
             reached_before: false,
             up_at_us: Cell::new(None),
             dialled: RefCell::new(Vec::new()),
+            nodes: RefCell::new(Vec::new()),
         }
     }
 
@@ -42,9 +45,10 @@ impl Dials {
 }
 
 impl DialHost for Dials {
-    fn attach(&self, locator: &str) -> bool {
+    fn attach(&self, locator: &str, node: Option<NodeZid>) -> bool {
         let now = self.now_us.get();
         self.dialled.borrow_mut().push((locator.to_owned(), now));
+        self.nodes.borrow_mut().push(node);
         match self.takes.iter().find(|(taken, _)| *taken == locator) {
             None => false,
             Some((_, up)) => {
@@ -120,6 +124,26 @@ fn a_dial_waits_its_open_wait_on_the_hosts_clock_then_dials_the_next_locator() {
         ]
     );
     assert_eq!(dials.now_us(), 80_000, "reached at the look it came up at");
+}
+
+/// Each locator of a node is dialled for that node, its zid in the sixteen-byte form, so a link
+/// another node answers at brings up no face. Turned red by a dial made for no node, as the
+/// autoconnect's were, or for a zid read otherwise than the wire's.
+#[test]
+fn each_dial_is_made_for_the_node_that_answered() {
+    let dials = Dials::new(vec![
+        ("tcp/10.0.0.1:7447", None),
+        ("tcp/10.0.0.2:7447", Some(0)),
+    ]);
+    assert!(connect(
+        &dials,
+        &hello(&["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447"]),
+        Duration::from_millis(5),
+        &going,
+    ));
+    let mut node = [0u8; 16];
+    node[..4].copy_from_slice(&[0x5A; 4]);
+    assert_eq!(*dials.nodes.borrow(), [Some(node), Some(node)]);
 }
 
 /// A dial the session refuses is passed over with no wait, and a node that comes up at its dial is

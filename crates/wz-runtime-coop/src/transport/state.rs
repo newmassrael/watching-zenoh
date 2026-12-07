@@ -1123,7 +1123,8 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(not(any(
             feature = "link-settings",
             feature = "shared-key-ids",
-            feature = "session-extqos"
+            feature = "session-extqos",
+            feature = "listen"
         )))]
         let _ = endpoint;
         // SAFETY: the pump goes to its owner's row, and the sink to the hold beside it, which
@@ -1160,6 +1161,11 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(feature = "link-settings")]
         if let Some(origin) = stated.and_then(|stated| stated.initial_sn) {
             actions.state_initial_sn(origin);
+        }
+        // A link dialled for a node closes on an InitAck from another one, before its Open.
+        #[cfg(feature = "listen")]
+        if let Some(node) = endpoint.and_then(DialEndpoint::node) {
+            actions.expect_peer_zid(node);
         }
         written.0 = Some(at);
         // An acceptor mints a cookie at each InitAck from a nonce its binding draws from the
