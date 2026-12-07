@@ -77,10 +77,6 @@ engine-coop = [
     # left with nothing to open starts alone, as zenoh's open does, under the session's policy of
     # the same name, which zenoh's preset turns on.
     "wz-capi-coop/listen-in-background",
-    # What a remote peer adds grows on the allocator, as upstream's does: a message rejoins up to
-    # the session's `transport/link/rx/max_message_size` (upstream's 1 GiB by default), where the
-    # zenoh-pico preset's bound of the build (`PICO_FRAG_MAX_BYTES`) is not this preset's.
-    "wz-capi-coop/grow-with-peers",
     # The read task as a team whose threads past the first own the faces, so the callbacks of two
     # faces run at once, as upstream runs each link's receive task on the workers of its receive
     # runtime (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`).
@@ -117,15 +113,10 @@ engine-coop = [
     # The node's clock the roles `timestamping/enabled` names stamp with, built by the open as
     # upstream's runtime builds its HLC and lent as the session's (`Session::hlc`).
     "wz-capi-coop/timestamping",
-    # A listen locator the open need not wait for tried once and listened on again behind the
-    # open, a peer that states nothing to open starting alone, and a connection that arrives past
-    # `accept_pending` handshakes closed at once, as upstream's runtime does: the session's
-    # `listen-in-background` and `accept-pending-close` policies, which the zenoh original turns
-    # on (`deploy/wz-config.toml`).
-    "wz-capi-coop/listen-in-background",
-    "wz-session-core/carries-listen-in-background",
+    # A connection that arrives past `accept_pending` handshakes is closed at once, as upstream's
+    # runtime closes it: the session's `accept-pending-close` policy, which the zenoh original
+    # turns on (`deploy/wz-config.toml`).
     "wz-capi-coop/accept-pending-close",
-    "wz-session-core/carries-accept-pending-close",
     # A Put the session receives takes the node's time where the role stamps: a bare one is
     # stamped and a stamped one moves the clock, as upstream's node treats a Put it routes.
     "wz-capi-coop/stamp-received",
@@ -134,11 +125,12 @@ engine-coop = [
     # configuration states at each query, and the session applies the writes under its `config`.
     "wz-capi-coop/admin-space",
     # What a remote peer adds grows on the allocator, as upstream's does: a message rejoins up to
-    # the session's `transport/link/rx/max_message_size` in a buffer grown as its fragments come
+    # the session's `transport/link/rx/max_message_size` (upstream's 1 GiB by default) in a buffer
+    # grown as its fragments come
     # (`io/zenoh-transport/src/common/defragmentation.rs` @ `if new_len > self.capacity {`), and a
     # group admits members up to its `transport/multicast/max_sessions`, 1000 unless the document
     # states another, as upstream's multicast transport holds its peers in a map. The fixed rows
-    # of the zenoh-pico preset would refuse that default when a group is joined.
+    # of the zenoh-pico preset (`PICO_FRAG_MAX_BYTES` among them) would refuse that default.
     "wz-capi-coop/grow-with-peers",
     "dep:wz-capi-port",
     "dep:wz-open-plan",

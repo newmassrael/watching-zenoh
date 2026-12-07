@@ -7547,7 +7547,6 @@ mod tests {
     /// The keys a node holds as declared: a key declared again is the same declaration with one
     /// holder more, it ends with its last holder, and the id is one the wire could name.
     #[cfg(feature = "engine-tokio")]
-    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_node_holds_a_declared_key_once_and_until_its_last_holder_lets_go() {
         let mut keys = RouterKeys::default();
@@ -7571,7 +7570,6 @@ mod tests {
 
     /// A node that has handed out every id the wire can name declares nothing more, and the key
     /// is used whole, as one that is not worth a declaration is.
-    #[cfg(feature = "engine-tokio")]
     #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_node_that_has_no_id_left_for_the_wire_declares_nothing() {
