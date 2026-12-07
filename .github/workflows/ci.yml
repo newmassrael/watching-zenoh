@@ -872,9 +872,11 @@ jobs:
         # directions and nothing left here builds a crate that probes for it.
         # Item 861 -- `libclang-dev` and `clang` left too. They serve bindgen,
         # and this job compiles nothing that reaches it: the mnemosyne-cli build
-        # has no bindgen in its tree, and the thirteen layers below, run under a
-        # cargo that refuses every compiling verb, made only `metadata` and
-        # `tree` calls. `apt_package_census.py` (BINDGEN_FREE) pins that as the
+        # and the build of tools/wz-verify (Layer C0i reaches scripts/wz-verify.sh
+        # through append-round.sh) have no bindgen in their trees, and the
+        # layers below, run under a cargo that refuses every compiling verb but
+        # those scripts', made only `metadata` and `tree` calls when measured.
+        # `apt_package_census.py` (BINDGEN_FREE) pins that as the
         # SET of layers this job runs, so a lane added here re-opens the
         # question by name; `--measure-bindgen-free validate-codegen` repeats
         # the measurement. `cmake`, `perl` and `pkg-config` stay: the census
