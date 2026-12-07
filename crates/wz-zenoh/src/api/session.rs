@@ -2268,6 +2268,24 @@ mod open_document {
         }
     }
 
+    /// The words upstream's link says when it cannot bind the listener of `endpoint`, for the
+    /// links whose words were read off the pinned source (`io/zenoh-links/`): they differ per
+    /// protocol in what they call the protocol and in saying `bound to` or `on`. `None` for a
+    /// protocol this does not know, which keeps the generic words and does not guess.
+    pub(super) fn listener_failure(endpoint: &str) -> Option<String> {
+        let (scheme, rest) = endpoint.split_once('/')?;
+        let address = rest.split('#').next().unwrap_or(rest);
+        match scheme {
+            "tcp" => Some(format!(
+                "Can not create a new TCP listener bound to {address}: the address cannot be bound"
+            )),
+            "quic" => Some(format!(
+                "Can not create a new QUIC listener on {address}: the address cannot be bound"
+            )),
+            _ => None,
+        }
+    }
+
     /// The endpoints the configuration says to connect to as `mode`, each one dialled on its own.
     ///
     /// An entry that names a strategy over a group of locators is refused, by the key: the engine
@@ -2986,7 +3004,10 @@ mod tokio_engine {
         match (
             error,
             scope.dialled,
-            scope.listened.as_deref().and_then(listener_failure),
+            scope
+                .listened
+                .as_deref()
+                .and_then(super::open_document::listener_failure),
         ) {
             (OpenError::LinkFailed, Some(peers), _) => {
                 zerror!("Unable to connect to any of {}! ", peers).into()
@@ -2999,24 +3020,6 @@ mod tokio_engine {
             // does not start on it either (`uhlc` panics when it parses the variable).
             (OpenError::ClockRefused(refused), _, _) => zerror!("{refused}").into(),
             (error, _, _) => zerror!("the session could not be opened: {:?}", error).into(),
-        }
-    }
-
-    /// The words upstream's link says when it cannot bind the listener of `endpoint`, for the
-    /// links whose words were read off the pinned source (`io/zenoh-links/`): they differ per
-    /// protocol in what they call the protocol and in saying `bound to` or `on`. `None` for a
-    /// protocol this does not know, which keeps the generic words and does not guess.
-    pub(super) fn listener_failure(endpoint: &str) -> Option<String> {
-        let (scheme, rest) = endpoint.split_once('/')?;
-        let address = rest.split('#').next().unwrap_or(rest);
-        match scheme {
-            "tcp" => Some(format!(
-                "Can not create a new TCP listener bound to {address}: the address cannot be bound"
-            )),
-            "quic" => Some(format!(
-                "Can not create a new QUIC listener on {address}: the address cannot be bound"
-            )),
-            _ => None,
         }
     }
 }
@@ -12137,7 +12140,7 @@ mod tests {
         /// protocol keeps the generic words and does not borrow another's.
         #[test]
         fn a_listener_that_cannot_be_bound_is_named_in_the_words_of_its_link() {
-            use super::super::tokio_engine::listener_failure;
+            use super::super::open_document::listener_failure;
             assert!(listener_failure("tcp/8.8.8.8:8")
                 .expect("tcp")
                 .starts_with("Can not create a new TCP listener bound to 8.8.8.8:8"));

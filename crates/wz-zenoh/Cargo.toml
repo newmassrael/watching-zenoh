@@ -69,6 +69,14 @@ engine-coop = [
     "wz-capi-coop/runtime-plan",
     "wz-capi-coop/lease-beside-read",
     "wz-capi-coop/listen",
+    # A listen locator the open does not require is listened on again behind the open, and a peer
+    # left with nothing to open starts alone, as zenoh's open does, under the session's policy of
+    # the same name, which zenoh's preset turns on.
+    "wz-capi-coop/listen-in-background",
+    # What a remote peer adds grows on the allocator, as upstream's does: a message rejoins up to
+    # the session's `transport/link/rx/max_message_size` (upstream's 1 GiB by default), where the
+    # zenoh-pico preset's bound of the build (`PICO_FRAG_MAX_BYTES`) is not this preset's.
+    "wz-capi-coop/grow-with-peers",
     # zenoh's routing namespace: what the session sends goes out under it, what a node sends
     # outside it is dropped, and the program's keys stay bare, as upstream's face decorator does
     # (`zenoh/src/net/routing/namespace.rs`).
