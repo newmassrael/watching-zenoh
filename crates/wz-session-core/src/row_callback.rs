@@ -181,10 +181,6 @@ impl<W: Word> Counter<W> {
             .is_ok_and(|before| before & CALLS == 0)
     }
 
-    fn drained(&self) -> bool {
-        self.0.load() == RETIRED
-    }
-
     fn retired(&self) -> bool {
         self.0.load() & RETIRED != 0
     }
@@ -263,12 +259,6 @@ impl CallLatch {
         self.0.retire()
     }
 
-    /// Whether the row is retired and no call of it runs.
-    #[inline]
-    pub fn drained(&self) -> bool {
-        self.0.drained()
-    }
-
     /// Whether the row is retired, calls of it still running or not: a call begun before the
     /// retirement that has not reached its row yet reads it here, so the latch stays the one
     /// record of whether the row is live.
@@ -319,12 +309,6 @@ impl LocalLatch {
         self.0.retire()
     }
 
-    /// As [`CallLatch::drained`].
-    #[inline]
-    pub fn drained(&self) -> bool {
-        self.0.drained()
-    }
-
     /// As [`CallLatch::retired`].
     #[inline]
     pub fn retired(&self) -> bool {
@@ -353,9 +337,6 @@ pub trait RowLatch: Default {
 
     /// Retire the row: `true` when no call runs, so it may be let go of now.
     fn retire(&self) -> bool;
-
-    /// Whether the row is retired and no call of it runs.
-    fn drained(&self) -> bool;
 
     /// Whether the row is retired, calls of it still running or not.
     fn retired(&self) -> bool;
@@ -391,11 +372,6 @@ impl RowLatch for CallLatch {
     #[inline]
     fn retire(&self) -> bool {
         CallLatch::retire(self)
-    }
-
-    #[inline]
-    fn drained(&self) -> bool {
-        CallLatch::drained(self)
     }
 
     #[inline]
@@ -435,11 +411,6 @@ impl RowLatch for LocalLatch {
     #[inline]
     fn retire(&self) -> bool {
         LocalLatch::retire(self)
-    }
-
-    #[inline]
-    fn drained(&self) -> bool {
-        LocalLatch::drained(self)
     }
 
     #[inline]
@@ -507,14 +478,6 @@ pub trait RowCallback {
     /// of now.
     fn retire(&self) -> bool;
 
-    /// Whether the row, retired, has no call left running, with the tables held: the mark a walk
-    /// of a table's retired rows reads to find the ones whose last call ended, so whoever ends a
-    /// call keeps no list of them (`SessionTables::release_drained_row`). Asked only of a
-    /// row its table keeps retired; a callback no call of which outlives the tables' hold is never
-    /// kept so, and answers `true`. A row an undeclaration joined ([`Self::join`]) is that
-    /// undeclaration's to let go of, and answers `false`.
-    fn drained(&self) -> bool;
-
     /// Say, with the tables held and before the row is retired, that its undeclaration waits for
     /// the calls of it that run, from a thread none of them runs on: the latch it waits on until
     /// no call runs ([`CallLatch::join`]), after which the row is its to let go of. `None` for a
@@ -557,9 +520,6 @@ macro_rules! called_while_held {
                 true
             }
 
-            fn drained(&self) -> bool {
-                true
-            }
         }
     )*};
 }
@@ -586,10 +546,6 @@ impl RowCallback for core::convert::Infallible {
     }
 
     fn retire(&self) -> bool {
-        match *self {}
-    }
-
-    fn drained(&self) -> bool {
         match *self {}
     }
 }
@@ -622,6 +578,10 @@ pub enum Listener<
     Queries(Q),
     /// A matching listener's.
     Matching(M),
+    /// The declaration the subscribers an aggregate includes stand on: told as a subscriber on
+    /// the aggregate, it calls nothing and hears nothing.
+    #[cfg(feature = "declaration-aggregation")]
+    Aggregate,
 }
 
 /// Which kind of entity a row of the session's one table of entities is ([`Listener::kind`]).
@@ -637,6 +597,9 @@ pub enum ListenerKind {
     Queries,
     /// A matching listener.
     Matching,
+    /// The declaration an aggregate's subscribers stand on ([`Listener::Aggregate`]).
+    #[cfg(feature = "declaration-aggregation")]
+    Aggregate,
 }
 
 impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
@@ -648,6 +611,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Token(_) => ListenerKind::Token,
             Self::Queries(_) => ListenerKind::Queries,
             Self::Matching(_) => ListenerKind::Matching,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => ListenerKind::Aggregate,
         }
     }
 
@@ -656,6 +621,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Samples(callback) => Some(callback),
             Self::Tokens(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -664,6 +631,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Tokens(callback) => Some(callback),
             Self::Samples(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -672,6 +641,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Queries(callback) => Some(callback),
             Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -680,6 +651,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Samples(callback) => Some(callback),
             Self::Tokens(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -688,6 +661,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Tokens(callback) => Some(callback),
             Self::Samples(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -696,6 +671,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Queries(callback) => Some(callback),
             Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -704,6 +681,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Samples(callback) => Some(callback),
             Self::Tokens(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -713,6 +692,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Tokens(callback) => Some(callback),
             Self::Samples(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -721,6 +702,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Queries(callback) => Some(callback),
             Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -729,6 +712,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Matching(callback) => Some(callback),
             Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -737,6 +722,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Matching(callback) => Some(callback),
             Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 }
@@ -779,6 +766,8 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallb
             Self::Token(callback) => callback.begin().map(ListenerCall::Token),
             Self::Queries(callback) => callback.begin().map(ListenerCall::Queries),
             Self::Matching(callback) => callback.begin().map(ListenerCall::Matching),
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -804,16 +793,9 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallb
             Self::Token(callback) => callback.retire(),
             Self::Queries(callback) => callback.retire(),
             Self::Matching(callback) => callback.retire(),
-        }
-    }
-
-    fn drained(&self) -> bool {
-        match self {
-            Self::Samples(callback) => callback.drained(),
-            Self::Tokens(callback) => callback.drained(),
-            Self::Token(callback) => callback.drained(),
-            Self::Queries(callback) => callback.drained(),
-            Self::Matching(callback) => callback.drained(),
+            // No call runs on it: its retirer lets it go.
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => true,
         }
     }
 
@@ -824,6 +806,8 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallb
             Self::Token(callback) => callback.join(),
             Self::Queries(callback) => callback.join(),
             Self::Matching(callback) => callback.join(),
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -834,6 +818,8 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallb
             Self::Token(callback) => callback.running(),
             Self::Queries(callback) => callback.running(),
             Self::Matching(callback) => callback.running(),
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => false,
         }
     }
 }
@@ -942,10 +928,6 @@ impl<Call: Copy> RowCallback for CClosure<Call> {
         self.latch.retire()
     }
 
-    fn drained(&self) -> bool {
-        self.latch.drained()
-    }
-
     fn running(&self) -> bool {
         self.latch.running()
     }
@@ -1043,10 +1025,6 @@ impl<F> RowCallback for ArcCallback<F> {
         self.0.latch.retire()
     }
 
-    fn drained(&self) -> bool {
-        self.0.latch.drained()
-    }
-
     fn running(&self) -> bool {
         self.0.latch.running()
     }
@@ -1087,10 +1065,6 @@ mod tests {
         fn retire(&self) -> bool {
             self.latch.retire()
         }
-
-        fn drained(&self) -> bool {
-            self.latch.drained()
-        }
     }
 
     /// A row of either kind of the one table of subscribers begins, ends and retires each call on
@@ -1121,13 +1095,11 @@ mod tests {
             "a liveliness subscriber's call is of its kind"
         );
         assert!(!tokens.retire(), "its call runs: not the retirer's");
-        assert!(!tokens.drained());
         assert!(tokens.begin().is_none(), "a retired row begins no call");
         assert!(
             ended(&tokens, call),
             "the last call of a retired row lets it go"
         );
-        assert!(tokens.drained());
         assert!(
             samples.retire(),
             "no call ran on the subscriber's row: its retirer lets it go"
@@ -1240,18 +1212,17 @@ mod tests {
         let idle = Counter::<W>::default();
         assert!(!idle.retired(), "a new row is live");
         assert!(idle.retire(), "no call runs: the retirer lets it go");
-        assert!(idle.retired());
-        assert!(idle.drained());
+        assert!(idle.retired() && !idle.running());
         assert!(!idle.begin(), "a retired row begins no call");
 
         let busy = Counter::<W>::default();
         assert!(busy.begin() && busy.begin());
         assert!(!busy.retire(), "two calls run: not the retirer's");
         assert!(busy.retired(), "retired while its calls still run");
-        assert!(!busy.drained());
+        assert!(busy.running());
         assert!(!busy.end(), "one call still runs");
         assert!(busy.end(), "the last call of a retired row lets it go");
-        assert!(busy.drained());
+        assert!(!busy.running());
 
         let live = Counter::<W>::default();
         assert!(live.begin());
@@ -1275,20 +1246,20 @@ mod tests {
     fn a_forms_latch_lets_a_retired_row_go_at_its_last_call<F: ThreadForm>() {
         let idle = F::Latch::default();
         assert!(idle.retire(), "no call runs: the retirer lets it go");
-        assert!(idle.drained());
+        assert!(idle.retired() && !idle.running());
         assert!(!idle.begin(), "a retired row begins no call");
 
         let busy = F::Latch::default();
         assert!(busy.begin() && busy.begin(), "a call inside a call");
         assert!(!busy.retire(), "two calls run: not the retirer's");
-        assert!(busy.retired() && !busy.drained());
+        assert!(busy.retired() && busy.running());
         assert!(
             !busy.begin(),
             "retired: no call begins inside the ones that run"
         );
         assert!(!busy.end(), "the inner call ends, the outer one runs");
         assert!(busy.end(), "the outer call ends last and lets the row go");
-        assert!(busy.drained());
+        assert!(!busy.running());
 
         let live = F::Latch::default();
         assert!(live.begin());
@@ -1300,7 +1271,7 @@ mod tests {
     /// that ends last: that call reads [`Finish::Joined`], the row is no walk's to take, and the
     /// joiner reads no call running once it ended. Over the atomic word and the held one. The
     /// CONTROL is a row retired unjoined, whose last call lets it go itself. Turned red by an end
-    /// that reads the joined bit as a call, or a joined row a walk of the drained rows takes.
+    /// that reads the joined bit as a call.
     fn a_joined_rows_last_call_leaves_it_to_its_joiner<W: Word + Default>() {
         let joined = Counter::<W>::default();
         assert!(joined.begin() && joined.begin());
@@ -1317,10 +1288,6 @@ mod tests {
             "the last call leaves the row to the joiner"
         );
         assert!(!joined.running(), "the joiner reads no call running");
-        assert!(
-            !joined.drained(),
-            "a joined row is its joiner's, never a walk's"
-        );
 
         let unjoined = Counter::<W>::default();
         assert!(unjoined.begin());
@@ -1330,7 +1297,7 @@ mod tests {
             Finish::Last,
             "CONTROL: unjoined, the last call lets the row go"
         );
-        assert!(unjoined.drained());
+        assert!(!unjoined.running());
 
         let live = Counter::<W>::default();
         assert!(live.begin());
@@ -1411,12 +1378,9 @@ mod tests {
         assert_eq!((call.call, call.context), (3, context));
         assert!(!closure.retire(), "a call runs");
         assert!(closure.begin().is_none());
-        assert!(!closure.drained(), "retired, its call still runs");
+        assert!(closure.running(), "retired, its call still runs");
         assert!(ended(&closure, call));
-        assert!(
-            closure.drained(),
-            "its last call ended: the mark a walk reads"
-        );
+        assert!(!closure.running(), "its last call ended");
         assert_eq!(
             DROPS.load(Ordering::SeqCst),
             0,
@@ -1435,9 +1399,9 @@ mod tests {
         let moved = row;
         assert_eq!((call.callback())(1), 2);
         assert!(!moved.retire());
-        assert!(!moved.drained());
+        assert!(moved.running());
         assert!(ended(&moved, call));
-        assert!(moved.drained());
+        assert!(!moved.running());
     }
 
     /// A weak handle begins a call while the row stands, none once it is retired, and none once
@@ -1474,8 +1438,8 @@ mod tests {
         assert!(!holder.retire(), "a call begun on the row's handle runs");
         assert!(call.retired(), "the running call reads the retirement");
         assert!(row.begin().is_none(), "retired through either handle");
-        assert!(!row.drained());
+        assert!(row.running());
         assert!(ended(&row, call));
-        assert!(holder.drained(), "the call ended on one is ended on both");
+        assert!(!holder.running(), "the call ended on one is ended on both");
     }
 }

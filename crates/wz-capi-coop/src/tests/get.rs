@@ -342,9 +342,8 @@ fn a_reply_is_handed_to_the_gets_alone_by_its_kind() {
 
 /// A get that keeps the latest reply of each key holds its replies to its Final and hands each to
 /// its callback after it, from the rows it held them in, before its end: one reply on each of three
-/// keys, one of them deeper than the others. Turned red by a held reply put back in the round of
-/// deliveries, which a build that reads a reply only where it lies has no place for, and whose gate
-/// admits the room of one record where the Final releases three.
+/// keys, one of them deeper than the others. Turned red by a held reply lost, handed twice, or
+/// handed as anything but a Put of its payload.
 #[test]
 fn a_latest_get_hands_each_key_it_held_after_its_final() {
     each_seed(|seed| {
@@ -378,10 +377,9 @@ fn a_latest_get_hands_each_key_it_held_after_its_final() {
 }
 
 /// A get that consolidates nothing hands its replies to its callback in the order its peer sent
-/// them, each once, and ends once, after the last: three replies on three keys. Read without a
-/// round of deliveries where the read hands each reply to its get itself, and through one
-/// elsewhere. Turned red by a reply handed out of its order, lost or handed twice, or by anything
-/// handed after the end.
+/// them, each once, and ends once, after the last: three replies on three keys, each handed to its
+/// get by the read itself. Turned red by a reply handed out of its order, lost or handed twice, or
+/// by anything handed after the end.
 #[test]
 fn a_gets_replies_come_in_their_order_and_its_end_after_them_once() {
     each_seed(|seed| {
@@ -478,8 +476,7 @@ fn a_get_nobody_answers_ends_at_its_deadline() {
 /// A get's end at its deadline is called by the read whose look swept the deadline, once that look
 /// let the session's lock go: the timeout reply finds the session free. The CONTROL is the get
 /// halfway, open and handed nothing. Turned red by a sweep that calls the end under the session's
-/// lock, or leaves it to a hand-out after the read, which no form without the round has: the get
-/// never ends.
+/// lock, or leaves it to a hand-out after the read, which no form has: the get never ends.
 #[test]
 fn a_get_end_is_called_by_its_timer_with_no_lock() {
     each_seed(|seed| {

@@ -481,9 +481,6 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
                 "push".to_string()
             }
         };
-        if cadence == "nightly" && tier != "postsubmit" {
-            bad = true;
-        }
         let sample_reason = match get("sample_reason") {
             None => String::new(),
             Some(J::Str(s)) => s.clone(),
@@ -657,14 +654,6 @@ mod tests {
                 "FIELD",
             ),
             (
-                GOOD.replace(
-                    "tier = \"presubmit\"",
-                    "tier = \"presubmit\"\ncadence = \"nightly\"",
-                ),
-                "FIELD",
-            ),
-            (GOOD.replace("tier = \"postsubmit\"\n", ""), "FIELD"),
-            (
                 GOOD.replace("tier = \"presubmit\"", "tier = \"nightly\""),
                 "FIELD",
             ),
@@ -741,6 +730,17 @@ mod tests {
         let mut daily = entries[2].clone();
         daily.cadence = "push".to_string();
         assert_eq!(canonical(&entries[2]), canonical(&daily));
+        // Red if a nightly lane that gates a landing is refused: the fleet judges it at the
+        // landing whatever the hosted cadence, and a push holds only six runners.
+        let (gating, found) = parse(&GOOD.replace(
+            "tier = \"presubmit\"",
+            "tier = \"presubmit\"\ncadence = \"nightly\"",
+        ));
+        assert!(found.is_empty(), "{found:?}");
+        assert_eq!(
+            (gating[0].tier.as_str(), gating[0].cadence.as_str()),
+            ("presubmit", "nightly")
+        );
         assert_eq!(
             ids(&GOOD.replace("class = \"D\"", "class = \"X\"")),
             vec!["E", "M"]

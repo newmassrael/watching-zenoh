@@ -20,8 +20,8 @@
 //!
 //! An end receives as the host's datagram link does (`DatagramFlow`): it lends each datagram from a
 //! buffer of its own, where the datagram lies until the end's next receive, and lends one it was
-//! told to keep again from there. The round's form reads a record's parts only where its link
-//! lent them, so an end that handed out a copy would have every sample with a payload refused.
+//! told to keep again from there, as the session reads a record's parts where its link lent them
+//! (`tests::in_place`).
 //!
 //! A datagram end names no wait for its room and has room at once, as the UDP link it stands in
 //! for does: a socket takes a datagram whole. A stream has room unless the test withholds the room
@@ -1979,6 +1979,15 @@ impl Sim {
         .inspect(|engine| opened_on(engine, host))
     }
 
+    /// What the open of `config` over the engine's own IP links on the session's host was
+    /// refused with, under the policy the config resolves to; `None` when it opened, the session
+    /// then let go of. The refusals a config earns before anything is bound read here as on a host.
+    pub(super) fn refusal_of(&self, config: CoopConfig) -> Option<crate::OpenError> {
+        let policy = crate::engine::resolve_policy(&config);
+        self.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .err()
+    }
+
     /// The links of a session on the simulated network.
     pub(super) fn links(&self) -> SimLinks {
         SimLinks {
@@ -2330,10 +2339,10 @@ impl Sim {
     /// Run `beside` once, on this thread, inside the next wait with a bound for room withheld,
     /// before the wait spends it: a stream's sender's, made holding the link's send part
     /// (`StreamSocket::wait_writable`), or the owner's (`LinkWaits::wait_room`), which a blocking
-    /// publish makes with nothing of the session held where the round's session is the send place
-    /// of every link. What a test runs beside a blocking publish while it waits for its link's
-    /// room, the one interleaving a second thread would reach only by its schedule. An ask with no
-    /// bound runs nothing: it waits for nothing.
+    /// publish makes with nothing of the session held where the session's lock is the send place of
+    /// every link (`wz_one_send_place`). What a test runs beside a blocking publish while it waits
+    /// for its link's room, the one interleaving a second thread would reach only by its schedule.
+    /// An ask with no bound runs nothing: it waits for nothing.
     pub(super) fn beside_withheld_room(&self, beside: impl FnOnce() + 'static) {
         WORLD.with(|world| *world.beside.borrow_mut() = Some(Box::new(beside)));
     }
@@ -2886,7 +2895,7 @@ impl StandInInner {
 
 /// An end lends what it received from where it lies until its next receive, and lends a datagram
 /// it was told to keep again from the same place, holding it as input meanwhile, as the host's
-/// datagram link does: the round's form reads a record's parts only where its link lent them. A
+/// datagram link does, where the session reads a record's parts. A
 /// datagram from anyone but the end's peer is let go of. The CONTROL is the receive after, which
 /// lends the next datagram's bytes. Turned red by an end that hands out a copy it lets go of (what
 /// it lends said not to stay, a kept datagram not lent again), and by a kept datagram not held as

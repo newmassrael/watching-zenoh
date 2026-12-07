@@ -18,6 +18,7 @@ use wz_runtime_posix::stream::PosixTcpDial;
 use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::ext_admit::{ChainRules, ScoutingExtRule};
 use wz_session_core::policy::MulticastLoopback;
+use wz_session_core::scouting_host::SCOUT_INITIAL_PERIOD_MS;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::WhatAmI;
 
@@ -167,6 +168,79 @@ fn a_peer_that_answers_is_found_with_the_port_it_listens_on() {
         counts.answered >= 1
     });
     assert_eq!(session.counts().unsent, 0);
+}
+
+/// A survey that asks once: its budget ends within the first period, so its window sends one
+/// Scout and reads for the rest of it.
+const ASKS_ONCE_MS: u64 = SCOUT_INITIAL_PERIOD_MS;
+
+/// The rounds of a Scout asked once that each must hear the peer.
+const ROUNDS: usize = 5;
+
+/// A client on the host's loopback that dials `endpoint`.
+#[cfg(feature = "listen")]
+fn open_dialling(endpoint: &str) -> EngineHold<Engine> {
+    let config = CoopConfig {
+        endpoints: vec![String::from(endpoint)],
+        ..client_config()
+    };
+    let policy = crate::engine::resolve_policy(&config);
+    Engine::open_with_policy(
+        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        PosixClock,
+        PosixEntropy,
+        config,
+        policy,
+    )
+    .expect("the client opens on the peer")
+}
+
+/// Each round of `ROUNDS` asks `group` once and must hear the peer `session` answers as, its
+/// counts read into the message of a round that heard nothing: `what` names the rounds.
+fn each_once_heard(session: &Stepped, group: (IpAddr, u16), what: &str) {
+    for round in 0..ROUNDS {
+        let before = session.counts();
+        let heard = heard(group, ASKS_PEER, ASKS_ONCE_MS);
+        assert!(
+            heard.is_some(),
+            "{what}, round {round}: a Scout asked once went unanswered: counts before {before:?}, \
+             after {:?}",
+            session.counts()
+        );
+    }
+}
+
+/// A Scout the session hears once is answered: a survey whose window sends one Scout hears the
+/// peer, round after round, as a zenoh-pico scout that asks once finds it. The CONTROL is the
+/// survey that asks again, which hears the peer whatever became of its first Scout. Turned red by an answering that reads
+/// the group only where a wait it did not make found it ready, so a Scout queued meanwhile waits
+/// for the next one to be read.
+#[test]
+fn a_scout_asked_once_is_answered_every_time() {
+    let group = group();
+    let session = Stepped::new(open_answering(group, "127.0.0.1").expect("the peer opens"));
+    assert!(
+        heard(group, ASKS_PEER, 5_000).is_some(),
+        "CONTROL: a survey that asks again hears the peer: {:?}",
+        session.counts()
+    );
+    each_once_heard(&session, group, "alone");
+}
+
+/// A Scout the session hears once is answered while a client's face is up on it, its link
+/// stepped quiet by the read beside the group: the shape of a node a client both dialled and
+/// scouts for. The CONTROL is the same peer before the client dials it. Turned red by a read
+/// that serves the group only on a wait gathered anew, which a steady face's passes do not make.
+#[cfg(feature = "listen")]
+#[test]
+fn a_scout_asked_once_is_answered_with_a_clients_face_up() {
+    let group = group();
+    let session = Stepped::new(open_answering(group, "127.0.0.1").expect("the peer opens"));
+    each_once_heard(&session, group, "CONTROL: alone");
+    let listening = session.0.listening();
+    let client = Stepped::new(open_dialling(&listening[0]));
+    each_once_heard(&session, group, "with a client's face");
+    drop(client);
 }
 
 /// A Scout that asks for a router alone is not answered by a peer: it is read and counted as

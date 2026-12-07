@@ -36,6 +36,13 @@ use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
 
 // A unicast socket's calls as a group's member, and as a scouting window's.
 mod multicast;
+// The readiness sets a thread of a session's read team waits on the links it owns by
+// (`LinkWaits::ready_set`), on the hosts whose kernel registers a socket once.
+#[cfg(all(
+    feature = "alloc",
+    any(target_os = "linux", target_os = "android", target_os = "macos")
+))]
+mod ready;
 #[cfg(feature = "host-multicast")]
 mod scouting;
 
@@ -261,6 +268,21 @@ impl LinkWaits for PosixWaits {
 
     fn wake(&self) -> Option<FdWake> {
         FdWake::open()
+    }
+
+    // The kernel's own set where it registers a socket once (`ready`); elsewhere none, and the
+    // session's reader keeps gathering its waits.
+    #[cfg(all(
+        feature = "alloc",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    fn ready_set(
+        &self,
+    ) -> Option<alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>> {
+        ready::KernelSet::made().map(|set| {
+            alloc::boxed::Box::new(set)
+                as alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>
+        })
     }
 }
 

@@ -104,7 +104,7 @@ the policies 4.8 names, runs the five 4.7 names one way, and keeps its own behav
 | scouting-ext-read-past | deploy/wz-config.toml:2440 | off: `vendor/zenoh-pico/src/protocol/codec/message.c` @ `_z_msg_ext_skip_non_mandatories(zbf, 0x06);` | none | yes: session, open, visible |
 | tx-probe | deploy/wz-config.toml:2110 | off: the peer writes each socket in turn under one transmit lock | none | yes: session, open, timing |
 | tx-expiry-run | deploy/wz-config.toml:2124 | off: a send that cannot write fails and the lease decides | tx-expiry-keeps-session deploy/wz-config.toml:6185, default off | already gated: the run closes only a session that policy keeps |
-| tx-fragment-credit | deploy/wz-config.toml:2137 | off: a chain draws on no budget and has no stop fragment | none | yes: session, open, visible (the stop fragment) |
+| tx-fragment-credit | deploy/wz-config.toml:2137 | off: a chain draws on no budget (the stop fragment of a cut chain is the capability's, sent whatever the policy) | none | yes: session, open, visible (the stop fragment) |
 | tx-held-wait | deploy/wz-config.toml:2149 | off: a dropping send that finds the lock held drops | held-publish-drop deploy/wz-config.toml:6986 decides where a held publish is dropped, not whether it waits | yes: session, open, timing |
 | tx-stream-owed | deploy/wz-config.toml:2162 | off: a link write waits until the batch is taken whole | none | yes: link, open, timing |
 | dial-in-flight | deploy/wz-config.toml:2176 | off: connect and wait in one call | none | yes: link, open, timing |
