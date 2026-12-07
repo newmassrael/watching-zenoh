@@ -105,9 +105,12 @@ and 13 of section 3.8 edit that file.
   `publisher-host` (which brings `advanced-publisher` and `ext-pubsub-sample-miss-detection`),
   `contract-zenoh`, `number-after-time`; and for its subscriber `engine-host`,
   `periodic-jobs-per-source` (one job for each source, upstream's) and `advanced-retention` (the
-  sweep upstream's retention period sets). Without `unstable` the crate has of section 5's items
-  only the serialization, as upstream's has (`zenoh-ext/src/lib.rs:53`, `zenoh-ext/src/lib.rs:63`),
-  and `VarInt` with `internal` (`zenoh-ext/src/lib.rs:62`).
+  sweep upstream's retention period sets). It also takes two crates upstream's manifest names, for
+  the entities of section 5.5: `futures`, whose stream and sink `SubscriberForward`'s `Output`
+  is typed in (`zenoh-ext/src/subscriber_ext.rs:43`), and tokio's `select!`, which the publication
+  cache's task waits with (`zenoh-ext/src/publication_cache.rs:289`). Without `unstable` the crate
+  has of section 5's items only the serialization, as upstream's has (`zenoh-ext/src/lib.rs:53`,
+  `zenoh-ext/src/lib.rs:63`), and `VarInt` with `internal` (`zenoh-ext/src/lib.rs:62`).
 - The facade names it in the family's list of `wz/Cargo.toml` (optional, by path), in
   `api-compat-rust`, and in a feature of its own that a build with `zenoh-engine-coop` takes
   (`zenoh-ext-advanced`); it is re-exported as `wz::zenoh_family::zenoh_ext`.
@@ -134,6 +137,9 @@ Carried (all `unstable`, as upstream's):
 | `AdvancedSubscriber`: `id`, `key_expr`, `handler`, `handler_mut`, `sample_miss_listener`, `detect_publishers`, `undeclare`, `set_background`, `Deref` to its receiver | `zenoh-ext/src/advanced_subscriber.rs:568`, `:1455`, `:1467`, `:1477`, `:1496` | section 5.2; `undeclare` returns upstream's `SubscriberUndeclaration<()>` (section 3) |
 | `Miss`, `SampleMissListener`, `SampleMissListenerBuilder`, `SampleMissHandlerUndeclaration` | `zenoh-ext/src/advanced_subscriber.rs:1663`, `:1693`, `:1818`, `:1772` | over the host's miss listeners |
 | `AdvancedSubscriberBuilderExt` on `SubscriberBuilder` | `zenoh-ext/src/subscriber_ext.rs:136` | the same four methods |
+| `PublicationCacheBuilder`, `PublicationCache`, `SessionExt` on `Session` | `zenoh-ext/src/publication_cache.rs:36`, `:198`, `zenoh-ext/src/session_ext.rs:23` | upstream's files over the zenoh crate's session API (section 5.5) |
+| `KeySpace`, `UserSpace`, `LivelinessSpace`, `QueryingSubscriberBuilder`, `FetchingSubscriberBuilder`, `FetchingSubscriber`, `ExtractSample` | `zenoh-ext/src/querying_subscriber.rs:39`, `:49`, `:63`, `:78`, `:491`, `:850`, `:1201` | upstream's file, unchanged (section 5.5) |
+| `SubscriberBuilderExt` on `SubscriberBuilder` and on `LivelinessSubscriberBuilder`, `SubscriberForward` on a `Subscriber` of a FIFO channel | `zenoh-ext/src/subscriber_ext.rs:54`, `:162`, `:304`, `:34` | upstream's file (section 5.5) |
 
 Carried in every build, as upstream's (`zenoh-ext/src/lib.rs:63`):
 
@@ -145,12 +151,13 @@ Not carried by this lane:
 
 | upstream item | where upstream has it | state |
 |---|---|---|
-| the group | `zenoh-ext/src/group.rs:174` | row 22 of section 3.8; 51 lines of upstream's `unstable` surface |
-| what upstream deprecates for the advanced entities: the publication cache, the querying and fetching subscribers, `SessionExt` | `zenoh-ext/src/publication_cache.rs:35`, `zenoh-ext/src/subscriber_ext.rs:52`, `zenoh-ext/src/session_ext.rs:44` | not carried: upstream points its users at the advanced entities; 62 lines of upstream's `unstable` surface |
+| the group | `zenoh-ext/src/group.rs:174` | row 22 of section 3.8; 51 lines of upstream's `unstable` surface, to be carried |
 
-The two rows are the whole of the crate's ratchet in `scripts/lib/rust_api_surface.py` (113 lines of
-the `unstable` arm, none of the `default` one): every other line of upstream's surface is the
-crate's, and the crate has no line upstream has not.
+The row is the whole of the crate's ratchet in `scripts/lib/rust_api_surface.py` (51 lines of the
+`unstable` arm, none of the `default` one): every other line of upstream's surface is the crate's,
+and the crate has no line upstream has not. The ratchet is the count of what is still to be carried,
+not a place the crate rests at: a line of upstream's `unstable` surface is the preset's contract,
+whether or not upstream deprecates the item it describes.
 
 ### 5.1 The publisher
 
@@ -233,6 +240,50 @@ the same one here:
 - A `ZReadIter` dropped before its end stops at an element that fails with no byte left, where
   upstream's walks the rest of the count (`zenoh-ext/src/serialization.rs:314`), every element
   failing the same way.
+
+### 5.5 The entities upstream deprecates
+
+Upstream marks the publication cache, the querying and the fetching subscribers and the traits that
+make them ``#[deprecated = "Use `AdvancedPublisher` and `AdvancedSubscriber` instead."]``
+(`zenoh-ext/src/publication_cache.rs:35`, `zenoh-ext/src/querying_subscriber.rs:37`,
+`zenoh-ext/src/subscriber_ext.rs:52`, `zenoh-ext/src/session_ext.rs:44`) and still compiles them: a
+program that names them builds against upstream with a warning, so it must build against this crate
+with the same warning. They are carried with that attribute and its text.
+
+They are not hosted on the session's engine as the advanced entities are. Upstream writes them over
+the session's public API alone (a subscriber, a queryable and a task for the cache,
+`zenoh-ext/src/publication_cache.rs:250-282`; a subscriber and a get for the subscribers,
+`zenoh-ext/src/querying_subscriber.rs:946-960`, `:328-344`), and the zenoh crate has every item
+they call under the names upstream calls them by, so upstream's four files are this crate's: the
+entities are what the session's subscriber, queryable and get are on whichever engine the session
+runs, and no rule of them is written for an engine. The cache's task is `zenoh-task`'s
+`TerminatableTask` on `zenoh-runtime`'s application runtime, as upstream's
+(`zenoh-ext/src/publication_cache.rs:282`).
+
+`querying_subscriber.rs`, `session_ext.rs` and `subscriber_ext.rs` are upstream's text (the last
+with its links naming this family's modules). `publication_cache.rs` differs in three places, none
+of which changes a reply upstream's cache gives while it stands:
+
+- A get on a wild key is met with the cache's keys as the key expressions they are held as, where
+  upstream reads each back from its text through `keyexpr::from_str_unchecked`
+  (`zenoh-ext/src/publication_cache.rs:333`): the same test without an `unsafe` block.
+- The task ends when its subscriber's or its queryable's channel does. Upstream's task goes round
+  its loop when a receive fails (`zenoh-ext/src/publication_cache.rs:291-292`, `:316-317`), and a
+  receive on a channel whose senders are gone fails at once, so a cache that outlives its session's
+  callbacks turns on its runtime's thread until it is dropped.
+- A cache declared in the background keeps its task. Upstream's builder drops the cache as it
+  resolves (`zenoh-ext/src/publication_cache.rs:179`), and the cache's task is one that ends when
+  dropped, so upstream's subscriber and queryable stay declared with nothing reading them: the
+  queryable answers every get with no sample. Here the task of a cache in the background is not
+  held by a handle that ends it; it ends with its channels, as the point above has it, and the
+  cache answers until its session closes, which is what the builder's `background` says it does.
+
+Their tests: `crates/wz-zenoh-ext/tests/liveliness.rs` is upstream's `tests/liveliness.rs` (the
+querying and the fetching subscriber of liveliness tokens, between two peers and through a router),
+`tests/publication_cache.rs` and `tests/querying_subscriber.rs` hold the cache and the two
+subscribers of publications between two sessions, which upstream has no test of, and
+`src/querying_subscriber/tests.rs` the merge of what a fetch brought with what was published
+meanwhile.
 
 ## 6. Steps and their tests
 

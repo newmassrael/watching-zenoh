@@ -5076,6 +5076,8 @@ dependencies = [
 name = "zenoh-ext"
 version = "1.10.2"
 dependencies = [
+ "futures",
+ "tokio",
  "tracing",
  "wz-ext-pubsub",
  "wz-runtime-tokio-test-support",
