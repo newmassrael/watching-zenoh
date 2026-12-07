@@ -601,6 +601,9 @@ fn regen_statecharts_and_pools(root: &Path) {
         "serde_bool_value",
         // The replay cache's subscriber: the cell a held-back live sample goes in, or none.
         "held_sample_cell",
+        // A value per instance (wz-session-core `instance_admission`): whether a value is recorded
+        // for an instance, which the instance keyer's last values and the replay cache's rings ask.
+        "instance_value_admission",
     ];
     // One set, as the C11 lane generates them: the generator reads which of these call which,
     // and hints `#[inline]` only on the leaves no other document of the set calls
@@ -678,8 +681,6 @@ fn regen_statecharts_and_pools(root: &Path) {
         "drop_report_due",
         "replay_reply_admission",
         "counter_after",
-        // The instance keyer's last values: whether a value is kept as an instance's last.
-        "last_value_admission",
     ] {
         codegen.emit_algorithm(stem, &algorithms, &app_frame_out);
     }

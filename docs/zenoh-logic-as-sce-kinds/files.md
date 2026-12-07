@@ -1246,6 +1246,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/identity_provision.rs` | S1 | |
 | `crates/wz-session-core/src/inbound.rs` | S1 | |
 | `crates/wz-session-core/src/initial_sn.rs` | S1 | |
+| `crates/wz-session-core/src/instance_admission.rs` | S11 | |
 | `crates/wz-session-core/src/interest_build.rs` | S2 | |
 | `crates/wz-session-core/src/interval_meter.rs` | S3 | |
 | `crates/wz-session-core/src/join_decode.rs` | S3 | |

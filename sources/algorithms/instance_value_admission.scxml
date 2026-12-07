@@ -4,39 +4,41 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  Whether a value of `len` bytes is kept as the last value of `instance`, in storage of
-  `instances` instances that each have `capacity` bytes of room.
+  Whether a value of `len` bytes is recorded for `instance`, in storage of `instances`
+  instances that each take a value of at most `room` bytes.
 
-    0 - keep it: the instance is one the storage holds and the value fits its room.
+    0 - record it: the instance is one the storage holds and the value fits its room.
     1 - no such instance: the storage holds no room for it.
-    2 - too long: the value is longer than an instance's room. The value the instance held is
-        kept, so a reader never sees a value cut short.
+    2 - too long: the value is longer than an instance's room, and nothing is recorded.
 
   An instance outside the storage is answered first, so a value too long for an instance that
   does not exist is refused as the instance it names. Comparisons alone: it cannot fail.
 
-  The last values of the instance keyer (wz-app-frame `instance_key`, `LastValues::record`) ask
-  it before a value is copied into the caller's storage.
+  wz-session-core `instance_admission` maps the code to its `Admission`; the stores of a value
+  per instance ask it before they copy a value into the storage their caller gives: the instance
+  keyer's last values (wz-app-frame `LastValues::record`, which keeps the value an instance held
+  when one is too long) and the replay cache's rings (wz-session-core
+  `ReplayPublisher::record`).
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
        xsi:schemaLocation="http://sce.dev/ext sce-forge.xsd"
        sce:kind="algorithm"
-       name="last_value_admission"
+       name="instance_value_admission"
        version="1.0">
   <sce:signature>
     <sce:param name="instance" type="uint64"/>
     <sce:param name="instances" type="uint64"/>
     <sce:param name="len" type="uint64"/>
-    <sce:param name="capacity" type="uint64"/>
+    <sce:param name="room" type="uint64"/>
     <sce:return type="uint8"/>
   </sce:signature>
   <sce:body>
     <sce:if cond="instance &gt;= instances">
       <sce:return expr="1"/>
     </sce:if>
-    <sce:if cond="len &gt; capacity">
+    <sce:if cond="len &gt; room">
       <sce:return expr="2"/>
     </sce:if>
     <sce:return expr="0"/>

@@ -670,6 +670,11 @@ pub mod hlc;
 // supervision deadline and the resource sampler's period both ask. Pure and unconditional.
 pub mod wrapping_ticks;
 
+// Whether a value is recorded for an instance in storage of a bounded value per instance: the
+// rule the instance keyer's last values and the replay cache's rings share. Pure and
+// unconditional, so the keyer reaches it whatever features are on.
+pub mod instance_admission;
+
 // A sampled view of a running node (the observation plane's resources): a fixed-layout, versioned
 // snapshot, a message-interval histogram, and the sampler that takes one on a period. Pure and
 // unconditional, in the way of `event_ring`: a build that instantiates no sampler carries no code of
