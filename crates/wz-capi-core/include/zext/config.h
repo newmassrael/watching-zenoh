@@ -149,7 +149,7 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * by the cooperative engine. In a build with the switch-doors capability its
  * zext/entity-links states the rows zext_config_set_entity_links is lent (see
  * there); a build without it refuses the member. In a build with the
- * config-e2e capability (since revision @abi-revision) its zext/e2e states
+ * config-e2e capability (since revision 33) its zext/e2e states
  * { node, catalog }: the node the session is and the deployment's message
  * catalog, as zext_message_catalog_new reads one, from which the open makes
  * the session's protection (zext/e2e.h); a build without it refuses the

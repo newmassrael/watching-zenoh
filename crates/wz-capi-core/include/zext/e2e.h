@@ -623,7 +623,7 @@ zext_internal_e2e_receiver_check(const zext_owned_e2e_receiver_t *this_);
  * A session opened from a config whose document states zext/e2e (see
  * zext_config_apply_document) protects each put on a key of a protected
  * message its node publishes and judges each sample of one it subscribes to,
- * once, before any subscriber is handed it. Since revision @abi-revision. */
+ * once, before any subscriber is handed it. Since revision 33. */
 
 /* The verdict the session's judge gave sample, written to out. Z_OK;
  * ZEXT_ERR_NOT_FOUND for a sample of a key no protected message of the node
@@ -762,7 +762,7 @@ typedef void (ZEXT_CALL *zext_pfn_internal_e2e_receiver_null_t)(
     zext_owned_e2e_receiver_t *this_);
 typedef bool (ZEXT_CALL *zext_pfn_internal_e2e_receiver_check_t)(
     const zext_owned_e2e_receiver_t *this_);
-/* Since revision @abi-revision. */
+/* Since revision 33. */
 typedef z_result_t (ZEXT_CALL *zext_pfn_sample_get_e2e_verdict_t)(
     const z_loaned_sample_t *sample, zext_e2e_verdict_t *out);
 typedef zext_loaned_stream_supervisor_t *(
