@@ -745,8 +745,9 @@ pub fn interface_ipv4_of_name(name: &str) -> Option<Ipv4Addr> {
     }
 }
 
-/// Windows lists no interface by flags here: a scouting window asks on its group socket alone, as
-/// the host crate's reading answers there.
+/// Windows lists no interface by flags here: a scouting window asks by the group family's
+/// wildcard, its egress the system's choice, as zenoh-pico's scout asks there with no interface
+/// iterator.
 #[cfg(windows)]
 pub fn multicast_interface_addresses(out: &mut [MulticastInterface]) -> Option<Kept> {
     let _ = out;

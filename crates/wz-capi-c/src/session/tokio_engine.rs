@@ -385,7 +385,7 @@ fn abi_choices(
 
 /// This library over this engine, as a plan is read for it: the engine's carriage, with the roles
 /// the library's own features state.
-pub(super) enum Build {}
+pub(crate) enum Build {}
 
 impl EngineBuild for Build {
     const CARRIES: EngineCarries = library_carries(TokioEngine::CARRIES);

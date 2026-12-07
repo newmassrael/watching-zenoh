@@ -1920,7 +1920,7 @@
               "x-zext-wire": "negotiated"
             },
             "PICO_MULTICAST_BATCH_BYTES": {
-              "description": "The batch size, in bytes, a session of the zenoh-pico interface advertises in the Join of a multicast group, as zenoh-pico's BATCH_MULTICAST_SIZE.",
+              "description": "The most batch size, in bytes, a session of the zenoh-pico interface may advertise in the Join of a multicast group, as zenoh-pico's BATCH_MULTICAST_SIZE, and the size of the buffers a group's datagrams are read into.",
               "type": "integer",
               "minimum": 1,
               "maximum": 65535,

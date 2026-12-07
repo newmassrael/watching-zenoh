@@ -76,6 +76,9 @@ pub(crate) use coop_engine::{own_publication, Engine, EngineHold, SessionHandle}
 /// The link schemes a session of this build opens a link of, as its engine carries them.
 #[cfg(feature = "config-verdict")]
 pub(crate) use engine::link_schemes;
+/// The engine a plan is read for and what its session applies itself, which the configuration
+/// doors answer by (`crate::abi::wz_capi_c_config_disposition`).
+pub(crate) use engine::{Build, SESSION_REACH};
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine;
 #[cfg(feature = "engine-tokio")]
@@ -83,7 +86,7 @@ use tokio_engine as engine;
 #[cfg(feature = "engine-tokio")]
 pub use tokio_engine::info_locators;
 #[cfg(feature = "engine-tokio")]
-pub(crate) use tokio_engine::{Engine, EngineHold, SessionHandle, SESSION_REACH};
+pub(crate) use tokio_engine::{Engine, EngineHold, SessionHandle};
 // Gated as its callers are, which `tokio_engine` states.
 #[cfg(all(
     feature = "engine-tokio",

@@ -19,7 +19,10 @@
 //!   is the one that did not: the replies the gets were handed are the replies made, exactly, and
 //!   the callbacks were handed the replies made and refused;
 //! - no call stops for good: a run in which no thread makes a call for [`STALL`] fails with what
-//!   each was doing.
+//!   each was doing;
+//! - the listener reads each of its links in its turn: no dialler goes unheard for longer than
+//!   [`LINK_SILENCE`] while the threads put, and no put that blocks waits as long as
+//!   [`WAIT_BEFORE_CLOSE`], the wait that ends its link.
 //!
 //! ```text
 //! cargo test -p wz-capi-pico --features object-pool,shared-key-ids --test it files::coop_sends_overlap::
@@ -34,7 +37,7 @@
 
 use std::ffi::{c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
@@ -98,6 +101,16 @@ const LARGEST_PAYLOAD: usize = 3000;
 /// [`SLOW_FOR`].
 const SLOW_EVERY: u64 = 64;
 const SLOW_FOR: Duration = Duration::from_millis(20);
+
+/// The longest a listener may go without a sample from one dialler while the threads put: each
+/// of its links is read in its turn whatever the others hold, so one is never left unread for
+/// longer than a few of the subscriber's slow stretches ([`SLOW_FOR`]).
+const LINK_SILENCE: Duration = Duration::from_secs(1);
+
+/// How long a put that blocks waits for room before its session closes the link, the config's
+/// default (`transport/link/tx/queue/congestion_control/block/wait_before_close`).
+const WAIT_BEFORE_CLOSE: Duration =
+    Duration::from_micros(wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US);
 
 /// The sizes of the run's payloads, the same on every run.
 const SEED: u64 = 0x5EED_B10C_0004;
@@ -175,6 +188,13 @@ struct Heard {
     puts: Mutex<Vec<Put>>,
     /// Every sample the subscriber was handed, of either congestion control.
     samples: AtomicU64,
+    /// When the threads began to put, once they have.
+    began: OnceLock<Instant>,
+    /// By the session a sample came from: when the last one was heard (milliseconds since the
+    /// threads began, `0` for none yet), and the longest stretch between two heard while the
+    /// threads put.
+    last_from_ms: [AtomicU64; NODES],
+    longest_silence_ms: [AtomicU64; NODES],
 }
 
 impl Heard {
@@ -258,9 +278,31 @@ fn blocking_put(payload: &[u8]) -> Option<Put> {
     Some(Put { node, putter, seq })
 }
 
+/// The session a payload of the run names as its sender; `None` for one that names none.
+fn sender(payload: &[u8]) -> Option<usize> {
+    std::str::from_utf8(payload)
+        .ok()?
+        .split(':')
+        .next()?
+        .parse()
+        .ok()
+        .filter(|node| *node < NODES)
+}
+
 unsafe extern "C" fn heard_sample(sample: *const z_loaned_sample_t, context: *mut c_void) {
     let heard = &*(context as *const Heard);
-    if let Some(put) = blocking_put(&bytes_of(z_sample_payload(sample))) {
+    let bytes = bytes_of(z_sample_payload(sample));
+    if let (Some(from), Some(began)) = (sender(&bytes), heard.began.get()) {
+        // Never 0, which stands for none heard yet.
+        let now = u64::try_from(began.elapsed().as_millis())
+            .unwrap_or(u64::MAX)
+            .max(1);
+        let last = heard.last_from_ms[from].swap(now, Ordering::SeqCst);
+        if last != 0 && Duration::from_millis(now) <= RUN {
+            heard.longest_silence_ms[from].fetch_max(now - last, Ordering::SeqCst);
+        }
+    }
+    if let Some(put) = blocking_put(&bytes) {
         if let Ok(mut puts) = heard.puts.lock() {
             puts.push(put);
         }
@@ -615,14 +657,22 @@ impl Drop for Ended<'_> {
     }
 }
 
-/// How many puts that block `putter` of `node` made, each answered `Z_OK`.
-fn putter(run: &Run, node: usize, putter: usize) -> u64 {
+/// What one putter came to: how many puts that block it made, each answered `Z_OK`, and the
+/// longest one of them took.
+struct Putted {
+    blocked: u64,
+    longest: Duration,
+}
+
+/// What `putter` of `node` came to.
+fn putter(run: &Run, node: usize, putter: usize) -> Putted {
     let _ended = Ended(&run.ended);
     let beat = &run.beats[node * THREADS_PER_NODE + putter];
     let at = &run.nodes[node];
     let key = put_key(node, putter);
     let mut sizes = Rng(SEED ^ ((node * PUTTERS + putter) as u64));
     let (mut blocked, mut dropped) = (0u64, 0u64);
+    let mut longest = Duration::ZERO;
     for call in PUTS.iter().copied().cycle() {
         if run.started.elapsed() >= RUN {
             break;
@@ -631,6 +681,7 @@ fn putter(run: &Run, node: usize, putter: usize) -> u64 {
         let block = matches!(call, Call::PutBlock | Call::PublisherBlock);
         let seq = if block { blocked } else { dropped };
         let sent = payload(node, putter, block, seq, sizes.payload_size());
+        let called = Instant::now();
         // SAFETY: the session and its publishers are open until every thread has ended.
         let rc = unsafe {
             match call {
@@ -641,9 +692,11 @@ fn putter(run: &Run, node: usize, putter: usize) -> u64 {
             }
         };
         if block {
+            let took = called.elapsed();
+            longest = longest.max(took);
             assert_eq!(
                 rc, Z_OK,
-                "node {node} putter {putter}: the put {blocked} that blocks ({call:?})"
+                "node {node} putter {putter}: the put {blocked} that blocks ({call:?}), answered after {took:?}"
             );
             blocked += 1;
         } else {
@@ -652,7 +705,7 @@ fn putter(run: &Run, node: usize, putter: usize) -> u64 {
         }
         beat.end();
     }
-    blocked
+    Putted { blocked, longest }
 }
 
 /// What `node`'s getter came to: the answers its gets were handed, how many it made, and those
@@ -774,6 +827,9 @@ fn sends_that_overlap_on_a_sessions_faces_each_reach_their_peer() {
         ended: AtomicUsize::new(0),
         started: Instant::now(),
     });
+    for node in &run.nodes {
+        let _ = node.heard.began.set(run.started);
+    }
     let mut putters = Vec::new();
     let mut getters = Vec::new();
     for node in 0..NODES {
@@ -793,12 +849,58 @@ fn sends_that_overlap_on_a_sessions_faces_each_reach_their_peer() {
         getters.push(thread);
     }
     watch(&run);
+    // Every putter is joined before any panic of one is raised again, so the measures below are
+    // printed whatever the outcome: a host's log of the run is its measure.
+    let joined: Vec<_> = putters
+        .into_iter()
+        .map(|(node, at, thread)| (node, at, thread.join()))
+        .collect();
+    // What each session went without from each of its senders, and how long each put that
+    // blocks waited.
+    let silences: Vec<Vec<u64>> = run
+        .nodes
+        .iter()
+        .map(|node| {
+            node.heard
+                .longest_silence_ms
+                .iter()
+                .map(|ms| ms.load(Ordering::SeqCst))
+                .collect()
+        })
+        .collect();
+    eprintln!("each node's longest silence of each sender while the threads put, ms: {silences:?}");
     let mut blocked = [[0u64; PUTTERS]; NODES];
-    for (node, at, thread) in putters {
-        blocked[node][at] = match thread.join() {
-            Ok(made) => made,
-            Err(panic) => std::panic::resume_unwind(panic),
-        };
+    let mut longest = [[Duration::ZERO; PUTTERS]; NODES];
+    let mut panicked = None;
+    for (node, at, outcome) in joined {
+        match outcome {
+            Ok(putted) => {
+                blocked[node][at] = putted.blocked;
+                longest[node][at] = putted.longest;
+            }
+            Err(panic) => panicked = panicked.or(Some(panic)),
+        }
+    }
+    eprintln!("each node's putters' longest put that blocks: {longest:?}");
+    if let Some(panic) = panicked {
+        std::panic::resume_unwind(panic);
+    }
+    // Every link of the listener is read in its turn: no dialler goes unheard for long while the
+    // diallers put, whatever the listener's other links hold.
+    for (dialler, &silence) in silences[0].iter().enumerate().skip(1) {
+        assert!(
+            Duration::from_millis(silence) <= LINK_SILENCE,
+            "the listener hears dialler {dialler} within {LINK_SILENCE:?} while it puts; each node's longest silence of each sender, ms: {silences:?}"
+        );
+    }
+    // A put that blocks finds room before its wait ends the link.
+    for (node, putters) in longest.iter().enumerate() {
+        for (at, &took) in putters.iter().enumerate() {
+            assert!(
+                took < WAIT_BEFORE_CLOSE,
+                "node {node} putter {at}: a put that blocks finds room within {WAIT_BEFORE_CLOSE:?}; each node's putters' longest: {longest:?}"
+            );
+        }
     }
     let mut received = 0u64;
     let mut gets = Vec::new();

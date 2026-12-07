@@ -887,7 +887,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         let face = self.records.face;
         match kind {
-            // Handed to its subscribers one row at a time (`pinned`), none of it into the round.
+            // Handed to its subscribers one row at a time (`pinned`).
             RecordKind::Push => {
                 self.engine.hand_lent_push_held(held, face, record);
                 AfterRecord::NOTHING
@@ -1005,8 +1005,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// A Request, under `held`: its query read under the session's lock and handed to each
-    /// queryable it reaches with the lock let go of, its Final owed after (`queries`), none of it
-    /// into the round. A Request no queryable is handed sends what its dispatch owes; one the lent
+    /// queryable it reaches with the lock let go of, its Final owed after (`queries`). A Request no
+    /// queryable is handed sends what its dispatch owes; one the lent
     /// form does not represent is handed by its owned projection.
     #[cfg(feature = "queryable")]
     // Out of line, as each kind's own arm: its room stays in its own frame, so the dispatch's frame
@@ -1049,8 +1049,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// A Response, under `held`: its reply read under the session's lock and handed to the get it
-    /// answers with the lock let go of (`replies`), none of it into the round; one the lent form
-    /// does not represent is handed by its owned projection.
+    /// answers with the lock let go of (`replies`); one the lent form does not represent is handed
+    /// by its owned projection.
     #[cfg(feature = "query")]
     // Out of line, as each kind's own arm: its room stays in its own frame, so the dispatch's frame
     // holds no kind's room.
@@ -3724,9 +3724,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What the node the face reached makes of `input`, read off its link (`over` once its
-    /// handshake is over): a handshake over at a node another face holds stands the face by for
-    /// it, and a face that stands by dials again once no face holds the node, as the round's read
-    /// of a face reads it (`LinkSupervisor::read_dial_node`). A taken face's input is as it came.
+    /// handshake is over): a handshake over at a node another face holds stands the face by for it,
+    /// and a face that stands by dials again once no face holds the node, as the supervisor's read
+    /// of a dialled node reads it (`LinkSupervisor::read_dial_node`). A taken face's input is as it
+    /// came.
     #[cfg(feature = "listen")]
     fn read_node(&self, core: &mut Core<L, C, Abi>, input: LinkInput, over: bool) -> LinkInput {
         let at = self.at();
@@ -5427,7 +5428,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The handshake is read by a program's reads (`Self::open_read`), so a port the open bound
         // takes a connection meanwhile, as upstream zenoh's runtime accepts on its listeners while
         // its open dials. The open returns once the dial role's face came to what it waits for
-        // (`LinkTurn::opens`), or with why the session ended.
+        // (`Self::look`'s `opened`), or with why the session ended.
         #[cfg(not(wz_leaders))]
         let mut seat = seat;
         #[cfg(wz_leaders)]
@@ -8823,14 +8824,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "router")]
             up: core::cell::Cell::new(Self::link_up(core, face)),
         };
-        // Whether the dial role's life is past its open's first walk with no link, where the
-        // session goes on without it (`UnicastLink::open_settled`): what an open that listens
-        // returns at.
+        // Whether the dial role's life settled with no link of its own
+        // (`UnicastLink::open_settled`): past its open's first walk, where the session goes on
+        // without it, or standing by because another face holds its node, which a link the open's
+        // port took from that node makes so before the dial's handshake ends. What an open that
+        // listens returns at; a link up is returned at once it stands (`Self::carry_look`).
         #[cfg(feature = "listen")]
-        let rested = dials
+        let settled = dials
             && core.session.faces.get(face.at()).is_some_and(|place| {
                 let life = &place.row.life;
-                life.open_settled() && !matches!(life.phase(), LinkPhase::Up | LinkPhase::Held)
+                life.open_settled() && life.phase() != LinkPhase::Up
             });
         // A placing this look owed is made by the next, at once, after the life's own time the look
         // armed (`Self::owe_placing`).
@@ -8850,9 +8853,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")]
         self.hold_in_router(face, turn.up.get(), turn.brought_up);
         // What the open waits for (`Self::open_links`): the dial role's link standing past its
-        // replay's first turn, or, where the open listens, its life at rest with no link.
+        // replay's first turn, or, where the open listens, its life settled with no link.
         #[cfg(feature = "listen")]
-        let opened = stands || rested;
+        let opened = stands || settled;
         #[cfg(not(feature = "listen"))]
         let opened = stands;
         if dials && opened {
@@ -10352,8 +10355,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// object until a ticket advances (`plan::PlanRoom::wait_moved`). A face whose link had no
     /// room for the rest of its leg has the leg step aside, its turn passed on
     /// (`plan::FaceLegs::step_aside`), and is waited for with every place let go of, as every
-    /// send that may not be dropped waits (`Self::until_room`), and written again. The session's
-    /// reader waits for no room: its write gives up what its links had none for
+    /// send that may not be dropped waits (`Self::until_room`), and written again. A writer that
+    /// waits for no room (`Self::waits_for_no_room`) gives up what its links had none for
     /// (`Self::write_leg_on`), so no leg of it is left. Returns once every leg is written.
     #[cfg(wz_plans)]
     #[inline(never)]
@@ -10564,18 +10567,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 RoomAsk::Tries
             });
+            // The leg's sends are named by its plan's slot and its ticket, which no other writer
+            // holds while this one writes the plan, and which this writer comes back with once
+            // it waited for room (`SessionLinkActions::set_chain_sender`). A writer that waits for
+            // no room (`Self::waits_for_no_room`) does not come back, and names none.
+            let reader = self.waits_for_no_room();
+            let sender = if reader {
+                0
+            } else {
+                ((slot.at() as u64).saturating_add(1) << 32) | u64::from(leg.ticket)
+            };
+            let named = wire.actions.set_chain_sender(sender);
             let (refused, stopped) = if refused_by_test {
                 (None, 0)
             } else {
                 write_entries(slot.plan(), leg.entries, &wire.actions, noted)
             };
+            wire.actions.set_chain_sender(named);
             wire.actions.set_room_ask(before);
             left = stopped;
-            // The session's reader waits for no room, as the room its links lack is made by the
-            // reads of peers that may be waiting for this reader's own: what the link had no room
-            // for is refused as a link refuses it, the face's replay telling its declarations
+            // A writer that waits for no room (`Self::waits_for_no_room`) has what the link had no
+            // room for refused as a link refuses it, the face's replay telling its declarations
             // again, and no leg is left to wait for. The session is kept.
-            let for_room = if left != 0 && self.reads_here() {
+            let for_room = if left != 0 && reader {
                 let gave_up = if refused.is_none() {
                     refused_for_room(slot.plan(), leg.entries, left)
                 } else {
@@ -10809,7 +10823,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         // A face a blocking send waits on for its room is passed over by a droppable leg before
-        // its place is taken, as the round's fan-out passes it (`BehindWaiters`): the room the
+        // its place is taken (`BehindWaiters`): the room the
         // wait is for is not given to the droppable send that happens to look first.
         #[cfg(wz_behind_waiters)]
         let mut behind = BehindWaiters::new(droppable, self.wait_before_drop_us);
@@ -11365,16 +11379,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// place, its link asked for room once with no wait (`RoomAsk::Tries`), the place let go of
     /// before a wait for the room the link had none of, and the leg made again once the wait is
     /// spent, the link then asked as one whose wait was spent (`RoomAsk::Spent`). A refusal for
-    /// want of room is no outcome of the leg's, which the next pass makes; the session's reader,
-    /// which waits for no room, is refused the put (`FanoutError::NoRoom`). What the last leg
-    /// came to. A place that holds no link sends nothing, and a face whose place holds no wire is
-    /// handed `leg` as it is, which answers for itself.
+    /// want of room is no outcome of the leg's, which the next pass makes; a sender that waits for
+    /// no room (`Self::waits_for_no_room`) is refused the put (`FanoutError::NoRoom`). What the
+    /// last leg came to. A place that holds no link sends nothing, and a face whose place holds no
+    /// wire is handed `leg` as it is, which answers for itself.
     #[cfg(wz_dial_alone)]
     pub(super) fn on_dial_unheld(
         &self,
         mut leg: impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
         let face = self.direct.dial();
+        let sender = self.chain_sender();
         self.until_room(
             0,
             |spent, _, no_room| {
@@ -11396,10 +11411,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 } else {
                     wz_session_core::session_actions::RoomAsk::Tries
                 });
+                let named = alone.actions.set_chain_sender(sender);
                 // A refusal before this leg was another send's.
                 let _ = alone.actions.take_room_refused();
                 let sent = leg(tx);
                 let refused = alone.actions.take_room_refused();
+                alone.actions.set_chain_sender(named);
                 alone.actions.set_room_ask(before);
                 if refused {
                     no_room.insert(0);

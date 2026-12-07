@@ -8,9 +8,7 @@ use super::*;
 use crate::bounded::{Lent, OnUse};
 use crate::plane_lock::StdLocks;
 use crate::query_rows::tests::holds;
-use crate::round::RoundCall;
 use crate::session_tables::{Absent, Present};
-use core::convert::Infallible;
 use core::sync::atomic::AtomicUsize;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -26,10 +24,10 @@ fn plane<C: PlaneCalls>(
 /// A call begun on a test's queryable row, which counts its end.
 struct Begun(Arc<AtomicUsize>);
 
-impl RoundCall for Begun {
-    fn end(self) -> bool {
+impl Begun {
+    /// End the call, as the engine ends each call the plane noted.
+    fn end(self) {
         self.0.fetch_add(1, Ordering::SeqCst);
-        false
     }
 }
 
@@ -37,21 +35,7 @@ impl RoundCall for Begun {
 enum Local {}
 
 impl RoundCalls for Local {
-    type Subscriber = Infallible;
-    type Liveliness = Infallible;
     type Queryable = Begun;
-    type Watch = core::convert::Infallible;
-    type Get = Infallible;
-    type Tokens = Absent;
-    type Replies = Absent;
-    type Queries = Absent;
-    type Watches = Absent;
-    type Columns = Absent;
-    type Capture = Absent;
-    type Group = Absent;
-    type Locks = StdLocks;
-    type Tally = ();
-    type Form = crate::row_callback::Threads;
     type TablePolicy = Lent;
 }
 
@@ -65,21 +49,7 @@ impl PlaneCalls for Local {
 enum Linked {}
 
 impl RoundCalls for Linked {
-    type Subscriber = Infallible;
-    type Liveliness = Infallible;
     type Queryable = Begun;
-    type Watch = core::convert::Infallible;
-    type Get = Infallible;
-    type Tokens = Absent;
-    type Replies = Absent;
-    type Queries = Absent;
-    type Watches = Absent;
-    type Columns = Absent;
-    type Capture = Absent;
-    type Group = Absent;
-    type Locks = StdLocks;
-    type Tally = ();
-    type Form = crate::row_callback::Threads;
     type TablePolicy = Lent;
 }
 
@@ -93,21 +63,7 @@ impl PlaneCalls for Linked {
 enum LinkedOnUse {}
 
 impl RoundCalls for LinkedOnUse {
-    type Subscriber = Infallible;
-    type Liveliness = Infallible;
     type Queryable = Begun;
-    type Watch = core::convert::Infallible;
-    type Get = Infallible;
-    type Tokens = Absent;
-    type Replies = Absent;
-    type Queries = Absent;
-    type Watches = Absent;
-    type Columns = Absent;
-    type Capture = Absent;
-    type Group = Absent;
-    type Locks = StdLocks;
-    type Tally = ();
-    type Form = crate::row_callback::Threads;
     type TablePolicy = OnUse;
 }
 
@@ -237,114 +193,39 @@ fn a_links_generation_is_never_the_sessions_own() {
     assert_eq!(plane.generation.load(Ordering::Relaxed), after);
 }
 
-/// A query that reaches a queryable with its row held begins a call and is offered to the round
-/// under its link's generation; a round that keeps no query ends the call and the hold goes back.
-/// A Request that finds no row is refused as it arrives, counted, and no call is begun for it.
-/// The CONTROL is the first query, begun. Turned red by an arrival that begins a call for a
-/// query with no row, or that counts no refusal.
+/// A query that reaches a queryable with its row held begins a call; a Request that finds no row
+/// is refused as it arrives, counted, and no call is begun for it, which is counted too. The
+/// CONTROL is the first query, begun. Turned red by an `admit_call` that begins a call for a query
+/// with no row, or that counts no refusal.
 #[test]
 fn a_query_no_row_holds_is_refused_before_its_call_begins() {
     let plane = plane::<Linked>(holds(1));
-    let round = crate::round::tests::round::<Linked>();
     let calls = Calls::default();
-    plane.set_arriving(5);
     let mut arrivals = plane.arrivals(5, 0);
     assert!(arrivals.arrive(7));
-    // SAFETY (each call): this thread is the round's one writer.
-    unsafe { plane.arrive(&round, || calls.begin(), &query(7)) };
-    assert_eq!(calls.begun(), 1, "CONTROL: a call is begun");
-    assert_eq!(calls.ended(), 1, "the round that keeps no query ended it");
-    arrivals.owe_final(7, QosLevel::DEFAULT);
-    let mut sent = std::vec::Vec::new();
-    plane.end_arrivals(5, |rid, _| sent.push(rid));
-    assert_eq!(sent, [7], "the hold went back, so the Final goes out");
-    assert!(arrivals.arrive(1), "the one row held");
+    let call = plane.admit_call(5, 7, || calls.begin());
+    assert!(call.is_some(), "CONTROL: a call is begun");
     assert!(!arrivals.arrive(8), "refused as it arrives");
     assert_eq!(plane.refused(), 1, "the refusal is counted");
-    unsafe { plane.arrive(&round, || calls.begin(), &query(8)) };
+    assert!(plane.admit_call(5, 8, || calls.begin()).is_none());
     assert_eq!(calls.begun(), 1, "no call is begun for a refused query");
+    assert_eq!(plane.refused(), 2, "nor is its call, which is counted");
 }
 
 /// A query whose queryable begins no call (its row past the most calls its latch counts) gives
-/// its hold back, and is no refusal.
+/// its hold back, and is no refusal. Turned red by an `admit_call` that keeps the hold of a call
+/// never begun (no Final goes out), or counts it refused.
 #[test]
 fn a_query_no_call_begins_for_gives_its_hold_back() {
     let plane = plane::<Linked>(holds(1));
-    let round = crate::round::tests::round::<Linked>();
-    plane.set_arriving(5);
     let mut arrivals = plane.arrivals(5, 0);
     assert!(arrivals.arrive(7));
-    // SAFETY: this thread is the round's one writer.
-    unsafe { plane.arrive(&round, || None, &query(7)) };
+    assert!(plane.admit_call(5, 7, || None).is_none());
     assert_eq!(plane.refused(), 0, "no refusal");
     arrivals.owe_final(7, QosLevel::DEFAULT);
     let mut sent = std::vec::Vec::new();
     plane.end_arrivals(5, |rid, _| sent.push(rid));
     assert_eq!(sent, [7], "the hold went back, so the Final goes out");
-}
-
-/// A query that arrives while the session asks its own get is the get's: the call begun is noted
-/// for the get to hand, under the session's own generation, and not offered to the round; the
-/// get's row (`OwnFinalHold`) lets go with the call still holding the Final, which the call's end
-/// hands back. The CONTROL is a query that arrives outside the get, offered to the round, which
-/// ends its call. Turned red by an arrival that offers the get's query to the round, or a get's
-/// row that sends its Final while a call holds it.
-#[test]
-fn the_sessions_own_get_notes_the_calls_it_begins() {
-    let plane = plane::<Local>(holds(2));
-    let round = crate::round::tests::round::<Local>();
-    let calls = Calls::default();
-    plane.set_arriving(5);
-    assert!(plane.arrivals(5, 0).arrive(7));
-    // SAFETY (each call): this thread is the round's one writer.
-    unsafe { plane.arrive(&round, || calls.begin(), &query(7)) };
-    assert_eq!(
-        calls.ended(),
-        1,
-        "CONTROL: the link's query went to the round"
-    );
-    assert!(plane.take_asked().is_empty(), "CONTROL: nothing noted");
-    let own = OwnFinalHold::take(&plane, 9).expect("the get's row");
-    plane.asking_locally(|| unsafe { plane.arrive(&round, || calls.begin(), &query(9)) });
-    let asked = plane.take_asked();
-    assert_eq!(asked.len(), 1, "the get's call is noted");
-    assert_eq!(calls.ended(), 1, "and not offered to the round");
-    plane.with_holds(|holds| holds.owe(LOCAL_QUERY, 9, QosLevel::DEFAULT));
-    assert!(own.release().is_none(), "the call holds the get's Final");
-    assert!(plane.take_asked().is_empty(), "the list was left empty");
-    for call in asked {
-        call.end();
-    }
-    assert_eq!(calls.ended(), 2);
-    assert_eq!(
-        plane.with_holds(|holds| holds.release(LOCAL_QUERY, 9)),
-        Some(QosLevel::DEFAULT),
-        "the call's release hands back the get's Final"
-    );
-}
-
-/// A session whose own queryables answer none of its gets notes no call: `asking_locally` runs
-/// what it is handed, and a query that arrives meanwhile is the link's, offered to the round.
-/// Turned red by a plane of such a session that takes the query as its own get's.
-#[test]
-fn a_session_whose_own_queryables_answer_none_notes_no_call() {
-    let plane = plane::<Linked>(holds(1));
-    let round = crate::round::tests::round::<Linked>();
-    let calls = Calls::default();
-    plane.set_arriving(5);
-    assert!(plane.arrivals(5, 0).arrive(9));
-    let ran = plane.asking_locally(|| {
-        // SAFETY: this thread is the round's one writer.
-        unsafe { plane.arrive(&round, || calls.begin(), &query(9)) };
-        true
-    });
-    assert!(ran, "the get was asked");
-    assert!(plane.take_asked().is_empty(), "no call is noted");
-    assert_eq!(calls.ended(), 1, "the query went to the round");
-    plane.arrivals(5, 0).owe_final(9, QosLevel::DEFAULT);
-    let mut sent = std::vec::Vec::new();
-    plane.end_arrivals(5, |rid, _| sent.push(rid));
-    assert_eq!(sent, [9], "held and let go of under the link's generation");
 }
 
 /// A session whose read takes each query of its links notes only its own get's calls: a query
@@ -357,7 +238,6 @@ fn a_session_whose_own_queryables_answer_none_notes_no_call() {
 fn a_read_that_takes_its_links_queries_notes_only_its_own_gets_calls() {
     let plane = plane::<Local>(holds(2));
     let calls = Calls::default();
-    plane.set_arriving(5);
     plane.arrive_own(|| calls.begin(), &query(7));
     assert_eq!(calls.begun(), 0, "a link's query begins no call here");
     assert!(plane.take_asked().is_empty(), "nothing is noted for it");
@@ -466,21 +346,7 @@ fn takes() -> (usize, bool) {
 enum Counted {}
 
 impl RoundCalls for Counted {
-    type Subscriber = Infallible;
-    type Liveliness = Infallible;
     type Queryable = Begun;
-    type Watch = core::convert::Infallible;
-    type Get = Infallible;
-    type Tokens = Absent;
-    type Replies = Absent;
-    type Queries = Absent;
-    type Watches = Absent;
-    type Columns = Absent;
-    type Capture = Absent;
-    type Group = Absent;
-    type Locks = StdLocks;
-    type Tally = ();
-    type Form = crate::row_callback::Threads;
     type TablePolicy = Lent;
 }
 
