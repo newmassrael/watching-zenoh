@@ -69,9 +69,10 @@ on:
 #                         to C0g)
 #   gate-provenance       the static gates of Layer C0
 #   feature-gates-peel-2  clippy over the workspace (C2), and C4, C4b, C1i, C1bo, C1cj
-#   capability-cost       the sizes of the C ABI builds (C1cs, two shards)
-#   nightly-verdict       the newest nights' reds; it waits for capability-cost, so it takes
-#                         the runner that job frees instead of a seventh
+#   release-dll-windows   the x64 release DLL package built and tested on Windows, and
+#                         zenoh-pico's programs on it (owner, 2026-12-07: the release DLL is
+#                         kept ready ahead of size and speed, so it took capability-cost's place)
+#   nightly-verdict       the newest nights' reds
 # evict-superseded waits for every saver, so it never holds a runner beside them. What a push
 # still judges of each job the night took is written per job in that document. Every lane of a
 # nightly job has `cadence = "nightly"` in scripts/lib/lanes.toml; a lane that is presubmit
@@ -1841,7 +1842,8 @@ jobs:
   # (`scripts/lib/shard_matrix_binding.py`).
   capability-cost:
     name: capability cost of the C ABI builds (Layer C1cs, shard ${{ matrix.shard }}/2)
-    if: github.event_name != 'schedule'
+    # Nightly since 2026-12-07: the push's runner went to the release DLL (PUSH TIER).
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1915,6 +1917,82 @@ jobs:
       - name: Budget margin — this job's own clock
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1200 90 20 '${{ job.status }}'
+
+  # The release DLL, on every push (owner, 2026-12-07: the Windows release package is kept ready at
+  # all times, ahead of its size and speed). Until this job it was built only by the Platform
+  # workflow, once a night, and a link without the C runtime that stopped resolving a symbol left
+  # every package row red for a week while nothing a push ran asked. The x64 package a release ships
+  # (the one library without `std`, zenoh-pico's multi-threaded arm) is built and given its
+  # regression test by the action the Platform workflow's `package-windows` and the release
+  # workflow's `windows-packages` run, so none of the three builds it differently, and uploaded with
+  # its symbols, so a push's DLL can be fetched from its run. zenoh-pico's own programs then run on
+  # it by the action the Platform workflow's `pico-upstream-windows` runs.
+  #
+  # The build and the regression test are a GATE, as in `package-windows`. The programs are
+  # observed, as they are there (deploy/soft_jobs.json), and run without the control, which plays
+  # each scenario first with zenoh-pico in the library's place to tell a host that cannot carry a
+  # scenario from a red of the library: that is a fact of the runner image, not of the commit, and
+  # the Platform workflow reads it every night on the same scenarios. MEASURED on Platform run
+  # 46359901659 (2026-11-30, the last green one), x64: the checkout 1.0 min, the package and its
+  # test 6.2, the toolchains 0.7, the router's build 7.1, zenoh-pico's build 2.1, the scenarios on
+  # the library 13.1 and the control 30.0. About 31 minutes without the control and 61 with it, over
+  # the push's 60. No size is read here: those are `package-windows`' own steps, 31 minutes of
+  # them, every night; x86 and the single-threaded library stay there too.
+  release-dll-windows:
+    name: release DLL package x64 and zenoh-pico's programs on it (windows-latest)
+    if: github.event_name != 'schedule'
+    runs-on: windows-latest
+    # The push's ceiling (PUSH TIME); the programs step's own 40 bounds the observation, so a slow
+    # scenario ends that step and not the package's verdict.
+    timeout-minutes: 60
+    steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
+      # checkout below could not write them. NTFS holds such paths; only git's setting refused.
+      - name: Let git write paths longer than 260 characters
+        shell: bash
+        run: git config --system core.longpaths true
+
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: build the release package and run its regression test
+        id: package
+        uses: ./.github/actions/pico-windows-package
+        with:
+          arch: x64
+          form: single
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-package-x64-single
+          path: |
+            ${{ steps.package.outputs.directory }}/*.zip
+            ${{ steps.package.outputs.directory }}/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload the symbols kept apart
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-symbols-x64-single
+          path: |
+            ${{ steps.package.outputs.symbols }}/*.zip
+            ${{ steps.package.outputs.symbols }}/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: zenoh-pico's programs on the release DLL x64, without the control (observed)
+        timeout-minutes: 40
+        continue-on-error: true
+        uses: ./.github/actions/pico-upstream-programs
+        with:
+          arch: x64
+          package: ${{ steps.package.outputs.directory }}
+          control: "false"
 
   # Layer C1co, in a job of its own: the pico build without `peer`, on each engine, dials the
   # full build's listener (`hold_a_listener`) and publishes, answers and asks through it. It is
@@ -7306,11 +7384,8 @@ jobs:
   # repository, `actions: read` and nothing else.
   nightly-verdict:
     name: the newest nightly run's verdict
-    # After capability-cost, the push tier's shortest job: the runner it frees is the one this
-    # job takes, so the push holds six at most (PUSH TIER). `!cancelled()` so that a red
-    # there does not withhold the nights' report.
-    needs: capability-cost
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    # The sixth of the push's six runners (PUSH TIER), for the few seconds it reads the API.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     permissions:
