@@ -123,18 +123,11 @@ impl<const N: usize> LatestCell<N> {
         // no reference into either array exists while this writes.
         unsafe {
             let (cell_payload, cell_key) = (&mut *self.payload.get(), &mut *self.key.get());
-            // `keep` is within the cell's array and `key_len` within the key's, checked above; a
-            // payload lent in slices is copied slice by slice, cut where the kept bytes end.
-            let mut at = 0usize;
-            payload.each(&mut |slice| {
-                let take = slice.len().min(keep.saturating_sub(at));
-                let end = at.saturating_add(take);
-                if let (Some(into), Some(from)) = (cell_payload.get_mut(at..end), slice.get(..take))
-                {
-                    into.copy_from_slice(from);
-                }
-                at = end;
-            });
+            // `keep` is within the cell's array and `key_len` within the key's, checked above; the
+            // payload is copied as far as the kept bytes reach, whichever form it was lent in.
+            if let Some(into) = cell_payload.get_mut(..keep) {
+                payload.copy_into(into);
+            }
             if let Some(into) = cell_key.get_mut(..key_len) {
                 into.copy_from_slice(key.as_bytes());
             }

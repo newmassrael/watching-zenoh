@@ -1000,10 +1000,9 @@ impl LocalReplyView<'_> {
         use crate::reply_stage::{PartsBody, PartsKind};
         let (kind, payload): (ReplyKind, RunRef<'_>) = match &self.parts.kind {
             PartsKind::Reply { body, .. } => match body {
-                PartsBody::Put(payload) => (ReplyKind::Put, RunRef::Flat(payload)),
                 // A payload its responder walks is handed on as walked: a get of this session
                 // reads a cached sample out of the cache's chunks, as a peer is sent it.
-                PartsBody::Walked(walk) => (ReplyKind::Put, RunRef::Walked(*walk)),
+                PartsBody::Put(payload) => (ReplyKind::Put, *payload),
                 PartsBody::Del => (ReplyKind::Del, RunRef::EMPTY),
                 #[cfg(feature = "transport-shm")]
                 PartsBody::Shared(handle) => (
@@ -5000,11 +4999,19 @@ mod tests {
             false,
         );
         let kinds = [
-            local_data(PartsBody::Put(b"value"), &clock, &source),
+            local_data(
+                PartsBody::Put(crate::byte_run::RunRef::Flat(b"value")),
+                &clock,
+                &source,
+            ),
             local_data(PartsBody::Del, &clock, &source),
-            local_data(PartsBody::Put(b"value"), &unstampable, &source),
+            local_data(
+                PartsBody::Put(crate::byte_run::RunRef::Flat(b"value")),
+                &unstampable,
+                &source,
+            ),
             PartsKind::Reply {
-                body: PartsBody::Put(b"bare"),
+                body: PartsBody::Put(crate::byte_run::RunRef::Flat(b"bare")),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
@@ -5095,7 +5102,9 @@ mod tests {
     #[test]
     fn a_local_reply_is_kept_as_a_copy_of_a_plain_payload() {
         let responders = b"value".to_vec();
-        let kept = kept_local(&local_put(crate::reply_stage::PartsBody::Put(&responders)));
+        let kept = kept_local(&local_put(crate::reply_stage::PartsBody::Put(
+            crate::byte_run::RunRef::Flat(&responders),
+        )));
         assert_ne!(kept_payload_address(&kept), responders.as_ptr() as usize);
         drop(responders);
         assert_eq!(kept.rid, 11);
@@ -5126,7 +5135,7 @@ mod tests {
         let kept = kept_local(&local_put(crate::reply_stage::PartsBody::Shared(&handle)));
         assert_eq!(kept_payload_address(&kept), storage_address);
         let plain = kept_local(&local_put(crate::reply_stage::PartsBody::Put(
-            b"hello shm!!",
+            crate::byte_run::RunRef::Flat(b"hello shm!!"),
         )));
         assert_ne!(
             kept_payload_address(&plain),

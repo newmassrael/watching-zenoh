@@ -49,6 +49,8 @@ impl<'a> RunRef<'a> {
     }
 
     /// Hand each slice of the run to `f`, in order.
+    // Out of line: every reader of a run, one slice or walked, walks it through this one body.
+    #[inline(never)]
     pub fn each(&self, f: &mut dyn FnMut(&[u8])) {
         match self {
             Self::Flat(bytes) => f(bytes),
@@ -65,20 +67,24 @@ impl<'a> RunRef<'a> {
         }
     }
 
-    /// The bytes copied into the start of `out`, how many; `None`, writing nothing, when `out` is
-    /// shorter than the run.
-    pub fn copy_into(&self, out: &mut [u8]) -> Option<usize> {
-        let len = self.len();
-        let into = out.get_mut(..len)?;
-        let mut at = 0usize;
+    /// The run's first bytes copied into the start of `out`, as many as `out` holds, and how
+    /// many: the run's length when `out` holds it whole. The one copy every reader that keeps a
+    /// run where it has room for it makes, whichever form the run lies in.
+    // Out of line: as `each`.
+    #[inline(never)]
+    pub fn copy_into(&self, out: &mut [u8]) -> usize {
+        let mut rest = out;
+        let mut copied = 0usize;
         self.each(&mut |slice| {
-            let end = at.saturating_add(slice.len());
-            if let Some(to) = into.get_mut(at..end) {
-                to.copy_from_slice(slice);
+            let take = slice.len().min(rest.len());
+            let (to, after) = core::mem::take(&mut rest).split_at_mut(take);
+            if let Some(from) = slice.get(..take) {
+                to.copy_from_slice(from);
             }
-            at = end;
+            rest = after;
+            copied = copied.saturating_add(take);
         });
-        Some(len)
+        copied
     }
 
     /// The bytes, copied into a vector of their own.
@@ -198,23 +204,23 @@ mod tests {
     }
 
     /// A walked run answers its length and hands its bytes in order, lends no slice of its own,
-    /// and is copied whole or not at all. Turned red by a length that counts one slice, a copy
-    /// that writes past a short buffer, or `flat` lending a walked run's first slice.
+    /// and is copied as far as the buffer it is copied into holds, a flat run as a walked one.
+    /// Turned red by a length that counts one slice, a copy that writes past a short buffer or
+    /// skips a slice's bytes, or `flat` lending a walked run's first slice.
     #[test]
-    fn a_walked_run_is_read_slice_by_slice_and_copied_whole() {
+    fn a_walked_run_is_read_slice_by_slice_and_copied_as_far_as_it_fits() {
         let pieces = Pieces(&[b"ab", b"", b"cde"]);
         let run = RunRef::Walked(&pieces);
         assert_eq!((run.len(), run.is_empty(), run.flat()), (5, false, None));
-        let mut seen = [0u8; 5];
-        assert_eq!(run.copy_into(&mut seen), Some(5));
-        assert_eq!(&seen, b"abcde");
-        let mut short = [9u8; 4];
-        assert_eq!(
-            run.copy_into(&mut short),
-            None,
-            "a run longer than the buffer"
-        );
-        assert_eq!(short, [9u8; 4], "a refused copy writes nothing");
+        let mut seen = [0u8; 6];
+        assert_eq!(run.copy_into(&mut seen), 5);
+        assert_eq!(&seen, b"abcde\0");
+        let mut short = [9u8; 3];
+        assert_eq!(run.copy_into(&mut short), 3, "cut inside the last slice");
+        assert_eq!(&short, b"abc");
+        let mut flat_short = [9u8; 1];
+        assert_eq!(RunRef::Flat(b"xy").copy_into(&mut flat_short), 1);
+        assert_eq!(flat_short, *b"x");
         let flat = RunRef::from(&b"xy"[..]);
         assert_eq!((flat.len(), flat.flat()), (2, Some(&b"xy"[..])));
         assert!(RunRef::EMPTY.is_empty());

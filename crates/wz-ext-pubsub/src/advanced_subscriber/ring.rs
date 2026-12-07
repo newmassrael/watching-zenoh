@@ -168,29 +168,14 @@ fn span_of(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
     bytes.get(at..at.checked_add(len)?)
 }
 
-/// Copy `from` to `at` of `bytes` and answer the offset after it.
-fn put_bytes(bytes: &mut [u8], at: usize, from: &[u8]) -> usize {
-    // The place is cut from what lies past `at` by `from`'s own length, so the copy's lengths
-    // are one by construction and it tests none.
-    if let Some(place) = bytes
-        .get_mut(at..)
-        .and_then(|rest| rest.get_mut(..from.len()))
-    {
-        place.copy_from_slice(from);
+/// Copy `run` to `at` of `bytes`, one slice or walked across its lender's memory, and answer
+/// the offset after it: whole where it lies whole in them, and nothing of it where it does not.
+fn put(bytes: &mut [u8], at: usize, run: RunRef<'_>) -> usize {
+    let len = run.len();
+    if let Some(place) = bytes.get_mut(at..).and_then(|rest| rest.get_mut(..len)) {
+        run.copy_into(place);
     }
-    at.saturating_add(from.len())
-}
-
-/// Copy `run` to `at` of `bytes` and answer the offset after it: whole where it lies whole in
-/// them, as [`put_bytes`] puts a slice.
-fn put_run(bytes: &mut [u8], at: usize, run: RunRef<'_>) -> usize {
-    if let Some(place) = bytes
-        .get_mut(at..)
-        .and_then(|rest| rest.get_mut(..run.len()))
-    {
-        let _ = run.copy_into(place);
-    }
-    at.saturating_add(run.len())
+    at.saturating_add(len)
 }
 
 /// A word as a `u32` the ring keeps, which a length the ring holds always is.
@@ -498,8 +483,8 @@ impl<'a> RecordRing<'a> {
             R_TIME,
             incoming.timestamp.as_ref().map_or(0, |ts| ts.time),
         );
-        put_bytes(head, R_TS_ZID, ts_zid);
-        put_bytes(head, R_SI_ZID, si_zid);
+        put(head, R_TS_ZID, RunRef::Flat(ts_zid));
+        put(head, R_SI_ZID, RunRef::Flat(si_zid));
         set_head_u32(head, R_EID, source_info.map_or(0, |si| si.eid));
         set_head_u32(head, R_SN, source_info.map_or(0, |si| si.sn));
         head[R_TS_ZID_LEN] = ts_zid.len() as u8;
@@ -510,13 +495,17 @@ impl<'a> RecordRing<'a> {
         let Some(record) = self.span_mut(at, total) else {
             return;
         };
-        let mut off = put_bytes(record, RECORD_HEAD_BYTES, incoming.keyexpr.as_bytes());
+        let mut off = put(
+            record,
+            RECORD_HEAD_BYTES,
+            RunRef::Flat(incoming.keyexpr.as_bytes()),
+        );
         if let Some(schema) = schema {
-            off = put_run(record, off, schema);
+            off = put(record, off, schema);
         }
-        off = put_run(record, off, incoming.payload);
+        off = put(record, off, incoming.payload);
         if let Some(attachment) = incoming.attachment {
-            put_run(record, off, attachment);
+            put(record, off, attachment);
         }
     }
 
@@ -892,15 +881,16 @@ mod tests {
     #[test]
     fn bytes_are_put_whole_or_not_at_all() {
         let mut place = [0u8; 6];
-        assert_eq!(put_bytes(&mut place, 1, b"abc"), 4);
+        let flat = |bytes: &'static [u8]| RunRef::Flat(bytes);
+        assert_eq!(put(&mut place, 1, flat(b"abc")), 4);
         assert_eq!(&place, b"\0abc\0\0");
-        assert_eq!(put_bytes(&mut place, 4, b"xyz"), 7, "runs past the place");
+        assert_eq!(put(&mut place, 4, flat(b"xyz")), 7, "runs past the place");
         assert_eq!(&place, b"\0abc\0\0", "nothing of it written");
-        assert_eq!(put_bytes(&mut place, 9, b"x"), 10, "starts past the place");
-        assert_eq!(put_bytes(&mut place, usize::MAX, b"x"), usize::MAX);
+        assert_eq!(put(&mut place, 9, flat(b"x")), 10, "starts past the place");
+        assert_eq!(put(&mut place, usize::MAX, flat(b"x")), usize::MAX);
         assert_eq!(&place, b"\0abc\0\0");
         assert_eq!(
-            put_bytes(&mut place, 6, b""),
+            put(&mut place, 6, flat(b"")),
             6,
             "nothing to put at the end"
         );

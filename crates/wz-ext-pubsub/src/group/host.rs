@@ -101,12 +101,9 @@ where
             },
             None,
             ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
-                // A member's record is one slice wherever it lies, and copied whole when its
-                // answerer lent it walked.
-                let member = match reply.payload.flat() {
-                    Some(bytes) => decode_member(bytes),
-                    None => decode_member(&reply.payload.to_vec()),
-                };
+                // A member's record is read whole: borrowed where it lies in one slice, copied
+                // together when its answerer lent it walked.
+                let member = decode_member(&reply.payload.as_cow());
                 let (Ok(member), Some(engine)) = (member, H::upgrade(&copy.engine)) else {
                     return;
                 };

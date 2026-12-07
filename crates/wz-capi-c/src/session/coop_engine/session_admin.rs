@@ -353,11 +353,9 @@ mod tests {
     impl ReplyOut for Replies {
         fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
             let key = parts.key.unwrap_or_default().to_owned();
-            let body = match parts.body {
-                wz_session_core::query_sink::PartsBody::Put(bytes) => {
-                    String::from_utf8(bytes.to_vec()).expect("a JSON body")
-                }
-                _ => String::new(),
+            let body = match parts.body.bytes() {
+                Some(bytes) => String::from_utf8(bytes.to_vec()).expect("a JSON body"),
+                None => String::new(),
             };
             self.0.push((key, body));
             Ok(())

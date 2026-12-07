@@ -2262,7 +2262,10 @@ mod reply_tallies {
     fn a_reply_written_from_its_parts_is_counted_as_its_owned_response() {
         let mut compared = 0usize;
         for keyexpr in ["demo/a", "@/a"] {
-            for body in [PartsBody::Put(b"answer"), PartsBody::Del] {
+            for body in [
+                PartsBody::Put(crate::byte_run::RunRef::Flat(b"answer")),
+                PartsBody::Del,
+            ] {
                 for attachment in [None, Some(&b"att"[..])] {
                     let parts = parts(keyexpr, body, attachment);
                     let expected = owned(&parts);
@@ -2288,7 +2291,11 @@ mod reply_tallies {
         assert_eq!(
             read(
                 &multicast_tx_reply_parts(
-                    parts("@/a", PartsBody::Put(b"answer"), Some(&b"att"[..])),
+                    parts(
+                        "@/a",
+                        PartsBody::Put(crate::byte_run::RunRef::Flat(b"answer")),
+                        Some(&b"att"[..])
+                    ),
                     |m| m.count
                 )
                 .expect("written from its parts")

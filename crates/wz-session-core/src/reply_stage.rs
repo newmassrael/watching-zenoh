@@ -228,7 +228,6 @@ impl<'a> ReplyParts<'a> {
             } => (
                 match body {
                     PartsBody::Put(payload) => payload.len(),
-                    PartsBody::Walked(walk) => walk.len(),
                     PartsBody::Del => 0,
                     #[cfg(feature = "transport-shm")]
                     PartsBody::Shared(_) => 0,
@@ -448,7 +447,7 @@ mod tests {
             responder,
             QosLevel::DEFAULT,
             PartsKind::Reply {
-                body: PartsBody::Put(payload),
+                body: PartsBody::Put(crate::byte_run::RunRef::Flat(payload)),
                 encoding: None,
                 timestamp: None,
                 attachment: None,

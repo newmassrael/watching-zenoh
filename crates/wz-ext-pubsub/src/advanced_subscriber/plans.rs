@@ -92,23 +92,17 @@ pub fn recovery_query_timeout_ms(query_timeout: Duration) -> u32 {
 /// (`vendor/zenoh-pico/src/protocol/codec/message.c:263,269-276`).
 #[cfg(feature = "advanced-recovery")]
 pub fn recovered_sample_from_reply(reply: &ReplyRef<'_>) -> Option<Sample> {
-    if let Some(record) = recovered_record(reply) {
-        return Some(Sample::from_record(&record));
-    }
-    if reply.kind == ReplyKind::Err {
-        return None;
-    }
-    // Parts walked across their holder's memory are copied whole into the sample, which owns them
-    // anyway.
+    // Each byte string is read whole, borrowed where it lies in one slice and copied together
+    // when its answerer lent it walked: the sample copies it into its own either way.
     let (payload, attachment) = (
-        reply.payload.to_vec(),
-        reply.attachment.map(|run| run.to_vec()),
+        reply.payload.as_cow(),
+        reply.attachment.map(|run| run.as_cow()),
     );
     let schema = reply
         .encoding
         .and_then(|(_, schema)| schema)
-        .map(|run| run.to_vec());
-    let flat = ReplyRef {
+        .map(|run| run.as_cow());
+    let whole = ReplyRef {
         payload: RunRef::Flat(&payload),
         attachment: attachment.as_deref().map(RunRef::Flat),
         encoding: reply
@@ -116,7 +110,7 @@ pub fn recovered_sample_from_reply(reply: &ReplyRef<'_>) -> Option<Sample> {
             .map(|(packed_id, _)| (packed_id, schema.as_deref().map(RunRef::Flat))),
         ..*reply
     };
-    recovered_record(&flat).map(|record| Sample::from_record(&record))
+    recovered_record(&whole).map(|record| Sample::from_record(&record))
 }
 
 /// A recovery or history reply read as the sample it recovers, where the reply lies: what

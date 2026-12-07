@@ -269,11 +269,11 @@ impl<P: Storage> HeldReply<P> {
             schema.unwrap_or(RunRef::EMPTY),
             attachment.unwrap_or(RunRef::EMPTY),
         ] {
-            let mut fits = true;
-            part.each(&mut |slice| fits = fits && self.bytes.extend_from_slice(slice).is_ok());
-            if !fits {
-                return Err(HoldRefused::TooLarge);
-            }
+            let into = self
+                .bytes
+                .grow_for_fill(part.len())
+                .map_err(|_| HoldRefused::TooLarge)?;
+            part.copy_into(into);
         }
         self.stamp = match reply.timestamp {
             Some(stamp) => Some((stamp.time, zid(stamp.zid)?)),

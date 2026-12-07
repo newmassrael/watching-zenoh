@@ -263,16 +263,15 @@ impl Block {
         let room = parts
             .iter()
             .try_fold(0usize, |sum, part| sum.checked_add(part.len()))?;
-        let mut block = Self::with_room(room)?;
+        let block = Self::with_room(room)?;
         let mut at = 0usize;
         for (part, start) in parts.iter().zip(starts.iter_mut()) {
-            *start = block.contents().wrapping_add(at).cast_const();
-            part.each(&mut |slice| {
-                // SAFETY: a new block, of one holder, with room for every part after the ones
-                // before, whose lengths its walk holds.
-                unsafe { block.write(at, slice) };
-                at = at.saturating_add(slice.len());
-            });
+            let (place, len) = (block.contents().wrapping_add(at), part.len());
+            *start = place.cast_const();
+            // SAFETY: a new block, of one holder, with room for every part after the ones before,
+            // and nothing else reads or writes its room meanwhile.
+            part.copy_into(unsafe { core::slice::from_raw_parts_mut(place, len) });
+            at = at.saturating_add(len);
         }
         Some(block)
     }
@@ -598,13 +597,11 @@ impl ByteBuf {
         Ok(Self::over(block, bytes.len()))
     }
 
-    /// A payload holding a copy of `run` in a block of its own, read in one slice or walked across
-    /// its lender's memory: what a byte string lent walked becomes when it must be read as one.
+    /// A payload holding a copy of `run` in a block of its own, one slice or walked across its
+    /// lender's memory: what a byte string lent walked becomes when it must be read as one. An
+    /// empty run takes no block, as an empty copy does ([`Self::copy_of`]).
     #[cfg(feature = "query")]
     pub(crate) fn copy_of_run(run: wz_session_core::byte_run::RunRef<'_>) -> Result<Self, NoRoom> {
-        if let Some(bytes) = run.flat() {
-            return Self::copy_of(bytes);
-        }
         if run.is_empty() {
             return Ok(Self::new());
         }
@@ -2616,6 +2613,33 @@ mod block_tests {
         let read =
             unsafe { core::slice::from_raw_parts(slice.self_view._start, slice.self_view._len) };
         assert_eq!(read, b"cd");
+    }
+
+    /// A run lent walked is copied whole, in order, into a payload of its own, one slice of it
+    /// written after another into the block's room, and an empty one takes no block. Turned red by
+    /// a copy of the first slice alone, a slice written at the block's start, or a block taken for
+    /// no byte.
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_run_lent_walked_is_copied_whole_into_a_payload_of_its_own() {
+        use wz_session_core::byte_run::{RunRef, RunWalk};
+        struct Two(&'static [u8], &'static [u8]);
+        impl RunWalk for Two {
+            fn len(&self) -> usize {
+                self.0.len() + self.1.len()
+            }
+            fn each(&self, f: &mut dyn FnMut(&[u8])) {
+                f(self.0);
+                f(self.1);
+            }
+        }
+        let two = Two(b"ab", b"cde");
+        let copy = ByteBuf::copy_of_run(RunRef::Walked(&two)).expect("room");
+        assert_eq!(copy.as_slice(), b"abcde");
+        assert_eq!(copy.holders(), 1, "a block of its own");
+        let none = Two(b"", b"");
+        let empty = ByteBuf::copy_of_run(RunRef::Walked(&none)).expect("room");
+        assert_eq!((empty.as_slice(), empty.holders()), (&b""[..], 0));
     }
 
     /// Counts the releases of a caller's buffer.

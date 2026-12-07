@@ -2349,16 +2349,23 @@ impl State {
         }
     }
 
-    /// [`Self::handle_recovered`] of a reply whose parts lie walked across its answerer's memory
-    /// (`super::plans::recovered_record` reads none such): copied whole into a record of the
-    /// ring first and read there, then let go of. A reply the ring has no room for is not
-    /// admitted, as a sample the hold-back has no room for is not.
+    /// [`Self::handle_recovered`] of a recovery or history reply: read where it lies when its
+    /// parts lie in one slice each (`super::plans::recovered_record`), and otherwise, its parts
+    /// walked across its answerer's memory, copied whole into a record of the ring first and read
+    /// there, then let go of, since a sample is lent in one slice. A walked reply the ring has no
+    /// room for is not admitted, as a sample the hold-back has no room for is not; an error reply
+    /// recovers nothing.
+    // Out of line: every host's walk of its machine reads a reply through this one body.
     #[cfg(feature = "engine-host")]
+    #[inline(never)]
     pub(crate) fn handle_recovered_reply(
         &mut self,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
         now_ms: u64,
     ) -> Option<RecoveryRequest> {
+        if let Some(sample) = super::plans::recovered_record(reply) {
+            return self.handle_recovered(&sample, now_ms);
+        }
         let parts = super::ring::Incoming::of_reply(reply)?;
         // SAFETY: as `Self::parts`'s.
         let at = unsafe { RecordRing::over_raw(self.pending) }?.place_parts(HANDED, &parts)?;

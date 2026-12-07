@@ -1765,10 +1765,7 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
             // upstream pairs it with. Recovered, not live: the get that produced this reply is the
             // one in flight, so a gap here must not fan another.
             if wz_session_core::keyexpr_match::keyexpr_intersects(shared.base(), reply.keyexpr) {
-                let _ = match super::plans::recovered_record(reply) {
-                    Some(sample) => state.handle_recovered(&sample, now),
-                    None => state.handle_recovered_reply(reply, now),
-                };
+                let _ = state.handle_recovered_reply(reply, now);
             }
         }
         Entry::GetEnd { tag } => Finish::of_tag(tag).run(state),

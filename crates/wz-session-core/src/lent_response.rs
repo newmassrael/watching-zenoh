@@ -687,8 +687,8 @@ mod tests {
             [None, Some((&[1, 2, 3, 4], 5)), Some((&[9u8; 16], 300))];
         let sources: [Option<&SourceInfo>; 2] = [None, Some(&source)];
         let bodies: [PartsBody<'_>; 3] = [
-            PartsBody::Put(b"hello"),
-            PartsBody::Put(b""),
+            PartsBody::Put(crate::byte_run::RunRef::Flat(b"hello")),
+            PartsBody::Put(crate::byte_run::RunRef::Flat(b"")),
             PartsBody::Del,
         ];
         let mut compared = 0usize;
@@ -765,7 +765,9 @@ mod tests {
                                     body: if del {
                                         PartsBody::Del
                                     } else {
-                                        PartsBody::Put(&big[..payload_len])
+                                        PartsBody::Put(crate::byte_run::RunRef::Flat(
+                                            &big[..payload_len],
+                                        ))
                                     },
                                     encoding: encoding.map(crate::reply_stage::ReplyEncoding::of),
                                     timestamp: None,
@@ -822,7 +824,7 @@ mod tests {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(&[1u8; 40]),
+                body: PartsBody::Put(crate::byte_run::RunRef::Flat(&[1u8; 40])),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
@@ -869,7 +871,7 @@ mod tests {
                 #[cfg(feature = "pubsub-ts-stack")]
                 ts_stack: None,
                 kind: PartsKind::Reply {
-                    body: PartsBody::Put(b"x"),
+                    body: PartsBody::Put(crate::byte_run::RunRef::Flat(b"x")),
                     encoding: encoding.map(crate::reply_stage::ReplyEncoding::of),
                     timestamp: None,
                     attachment: None,
@@ -915,7 +917,7 @@ mod tests {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(b"x"),
+                body: PartsBody::Put(crate::byte_run::RunRef::Flat(b"x")),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
@@ -945,7 +947,7 @@ mod tests {
         let unrecorded = TsStack::new(point::RECEIVE);
         let kinds = [
             PartsKind::Reply {
-                body: PartsBody::Put(b"hello"),
+                body: PartsBody::Put(crate::byte_run::RunRef::Flat(b"hello")),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
@@ -1075,7 +1077,9 @@ mod tests {
                                 body: if del {
                                     PartsBody::Del
                                 } else {
-                                    PartsBody::Put(&big[..payload_len])
+                                    PartsBody::Put(crate::byte_run::RunRef::Flat(
+                                        &big[..payload_len],
+                                    ))
                                 },
                                 encoding: encoding.map(crate::reply_stage::ReplyEncoding::of),
                                 timestamp: None,
@@ -1123,8 +1127,8 @@ mod tests {
             }),
         ];
         let bodies: [PartsBody<'_>; 3] = [
-            PartsBody::Put(b"answer"),
-            PartsBody::Put(b""),
+            PartsBody::Put(crate::byte_run::RunRef::Flat(b"answer")),
+            PartsBody::Put(crate::byte_run::RunRef::Flat(b"")),
             PartsBody::Del,
         ];
         let mut taken = 0usize;
@@ -1209,7 +1213,7 @@ mod tests {
     #[test]
     fn a_reply_the_wire_cannot_carry_is_refused_not_cut() {
         let kind = PartsKind::Reply {
-            body: PartsBody::Put(b"x"),
+            body: PartsBody::Put(crate::byte_run::RunRef::Flat(b"x")),
             encoding: None,
             timestamp: None,
             attachment: None,
@@ -1284,7 +1288,10 @@ mod tests {
         let responders: [Option<(&[u8], u32)>; 2] = [None, Some((&[1, 2, 3, 4], 5))];
         let mut compared = 0usize;
         for key in keys {
-            for body in [PartsBody::Put(b"answer"), PartsBody::Del] {
+            for body in [
+                PartsBody::Put(crate::byte_run::RunRef::Flat(b"answer")),
+                PartsBody::Del,
+            ] {
                 for timestamp in stamps {
                     for responder in responders {
                         for qos in [QosLevel::DEFAULT, QOS_DECLARE] {
@@ -1349,7 +1356,7 @@ mod tests {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(b"x"),
+                body: PartsBody::Put(crate::byte_run::RunRef::Flat(b"x")),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
@@ -1399,7 +1406,7 @@ mod tests {
         }
         let kinds = [
             PartsKind::Reply {
-                body: PartsBody::Put(b"in turn"),
+                body: PartsBody::Put(crate::byte_run::RunRef::Flat(b"in turn")),
                 encoding: None,
                 timestamp: None,
                 attachment: None,

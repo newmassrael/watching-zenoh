@@ -1240,9 +1240,6 @@ impl QueryReply {
                 keyexpr_literal,
                 body: match body {
                     PartsBody::Put(payload) => ReplyBody::Put(payload.to_vec()),
-                    PartsBody::Walked(walk) => {
-                        ReplyBody::Put(crate::byte_run::RunRef::Walked(*walk).to_vec())
-                    }
                     PartsBody::Del => ReplyBody::Del,
                     #[cfg(feature = "transport-shm")]
                     PartsBody::Shared(handle) => ReplyBody::PutShared((*handle).clone()),

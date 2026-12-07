@@ -3897,7 +3897,6 @@ pub fn reply_parts_stats_class(
             };
             let payload = match body {
                 PartsBody::Put(bytes) => bytes.len(),
-                PartsBody::Walked(walk) => walk.len(),
                 PartsBody::Del => 0,
                 #[cfg(feature = "transport-shm")]
                 PartsBody::Shared(handle) => handle.bytes().len(),

@@ -136,6 +136,18 @@ take one slice each (`crates/wz-session-core/src/query_sink.rs`).
 This is the one change outside the advanced crates. It is internal: no `z_*` or `zext_*` symbol,
 header, error code or layout changes.
 
+Every consumer reads the gathered form through one pair of out-of-line bodies, `RunRef::each` and
+`RunRef::copy_into`: one slice is a run of one piece, and no consumer keeps a second path for it.
+The subscriber's hold-back is not moved onto the chunk table, by the coordinator's decision of
+2026-12-07. It does a different job: it lends each sample it held back to the application where
+it lies, as one view whose key, payload, schema and attachment are each one slice
+(`SampleRef`), and a chain of chunks cannot be lent so. Lending runs instead would widen
+`SampleRef` in every sample consumer of the workspace and make the pico library copy every
+delivered sample into its payload pool, since a `z_loaned_bytes_t` cannot view a walked run
+where it lies. A ring of variable-length contiguous records is the structure that lends such
+views, so the hold-back keeps its ring, and a recovered reply lent walked is copied once into
+one of its records (`RecordRing::place_parts`) before it is handed on.
+
 ## 5. Settings
 
 - No new setting: the cache's class is derived by the session's plan (section 3).

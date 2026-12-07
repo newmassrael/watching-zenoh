@@ -340,11 +340,9 @@ impl core::error::Error for ReplyError {}
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub enum PartsBody<'a> {
-    /// A Put with these payload bytes.
-    Put(&'a [u8]),
-    /// A Put whose payload its responder walks where it lies, in several slices: a sample kept
-    /// as a chain of fixed chunks, answered out of its chunks.
-    Walked(&'a dyn crate::byte_run::RunWalk),
+    /// A Put with this payload, in one slice or walked where its responder keeps it: a sample
+    /// kept as a chain of fixed chunks is answered out of its chunks.
+    Put(crate::byte_run::RunRef<'a>),
     /// A Del: no payload.
     Del,
     /// A Put whose payload is a buffer of shared memory, staged as the handle and
@@ -363,8 +361,7 @@ impl<'a> PartsBody<'a> {
     /// The payload of a Put in whichever form it lies; `None` for a Del.
     pub fn payload(&self) -> Option<crate::byte_run::RunRef<'a>> {
         match *self {
-            Self::Put(payload) => Some(crate::byte_run::RunRef::Flat(payload)),
-            Self::Walked(walk) => Some(crate::byte_run::RunRef::Walked(walk)),
+            Self::Put(payload) => Some(payload),
             Self::Del => None,
             #[cfg(feature = "transport-shm")]
             Self::Shared(shared) => Some(crate::byte_run::RunRef::Flat(shared.bytes())),
@@ -433,7 +430,11 @@ impl<'a> AnswerParts<'a> {
 
     /// A Put of `payload` under the query's own key.
     pub const fn put(payload: &'a [u8]) -> Self {
-        Self::bare(None, PartsBody::Put(payload), true)
+        Self::bare(
+            None,
+            PartsBody::Put(crate::byte_run::RunRef::Flat(payload)),
+            true,
+        )
     }
 
     /// A Del under the query's own key.
@@ -444,7 +445,11 @@ impl<'a> AnswerParts<'a> {
     /// A Put of `payload` under the concrete `key`: what a queryable answering a wildcard query
     /// gives for each key it holds, as zenoh's storage does per matching key.
     pub const fn keyed(key: &'a str, payload: &'a [u8]) -> Self {
-        Self::bare(Some(key), PartsBody::Put(payload), true)
+        Self::bare(
+            Some(key),
+            PartsBody::Put(crate::byte_run::RunRef::Flat(payload)),
+            true,
+        )
     }
 
     /// A Del under the concrete `key`: the retraction of one key in answer to a wildcard query.
@@ -475,7 +480,11 @@ impl<'a> AnswerParts<'a> {
         #[cfg(not(feature = "storage-profile"))]
         {
             let _ = (packed_id, schema);
-            Self::bare(Some(key), PartsBody::Put(payload), false)
+            Self::bare(
+                Some(key),
+                PartsBody::Put(crate::byte_run::RunRef::Flat(payload)),
+                false,
+            )
         }
     }
 
@@ -489,7 +498,11 @@ impl<'a> AnswerParts<'a> {
     ) -> Self {
         Self {
             encoding: crate::reply_stage::ReplyEncoding::of_some(encoding),
-            ..Self::bare(Some(key), PartsBody::Put(payload), false)
+            ..Self::bare(
+                Some(key),
+                PartsBody::Put(crate::byte_run::RunRef::Flat(payload)),
+                false,
+            )
         }
     }
 
@@ -506,7 +519,11 @@ impl<'a> AnswerParts<'a> {
         Self {
             encoding: crate::reply_stage::ReplyEncoding::of_some(encoding),
             timestamp: Some(timestamp),
-            ..Self::bare(Some(key), PartsBody::Put(payload), false)
+            ..Self::bare(
+                Some(key),
+                PartsBody::Put(crate::byte_run::RunRef::Flat(payload)),
+                false,
+            )
         }
     }
 
@@ -523,7 +540,11 @@ impl<'a> AnswerParts<'a> {
         Self {
             encoding: crate::reply_stage::ReplyEncoding::of_some(encoding),
             attachment: Some(crate::byte_run::RunRef::Flat(attachment)),
-            ..Self::bare(Some(key), PartsBody::Put(payload), false)
+            ..Self::bare(
+                Some(key),
+                PartsBody::Put(crate::byte_run::RunRef::Flat(payload)),
+                false,
+            )
         }
     }
 
@@ -541,7 +562,11 @@ impl<'a> AnswerParts<'a> {
             encoding: crate::reply_stage::ReplyEncoding::of_some(encoding),
             timestamp: Some(timestamp),
             source_info,
-            ..Self::bare(Some(key), PartsBody::Put(payload), false)
+            ..Self::bare(
+                Some(key),
+                PartsBody::Put(crate::byte_run::RunRef::Flat(payload)),
+                false,
+            )
         }
     }
 
@@ -578,17 +603,14 @@ impl<'a> AnswerParts<'a> {
     }
 
     /// [`Self::keyed_meta`] of a payload in whichever form it lies: one slice, or a run its
-    /// holder walks, staged as walked ([`PartsBody::Walked`]) so nothing copies it together.
+    /// holder walks, staged as it lies so nothing copies it together.
     #[cfg(feature = "alloc")]
     pub fn keyed_meta_run(
         key: &'a str,
         payload: crate::byte_run::RunRef<'a>,
         meta: ReplyMeta<'a>,
     ) -> Self {
-        let body = match payload {
-            crate::byte_run::RunRef::Flat(bytes) => PartsBody::Put(bytes),
-            crate::byte_run::RunRef::Walked(walk) => PartsBody::Walked(walk),
-        };
+        let body = PartsBody::Put(payload);
         // A payload that is a buffer of shared memory is staged as the buffer: the copy of its
         // bytes is what the descriptor exists to avoid.
         #[cfg(feature = "transport-shm")]
@@ -1105,7 +1127,7 @@ mod tests {
             crate::reply_stage::ReplyEncoding::of(enc),
             crate::byte_run::RunRef::from(&b"a"[..]),
         );
-        assert!(matches!(put.body, PartsBody::Put(b"v")));
+        assert_eq!(put.body.bytes(), Some(&b"v"[..]));
         assert_eq!(
             (
                 put.key,
