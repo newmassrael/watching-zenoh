@@ -2766,6 +2766,97 @@ fn a_close_ends_an_owners_wait_at_once() {
     drop(peer);
 }
 
+/// A link comes up while every owner of the read team is blocked in a callback: the seat, which
+/// owns no face whose link is up, accepts the third peer's connection and makes its handshake, as
+/// upstream's acceptor runtime brings a link up beside the workers its receive tasks run on.
+/// CONTROL: the two peers' faces are owned, one each, and both owners are inside the subscriber's
+/// callback when the third peer dials. Turned red by a seat that steps a face whose link is up
+/// (`CoopEngine::ownable`), or a stack that makes no readiness set (`LinkWaits::ready_set`), where
+/// the team's reads lead and follow on the seat and a pass whose callback blocks holds the faces
+/// it claimed, the third one's handshake among them.
+#[cfg(wz_owners)]
+#[test]
+fn a_link_comes_up_while_every_owners_callback_is_blocked() {
+    let (listener, endpoint) = listening(|config| {
+        config.max_faces = 3;
+        config.lease_ms = 60_000;
+    });
+    let blocking = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (inside, heard) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (block, release, calls, count) = (
+        blocking.clone(),
+        released.clone(),
+        inside.clone(),
+        heard.clone(),
+    );
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    if block.load(Ordering::SeqCst) {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        // Past the test's own stall, so a run that stalls fails there first.
+                        let cap = Instant::now() + 2 * STALL;
+                        while !release.load(Ordering::SeqCst) && Instant::now() < cap {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        calls.fetch_sub(1, Ordering::SeqCst);
+                    }
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    for peer in &peers {
+        until_known(peer);
+    }
+    let owned = || {
+        let given = listener.takes.faces_owned.load(Ordering::SeqCst);
+        given.saturating_sub(listener.takes.owned_given_back.load(Ordering::SeqCst))
+    };
+    // A face goes to an owner as the seat's pass walks it once its link is up, which a put brings
+    // about if nothing else does.
+    let stalled = Instant::now() + STALL;
+    while owned() < 2 {
+        assert!(Instant::now() < stalled, "STALL: both faces owned");
+        for peer in &peers {
+            let before = heard.load(Ordering::SeqCst);
+            put(peer);
+            until("the put heard", || heard.load(Ordering::SeqCst) > before);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(owned(), 2, "CONTROL: the two faces are owned");
+    // Let go of by the guard before any session closes, so no close waits on a blocked owner.
+    let _let_go = Ending(&released);
+    blocking.store(true, Ordering::SeqCst);
+    for peer in &peers {
+        put(peer);
+    }
+    until("both owners inside the callback", || {
+        inside.load(Ordering::SeqCst) == 2
+    });
+    let third = client(&endpoint, 0xc3);
+    until("the third peer's link up on both sides", || {
+        listener.faces_up() == 3 && third.faces_up() == 1
+    });
+    assert_eq!(
+        inside.load(Ordering::SeqCst),
+        2,
+        "the third link came up while both owners were still blocked"
+    );
+    released.store(true, Ordering::SeqCst);
+    until("the blocked callbacks return", || {
+        inside.load(Ordering::SeqCst) == 0
+    });
+}
+
 /// With `read-team` a callback refuses to start or stop the read task from any thread of its team,
 /// not only from its first: a stop from a thread of the team would wait for that thread itself.
 /// Two peers put in turn, so the callbacks run on both of the team's threads: one thread steps a
