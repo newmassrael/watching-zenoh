@@ -21,9 +21,11 @@
 # lane_decl.py a presubmit S lane, lane_digest.py --check a presubmit lane that is opaque.
 #
 # cadence: how often hosted CI judges the lane on main. push (the default, left unwritten): every
-# push, by ci.yml. nightly: once a day, by a scheduled run (nightly.yml, mutation.yml), for a
-# postsubmit lane whose job-hours no push can afford; its red is printed on the next push run
-# (ci.yml's nightly-verdict job). lanes_gate.py holds it to the jobs that run the lane.
+# push, by ci.yml. nightly: once a day, by a scheduled run (ci.yml's own, nightly.yml,
+# mutation.yml), for a lane whose job no push can afford: a push holds at most six runners for
+# at most 60 minutes (ci.yml, PUSH TIER). Its red is printed on the next push run (ci.yml's
+# nightly-verdict job). A presubmit lane may be nightly: it still gates, in the fleet, the
+# landing of each branch that moves it. lanes_gate.py holds it to the jobs that run the lane.
 #
 # sample: S only, how an S lane is judged after the merge (RFC 0001 section 5.5): runs of it at one
 # tree, a pass when at least `passes` of them pass. Every S lane writes it out (lanes_gate.py); every
@@ -81,6 +83,7 @@ id = "B"
 fn = "layer_b_verify_codegen"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "its hosted job (codegen-verify) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -88,6 +91,7 @@ id = "B2"
 fn = "layer_b2_regen_diff"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (codegen-verify) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -95,6 +99,7 @@ id = "Bc"
 fn = "layer_bc_c11_freestanding"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it compiles with the Arm GNU Toolchain release SCE pins and runs vectors with the machine's cc, which the key does not hold"
 decl = ["sources/*/*.scxml", "deploy/codec_node.yaml", "deploy/c11/*.tsv"]
 
@@ -192,6 +197,7 @@ id = "C1cap"
 fn = "layer_c1cap_capture_shard"
 class = "D"
 tier = "postsubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1b"
@@ -204,24 +210,28 @@ id = "C1c"
 fn = "layer_c1c_cargo_test_codec_declare"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1t"
 fn = "layer_c1t_cargo_test_serial"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1u"
 fn = "layer_c1u_cargo_test_tls"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1v"
 fn = "layer_c1v_cargo_test_ws"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs zenohd, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -229,12 +239,14 @@ id = "C1aa"
 fn = "layer_c1aa_cargo_test_unixsock"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1ab"
 fn = "layer_c1ab_cargo_test_vsock"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs sudo, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -242,24 +254,28 @@ id = "C1ac"
 fn = "layer_c1ac_cargo_test_quic"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1ad"
 fn = "layer_c1ad_cargo_test_lowlatency"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1ae"
 fn = "layer_c1ae_cargo_test_compression"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1af"
 fn = "layer_c1af_cargo_test_shm"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs protoc, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -267,72 +283,84 @@ id = "C1ag"
 fn = "layer_c1ag_cargo_test_transport_compose"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1ah"
 fn = "layer_c1ah_cargo_test_time_hlc"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1ai"
 fn = "layer_c1ai_cargo_test_liveliness_history"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1aj"
 fn = "layer_c1aj_cargo_test_quic_datagram"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1ci"
 fn = "layer_c1ci_cargo_test_udp_reliable"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1ak"
 fn = "layer_c1ak_cargo_test_transport_stats"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1al"
 fn = "layer_c1al_cargo_test_unixpipe"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1am"
 fn = "layer_c1am_cargo_test_adminspace"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1an"
 fn = "layer_c1an_cargo_test_adminspace_nodefault"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1ao"
 fn = "layer_c1ao_cargo_test_config_mutate_runtime"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1ap"
 fn = "layer_c1ap_cargo_test_ext_pubsub_serde"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1aq"
 fn = "layer_c1aq_cargo_test_ext_pubsub_advanced"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs zenohd, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -340,36 +368,42 @@ id = "C1ar"
 fn = "layer_c1ar_cargo_test_ext_pubsub_advanced_sub"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1as"
 fn = "layer_c1as_cargo_test_reply_source_info"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1at"
 fn = "layer_c1at_cargo_test_ext_pubsub_advanced_recovery"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1au"
 fn = "layer_c1au_cargo_test_ext_pubsub_sample_miss_detection"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1av"
 fn = "layer_c1av_cargo_test_ext_pubsub_advanced_history"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1aw"
 fn = "layer_c1aw_cargo_test_ext_pubsub_group_membership"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs zenohd, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -377,12 +411,14 @@ id = "C1ax"
 fn = "layer_c1ax_cargo_test_routing_namespace"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1ay"
 fn = "layer_c1ay_cargo_test_router_hat"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it runs west, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -390,12 +426,14 @@ id = "C1az"
 fn = "layer_c1az_cargo_test_rest_sse"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1ba"
 fn = "layer_c1ba_cargo_clippy_transport_multilink"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs protoc, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -403,6 +441,7 @@ id = "C1bb"
 fn = "layer_c1bb_cargo_test_qos"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs protoc, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -410,24 +449,28 @@ id = "C1bc"
 fn = "layer_c1bc_cargo_test_mcast_qos"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1bd"
 fn = "layer_c1bd_locator_iface"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1be"
 fn = "layer_c1be_cargo_test_query_value"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1bf"
 fn = "layer_c1bf_cargo_clippy_all_features"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs zephyr, which the machine provides and the key does not hold"
 # It clippies every member of crates/, one plan line each, and the python it runs reads the graph.
 packages = ["crates:*"]
@@ -479,6 +522,7 @@ id = "C1st"
 fn = "layer_c1st_abi_stamp"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it traces with the machine's strace and bwrap, which the key does not hold"
 # wz_package.py builds the artifacts capi-pico, capi-c, ap-demo and declared-node, whose packages
 # (deploy/wz-config.toml) are these; the other builders it reaches build nothing in its runs.
@@ -489,6 +533,7 @@ id = "C1sp"
 fn = "layer_c1sp_cross_platforms"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (capi-c-arms) provisions what it runs against on the machine, which the key does not hold"
 # wz_package.py builds the artifacts each platform plan names, capi-pico, capi-c, ap-demo and
 # declared-node, whose packages (deploy/wz-config.toml) are these.
@@ -499,18 +544,21 @@ id = "C1bt"
 fn = "layer_c1bt_capture_no_default_features"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1bq"
 fn = "layer_c1bq_zero_copy_arena"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1br"
 fn = "layer_c1br_uring_fixed_buffers"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs sudo, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -518,6 +566,7 @@ id = "C1bs"
 fn = "layer_c1bs_live_capture"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs sudo, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -525,18 +574,21 @@ id = "C1bw"
 fn = "layer_c1bw_analyze_cli"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1bx"
 fn = "layer_c1bx_tls_record_oracle"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1bz"
 fn = "layer_c1bz_docs_resolve"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it runs zephyr, which the machine provides and the key does not hold"
 # It documents every member of crates/ that cargo metadata lists.
 packages = ["crates:*"]
@@ -555,18 +607,21 @@ id = "C1w"
 fn = "layer_c1w_cargo_test_routing_accept"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1bl"
 fn = "layer_c1bl_cargo_test_router_failfast"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1bm"
 fn = "layer_c1bm_cargo_test_pico_failfast"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs shellcheck, which the machine provides and the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico"]
@@ -576,6 +631,7 @@ id = "C1pc"
 fn = "layer_c1pc_capi_pico_engines"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs shellcheck, which the machine provides and the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico"]
@@ -585,12 +641,14 @@ id = "C1x"
 fn = "layer_c1x_cargo_test_routing_routes"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1y"
 fn = "layer_c1y_cargo_test_routing_peer"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs protoc, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -598,30 +656,35 @@ id = "C1z"
 fn = "layer_c1z_cargo_test_storage_driver"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1d"
 fn = "layer_c1d_cargo_test_pubsub"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1e"
 fn = "layer_c1e_cargo_test_query"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1f"
 fn = "layer_c1f_cargo_test_reply"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1g"
 fn = "layer_c1g_cargo_test_observer"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it arms an oracle the machine provides (a WZ_*_REQUIRE), which the key does not hold"
 
 [[lane]]
@@ -629,12 +692,14 @@ id = "C1own"
 fn = "layer_c1own_own_space_witnesses"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1h"
 fn = "layer_c1h_arbitrary_subset_matrix"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs shellcheck, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -642,6 +707,7 @@ id = "C1sb"
 fn = "layer_c1sb_switchboard_crates"
 class = "D"
 tier = "postsubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1ca"
@@ -673,6 +739,7 @@ id = "C1cf"
 fn = "layer_c1cf_reduced_features"
 class = "D"
 tier = "postsubmit"
+cadence = "nightly"
 # reduced_points_gate.py clippies members of crates/ under their reduced feature sets.
 packages = ["crates:*"]
 
@@ -681,6 +748,7 @@ id = "C1cs"
 fn = "layer_c1cs_capability_cost"
 class = "D"
 tier = "postsubmit"
+cadence = "nightly"
 # capability_cost_gate.py builds the C library of each case, the artifact crate of wz-capi-pico
 # and wz-capi-c itself (`artifact_package`).
 packages = ["crates:wz-capi-c", "crates:wz-capi-pico-lib"]
@@ -715,6 +783,7 @@ id = "C1co"
 fn = "layer_c1co_pico_client_dials_a_listener"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs shellcheck, which the machine provides and the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico", "crates:wz-integration-tests"]
@@ -724,6 +793,7 @@ id = "C1p32"
 fn = "layer_c1p32_pico_i686"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it builds 32-bit programs with the machine's C compiler mode (gcc-multilib), which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-abi-stamp", "crates:wz-app-frame", "crates:wz-app-schema", "crates:wz-capi-coop", "crates:wz-capi-core", "crates:wz-capi-pico", "crates:wz-capi-port", "crates:wz-codecs", "crates:wz-ext-pubsub", "crates:wz-host-net", "crates:wz-node-time", "crates:wz-platform", "crates:wz-routing-graph", "crates:wz-runtime-coop", "crates:wz-runtime-core", "crates:wz-runtime-posix", "crates:wz-runtime-tokio", "crates:wz-session-core", "crates:wz-session-mcu", "crates:wz-storage", "crates:wz-workload"]
@@ -733,6 +803,7 @@ id = "C1nh"
 fn = "layer_c1nh_no_heap_after_open"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico", "crates:wz-capi-pico-lib", "crates:zenoh-pico-sys"]
 
@@ -755,18 +826,21 @@ id = "C1k"
 fn = "layer_c1k_cargo_test_scouting_static"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1l"
 fn = "layer_c1l_reassembly"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1m"
 fn = "layer_c1m_session_lwip"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs protoc, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -774,6 +848,7 @@ id = "C1n"
 fn = "layer_c1n_mcu_session_acceptor"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs ip link, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -781,12 +856,14 @@ id = "C1r"
 fn = "layer_c1r_mcu_multicast_e2e"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1ns"
 fn = "layer_c1ns_nostd_members_isolated"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs zephyr, which the machine provides and the key does not hold"
 # Its members are the no_std ones of crates/ that nostd_workspace_members.py reads from the graph.
 packages = ["crates:*"]
@@ -796,60 +873,70 @@ id = "C1s"
 fn = "layer_c1s_runtime_tokio_multicast_tests"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1o"
 fn = "layer_c1o_keyexpr_gating_behavior"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1p"
 fn = "layer_c1p_multicast"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1q"
 fn = "layer_c1q_multicast_glue"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1j"
 fn = "layer_c1j_runtime_tokio_subset_behavior"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1bg"
 fn = "layer_c1bg_cargo_test_storage_backend_filesystem"
 class = "D"
 tier = "postsubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1bh"
 fn = "layer_c1bh_cargo_test_storage_host_dir"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1bi"
 fn = "layer_c1bi_cargo_test_pubsub_qos"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1bj"
 fn = "layer_c1bj_cargo_test_loopback_metadata_gates"
 class = "D"
 tier = "postsubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C1bk"
 fn = "layer_c1bk_cargo_test_query_pub_field_gates"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C2"
@@ -863,6 +950,7 @@ id = "C2m"
 fn = "layer_c2m_mcu_deploy_clippy"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it cross-compiles with the machine's arm-none-eabi-gcc, which the key does not hold"
 
 [[lane]]
@@ -870,6 +958,7 @@ id = "C3"
 fn = "layer_c3_per_pkg_isolated_lint"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs shellcheck, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -889,18 +978,21 @@ id = "C4c"
 fn = "layer_c4c_runtime_tokio_subset_matrix"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C4d"
 fn = "layer_c4d_runtime_tokio_subset_clippy"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "C4e"
 fn = "layer_c4e_transport_axis_matrix"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "D"
@@ -919,6 +1011,7 @@ id = "C1bp"
 fn = "layer_c1bp_plugin_dynamic_loading"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -932,6 +1025,7 @@ id = "C1cc"
 fn = "layer_c1cc_api_compat_c"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it runs the C ABI tests under the machine's valgrind, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-ap-demo", "crates:wz-capi-c", "crates:wz-capi-core", "crates:wz-capi-pico-lib", "crates:wz-integration-tests"]
@@ -941,6 +1035,7 @@ id = "C1ce"
 fn = "layer_c1ce_api_compat_c_unstable_oracle"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (capi-c-arms) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-ap-demo", "crates:wz-capi-c", "crates:wz-integration-tests"]
@@ -950,6 +1045,7 @@ id = "C1cd"
 fn = "layer_c1cd_api_compat_c_attachment"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-ap-demo", "crates:wz-capi-c", "crates:wz-integration-tests"]
@@ -959,6 +1055,7 @@ id = "C1by"
 fn = "layer_c1by_replay_engine"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it runs shellcheck, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -966,6 +1063,7 @@ id = "Epico"
 fn = "layer_epico_library_oracles"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico-ext", "crates:wz-capi-pico-lib", "crates:wz-integration-tests", "crates:zenoh-pico-sys"]
@@ -975,6 +1073,7 @@ id = "Ewire"
 fn = "layer_ewire_pico_wire_dissection"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -982,6 +1081,7 @@ id = "Ero"
 fn = "layer_ero_read_only_tree"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -999,6 +1099,7 @@ id = "Ewirez"
 fn = "layer_ewirez_zenohd_wire_dissection"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1006,6 +1107,7 @@ id = "E"
 fn = "layer_e_ap_demo_round_trip"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "its hosted job (e2e-demo-pico) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-ap-demo", "crates:wz-capi-pico-lib", "crates:wz-e2e-silent-peer", "crates:wz-integration-tests"]
@@ -1015,6 +1117,7 @@ id = "E2"
 fn = "layer_e2_facade_subset_e2e"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1022,6 +1125,7 @@ id = "E3"
 fn = "layer_e3_router_multi_peer"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1029,6 +1133,7 @@ id = "E4"
 fn = "layer_e4_router_reject"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1036,6 +1141,7 @@ id = "E4i"
 fn = "layer_e4i_demo_inert_flags"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1043,6 +1149,7 @@ id = "E5"
 fn = "layer_e5_router_forward"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-ap-demo", "crates:wz-capi-pico-lib", "crates:wz-integration-tests"]
@@ -1052,6 +1159,7 @@ id = "E5u"
 fn = "layer_e5u_router_unixpipe_forward"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1059,6 +1167,7 @@ id = "E6u"
 fn = "layer_e6u_peer_unixpipe_forward"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1066,6 +1175,7 @@ id = "E6"
 fn = "layer_e6_peer_mesh"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1073,6 +1183,7 @@ id = "E6b"
 fn = "layer_e6b_adminspace_introspection"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1080,18 +1191,21 @@ id = "E6c"
 fn = "layer_e6c_peer_multilink"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "E6d"
 fn = "layer_e6d_peer_multilink_qos"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "E6e"
 fn = "layer_e6e_adminspace_plugins"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1099,6 +1213,7 @@ id = "E6f"
 fn = "layer_e6f_adminspace_metrics"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1106,6 +1221,7 @@ id = "E6g"
 fn = "layer_e6g_adminspace_read"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1113,6 +1229,7 @@ id = "E6h"
 fn = "layer_e6h_adminspace_config_hotreload"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1120,6 +1237,7 @@ id = "E6i"
 fn = "layer_e6i_storage_host_adminspace_read_deny"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1127,6 +1245,7 @@ id = "E6j"
 fn = "layer_e6j_admin_permit_per_get_one_session"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1134,6 +1253,7 @@ id = "E7"
 fn = "layer_e7_router_hat"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1141,6 +1261,7 @@ id = "E7b"
 fn = "layer_e7b_router_connect_reconcile"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1148,6 +1269,7 @@ id = "E7b2"
 fn = "layer_e7b2_router_connect_add_over_the_wire"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1155,6 +1277,7 @@ id = "E7c"
 fn = "layer_e7c_router_adminspace_linkstate"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1162,6 +1285,7 @@ id = "E7g"
 fn = "layer_e7g_router_adminspace_read_deny"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1169,6 +1293,7 @@ id = "E7u"
 fn = "layer_e7u_router_hat_unixpipe_forward"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1176,18 +1301,21 @@ id = "E7s"
 fn = "layer_e7s_router_hat_data_plane_scaling"
 class = "D"
 tier = "postsubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "E7m"
 fn = "layer_e7m_wz_mesh_client_conformance"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "E8"
 fn = "layer_e8_router_hat_pico"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1195,6 +1323,7 @@ id = "E8t"
 fn = "layer_e8t_router_hat_hlc_stamp_pico"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1202,6 +1331,7 @@ id = "E9"
 fn = "layer_e9_apfull_preset_pico"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1209,6 +1339,7 @@ id = "E10"
 fn = "layer_e10_close_frame_on_teardown"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1216,6 +1347,7 @@ id = "E11"
 fn = "layer_e11_apfull_advanced_pubsub_pico"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1223,6 +1355,7 @@ id = "E12"
 fn = "layer_e12_apfull_adminspace_pico"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1230,6 +1363,7 @@ id = "E13"
 fn = "layer_e13_apfull_storage_plane_pico"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1237,6 +1371,7 @@ id = "E14"
 fn = "layer_e14_apfull_dynamic_volume_pico"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1244,6 +1379,7 @@ id = "E15"
 fn = "layer_e15_apfull_reconcile_federation_pico"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1251,6 +1387,7 @@ id = "E16"
 fn = "layer_e16_fs_backend_shares_a_directory_with_upstream"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1258,6 +1395,7 @@ id = "E17"
 fn = "layer_e17_stats_registry_writes_upstreams_document"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1265,6 +1403,7 @@ id = "E18"
 fn = "layer_e18_zenoh_family_conformance"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1272,12 +1411,14 @@ id = "F"
 fn = "layer_f_codec_footprint"
 class = "D"
 tier = "postsubmit"
+cadence = "nightly"
 
 [[lane]]
 id = "Fz"
 fn = "layer_fz_fuzz_regress"
 class = "D"
 tier = "presubmit"
+cadence = "nightly"
 # fuzz.sh builds the packages of the fuzz workspace that fuzz_seeds.py maps its targets to.
 packages = ["crates/wz-fuzz:*"]
 
@@ -1326,6 +1467,7 @@ id = "G"
 fn = "layer_g_cross_compile_cortex_m"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it cross-compiles with the machine's arm-none-eabi-gcc, which the key does not hold"
 
 [[lane]]
@@ -1333,6 +1475,7 @@ id = "Q"
 fn = "layer_q_qemu_mcu_e2e"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it builds with the machine's arm-none-eabi-gcc and boots under its qemu, which the key does not hold"
 
 [[lane]]
@@ -1340,6 +1483,7 @@ id = "Qa"
 fn = "layer_qa_mcu_admin_node_vs_zenohd"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it builds with the machine's ARM toolchain, boots under its qemu and talks to its zenohd, none of which the key holds"
 # Each firmware build of deploy/offline-build.json is a binary of deploy/mcu-admin-node, run as
 # the argv offline_build.py prints.
@@ -1350,6 +1494,7 @@ id = "Qz"
 fn = "layer_qz_zephyr_boot"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it boots images built with the Zephyr SDK under the machine's qemu, neither of which the key holds"
 
 [[lane]]
@@ -1357,6 +1502,7 @@ id = "Qza"
 fn = "layer_qza_zephyr_admin_node_vs_zenohd"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it boots under the machine's qemu and talks to its zenohd, which the key does not hold"
 
 [[lane]]
@@ -1364,6 +1510,7 @@ id = "Qzp"
 fn = "layer_qzp_pico_abi_mcu_image"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it boots under the machine's qemu with the pico ABI image, which the key does not hold"
 
 [[lane]]
@@ -1371,6 +1518,7 @@ id = "Qzb"
 fn = "layer_qzb_zephyr_board_matrix"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it builds board images with the Zephyr SDK the machine provides, which the key does not hold"
 
 [[lane]]
@@ -1378,6 +1526,7 @@ id = "Qzk"
 fn = "layer_qzk_client_images_build"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
 reason = "it builds client images with the Zephyr SDK the machine provides, which the key does not hold"
 
 [[lane]]
@@ -1385,6 +1534,7 @@ id = "M"
 fn = "layer_m_scouting_multicast"
 class = "S"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it reads the host's multicast interfaces, socket buffers and scheduling"
 nondet = ["interfaces", "host-buffers", "scheduler"]
 sample = { runs = 5, passes = 5 }
@@ -1396,6 +1546,7 @@ id = "Z"
 fn = "layer_z_zenohd_interop"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 # platform_surface_matrix.py and rust_api_surface.py build members of crates/, wz_package.py the
 # declared-node artifact of deploy/host-slot-node.
@@ -1406,6 +1557,7 @@ id = "E5z"
 fn = "layer_e5z_router_query_target"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1413,6 +1565,7 @@ id = "P"
 fn = "layer_p_throughput_differential"
 class = "S"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it compares throughput measured in wall-clock time on the host's cores"
 nondet = ["wall-clock", "cores", "scheduler"]
 sample = { runs = 5, passes = 5 }
@@ -1422,6 +1575,7 @@ id = "S"
 fn = "layer_s_pico_stability"
 class = "S"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it is a stress sample of the pico C ABI under the host's scheduler, timed"
 nondet = ["scheduler", "wall-clock", "cores"]
 sample = { runs = 5, passes = 5 }

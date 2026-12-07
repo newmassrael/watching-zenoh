@@ -88,8 +88,8 @@ unsafe impl<T: Sync> Sync for RegionField<T> {}
 /// go of its keys after the registry, whose handle drops it first.
 pub struct StateRegion<Rec: 'static, Abi: EngineCallbacks> {
     registry: RegistryRegion<Rec, Abi>,
-    /// The values the state owns and its tasks reach by handles: its round and its planes,
-    /// written by the open (`StatePlaces`), none of them laid out over rows here.
+    /// The values the state owns and its tasks reach by handles: its planes and its declaration
+    /// watches, written by the open (`StatePlaces`), none of them laid out over rows here.
     places: StatePlaces<Rec, Abi>,
     keys: KeyArena<{ caps::KEY_ARENA_BYTES }>,
 }

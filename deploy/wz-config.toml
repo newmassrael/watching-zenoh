@@ -2379,7 +2379,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "A session's budget of fragments, and the stop fragment that tells the peer a chain was cut once some of it left (wz-own). Off, a chain is never cut for want of credit, and one its link cuts ends where it was cut, as zenoh-pico's does."
+help = "A session's budget of fragments, under the policy of the same name, and the stop fragment that tells the peer a chain was cut once some of it left, which ends every chain its link cuts (wz-own). Off, a chain is never cut for want of credit, and one its link cuts ends where it was cut, as zenoh-pico's does."
 
 [[capability]]
 id = "tx-held-wait"
@@ -7765,18 +7765,19 @@ kind = "bool"
 kconfig = "WZ_POLICY_TX_FRAGMENT_CREDIT"
 default = "off"
 capability = "tx-fragment-credit"
-upstream = "zenoh-pico's chain of fragments draws on no budget and ends at the fragment whose write failed, with no fragment that tells the peer the chain was cut."
+upstream = "zenoh-pico's chain of fragments draws on no budget."
 scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
 since = 2
 help = '''
-Whether a session holds a budget of fragments and tells a peer that a chain was
-cut. Off, as zenoh-pico, a chain is never cut for want of credit, and one its
-link cuts ends where it was cut. On, a chain draws on the session's fragment
-budget, and a chain cut once some of it left is ended by a stop fragment the
-peer reads. A build without the tx-fragment-credit capability has only off.
+Whether a session holds a budget of fragments. Off, as zenoh-pico, a chain is
+never cut for want of credit. On, a chain draws on the session's fragment
+budget, and one the budget cuts once some of it left is ended by a stop
+fragment the peer reads, as every chain its link cuts is in a build with the
+tx-fragment-credit capability, whatever this policy says. A build without the
+capability has only off.
 '''
 
 [[policy]]

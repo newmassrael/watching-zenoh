@@ -824,7 +824,7 @@ config WZ_CAP_TX_FRAGMENT_CREDIT
 	bool "tx-fragment-credit"
 	default y
 	help
-	  A session's budget of fragments, and the stop fragment that tells the peer a chain was cut once some of it left (wz-own). Off, a chain is never cut for want of credit, and one its link cuts ends where it was cut, as zenoh-pico's does.
+	  A session's budget of fragments, under the policy of the same name, and the stop fragment that tells the peer a chain was cut once some of it left, which ends every chain its link cuts (wz-own). Off, a chain is never cut for want of credit, and one its link cuts ends where it was cut, as zenoh-pico's does.
 	  Exported by: pico.
 
 config WZ_CAP_TX_HELD_WAIT

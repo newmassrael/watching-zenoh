@@ -22,9 +22,9 @@
 //! start. The members of a multicast group are not watched: a group carries no declaration of a
 //! peer that the session's links hold.
 //!
-//! The session's round holds an event as a record of its own (`round::DeclEvent`, in a build that
-//! keeps the round: `alloc` on a target with pointer-wide atomics); this is the event as a watch's
-//! callback is handed it, and the key a watch is narrowed to.
+//! An engine hands a watch's sink an event as `round::DeclEvent` (in a build with `alloc` on a
+//! target with pointer-wide atomics); this is the event as a watch's callback is handed it, and the
+//! key a watch is narrowed to.
 
 use crate::session_zid::SessionZid;
 

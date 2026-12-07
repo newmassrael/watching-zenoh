@@ -1099,6 +1099,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// sender that answers no error of its own (a reply's) leaves its owner this to learn it by.
     #[cfg(feature = "alloc")]
     room_refused: R::Flag,
+    /// The sender a send of the caller's own under [`RoomAsk::Tries`] or [`RoomAsk::Spent`] names
+    /// ([`SessionLinkActions::set_chain_sender`]), zero for none: written and read as `room_once`
+    /// is.
+    #[cfg(feature = "alloc")]
+    chain_sender: R::Word,
     /// The last answer this session sent in its establishment (the acceptor's InitAck, the
     /// initiator's OpenSyn), as the bytes that went out, for `handshake-stray-message =
     /// ignore-and-replay` to send again when the peer repeats the step it answers. The bytes and
@@ -4473,6 +4478,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 room_spent: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(feature = "alloc")]
                 room_refused: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+                #[cfg(feature = "alloc")]
+                chain_sender: <R::Word as crate::runtime_cell::WordCell>::new(0),
                 #[cfg(wz_held_answer)]
                 held_answer: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
                 clock: clock,
@@ -6786,6 +6793,45 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             crate::runtime_cell::FlagCell::store(&self.room_refused, false, Ordering::Relaxed);
         }
         refused
+    }
+
+    /// Name the sender that makes each send of the caller's own on this session from now on, and
+    /// answer the one named before; zero names none, as a session starts. A sender that asks its
+    /// link for room once ([`RoomAsk::Tries`], or a probe of its own, `probe_push_qos`), and once
+    /// it found none lets the send place go to wait for room and sends the same message again
+    /// under the same name, has a blocking message's chain whose fragment past its first found no
+    /// room kept for it on the place and gone on with when it comes back, the chain waiting for
+    /// room within the message's one deadline with nothing held
+    /// (`crate::tx_deadline::PushDeadline::of_sender`). Its name tells it from every other sender
+    /// of the session while the chain is kept, and it comes back to the place before it ends
+    /// (`RoomAsk::Spent`). The session's reader, which does not come back, names none. Named
+    /// under the lock the way is named under ([`Self::set_room_ask`]).
+    #[cfg(feature = "alloc")]
+    pub fn set_chain_sender(&self, sender: u64) -> u64 {
+        let before = crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed);
+        crate::runtime_cell::WordCell::store(&self.chain_sender, sender, Ordering::Relaxed);
+        before
+    }
+
+    /// The sender named for the caller's own sends ([`Self::set_chain_sender`]). Read only by
+    /// the network dispatch, so compiled where it is.
+    #[cfg(all(
+        feature = "alloc",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    fn chain_sender(&self) -> u64 {
+        crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed)
     }
 
     /// How a send of the caller's own on this session asks its link for room
@@ -11361,9 +11407,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         #[cfg(feature = "alloc")]
         let deadline = if probing {
-            PushDeadline::probe(droppable, &self.params.tx_queue)
+            PushDeadline::probe(droppable, &self.params.tx_queue).of_sender(self.chain_sender())
         } else if stage == DispatchStage::Spent {
-            PushDeadline::spent(droppable, &self.params.tx_queue)
+            PushDeadline::spent(droppable, &self.params.tx_queue).of_sender(self.chain_sender())
         } else {
             deadline
         };
@@ -11557,6 +11603,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Err(SendWireError::HeldConduit);
                 }
                 if !droppable && self.settle_blocking_expiry() == TxExpiry::Kept {
+                    return Err(SendWireError::Expired);
+                }
+                Ok(Dispatched::Sent)
+            }
+            // A blocking chain cut once some of it left is the message's expiry whatever the
+            // stage: a probe's chain waited as the message does past its first fragment, and what
+            // left of it is not sent again.
+            Pushed::Written(Ok(PushOutcome::ChainExpired)) => {
+                #[cfg(feature = "transport-stats")]
+                self.count_congestion_drop(wire_reliability, priority, _count.class());
+                if self.settle_blocking_expiry() == TxExpiry::Kept {
                     return Err(SendWireError::Expired);
                 }
                 Ok(Dispatched::Sent)

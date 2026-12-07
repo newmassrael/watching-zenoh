@@ -290,3 +290,53 @@ fn the_dial_role_stands_by_for_a_held_node_and_dials_again_when_it_is_lost() {
         );
     });
 }
+
+/// A node that comes back listening and dialling the node whose dial role redials it opens,
+/// though that redial lands on its port during its open and the link it made is the one kept:
+/// the zid of the node that comes back is the higher, so the link the other node dialled is kept
+/// at both ends, and the returning node's own dial role stands by for a node another face holds.
+/// Its open returns at that, as at a link up. The redial is due as the open begins, so the world's
+/// turns within the open make it. Turned red by an open that reads its dial role standing by as no
+/// reason to return (`LinkPhase::Held` left out of `CoopEngine::look`'s `settled`): the open reads
+/// on, and the world it waits on never moves.
+#[test]
+fn a_node_that_comes_back_opens_while_the_node_it_dials_redials_it() {
+    let policy = admitting();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        // The port the returning node listens on is fixed, so the other node's redial reaches it.
+        let back_at = format!("tcp/{}", SocketAddr::new(host(3), 7447));
+        let (gone, _) = listening_on(&sim, host(3), policy, |config| {
+            config.zid = config_zid(0x55);
+            config.listen = vec![back_at.clone()];
+        });
+        let (stays, stays_at) = listening_on(&sim, host(4), policy, |config| {
+            config.zid = config_zid(0x99);
+            config.endpoints = vec![back_at.clone()];
+            config.redial_ms = Some(50);
+        });
+        sim.turns_until("the first link", || {
+            gone.faces_up() == 1 && stays.faces_up() == 1
+        });
+
+        drop(gone);
+        sim.turns_until("the staying node to lose its face", || {
+            stays.faces_up() == 0
+        });
+        sim.advance_ms(100);
+        let (back, _) = listening_on(&sim, host(3), policy, |config| {
+            config.zid = config_zid(0xc1);
+            config.listen = vec![back_at.clone()];
+            config.endpoints = vec![stays_at.clone()];
+        });
+        settle_on_one_face(&sim, &stays, &back);
+        let heard = hearing(&stays);
+        puts_and_is_heard(
+            &sim,
+            &back,
+            &heard,
+            b"from-the-return",
+            "the staying node to hear the returned one",
+        );
+    });
+}
