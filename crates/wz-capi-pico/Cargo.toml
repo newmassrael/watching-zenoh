@@ -1156,6 +1156,12 @@ connectivity = ["unstable-api", "wz-capi-coop?/connectivity"]
 # (`zext_link_event_*`). Off by default, as zenoh-pico has no such door; pico's listener keeps
 # pico's event as it is.
 link-event-cause = ["connectivity"]
+# `log-sink`: the library's own log handed to a sink the program sets (`zext_log_set_callback`,
+# `zext_log_set_level`), each record formatted where it is written into a ring of the process and
+# handed on where no thread holds a lock of the library (`src/log_sink.rs`). Off by default, as
+# zenoh-pico prints its log and has no such door. It turns on the session core's diagnostics
+# (`wz-session-core/log`), which a build without it compiles to nothing.
+log-sink = ["unstable-api", "wz-session-core/log"]
 # `link-facts`: wz's facts of each link of a session (`zext_link_get_facts`, `zext_session_get_links`):
 # the end that opened it and whether both ends told each other their declarations. Off by
 # default, as zenoh-pico's link has no room for either.
@@ -1425,6 +1431,7 @@ pinning-lock = [
     "config-document",
     "connectivity",
     "link-event-cause",
+    "log-sink",
     "session-step",
     "config-drive",
     "redeclare",
@@ -1457,6 +1464,12 @@ pinning-lock = [
     "transport-link-ws",
     "transport-link-serial",
 ]
+
+# The library's own log through its doors: the sink, the level and the logger are the process's,
+# so its tests share a binary of their own and take turns in it.
+[[test]]
+name = "log_sink"
+required-features = ["log-sink"]
 
 [[test]]
 name = "supervision_doors"

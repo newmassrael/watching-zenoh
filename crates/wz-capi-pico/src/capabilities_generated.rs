@@ -117,6 +117,7 @@ capabilities! {
     111 "listen-in-background"
     112 "accept-pending-close"
     113 "group-shared-port"
+    114 "log-sink"
 }
 
 retired_capabilities! {

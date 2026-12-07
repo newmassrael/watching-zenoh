@@ -87,6 +87,64 @@ pub const SERVICE_WAIT_MS: c_int = 1;
 /// address and port it came from.
 pub type Received = (usize, SocketAddr);
 
+/// What a platform keeps for the links of one session's tables
+/// ([`DatagramSocket::reserve_links`]), given back as it is dropped: the stack that holds it is
+/// dropped with its session. A platform whose sockets keep nothing of their own beside the link
+/// keeps nothing ([`Self::NONE`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[must_use = "what is kept is given back as soon as this is dropped"]
+pub struct LinkReserve {
+    links: usize,
+    give_back: fn(usize),
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl LinkReserve {
+    /// Nothing kept.
+    pub const NONE: Self = Self {
+        links: 0,
+        give_back: give_back_nothing,
+    };
+
+    /// What `links` links keep, given back by `give_back`, which is handed `links`.
+    pub const fn new(links: usize, give_back: fn(usize)) -> Self {
+        Self { links, give_back }
+    }
+
+    /// How many links it keeps for.
+    pub const fn links(&self) -> usize {
+        self.links
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+fn give_back_nothing(_links: usize) {}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl Default for LinkReserve {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl Drop for LinkReserve {
+    fn drop(&mut self) {
+        if self.links > 0 {
+            (self.give_back)(self.links);
+        }
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl core::fmt::Debug for LinkReserve {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LinkReserve")
+            .field("links", &self.links)
+            .finish()
+    }
+}
+
 /// One UDP socket of a platform's network stack, IPv4 or IPv6 as the address it is bound to is,
 /// bound to an explicit local address (the one the link's locator names). Only the one thread
 /// that drives the link touches it.
@@ -254,6 +312,18 @@ pub trait DatagramSocket: Sized {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     type Waits: LinkWaits + Clone + Default + 'static;
 
+    /// Keep now what `links` links of this platform's take beside their buffers once they open:
+    /// asked when a session lends its stack the tables of that many links
+    /// (`crate::session_drive::SessionLinks::lend_buffers`), so a link it takes off a port or
+    /// dials later finds it kept and takes nothing of the heap. Given back as the answer is
+    /// dropped. The provided form keeps nothing, for a platform whose sockets keep nothing of their
+    /// own.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn reserve_links(links: usize) -> LinkReserve {
+        let _ = links;
+        LinkReserve::NONE
+    }
+
     /// What a thread other than the link's waits on for this socket's input
     /// ([`SessionDatagramLink::input_wait`]); `None` when the platform gives none, and then a
     /// link over the socket waits in its own loop whatever it was asked.
@@ -419,6 +489,12 @@ impl<U: DatagramSocket> DatagramSocket for NoDatagramOf<U> {
 
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     type Waits = U::Waits;
+
+    // The platform's streams keep what its sockets keep, as its waits wait on them.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn reserve_links(links: usize) -> LinkReserve {
+        U::reserve_links(links)
+    }
 
     const CARRIED: bool = false;
 
@@ -2147,6 +2223,10 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
 
     type Waits = S::Waits;
 
+    fn reserve_links(links: usize) -> LinkReserve {
+        S::reserve_links(links)
+    }
+
     const CARRIED: bool = S::CARRIED;
 
     const IPV6: bool = S::IPV6;
@@ -2279,6 +2359,10 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
     type Error = PortPeerError<S::Error>;
 
     type Waits = S::Waits;
+
+    fn reserve_links(links: usize) -> LinkReserve {
+        S::reserve_links(links)
+    }
 
     const CARRIED: bool = S::CARRIED;
 

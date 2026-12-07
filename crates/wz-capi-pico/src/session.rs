@@ -1054,7 +1054,11 @@ pub unsafe extern "C" fn z_open(
             Ok(request) => request,
             Err(code) => return code,
         };
-        return open_on_coop(zs, request, None);
+        let opened = open_on_coop(zs, request, None);
+        // What the open told the library's log is handed on as it returns, on the caller's
+        // thread, which holds nothing of the session now.
+        wz_session_core::diag::flush();
+        opened
     })
 }
 
@@ -1109,7 +1113,10 @@ pub(crate) unsafe fn open_before_links(
     request: OpenRequest,
     before: &mut dyn BeforeLinks,
 ) -> ZResult {
-    open_on_coop(zs, request, Some(before))
+    let opened = open_on_coop(zs, request, Some(before));
+    // As `z_open` hands on what its open told the library's log.
+    wz_session_core::diag::flush();
+    opened
 }
 
 /// The config [`z_open`] is moved, taken out of the caller's place, or the code `z_open` answers
@@ -5165,6 +5172,9 @@ pub unsafe extern "C" fn z_close(zs: *mut z_loaned_session_t, _options: *const c
         // (`SessionDrive::close`).
         handle.drive.close();
         handle.ext.close_listeners();
+        // What the close told the library's log, the ends of the session's links among it, is
+        // handed on as it returns, on the caller's thread.
+        wz_session_core::diag::flush();
         Z_OK
     })
 }
@@ -5360,7 +5370,11 @@ pub unsafe extern "C" fn zp_spin_once(zs: *const z_loaned_session_t) -> bool {
     // Upstream: `if (!z_session_is_closed(zs)) { return _z_runtime_spin_once(..); } return
     // false;`, so a closed session answers `false` like a null one. The engine answers the
     // rest: one that drives itself answers "alive", one the program steps runs the turn.
-    crate::ffi::guard_val(|| session_handle(zs).is_some_and(|handle| handle.drive.spin_once()))
+    let spun =
+        crate::ffi::guard_val(|| session_handle(zs).is_some_and(|handle| handle.drive.spin_once()));
+    // The turn is over: what it told the library's log is handed on, on the program's thread.
+    wz_session_core::diag::flush();
+    spun
 }
 
 // --- the single-threaded entry points (pico `Z_FEATURE_MULTI_THREAD == 0`) --
@@ -5430,7 +5444,10 @@ pub unsafe extern "C" fn zp_read(
 ) -> ZResult {
     guarded(|| {
         let single = !options.is_null() && (*options).single_read;
-        match session_handle(zs).map(|handle| handle.drive.read(single)) {
+        let read = session_handle(zs).map(|handle| handle.drive.read(single));
+        // The read is over: what it told the library's log is handed on, on the program's thread.
+        wz_session_core::diag::flush();
+        match read {
             Some(Ok(())) => Z_OK,
             _ => Z_ERR_SESSION_CLOSED,
         }

@@ -808,6 +808,15 @@ pub const EVENT_RING_SLOTS: usize = generated::EVENT_RING_SLOTS;
 /// the count is one byte of a record's meta word.
 pub const EVENT_RECORD_ARGS: usize = generated::EVENT_RECORD_ARGS;
 
+/// How many records of the library's log the process holds until they are handed to the program's
+/// sink (`log-sink`). Each is a place of [`LOG_MESSAGE_BYTES`], so it sizes the ring's memory.
+/// At least `1`.
+pub const LOG_RECORDS_HELD: usize = generated::LOG_RECORDS_HELD;
+
+/// The most bytes of one message of the library's log (`log-sink`), before its NUL: a longer one
+/// is cut and marked. At least `16`.
+pub const LOG_MESSAGE_BYTES: usize = generated::LOG_MESSAGE_BYTES;
+
 /// How many clock sources an application can register with the node at once, when `clock-source` is
 /// on (`wz_node_time::clock_registry`). `0` registers none and leaves the system clock the only
 /// source. A count of entries in a table whose rows are allocated when they are registered.

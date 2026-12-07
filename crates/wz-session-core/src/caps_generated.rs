@@ -202,6 +202,8 @@ const _: () = assert!(
 );
 pub(super) const EVENT_RING_SLOTS: usize = limit(option_env!("WZ_LIMIT_EVENT_RING_SLOTS"), 64);
 pub(super) const EVENT_RECORD_ARGS: usize = limit(option_env!("WZ_LIMIT_EVENT_RECORD_ARGS"), 4);
+pub(super) const LOG_RECORDS_HELD: usize = limit(option_env!("WZ_LIMIT_LOG_RECORDS_HELD"), 32);
+pub(super) const LOG_MESSAGE_BYTES: usize = limit(option_env!("WZ_LIMIT_LOG_MESSAGE_BYTES"), 256);
 pub(super) const CLOCK_SOURCES: usize = limit(option_env!("WZ_LIMIT_CLOCK_SOURCES"), 1);
 pub(super) const E2E_SENDER_SLOTS: usize = limit(option_env!("WZ_LIMIT_E2E_SENDER_SLOTS"), 8);
 pub(super) const REPLAY_DEPTH_MAX: usize = limit(option_env!("WZ_LIMIT_REPLAY_DEPTH_MAX"), 32);

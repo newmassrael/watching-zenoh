@@ -567,6 +567,11 @@
 "off_axis wz-capi-pico link-set-reads" = ""
 "off_axis wz-capi-pico link-settings" = ""
 "off_axis wz-capi-pico locality-check" = ""
+
+# `log-sink` gates `pub mod log_sink`, whose public items are wz's own doors
+# `zext_log_set_callback` and `zext_log_set_level` and the types and constants they take,
+# declared in `zext.h`; off by default, as upstream has no such doors.
+"off_axis wz-capi-pico log-sink" = ""
 "off_axis wz-capi-pico matching-links" = ""
 
 # `message-catalog` gates `pub mod message_catalog`, whose public items are wz's own doors

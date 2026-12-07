@@ -90,6 +90,15 @@ impl FaceUp {
     /// Keep why `endpoint` came to no link, `why`, in place of what was kept before: the last
     /// endpoint's refusal is the one the session ends with.
     pub fn keep(&mut self, endpoint: EndpointAt, why: Refusal) {
+        // Every endpoint that came to no link is kept here, in each engine, so the library's log
+        // is told of it here; a lost link was told of with its cause where it ended.
+        if !matches!(why, Refusal::LinkLost) {
+            crate::diag_warn!(
+                target: crate::diag::LINK_TARGET,
+                "{}",
+                crate::transport_refusal::EndpointRefusal::new(endpoint, why)
+            );
+        }
         self.refusal = Some(TransportRefusal::unreachable(endpoint, why));
     }
 }

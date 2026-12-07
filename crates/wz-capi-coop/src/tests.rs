@@ -562,9 +562,10 @@ struct Router {
 }
 
 impl Router {
-    /// A stand-in that accepts on a free port. Its acceptor arms its accept window
-    /// (`SessionTimeouts::accepting_inactivity_ms`, one second) when it starts and closes silently
-    /// once the window passes with no handshake, so a test dials it as soon as it starts it.
+    /// A stand-in that accepts on a free port. Its acceptor starts at the first datagram that
+    /// reaches the port (`run_router`) and arms its accept window
+    /// (`SessionTimeouts::accepting_inactivity_ms`, one second) then, closing silently once the
+    /// window passes with no handshake.
     fn start(catch_all: CatchAll) -> Self {
         Self::start_as(ROUTER_ZID, catch_all)
     }
@@ -661,6 +662,19 @@ fn router_port() -> u16 {
     panic!("no free port below the host's ephemeral ports");
 }
 
+/// A router dialled once its accept window has passed since it started answers all the same: the
+/// window counts from the datagram that opens its link (`first_datagram`), so a session whose dial
+/// reaches the router late, after another endpoint's refusal the host took seconds to give, opens.
+/// Turned red by a stand-in whose acceptor starts, and arms its window, as it binds its port.
+#[test]
+fn a_router_dialled_past_its_accept_window_from_its_start_answers() {
+    let router = Router::start(CatchAll::None);
+    let window_ms = SessionTimeouts::spec_defaults().accepting_inactivity_ms;
+    std::thread::sleep(Duration::from_millis(window_ms + 500));
+    let engine = open(&router);
+    assert_eq!(engine.faces_up(), 1, "the router answers the late dial");
+}
+
 /// A stand-in's port lies below the ports the host gives a bind of port 0 and is handed once in
 /// the process. Turned red by a port the host could give another socket, or one handed twice.
 #[test]
@@ -729,10 +743,16 @@ fn run_router(
     ready: std::sync::mpsc::Sender<()>,
 ) {
     let links = router_links(params(whatami, zid).batch_size);
-    let opened = links.open_acceptor(port).expect("bind the router's end");
+    let opened = wz_runtime_coop::ip_link::opened_behind_tables(
+        links.open_acceptor(port).expect("bind the router's end"),
+    );
     let _ = ready.send(());
+    let mut early = Vec::new();
+    if !first_datagram(opened.pump(), &inbox, &mut early) {
+        return;
+    }
     let stand_in = StandInSession::start(
-        wz_runtime_coop::ip_link::opened_behind_tables(opened),
+        opened,
         StandInNode {
             zid,
             whatami,
@@ -743,6 +763,11 @@ fn run_router(
         PosixEntropy,
         PosixClock,
     );
+    for command in early {
+        if !stand_in.apply(command) {
+            return;
+        }
+    }
     loop {
         stand_in.run_until_idle();
         match inbox.try_recv() {
@@ -753,6 +778,33 @@ fn run_router(
             }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => return,
+        }
+    }
+}
+
+/// Wait until a datagram reaches the router's port, kept for its session's first receive, taking
+/// what the test sends meanwhile into `early`: `false` once the test let the router go first.
+/// An acceptor's accept window counts from the datagram that opens its link, as upstream's UDP
+/// listener makes a link of a source's first datagram
+/// (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `A new peers has sent data to this socket`),
+/// so a session that reaches the router only after another endpoint's dial refused (a host that
+/// retries a refused connect refuses it seconds later) finds the router answering.
+fn first_datagram(
+    link: &impl SessionDatagramLink,
+    inbox: &Receiver<Command>,
+    early: &mut Vec<Command>,
+) -> bool {
+    loop {
+        link.service();
+        if link.recv_with(&mut |_| link.keep()) {
+            return true;
+        }
+        loop {
+            match inbox.try_recv() {
+                Ok(command) => early.push(command),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return false,
+            }
         }
     }
 }
@@ -1872,8 +1924,7 @@ fn sessions_open_past_the_builds_rows_on_the_heap_policy_and_closed_ones_are_rea
     let held: Vec<crate::RowClaim> = (0..wz_session_core::caps::ENGINE_ROWS)
         .map(|_| crate::RowClaim::take().expect("the heap gives a row"))
         .collect();
-    // Each stand-in is dialled right after it starts: one started ahead of the opens before its
-    // own would be past its accept window (`Router::start`) by the time it is dialled.
+    // A stand-in answers one session: each open dials a router of its own.
     let (routers, engines): (Vec<Router>, Vec<EngineHold<Engine>>) = (0..11)
         .map(|_| {
             let router = Router::start(CatchAll::None);
@@ -5749,6 +5800,9 @@ mod face_rejoin;
 mod face_table;
 #[cfg(feature = "connectivity")]
 mod faces;
+// What a listening peer allocates while the faces of the nodes that dial it come and go.
+#[cfg(feature = "listen")]
+mod listener_heap;
 // The transport a session's links offer, and the modes a build refuses.
 mod transport_mode;
 // The compression a session's links offer, and the build that refuses it.
