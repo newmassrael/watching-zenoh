@@ -4069,7 +4069,7 @@ async fn resolve_dial_targets(
 /// hold-only). It accepts and also dials out to form a mesh. Binds `listen`, parses the
 /// `dial_targets` (TCP socket addresses for this atom), then runs the library
 /// [`peer_loop`](wz::runtime_tokio::accept_loop::peer_loop) with a
-/// [`RouterForwarder`](wz::runtime_tokio::router_forward::RouterForwarder) at node mode
+/// [`TokioRouter`](wz::runtime_tokio::router_forward::TokioRouter) at node mode
 /// Peer (item 751 step 7): each held face feeds a peer-hat topology graph, the
 /// peer periodically floods its own link-state so neighbours converge, and an
 /// inbound link-state is re-flooded onward (transitive mesh propagation). Each
@@ -4685,7 +4685,7 @@ async fn run_peer_until(
     use crate::args::NodeKind;
     use std::time::Duration;
     use wz::runtime_tokio::accept_loop::{peer_loop, AcceptEvent, FaceSources};
-    use wz::runtime_tokio::router_forward::RouterForwarder;
+    use wz::runtime_tokio::router_forward::TokioRouter;
     use wz::runtime_tokio::routing_policy::{
         default_autoconnect_matcher, interval_from_freq, AutoConnect, DownsamplingMessage,
         DownsamplingRule, InterceptorConfig, InterceptorFlow, InterceptorLink, LowPassMessage,
@@ -4796,7 +4796,7 @@ async fn run_peer_until(
     // (`RouterForwarder::for_node` at Client); a peer runs the peer hat.
     // The forwarder's machines read the node's snapshot, the one its sessions are handed, and its
     // clock the node's runtime limits.
-    let forwarder = RouterForwarder::for_node(
+    let forwarder = TokioRouter::for_node(
         role,
         Zid::from_slice(&params.zid),
         opts.timestamping.map_for(role),
@@ -6333,7 +6333,7 @@ async fn run_peer_until(
 
 /// P4 §5.21 ACTIVATION — router-hat MODE (`--router-hat <listen>`): the first wz
 /// run-mode to present a TRUE wire `WhatAmI::Router` and drive the dual-mesh
-/// [`RouterForwarder`](wz::runtime_tokio::router_forward::RouterForwarder) (the
+/// [`TokioRouter`](wz::runtime_tokio::router_forward::TokioRouter) (the
 /// zenoh `hat/router` port) over real transport. The dial+accept
 /// [`peer_loop`](wz::runtime_tokio::accept_loop::peer_loop) host, and since
 /// R2886 the one router run-mode (`--router` is its other spelling): like the
@@ -6641,7 +6641,7 @@ async fn run_router_hat_until(
     let _ = scout_listen;
     use std::time::Duration;
     use wz::runtime_tokio::accept_loop::{peer_loop_shared, AcceptEvent, FaceSources};
-    use wz::runtime_tokio::router_forward::RouterForwarder;
+    use wz::runtime_tokio::router_forward::TokioRouter;
     use wz::runtime_tokio::routing_policy::Zid;
     // Cadence of the OBSERVE-only application driver (a pure router originates no
     // data); matches the peer's so the witnesses log promptly after convergence.
@@ -6737,7 +6737,7 @@ async fn run_router_hat_until(
     // The router's machines read the node's snapshot, the one its sessions are handed, and its
     // clock the node's runtime limits.
     let forwarder = Arc::new(
-        RouterForwarder::for_node(
+        TokioRouter::for_node(
             wz::runtime_tokio::session_glue::WhatAmI::Router,
             Zid::from_slice(&params.zid),
             node_timestamping,

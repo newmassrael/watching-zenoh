@@ -23,6 +23,9 @@ pair has a gate for exactly this reason (CLAUDE.md, R311y462).
 
 ## What it checks
 
+Over every job of the hosted workflows (`runci_plan.HOSTED_WORKFLOWS`), named
+`<workflow>:<job>`:
+
     1. every job that runs `job-budget-margin.sh` declares `timeout-minutes`
     2. its budget argument equals `timeout-minutes * 60`
     3. that job also carries the STAMP step the margin step reads -- the two are a pair,
@@ -45,8 +48,10 @@ import sys
 
 import yaml
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from runci_plan import HOSTED_WORKFLOWS  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-CI_YML = ROOT / ".github/workflows/ci.yml"
 
 # `bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 30`
 MARGIN = re.compile(r"job-budget-margin\.sh\s+(\S+)\s+(\d+)")
@@ -62,15 +67,26 @@ def _runs(job: dict) -> list[str]:
     return [s["run"] for s in _steps(job) if isinstance(s.get("run"), str)]
 
 
-def main() -> int:
-    if not CI_YML.is_file():
-        print(f"  job-budget-binding FAIL: cannot read {CI_YML}", file=sys.stderr)
-        return 1
+def hosted_jobs() -> dict[str, dict] | str:
+    """`<workflow>:<job>` -> job, over every hosted workflow; the failure line when one cannot
+    be read or declares no jobs."""
+    out: dict[str, dict] = {}
+    for rel in HOSTED_WORKFLOWS:
+        path = ROOT / rel
+        if not path.is_file():
+            return f"cannot read {path}"
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        jobs = (doc or {}).get("jobs") or {}
+        if not jobs:
+            return f"{path.name} declares no jobs"
+        out.update({f"{path.name}:{name}": job for name, job in jobs.items()})
+    return out
 
-    doc = yaml.safe_load(CI_YML.read_text(encoding="utf-8"))
-    jobs = (doc or {}).get("jobs") or {}
-    if not jobs:
-        print("  job-budget-binding FAIL: ci.yml declares no jobs", file=sys.stderr)
+
+def main() -> int:
+    jobs = hosted_jobs()
+    if isinstance(jobs, str):
+        print(f"  job-budget-binding FAIL: {jobs}", file=sys.stderr)
         return 1
 
     failures: list[str] = []

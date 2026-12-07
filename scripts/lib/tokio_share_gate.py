@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""The tokio engine's share of the zenoh-c ABI's libraries: the code bytes of each `capic-*` size
+"""R4974 (no register item) -- the tokio engine's share of the zenoh-c ABI's libraries: the code bytes of each `capic-*` size
 case that belong to the tokio engine, held so that they only fall, until the swap takes them to 0.
 
 ## Why
@@ -276,8 +276,10 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = parser.add_mutually_exclusive_group(required=True)
-    for flag in ("--selftest", "--declared", "--check", "--fill"):
-        mode.add_argument(flag, action="store_true")
+    mode.add_argument("--selftest", action="store_true")
+    mode.add_argument("--declared", action="store_true")
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--fill", action="store_true")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()

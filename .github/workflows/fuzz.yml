@@ -29,7 +29,7 @@
 #
 # 11:17 UTC is the hour the account's other runs were fewest in, by its runs of
 # 2026-12-02 to 2026-12-06 (17 runs at once against 22 to 36 in most hours, and
-# off ci.yml's nightly run at 00:13). A schedule is a request: the scheduled
+# off nightly.yml's run at 00:13). A schedule is a request: the scheduled
 # runs of this workflow at 03:17 were created between 02:36 and 12:49.
 
 name: Fuzz

@@ -31,7 +31,7 @@ use wz_runtime_tokio::accept_loop::{peer_loop, AcceptEvent, FaceSources};
 use wz_runtime_tokio::link_pipeline::bind_tcp;
 use wz_runtime_tokio::link_socket::LinkSocket;
 use wz_runtime_tokio::retry_period::RetryPolicy;
-use wz_runtime_tokio::router_forward::RouterForwarder;
+use wz_runtime_tokio::router_forward::TokioRouter;
 use wz_runtime_tokio::routing_policy::Zid;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_glue::{SessionInitParams, WhatAmI};
@@ -113,8 +113,7 @@ async fn bound_the_router_announced(
     partition: SouthPartition,
     direction: Direction,
 ) -> Option<Bound> {
-    let forwarder =
-        RouterForwarder::new(Zid::from_slice(&ROUTER_ZID)).with_south_partition(partition);
+    let forwarder = TokioRouter::new(Zid::from_slice(&ROUTER_ZID)).with_south_partition(partition);
     let (shut_tx, shut_rx) = watch::channel(false);
 
     let (router_sources, far_end) = match direction {
