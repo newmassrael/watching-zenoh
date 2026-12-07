@@ -5550,14 +5550,22 @@ fn allocations_after_open_are_counted_per_operation_family() {
             if rounds.is_empty() {
                 continue;
             }
+            // A line before and after each step, so a run that stops names the step it stopped in;
+            // none of them carries the reading's prefix.
+            eprintln!("c1nh: {stage:?} opening");
             let Some(mut open) = stage.open() else {
+                eprintln!("c1nh: {stage:?} not opened");
                 continue;
             };
             for round in rounds {
+                eprintln!("c1nh: {stage:?} {round:?} counting");
                 let (windows, grown) = measure(&mut open, round);
+                eprintln!("c1nh: {stage:?} {round:?} counted");
                 seen.push((round, windows, grown));
             }
+            eprintln!("c1nh: {stage:?} closing");
             let (closures, transports) = open.close();
+            eprintln!("c1nh: {stage:?} closed");
             balanced &= closures;
             dropped &= transports;
         }
