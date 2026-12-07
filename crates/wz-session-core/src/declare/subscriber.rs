@@ -1545,7 +1545,7 @@ mod tests {
     #[cfg(feature = "session-matching")]
     #[test]
     fn a_table_hands_flips_to_the_sink_type_its_holder_names() {
-        let keys = crate::bounded::InlineKeys::default();
+        let keys = crate::bounded::InlineKeys;
         struct Counted(Arc<Mutex<Vec<bool>>>);
         impl crate::declare::matching::MatchingSink for Counted {
             fn on_matching_changed(&mut self, matching: bool) {
@@ -1580,7 +1580,7 @@ mod tests {
     #[cfg(all(feature = "session-matching", feature = "shared-application-half"))]
     #[test]
     fn a_watch_over_two_peers_matches_while_either_declares() {
-        let keys = crate::bounded::InlineKeys::default();
+        let keys = crate::bounded::InlineKeys;
         let mut table: RemoteSubscriberTable<
             crate::decl_sink::BoxedDeclSink,
             crate::decl_sink::BoxedUndeclSink,
@@ -2014,8 +2014,13 @@ mod tests {
 
         let others =
             vec![
-                NetworkMessage::Declare(Box::new(build_declare_final_reply(7))),
-                NetworkMessage::Declare(Box::new(build_declare_final())),
+                NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                    crate::policy::DeclareQosExt::Stamped,
+                    7,
+                ))),
+                NetworkMessage::Declare(Box::new(build_declare_final(
+                    crate::policy::DeclareQosExt::Stamped,
+                ))),
                 NetworkMessage::Declare(Box::new(declare_envelope_decl_subscriber(
                     decl_subscriber(1, 0, Some("a")),
                 ))),
@@ -2027,7 +2032,10 @@ mod tests {
         );
 
         let initial = vec![NetworkMessage::Declare(Box::new(
-            build_declare_final_reply(crate::extbound::INITIAL_INTEREST_ID),
+            build_declare_final_reply(
+                crate::policy::DeclareQosExt::Stamped,
+                crate::extbound::INITIAL_INTEREST_ID,
+            ),
         ))];
         reg.dispatch_messages(&initial, &HashMap::new());
         assert!(reg.peer().initial_declarations_final());
@@ -2052,7 +2060,10 @@ mod tests {
         let mut reg = RemoteSubscriberRegistry::new();
         let counter = reg.peer().epoch();
         let initial = vec![NetworkMessage::Declare(Box::new(
-            build_declare_final_reply(crate::extbound::INITIAL_INTEREST_ID),
+            build_declare_final_reply(
+                crate::policy::DeclareQosExt::Stamped,
+                crate::extbound::INITIAL_INTEREST_ID,
+            ),
         ))];
         let start = counter.load(Acquire);
 
@@ -2131,7 +2142,7 @@ mod tests {
     ))]
     #[test]
     fn the_peers_declaration_counter_moves_after_every_change_and_only_then() {
-        let keys = crate::bounded::InlineKeys::default();
+        let keys = crate::bounded::InlineKeys;
         use core::sync::atomic::Ordering::Acquire;
         let mut reg = RemoteSubscriberRegistry::new();
         let counter = reg.peer().epoch();

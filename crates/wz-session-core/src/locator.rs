@@ -704,12 +704,6 @@ const LOCATOR_BIND_KEY: &str = "bind";
 /// R2590 — zenoh `DSCP` config key.
 const LOCATOR_DSCP_KEY: &str = "dscp";
 
-/// R2591 — zenoh `TCP_SO_SND_BUF` config key.
-const LOCATOR_SO_SNDBUF_KEY: &str = "so_sndbuf";
-
-/// R2591 — zenoh `TCP_SO_RCV_BUF` config key.
-const LOCATOR_SO_RCVBUF_KEY: &str = "so_rcvbuf";
-
 /// R2598 — zenoh `QUIC_INITIAL_MTU` config key
 /// (`io/zenoh-link-commons/src/quic/utils.rs` @ `pub const QUIC_INITIAL_MTU: &str = "initial_mtu";`).
 const LOCATOR_QUIC_INITIAL_MTU_KEY: &str = "initial_mtu";
@@ -902,23 +896,13 @@ fn parse_socket_options(config: &str) -> Result<Option<Box<LinkSocketOptions>>, 
             )
         }
     };
-    // R2591 — upstream parses each with `size.parse()` into a `u32`
-    // (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `.map_err(|_| zerror!("Unknown TCP write buffer size argument: {}", size))?,`),
-    // so an empty or non-numeric value is refused, as `dscp` is above.
-    let buffer = |key: &'static str| match lookup_param(config, key) {
-        None => Ok(None),
-        Some(value) => {
-            value
-                .parse::<u32>()
-                .map(Some)
-                .map_err(|_| LocatorParseError::BadConfigValue {
-                    key,
-                    value: value.to_string(),
-                })
+    // The grammar's reading, which an engine with no heap reads the two keys with too.
+    let buffers = crate::locator_grammar::stream_buffers(config).map_err(|bad| {
+        LocatorParseError::BadConfigValue {
+            key: bad.key,
+            value: bad.value.to_string(),
         }
-    };
-    let so_sndbuf = buffer(LOCATOR_SO_SNDBUF_KEY)?;
-    let so_rcvbuf = buffer(LOCATOR_SO_RCVBUF_KEY)?;
+    })?;
     // R2598 — upstream parses each straight into its width and refuses only
     // what the parse refuses
     // (`io/zenoh-link-commons/src/quic/utils.rs` @ `initial_mtu = Some(v.parse::<u16>().map_err(|err| {`),
@@ -971,8 +955,8 @@ fn parse_socket_options(config: &str) -> Result<Option<Box<LinkSocketOptions>>, 
         iface,
         bind,
         dscp,
-        so_sndbuf,
-        so_rcvbuf,
+        so_sndbuf: buffers.send,
+        so_rcvbuf: buffers.receive,
         initial_mtu,
         mtu_discovery_interval_secs,
         segmentation_offload,

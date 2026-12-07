@@ -3620,7 +3620,10 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
         )
     ))]
     fn begin_burst(&self) -> bool {
-        if self.tx.conduits.is_active() {
+        // A window the session's senders pace has no writer to drain it at the burst's end, so
+        // the burst holds a window of its own unless the caller's is open.
+        let paced_alone = self.tx.conduits.paced() && !self.tx.conduits.caller_window_open();
+        if self.tx.conduits.is_active() && !paced_alone {
             return false;
         }
         self.tx.conduits.set_active(true);
@@ -3769,7 +3772,12 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
     ))]
     fn send_declare_final_reply(&self, interest_id: u64) {
         self.send_declare_from_parts(
-            || Some(crate::declare_build::build_declare_final_reply(interest_id)),
+            || {
+                Some(crate::declare_build::build_declare_final_reply(
+                    self.declare_form(),
+                    interest_id,
+                ))
+            },
             || {
                 let _ = self.dispatch_declare_lent(&LentDeclaration::FinalReply { interest_id });
             },
@@ -3786,7 +3794,10 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         // `declare-subscriber`-without-`liveliness-token` build (the
         // `local_token` module is gated on the latter). Same bytes: both stamp
         // the I-flag + interest_id onto a bodyless `DeclFinal`.
-        self.send_declare(crate::declare_build::build_declare_final_reply(interest_id));
+        self.send_declare(crate::declare_build::build_declare_final_reply(
+            self.declare_form(),
+            interest_id,
+        ));
     }
     // With no allocator the reply is written from the caller's own text through the
     // borrowed writer of `lent_control`; a keyexpr longer than the session's
@@ -3821,6 +3832,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         self.send_declare_from_parts(
             || {
                 crate::declare_build::build_declare_subscriber_reply_with_id(
+                    self.declare_form(),
                     interest_id,
                     subscriber_id,
                     keyexpr,
@@ -3857,6 +3869,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
             return;
         }
         if let Ok(declare) = crate::declare_build::build_declare_subscriber_reply_with_id(
+            self.declare_form(),
             interest_id,
             subscriber_id,
             keyexpr,
@@ -3903,6 +3916,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         self.send_declare_from_parts(
             || {
                 crate::declare_build::build_declare_queryable_reply_with_id(
+                    self.declare_form(),
                     interest_id,
                     queryable_id,
                     keyexpr,
@@ -3938,6 +3952,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
             distance: 0,
         };
         if let Ok(declare) = crate::declare_build::build_declare_queryable_reply_with_id(
+            self.declare_form(),
             interest_id,
             queryable_id,
             keyexpr,
@@ -6813,6 +6828,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let before = crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed);
         crate::runtime_cell::WordCell::store(&self.chain_sender, sender, Ordering::Relaxed);
         before
+    }
+
+    /// Whether a send place of this session keeps a chain for `sender`
+    /// ([`Self::set_chain_sender`]): its sender's message is then the next written there, and
+    /// every other sender is refused room behind it until the sender comes back. Zero, the name of
+    /// no sender, is kept none.
+    #[cfg(feature = "alloc")]
+    pub fn keeps_chain_for(&self, sender: u64) -> bool {
+        if sender == 0 {
+            return false;
+        }
+        self.tx.conduits.keeps_chain_for(sender)
     }
 
     /// The sender named for the caller's own sends ([`Self::set_chain_sender`]). Read only by
@@ -11577,9 +11604,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // sender that read the window open let go of its conduit before the stop's
             // drain, which waits for each conduit's lock.
             if !self.tx.conduits.caller_window_open() {
-                if let Some(link) = self.link.tx.hold() {
-                    link.tx_staged();
-                }
+                self.tell_staged(held);
             }
         }
         match pushed {
@@ -11612,9 +11637,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
                 Ok(Dispatched::Sent)
             }
-            // A blocking chain cut once some of it left is the message's expiry whatever the
-            // stage: a probe's chain waited as the message does past its first fragment, and what
-            // left of it is not sent again.
+            // A blocking chain cut once some of it left, past the message's wait, is its expiry. A
+            // probe's never is: it waited for nothing, and its cut chain is `Congested` above.
             Pushed::Written(Ok(PushOutcome::ChainExpired)) => {
                 #[cfg(feature = "transport-stats")]
                 self.count_congestion_drop(wire_reliability, priority, _count.class());
@@ -11831,7 +11855,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.tx
                 .conduits
                 .close_and_drain(crate::transport_tx::WINDOW_REPLIES, || {
-                    if !self.tx.conduits.caller_window_open() && !self.tx.conduits.is_auto() {
+                    // A window the session's senders pace has no writer to pull what the hold
+                    // left, and the hold's end is the end of the replies' burst.
+                    if !self.tx.conduits.caller_window_open()
+                        && (!self.tx.conduits.is_auto() || self.tx.conduits.paced())
+                    {
                         self.flush_open_batch();
                     }
                 });
@@ -11877,6 +11905,125 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.tx.conduits.set_auto(on);
         #[cfg(not(feature = "transport-batching"))]
         let _ = on;
+    }
+
+    /// Open the link's window for good with this session's own senders as its writer, for a link
+    /// with no writer to pull what the session stages (`BoxedLinkDriver::set_idle_flush` answers
+    /// `false`): every network message joins its conduit's open frame, and the sender writes what
+    /// the window holds when the link was not written within
+    /// [`SENDER_QUIET_FLOOR_US`](crate::link::SENDER_QUIET_FLOOR_US) before it. Otherwise it
+    /// leaves it there and, where nothing was owed before, calls `wake`, for the thread it wakes to
+    /// write it by [`Self::flush_paced`] within the batching time limit. A lone message so leaves
+    /// at once and a burst in few frames, as upstream's pipeline batches what its producers stage
+    /// while its writer is busy (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `if let Ok(mut g) = self.current.try_lock() {`).
+    ///
+    /// The first wake given is kept for the session's life, as a sender reads it under no lock.
+    /// [`Self::end_paced_window`] closes the window.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
+    pub fn pace_link_window(&self, wake: alloc::sync::Arc<dyn Fn() + Send + Sync>) {
+        self.tx.conduits.pace(wake);
+    }
+
+    /// Close the window [`Self::pace_link_window`] opened and write what it holds: each message
+    /// is written as it is sent from then on. Nothing where the window is not paced.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
+    pub fn end_paced_window(&self) {
+        if self.tx.conduits.paced() {
+            self.tx.conduits.end_pace(|| self.flush_open_batch());
+        }
+    }
+
+    /// Write what the senders of the paced window ([`Self::pace_link_window`]) left in it: the
+    /// turn of the thread its wake woke. Whether anything was owed. A conduit a sender holds now
+    /// is left as it is and owed again, which wakes the thread once more.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
+    pub fn flush_paced(&self) -> bool {
+        if !self.tx.conduits.paced_owed() {
+            return false;
+        }
+        self.tx
+            .conduits
+            .paced_written(self.clock.now_monotonic_us());
+        if !self.try_flush_open_batch() {
+            self.tx.conduits.owe_paced();
+        }
+        true
+    }
+
+    /// Tell whoever writes the link's window that a send left a frame in it: the link's writer,
+    /// woken to pull it, or, where the session's senders pace the window, this sender's own pace.
+    /// `held`: the message is a reply the face holds for its `Final`, which the hold's end writes.
+    #[cfg(all(
+        feature = "transport-batching",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    fn tell_staged(&self, held: bool) {
+        #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+        if self.tx.conduits.paced() {
+            self.pace_staged(held);
+            return;
+        }
+        #[cfg(not(all(feature = "alloc", target_has_atomic = "ptr")))]
+        let _ = held;
+        if let Some(link) = self.link.tx.hold() {
+            link.tx_staged();
+        }
+    }
+
+    /// The pace of a sender that left a frame in the window the session's senders write
+    /// ([`Self::pace_link_window`]): write what the window holds when the link is quiet, else
+    /// owe it to the thread the window's wake wakes. A conduit another sender holds is that
+    /// sender's to come back to, so what it leaves is owed.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "alloc",
+        target_has_atomic = "ptr",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    fn pace_staged(&self, held: bool) {
+        let now_us = self.clock.now_monotonic_us();
+        if !held && self.tx.conduits.paced_quiet(now_us) {
+            self.tx.conduits.paced_written(now_us);
+            if self.try_flush_open_batch() {
+                return;
+            }
+        }
+        self.tx.conduits.owe_paced();
     }
 
     /// Send every conduit's open batch frame now when only the link's window is open: the flush
@@ -13155,7 +13302,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         declare: &crate::transport_profile::owned::DeclareOwned,
         reliable: bool,
     ) -> Result<Dispatched, SendWireError> {
-        crate::owned_send::declare(declare, reliable, |message| {
+        crate::owned_send::declare(declare, self.declare_form(), reliable, |message| {
             self.dispatch_network_message_at(stage, message)
         })
     }
@@ -13187,13 +13334,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     ))]
     fn dispatch_declare_lent(&self, what: &LentDeclaration<'_>) -> Result<(), SendWireError> {
+        let written = what.written_as(self.declare_form());
         self.dispatch_network_message_at(
             DispatchStage::Fresh,
             crate::transport_tx::OutboundMessage::declaration(
-                what.qos(),
+                written.qos(),
                 true,
-                crate::transport_tx::size_hint(|| what.encoded_len()),
-                as_encoder(&|sink| crate::tx_buf::WireWrite::write_wire(what, sink)),
+                crate::transport_tx::size_hint(|| written.encoded_len()),
+                as_encoder(&|sink| crate::tx_buf::WireWrite::write_wire(&written, sink)),
             ),
         )
         .map(|_| ())
@@ -13235,6 +13383,39 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         crate::owned_send::oam(oam, reliable, |message| {
             self.dispatch_network_message_at(stage, message)
         })
+    }
+
+    /// Send the link-state OAM that carries `list`, the bytes of an encoded `LinkStateList`,
+    /// written from its parts into the frame ([`crate::linkstate_oam::LinkstateOamOf`]): the
+    /// message and the frame [`Self::send_network_message`] writes of the OAM
+    /// [`crate::linkstate_oam::build_linkstate_oam_owned`] builds of that list, with no message
+    /// built and nothing taken from the heap for one. The link's egress gate is asked of it as it
+    /// is of that send, and a list the gate refuses is consumed as one the link sent.
+    #[cfg(all(feature = "codec-linkstate", feature = "codec-push"))]
+    #[cfg(feature = "alloc")]
+    pub fn send_linkstate_list(&self, list: &[u8], reliable: bool) -> Result<(), SendWireError> {
+        let oam = crate::linkstate_oam::LinkstateOamOf::new(list).map_err(SendWireError::Codec)?;
+        #[cfg(wz_egress_gate)]
+        if self.judges_egress()
+            && !self.egress_gate_admits(&crate::judged::JudgedFacts::of_sent(
+                crate::judged::JudgedKind::Oam,
+                None,
+                reliable,
+            ))
+        {
+            return Ok(());
+        }
+        let encode = |sink: &mut crate::tx_buf::TxSink<'_>| oam.encode(sink);
+        self.dispatch_network_message_at(
+            DispatchStage::Fresh,
+            crate::transport_tx::OutboundMessage::oam(
+                oam.qos(),
+                reliable,
+                crate::transport_tx::size_hint(|| oam.encoded_len()),
+                as_encoder(&encode),
+            ),
+        )
+        .map(|_| ())
     }
 
     /// See [`Self::dispatch_push`].
@@ -14259,6 +14440,44 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Whether the declaration of `key` as `mapping_id` is kept off this link's wire
+    /// ([`crate::shared_key_ids::LinkKeys::withholds_declaration`]), the peer's role read in the
+    /// hold that reads the link's keys, as [`Self::key_wire_on_link`] reads it. Only the frame is
+    /// withheld: the session records the declaration as it records any, so the key still resolves
+    /// by its id here and a replay to another peer judges it again.
+    #[cfg(feature = "declare-keyexpr")]
+    fn withholds_declaration(&self, mapping_id: crate::wire_id::ExprId, key: &str) -> bool {
+        #[cfg(feature = "shared-key-ids")]
+        {
+            self.with_facts(|facts| {
+                let to_router = facts.handshake.peer_whatami == Some(0);
+                facts
+                    .link_keys
+                    .withholds_declaration(mapping_id, key, to_router)
+            })
+        }
+        #[cfg(not(feature = "shared-key-ids"))]
+        {
+            let _ = (mapping_id, key);
+            false
+        }
+    }
+
+    /// Whether the retraction of `mapping_id` is kept off this link's wire: its declaration was
+    /// ([`Self::withholds_declaration`]).
+    #[cfg(all(feature = "declare-keyexpr", feature = "declare-undeclare"))]
+    fn withholds_retraction(&self, mapping_id: crate::wire_id::ExprId) -> bool {
+        #[cfg(feature = "shared-key-ids")]
+        {
+            self.with_facts(|facts| facts.link_keys.withholds_retraction(mapping_id))
+        }
+        #[cfg(not(feature = "shared-key-ids"))]
+        {
+            let _ = mapping_id;
+            false
+        }
+    }
+
     /// The frame of a keyexpr declaration, gated and dispatched — the part
     /// [`Self::send_declare_keyexpr`] and [`Self::resend_declare_keyexpr`]
     /// share, so a declaration the second sends is byte for byte what the first
@@ -14283,6 +14502,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // sends it.
         #[cfg(feature = "outbound-key-canon")]
         self.params.key_gate.judge(suffix)?;
+        // After the key gate, so a key it refuses is refused whatever the link's form.
+        if self.withholds_declaration(declared.get(), suffix) {
+            return Ok(());
+        }
         // A lend-only session writes it from its parts, unless a namespace is to decorate the key
         // (below), which is done to the owned declaration.
         #[cfg(feature = "tx-lend-only")]
@@ -14294,7 +14517,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 })
                 .map_err(SendDeclareError::from);
         }
-        let declare = build_declare_kexpr(declared.get(), suffix)?;
+        let declare = build_declare_kexpr(self.declare_form(), declared.get(), suffix)?;
         // §5.21 routing-namespace — bake the namespace into the wire alias
         // DEFINITION (this is a direct `dispatch_declare`, below the egress
         // arm). The peer registers `id -> <ns>/<suffix>`, so a later aliased
@@ -14708,9 +14931,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     (kind, names, self.rewrites_originated_keys())
                 {
                     // A key that cannot be named goes by the id alone, as the heap form's does.
-                    let declare = build_undeclare_queryable_on_wire(id, mapping_id, suffix)
-                        .and_then(|declare| self.namespace_egress_declare(declare))
-                        .unwrap_or_else(|_| build_undeclare_queryable(id));
+                    let declare = build_undeclare_queryable_on_wire(
+                        self.declare_form(),
+                        id,
+                        mapping_id,
+                        suffix,
+                    )
+                    .and_then(|declare| self.namespace_egress_declare(declare))
+                    .unwrap_or_else(|_| build_undeclare_queryable(self.declare_form(), id));
                     let _ = self.dispatch_declare(declare, /*reliable=*/ true);
                     return;
                 }
@@ -14951,6 +15179,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // path).
         key.check_outbound(self.params.key_gate)?;
         Ok(build_declare_token(
+            self.declare_form(),
             u64::from(token_id),
             key.wire().id(),
             key.wire().suffix(),
@@ -14979,6 +15208,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
         key.check_outbound(self.params.key_gate)?;
         Ok(build_declare_subscriber(
+            self.declare_form(),
             u64::from(subscriber_id),
             key.wire().id(),
             key.wire().suffix(),
@@ -15102,6 +15332,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
         key.check_outbound(self.params.key_gate)?;
         let mut declare = build_declare_queryable(
+            self.declare_form(),
             u64::from(queryable_id),
             key.wire().id(),
             key.wire().suffix(),
@@ -15284,12 +15515,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // F2 — this surface has no error channel; a transport-down reject drops the emit
             // exactly as the dead link would. A lend-only session writes it from its parts.
             let _ = self.retract_keyexpr_recorded(mapping_id, || {
+                // A declaration the link was never sent is not retracted on it.
+                if self.withholds_retraction(mapping_id) {
+                    return;
+                }
                 #[cfg(feature = "tx-lend-only")]
                 let _ =
                     self.dispatch_declare_lent(&LentDeclaration::UndeclareKeyexpr { mapping_id });
                 #[cfg(not(feature = "tx-lend-only"))]
-                let _ = self
-                    .dispatch_declare(build_undeclare_kexpr(mapping_id), /*reliable=*/ true);
+                let _ = self.dispatch_declare(
+                    build_undeclare_kexpr(self.declare_form(), mapping_id),
+                    /*reliable=*/ true,
+                );
             });
             // A later resolution of this id answers `None`, so the caller knows the alias is
             // stale; forgetting an id not held changes nothing (zenoh-pico's
@@ -15498,6 +15735,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let held = &mut facts.link_keys;
             *held = keys
         });
+    }
+
+    /// What this link knows of the key ids every node shares, as it was last installed
+    /// ([`Self::install_link_keys`]): what a router that holds the link as a face reads the
+    /// peer's ids by, since the router resolves what the peer sends itself.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn link_keys(&self) -> crate::shared_key_ids::LinkKeys {
+        self.with_facts(|facts| facts.link_keys.clone())
     }
 
     /// How this link names `keyexpr` to its peer, by its key-wire form: as the caller would
@@ -15786,11 +16031,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let _ = self.retract_subscriber_recorded(subscriber_id, || {
                 let declare = match key {
-                    Some((mapping_id, suffix)) => {
-                        build_undeclare_subscriber_on_wire(subscriber_id, mapping_id, suffix)
-                            .unwrap_or_else(|_| build_undeclare_subscriber(subscriber_id))
-                    }
-                    None => build_undeclare_subscriber(subscriber_id),
+                    Some((mapping_id, suffix)) => build_undeclare_subscriber_on_wire(
+                        self.declare_form(),
+                        subscriber_id,
+                        mapping_id,
+                        suffix,
+                    )
+                    .unwrap_or_else(|_| {
+                        build_undeclare_subscriber(self.declare_form(), subscriber_id)
+                    }),
+                    None => build_undeclare_subscriber(self.declare_form(), subscriber_id),
                 };
                 let _ = self.dispatch_declare(declare, /*reliable=*/ true);
             });
@@ -15872,11 +16122,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let _ = self.retract_queryable_recorded(queryable_id, || {
                 let declare = match key {
-                    Some((mapping_id, suffix)) => {
-                        build_undeclare_queryable_on_wire(queryable_id, mapping_id, suffix)
-                            .unwrap_or_else(|_| build_undeclare_queryable(queryable_id))
-                    }
-                    None => build_undeclare_queryable(queryable_id),
+                    Some((mapping_id, suffix)) => build_undeclare_queryable_on_wire(
+                        self.declare_form(),
+                        queryable_id,
+                        mapping_id,
+                        suffix,
+                    )
+                    .unwrap_or_else(|_| {
+                        build_undeclare_queryable(self.declare_form(), queryable_id)
+                    }),
+                    None => build_undeclare_queryable(self.declare_form(), queryable_id),
                 };
                 // The key a queryable's retraction names is decorated, as upstream's
                 // `Namespace` decorates it (`namespace::apply_egress_declare`).
@@ -15940,11 +16195,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let _ = self.retract_token_recorded(token_id, || {
                 let declare = match key {
-                    Some((mapping_id, suffix)) => {
-                        build_undeclare_token_on_wire(token_id, mapping_id, suffix)
-                            .unwrap_or_else(|_| build_undeclare_token(token_id))
-                    }
-                    None => build_undeclare_token(token_id),
+                    Some((mapping_id, suffix)) => build_undeclare_token_on_wire(
+                        self.declare_form(),
+                        token_id,
+                        mapping_id,
+                        suffix,
+                    )
+                    .unwrap_or_else(|_| build_undeclare_token(self.declare_form(), token_id)),
+                    None => build_undeclare_token(self.declare_form(), token_id),
                 };
                 let _ = self.dispatch_declare(declare, /*reliable=*/ true);
             });
@@ -18237,8 +18495,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         match entry {
             CachedDeclaration::Keyexpr { mapping_id, suffix } => {
                 #[cfg(feature = "declare-keyexpr")]
-                {
-                    let declare = build_declare_kexpr(mapping_id, &suffix)
+                if !self.withholds_declaration(mapping_id, &suffix) {
+                    let declare = build_declare_kexpr(self.declare_form(), mapping_id, &suffix)
                         .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                     #[cfg(feature = "routing-namespace")]
                     let declare = self
@@ -18257,9 +18515,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-subscriber")]
                 {
-                    let declare =
-                        build_declare_subscriber(subscriber_id, mapping_id, suffix.as_deref())
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                    let declare = build_declare_subscriber(
+                        self.declare_form(),
+                        subscriber_id,
+                        mapping_id,
+                        suffix.as_deref(),
+                    )
+                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                     #[cfg(feature = "routing-namespace")]
                     let declare = self
                         .namespace_egress_declare(declare)
@@ -18278,9 +18540,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-queryable")]
                 {
-                    let mut declare =
-                        build_declare_queryable(queryable_id, mapping_id, suffix.as_deref())
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                    let mut declare = build_declare_queryable(
+                        self.declare_form(),
+                        queryable_id,
+                        mapping_id,
+                        suffix.as_deref(),
+                    )
+                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                     // Re-stamp the completeness so a complete queryable replays
                     // complete, not silently incomplete (R311up).
                     set_declare_queryable_info(
@@ -18305,8 +18571,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-token")]
                 {
-                    let declare = build_declare_token(token_id, mapping_id, suffix.as_deref())
-                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                    let declare = build_declare_token(
+                        self.declare_form(),
+                        token_id,
+                        mapping_id,
+                        suffix.as_deref(),
+                    )
+                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                     #[cfg(feature = "routing-namespace")]
                     let declare = self
                         .namespace_egress_declare(declare)
@@ -19288,6 +19559,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         true
     }
 
+    /// The form this session writes its Declares in and reads a peer's by, from the snapshot it was
+    /// handed (`declare-qos-ext`): whether a Declare carries the `ext_qos` of a declaration.
+    pub fn declare_form(&self) -> crate::policy::DeclareQosExt {
+        self.params.policy.declare_qos_ext()
+    }
+
     /// Whether this session answers an InitSyn with its configured cookie and holds what it
     /// negotiated itself (`handshake-cookie = fixed`), from the snapshot it was handed. Always,
     /// whatever the snapshot states, in a build without the stateless acceptor (`accept-cookie`,
@@ -19435,14 +19712,21 @@ mod lent_declaration_tests {
             .expect("the declaration is written");
         let mut got_bytes = [0u8; 64];
         let mut got = SliceTxBuf::new(&mut got_bytes);
+        let form = crate::policy::DeclareQosExt::Stamped;
         reply
+            .written_as(form)
             .write_wire(&mut TxSink::new(&mut got))
             .expect("the reply is written");
         assert_eq!(got.as_slice(), want.as_slice());
-        assert_eq!(reply.encoded_len(), want.as_slice().len());
-        assert_eq!(reply.qos(), crate::sample::QosLevel::DEFAULT);
+        assert_eq!(reply.encoded_len(form), want.as_slice().len());
         assert_eq!(
-            LentDeclaration::FinalReply { interest_id: 7 }.qos(),
+            reply.written_as(form).qos(),
+            crate::sample::QosLevel::DEFAULT
+        );
+        assert_eq!(
+            LentDeclaration::FinalReply { interest_id: 7 }
+                .written_as(form)
+                .qos(),
             crate::declare_ext_qos::QOS_DECLARE
         );
     }

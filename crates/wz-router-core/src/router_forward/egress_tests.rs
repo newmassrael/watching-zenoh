@@ -9,9 +9,10 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
+use std::time::Instant;
 
 use super::egress::{message_cost, EgressBudget};
-use super::test_engine::TestLocks;
+use super::test_engine::{clock_at, TestLocks};
 use super::test_session::fixture_session_init_params;
 use super::test_session::SessionLinkActions;
 use super::test_session::TestRouter as RouterForwarder;
@@ -266,13 +267,9 @@ impl Rig {
     }
 
     fn with_budget(full: bool, budget: EgressBudget) -> Self {
-        let base = Instant::now();
         let now = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
-        let clock = {
-            let now = Arc::clone(&now);
-            Box::new(move || base + now.get())
-        };
-        let fwd = RouterForwarder::with_clock(zid(0x01), clock).with_egress_budget(budget);
+        let fwd = RouterForwarder::with_clock(zid(0x01), clock_at(Arc::clone(&now)))
+            .with_egress_budget(budget);
         let link = RoomLink::new(false);
         let dest = client_over(&link, zid(0xCC));
         let quiet = RoomLink::new(false);
@@ -283,7 +280,13 @@ impl Rig {
             &fwd,
             DEST,
             vec![NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(7, 0, Some("demo/x")).expect("declare subscriber"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    7,
+                    0,
+                    Some("demo/x"),
+                )
+                .expect("declare subscriber"),
             ))],
         );
         link.set_full(full);
@@ -310,7 +313,13 @@ impl Rig {
             &self.fwd,
             face,
             vec![NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(7, 0, Some("demo/x")).expect("declare subscriber"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    7,
+                    0,
+                    Some("demo/x"),
+                )
+                .expect("declare subscriber"),
             ))],
         );
         link.set_full(full);
@@ -982,7 +991,13 @@ fn a_declaration_is_held_behind_the_data_its_destination_holds_and_leaves_after_
     assert_eq!(rig.fwd.egress_held(), 1, "the Put is held");
 
     let declare = NetworkMessage::Declare(Box::new(
-        build_declare_subscriber(9, 0, Some("demo/declared-after-the-put")).expect("declare"),
+        build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            9,
+            0,
+            Some("demo/declared-after-the-put"),
+        )
+        .expect("declare"),
     ));
     let sent = {
         let on = rig.fwd.on_tables();
@@ -1034,7 +1049,13 @@ fn a_query_routed_from_a_face_is_held_behind_the_data_its_destination_holds() {
         &rig.fwd,
         DEST,
         vec![NetworkMessage::Declare(Box::new(
-            build_declare_queryable(11, 0, Some("demo/asked")).expect("declare queryable"),
+            build_declare_queryable(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                11,
+                0,
+                Some("demo/asked"),
+            )
+            .expect("declare queryable"),
         ))],
     );
     rig.link.set_full(true);
@@ -1416,7 +1437,13 @@ fn a_declaration_an_interest_and_a_final_are_probed_and_come_back_whole_when_the
     let messages = || {
         let messages = vec![
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(9, 0, Some("demo/x")).expect("declare"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    9,
+                    0,
+                    Some("demo/x"),
+                )
+                .expect("declare"),
             )),
             NetworkMessage::Interest(
                 build_interest_subscribers(9001, false, true, 0, Some("**")).expect("interest"),

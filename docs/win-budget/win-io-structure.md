@@ -10,6 +10,18 @@ with the note it is in), or a cell to measure (**M**, with the method of section
 lock) and `docs/win-budget/ir-receive.md` (the instructions of a receive on Linux); it changes
 none of them. The resident set rows are `win-perf.md`'s R1 to R4 and are not repeated here.
 
+W5's host half is written (2026-12-07, `crates/wz-runtime-posix/src/windows/posted.rs`): the port
+is made once a session, each socket a wait names is associated once and keeps one operation
+standing (the receive into its link's buffer, a listener's `AcceptEx`, a receive of no bytes that
+peeks for a reader that reads in the call), the wake is a packet, and `SocketEvent`,
+`WSAEventSelect` and the event wake are gone. A completion's key stays ready until the socket's
+next read finds its operation standing, as a poll's readiness is level. W9 is retired on Windows:
+the group's joined socket reads through the receive posted into the half's buffer and never waits
+in its `recvfrom`. Not yet: the generation check of 4.1 (a stale completion is dropped by its key
+leaving the port's held set as the socket closes), the read team's own readiness set (a read
+thread waits with the session's reader; designed in 4.5 as W10), and W8 (room is a look). None of it was run on Windows by
+the lane that wrote it; the commands of section 6.4 judge it.
+
 ## 1. The structure in one paragraph
 
 One I/O completion port per session's read task. Every socket the read task reads (a dialled or
@@ -214,7 +226,10 @@ poll before the read.
 - **Truncation, close and errors.** A datagram longer than the buffer completes with
   `WSAEMSGSIZE` and the buffer's length, read as the receive reads it now. A socket closed with a
   receive posted completes it as aborted; the row's link is dropped only once that completion is
-  dequeued or the generation has moved, so the kernel never writes a buffer a new link holds.
+  dequeued or the generation has moved, so the kernel never writes a buffer a new link holds. The
+  status in the `OVERLAPPED` of a socket associated with a port may be written only as its packet
+  is dequeued, so a socket's drop dequeues the port, or waits for the thread that does, rather than
+  look at that status alone.
   `SIO_UDP_CONNRESET` stays off on every datagram socket.
 - **The receive pool.** A posted receive holds one buffer of the session's pool from post to
   completion. The pool holds one a socket the read task reads, plus the spares a kept payload uses
@@ -243,7 +258,10 @@ poll before the read.
 - **Locks.** `RawLock` stays. After W1, W3 and W7 the session's lock is taken by the read task once a
   record it hands out and by a put once to decide: no path takes it once a datagram or once a wake.
 - **Timers.** No change: the dequeue's timeout is the rows' earliest due time in milliseconds,
-  rounded up as the wait rounds it now.
+  rounded up as the wait rounds it now. The wait reads its time on the performance counter, as the
+  rows' due times are read; a dequeue the system's timer ends before that time, by part of a tick,
+  is followed by one for what is left, so a wait that ran out has lasted the time it was asked for
+  on that counter.
 
 ### 4.4 Per message after the structure (estimates, R for the calls, M for the time)
 
@@ -262,6 +280,83 @@ The group's cells come to zenoh-pico's entries and lose the lock transfer; they 
 what the engine's work a datagram wins (`ir-multicast.md`: W 4,808 against P 3,532 Ir on Linux, the
 work that has to fall for the group's CPU rows, which this document does not design). The stream
 cells come to one entry fewer than zenoh-pico's a round trip.
+
+### 4.5 The read team's owners: a port a thread (W10)
+
+Where a read task is a team (`read-team`, the zenoh-c and Rust API presets), its threads past the
+first own faces (`crates/wz-capi-coop/src/engine/owners.rs`): each waits on its own faces alone, in
+a readiness set registered once (`LinkWaits::ready_set`, `ReadySet`), and turns each face its wait
+found ready with nothing of the session held, so a message costs one wait and one read. The team's
+first thread sits in the reader's seat and serves what no thread owns: the listeners, the faces
+whose links are not up yet (the handshake), the groups, the faces given back and the session's own
+entry and timers. That split is upstream's: a link's handshake runs on the acceptor runtime
+(`io/zenoh-transport/src/unicast/manager.rs` @ `.spawn_with_rt(zenoh_runtime::ZRuntime::Acceptor, async move {`)
+and its receive task, which runs the callbacks, on the receive runtime's workers
+(`io/zenoh-transport/src/unicast/universal/link.rs` @ `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`),
+so a link is accepted and brought up while every worker is inside a callback. With owners the same
+holds: the seat runs no callback of a face an owner can hold, so a connection is accepted and its
+handshake made while every owner is blocked in one; the new face goes to the owner holding the fewest
+(`Owners::least_held`) and is read once that owner returns, as upstream's new receive task waits
+for a free worker.
+
+Windows has no readiness set today: `WindowsWaits::ready_set` answers none, because a socket's
+completions go to the one port it is associated with and the session's port is the seat's. The
+team then falls back to reads that lead and follow on the seat (`READ_TEAM - 1` threads beside
+it, `CoopEngine::start_reader`), where a pass that claims a face whose callback blocks keeps the
+faces it claimed with it, a handshake among them. Restoring the claim rule of that form is another
+lane's; this section gives Windows the owners form itself.
+
+What a set over a completion port must do, and the options:
+
+| option | per owned message | a link while every owner blocks | verdict |
+|---|---|---|---|
+| (a) one port a session, every thread of the team dequeuing it, each completion routed to its key's owner | one dequeue, and a second wake whenever the thread the system woke (the last to wait) is not the owner: the seat or another owner puts the key ready and wakes the owner | yes: the seat dequeues what the owners do not | not taken: the hop the owners form exists to remove comes back on most messages; it is tokio's one I/O driver, which the Linux form already beats |
+| (b) a socket associated at its placement with the port of the owner it will go to | one dequeue | **no**: the handshake's completions land on a port only a blocked owner dequeues | rejected |
+| (c) the seat dequeues the session's port and posts each owned completion to its owner's port | two wakes, always | yes | rejected |
+| (d) a port an owner, a socket moved between ports as it is given and given back, nothing standing on it at the move | **one dequeue**, the data already in the row's buffer | yes: a socket stays on the seat's port until its link is up | **chosen** |
+
+(d) is `epoll_ctl`'s move between two sets on Linux, done by the I/O manager: `NtSetInformationFile`
+with `FileReplaceCompletionInformation` and a `FILE_COMPLETION_INFORMATION` naming the new port and
+key (`windows-sys` `Wdk_Storage_FileSystem`, ntdll). Win32 wraps no form of it. Which systems take
+it, and what one does with an operation standing at the move, are not read from a document here: the design moves a socket only with nothing standing on it, and W10a's
+tests read the call's behaviour on pc3-win before anything relies on it.
+
+- **The set.** `WindowsWaits::ready_set` makes a port of the set's own (`posted::Port`), with the
+  session's port beside it to give sockets back to, after a probe once a process that moves a fresh
+  datagram socket between two ports: a system that refuses it gets no set, and the team keeps
+  today's form. `ReadySet::wake` posts the set's wake packet; `ReadySet::wait` is the port's
+  dequeue (`Port::wait_for`), answering the keys of the held sockets the dequeue or a read left
+  ready, so readiness stays level as on the session's port.
+- **The move.** `ReadySet::hold` is called by the seat with the face's read slot held
+  (`CoopEngine::give_owner`), so no read of the link runs beside it. The socket's standing
+  operation is settled on the port it leaves: cancelled, and waited for as a drop waits
+  (`Cell::settle`, dequeuing that port); a receive that completed first keeps its bytes as the
+  completed receive the next read takes, and its packet's landing is carried to the new port. The
+  association is then replaced (key: the socket, as on the session's port), the socket's port
+  switched (`Cell::port`, once-set today, becomes a lock's), and the socket marked on the new port,
+  so the owner's first wait answers it and its first read posts the next receive there.
+  `ReadySet::let_go` is the same move back to the session's port, made by the owner as a face leaves
+  it (`CoopEngine::leave_owned`) and by the stop for a face given to an owner that ended before it
+  took it (`CoopEngine::back_unowned`); every owned face goes back before a run's sets are dropped.
+  A replace the system refuses answers `false`, and the face stays with the seat, as a set that
+  refused a link leaves it today.
+- **Room.** A held link that asks for room (`hold(.., room: true)`) bounds the set's wait at a look,
+  as the session's port bounds such a wait (W8 is what removes the look).
+- **What it touches.** `crates/wz-runtime-posix/src/windows/posted.rs` (the move, the swappable
+  port), `windows/completion.rs` (the replace), `windows/mod.rs` (`ready_set`). Nothing of
+  `wz-capi-coop`: the cfg `wz_owners` is the build's, and a stack that makes sets is what turns the
+  owners form on (`CoopEngine::owner_sets`). Behind `wz-runtime-posix`'s feature `owner-ports`,
+  which the presets with `read-team` turn on (`wz-zenoh`'s cooperative engine, `wz-capi-c`'s), so
+  the zenoh-pico preset's library imports no ntdll call and keeps one port a session.
+- **Measured by.** On pc3-win, at the commit before W10b and at W10b, each run five times:
+  `cargo test -p wz-capi-coop --features listen,query,queryable,read-team --lib two_peers_puts_heard_a_second -- --ignored --nocapture`
+  (puts a second from two peers, the reading the Linux owners form was judged by), and the W10c
+  test by name in both builds. Nothing here is claimed before that run.
+- **Left after W10.** The seat still runs the callbacks of what it keeps: a group's, a timer's (a
+  get's end) and those of a face no owner can hold (a link waiting for a receive buffer, one the
+  router does not read now; `CoopEngine::ownable`). One of them that blocks holds up the next accept,
+  where upstream runs a group's receive and a face's on its receive runtime and a get's end on
+  another. A row of its own, not this step's.
 
 ## 5. Steps
 
@@ -283,6 +378,9 @@ move it by nothing. Entries are kernel entries a message from section 2.3, at th
 | **W7** | the pass gathers no wait under the session's lock: the port is the wait set the kernel holds, the dequeue's timeout the rows' earliest due word, read with no lock | the reader's seat (`engine/seat.rs`) and the read pass | none; the read task's session takes a wake 2 to 0 beside the records' | lower (U1's estimate of the one step) | **half done by U4 (a)**: one reader's seat, its buffer of waits owned by the seat and waited on with nothing held; `KeptWaits`, `HandBack` and `pass_on_kept` deleted on every host. Left: the port as the seat's wait set on Windows (W5) and the timeout from the rows' `due_us` (U1) |
 | **W8** | a stream's send with no room: the rest posted overlapped with the event's low bit set and waited on | `crates/wz-runtime-posix/src/windows/stream.rs` | tcp pub when full: 4 to 2 | none | this lane, after W0a shows `WSAPoll` a put in a tcp throughput cell |
 | **W9** | S2's lone-group receive: kept where it is the only input, or retired once S-n reads the dequeue and post (2) equal to the blocking `recvfrom` (2) | `windows/net.rs`, `windows/group.rs`, `crates/wz-runtime-posix/src/multicast.rs` | none | none | this lane, a decision after W5's S-n |
+| **W10c** | the proof, on every host that makes sets: a listener whose owners are all blocked in a callback accepts a third peer and brings its link up | `crates/wz-capi-coop/src/tests/listen_host.rs` | none | none (a test) | this lane |
+| **W10a** | the move as a host call, unwired: replace a socket's port and key (`CompletionPort::replace`), and the once-a-process probe | `windows/completion.rs`, `crates/wz-runtime-posix/Cargo.toml` (`Wdk_Storage_FileSystem`, the feature `owner-ports`) | none | none (Windows only) | this lane |
+| **W10b** | the read team's sets (4.5): a port an owner, a socket moved in with nothing standing and moved back as it leaves; `WindowsWaits::ready_set` answers one | `windows/posted.rs`, `windows/mod.rs`; the presets' `owner-ports` (`crates/wz-zenoh/Cargo.toml`, `crates/wz-capi-c/Cargo.toml`, `crates/wz-capi-coop/Cargo.toml`'s dev edge) | an owned message: one dequeue, no seat in its path | none (Windows only) | this lane |
 
 ### 5.1 What U1 and U3 change, so nothing is written twice
 
@@ -366,6 +464,25 @@ move it by nothing. Entries are kernel entries a message from section 2.3, at th
 - **W8** (Windows host): `a_write_larger_than_the_send_buffer_completes_whole_with_no_poll` (the
   thread's writable polls stay 0); red with the write falling back to `poll_writable`.
 
+- **W10c** (`crates/wz-capi-coop`, the `read-team` leg, Linux now and Windows after W10b):
+  `a_link_comes_up_while_every_owners_callback_is_blocked`: two peers' puts park both owners in the
+  subscriber's callback, then a third peer opens and is known to the listener before either
+  callback returns; CONTROL: both owners inside the callback when the third dials. Red with the
+  seat stepping an established face (a face kept by `ownable` though its link is up), or with
+  Windows' `ready_set` answering none, where the third face's handshake waits behind a claim.
+- **W10a** (Windows host, `windows/completion.rs`): `a_socket_moved_to_another_port_completes_there_and_not_on_the_first`:
+  a datagram socket associated with port A, replaced to B under key k, a receive posted and a
+  datagram sent: B's dequeue answers k, A's answers nothing within its bound; red with the replace
+  left out. `a_socket_moved_back_completes_on_its_first_port_again`; red with the second replace
+  naming B. `the_probe_answers_once_a_process`; red with a second probe call moving a socket.
+- **W10b** (Windows host, `windows/posted.rs`, `windows/mod.rs`):
+  `a_held_socket_answers_the_sets_wait_and_not_the_sessions`; red with `hold` leaving the socket
+  on the session's port. `a_receive_that_completed_before_the_move_keeps_its_bytes` (input queued
+  before `hold`; the owner's first read returns it whole); red with the move ending the standing
+  receive as `end_standing` does. `a_let_go_socket_answers_the_sessions_wait_again`; red with
+  `let_go` leaving the port as it is. `a_sets_wake_ends_its_wait_and_not_the_sessions`; red with the
+  wake posted to the session's port.
+
 ## 6. Measuring on pc3-win
 
 The plan, the packages, the runner and the gate are `docs/pico-perf-matrix.md` section 6's;
@@ -386,23 +503,26 @@ The matrix's own (`docs/pico-perf-matrix.md` section 5, decision D10 and D1): ea
 over P is the ratio of the medians of each arm's repetitions, with the bootstrap 95% interval of
 `scripts/lib/kit_compare.py`; **WIN** when the whole interval is below 1, **LOSS** when it is above,
 **TIE** otherwise. A disturbed repetition is none; a repetition wz lost fails the row; fewer than three
-of either arm give no verdict. Rows move only by what `perf_matrix.py --gate` prints for a run.
+of either arm give no verdict. Rows move only by what `perf_matrix.py --gate` prints for a run. W over
+the package before (arm B, section 6.4) is read by the same rule and printed, and is a row of no table.
 
 ### 6.3 Runs
 
 | run | what | repetitions | decides |
 |---|---|---|---|
 | B0 | the int DLL's full matrix (`-Mode all`, tcp, udp, multicast, both batchings, both workloads, 8, 64, 1024) | 5 an arm | the baseline, and the cells never read on an int DLL: multicast thr 64 and 1024, tcp rtt and thr |
-| B1 | the event wait's effect (a8229949c5 and f6aca7eedf, never measured): the package of the commit before 8d8e6b8f30 against the int DLL and P, interleaved rep by rep (as `win-p99.md`'s `mrun`), on tcp/off/rtt/8, tcp/off/thr/8, multicast/off/thr/8 and 1024 | 5 a package | whether the event model moved the pong's CPU and the group's |
+| B1 | the event wait's effect (a8229949c5 and f6aca7eedf, never measured): the package of the commit before 8d8e6b8f30 against the int DLL and P, interleaved rep by rep as arm B of the int DLL's run (section 6.4), on tcp/off/rtt/8, tcp/off/thr/8, multicast/off/thr/8 and 1024 | 6 an arm | whether the event model moved the pong's CPU and the group's |
 | M1 | the counts (W0a): one cell an arm, a few seconds, traced, on tcp/off/rtt/8, tcp/off/thr/8, multicast/off/thr/8, multicast/off/thr/1024, multicast/off/rtt/8, udp/off/rtt/8 | 1 | the entries a message of section 2.3, line by line; the trace slows the cell: it counts, it does not time |
 | M2 | where the time goes: a CPU profile with stacks and the context switches with the readying thread (`wpr -start CPU -start GeneralProfile`, or `xperf -on PROC_THREAD+LOADER+PROFILE+CSWITCH+DISPATCHER -stackwalk Profile+CSwitch+ReadyThread`), one cell each of tcp/off/rtt/8 (the pong) and multicast/off/thr/1024 (the publisher), the package's PDB for wz's frames | 1 | the pong's user time by function (the +26%), the read task's lock waits a message (`RawLock::lock_contended` under `WaitOnAddress`), who readied whom |
 | M3 | untraced counters beside B0 and each step's A/B: `typeperf` of `\Thread(perf_probe_*)\Context Switches/sec`, `\Process(perf_probe_*)\% Privileged Time` and `% User Time` at 1 s over the cell's window | as the run | context switches a message without a trace's slowing; the kernel and user split (the run's `cpu_sys_s_*`, `cpu_user_s_*` lines give the same from `GetProcessTimes`) |
-| S-n | each step that moves Windows (W1, W5, W6, W7, W8): its package against the package before it and P, interleaved rep by rep, on the cells its row names, then M1 on one of them | 5 a package | the step lands only when its rows fall and the Linux receive's Ir does not grow |
+| S-n | each step that moves Windows (W1, W5, W6, W7, W8): its package against the package before it and P, interleaved rep by rep as arm B of the step's run (section 6.4), on the cells its row names, then M1 on one of them | 6 an arm | the step lands only when its rows fall and the Linux receive's Ir does not grow |
 | F | the integration's full matrix after a set of steps lands | 5 an arm | the table's rows (the gate prints them) |
 
 Five repetitions, not the matrix's least of three: with three, a cell is WIN only where every
 repetition of wz beats every repetition of P (`pico-perf-matrix.md` section 4), and the tcp rows'
-two host modes of `win-p99.md` section 1 spanned whole intervals.
+two host modes of `win-p99.md` section 1 spanned whole intervals. A run of three arms (B1, S-n) takes
+six: each repetition starts one arm later than the one before, so six put each arm in each place twice
+and five leave the places uneven.
 
 ### 6.4 The commands
 
@@ -413,9 +533,28 @@ python3 scripts/host-bench/perf_matrix.py --gate <run>/perf.json --without-exter
 python3 scripts/host-bench/perf_matrix.py windows-counts <run>/counts.jsonl
 ```
 
-Until W0a lands, M1 is made by hand as `win-perf.md` section 7 makes it: `logman` with the
-`Microsoft-Windows-Winsock-AFD` provider, or `xperf -on PROC_THREAD+LOADER+SYSCALL` around one
-`-Mode run` cell, the events counted by process and divided by the cell's lines.
+The first line is B0 and F, the second M1 (`-Mode count`, W0a, from an elevated shell), a cell a call;
+the gate and `windows-counts` read what each left.
+
+B1 and S-n read a package against the one before it in one run: the plan is made with the package
+before and its udp build after the plan's name, and the runner is given the two as `-BasePackage` and
+`-BaseUdpPackage`, which it measures as arm B with arm P and arm W in every repetition
+(`docs/pico-perf-matrix.md` section 6, the package before). `<step-args>` is `<run-args>` with that
+plan and `-BasePackage <dir>\<zip before> -BaseUdpPackage <dir>\<udp zip before>`.
+
+```sh
+python3 scripts/host-bench/perf_matrix.py windows-plan <zip> <udp zip> <out>/plan.json <zip before> <udp zip before>
+ssh pc3-win "powershell -NoProfile -ExecutionPolicy Bypass -File <dir>\perf_matrix.ps1 -Mode all -PicoSource <dir>\zenoh-pico.zip <step-args> -Reps 6 -Transports tcp -Batching off -Workloads rtt -Sizes 8 > <dir>\s.log 2>&1"
+python3 scripts/host-bench/perf_matrix.py --gate <run>/perf.json --without-external
+```
+
+The gate judges the run's W over P rows against the table as it does any run, and prints each row of W
+over B with its interval and verdict under a line that counts them. No table holds those rows and the
+exit status is not theirs: a step's rows fall when its W over B lines read WIN on the cells its row
+names. `windows-plan` refuses a package before that is not arm W's build of another commit (its target,
+standard library, preset, features, engine or statement digest differ), since the two arms would then
+differ by more than the step. The same package given as its own package before is the control, whose
+lines read the host's spread; it is run once before a set of steps is read.
 
 ### 6.5 What each cell's line reads
 
@@ -436,7 +575,8 @@ under the 64-bit system's 32-bit layer. B0 x86 with 5 repetitions an arm against
 `deploy/pico_perf_ceiling_windows_x86.json`; M1 x86 once on tcp/off/rtt/8 and multicast/off/thr/8,
 which with the same cell on x64 gives the price of an entry on each width (the time a message over
 the entries a message, both arms). The steps are not designed apart for x86: the key of a completion
-is the row's place, a 32-bit word on x86, and the generation lies in the `OVERLAPPED`.
+is the row's place, a 32-bit word on x86, and the generation lies in the `OVERLAPPED`. A step's run
+takes the x86 package before as arm B the same way, and `windows-plan` refuses one of the other width.
 
 ## 7. What this note does not claim
 

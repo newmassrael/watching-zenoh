@@ -2159,6 +2159,7 @@ impl RowCallbacks for CoreRows {
     type FilterPresence = wz_session_core::session_tables::Present;
     type GetPresence = wz_session_core::session_tables::Present;
     type GetLegs = wz_session_core::get_legs::OwedLegs<0, 0>;
+    type Published<Row> = wz_session_core::session_tables::Unpublished;
 }
 
 /// The declarations an entry the registry records names, each once: the one its key is named by,
@@ -15689,9 +15690,17 @@ mod face_match_tests {
                         return;
                     }
                     let pushed = [
-                        build_declare_subscriber_reply_with_id(0, 1, "demo/example/**")
-                            .expect("the pushed subscriber encodes"),
-                        build_declare_final_reply(0),
+                        build_declare_subscriber_reply_with_id(
+                            wz_session_core::policy::DeclareQosExt::Stamped,
+                            0,
+                            1,
+                            "demo/example/**",
+                        )
+                        .expect("the pushed subscriber encodes"),
+                        build_declare_final_reply(
+                            wz_session_core::policy::DeclareQosExt::Stamped,
+                            0,
+                        ),
                     ];
                     for declare in pushed {
                         peer.send_network_message(

@@ -377,6 +377,141 @@ pub(crate) struct QuerierDeclaration<'a> {
     pub(crate) peer: TargetPeer,
 }
 
+/// Who reads a session once its open returns.
+#[cfg(feature = "program-driver")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TurnedBy {
+    /// The library: the tasks the cooperative engine's open starts, the tokio engine's faces.
+    Library,
+    /// A driver of the program's, which the open hands the session to as it returns.
+    Driver,
+}
+
+/// The driver's end of a session opened for a driver of the program's
+/// ([`OpenBuilder::for_driver`](crate::session::OpenBuilder::for_driver)): the session as a
+/// [`DrivenSession`](wz_capi_port::DrivenSession) armed for that driver, which makes the turns the
+/// library's own tasks would make (docs/design/tokio-engine-exit.md section 2.3). A clone is the
+/// same driver's end.
+///
+/// One thing turns the session, and it is this: while no turn is made nothing is read, no
+/// callback is called, no timeout is judged and no keep-alive is sent. A callback is called
+/// inside the turn that read what it is handed, so a wait that blocks inside one is refused by
+/// name. A close of the session waits for the run to end, which it does when a turn finds the
+/// session closed and the driver ends it, or when the last clone of this goes.
+#[cfg(feature = "program-driver")]
+#[derive(Clone)]
+pub struct SessionDriver(
+    #[cfg(wz_engine_coop)] Arc<coop_engine::Driver>,
+    #[cfg(not(wz_engine_coop))] std::convert::Infallible,
+);
+
+#[cfg(feature = "program-driver")]
+impl std::fmt::Debug for SessionDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionDriver").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "program-driver")]
+impl SessionDriver {
+    /// The run the driver's turns name ([`DrivenSession::turn`](wz_capi_port::DrivenSession::turn)).
+    pub fn run(&self) -> wz_capi_port::DrivenRun {
+        #[cfg(wz_engine_coop)]
+        {
+            self.0.run()
+        }
+        // No open of a build that runs the tokio engine makes one.
+        #[cfg(not(wz_engine_coop))]
+        {
+            match self.0 {}
+        }
+    }
+
+    /// Turn the session on the tokio runtime that polls the future: its read's turns, each waiting
+    /// by the reactor's readiness on the handles the turn named, and its keep-alives' turns beside
+    /// them, until the session is closed (`wz_driver_tokio`). The run ends when the future
+    /// completes or is dropped.
+    #[cfg(unix)]
+    pub fn drive(self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        #[cfg(wz_engine_coop)]
+        {
+            let run = self.0.run();
+            let lease = wz_driver_tokio::lease_turns(self.clone());
+            let read = wz_driver_tokio::read_turns(self, run, coop_engine::READ_WAIT_MS);
+            async move {
+                let ((), ()) = tokio::join!(read, lease);
+            }
+        }
+        #[cfg(not(wz_engine_coop))]
+        {
+            async move { match self.0 {} }
+        }
+    }
+}
+
+#[cfg(feature = "program-driver")]
+impl wz_capi_port::DrivenSession for SessionDriver {
+    fn turn(
+        &self,
+        run: wz_capi_port::DrivenRun,
+        most_ms: u32,
+        waits: &mut Vec<wz_capi_port::DriveHandle>,
+    ) -> wz_capi_port::DrivenTurn {
+        #[cfg(wz_engine_coop)]
+        {
+            self.0.turn(run, most_ms, waits)
+        }
+        #[cfg(not(wz_engine_coop))]
+        {
+            let _ = (run, most_ms, waits);
+            match self.0 {}
+        }
+    }
+
+    fn lease_turn(&self) -> Option<u64> {
+        #[cfg(wz_engine_coop)]
+        {
+            self.0.lease_turn()
+        }
+        #[cfg(not(wz_engine_coop))]
+        {
+            match self.0 {}
+        }
+    }
+
+    fn end(&self, run: wz_capi_port::DrivenRun) {
+        #[cfg(wz_engine_coop)]
+        {
+            self.0.end(run);
+        }
+        #[cfg(not(wz_engine_coop))]
+        {
+            let _ = run;
+            match self.0 {}
+        }
+    }
+}
+
+/// The refusal of a session for a driver of the program's in a build that runs the tokio engine,
+/// whose faces are read by tasks of its own and which hands out no run.
+#[cfg(all(feature = "program-driver", feature = "engine-tokio"))]
+fn no_driver_on_the_tokio_engine() -> zenoh_result::Error {
+    zerror!(
+        "a session for a driver of the program's is the cooperative engine's, and this build \
+         runs the tokio engine, whose own tasks read its faces: build with `program-driver` \
+         and without `engine-tokio`"
+    )
+    .into()
+}
+
+#[cfg(all(feature = "program-driver", feature = "engine-tokio"))]
+impl Engine {
+    /// No session of this engine is opened for a driver (`no_driver_on_the_tokio_engine`).
+    fn hand_to_driver(&self) -> ZResult<SessionDriver> {
+        Err(no_driver_on_the_tokio_engine())
+    }
+}
+
 /// What a session is run by: the engine that holds its faces, its declarations and its clock.
 ///
 /// One engine is selected by a feature of the build (decision D5): the tokio engine, or the
@@ -651,6 +786,13 @@ fn with_the_node<T>(open: impl FnOnce() -> T) -> T {
     opened
 }
 
+/// The cooperative engine opens every peer as the one session it routes for, which is the node
+/// others route through, so a peer that fits the node is opened as any other.
+#[cfg(all(wz_engine_coop, test))]
+fn with_the_node<T>(open: impl FnOnce() -> T) -> T {
+    open()
+}
+
 #[cfg(feature = "engine-tokio")]
 impl Engine {
     /// Open a session on this engine, from the document the configuration is, and the id the
@@ -662,10 +804,18 @@ impl Engine {
         #[cfg(feature = "shared-memory")] shm_clients: Option<
             Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
         >,
+        #[cfg(feature = "program-driver")] turned_by: TurnedBy,
     ) -> ZResult<(Engine, ZenohId)> {
         use wz_capi_core::open_plan::{
             AbiChoices, IntoArguments, OpenPlan, StatedEndpoints, TokioEngine,
         };
+
+        // Refused before anything is opened: a session of this engine that nobody was to read
+        // would be one whose tasks read it all the same.
+        #[cfg(feature = "program-driver")]
+        if turned_by == TurnedBy::Driver {
+            return Err(no_driver_on_the_tokio_engine());
+        }
 
         let expanded = config.0.clone().expanded();
         let zid = expanded.id();
@@ -1151,6 +1301,31 @@ impl Engine {
         match self {
             Engine::Tokio(state) => state.shared.keyexpr_declarations(),
             Engine::Router(_) => Vec::new(),
+        }
+    }
+
+    /// Whether the engine holds the write filter `id`, through the port.
+    #[cfg(test)]
+    fn write_filter_active(&self, id: Id) -> bool {
+        match self {
+            Engine::Tokio(state) => state.shared.as_engine().write_filter_active(id),
+            // A node holds no write filter of a session's, as its port answers.
+            Engine::Router(_) => false,
+        }
+    }
+
+    /// Ask `ask` of the engine through the port, with `callback` for its replies, as every get
+    /// of a session is asked: the number of legs issued.
+    #[cfg(test)]
+    fn port_get(
+        &self,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        callback: wz_capi_port::ReplyCallback,
+    ) -> Result<usize, wz_capi_port::Refusal> {
+        match self {
+            Engine::Tokio(state) => state.shared.as_engine().get(ask, None, callback),
+            // A node asks its gets through its own door, which reads the node's tables.
+            Engine::Router(_) => Err(wz_capi_port::Refusal::NotBuilt),
         }
     }
 
@@ -2044,14 +2219,25 @@ impl Engine {
         #[cfg(feature = "shared-memory")] shm_clients: Option<
             Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
         >,
+        #[cfg(feature = "program-driver")] turned_by: TurnedBy,
     ) -> ZResult<(Engine, ZenohId)> {
         let (session, zid) = coop_engine::CoopSession::open(
             config,
             snapshot,
             #[cfg(feature = "shared-memory")]
             shm_clients,
+            #[cfg(feature = "program-driver")]
+            turned_by,
         )?;
         Ok((Engine::Coop(Box::new(session)), zid))
+    }
+
+    /// Hand the session to the driver its open was for (`coop_engine::CoopSession::hand_to_driver`).
+    #[cfg(feature = "program-driver")]
+    fn hand_to_driver(&self) -> ZResult<SessionDriver> {
+        self.coop()
+            .hand_to_driver()
+            .map(|driver| SessionDriver(Arc::new(driver)))
     }
 
     /// Which large payloads the session copies into its provider, as the open compiled it.
@@ -2084,6 +2270,28 @@ impl Engine {
 
     fn acquire_keyexpr(&self, keyexpr: &str) -> ZResult<Option<PrefixHold>> {
         self.coop().acquire_keyexpr(keyexpr)
+    }
+
+    /// The key expression declarations the engine holds, `(id, key)` in declaration order.
+    #[cfg(test)]
+    fn keyexpr_declarations(&self) -> Vec<(ExprId, String)> {
+        self.coop().keyexpr_declarations()
+    }
+
+    /// Whether the engine holds the write filter `id`, through the port.
+    #[cfg(test)]
+    fn write_filter_active(&self, id: Id) -> bool {
+        self.coop().write_filter_active(id)
+    }
+
+    /// Ask `ask` of the engine through the port, as the tokio engine's [`Engine::port_get`].
+    #[cfg(test)]
+    fn port_get(
+        &self,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        callback: wz_capi_port::ReplyCallback,
+    ) -> Result<usize, wz_capi_port::Refusal> {
+        self.coop().port_get(ask, callback)
     }
 
     fn release_keyexpr(&self, hold: PrefixHold) {
@@ -2265,6 +2473,24 @@ mod open_document {
             WhatAmI::Router => EngineWhatAmI::Router,
             WhatAmI::Peer => EngineWhatAmI::Peer,
             WhatAmI::Client => EngineWhatAmI::Client,
+        }
+    }
+
+    /// The words upstream's link says when it cannot bind the listener of `endpoint`, for the
+    /// links whose words were read off the pinned source (`io/zenoh-links/`): they differ per
+    /// protocol in what they call the protocol and in saying `bound to` or `on`. `None` for a
+    /// protocol this does not know, which keeps the generic words and does not guess.
+    pub(super) fn listener_failure(endpoint: &str) -> Option<String> {
+        let (scheme, rest) = endpoint.split_once('/')?;
+        let address = rest.split('#').next().unwrap_or(rest);
+        match scheme {
+            "tcp" => Some(format!(
+                "Can not create a new TCP listener bound to {address}: the address cannot be bound"
+            )),
+            "quic" => Some(format!(
+                "Can not create a new QUIC listener on {address}: the address cannot be bound"
+            )),
+            _ => None,
         }
     }
 
@@ -2589,11 +2815,18 @@ mod coop_engine;
 // What either engine is handed and hands back through the port.
 #[cfg(wz_engine)]
 mod port_glue;
+// The engine and the readings zenoh-ext hosts its advanced entities through
+// (`zenoh::internal::advanced_host`).
+#[cfg(feature = "advanced-host")]
+pub(crate) mod advanced_host;
 #[cfg(wz_engine)]
 mod query_glue;
 // The recorder the span tests of either engine share: one subscriber for a test binary.
 #[cfg(all(test, wz_engine))]
 mod span_witness;
+// How either engine stamps a session's publications and the data it receives.
+#[cfg(all(test, wz_engine))]
+mod publication_stamps;
 
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine {
@@ -2986,7 +3219,10 @@ mod tokio_engine {
         match (
             error,
             scope.dialled,
-            scope.listened.as_deref().and_then(listener_failure),
+            scope
+                .listened
+                .as_deref()
+                .and_then(super::open_document::listener_failure),
         ) {
             (OpenError::LinkFailed, Some(peers), _) => {
                 zerror!("Unable to connect to any of {}! ", peers).into()
@@ -2999,24 +3235,6 @@ mod tokio_engine {
             // does not start on it either (`uhlc` panics when it parses the variable).
             (OpenError::ClockRefused(refused), _, _) => zerror!("{refused}").into(),
             (error, _, _) => zerror!("the session could not be opened: {:?}", error).into(),
-        }
-    }
-
-    /// The words upstream's link says when it cannot bind the listener of `endpoint`, for the
-    /// links whose words were read off the pinned source (`io/zenoh-links/`): they differ per
-    /// protocol in what they call the protocol and in saying `bound to` or `on`. `None` for a
-    /// protocol this does not know, which keeps the generic words and does not guess.
-    pub(super) fn listener_failure(endpoint: &str) -> Option<String> {
-        let (scheme, rest) = endpoint.split_once('/')?;
-        let address = rest.split('#').next().unwrap_or(rest);
-        match scheme {
-            "tcp" => Some(format!(
-                "Can not create a new TCP listener bound to {address}: the address cannot be bound"
-            )),
-            "quic" => Some(format!(
-                "Can not create a new QUIC listener on {address}: the address cannot be bound"
-            )),
-            _ => None,
         }
     }
 }
@@ -3076,6 +3294,9 @@ pub(crate) struct SessionInner {
     /// session was opened with one, and the clock of a node that holds none.
     #[cfg(feature = "unstable")]
     timestamps: Arc<TimestampSource>,
+    /// The plugins started on the node ([`Session::start_plugin`]).
+    #[cfg(feature = "plugins")]
+    plugins: crate::api::plugins::StartedPlugins,
     /// The node's clock as the session lends it ([`Session::hlc`]), `None` for a node that holds
     /// none.
     #[cfg(feature = "internal")]
@@ -4021,13 +4242,15 @@ impl Session {
         self.0.clone()
     }
 
-    /// Open a session on the selected engine, from `config`.
+    /// Open a session on the selected engine, from `config`, read once its open returns by
+    /// what `turned_by` names.
     pub(crate) fn open(
         config: Config,
         #[cfg(feature = "unstable")] timestamp_callback: Option<GetTimestampCallback>,
         #[cfg(feature = "shared-memory")] shm_clients: Option<
             Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
         >,
+        #[cfg(feature = "program-driver")] turned_by: TurnedBy,
     ) -> ZResult<Session> {
         let core = RuntimeCore::open(
             &config,
@@ -4035,16 +4258,58 @@ impl Session {
             timestamp_callback,
             #[cfg(feature = "shared-memory")]
             shm_clients,
+            #[cfg(feature = "program-driver")]
+            turned_by,
         )?;
         let session = Session::on(core, true)?;
-        // The runtime's admin space first, as upstream's runtime starts it before the session's
-        // own is declared (`zenoh/src/net/runtime/mod.rs` @
-        // `let start_admin_space = *config.adminspace.enabled();`).
-        #[cfg(wz_engine)]
-        crate::api::runtime_admin::start(&session.downgrade());
-        #[cfg(feature = "unstable")]
-        crate::api::admin::init(session.downgrade());
+        // The session owns the node it made, so it stands for the node: the node's own space first,
+        // as upstream's runtime starts it before the session's own is declared.
+        session.start_node();
+        session.start_own_admin();
         Ok(session)
+    }
+
+    /// Open a session for a driver of the program's, from `config`: the session and the driver's
+    /// end of it. The open makes the session as [`Self::open`] does and hands it over last, armed
+    /// for the driver where that open would start the library's tasks.
+    #[cfg(feature = "program-driver")]
+    pub(crate) fn open_for_driver(
+        config: Config,
+        #[cfg(feature = "unstable")] timestamp_callback: Option<GetTimestampCallback>,
+        #[cfg(feature = "shared-memory")] shm_clients: Option<
+            Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
+        >,
+    ) -> ZResult<(Session, SessionDriver)> {
+        let session = Session::open(
+            config,
+            #[cfg(feature = "unstable")]
+            timestamp_callback,
+            #[cfg(feature = "shared-memory")]
+            shm_clients,
+            TurnedBy::Driver,
+        )?;
+        let driver = session.0.engine.hand_to_driver()?;
+        Ok((session, driver))
+    }
+
+    /// Start what a node runs for itself once it is open, on `self`, a session that stands for the
+    /// node for as long as the node lives: the runtime's admin space, when the configuration
+    /// enables it, and with it the check a started plugin makes of a change of its configuration
+    /// (`zenoh/src/net/runtime/mod.rs` @ `let start_admin_space = *config.adminspace.enabled();`).
+    /// Both ways a node is opened come here once: [`Session::open`], whose session owns the node,
+    /// and `Runtime::start`, which keeps a session of its own for it, as upstream's runtime
+    /// declares its admin space on a face of its own.
+    pub(crate) fn start_node(&self) {
+        #[cfg(wz_engine)]
+        crate::api::runtime_admin::start(&self.downgrade());
+    }
+
+    /// Start the session's own part of the admin space, which every session the application is
+    /// handed declares, whether `open` made its node or it was made on a runtime
+    /// (`zenoh/src/api/session.rs` @ `admin::init(session.downgrade());`).
+    pub(crate) fn start_own_admin(&self) {
+        #[cfg(feature = "unstable")]
+        crate::api::admin::init(self.downgrade());
     }
 
     /// A session on the node `core` holds. One that `owns_engine` closes the node when it closes.
@@ -4072,6 +4337,8 @@ impl Session {
             config: core.config,
             #[cfg(feature = "unstable")]
             timestamps: core.timestamps,
+            #[cfg(feature = "plugins")]
+            plugins: core.plugins,
             #[cfg(feature = "internal")]
             hlc,
             #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
@@ -4115,6 +4382,8 @@ pub(crate) struct RuntimeCore {
     config: crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
     #[cfg(feature = "unstable")]
     timestamps: Arc<TimestampSource>,
+    #[cfg(feature = "plugins")]
+    plugins: crate::api::plugins::StartedPlugins,
     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
     shm_provider: Option<Arc<crate::api::shm::LazyShmProvider>>,
     #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
@@ -4148,6 +4417,8 @@ impl RuntimeCore {
     /// Close the node: its faces end, and every session on it is closed with it.
     pub(crate) fn close(&self) {
         self.engine.close();
+        #[cfg(feature = "plugins")]
+        self.plugins.stop_all();
     }
 }
 
@@ -4159,6 +4430,7 @@ impl RuntimeCore {
         #[cfg(feature = "shared-memory")] shm_clients: Option<
             Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
         >,
+        #[cfg(feature = "program-driver")] turned_by: TurnedBy,
     ) -> ZResult<RuntimeCore> {
         // The one place an open of this crate decides its policies; a refusal opens nothing.
         #[cfg(wz_engine)]
@@ -4169,6 +4441,8 @@ impl RuntimeCore {
             policies,
             #[cfg(feature = "shared-memory")]
             shm_clients.clone(),
+            #[cfg(feature = "program-driver")]
+            turned_by,
         )?;
         #[cfg(feature = "shared-memory")]
         let expanded = config.0.clone().expanded();
@@ -4217,6 +4491,8 @@ impl RuntimeCore {
             config: crate::api::config::Notifier::new(config.0.clone().expanded()),
             #[cfg(feature = "unstable")]
             timestamps,
+            #[cfg(feature = "plugins")]
+            plugins: Default::default(),
             #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter,
             #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -4224,6 +4500,28 @@ impl RuntimeCore {
             #[cfg(feature = "shared-memory")]
             shm_clients,
         })
+    }
+}
+
+/// The door to the plugins a node runs. Upstream's plugins manager starts a plugin from the
+/// configuration; here the application starts one, and the node puts every later change of the
+/// plugin's configuration to it ([`RunningPluginTrait::config_checker`]), whether it comes by the
+/// admin space's `config/**` or from the application.
+///
+/// [`RunningPluginTrait::config_checker`]: crate::internal::plugins::RunningPluginTrait::config_checker
+#[cfg(feature = "plugins")]
+impl Session {
+    /// Run `plugin` as the plugin `name` of the session's node, in place of one started under that
+    /// name before. A change under `plugins/<name>` is checked by it from then on, on a node
+    /// whose configuration enables the admin space, as upstream's admin space checks one.
+    pub fn start_plugin(&self, name: &str, plugin: crate::api::plugins::RunningPlugin) {
+        self.0.plugins.start(name, plugin);
+    }
+
+    /// Stop the plugin `name` of the session's node: a change of its configuration is then
+    /// accepted as written, as one of a plugin that is not started is. Whether one was started.
+    pub fn stop_plugin(&self, name: &str) -> bool {
+        self.0.plugins.stop(name)
     }
 }
 
@@ -4432,6 +4730,13 @@ impl WeakSession {
         self.0.config.clone()
     }
 
+    /// The plugins started on the session's node, which the admin space puts a change of their
+    /// configuration to.
+    #[cfg(all(feature = "plugins", wz_engine))]
+    pub(crate) fn started_plugins(&self) -> &crate::api::plugins::StartedPlugins {
+        &self.0.plugins
+    }
+
     /// A group for the callback of one entity of the session, which the session's close can wait
     /// for as it waits for the callbacks of all of them.
     pub(crate) fn callback_group(&self) -> SyncGroup {
@@ -4589,10 +4894,17 @@ impl WeakSession {
     /// what the session's configuration states at that query.
     #[cfg(wz_engine_coop)]
     pub(crate) fn host_engine_admin_space(&self) {
-        self.0
-            .engine
-            .coop()
-            .host_admin_space(self.config_notifier());
+        let config = self.config_notifier();
+        #[cfg(feature = "plugins")]
+        {
+            let whatami = config.lock().mode();
+            let plugins = self
+                .started_plugins()
+                .admin_status(&self.zid().to_string(), whatami.to_str());
+            self.0.engine.coop().host_admin_space(config, plugins);
+        }
+        #[cfg(not(feature = "plugins"))]
+        self.0.engine.coop().host_admin_space(config);
     }
 
     /// Declare a transport events listener. The id of the engine's watch, released at undeclare or
@@ -5712,7 +6024,7 @@ impl Closee for WeakSession {
         let session = self.0.clone();
         // A close joins the engine's threads, so it is run where blocking is allowed and not on the
         // executor of the caller, which may be the very thread a callback is about to be run on.
-        let close = move || {
+        let close = move |wait_callbacks: bool| {
             // Before the engine closes, so that the faces that go down with the session tell
             // the listeners of their events of nothing.
             // The listeners of faces are let go of before the engine closes: the faces that
@@ -5725,6 +6037,8 @@ impl Closee for WeakSession {
                 // (`zenoh/src/api/session.rs` @ `info!(zid = %self.zid(), "close session");`).
                 tracing::info!(zid = %session.zid, "close session");
                 session.engine.close();
+                #[cfg(feature = "plugins")]
+                session.plugins.stop_all();
             } else {
                 // The node goes on, and the session is closed without it: what it declared is
                 // let go of just below, and nothing is declared on it afresh.
@@ -5741,17 +6055,29 @@ impl Closee for WeakSession {
             session.release_tokens();
             // After the callbacks were let go of, so that none is called afresh: the wait ends
             // when the last one that was being called has returned and been dropped.
-            if close_args.wait_callbacks {
+            if wait_callbacks {
                 session.callbacks_drop_sync_group.wait();
             }
         };
+        // A close from inside a callback of the engine runs on that thread: moved to another, it
+        // would join the thread it was called on, which waits in the callback for it, as upstream's
+        // link task spawns its close to keep from waiting for itself
+        // (`io/zenoh-transport/src/unicast/universal/link.rs` @
+        // `// Spawn a task to avoid a deadlock waiting for this same task`). The engine's close
+        // stops no thread there and leaves each to see the session closed. The callbacks are not
+        // waited for: the one that closes is among them, and would wait for itself.
+        if crate::api::handlers::inside_a_callback() {
+            close(false);
+            return;
+        }
+        let wait_callbacks = close_args.wait_callbacks;
         // Upstream closes inside the caller's future, which its close builder hands to the
         // runtime with the caller's span carried (`zenoh/src/api/builders/close.rs` @
         // `ZRuntime::Net.block_in_place(self.into_future())`): the thread the close is moved to
         // here enters that span again, so the engine's close happens in it as upstream's does.
         let caller = wz_platform::caller_span::CallerSpan::current();
         let _ = ZRuntime::Net
-            .spawn_blocking(move || caller.in_scope(close))
+            .spawn_blocking(move || caller.in_scope(|| close(wait_callbacks)))
             .await;
     }
 }
@@ -5833,7 +6159,11 @@ pub(crate) fn start_scout(
     bail!("this build selects no engine to scout with")
 }
 
-#[cfg(all(test, feature = "engine-tokio"))]
+// A test that reads the tokio engine's own state, opens a router or a node of the tokio engine,
+// or asks a node's admin space is built with `engine-tokio`: the cooperative engine refuses the
+// router role, opens no node and hosts no admin space yet (docs/design/tokio-engine-exit.md, 3.8).
+// Every other test runs on the engine the build selects.
+#[cfg(all(test, wz_engine))]
 mod tests {
     use std::str::FromStr;
 
@@ -5856,6 +6186,27 @@ mod tests {
         let session = open(peer("a1b2c3")).wait().expect("a peer opens alone");
         assert_eq!(session.zid(), ZenohId::from_str("a1b2c3").expect("an id"));
         assert!(!session.is_closed());
+    }
+
+    /// A session for a driver of the program's is the cooperative engine's: an open for one in a
+    /// build that runs the tokio engine is refused by name. CONTROL: the same document opens on
+    /// this engine for the library. Turned red by an open on this engine that takes the
+    /// statement and hands back a session its own tasks read.
+    #[cfg(all(feature = "program-driver", not(wz_engine_coop)))]
+    #[test]
+    fn a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine() {
+        let control = open(peer("d1"))
+            .wait()
+            .expect("CONTROL: the library's open");
+        control.close().wait().expect("closes");
+        let refused = match open(peer("d1")).for_driver().wait() {
+            Ok(_) => panic!("the tokio engine opened a session for a driver"),
+            Err(refused) => refused.to_string(),
+        };
+        assert!(
+            refused.contains("a session for a driver of the program's is the cooperative engine's"),
+            "{refused}"
+        );
     }
 
     /// Set on a child process of this test binary that the clock-bound test starts: the child
@@ -6216,6 +6567,7 @@ mod tests {
     /// A router timestamps by default, as upstream's does, and its session lends the clock its data
     /// plane stamps with: the one `Session::new_timestamp` reads too.
     #[cfg(feature = "internal")]
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_router_lends_the_clock_of_its_data_plane() {
         let router = open(
@@ -6237,6 +6589,7 @@ mod tests {
     }
 
     #[cfg(feature = "internal")]
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_router_told_not_to_timestamp_lends_no_clock() {
         let router = open(
@@ -6313,6 +6666,7 @@ mod tests {
 
     /// Decision D6: every key of the default configuration is in a state, so a key that a bump of
     /// the pinned upstream adds fails here until it is given one.
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn every_key_of_the_default_configuration_has_a_state() {
         use wz_capi_core::open_plan::{
@@ -6351,6 +6705,7 @@ mod tests {
     /// `qos/publication` on this crate: every case the surfaces of the key are held to (the C ABI
     /// runs the same ones), through a publisher declared with nothing of its own, on the registry
     /// of faces and on a node. A setting the case leaves unset is the builder's own.
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_publisher_is_given_what_its_key_is_configured_with() {
         use wz_capi_core::runtime::qos::{CongestionControl as Wire, Priority as Band};
@@ -6460,6 +6815,7 @@ mod tests {
     /// A peer that names its region, one that keeps its south apart by the region names of its
     /// remotes, and one that scouts on a group of its own, each open (the keys of upstream's
     /// regions tests, which stated them together).
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_peer_that_names_its_region_and_partitions_its_south_opens() {
         open(peer_with("region_name", r#""main""#))
@@ -6506,6 +6862,7 @@ mod tests {
     /// remotes it places in two subregions of its south, and what one of them puts reaches the
     /// other's subscriber through it. The registry of faces it would be opened as joins no two of
     /// its faces, so the put would not arrive.
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_peer_that_partitions_its_south_and_accepts_no_session_is_a_node_that_dials() {
         let listening = |id: &str| {
@@ -6573,6 +6930,7 @@ mod tests {
     /// and a peer it places in its south, and what the peer puts reaches the router's subscriber
     /// through it. The registry of faces it would be opened as joins no two of its faces, so the
     /// put would not arrive.
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_client_that_partitions_its_south_and_accepts_no_session_is_a_node_that_dials() {
         let endpoint_of = || format!("tcp/127.0.0.1:{}", unautoselected_port());
@@ -6655,6 +7013,7 @@ mod tests {
     /// The first three nodes of upstream's second regions scenario: peers of one region on a
     /// group of their own each, the second and third told where the earlier ones listen.
     #[cfg(feature = "unstable")]
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn peers_of_one_region_on_groups_of_their_own_open_one_after_another() {
         let node = |id: &str, group: &str, connect: &[String]| {
@@ -6824,6 +7183,7 @@ mod tests {
         /// as one, asked by the registry of faces (the peer that dials) and by a router node (the
         /// peer that listens): each sends the value as the buffer's descriptor, as a put of one is
         /// sent, where it used to send the bytes.
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_get_whose_value_is_a_buffer_of_shared_memory_reaches_the_queryable_as_one() {
             const BODY: &[u8] = b"a value in shared memory";
@@ -7169,6 +7529,7 @@ mod tests {
         /// does: a put of a buffer of shared memory crosses the link to and from a registry that
         /// dials it as one, and with the router's shared memory disabled the link negotiates none
         /// and each side is handed the bytes.
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_session_in_router_mode_carries_shared_memory_as_its_configuration_says() {
             const BODY: &[u8] = b"a put through a router";
@@ -7376,6 +7737,7 @@ mod tests {
     /// ids by name rather than opened naming its keys otherwise than it was told. Turned red by an
     /// open that does not hand the session the member's key ids, which the node then never sees.
     #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn the_members_key_ids_are_refused_by_a_node_by_name() {
         let config = Config::from_json5(
@@ -7505,6 +7867,8 @@ mod tests {
     /// The dialler is then closed inside `closer`, and upstream's `close session` event, which
     /// the close emits on the thread the facade moves it to, is inside `closer` exactly when the
     /// feature is on.
+    // The tokio engine's faces; the cooperative engine's threads are `span_witness`'s.
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn the_faces_of_a_session_opened_in_a_span_run_in_it_exactly_when_the_feature_is_on() {
         use super::span_witness::{
@@ -7692,6 +8056,7 @@ mod tests {
         assert_eq!(wild.as_str(), "demo/*/wild");
     }
 
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_router_is_refused_for_what_it_does_not_carry_by_what_was_asked() {
         let config = Config::from_json5(
@@ -7715,6 +8080,7 @@ mod tests {
     /// session that runs as a node, which does not carry them, is refused by the keys' names: a
     /// router always, a peer that fits the node when the node is wanted. The CONTROL is the same
     /// peer stating no aggregate, which opens as the node.
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn an_aggregate_opens_on_the_registry_and_is_refused_by_a_node() {
         let aggregated = || peer_with("aggregation/subscribers", r#"["demo/**"]"#);
@@ -7799,6 +8165,7 @@ mod tests {
 
     /// Each refusal an engine gives a publication is worded for it, naming its key: the size, and
     /// a statement the engine does not carry out, named.
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn each_refusal_of_a_publication_names_it() {
         use wz_capi_core::faces::FanoutError;
@@ -7817,6 +8184,7 @@ mod tests {
         assert!(refused.contains("multi-route-atomic-tx"), "{refused}");
     }
 
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_publication_asks_the_engine_for_each_setting_it_states() {
         use wz_capi_core::runtime::{
@@ -7875,6 +8243,7 @@ mod tests {
         assert!(options.attachment.is_none());
     }
 
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_delete_carries_no_encoding() {
         let options = port_glue::publish_options(&stated_publication(SampleKind::Delete), None);
@@ -8056,6 +8425,7 @@ mod tests {
     /// answer `Ok` whatever it did not send (the fan-in lane, Round 4617). The node refuses a
     /// publication longer than it may send before any face is sent it; the build's bound is none,
     /// so the test declares one.
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_put_the_node_refuses_is_the_puts_error() {
         let session = with_the_node(|| open(peer("a1b2fe40")).wait().expect("opens"));
@@ -8082,6 +8452,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn the_router_engine_refuses_a_set_of_links_it_does_not_read() {
         assert!(RouterEngine::refuse_links(Links::Any).is_ok());
@@ -8568,6 +8939,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn the_router_engine_refuses_an_all_or_none_publish_it_does_not_read() {
         assert!(RouterEngine::refuse_atomic(NOT_ATOMIC).is_ok());
@@ -8690,6 +9062,7 @@ mod tests {
         assert_retry_decides("publisher delete", publisher.delete().wait());
     }
 
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn the_router_engine_refuses_a_retry_and_a_node_it_does_not_read() {
         assert!(RouterEngine::refuse_retry(NO_RETRY).is_ok());
@@ -9337,13 +9710,11 @@ mod tests {
     mod querying {
         use std::{sync::mpsc, time::Duration};
 
-        use wz_capi_core::{
-            faces::WireKey,
-            runtime::{
-                reply_sink::ReplyRef,
-                session::QueryOptions,
-                session_glue::{ConsolidationMode, QueryTarget},
-            },
+        use wz_capi_port::WireKey;
+        use wz_session_core::{
+            query_mode::{ConsolidationMode, QueryTarget},
+            query_options::QueryOptions,
+            reply_sink::ReplyRef,
         };
 
         use super::*;
@@ -9366,21 +9737,17 @@ mod tests {
         fn ask(session: &Session, key: &str, options: QueryOptions) -> Vec<String> {
             let lines = Arc::new(std::sync::Mutex::new(vec![]));
             let (ended, over) = mpsc::channel::<()>();
-            let Engine::Tokio(state) = &*session.0.engine else {
-                unreachable!("these tests open peers")
-            };
             let (into, guard) = (Arc::clone(&lines), ended.clone());
             let callback = wz_capi_port::ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 let _ = &guard;
                 into.lock().unwrap().push(line(view));
             });
-            let issued = state.shared.as_engine().get(
+            let issued = session.0.engine.port_get(
                 wz_capi_port::GetAsk {
                     keyexpr: key,
                     wire: &WireKey::literal(),
                     of: wz_capi_port::GetOf::Query(&options),
                 },
-                None,
                 callback,
             );
             assert!(issued.is_ok(), "the engine asks queries");
@@ -9983,8 +10350,8 @@ mod tests {
             assert_eq!(held.lock().unwrap().len(), 1);
         }
 
-        /// The same on a peer that accepts sessions, which is the router node at node mode Peer:
-        /// the get of its own session runs out of time like any other.
+        /// The same on a peer that accepts sessions, which on the tokio engine is the router node at
+        /// node mode Peer: the get of its own session runs out of time like any other.
         #[test]
         fn a_get_of_a_node_that_is_not_answered_in_time_ends_with_a_timeout_reply() {
             let session = with_the_node(|| open(peer("a1b2d9")).wait().expect("opens"));
@@ -10207,6 +10574,9 @@ mod tests {
 
         /// Decision D4, the half that waits for a get: a callback may ask a get and wait for its
         /// replies, in a subscriber's, in a queryable's and in the callback of a get.
+        // The cooperative engine refuses a blocking wait inside its callback by name instead
+        // (`coop_engine::tests::a_blocking_wait_inside_a_callback_is_refused_by_name`).
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_callback_may_ask_a_get_and_wait_for_its_replies() {
             let session = open(peer("a1b2d8")).wait().expect("opens");
@@ -10269,11 +10639,9 @@ mod tests {
 
         /// Whether the engine still holds the querier `id`: a filter it holds says nothing matches
         /// when no queryable does, and one it does not hold says nothing.
+        #[cfg(feature = "engine-tokio")]
         fn held(session: &Session, id: Id) -> bool {
-            match &*session.0.engine {
-                Engine::Tokio(state) => state.shared.as_engine().write_filter_active(id),
-                Engine::Router(_) => unreachable!("these tests open peers"),
-            }
+            session.0.engine.write_filter_active(id)
         }
 
         #[test]
@@ -10375,7 +10743,11 @@ mod tests {
                 .declare_querier("demo/lonely")
                 .wait()
                 .expect("declares");
+            // The tokio engine holds a querier as a write filter; the cooperative one holds
+            // nothing for it and reads its matching off the queryables it hears.
+            #[cfg(feature = "engine-tokio")]
             let lonely_id = lonely.id;
+            #[cfg(feature = "engine-tokio")]
             assert!(held(&session, lonely_id), "the engine holds the querier");
             let replies = querier.get().wait().expect("asks");
             asked
@@ -10387,6 +10759,7 @@ mod tests {
             assert_eq!(session.0.queriers().len(), 1);
             lonely.undeclare().wait().expect("undeclares");
             assert!(session.0.queriers().is_empty());
+            #[cfg(feature = "engine-tokio")]
             assert!(
                 !held(&session, lonely_id),
                 "the engine let go of the querier"
@@ -10610,10 +10983,11 @@ mod tests {
             );
         }
 
-        /// A listener declared on a peer that accepts sessions, which is the router node at node
-        /// mode Peer, is told what already matches at its declaration: the verdict is queued
-        /// before the declaration returns, ahead of every change that follows, and the callback
-        /// is called from the queue (a node's callbacks run off the thread of its face).
+        /// A listener declared on a peer that accepts sessions, which on the tokio engine is the
+        /// router node at node mode Peer, is told what already matches at its declaration: the
+        /// verdict is queued before the declaration returns, ahead of every change that follows,
+        /// and the callback is called from the queue (a node's callbacks run off the thread of its
+        /// face).
         #[test]
         fn a_listener_of_a_node_is_told_what_already_matches_at_its_declaration() {
             let session = with_the_node(|| open(peer("a1b2f9")).wait().expect("opens"));
@@ -11410,6 +11784,7 @@ mod tests {
         }
 
         /// A link of the engine's model, from the words of its ends.
+        #[cfg(feature = "engine-tokio")]
         fn snapshot_link(
             src: &str,
             dst: &str,
@@ -11429,6 +11804,7 @@ mod tests {
             }
         }
 
+        #[cfg(feature = "engine-tokio")]
         fn snapshot_face(
             whatami: u8,
             is_qos: bool,
@@ -11447,6 +11823,7 @@ mod tests {
             }
         }
 
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_face_of_the_engine_is_the_transport_and_the_links_it_says() {
             use wz_runtime_tokio::session_glue::LinkKind;
@@ -11501,6 +11878,7 @@ mod tests {
             assert_eq!(unnamed.reliability(), Some(Reliability::BestEffort));
         }
 
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_face_without_qos_reports_neither_priorities_nor_reliability() {
             use wz_runtime_tokio::session_glue::LinkKind;
@@ -11527,6 +11905,7 @@ mod tests {
             );
         }
 
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn the_link_of_a_group_member_names_the_group_and_a_failed_lookup_is_no_interface() {
             use wz_capi_core::faces::GroupLink;
@@ -11558,6 +11937,7 @@ mod tests {
             );
         }
 
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn what_the_api_cannot_hold_is_left_out_and_not_made_up() {
             use wz_runtime_tokio::session_glue::LinkKind;
@@ -11740,6 +12120,7 @@ mod tests {
         /// member's zid and role, the group, and one link, with none of the fields of a unicast
         /// row. The peer asks its own key, so the answer is also made inside the dispatch of its
         /// local plane.
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_peer_on_a_group_lists_its_members_in_its_admin_space() {
             let member = |id: &str, endpoint: &str| {
@@ -12135,9 +12516,10 @@ mod tests {
         /// A listener that cannot be bound is named in the words of upstream's link for the
         /// protocols whose words were read, without the metadata of the endpoint, and an unknown
         /// protocol keeps the generic words and does not borrow another's.
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_listener_that_cannot_be_bound_is_named_in_the_words_of_its_link() {
-            use super::super::tokio_engine::listener_failure;
+            use super::super::open_document::listener_failure;
             assert!(listener_failure("tcp/8.8.8.8:8")
                 .expect("tcp")
                 .starts_with("Can not create a new TCP listener bound to 8.8.8.8:8"));
@@ -12151,6 +12533,7 @@ mod tests {
         /// A bind phase that had a deadline and spent it fails with the deadline's own error, as
         /// upstream's does, and shows as upstream's does when a program unwraps the open; one
         /// that had none names the listener.
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_bind_phase_that_spends_its_deadline_fails_with_the_deadlines_error() {
             use super::super::tokio_engine::{open_error, OpenScope};
@@ -12301,6 +12684,7 @@ mod tests {
         /// section a program sets has to come back out of the reader: a section it cannot read
         /// makes the open fail as "unreadable" with no key named. Upstream's own tests set the
         /// low pass filter, the access control, the downsampling and the authentication this way.
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn the_document_of_a_section_a_program_sets_is_one_the_reader_accepts() {
             use wz_runtime_tokio::zenoh_config::ZenohNodeConfig;
@@ -13511,6 +13895,7 @@ mod tests {
         /// The same refusal on a node, whose get is answered through its engine as the registry's
         /// is: a token that was cancelled before the get refuses it there too.
         #[cfg(feature = "unstable")]
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_cancelled_token_refuses_a_liveliness_get_of_a_node() {
             use crate::api::cancellation::CancellationToken;
@@ -13541,10 +13926,7 @@ mod tests {
         /// Whether the engine still holds the publisher `id`: a filter it holds says nothing
         /// matches when no subscriber does, and one it does not hold says nothing.
         fn held(session: &Session, id: Id) -> bool {
-            match &*session.0.engine {
-                Engine::Tokio(state) => state.shared.as_engine().write_filter_active(id),
-                Engine::Router(_) => unreachable!("these tests open peers"),
-            }
+            session.0.engine.write_filter_active(id)
         }
 
         #[test]
@@ -13834,6 +14216,7 @@ mod tests {
 
     /// A router node as a session: it listens and is dialled, a peer sees it by its role, and what
     /// it does not carry yet fails by name and not by silence.
+    #[cfg(feature = "engine-tokio")]
     mod router_session {
         use super::*;
 

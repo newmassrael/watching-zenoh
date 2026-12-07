@@ -317,6 +317,10 @@ impl core::fmt::Display for ReplyError {
     }
 }
 
+// An error, so a session that reports a refused reply as an error of its own carries the refusal as
+// that error's source, where a program hosted on the session reads it back by its type.
+impl core::error::Error for ReplyError {}
+
 /// The body of an answer, borrowed: what [`AnswerParts::body`] carries and what a staged reply
 /// holds ([`crate::reply_stage::PartsKind`]). `#[non_exhaustive]`: whether a buffer of shared
 /// memory is a body is a feature of the build, so a match outside this crate names a wildcard.

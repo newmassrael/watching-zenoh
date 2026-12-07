@@ -1,5 +1,22 @@
-// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+//
+// Copyright (c) 2023 ZettaScale Technology
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
+// which is available at https://www.apache.org/licenses/LICENSE-2.0.
+//
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Contributors:
+//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+//
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+// Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
+// src/api/session.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial
+// derivative and a modified one, a module of this crate's `session.rs`: what a session hands an
+// engine and reads back from it in either engine's build, which was this crate's `session.rs`
+// until it was read apart from the engines.
 
 //! What a session of this crate hands an engine through the port (`wz-capi-port`) and reads back
 //! from it, in either engine's build: a publication made into the engine's options and the name the
@@ -49,6 +66,7 @@ use crate::api::{
     handlers::{Callback, Ordered},
     key_expr::KeyExpr,
     matching::{MatchingStatus, MatchingStatusType},
+    publisher::Priority,
     sample::{Locality, QoS, Sample, SampleKind},
 };
 #[cfg(feature = "unstable")]
@@ -152,14 +170,8 @@ pub(super) fn publish_options<'a>(
     }
     .with_locality(engine_locality(publication.destination))
     .with_links(publication.links)
-    // The priority is the protocol's byte; the engine reads it the same way.
-    .with_priority(EnginePriority::from_wire(publication.priority as u8))
-    .with_congestion_control(match publication.congestion_control {
-        CongestionControl::Drop => EngineCongestion::Drop,
-        CongestionControl::Block => EngineCongestion::Block,
-        #[cfg(feature = "unstable")]
-        CongestionControl::BlockFirst => EngineCongestion::BlockFirst,
-    })
+    .with_priority(engine_priority(publication.priority))
+    .with_congestion_control(engine_congestion(publication.congestion_control))
     .with_express(publication.is_express);
     if let Some(retry) = publication.retry {
         options = options.with_admission_retry(retry);
@@ -293,14 +305,24 @@ pub(super) fn qos_from(level: QosLevel) -> QoS {
 /// The level of the engine that says `qos`.
 pub(super) fn qos_level_of(qos: QoS) -> QosLevel {
     QosLevel::from_raw(0)
-        .with_priority(EnginePriority::from_wire(qos.priority() as u8))
-        .with_congestion(match qos.congestion_control() {
-            CongestionControl::Drop => EngineCongestion::Drop,
-            CongestionControl::Block => EngineCongestion::Block,
-            #[cfg(feature = "unstable")]
-            CongestionControl::BlockFirst => EngineCongestion::BlockFirst,
-        })
+        .with_priority(engine_priority(qos.priority()))
+        .with_congestion(engine_congestion(qos.congestion_control()))
         .with_express(qos.express())
+}
+
+/// The engine's priority for `priority`: the protocol's byte, which the engine reads the same way.
+pub(super) fn engine_priority(priority: Priority) -> EnginePriority {
+    EnginePriority::from_wire(priority as u8)
+}
+
+/// The engine's congestion control for `congestion_control`.
+pub(super) fn engine_congestion(congestion_control: CongestionControl) -> EngineCongestion {
+    match congestion_control {
+        CongestionControl::Drop => EngineCongestion::Drop,
+        CongestionControl::Block => EngineCongestion::Block,
+        #[cfg(feature = "unstable")]
+        CongestionControl::BlockFirst => EngineCongestion::BlockFirst,
+    }
 }
 
 /// The engine's source information for `info`.

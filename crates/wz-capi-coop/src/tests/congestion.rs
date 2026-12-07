@@ -560,44 +560,200 @@ fn a_face_that_takes_a_place_after_a_drop_is_not_sent_it() {
     );
 }
 
-/// A blocking send's wait marks the faces of its set as waited on until it ends, and lets go only
-/// of the faces that held their places when it marked them: a face that took a freed place since
-/// keeps the mark a later wait made. The CONTROL is a face out of the set, never marked. Turned
-/// red by a mark let go of on a face that came after it, or a mark that outlives its wait.
+/// The counts of the generations of the line of the face at place `at`.
+#[cfg(wz_behind_waiters)]
+fn counted(
+    rooms: &LinkRooms<Answers>,
+    at: usize,
+) -> (crate::engine::LineCount, crate::engine::LineCount) {
+    let (first, second, _) = rooms.line_of(at);
+    (first, second)
+}
+
+/// The set of the one place `at`.
+#[cfg(wz_behind_waiters)]
+fn only(at: usize) -> crate::arena::DroppedOn {
+    let mut set = crate::arena::DroppedOn::none(0);
+    set.insert(at);
+    set
+}
+
+/// A face's line serves its generations in turn: the first send that waits on a face is served,
+/// one that comes while it waits counts in the next generation and is passed over there, and a
+/// send in no line (a droppable one, or a first pass) is passed over on a face any send waits on.
+/// The next generation is served once every send of the served one has gone, by its send (the
+/// face left out of the next pass's set) or its expiry (the wait's end), and a send of the next
+/// generation that gives up first leaves the served one served. The CONTROL is a face out of
+/// every set, never waited on. Turned red by a generation served while the one before still
+/// counts a send, one never served once that one is empty, or a count left past its send's end.
 #[cfg(wz_behind_waiters)]
 #[test]
-fn a_blocking_sends_wait_marks_its_faces_until_it_ends() {
+fn a_faces_line_serves_its_generations_in_turn() {
     let answers = Answers::default();
     let rooms = rooms(&answers);
     rooms.hold(0, answers.face(10, false));
     rooms.hold(1, answers.face(20, false));
     rooms.hold(2, answers.face(30, false));
-    let mut set = crate::arena::DroppedOn::none(0);
-    set.insert(0);
-    set.insert(1);
-    let first = rooms.waiting_on(&set);
+    let mut both = only(0);
+    both.insert(1);
+    let mut first = rooms.waiting_on(&both);
+    assert_eq!(rooms.line_of(0), (1, 0, false), "the first send is served");
+    assert_eq!(first.behind_on(&both), 0, "and passed over on neither face");
     assert!(
-        rooms.waited(0) && rooms.waited(1),
-        "the faces of the set are waited on"
+        rooms.behind(0, None) && rooms.behind(1, None),
+        "a send in no line is passed over where a send waits"
     );
-    assert!(!rooms.waited(2), "CONTROL: a face out of the set is not");
-    rooms.forget(1);
-    rooms.hold(1, answers.face(40, false));
-    assert!(
-        !rooms.waited(1),
-        "the face that took a freed place was not marked"
+    assert!(!rooms.behind(2, None), "CONTROL: a face no send waits on");
+    let later = rooms.waiting_on(&only(0));
+    let given_up = rooms.waiting_on(&only(0));
+    assert_eq!(
+        rooms.line_of(0),
+        (1, 2, false),
+        "the sends that came while it waits count in the next generation"
     );
-    let mut later = crate::arena::DroppedOn::none(0);
-    later.insert(1);
-    let second = rooms.waiting_on(&later);
+    assert_eq!(later.behind_on(&only(0)), 1, "and are passed over");
+    drop(given_up);
+    assert_eq!(
+        rooms.line_of(0),
+        (1, 1, false),
+        "a send of the next generation that gives up first leaves the served one served"
+    );
+    assert_eq!(later.behind_on(&only(0)), 1);
+    first.went_on(&only(1));
+    assert_eq!(
+        rooms.line_of(0),
+        (0, 1, true),
+        "the first send's send on the face serves the next generation"
+    );
+    assert_eq!(later.behind_on(&only(0)), 0, "which is passed over no more");
+    assert_eq!(
+        rooms.line_of(1),
+        (1, 0, false),
+        "the first send still waits on its other face"
+    );
     drop(first);
-    assert!(!rooms.waited(0), "the first wait's face is let go of");
-    assert!(
-        rooms.waited(1),
-        "the later face keeps the later wait's mark"
+    assert_eq!(counted(&rooms, 1), (0, 0), "its expiry leaves that one");
+    let after = rooms.waiting_on(&only(0));
+    assert_eq!(
+        rooms.line_of(0),
+        (1, 1, true),
+        "a send that comes while the second generation is served counts in the first"
     );
-    drop(second);
-    assert!(!rooms.waited(1), "and lets go of it as that wait ends");
+    assert_eq!(after.behind_on(&only(0)), 1);
+    drop(later);
+    assert_eq!(
+        rooms.line_of(0),
+        (1, 0, false),
+        "and is served once it empties"
+    );
+    assert_eq!(after.behind_on(&only(0)), 0);
+    drop(after);
+    assert_eq!(counted(&rooms, 0), (0, 0), "no send is left counted");
+    assert!(!rooms.behind(0, None), "and none is passed over there");
+}
+
+/// The lines of a session's faces end with them: a face's place let go of (its link lost, or the
+/// session closed) holds none of the counts of the sends that waited on it, a send's end counts
+/// nothing out of the line of a face that took the place since, and a send that comes after is
+/// served. The CONTROL is the face's line before it goes: a send waits there. Turned red by a
+/// count kept past its face, or one a send counts out of a later face's line.
+#[cfg(wz_behind_waiters)]
+#[test]
+fn a_faces_line_ends_with_the_face() {
+    let answers = Answers::default();
+    let rooms = rooms(&answers);
+    rooms.hold(0, answers.face(10, false));
+    rooms.hold(1, answers.face(20, false));
+    let waiting = rooms.waiting_on(&only(0));
+    let behind = rooms.waiting_on(&only(0));
+    assert_eq!(rooms.line_of(0), (1, 1, false), "CONTROL: two sends wait");
+    rooms.forget(0);
+    rooms.hold(0, answers.face(30, false));
+    assert_eq!(
+        counted(&rooms, 0),
+        (0, 0),
+        "the face's going ended its line"
+    );
+    let next = rooms.waiting_on(&only(0));
+    assert_eq!(
+        next.behind_on(&only(0)),
+        0,
+        "a send that comes after is served"
+    );
+    drop(waiting);
+    drop(behind);
+    assert_eq!(
+        rooms.line_of(0),
+        (1, 0, false),
+        "the earlier sends' ends count nothing out of the later face's line"
+    );
+    let on_one = rooms.waiting_on(&only(1));
+    rooms.forget_all();
+    assert_eq!(
+        counted(&rooms, 1),
+        (0, 0),
+        "the session's end ends every line"
+    );
+    drop(on_one);
+    drop(next);
+}
+
+/// A send that would count past [`LINE_SENDS`](crate::engine::LINE_SENDS) in a face's generation
+/// waits outside every line, as a blocking send waited before there were lines: it counts in no
+/// line, the one it joined before the full one included, and is passed over on no face, the full
+/// one included. CONTROL: a send that comes while the next generation has room counts in it.
+/// Turned red by a count that wraps past its word, or a full line that keeps the send in a line.
+#[cfg(wz_behind_waiters)]
+#[test]
+fn a_send_past_a_full_generation_waits_outside_every_line() {
+    use crate::engine::LINE_SENDS;
+    let answers = Answers::default();
+    let rooms = rooms(&answers);
+    rooms.hold(0, answers.face(10, false));
+    rooms.hold(1, answers.face(20, false));
+    let served = rooms.waiting_on(&only(1));
+    let mut next = Vec::new();
+    for _ in 1..LINE_SENDS {
+        next.push(rooms.waiting_on(&only(1)));
+    }
+    assert_eq!(
+        rooms.line_of(1),
+        (1, LINE_SENDS - 1, false),
+        "CONTROL: the next generation counts each send while it has room"
+    );
+    next.push(rooms.waiting_on(&only(1)));
+    assert_eq!(
+        rooms.line_of(1),
+        (1, LINE_SENDS, false),
+        "the next generation is full"
+    );
+    let mut both = only(0);
+    both.insert(1);
+    let outside = rooms.waiting_on(&both);
+    assert_eq!(
+        rooms.line_of(1),
+        (1, LINE_SENDS, false),
+        "the send past it counts in no generation"
+    );
+    assert_eq!(
+        counted(&rooms, 0),
+        (0, 0),
+        "nor in the line it joined before the full one"
+    );
+    assert_eq!(
+        outside.behind_on(&both),
+        0,
+        "and it is passed over on no face, the full one included"
+    );
+    drop(outside);
+    assert_eq!(
+        rooms.line_of(1),
+        (1, LINE_SENDS, false),
+        "its end counts nothing out"
+    );
+    drop(next);
+    drop(served);
+    assert_eq!(counted(&rooms, 1), (0, 0));
 }
 
 /// The session's counters are its links': puts it sent on the link it holds are counted there and
@@ -780,6 +936,7 @@ mod stalled_link {
 
     use super::super::sim::{each_seed, IpEngine, Sim, StandIn, SESSION_HOST, STAND_IN_AT};
     use super::super::{client_config, config_zid, CatchAll, Command, ROUTER_ZID};
+    use crate::engine::LineCount;
     use crate::{CoopConfig, EngineHold};
 
     /// How long a blocking publish waits for room before the session is closed, in microseconds.
@@ -1343,6 +1500,443 @@ mod stalled_link {
                 );
             });
         }
+    }
+
+    /// What a later send made on another thread inside a blocking publish's wait for room is.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Later {
+        /// None is made.
+        Nothing,
+        /// A blocking publish.
+        Publish,
+        /// A key expression's declaration, which the session writes by a plan.
+        Declaration,
+    }
+
+    /// What became of the blocking publishes a session made on a full link, the last of them held
+    /// waiting for room, and of a later send made on another thread inside that wait.
+    struct Overtaken {
+        /// The blocking publishes the session made before the later send.
+        made: usize,
+        /// How many of them the peer heard once the link had room again.
+        heard_first: usize,
+        /// How many times the peer heard the later publish.
+        heard_later: usize,
+        /// Whether the later send returned.
+        later_returned: bool,
+        /// Whether the session was open once both returned.
+        open: bool,
+        /// The counts of the generations of the face's line once both returned.
+        line_left: (LineCount, LineCount),
+        /// How many times a pass of a send stood back from the face for a wait ahead of it.
+        passed_over: usize,
+    }
+
+    /// [`stalling`] with a blocking publish whose wait is spent dropped and the session kept, so
+    /// what each publish came to is read from what the peer hears.
+    fn keeping(tx_queue: TxQueueConf) -> TxQueueConf {
+        TxQueueConf {
+            expiry_keeps_session: true,
+            ..stalling(tx_queue)
+        }
+    }
+
+    /// A client publisher dials a stand-in on TCP whose link then takes nothing more, and makes
+    /// blocking publishes until one waits for room. Inside that wait the link is given room for one
+    /// write, the room the waiting publish is owed, and `later` is made on another thread: the
+    /// wait goes on once the later send has returned or has been passed over for the wait, so
+    /// which of the two takes the room is the engine's rule, not the threads' schedule. Where
+    /// `close`, the session is closed there, with both waiting. Where `room_after`, the link has
+    /// room again once the waiting publish returned, so the later send is written within its own
+    /// wait; else it waits that out. Once both returned the link has room and the peer reads what
+    /// it was sent.
+    fn beside_a_later_send(seed: u64, later: Later, close: bool, room_after: bool) -> Overtaken {
+        let sim = Sim::new(seed);
+        let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let publisher = sim.open_ip(CoopConfig {
+            zid: config_zid(0xbc),
+            tx_queue: keeping(zenohs()),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        sim.rest(&publisher);
+        sim.withhold_room(STAND_IN_AT);
+        let ran = Rc::new(std::cell::Cell::new(false));
+        let kept = Rc::new(RefCell::new(None));
+        {
+            let ran = Rc::clone(&ran);
+            let kept = Rc::clone(&kept);
+            let publisher = EngineHold::clone(&publisher);
+            sim.beside_withheld_room(move || {
+                ran.set(true);
+                super::super::sim::room_for_one_write(STAND_IN_AT);
+                if later == Later::Nothing {
+                    return;
+                }
+                let behind = EngineHold::clone(&publisher);
+                let send = std::thread::spawn(move || match later {
+                    Later::Publish => behind
+                        .publish_on_wire_all(
+                            "demo/later",
+                            &WireKey::literal(),
+                            b"later",
+                            &publish(CongestionControl::Block),
+                        )
+                        .is_ok(),
+                    _ => behind.acquire_keyexpr("demo/declared").is_ok(),
+                });
+                let bound = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                while !send.is_finished()
+                    && publisher
+                        .takes
+                        .passed_behind
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                        == 0
+                    && std::time::Instant::now() < bound
+                {
+                    std::thread::yield_now();
+                }
+                if close {
+                    SessionDrive::close(&*publisher);
+                }
+                *kept.borrow_mut() = Some(send);
+            });
+        }
+        let mut made = 0;
+        for _ in 0..FILL_AT_MOST {
+            let _ = publisher.publish_on_wire_all(
+                "demo/stall",
+                &WireKey::literal(),
+                b"blocking",
+                &publish(CongestionControl::Block),
+            );
+            made += 1;
+            if ran.get() {
+                break;
+            }
+        }
+        assert!(
+            ran.get(),
+            "CONTROL: a blocking publish waited for room within {FILL_AT_MOST}"
+        );
+        if room_after {
+            sim.give_room(STAND_IN_AT);
+        }
+        // A later send that never returns is a wait no line ends: the test fails, not hangs.
+        let send = kept.borrow_mut().take();
+        let mut later_returned = send.is_none();
+        if let Some(send) = send {
+            let bound = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !send.is_finished() && std::time::Instant::now() < bound {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            later_returned = send.is_finished();
+            if later_returned {
+                let _ = send.join().expect("the later send's thread ends");
+            }
+        }
+        let open = !SessionDrive::is_closed(&*publisher);
+        let (first, second, _) = publisher.line_of(0);
+        sim.give_room(STAND_IN_AT);
+        if open {
+            sim.rest(&publisher);
+        }
+        let heard = |payload: &[u8]| {
+            peer.seen(|seen| {
+                seen.samples
+                    .iter()
+                    .filter(|(_, heard)| heard.as_slice() == payload)
+                    .count()
+            })
+        };
+        Overtaken {
+            made,
+            heard_first: heard(b"blocking"),
+            heard_later: heard(b"later"),
+            later_returned,
+            open,
+            line_left: (first, second),
+            passed_over: publisher
+                .takes
+                .passed_behind
+                .load(std::sync::atomic::Ordering::SeqCst),
+        }
+    }
+
+    /// A blocking publish waiting for room on a full link is not overtaken by a blocking publish
+    /// made later on another thread: the room for one write that comes during the wait is the
+    /// waiting publish's, and the peer hears every publish made before the later one. Both leave
+    /// the face's line, the first by its send and the later one by its expiry, which it reaches in
+    /// the served generation once the first has gone. CONTROL: with no later publish the room is
+    /// the waiting one's, and the session stays open. Turned red by a later blocking publish that
+    /// takes the room a send waits for (the waiting one spends its wait and is dropped, and the
+    /// peer hears the later one in its place), or a send left counted in the line.
+    #[test]
+    fn a_blocking_publish_is_not_overtaken_by_a_later_blocking_one() {
+        each_seed(|seed| {
+            let control = beside_a_later_send(seed, Later::Nothing, false, false);
+            assert_eq!(
+                (control.heard_first, control.heard_later),
+                (control.made, 0),
+                "CONTROL: the room for one write is the waiting publish's"
+            );
+            assert!(control.open, "CONTROL: the session is kept");
+            let seen = beside_a_later_send(seed, Later::Publish, false, false);
+            assert!(seen.later_returned, "the later publish returned");
+            assert!(seen.passed_over >= 1, "the later publish stood back");
+            assert_eq!(
+                seen.heard_first, seen.made,
+                "the publishes made before the later one, the waiting one among them, are each \
+                 heard: {} of {} heard, the later one heard {} times",
+                seen.heard_first, seen.made, seen.heard_later
+            );
+            assert!(seen.open, "the session is kept");
+            assert_eq!(seen.line_left, (0, 0), "both sends left the face's line");
+        });
+    }
+
+    /// A declaration the session writes by a plan, made on another thread while a blocking publish
+    /// waits for room on the same face, stands back as one with no room (its leg steps aside and
+    /// passes the face's turn on) and does not take the waiting publish's room: once the publish
+    /// is written and the link has room again the declaration is written within its own wait, the
+    /// peer hears the publish, and the line is empty after them. CONTROL: the waiting publish is
+    /// heard with no declaration beside it. Turned red by a plan's leg that writes over a waiting
+    /// send (the publish unheard), or a plan and a put that wait on each other (the declaration
+    /// never returns).
+    #[test]
+    fn a_plan_and_a_blocking_publish_on_one_face_both_end() {
+        each_seed(|seed| {
+            let control = beside_a_later_send(seed, Later::Nothing, false, true);
+            assert_eq!(
+                control.heard_first, control.made,
+                "CONTROL: the waiting publish is heard"
+            );
+            let seen = beside_a_later_send(seed, Later::Declaration, false, true);
+            assert!(seen.later_returned, "the declaration returned");
+            assert!(seen.passed_over >= 1, "the declaration's leg stood back");
+            assert_eq!(
+                seen.heard_first, seen.made,
+                "the waiting publish's room was not taken by the declaration"
+            );
+            assert!(seen.open, "the session is kept");
+            assert_eq!(seen.line_left, (0, 0), "both left the face's line");
+        });
+    }
+
+    /// A session closed while a blocking publish waits for room and a later one stands behind it
+    /// in the face's line ends both waits: the later one returns, and the line holds no send.
+    /// CONTROL: the later publish stood back behind the first, and the session is closed after.
+    /// Turned red by a send that waits in a line past its session's end.
+    #[test]
+    fn a_session_closed_under_a_faces_line_ends_every_wait_in_it() {
+        each_seed(|seed| {
+            let seen = beside_a_later_send(seed, Later::Publish, true, false);
+            assert!(!seen.open, "CONTROL: the session was closed");
+            assert!(
+                seen.passed_over >= 1,
+                "CONTROL: the later publish stood back"
+            );
+            assert!(seen.later_returned, "the later publish returned");
+            assert_eq!(seen.line_left, (0, 0), "no send is left in the line");
+        });
+    }
+
+    /// A blocking publish of `publisher` on its stalled link's key.
+    fn blocking_on_stall(
+        publisher: &EngineHold<IpEngine>,
+        payload: &'static [u8],
+    ) -> Result<usize, FanoutError> {
+        publisher.publish_on_wire_all(
+            "demo/stall",
+            &WireKey::literal(),
+            payload,
+            &publish(CongestionControl::Block),
+        )
+    }
+
+    /// Wait, out of the real time up to `bound`, until the send `send` on `publisher` makes
+    /// a pass that stands back from a face past `from` such passes, or ends.
+    fn next_pass_or_end<T>(
+        publisher: &EngineHold<IpEngine>,
+        send: &std::thread::JoinHandle<T>,
+        from: usize,
+        bound: std::time::Instant,
+    ) {
+        while !send.is_finished()
+            && publisher
+                .takes
+                .passed_behind
+                .load(std::sync::atomic::Ordering::SeqCst)
+                <= from
+            && std::time::Instant::now() < bound
+        {
+            std::thread::yield_now();
+        }
+    }
+
+    /// A blocking publish behind a line that does not move, the send ahead of it one whose thread
+    /// never goes on, stands back until its wait is spent and then, its link full, returns as an
+    /// expiry within a tick of the session's clock of its deadline, counted out of the line: the
+    /// line ahead of a send holds it no longer than its own wait. The clock moves a tick for each
+    /// pass it makes from a tick short of its deadline, as a clock of the world moves while it
+    /// sleeps. CONTROL: the link is full (a blocking publish expired on it), and the publish stood
+    /// back. Turned red by a send whose wait is spent waiting on for the line ahead of it to move
+    /// (`CoopEngine::until_room`: it returns only once the line ahead is let go of, ticks past its
+    /// deadline), or one left counted in the line.
+    #[test]
+    fn a_blocking_publish_behind_a_line_that_does_not_move_expires_at_its_deadline() {
+        let tick_us = crate::engine::ROOM_LOOK_MS * 1_000;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let config = CoopConfig {
+                zid: config_zid(0xbe),
+                tx_queue: keeping(zenohs()),
+                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                ..sim.config()
+            };
+            let wait_us = CLOSE_WAIT_US.min(config.lease_ms.saturating_mul(1_000));
+            let publisher = sim.open_ip(config);
+            sim.rest(&publisher);
+            sim.withhold_room(STAND_IN_AT);
+            let full = (0..FILL_AT_MOST)
+                .any(|_| blocking_on_stall(&publisher, b"fill") == Err(FanoutError::Expired));
+            assert!(
+                full,
+                "CONTROL: a blocking publish found the link full and expired"
+            );
+            let ahead = publisher.waits_in_line(0);
+            let ahead_alone = counted_line(&publisher);
+            let passes = || {
+                publisher
+                    .takes
+                    .passed_behind
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            };
+            let before = passes();
+            let clock = sim.clock();
+            let send = {
+                let behind = EngineHold::clone(&publisher);
+                let clock = clock.clone();
+                std::thread::spawn(move || {
+                    let started = clock.now_us();
+                    let answer = blocking_on_stall(&behind, b"later");
+                    (answer, clock.now_us() - started)
+                })
+            };
+            let bound = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            // Its second pass follows the start of its wait: its deadline is set.
+            next_pass_or_end(&publisher, &send, before, bound);
+            next_pass_or_end(&publisher, &send, before + 1, bound);
+            assert!(
+                !send.is_finished() && passes() >= before + 2,
+                "CONTROL: the publish stood back behind the line"
+            );
+            clock.0.fetch_add(
+                wait_us.saturating_sub(tick_us),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+            for _ in 0..4 {
+                let from = passes();
+                next_pass_or_end(&publisher, &send, from, bound);
+                if send.is_finished() {
+                    break;
+                }
+                clock
+                    .0
+                    .fetch_add(tick_us, std::sync::atomic::Ordering::SeqCst);
+            }
+            let ended_behind_the_line = send.is_finished();
+            let line_left = publisher.line_of(0);
+            drop(ahead);
+            while !send.is_finished() && std::time::Instant::now() < bound {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(
+                send.is_finished(),
+                "the publish returned once the line moved"
+            );
+            let (answer, took_us) = send.join().expect("the publish's thread ends");
+            assert!(
+                ended_behind_the_line,
+                "the publish waited past its deadline for the line ahead of it"
+            );
+            assert_eq!(
+                answer,
+                Err(FanoutError::Expired),
+                "its want of room on the full link is its expiry"
+            );
+            assert!(
+                (wait_us..=wait_us + tick_us).contains(&took_us),
+                "the publish returned after {took_us} us, not within a tick of its {wait_us} us"
+            );
+            assert_eq!(
+                (line_left.0, line_left.1),
+                ahead_alone,
+                "the expired publish left the line, the one ahead of it kept"
+            );
+            assert_eq!(
+                counted_line(&publisher),
+                (0, 0),
+                "no send is left in the line"
+            );
+        });
+    }
+
+    /// A send whose chain the face's link keeps (`SessionLinkActions::keeps_chain_for`) is not
+    /// passed over there for a send ahead of it in the face's line: the link writes nothing else
+    /// until that chain goes on, so the send ahead waits on it, and a keeper passed over would
+    /// wait on that send in turn until one of the two spent its whole wait. The line stands as
+    /// it is where a send's pass kept its chain and another send, refused room behind that chain,
+    /// joined the line before the keeper did. CONTROL: the send ahead is served, and a send
+    /// behind it whose chain the link does not keep is passed over. Turned red by a pass that
+    /// stands a keeper back behind the line (`CoopEngine::passes_over` not asking
+    /// `keeps_chain`).
+    #[test]
+    fn a_send_whose_chain_the_link_keeps_is_not_passed_over_by_the_line_ahead() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let publisher = sim.open_ip(CoopConfig {
+                zid: config_zid(0xbf),
+                tx_queue: keeping(zenohs()),
+                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                ..sim.config()
+            });
+            sim.rest(&publisher);
+            let ahead = publisher.waits_in_line(0);
+            let behind = publisher.waits_in_line(0);
+            assert_eq!(
+                counted_line(&publisher),
+                (1, 1),
+                "CONTROL: one send ahead in the line and one behind it"
+            );
+            assert!(
+                !publisher.passes_over_as(0, &ahead, false),
+                "CONTROL: the send ahead is served"
+            );
+            assert!(
+                publisher.passes_over_as(0, &behind, false),
+                "CONTROL: a send behind it whose chain the link does not keep is passed over"
+            );
+            assert!(
+                !publisher.passes_over_as(0, &behind, true),
+                "the send whose chain the link keeps is not passed over"
+            );
+            drop(behind);
+            drop(ahead);
+            assert_eq!(
+                counted_line(&publisher),
+                (0, 0),
+                "no send is left in the line"
+            );
+        });
+    }
+
+    /// The counts of the generations of the line of the publisher's face at place 0.
+    fn counted_line(publisher: &EngineHold<IpEngine>) -> (LineCount, LineCount) {
+        let (first, second, _) = publisher.line_of(0);
+        (first, second)
     }
 
     /// The droppable publish, which ran inside the blocking one's wait (CONTROL).

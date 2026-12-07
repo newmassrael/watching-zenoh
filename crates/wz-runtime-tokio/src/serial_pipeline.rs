@@ -730,14 +730,9 @@ pub fn clear_serial_buffers(stream: &SerialStream) -> io::Result<()> {
 pub(crate) fn serial_interface_names(endpoint: &SerialEndpoint) -> Vec<String> {
     match &endpoint.target {
         SerialTarget::Device(path) => {
-            let name = path.rsplit('/').next().unwrap_or(path);
-            if name.is_empty() {
-                Vec::new()
-            } else {
-                vec![name.to_string()]
-            }
+            wz_session_core::link::LinkSubject::serial_device_names(Some(path))
         }
-        SerialTarget::Pins { .. } => Vec::new(),
+        SerialTarget::Pins { .. } => wz_session_core::link::LinkSubject::serial_device_names(None),
     }
 }
 

@@ -211,6 +211,65 @@ calls the source and past which the source writes nothing, so a source built aga
 its readings where the library reads the size and the availability bits.
 '''
 
+[[revision]]
+revision = 22
+major = 1
+records = ["coop-group-compression", "coop-router-carries-statements"]
+summary = '''
+A session on the cooperative engine whose config joins a multicast group and states
+`transport/multicast/compression/enabled: true` opens in a build with `transport_compression`,
+and each batch of the group goes behind the lz4 wrap the unicast links use, the JOIN and the Close
+among them, as zenoh-c's group does. Before, `z_open` refused that config by its key on the
+cooperative engine in every build; a build without `transport_compression` still refuses it so,
+and the disposition door (`wz_capi_c_config_disposition`) answers the key as the build carries
+it. It rests on no wz extension: the key and the wrap are upstream's, and `transport_compression`
+is in zenoh-c's default build.
+A change of meaning, approved by owner 2026-12-07: the cooperative engine carries what zenoh-c's group does for a key it refused before
+
+A session opened as a router on the cooperative engine carries a call that states the links it
+leaves by or the peer it asks (`z_put`, `z_delete`, a publisher's and a querier's declaration,
+a subscriber, a queryable, a liveliness token and a liveliness subscriber, through the switch
+doors) and answers `Z_OK`, as a peer or a client does. The tokio engine answers `Z_EUNAVAILABLE`
+for such a session, as before; `wz_capi_c.h` states both. The statement is carried only where the
+session states the policies that hold it (`zext`: `entity-link-restriction`, `targeted-query`);
+with them off, which is the default, a stating call answers `Z_EUNAVAILABLE` on every role, as it
+did.
+A change of meaning, approved by owner 2026-12-07: the cooperative engine routes between its own faces, so a router's statement has a face to name
+'''
+
+[[revision]]
+revision = 23
+major = 1
+records = ["capi-c-default-zenoh-c"]
+summary = '''
+The library built with its default features is zenoh-c's own default build: the
+end-to-end sender's doors (wz_capi_c_e2e_sender_*), the config verdict doors (the
+emitter, the validators, the rows and wz_capi_c_config_device_requires) and the
+group doors (wz_capi_c_group_*, wz_capi_c_member_*) are in a build that names
+`e2e-sender`, `config-verdict` or `group`, and in none that names nothing.
+No door, signature or layout changes.
+A change of meaning, approved by the owner's instruction of 2026-12-07, approved for this library by the coordinator: A build that names nothing is its original's own default build, and an extension of
+wz's is on only where a build turns it on; zenoh-c's default build has none of these
+doors.
+'''
+
+[[revision]]
+revision = 24
+major = 1
+records = ["coop-config-disposition-follows-build"]
+summary = '''
+The config doors of a library built on the cooperative engine (`wz_capi_c_config_disposition`,
+`wz_capi_c_config_honoured` and `wz_capi_c_config_honoured_count`) answer by what that build
+carries, as the tokio engine's answer by its own. The one key whose answer differed between the two
+engines in the same features, `gateway/south` under `router-node`, is honoured on both: a library
+with `router-node` reads the node's partition on either engine, so the cooperative one answers
+`WZ_CAPI_C_CONFIG_HONOURED` where it answered `WZ_CAPI_C_CONFIG_NOT_IN_BUILD`, counts the key among
+its honoured keys, and opens a router whose `gateway` keeps its south apart by subregions where the
+open refused the key. A library without `router-node` answers `WZ_CAPI_C_CONFIG_NOT_IN_BUILD` on
+either engine, as before.
+A change of meaning, approved by coordinator under owner delegation 2026-12-05 (gateway/south honoured on both engines): the doors report what the library's own build reads, and the cooperative router reads the partition it places its remotes by
+'''
+
 [[symbol]]
 name = "wz_capi_c_abi_version"
 since = 1

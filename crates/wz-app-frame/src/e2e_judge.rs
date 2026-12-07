@@ -28,7 +28,9 @@
 //!    baseline nor the instant of the last valid reception.
 //! 2. **Counter and state**, for a frame whose CRC is fine. If no counter has
 //!    been accepted yet, this one becomes the baseline with no error, whatever
-//!    its value. Otherwise the step is `(counter - baseline) mod 2^width`:
+//!    its value, unless a baseline was preset ([`Judge::preset`]): a stream
+//!    that starts from a known counter judges its first frame as a step from
+//!    it. Otherwise the step is `(counter - baseline) mod 2^width`:
 //!    * 0 is a REPETITION: counter error, baseline and instant unchanged;
 //!    * 1 to `max_gap` is fine, skipped counters included: baseline and
 //!      instant move to this frame;
@@ -115,6 +117,9 @@
 //! artifact of a fixed-width clock; the clock here is a capture's timestamp,
 //! which can step backwards when captures are merged, and a merge must not read
 //! as a timeout.
+
+use wz_session_core::put_pieces;
+use wz_session_core::text_out::{show, PieceOut, Pieces};
 
 use crate::e2e_crc::width_mask;
 // A profile states them and is read once: plain data, in the crate built for size.
@@ -205,13 +210,22 @@ pub struct CounterWidthError {
     pub counter_bytes: usize,
 }
 
+impl Pieces for CounterWidthError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        put_pieces!(
+            out,
+            "the counter ",
+            self.counter,
+            " does not fit the judge's ",
+            self.counter_bytes,
+            "-byte counter"
+        )
+    }
+}
+
 impl core::fmt::Display for CounterWidthError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "the counter {} does not fit the judge's {}-byte counter",
-            self.counter, self.counter_bytes
-        )
+        show(self, f)
     }
 }
 
@@ -247,9 +261,30 @@ impl Judge {
     /// A judge for one stream of `profile`'s frames, configured from its counter
     /// rules. A stream is the caller's to define, so the caller keeps one judge
     /// per stream.
+    ///
+    /// A profile that states a counter baseline (`counter.baseline`) presets
+    /// it, so the stream's first frame is judged as a step from it.
     #[cfg(feature = "alloc")]
     pub fn for_profile(profile: &crate::e2e_profile::Profile) -> Self {
-        Self::with_rules(profile.judge_config(), profile.counter_rules())
+        Self::for_profile_with(profile, profile.judge_config())
+    }
+
+    /// [`Judge::for_profile`] under `config` in place of the profile's own,
+    /// which must be of the profile's counter field (a receiver given another
+    /// largest gap).
+    #[cfg(feature = "alloc")]
+    pub(crate) fn for_profile_with(
+        profile: &crate::e2e_profile::Profile,
+        config: JudgeConfig,
+    ) -> Self {
+        let mut judge = Self::with_rules(config, profile.counter_rules());
+        // The profile refused a baseline its counter field cannot hold, and the
+        // config is of that field, so the mask changes nothing.
+        judge.baseline = profile
+            .counter()
+            .baseline
+            .map(|baseline| baseline & judge.counter_mask());
+        judge
     }
 
     /// What the judge is configured with.
@@ -283,7 +318,25 @@ impl Judge {
         }
     }
 
-    /// The last counter accepted; `None` before the first.
+    /// Hold `counter` as the last counter accepted, so the next valid frame is
+    /// judged as a step from it: a stream that starts from a known counter, or
+    /// starts from one again. The instants are not touched, so a preset makes
+    /// no valid-reception history and no silence.
+    ///
+    /// Fails, and changes nothing, when `counter` does not fit the counter's
+    /// width.
+    pub fn preset(&mut self, counter: u64) -> Result<(), CounterWidthError> {
+        if counter & !self.counter_mask() != 0 {
+            return Err(CounterWidthError {
+                counter,
+                counter_bytes: self.config.counter_bytes,
+            });
+        }
+        self.baseline = Some(counter);
+        Ok(())
+    }
+
+    /// The last counter accepted, or the one preset; `None` before either.
     pub fn baseline(&self) -> Option<u64> {
         self.baseline
     }
@@ -520,6 +573,42 @@ mod tests {
             rx(&mut j, true, 9, 3).counter_reason,
             CounterReason::OutOfRange
         );
+    }
+
+    /// A preset baseline makes the first reception a step from it, and makes no history of a
+    /// valid reception. Turned red by a first reception that becomes the baseline unjudged after
+    /// a preset, or by a preset that starts the silence clock or takes a value wider than the
+    /// counter.
+    #[test]
+    fn a_preset_baseline_judges_the_first_reception_as_a_step() {
+        let mut j = judge(2);
+        assert_eq!(j.preset(0xFFFF), Ok(()));
+        assert_eq!((j.baseline(), j.last_valid_ms()), (Some(0xFFFF), None));
+        assert_eq!(j.poll(5_000), fine(), "no silence to measure");
+        assert_eq!(j.step_from_baseline(0), Some(1));
+        assert_eq!(j.receive(true, 0, 10).unwrap(), fine());
+        assert_eq!((j.baseline(), j.last_valid_ms()), (Some(0), Some(10)));
+
+        let mut j = judge(2);
+        j.preset(0xFFFF).unwrap();
+        let repeated = j.receive(true, 0xFFFF, 0).unwrap();
+        assert_eq!(repeated.counter_reason, CounterReason::Repeat);
+        assert_eq!(j.baseline(), Some(0xFFFF));
+
+        let mut j = judge(2);
+        j.preset(5).unwrap();
+        let far = j.receive(true, 5 + GAP + 1, 0).unwrap();
+        assert_eq!(far.counter_reason, CounterReason::OutOfRange);
+
+        let mut j = judge(2);
+        assert_eq!(
+            j.preset(0x1_0000),
+            Err(CounterWidthError {
+                counter: 0x1_0000,
+                counter_bytes: 2
+            })
+        );
+        assert_eq!(j.baseline(), None, "a refused preset leaves no trace");
     }
 
     #[test]

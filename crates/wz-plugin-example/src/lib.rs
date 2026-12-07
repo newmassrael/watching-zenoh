@@ -8,6 +8,13 @@
 //! no wz internals behind it. If this file ever needs another wz crate to
 //! compile, the ABI has leaked and the leak is the bug.
 //!
+//! Its version and long version are the ones upstream's plugins state
+//! (`plugins/zenoh-plugin-trait/src/plugin.rs` @ `macro_rules! plugin_version` and
+//! `macro_rules! plugin_long_version`): the crate's version, and `v` with what
+//! `git describe` answers of the build, which the build script asks. The long
+//! version is the ABI's optional symbol (`wz_plugin_abi::LONG_VERSION_SYMBOL`),
+//! not a vtable entry.
+//!
 //! ## What it does, and why it does anything at all
 //!
 //! `start` records that it ran, in a process-global counter the plugin owns, and
@@ -35,7 +42,8 @@ static STOPS: AtomicU32 = AtomicU32::new(0);
 
 const ID: &[u8] = b"wz_example\0";
 const NAME: &[u8] = b"wz_example\0";
-const VERSION: &[u8] = b"0.1.0\0";
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
+const LONG_VERSION: &str = concat!(env!("WZ_PLUGIN_LONG_VERSION"), "\0");
 
 unsafe extern "C" fn id() -> *const c_char {
     ID.as_ptr().cast()
@@ -105,6 +113,20 @@ static ENTRY: PluginEntry = PluginEntry::new(&VTABLE as *const PluginVTable);
 pub unsafe extern "C" fn wz_plugin_entry() -> *const PluginEntry {
     &ENTRY as *const PluginEntry
 }
+
+/// The plugin's long version, the optional symbol
+/// `wz_plugin_abi::LONG_VERSION_SYMBOL` names.
+///
+/// # Safety
+/// Returns a pointer to a NUL-terminated `static` string, valid for as long as
+/// this library stays loaded.
+#[no_mangle]
+pub unsafe extern "C" fn wz_plugin_long_version() -> *const c_char {
+    LONG_VERSION.as_ptr().cast()
+}
+
+// The exported getter has the signature the ABI names for its symbol.
+const _: wz_plugin_abi::LongVersionFn = wz_plugin_long_version;
 
 /// Out-of-band witness: how many times `start` returned OK.
 ///

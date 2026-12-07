@@ -110,6 +110,32 @@
     },
     {
       "workflow": ".github/workflows/platform.yml",
+      "job": "capi-coop",
+      "step": "the zenoh-c library's shared memory on the cooperative engine (observed)",
+      "kind": "continue-on-error",
+      "why_soft": "the zenoh-c library's unit tests with its shared-memory arm on the cooperative engine (os-host, peer and zenoh-c-shared-memory) on the Windows row alone, where its segment is a named file mapping; the arm had never been built or run on a hosted Windows runner on this engine when it was declared",
+      "gate_when": "two consecutive green main runs on the Windows row, each with its verdict line reading PASS with both counts above 0; then the arm moves beside the tokio engine's in the capi job's gated step",
+      "promote_after_green": 2,
+      "allowed_consecutive_red": 1,
+      "declared": "2026-12-07",
+      "expires": "2027-02-05",
+      "note": "added on 2026-12-07 with no main run read yet (docs/design/tokio-engine-exit.md, 5.2 and A7)"
+    },
+    {
+      "workflow": ".github/workflows/platform.yml",
+      "job": "capi-coop",
+      "step": "the C library's serial and unixpipe links on the cooperative engine (observed)",
+      "kind": "continue-on-error",
+      "why_soft": "the zenoh-c library's serial and unixpipe link tests on the cooperative engine (os-host, peer, transport_serial and, off Windows, transport_unixpipe), on each host wz-runtime-posix opens those links on: a pseudo-terminal and a pair of named FIFOs on Linux and macOS, and on Windows a COM port the runner does not have, which the build refuses as a line that did not open; a new step whose first reading is its first main run",
+      "gate_when": "two consecutive green main runs on the Linux, the macOS and the Windows row, each with its verdict line reading PASS with the host's count of tests; then the step drops continue-on-error",
+      "promote_after_green": 2,
+      "allowed_consecutive_red": 1,
+      "declared": "2026-12-07",
+      "expires": "2027-02-05",
+      "note": "added on 2026-12-07 with no main run read yet"
+    },
+    {
+      "workflow": ".github/workflows/platform.yml",
       "job": "pico-upstream-windows",
       "step": "zenoh-pico's own programs on the release DLL (observed)",
       "kind": "continue-on-error",
@@ -146,19 +172,6 @@
       "declared": "2026-12-03",
       "expires": "2027-02-01",
       "note": "added before any hosted run of it; the scenarios were never run on either host when it was declared"
-    },
-    {
-      "workflow": ".github/workflows/platform.yml",
-      "job": "package-windows-single-thread",
-      "step": null,
-      "kind": "continue-on-error",
-      "why_soft": "a new package: the release's single-threaded library, built and tested per width from its own zip, whose arm of zenoh-pico's headers has not been compiled with MSVC by a hosted run yet",
-      "gate_when": "both rows read green on two consecutive main runs; then the job loses continue-on-error like package-windows",
-      "promote_after_green": 2,
-      "allowed_consecutive_red": 1,
-      "declared": "2026-12-03",
-      "expires": "2027-02-01",
-      "note": "added before any hosted run of it; the release workflow's windows-packages rows of the same arm fail a release on a red"
     },
     {
       "workflow": ".github/workflows/platform.yml",

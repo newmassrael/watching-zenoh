@@ -75,6 +75,8 @@ gossip = [
     "dep:wz-codecs",
     "wz-session-core/alloc",
     "wz-session-core/codec-linkstate",
+    # The parts and the sink a table of rows writes its lists with (`gossip::rows`).
+    "dep:sce-forge-runtime",
 ]
 # The instruments of the route memo (`route_cache`): the asks a memo answered off its version, the
 # form its changes leave routes out in, and the keys of a router of the tests. An engine's tests
@@ -85,6 +87,9 @@ route-instruments = []
 # compile only beside a secure channel, which this crate is not, so the face's close target is
 # there where the session core carries them (`build.rs`, `wz_close_ingress`).
 resource-snapshot = ["wz-session-core?/resource-snapshot"]
+# The key ids every node of a deployment shares: the router reads a peer's id of the dictionary
+# its face's link holds (`docs/design/router-face-key-form.md`).
+shared-key-ids = ["wz-session-core?/shared-key-ids"]
 transport-stats = ["wz-session-core?/transport-stats"]
 transport-shm = ["wz-session-core?/transport-shm"]
 session-extshm = ["transport-shm", "wz-session-core?/session-extshm"]

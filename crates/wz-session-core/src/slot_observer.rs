@@ -3034,11 +3034,16 @@ mod tests {
     fn the_record_fan_hands_a_declare_to_the_declaration_planes_by_its_kind() {
         use sce_forge_runtime::codec::SceCursor;
         let mut f = fixture(false);
-        let wire = crate::declare_build::build_declare_subscriber(9, 0, Some("home/sub"))
-            .expect("build")
-            .try_as_borrowed()
-            .expect("a borrowed view")
-            .encode_to_vec();
+        let wire = crate::declare_build::build_declare_subscriber(
+            crate::policy::DeclareQosExt::Stamped,
+            9,
+            0,
+            Some("home/sub"),
+        )
+        .expect("build")
+        .try_as_borrowed()
+        .expect("a borrowed view")
+        .encode_to_vec();
         let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire))
             .expect("it decodes");
         let record = crate::driver_loop::InPlaceRecord::of_frame(
@@ -3083,11 +3088,16 @@ mod tests {
         use sce_forge_runtime::codec::SceCursor;
         let rows = u64::try_from(crate::caps::MAX_REMOTE_DECLS).expect("the rows fit an id");
         let wire = |id: u64| {
-            crate::declare_build::build_declare_subscriber(id, 0, Some("home/sub"))
-                .expect("build")
-                .try_as_borrowed()
-                .expect("a borrowed view")
-                .encode_to_vec()
+            crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+                0,
+                Some("home/sub"),
+            )
+            .expect("build")
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec()
         };
         let mut member = MemberTags::new().admit();
         for id in 1..=rows {
@@ -3295,6 +3305,7 @@ mod tests {
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
         type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+        type Published<Row> = crate::session_tables::Unpublished;
     }
 
     /// The callbacks of a table set whose queryables hold no callback.
@@ -3313,6 +3324,7 @@ mod tests {
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
         type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+        type Published<Row> = crate::session_tables::Unpublished;
     }
 
     /// A delivery context that records the handle of each queryable row it is asked through and
@@ -3630,6 +3642,7 @@ mod tests {
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
         type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+        type Published<Row> = crate::session_tables::Unpublished;
     }
 
     /// A delivery context that records the handle of each liveliness subscriber's row it is told
@@ -4581,6 +4594,7 @@ mod placed_tests {
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
         type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+        type Published<Row> = crate::session_tables::Unpublished;
     }
 
     /// An observer whose subscriptions are kept in the session's one table set.
@@ -5163,7 +5177,7 @@ mod placed_tests {
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     #[test]
     fn a_table_writes_a_future_push_for_a_peer_of_another_policy() {
-        let keys = crate::bounded::InlineKeys::default();
+        let keys = crate::bounded::InlineKeys;
         let mut observer = SlotObserverOf::<HeapSinks>::with_limits(&SessionLimits::defaults());
         let mut peer = crate::pubsub::SubscriberPeer::<crate::bounded::Static>::default();
         let written = crate::declare_reply_sink::Recorder::default();

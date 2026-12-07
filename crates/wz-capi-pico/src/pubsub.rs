@@ -51,7 +51,7 @@ use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::{declared_of, keyexpr_str, wire_key_of, DeclaredKeyexpr};
 use crate::option_defaults::{preset, write_defaults, Defaults, Preset};
 use crate::option_fields::{field, field_at, unstable_option_fields};
-use crate::publication::{DoorNode, WriteStatements};
+use crate::publication::WriteStatements;
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
     Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_ERR_TRANSPORT_TX_FAILED,
@@ -4581,18 +4581,21 @@ pub unsafe extern "C" fn z_declare_publisher(
     )
 }
 
-/// The publisher door's row.
-static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
+/// The publisher door's row, its upstream door's and its `zext` door's.
+pub(crate) static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_publisher_t>(),
     declare: crate::door::Declare::Written(declare_publisher_into),
     background: false,
 };
 
-/// The publisher's kind of the declaration body: the options' moved encoding taken first, then the
-/// publisher declared ([`PlainPublisher::declare_on`]) on the set of links its door admitted,
-/// which its write filter keeps, the filter's row all there is of it, and its handle written whole
-/// into `out`; refused, by that admission or the declaration, nothing is declared or written.
+/// The publisher's kind of the declaration body, on what its door stated beside its options
+/// (nothing from `z_declare_publisher`; `zext_declare_publisher`'s set of links and the one node
+/// every put and delete of the publisher is addressed to): the options' moved encoding taken
+/// first, then the set's and the node's admissions, then the publisher declared
+/// ([`PlainPublisher::declare_on`]), whose filter's row is all there is of it and keeps the set
+/// and the node, and its handle written whole into `out`; refused, by an admission or the
+/// declaration, nothing is declared or written.
 ///
 /// # Safety
 /// As [`crate::door::declare`]'s, for publisher options; `out` is a writable publisher block.
@@ -4602,72 +4605,13 @@ unsafe fn declare_publisher_into(
     _callback: *mut c_void,
     options: *const c_void,
     out: *mut c_void,
-    links: DoorLinks,
-) -> Result<(), ZResult> {
-    // SAFETY: the caller's.
-    unsafe { declare_publisher_with(zs, keyexpr, options, out, links, DoorNode::NONE) }
-}
-
-/// [`z_declare_publisher`] with what `zext_declare_publisher` states beside its options: every
-/// put and delete of the publisher limited to the set of links `links` and addressed to the node
-/// `node` its door admitted, which the publisher's write filter keeps, or refused with the code
-/// that admission answered once the options' moved encoding is taken: `publisher` left null and
-/// nothing declared.
-///
-/// # Safety
-/// As [`z_declare_publisher`]'s.
-#[cfg(any(feature = "publication-options", feature = "switch-doors"))]
-pub(crate) unsafe fn declare_publisher_ext(
-    zs: *const z_loaned_session_t,
-    publisher: *mut z_owned_publisher_t,
-    keyexpr: *const z_loaned_keyexpr_t,
-    options: *const z_publisher_options_t,
-    links: DoorLinks,
-    node: DoorNode,
-) -> ZResult {
-    if publisher.is_null() {
-        return Z_ERR_NULL;
-    }
-    // SAFETY: the caller's: `publisher` is a writable owned block, nulled as every declaring door
-    // nulls its block before it declares.
-    unsafe {
-        core::ptr::write_bytes(
-            publisher.cast::<u8>(),
-            0,
-            core::mem::size_of::<z_owned_publisher_t>(),
-        );
-    }
-    // SAFETY: the caller's.
-    match unsafe {
-        declare_publisher_with(zs, keyexpr, options.cast(), publisher.cast(), links, node)
-    } {
-        Ok(()) => Z_OK,
-        Err(code) => code,
-    }
-}
-
-/// The publisher's declaration on the set of links `links` (`DoorLinks::NONE` for none),
-/// addressed to the node `node` names (`DoorNode::NONE` for every node): the options' moved
-/// encoding taken first, then the set's and the node's admissions, then the publisher declared
-/// ([`PlainPublisher::declare_on`]), whose filter's row is all there is of it and keeps the set
-/// and the node, and its handle written whole into `out`; refused, nothing is declared or
-/// written.
-///
-/// # Safety
-/// As [`crate::door::declare`]'s, for publisher options; `out` is a writable publisher block.
-unsafe fn declare_publisher_with(
-    zs: *const z_loaned_session_t,
-    keyexpr: *const z_loaned_keyexpr_t,
-    options: *const c_void,
-    out: *mut c_void,
-    links: DoorLinks,
-    node: DoorNode,
+    stated: crate::door::Stated,
 ) -> Result<(), ZResult> {
     // First, before any refusal: the moved encoding, which a refusal then lets go of.
     // SAFETY: the caller's: `options` is null or valid publisher options.
     let declared = unsafe { PublisherQos::declared_by(options.cast()) };
-    let links = links.admitted()?;
-    let node = node.admitted()?;
+    let links = stated.links.admitted()?;
+    let node = stated.node.admitted()?;
     let declared = match node {
         Some(_) => declared.addressed()?,
         None => declared,

@@ -56,7 +56,7 @@ use crate::get::{z_moved_closure_reply_t, GetFacts, GetFrom, GetShape, GetSource
 use crate::get::{z_query_consolidation_t, z_query_target_t};
 use crate::keyexpr::declared_of;
 use crate::matching::{
-    declare_on_filter, z_matching_status_t, z_moved_closure_matching_status_t,
+    declare_on_filter, status_on_filter, z_matching_status_t, z_moved_closure_matching_status_t,
     z_owned_matching_listener_t,
 };
 use crate::option_defaults::{write_defaults, Defaults};
@@ -457,13 +457,14 @@ unsafe fn declare_querier_into(
     _callback: *mut c_void,
     options: *const c_void,
     out: *mut c_void,
-    links: crate::door_links::DoorLinks,
+    stated: crate::door::Stated,
 ) -> Result<(), ZResult> {
     let options = options.cast::<z_querier_options_t>();
     // SAFETY: the caller's: `options` is null or valid querier options, whose moved encoding is
     // taken once, here.
     let encoding = unsafe { querier_encoding(options) };
-    let links = links.admitted()?;
+    // No door of a querier states a node.
+    let links = stated.links.admitted()?;
     // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
     let (handle, ke) = unsafe {
         crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Declare)
@@ -633,16 +634,7 @@ pub unsafe extern "C" fn z_querier_get_matching_status(
     querier: *const z_loaned_querier_t,
     matching_status: *mut z_matching_status_t,
 ) -> ZResult {
-    guarded(|| {
-        if matching_status.is_null() {
-            return Z_ERR_NULL;
-        }
-        let Some(filter) = querier_filter(querier) else {
-            return Z_ERR_NULL;
-        };
-        (*matching_status).matching = filter.matches();
-        Z_OK
-    })
+    guarded(|| status_on_filter(querier_filter(querier), matching_status))
 }
 
 /// Declare a querier matching listener, handing back a handle (pico

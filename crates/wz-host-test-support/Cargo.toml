@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The test fixtures of the host that name no engine: port pickers and TLS
+# certificates. A test build of the cooperative engine takes them from here
+# rather than through wz-runtime-tokio-test-support, whose name and default
+# features belong to the tokio engine; that crate re-exports this one.
+
+[package]
+name = "wz-host-test-support"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Test-only port pickers and TLS certificates of the host, naming no engine."
+publish = false
+
+[lib]
+name = "wz_host_test_support"
+path = "src/lib.rs"
+
+[dependencies]
+# `refusing_port` binds a TCP socket WITHOUT listening on it, which std cannot
+# express (`TcpListener::bind` always listens); `all` for `set_reuse_port`, so
+# `RefusingPort::listen` can share the number the guard holds.
+socket2 = { version = "0.6", features = ["all"] }
+# The self-signed certificates and the loopback rustls configs, behind
+# `tls-fixtures` so only a TLS test pulls rcgen and rustls. rustls is named
+# directly with the provider and protocol features the TLS tests read.
+rcgen = { version = "0.13", optional = true }
+rustls = { version = "0.23", default-features = false, features = [
+    "ring",
+    "std",
+    "tls12",
+    "logging",
+], optional = true }
+
+# `free_port` claims each number it hands out with an `flock`, so two processes
+# drawing from the same range never hand one number to both; unix only, as
+# `flock` is.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[features]
+# The certificate and rustls config fixtures of the TLS tests.
+tls-fixtures = ["dep:rcgen", "dep:rustls"]
+
+[lints]
+workspace = true

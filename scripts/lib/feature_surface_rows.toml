@@ -33,6 +33,10 @@
 # `zenoh_family`, behind `any(api-compat-rust, zenoh-engine-coop)`, a compound.
 "axis_reachable wz zenoh-engine-coop" = ""
 
+# `zenoh-ext-advanced` joins with its OFF_AXIS row: its one site is the `zenoh_ext` member of
+# `zenoh_family`, behind `any(api-compat-rust, zenoh-ext-advanced)`, a compound.
+"axis_reachable wz zenoh-ext-advanced" = ""
+
 # `wz-ap-demo-app` joins with its OFF_AXIS row: `session` gates a crate-root `pub mod`, the
 # simple shape this axis names.
 "axis_reachable wz-ap-demo-app" = ""
@@ -42,6 +46,8 @@
 # `proto-text` gates three crate-root `pub mod`s under a simple cfg, the shape the derivation
 # probes, so the row is excused only while the axis could take it for free.
 "axis_reachable wz-app-schema proto-text" = ""
+"axis_reachable wz-host-sync" = ""
+"axis_reachable wz-host-sync std" = ""
 "axis_reachable wz-link-cause" = ""
 
 # `std` gates one site, `LinkCause::of_io_error`, a method inside `impl LinkCause`: nested,
@@ -96,6 +102,7 @@
 "axis_reachable wz-router-core router-multicast-faces" = ""
 "axis_reachable wz-router-core routing-accept" = ""
 "axis_reachable wz-router-core routing-interceptor-hotreload" = ""
+"axis_reachable wz-router-core routing-interest-pending-gc" = ""
 "axis_reachable wz-router-core routing-namespace" = ""
 
 # `routing-peer`, `routing-regions`, `gossip`, `interceptors` and `interceptor-rules` gate
@@ -112,6 +119,7 @@
 "axis_reachable wz-router-core routing-regions" = ""
 "axis_reachable wz-router-core routing-token-tables" = ""
 "axis_reachable wz-router-core session-extauth" = ""
+"axis_reachable wz-router-core shared-key-ids" = ""
 "axis_reachable wz-router-core std" = ""
 "axis_reachable wz-router-core transport-fragmentation" = ""
 "axis_reachable wz-router-core transport-shm" = ""
@@ -248,6 +256,14 @@
 "axis_reachable wz-session-mcu transport-batching" = ""
 "axis_reachable wz-session-mcu transport-multicast" = ""
 "axis_reachable wz-session-mcu transport-stats" = ""
+
+# `wz-storage-host` joins with its OFF_AXIS row: each feature gates one crate-root `pub mod` under a
+# simple cfg, the shape the axis's derivation names, so the axis could take the row as it stands.
+"axis_reachable wz-storage-host" = ""
+"axis_reachable wz-storage-host plugins" = ""
+"axis_reachable wz-storage-host storage-aligner" = ""
+"axis_reachable wz-storage-host storage-mgr-garbage-collection" = ""
+"axis_reachable wz-storage-host storage-replication" = ""
 "off_axis wz" = "the facade: each of these re-exports a whole runtime or platform subtree, so one probe per feature is a probe of somebody else's public surface and belongs to that crate's row instead"
 "off_axis wz api-compat-c" = ""
 "off_axis wz api-compat-pico" = ""
@@ -275,6 +291,10 @@
 # cooperative engine: the subtree is `zenoh`'s, whose row is where it is probed.
 "off_axis wz zenoh-engine-coop" = ""
 
+# `zenoh-ext-advanced` adds zenoh-ext to `zenoh_family` on the cooperative engine: the subtree
+# is the `zenoh-ext` crate's own, its items upstream's.
+"off_axis wz zenoh-ext-advanced" = ""
+
 # The demo's application machine on a zenoh session: `session` gates `pub mod session`
 # (`attach`, `Attached`), the subscribers that hand each sample to the machine.
 "off_axis wz-ap-demo-app" = "the demo's application crate, consumed by the demo binary alone: `session` gates the module that rides the machine on a session of the `zenoh` crate, whose own row is where the session's surface is probed, and `tests/switchboard_on_session.rs`, a leg of the non-default tests gate, runs it"
@@ -291,12 +311,30 @@
 "off_axis wz-auth pubkey" = ""
 "off_axis wz-capi-c" = "a C ABI crate: its public contract is the SYMBOL SET a C program links against, not a Rust path a consumer names, and that contract is already measured against upstream's own library on all four ABI arms. Held to `ABI_CONTRACT` below rather than to this sentence"
 
+# `advanced` gates `pub mod advanced`, zenoh-c's own `ze_advanced_*` doors and the advanced
+# publisher's matching doors; off by default, as zenoh-c's own default build has its advanced plane
+# off.
+"off_axis wz-capi-c advanced" = ""
+
 # The four instruments of the observation plane gate `pub mod clock_source`, `event_log`,
 # `supervision` and `snapshot`, whose public items are wz's own `wz_capi_c_*` doors, each
 # `#[no_mangle] extern "C"`, and the types and constants they take, all declared in
 # `wz_capi_c.h`. Off by default as the reference build is; upstream has no name for them.
 "off_axis wz-capi-c clock-source" = ""
+
+# `config-verdict` gates `pub mod config_verdict`, `pub mod config_verdict_rows`, `pub mod
+# acl_verdict` and `wz_capi_c_config_device_requires`, wz's own config verdict doors declared in
+# `wz_capi_c.h`; off by default, as zenoh-c has no such doors.
+"off_axis wz-capi-c config-verdict" = ""
+
+# `e2e-sender` gates `pub mod e2e_sender`, wz's own `wz_capi_c_e2e_sender_*` doors declared in
+# `wz_capi_c.h`; off by default, as zenoh-c has no such doors.
+"off_axis wz-capi-c e2e-sender" = ""
 "off_axis wz-capi-c event-ring" = ""
+
+# `group` gates `pub mod group`, the `wz_capi_c_group_*` and `wz_capi_c_member_*` doors declared in
+# `wz_capi_c.h`; off by default, as zenoh-c has no group surface.
+"off_axis wz-capi-c group" = ""
 
 # `identity-make` the same: it gates `pub mod identity`, whose public items are the door
 # `wz_capi_c_identity_make` and the struct it fills, declared in `wz_capi_c.h`; off by
@@ -335,6 +373,7 @@
 "off_axis wz-capi-coop app-transport" = "`app-transport` gates the `app_link` re-export of the runtime's links over a transport the program supplies, which the pico ABI's `app_transport_doors` opens a session over"
 "off_axis wz-capi-coop auth-pubkey" = "`auth-pubkey` gates `SessionPubKey`, the public-key authentication `CoopConfig::pubkey` runs on each link (an empty enum of the same name without it), which the crate's own `tests::rsa_identity` runs between two sessions of the simulated world"
 "off_axis wz-capi-coop auth-usrpwd" = "`auth-usrpwd` gates `SessionUsrPwd`, the user-password authentication `CoopConfig::usrpwd` runs on each link (an empty enum of the same name without it), which the crate's own `tests::user_password` runs between two sessions of the simulated world"
+"off_axis wz-capi-coop driven-reader" = "`driven-reader` gates `CoopEngine::arm_driven_reader`, `driven_turn` and `end_driven_reader` and the engine's `wz_capi_port::DrivenSession`, the session's read made turn by turn by a driver of the program's executor in place of a read task, which the crate's own `tests::driven_host` runs over loopback and the zenoh-compatible Rust API's cooperative session on a POSIX host is read by"
 "off_axis wz-capi-coop gossip" = "`gossip` gates `GossipAsk`, the policy the session gossips under, which the pico ABI's open resolves from the config's document and hands the engine, and which the crate's own `tests::gossip` and the pico ABI's `coop_gossip_mesh` run between peers that each dial a third"
 "off_axis wz-capi-coop group" = ""
 "off_axis wz-capi-coop group-host" = "`group-host` gates `host_group::HostGroups`, the groups a session joins on the host's own sockets, which `host_group`'s unit tests run and Layer M runs over a real group"
@@ -373,6 +412,8 @@
 "off_axis wz-capi-coop udp-listen" = "`udp-listen` gates `PlanShape::over_udp` and `group` gates `PlanShape::joining`, the shapes of a session that listens on `udp/` and of a group's member, by which the pico ABI's `udp-listen` and `multicast-transport` builds lay out the regions of those sessions when they are compiled (`session::preset_shapes`), and which the crate's own `tests::arena` holds to the shape of the config each stands for (`a_listeners_shape_is_the_shape_of_its_config`, `a_group_members_shape_is_the_shape_of_its_config`)"
 "off_axis wz-capi-coop unixpipe-host" = "`unixpipe-host` gates `host_unixpipe`'s `PipeStream`, `PipePlace`, `WithUnixpipe` and `with_unixpipe`, the `unixpipe/` links every ABI composes over the host's named FIFOs, which the crate's own `tests::host_unixpipe` runs between a listener and two clients"
 "off_axis wz-capi-core" = "the ABI-neutral session model: a workspace-internal rlib whose only consumers are the two C ABI crates, and the one of them that turns the shared-memory feature on does it from its own shared-memory arm (`wz-capi-c`'s `zenoh-c-shared-memory`). What a C program can reach is that crate's symbol set, graded against upstream's own library, and the gated methods are exercised by that arm's legs against upstream's own subscriber"
+"off_axis wz-capi-core advanced" = "`advanced` gates `pub mod column` and the ticker the advanced plane's periodic jobs run on (`faces`'s `start_ticker` and `stop_ticker`), which the zenoh-c ABI's advanced doors reach and its leg with `advanced` tests"
+"off_axis wz-capi-core group" = "`group` gates `pub mod group` and `faces`'s `join_group` and `leave_group`, which the zenoh-c ABI's group doors reach and its leg with `group` tests"
 "off_axis wz-capi-core resource-snapshot" = "`resource-snapshot` gates the accessor `SharedSession::message_reading`, the node's received-message count, which the pico crate's `snapshot_doors` test reads through the doors"
 "off_axis wz-capi-core shared-key-ids" = "`shared-key-ids` gates `faces::KeyIdPlan`, the key ids and each face's key-wire form the registry hands its face sessions, and `SharedSession::names_keys_by_link`, which the pico crate's `key_ids` test drives through the doors in its tokio build"
 "off_axis wz-capi-core transport-shm" = ""
@@ -414,12 +455,21 @@
 # where `transmit-hold` is the engine's hold behind it and gates no item of this crate.
 "off_axis wz-capi-pico admin-space" = ""
 
+# `advanced` gates `pub mod advanced` and `pub mod history_storage`, zenoh-pico's own advanced
+# publication and subscription doors (`ze_advanced_*`), and the `ze_advanced_*_id` and `_keyexpr`
+# doors of `session`; off by default, as zenoh-pico's own default build has them off.
+"off_axis wz-capi-pico advanced" = ""
+
 # `app-transport` gates `pub mod app_transport`, whose public items are wz's own doors
 # `zext_transport_new`, `_received`, `_event`, `_accepted`, `_loan`, `_move`, `_drop`,
 # `zext_config_set_transport` and the two `zext_internal_transport_*` doors, and the types
 # and constants they take, declared in `zext.h`; off by default, as upstream has no such
 # doors.
 "off_axis wz-capi-pico app-transport" = ""
+
+# `callbacks-refused` gates wz's own door `zext_callbacks_get_refused`, declared in `zext.h`; off by
+# default, as upstream has no such door.
+"off_axis wz-capi-pico callbacks-refused" = ""
 
 # `capability-query` gates `pub mod capability`, whose public item is wz's own door
 # `zext_capability_present`, declared in `zext.h`; off by default, as upstream has no such
@@ -436,7 +486,28 @@
 # (its two siblings are in every build), declared in `zext.h`; off by default, as
 # zenoh-pico reads no document and the door links a JSON5 reader.
 "off_axis wz-capi-pico config-document" = ""
+
+# `config-drive` gates wz's own door `zext_config_set_drive`, declared in `zext.h`; off by default,
+# as upstream has no such door.
+"off_axis wz-capi-pico config-drive" = ""
+
+# `config-policy` gates wz's own doors `zext_config_set_policy` and `zext_config_set_profile`,
+# declared in `zext.h`; off by default, as upstream has no such doors.
+"off_axis wz-capi-pico config-policy" = ""
+
+# `conformance-digest` gates `pub mod conformance`, whose public item is wz's own door
+# `zext_conformance_digest`, declared in `zext.h`; off by default, as upstream has no such door.
+"off_axis wz-capi-pico conformance-digest" = ""
+
+# `connectivity` gates `pub mod connectivity`, zenoh-pico's own connectivity doors, which its
+# default build has off with the unstable API they need.
+"off_axis wz-capi-pico connectivity" = ""
 "off_axis wz-capi-pico declarations-synced-event" = ""
+
+# `device-requires` gates `pub mod device_requires`, whose public item is wz's own door
+# `zext_config_get_device_requires`, what an open asks of the operating system, declared in
+# `zext.h`; off by default, as upstream has no such door.
+"off_axis wz-capi-pico device-requires" = ""
 "off_axis wz-capi-pico e2e-receiver" = ""
 
 # `e2e-sender` gates `pub mod e2e_sender` and `e2e-receiver` gates `pub mod e2e_receiver`,
@@ -464,6 +535,11 @@
 # `zext_event_get_dropped`, declared in `zext.h`, off by default as `clock-source` is.
 "off_axis wz-capi-pico event-ring" = ""
 "off_axis wz-capi-pico get-options" = ""
+
+# `get-to-peer` gates the end of a get and its options of `pub mod get_end` (`zext_get`,
+# `zext_get_options_default`, `zext_get_end_t`, `zext_get_end_fn`, `zext_get_options_t`), declared
+# in `zext.h`; off by default, as upstream has no such doors.
+"off_axis wz-capi-pico get-to-peer" = ""
 
 # `instance-key` gates `pub mod instance_key`, whose public items are wz's own doors
 # `zext_instance_keyer_from_descriptor_set`, `_get_instances`, `_index`, `_flush`,
@@ -544,6 +620,11 @@
 "off_axis wz-capi-pico publish-retry" = ""
 "off_axis wz-capi-pico publisher-settings" = ""
 
+# `redeclare` gates `pub mod redeclare`, wz's own doors `zext_subscriber_redeclare`,
+# `zext_queryable_redeclare`, `zext_liveliness_token_redeclare` and `zext_session_redeclare`,
+# declared in `zext.h`; off by default, as upstream has no such doors.
+"off_axis wz-capi-pico redeclare" = ""
+
 # `remote-declaration-watch` and `declarations-synced-event` each gate `pub mod
 # decl_watch` (either one is enough), whose public items are wz's own doors
 # `zext_declare_declaration_listener` and `zext_undeclare_declaration_listener`, the event
@@ -582,6 +663,11 @@
 # `zext_session_get_memory` and `zext_session_get_memory_row` and the two structs they
 # write, declared in `zext.h`; off by default, as upstream has no such doors.
 "off_axis wz-capi-pico session-memory" = ""
+
+# `session-step` gates `pub mod session_step` and `pub mod session_task`, wz's own doors that step a
+# session from the program's loop (`zext_session_step` among them), declared in `zext.h`; off by
+# default, as upstream has no such doors.
+"off_axis wz-capi-pico session-step" = ""
 
 # `shared-key-ids` gates the doors `zext_config_set_key_ids` and
 # `zext_config_set_key_wire_form` of `pub mod key_ids`, declared in `zext.h`; off by
@@ -633,6 +719,12 @@
 "off_axis wz-capi-pico transfer-receiver" = ""
 "off_axis wz-capi-pico transfer-sender" = ""
 
+# `unstable-api` gates zenoh-pico's own unstable doors (`pub mod cancellation`, `pub mod
+# header_internals`, the entity ids, a sample's source info and reliability, a reply's replier id,
+# the contiguous view of bytes and the connect and listen keys of a config); off by default, as
+# zenoh-pico's own default build has its unstable API off.
+"off_axis wz-capi-pico unstable-api" = ""
+
 # The second form of the pico C ABI (docs/capi-pico-additional-library.md): the doors of the
 # additional capabilities compiled again, by `#[path]`, from `wz-capi-pico`'s own door files
 # into a library of their own over the core library. Each feature here is `wz-capi-pico`'s of
@@ -661,6 +753,7 @@
 "off_axis wz-capi-pico-ext time-base" = ""
 "off_axis wz-capi-pico-ext transfer-receiver" = ""
 "off_axis wz-capi-pico-ext transfer-sender" = ""
+"off_axis wz-capi-pico-ext unstable-api" = ""
 "off_axis wz-capi-port" = "the port between a wz C ABI and its engine: a workspace-internal rlib with no path a C program names. `shared-key-ids` gates `wire_on_link` and `interest_on_link`, a key and an Interest's key as one link's key-wire form names them, which both engines call for each link, this crate's `link_form_tests` run and the cooperative engine's `shared_key_ids` tests run"
 "off_axis wz-capi-port column-sides" = ""
 "off_axis wz-capi-port key-anchors" = ""
@@ -674,7 +767,7 @@
 "off_axis wz-codecs-test-support codec-request" = ""
 "off_axis wz-codecs-test-support codec-response" = ""
 "off_axis wz-codecs-test-support codec-response-final" = ""
-"off_axis wz-ext-pubsub" = "the rules of the advanced publisher and subscriber that no runtime owns, reached through the tokio runtime's re-exports at the paths it has always had and by the cooperative engine; it is not a surface the analyzer's diagnostic axis probes, and the features that gate a public item are run by this crate's own tests: `transport-shm` (a cached sample may hold a buffer of shared memory; the chunk the publisher puts, the tokio runtime's feature of that name forwarded), `advanced-publisher` (the publisher's composite and its plane, which the tokio runtime's `ext-pubsub-advanced-publisher` turns on), `ext-pubsub-sample-miss-detection` (the options a heartbeat beacon is sent with, forwarded the same way) and the subscriber's three, `advanced-subscriber` (its options and its ordering machine), `advanced-recovery` (the gap-recovery half) and `advanced-history` (the startup and late-publisher history), which the tokio runtime's `ext-pubsub-advanced-subscriber`, `-recovery` and `-history` turn on, `advanced-retention` (the sweep of the sources that went away, which the tokio runtime's `-recovery` turns on and the pico ABI's `advanced-source-retention`), `engine-host` (the subscriber hosted on an engine's port, which the cooperative engine's C ABI turns on), and `callback-outlet` (the subscriber's machine handing its samples and holes to callbacks it holds itself, which the tokio runtime's subscriber turns on and every test build of this crate keeps), and `group-events` (zenoh-ext's group membership, `group`, whose `group-membership` adds the union and the host over the engine's port inside it, which the tokio runtime's `ext-pubsub-group-membership` and the C ABI's `group` turn on). `host-sync` is the one this crate's tests do not turn on: its one public item is `advanced_cache`, the module `std` gates, behind a cfg of either, and what it changes is the lock beneath it, the host's own calls in place of `std`'s, for the C library's `os-host` form, which selects it where `advanced` builds the plane; the note rustc gives for a compound cfg names no feature, so the axis has nothing of it to probe"
+"off_axis wz-ext-pubsub" = "the rules of the advanced publisher and subscriber that no runtime owns, reached through the tokio runtime's re-exports at the paths it has always had and by the cooperative engine; it is not a surface the analyzer's diagnostic axis probes, and the features that gate a public item are run by this crate's own tests: `transport-shm` (a cached sample may hold a buffer of shared memory; the chunk the publisher puts, the tokio runtime's feature of that name forwarded), `advanced-publisher` (the publisher's composite and its plane, which the tokio runtime's `ext-pubsub-advanced-publisher` turns on), `ext-pubsub-sample-miss-detection` (the options a heartbeat beacon is sent with, forwarded the same way) and the subscriber's three, `advanced-subscriber` (its options and its ordering machine), `advanced-recovery` (the gap-recovery half) and `advanced-history` (the startup and late-publisher history), which the tokio runtime's `ext-pubsub-advanced-subscriber`, `-recovery` and `-history` turn on, `advanced-retention` (the sweep of the sources that went away, which the tokio runtime's `-recovery` turns on and the pico ABI's `advanced-source-retention`), `engine-host` (the subscriber hosted on an engine's port, which the cooperative engine's C ABI turns on), `publisher-host` (the publisher's `@adv` entities hosted on an engine's port, which the zenoh-c ABI's `advanced` and `zenoh-ext`'s `unstable` turn on), and `callback-outlet` (the subscriber's machine handing its samples and holes to callbacks it holds itself, which the tokio runtime's subscriber turns on and every test build of this crate keeps), and `group-events` (zenoh-ext's group membership, `group`, whose `group-membership` adds the union and the host over the engine's port inside it, which the tokio runtime's `ext-pubsub-group-membership` and the C ABI's `group` turn on). `host-sync` is the one this crate's tests do not turn on: its one public item is `advanced_cache`, the module `std` gates, behind a cfg of either, and what it changes is the lock beneath it, the host's own calls in place of `std`'s, for the C library's `os-host` form, which selects it where `advanced` builds the plane; the note rustc gives for a compound cfg names no feature, so the axis has nothing of it to probe"
 "off_axis wz-ext-pubsub advanced-history" = ""
 "off_axis wz-ext-pubsub advanced-publisher" = ""
 "off_axis wz-ext-pubsub advanced-recovery" = ""
@@ -686,9 +779,14 @@
 "off_axis wz-ext-pubsub group-events" = ""
 "off_axis wz-ext-pubsub group-membership" = ""
 "off_axis wz-ext-pubsub host-sync" = ""
+"off_axis wz-ext-pubsub publisher-host" = ""
 "off_axis wz-ext-pubsub transport-shm" = ""
 "off_axis wz-host-net" = "the host's network facts and the multicast sockets built from them, reached through the tokio runtime's `link-interfaces` and `locator-iface` (which forward here) and by the cooperative host; it is not a surface the analyzer's diagnostic axis probes, and its one feature, `locator-iface`, is run by this crate's own tests on the host's interface table"
 "off_axis wz-host-net locator-iface" = ""
+"off_axis wz-host-sync" = "the host's locks, condition variables and threads every engine and C ABI of this workspace takes, a workspace-internal rlib: `std` swaps the typed forms (`Mutex`, `Condvar`, `RwLock`, re-exported at the crate root either way) for `std`'s where those lie in their own bytes, their methods inside `std_lock`, behind a compound of `std` and those hosts. Held to `AXIS_REACHABLE` below rather than to this sentence"
+"off_axis wz-host-sync std" = ""
+"off_axis wz-host-test-support" = "a test-support crate: `publish = false`, and the libraries consuming it outside a `dev-dependency` are `wz-runtime-tokio-test-support`, which re-exports it, and that crate's own library consumers, each consumed only by packages with no library target, so no library a Rust consumer could name reaches its gated paths. Held to `TEST_ONLY_REACH` below"
+"off_axis wz-host-test-support tls-fixtures" = ""
 "off_axis wz-link-cause" = "why a link went, read by the engines: its one non-default feature gates the reading of a `std::io::Error` (`LinkCause::of_io_error`), a method a runtime with `std` reads its sockets' failures through; a program meets the kinds through the C ABI's `zext_link_cause_t`, never by this path. Held to `AXIS_REACHABLE` below rather than to this sentence"
 "off_axis wz-link-cause std" = ""
 "off_axis wz-link-lwip" = "an MCU link crate whose consumers are the deploy probes, not an external caller reaching for a path"
@@ -754,7 +852,7 @@
 "off_axis wz-platform os-sys" = ""
 "off_axis wz-rest" = "the REST bridge: the facade re-exports the whole crate as `wz::rest` and is its ONLY workspace consumer, so the path a Rust caller names into this gated surface is the facade's. Held to `FACADE_ONLY` below rather than to this sentence"
 "off_axis wz-rest adminspace-plugins-handlers" = ""
-"off_axis wz-router-core" = "the router's tables, lifted out of the tokio engine: `routing-peer` gates every table module at the crate root, which a consumer meets at the paths they had in `wz-runtime-tokio`, re-exported there behind that crate's own `routing-peer`, and `gossip` the crate-root `pub mod gossip`, the sans-I/O gossip core and policy the tokio engine's `gossip_plane` re-exports behind its `routing-gossip`. `interceptors` gates the crate-root `pub mod interceptor` and `interceptor-rules` the crate-root `pub mod interceptor_rules`, which the tokio engine's `interceptor` and the open plan's `interceptor_rules` re-export; the five `access-*` features each gate their enforcer and rule modules inside those two, as the tokio engine's features of the same names forward here. `routing-regions` gates the crate-root `pub mod routing_region`, the regions and hats every routing node builds, which the tokio engine re-exports behind its `routing-accept`, and `route-instruments` the route memo's instruments inside `route_cache`, which the tokio engine's tests turn on. `transport-shm` gates the crate-root `pub mod shm_relay`, the router's relay of shared-memory chunks, which the tokio engine re-exports behind its `transport-shm`, and `session-extauth` the `SessionAuth` inside `session_auth`, which the tokio engine's accept loop re-exports behind its `session-extauth`. `transport-stats` gates the form of `linkstate_routes::charge_interceptor_drop` that also counts the drop on the face's statistics, at the path its twin without the feature has, which the tokio engine re-exports behind its `transport-stats`. `router` gates the crate-root `pub mod router_forward`, the router itself, which the tokio engine re-exports at the path it had there behind its `routing-router-hat`, and the engine's features of the same names forward the rest of that module's gated items here. `std` gates the crate-root `pub mod host_router` behind `all(std, routing-peer)`, the host's locks, wake and dial queue as a router's engine, which a host engine (the cooperative one's `router`) runs the router over. Held to `AXIS_REACHABLE` below rather than to this sentence"
+"off_axis wz-router-core" = "the router's tables, lifted out of the tokio engine: `routing-peer` gates every table module at the crate root, which a consumer meets at the paths they had in `wz-runtime-tokio`, re-exported there behind that crate's own `routing-peer`, and `gossip` the crate-root `pub mod gossip`, the sans-I/O gossip core and policy the tokio engine's `gossip_plane` re-exports behind its `routing-gossip`. `interceptors` gates the crate-root `pub mod interceptor` and `interceptor-rules` the crate-root `pub mod interceptor_rules`, which the tokio engine's `interceptor` and the open plan's `interceptor_rules` re-export; the five `access-*` features each gate their enforcer and rule modules inside those two, as the tokio engine's features of the same names forward here. `routing-regions` gates the crate-root `pub mod routing_region`, the regions and hats every routing node builds, which the tokio engine re-exports behind its `routing-accept`, and `route-instruments` the route memo's instruments inside `route_cache`, which the tokio engine's tests turn on. `transport-shm` gates the crate-root `pub mod shm_relay`, the router's relay of shared-memory chunks, which the tokio engine re-exports behind its `transport-shm`, and `session-extauth` the `SessionAuth` inside `session_auth`, which the tokio engine's accept loop re-exports behind its `session-extauth`. `transport-stats` gates the form of `linkstate_routes::charge_interceptor_drop` that also counts the drop on the face's statistics, at the path its twin without the feature has, which the tokio engine re-exports behind its `transport-stats`. `router` gates the crate-root `pub mod router_forward`, the router itself, which the tokio engine re-exports at the path it had there behind its `routing-router-hat`, and the engine's features of the same names forward the rest of that module's gated items here. `std` gates the crate-root `pub mod host_router` behind `all(std, routing-peer)`, the host's locks, wake and dial queue as a router's engine, which a host engine (the cooperative one's `router`) runs the router over. `routing-interest-pending-gc` gates the module of the router's broker of interests, whose methods `FaceRouter::set_interest_timeout`, `pending_interests_len` and `pending_interests_timed_out` the public router carries, nested, which the tokio engine's feature of the same name forwards here. Held to `AXIS_REACHABLE` below rather than to this sentence"
 "off_axis wz-router-core access-acl" = ""
 "off_axis wz-router-core access-acl-multicast" = ""
 "off_axis wz-router-core access-downsampling" = ""
@@ -775,11 +873,13 @@
 "off_axis wz-router-core router-multicast-faces" = ""
 "off_axis wz-router-core routing-accept" = ""
 "off_axis wz-router-core routing-interceptor-hotreload" = ""
+"off_axis wz-router-core routing-interest-pending-gc" = ""
 "off_axis wz-router-core routing-namespace" = ""
 "off_axis wz-router-core routing-peer" = ""
 "off_axis wz-router-core routing-regions" = ""
 "off_axis wz-router-core routing-token-tables" = ""
 "off_axis wz-router-core session-extauth" = ""
+"off_axis wz-router-core shared-key-ids" = ""
 "off_axis wz-router-core std" = ""
 "off_axis wz-router-core transport-fragmentation" = ""
 "off_axis wz-router-core transport-shm" = ""
@@ -956,7 +1056,6 @@
 # here.
 "off_axis wz-runtime-tokio-test-support" = "a test-support crate: `publish = false`, and the one workspace library consuming it outside a `dev-dependency` (`wz-e2e-harness`) is itself consumed only by packages with no library target, so no library a Rust consumer could name reaches its gated paths. NOT \"same reason as the other one\", which is what this row used to say and which the graph refuted. Held to `TEST_ONLY_REACH` below"
 "off_axis wz-runtime-tokio-test-support multicast" = ""
-"off_axis wz-runtime-tokio-test-support tls-fixtures" = ""
 
 # Fixed-memory step S9c -- the Zephyr runtime profile's one feature that gates a
 # public item: `session-slot` takes `pub mod links` (`ZephyrLinks`, the heap
@@ -1133,6 +1232,11 @@
 "off_axis wz-session-mcu transport-stats" = ""
 "off_axis wz-shm-host" = "the shared memory of the process as a session engine on a host sends and reads it, a crate built on the session core's `extshm` seams that both engines, the zenoh-c ABI and the top crate link; not a surface the analyzer's diagnostic axis probes. `session-extshm` gates the establishment's auth segment and the handoff counters its links lease, which the core's handshake of the same name reads"
 "off_axis wz-shm-host session-extshm" = ""
+"off_axis wz-storage-host" = "the storage hosted on a session of the Rust API, a host crate no facade re-exports: a program names it, and the features it runs, itself. Each feature gates one crate-root `pub mod`: a storage feature the driver of the wz-storage feature of its name (`garbage_collector`, `replication`, `aligner`), which this crate's own tests run"
+"off_axis wz-storage-host plugins" = "`plugins` gates `plugin`, the storage manager started as a plugin of the node a program's session runs on (`StorageManagerPlugin`, `StepError`), which the program starts itself and this crate's `plugin` tests run on a leg of the non-default tests gate"
+"off_axis wz-storage-host storage-aligner" = ""
+"off_axis wz-storage-host storage-mgr-garbage-collection" = ""
+"off_axis wz-storage-host storage-replication" = ""
 "off_axis wz-tls-mbedtls" = "the secure channel over Mbed TLS that the cooperative engine's `tls/` link runs (its consumers are `wz-capi-coop`, whose `tls-mbedtls` turns both features on, and the deploy images); it is not a surface the analyzer's diagnostic axis probes. The one public item the two gate together is `channel::HOST_KEY_SLOTS`, the number of keys the host build's key store holds (`host-lock` selects the host configuration, `vendored` builds it), which this crate's own tests hold to the library's store (`tests.rs` and `tests/key_store_exhaustion.rs`). `session-slot` (with `alloc`) selects the slot form of the cooperative engine's task, and what it gates off, `CountedTlsListener` and `TlsDial::listen_counted`, is the heap form's accept counting that the cooperative engine's listener calls, run by its `stream` tests. `es256` gates `es256::PsaEs256` and `random_echo`, the ES256 verifier and the echo of a sealed lifecycle command over PSA (decision D17), which a fixed node's verbs verify with and the crate's `es256` tests hold to a signature `ring` made"
 "off_axis wz-tls-mbedtls es256" = ""
 "off_axis wz-tls-mbedtls host-lock" = ""
@@ -1147,13 +1251,15 @@
 # R3688 -- `plugins` joins with the config module: it gates the subscription of the
 # configuration's notifier, and is enabled on the crate by `conformance/differential`, which
 # exercises what a subscriber receives.
-"off_axis zenoh" = "the top crate of the zenoh compatibility family: `shared-memory` and `unstable` are arms of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (`shared-memory` adds the buffer of a payload in shared memory and the `shm` module, `unstable` the cancellation token), `internal` is enabled on the crate by `conformance/differential`, which exercises the group under the token with it, and `plugins` is enabled there too, which exercises the subscription of the configuration's notifier. Held to `FAMILY_GRADED` below rather than to this sentence. `admission-retry`, `atomic-publish`, `link-restriction` and `targeted-query` are wz's own additions beyond upstream's surface, each the Rust door of a default-off policy switch, and `open-policies` is the Rust door of the open's own layer of policies and of the snapshot an open resolved; all five are held to `WZ_EXTENSION` below: no upstream arm, and a leg of the non-default tests gate runs the crate with each on"
+"off_axis zenoh" = "the top crate of the zenoh compatibility family: `shared-memory` and `unstable` are arms of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (`shared-memory` adds the buffer of a payload in shared memory and the `shm` module, `unstable` the cancellation token), `internal` is enabled on the crate by `conformance/differential`, which exercises the group under the token with it, and `plugins` is enabled there too, which exercises the subscription of the configuration's notifier; `plugins` also gates the plugins an application starts on a node (`Session::start_plugin`, `internal::plugins`), each checking a change of its configuration before it lands, which a leg of the non-default tests gate runs on each engine. Held to `FAMILY_GRADED` below rather than to this sentence. `admission-retry`, `atomic-publish`, `link-restriction` and `targeted-query` are wz's own additions beyond upstream's surface, each the Rust door of a default-off policy switch, and `open-policies` is the Rust door of the open's own layer of policies and of the snapshot an open resolved; `advanced-host` is the door the ecosystem crate `zenoh-ext` hosts its advanced entities through (`internal::advanced_host`: the engine a session runs on and its node clock), which upstream's crate reaches by paths of its own; and `program-driver` is the Rust door of the open that hands its session to a driver of the program's; all seven are held to `WZ_EXTENSION` below: no upstream arm, and a leg of the non-default tests gate runs the crate with each on"
 "off_axis zenoh admission-retry" = ""
+"off_axis zenoh advanced-host" = ""
 "off_axis zenoh atomic-publish" = ""
 "off_axis zenoh internal" = ""
 "off_axis zenoh link-restriction" = ""
 "off_axis zenoh open-policies" = ""
 "off_axis zenoh plugins" = ""
+"off_axis zenoh program-driver" = ""
 "off_axis zenoh shared-memory" = ""
 "off_axis zenoh targeted-query" = ""
 "off_axis zenoh unstable" = ""
@@ -1165,6 +1271,11 @@
 # R3565 -- the fourth family member with features of its own.
 "off_axis zenoh-codec" = "a crate of the zenoh compatibility family: `shared-memory` is an arm of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (it adds the codec of a buffer that is sliced). Held to `FAMILY_GRADED` below rather than to this sentence"
 "off_axis zenoh-codec shared-memory" = ""
+
+# The ecosystem crate of the family, with features of its own.
+"off_axis zenoh-ext" = "the ecosystem crate of the zenoh compatibility family: `unstable` and `internal` are arms of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (`unstable`, the advanced publisher and subscriber and what configures them, hosted on the session's engine; `internal`, the re-export of `VarInt` for the language bindings, read with its hidden items), `conformance/differential` enables both on both crates and a leg of the non-default tests gate runs the crate's tests with `unstable` on. Held to `FAMILY_GRADED` below rather than to this sentence"
+"off_axis zenoh-ext internal" = ""
+"off_axis zenoh-ext unstable" = ""
 
 # R3059 -- `transport-shm` gates `SharedSession::publish_shm_all` and
 # `publish_shm_aliased_all`, the model's shared-memory publish, which exists only where

@@ -328,5 +328,7 @@ C1bn followed, so that a push fits in about six of the account's slots
 push still judges of it). `ci.yml` writes, for each of them, what a push still judges
 of its defect class. The same day every job of `ci.yml` but six moved to its scheduled run
 (PUSH TIER in `ci.yml`), presubmit lanes with them, and `soft_job_gate.py` fails a push that
-could hold more than six runners at once or run past 60 minutes (PUSH_JOBS, PUSH_TIME). A nightly red is printed on the push runs that follow it (`ci.yml`'s
-`nightly-verdict` job).
+could hold more than six runners at once or run past 60 minutes (PUSH_JOBS, PUSH_TIME). Then
+C0det, the two runs of every Python selftest, left C0's push job for the night
+(`nightly.yml`, `python-determinism`): about eight of that job's 30 minutes, which C0 outgrew. A
+nightly red is printed on the push runs that follow it (`ci.yml`'s `nightly-verdict` job).

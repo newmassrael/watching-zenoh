@@ -16,16 +16,17 @@
 //! state per stream are allocated once, when the receiver is made. The time is the program's time
 //! base, or the library's clock, read in 32-bit milliseconds and extended past their wrap here.
 
-use alloc::format;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 
+use wz_app_frame::e2e_frame;
 use wz_app_frame::e2e_receiver::{Receiver, Status};
 use wz_app_frame::segment_profile::{roles, SegmentProfile};
 use wz_app_frame::transfer_reassembly::{
     Counts, Ended, Ending, OffsetUnit, Outcome, Phase, Reassembler, Receipt, Refusal, Segment,
     TransferShape, TransferTimeouts,
 };
+use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
 use crate::additional::{Clock, TimeBaseLoan};
@@ -554,11 +555,12 @@ impl State {
                 receipt.outcome = ZEXT_TRANSFER_UNSLOTTED;
             }
             _ => {
-                let payload = verdict
-                    .payload_offset
-                    .checked_add(verdict.payload_bytes)
-                    .and_then(|end| frame.get(verdict.payload_offset..end));
-                let read = payload.and_then(|payload| roles(&self.profile, payload));
+                // The whole body, the bytes a profile places before the header included: a
+                // segment is what the protection protects, wherever its header sits.
+                let payload = e2e_frame::body(self.protection.profile(), frame);
+                let read = payload
+                    .as_deref()
+                    .and_then(|payload| roles(&self.profile, payload));
                 // The protection's streams are the joining states', which `new_in` held equal.
                 match (read, self.streams.get_mut(joined_in)) {
                     (Some(read), Some(joining)) => {
@@ -803,18 +805,19 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
         let profile = match SegmentProfile::parse(text) {
             Ok(profile) => profile,
             Err(why) => {
-                write_refusal(refusal, &format!("segment profile: {why}"));
+                write_refusal(refusal, &sentence!["segment profile: ", why]);
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
         if shape.streams != protection.streams() {
             write_refusal(
                 refusal,
-                &format!(
-                    "shape: {} stream(s), and the protection keeps {}",
+                &sentence![
+                    "shape: ",
                     shape.streams,
+                    " stream(s), and the protection keeps ",
                     protection.streams()
-                ),
+                ],
             );
             return Z_ERR_CONFIG_INVALID_VALUE;
         }
@@ -822,11 +825,12 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
             if bytes != shape.segment_bytes as u64 {
                 write_refusal(
                     refusal,
-                    &format!(
-                        "shape: segments of {} bytes, and the segment profile's offsets count \
-                         segments of {bytes}",
-                        shape.segment_bytes
-                    ),
+                    &sentence![
+                        "shape: segments of ",
+                        shape.segment_bytes,
+                        " bytes, and the segment profile's offsets count segments of ",
+                        bytes
+                    ],
                 );
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
@@ -1695,14 +1699,15 @@ mod tests {
                 .err()
                 .expect("refused");
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
-            assert!(text.starts_with("segment profile"), "{text}");
+            let profile = SegmentProfile::parse("{}").err().expect("refused");
+            assert_eq!(text, alloc::format!("segment profile: {profile}"));
             assert_eq!(*told.drops.borrow(), 1, "the closure went with the refusal");
 
             let (code, text) = made(&mut storage, &shape(2), SEGMENTS, None, None)
                 .err()
                 .expect("refused");
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
-            assert!(text.contains("protection keeps 1"), "{text}");
+            assert_eq!(text, "shape: 2 stream(s), and the protection keeps 1");
 
             let wide = zext_transfer_shape_t {
                 segment_bytes: 8,
@@ -1712,7 +1717,10 @@ mod tests {
                 .err()
                 .expect("refused");
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
-            assert!(text.contains("segments of 8 bytes"), "{text}");
+            assert_eq!(
+                text,
+                "shape: segments of 8 bytes, and the segment profile's offsets count segments of 4"
+            );
 
             let (code, _) = made(&mut storage[..65], &shape(1), SEGMENTS, None, None)
                 .err()

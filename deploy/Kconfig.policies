@@ -6,7 +6,7 @@
 
 menu "wz policies"
 
-comment "Each policy is behaviour beyond upstream; the default of every one is upstream's."
+comment "Each policy is behaviour beyond upstream; the default of every one is zenoh-pico's own."
 
 config WZ_POLICY_RUN_TIME_SELECTION
 	def_bool WZ_CAP_CONFIG_POLICY
@@ -94,7 +94,7 @@ config WZ_POLICY_TX_NO_PROGRESS_DEADLINE_ALLOWS_ON
 
 config WZ_POLICY_TX_EXPIRY_KEEPS_SESSION
 	bool "tx-expiry-keeps-session"
-	default n
+	default y
 	help
 	  What happens when a blocking message finds no room within its deadline. Off,
 	  the session is closed as unresponsive and the send reports success. On, the
@@ -1305,7 +1305,7 @@ config WZ_POLICY_HANDSHAKE_STRAY_MESSAGE_ALLOWS_IGNORE_AND_REPLAY
 
 choice WZ_POLICY_HANDSHAKE_COOKIE
 	prompt "handshake-cookie"
-	default WZ_POLICY_HANDSHAKE_COOKIE_STATELESS
+	default WZ_POLICY_HANDSHAKE_COOKIE_FIXED
 	help
 	  What cookie a node puts in the InitAck of a link it accepts, and what it takes
 	  back. `stateless` is upstream's: the cookie carries what the acceptor
@@ -1511,6 +1511,42 @@ config WZ_POLICY_WRITE_FILTER_SCOPE_ALLOWS_OFF
 	default y
 	help
 	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_QUERIER_MATCHING_INCLUDES
+	bool "querier-matching-includes"
+	default n
+	help
+	  Which queryables of a peer a matching status read by key, or a matching
+	  listener declared on a key, counts for a querier. Off, as zenoh-pico, a
+	  queryable whose key meets the querier's counts, and for a querier that asks for
+	  complete queryables only a complete one whose key includes the querier's. On,
+	  as zenoh's and zenoh-c's sessions, only a queryable whose key includes the
+	  querier's counts, complete or not, so a narrower queryable that answers part of
+	  the key does not. Where a get is sent is the same under either value, and so is
+	  the status a querier reads off its own write filter. The cooperative engine
+	  reads the policy; on the tokio engine each ABI's own door fixes the rule,
+	  zenoh-pico's the first and zenoh's and zenoh-c's the second.
+	  Upstream: zenoh-pico counts a peer's queryable toward a querier's matching
+	  status when the peer declared it in answer to the querier's Interest on its
+	  key, which a queryable whose key meets the querier's is, a complete one only
+	  where the querier asks for complete ones
+	  (`vendor/zenoh-pico/src/net/filtering.c` @ `(!ctx->is_complete ||`).
+
+config WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_OFF
+	bool "querier-matching-includes allows off" if WZ_POLICY_QUERIER_MATCHING_INCLUDES
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_ON
+	bool "querier-matching-includes allows on" if !WZ_POLICY_QUERIER_MATCHING_INCLUDES
+	default y
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
@@ -2333,6 +2369,46 @@ config WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_ON
 	depends on WZ_CAP_OUTBOUND_KEY_CANON
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_DECLARE_QOS_EXT
+	prompt "declare-qos-ext"
+	default WZ_POLICY_DECLARE_QOS_EXT_IMPLIED
+	help
+	  How a session's Declares state their QoS. `stamped` is upstream's: every
+	  Declare the session writes carries the QoS extension of a declaration, control
+	  priority and blocking, and a Declare that arrives without one is read at the
+	  default QoS. `implied`, as zenoh-pico, writes no QoS extension on a Declare,
+	  so its bytes are zenoh-pico's, and a Declare that arrives without one is read as
+	  a declaration's QoS, as zenoh-pico sends its own. Either way the session sends
+	  its own Declares at control priority and blocking.
+	  Upstream: Makes each Declare with the QoS of a declaration, control priority
+	  and blocking, which its codec writes as the QoS extension because it is not
+	  the default (`commons/zenoh-codec/src/network/declare.rs` @
+	  `if ext_qos != &declare::ext::QoSType::DEFAULT {`).
+
+config WZ_POLICY_DECLARE_QOS_EXT_STAMPED
+	bool "stamped"
+
+config WZ_POLICY_DECLARE_QOS_EXT_IMPLIED
+	bool "implied"
+
+endchoice
+
+config WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_STAMPED
+	bool "declare-qos-ext allows stamped" if !WZ_POLICY_DECLARE_QOS_EXT_STAMPED
+	default y
+	help
+	  Whether `stamped` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED
+	bool "declare-qos-ext allows implied" if !WZ_POLICY_DECLARE_QOS_EXT_IMPLIED
+	default y
+	help
+	  Whether `implied` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 

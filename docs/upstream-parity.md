@@ -517,12 +517,13 @@ derived from the declaration and never chosen by hand:
      held to one of three targets, which the lane that grades it declares and the row states
      (`target`); a row that states another than its lane declares fails, so no case leaves the
      win target by an edit of its row (`scripts/lib/pico_host_ceiling.py`):
-     - **win** (no `target` key): every case of Layer C1cs but `pico-default`, and the
+     - **win** (no `target` key): every case of Layer C1cs but `pico-peer-all`, the crate's
+       default (`pico-default`, zenoh-pico's own default build) among them, and the
        like-for-like library of each width. Rules 2 to 5: locked at WIN, or a ratchet under the
        open-debt item of the case.
-     - **ratchet** (`pico-release-windows-x64`, `pico-release-windows-x86`, `pico-default`, and
+     - **ratchet** (`pico-release-windows-x64`, `pico-release-windows-x86`, `pico-peer-all`, and
        `pico-api-windows-<width>-with-<behaviour>`): the release DLL whole (rule 8), the Linux
-       library of the crate's default, which carries every extension door and is no zenoh-pico
+       library with every extension on (`host-peer-all`), which is no zenoh-pico
        bundle, so that holding it to WIN would contradict the target's own definition, and each of
        wz's own behaviours over the like-for-like library (rule 9), which does work zenoh-pico does
        not; such a row's reading states no `door_bytes`, and the judge prints what it adds. No win target, no debt and no condition of a release: the row
@@ -980,6 +981,23 @@ upstream, is refused by wz until the metadata is taken off.
 What the length row costs, stated: a group endpoint longer than `MAX_GROUP_ENDPOINT_LEN`, joined
 by upstream, is refused by wz until the configuration states a larger limit. Its fields are sized
 from that limit, so an interface name or a list of `join` groups that fits the endpoint fits them.
+
+Where the two originals disagree on the wire, each preset writes and reads its own original's
+form, chosen in one place (`WireDialect` in `crates/wz-session-core/src/wire_dialect.rs`, set by
+the ABI's open): no row above, since no preset departs from its original. A Query's consolidation
+byte is the case that matters for interoperation. zenoh numbers `Auto` 0 and `None`, `Monotonic`,
+`Latest` 1 to 3 (`commons/zenoh-codec/src/zenoh/query.rs:37-42` and `:55-61`, @
+`ConsolidationMode::Latest => 3,`); zenoh-pico writes its API enum as it is, `NONE` 0 to
+`LATEST` 2, and leaves the field out for `AUTO` (`vendor/zenoh-pico/src/protocol/codec/message.c:407-417`
+@ `_Z_RETURN_IF_ERR(_z_uint8_encode(wbf, msg->_consolidation));`,
+`vendor/zenoh-pico/include/zenoh-pico/api/constants.h:184-188` @
+`Z_CONSOLIDATION_MODE_LATEST = 2,`). The pico preset writes and reads pico's numbers and the
+zenoh and zenoh-c presets zenoh's, so a pico-preset node and a zenoh peer read one another's
+consolidation exactly as stock zenoh-pico and zenoh do: one mode off, `Latest` asked by pico read
+as `Monotonic` by zenoh. The query Final's QoS extension (pico writes none), the liveliness
+Interest a peer sends on each new link (a pico peer sends none), the Close a session's close
+writes on its links (pico writes none) and the initial `DeclareFinal` over a peer's first
+transport (pico pushes nothing to it) follow the same dialect.
 
 ## 8. Limits of an original, measured on wz
 

@@ -14,7 +14,7 @@ explain run of the lane base `1a462b7ffa` (`plan.md` section 0) or an estimate n
 
 | holder | owner (explain, base `1a462b7ffa`, twin, bytes of the area) | what it holds of a face, an entity, a get |
 |---|---|---|
-| the port | `wz_capi_port` 6,071 over doors and sessions, `wz_capi_port::lodge` 2,558 | the engine re-described as a trait (`SessionEngine`, `SessionDrive`, `KeyHolds`, `Tickers`), the counted places objects are lodged in |
+| the port | `wz_capi_port` 6,071 over doors and sessions, `wz_capi_port::lodge` 2,558 | the engine re-described as a trait (`SessionEngine`, which is `SessionApi` since `5589d79313`; `SessionDrive`, `KeyHolds`, `Tickers`), the counted places objects are lodged in |
 | the cooperative engine | `wz_capi_coop::engine` 37,466, `::direct` 21,401, `::registry` 5,672 (7,662 whole), `wz_capi_coop::arena` 3,349, `told`/`replay`/`pinned` 5,821, `ticker` 1,958 | each face's read slot and send place (`DirectFace`, `DirectSlot`), each face's tables (`FaceTables`), the open's lend (`lend_session`, `assemble`, `Registry::init_at`), one body per door |
 | the session core's tables | `session_tables` 15,058, `slot_map` 12,717, `row_pool` 8,333, `key_arena` 4,293, `face` 5,605, `id_map` 595; `bounded` 14,732 in language | the entity and get rows, the peers' relations, the keys |
 | zenoh-pico | the whole session job 40,129 (`session.c`, `interest.c`, `primitives.c`, `utils.h`, `liveliness.c`) | one `_z_session_t`, its intmaps and lists |
@@ -41,7 +41,7 @@ The bodies that are the three holders' seams, whole (every area): `CoopEngine::r
 | a get | `SessionTables::pending_gets`, `FaceTables::gets` per face (H7's rest), `CoopEngine::get_on_wire` | the get row and its legs |
 | a key | `KeyexprRow` rows, their bytes in the key arena | unchanged: the key arena is the bytes column of the rows that name keys |
 | the open's plan | `ArenaPlan` and `OpenPlan` (`arena.rs`), `lend_session`, `assemble`, `Registry::init_at` and `lend_rows`, `adding::SpareSets`, `DirectFaces::lent_in`/`made_at` | one const region plan |
-| the session as an ABI sees it | `SessionEngine` (65 methods) and `SessionDrive` (11) implemented by `CoopEngine` (`engine.rs` @ `impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for CoopEngine<L, C> {`) | inherent methods of the core behind the session's one lock |
+| the session as an ABI sees it | `SessionEngine` (65 methods at this reading; the trait is `SessionApi` since `5589d79313`) and `SessionDrive` (11) implemented by `CoopEngine` (`engine.rs` @ `impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionApi`) | inherent methods of the core behind the session's one lock |
 
 A face therefore has four holders (the supervisor's record, the engine's face, the registry's set,
 the link session in the slot) where zenoh-pico has one `_z_transport_peer_unicast_t` in its session's
@@ -464,7 +464,7 @@ z_declare_subscriber                    L4: arguments, the key's gate, the place
 `Engine` becomes the pump-and-core pair (`wz_capi_coop::Session<PicoLinks, SessionClockOf>`: the lock
 over `SessionState<CoopParts>` and the pump); the door calls the core's inherent methods, named as the
 port's are now so the doors' diff is the receiver alone. What leaves the pico image: the
-`impl SessionEngine for CoopEngine` and `impl SessionDrive for CoopEngine` blocks, `KeyHolds` and
+`impl SessionApi for CoopEngine` (`SessionEngine` then) and `impl SessionDrive` blocks, `KeyHolds` and
 `Tickers` as traits of the engine (a key hold names the core's `KeyexprHandle` and the session by its
 place), the lodge once nothing lodges an object by counts. What stays, by `arch-l4-facade.md` 3.5 (c):
 the trait for the tokio engine and the Rust ABIs until phase P5 deletes that path, and as a generic
@@ -492,7 +492,7 @@ each face's set is built at its place's first face. The region policy, which the
 lays the registry and the key arena out at build time (`wz-capi-coop/src/region.rs` @
 `pub struct RegionBlock`), zeroed, every table empty (`ZeroEmpty`) and placed by one walk.
 
-After U1 the plan is one `const fn` of the limits, `RegionPlan::of(&SessionLimits) -> RegionPlan`:
+After U1 the plan is one `const fn` of the limits (`RegionPlan::of` here; built as `ArenaRegion::of`, 5.14):
 the bytes and offsets of the face rows (the core's columns and the pump's), the entity and get
 tables (`SlotRows::places`, a `const fn`), the peers' pools (`ChainSlots::bytes`, a `const fn`), the
 key arena, the L2 values, the reassembly chains. The preset evaluates it at compile time
@@ -518,7 +518,7 @@ the slot core: its columns lie at their offsets, zero is empty, the L2 value is 
 |---|---|
 | K (table core) | `wz-session-core`: `session_state.rs`, `session_tables.rs`, `pending_get.rs`, `slot_observer.rs`, `peer_tables.rs`; `wz-capi-coop`: `engine/registry.rs` and `registry/{adding,described,held,owed,counted,placed}.rs`, `engine.rs` (`CoopSession`'s `SessionParts`), `engine/get.rs`, `engine/liveliness.rs`, `engine/query.rs` |
 | R (region open) | `wz-capi-coop`: `arena.rs`, `region.rs`, `engine.rs` (`lend_session`, `LentHold`, `SessionLent`, `assemble`, `by_region`, `from_config`, `engine_of`), `engine/state_places.rs`, `engine/once_rows.rs`, `engine/direct.rs` (`DirectFaces::lent_in`, `counted`, `made_at`, `init_at`), `build.rs`; `wz-session-core`: `bounded.rs` (`TableLender`), `key_arena.rs` (`place_region`), `slot_map.rs`; `wz-capi-pico`: `session.rs` (the open), the region descriptions it hands (`RegionSet`) |
-| P (port trait) | `wz-capi-pico`: `keyexpr.rs`, `advanced_block.rs`, `query.rs`, `connectivity.rs`, `write_filter.rs`, `advanced.rs`, `session.rs`, `time_base.rs`, `session_ext.rs`, `pubsub.rs`, `liveliness.rs`, `get.rs`, `decl_watch.rs`, `querier.rs`, `object_slot.rs`, `snapshot.rs`, `sim_world.rs`, `redeclare.rs`, `coop_host.rs`, `admin_space.rs`; `wz-capi-port`: `peers.rs` (`each_peer` over the trait), `held_key.rs`, `cancellation.rs`, `entity_place.rs`, `ext_listeners.rs`, `decl_watch.rs`, `lodge.rs`; `wz-ext-pubsub`: `advanced_subscriber/host.rs` (`EngineHolder`); `wz-tls-mbedtls`'s tests (`CoopEngine` with `listen`, `runtime-plan`); `wz-capi-coop`'s tests (`SimEngine as SessionEngine` in `tests/entity_tables.rs` and the rest) |
+| P (port trait) | `wz-capi-pico`: `keyexpr.rs`, `advanced_block.rs`, `query.rs`, `connectivity.rs`, `write_filter.rs`, `advanced.rs`, `session.rs`, `time_base.rs`, `session_ext.rs`, `pubsub.rs`, `liveliness.rs`, `get.rs`, `decl_watch.rs`, `querier.rs`, `object_slot.rs`, `snapshot.rs`, `sim_world.rs`, `redeclare.rs`, `coop_host.rs`, `admin_space.rs`; `wz-capi-port`: `peers.rs` (`each_peer` over the trait), `held_key.rs`, `cancellation.rs`, `entity_place.rs`, `ext_listeners.rs`, `decl_watch.rs`, `lodge.rs`; `wz-ext-pubsub`: `advanced_subscriber/host.rs` (`EngineHolder`); `wz-tls-mbedtls`'s tests (`CoopEngine` with `listen`, `runtime-plan`); `wz-capi-coop`'s tests (`SimEngine as SessionEngine` in `tests/entity_tables.rs` and the rest, at this reading) |
 | S (one step) | `wz-capi-coop`: `engine/direct.rs`, `engine.rs` (`SessionDrive`, the read task), `engine/group.rs`, `engine/replay.rs`, `engine/told.rs`, `engine/pinned.rs`, `engine/transport.rs`; `wz-runtime-coop`: `faces.rs` (`LinkSupervisor`'s record loses `life`), `transport/state.rs` (`place_wire`), `session_drive.rs`; `wz-session-core`: `link_life.rs` (`LinkIo` grows the write), `unicast_rx.rs`, `driver_loop.rs` |
 
 ## 5. Steps
@@ -533,12 +533,12 @@ lane's from the bodies of section 1, each to be read by line before it is promis
 | **K2** | a get's legs a relation chained by face | `FaceTables::gets`, `Gets`, `Requesters` per face, `Registry::end_legs_of`, `all_gets` | K1; H7c2b/H7c2c of `arch-l3-rows.md` (the same seam: done as one) | -3,000 to -6,000 | 0 (no query) |
 | **K3** | the face row: kind, id, life, due, rests, the heads (peer, legs, chains, told) in one table of the core (split K3a, K3b in 5.5) | `DirectFace`'s flags and due times, `DirectSlot::life_due_us`/`pump_due_us`, the supervisor record's `life`, `FaceTables` as a type | K1, K2 | -3,000 to -5,000 | -200 to -500 |
 | **K4** | the sans-I/O send: the core hands each send to the face row's L0 column as a write; the holder of the row's send place resolves the row's link (`wz_runtime_coop::row_link::LinkRef`, row and generation) and passes it to the send path per send, a stale handle answering `WriterGone` | `Link::link_driver` (`wz-session-core/src/link.rs`) and its 137 calls (`reconnect.rs` 78, `session_actions.rs` 34, `transport_tx.rs` 17, the rest in `drive.rs` and the bundle tests), each a write on the face row or a call handed the link by its caller | K3 (the row whose L0 column holds the link); U3 TL1a (`row_link`, cherry-picked into this lane when K4 is written) | to be read | to be read |
-| **R1** | the open's plan one `const fn`; the region policy admits `listen` and `group` | `lend_session`, `LentHold`, `SessionLent`, `Registry::init_at`/`new`/`lend_rows`, `adding::SpareSets`, `TableLender` uses of the open, `ArenaPlan::lay_direct_faces`, the lent policy | K1b, K3 (the face records are what the region lays out, 5.2) | -10,000 to -14,000 | 0 to -500 (the client is region already) |
+| **R1** | the open's plan one `const fn`; the region policy admits `listen` and `group` | `lend_session`, `LentHold`, `SessionLent`, `Registry::init_at`/`new`/`lend_rows`, `adding::SpareSets`, `TableLender` uses of the open, `ArenaPlan::lay_direct_faces`, the lent policy (as built `lend_session`, `TableLender` and `lay_direct_faces` stand: 5.14) | K1b, K3 (the face records are what the region lays out, 5.2) | -10,000 to -14,000 | 0 to -500 (the client is region already) |
 | **P1** | closed with no bytes (read in 5.8): the doors already reach the engine as its own type through E5's one declaration; whether they name inherent methods or the trait's is 3.5's question | nothing; the client's undeliverable orders go by the port's capability features (5.8) | entity-machine E5 (one `declare_entity` in the port: P1 takes its form) | 0 | 0 |
 | **P2** | the advanced host bound to the core (a narrow trait of the calls it makes) or advanced on the rows | the forwarding impl kept for `advanced`, the lodge | advanced-as-kind's AS5 to AS7 (B7) | -2,000 to -3,000 | 0 |
 | **S1** | the pump, `SessionState::look` and `FaceRead::walk`: the read, the turn, the drive and the open over face rows | `read_faces`, `face_turn`, `life_turn`, `pump_turn`, `step_pump`, `drive_link`, `open_links`, `open_turn`, `DirectLinkIo`, `DirectFaces`, `DirectSlot` | K3, K4, R1; one-receive-walk S2 and S3 (the sink `RecordHand` is); entity-machine E4 (the hand-off); twin-driver B13 (the read task runs the one read body) | -18,000 to -26,000 | -1,500 to -3,000 |
-| **S2** | a group row stepped by the same look and walk | `step_group_row`, `poll_groups`, `read_groups`, `GroupHold`, `AwaitedGroup` | B2 (MC5), B3 (MC7) of twin-sessions; the round's arm is deleted by D6.5b (`d6-one-lock.md` 4.3.4), so S2 is built over the direct form alone | -4,000 to -7,000 | 0 (no group) |
-| **S3** | the close and the drive's calls of the C ABI on the pump: S3a the pump's step as the walk (`LinkSession::step` over `FaceRead::walk`), S3b folded into D3-8 (the lock's state and the words beside it, read with no lock, cannot be one value; the words go where the engine's replacement holds its session), S3c the close's rows let go of by its one walk, its tokens among them (the gets' retirement in two phases, kept in their slots, measured +1,989 B on the api image against the per-get walk an asker's cancellation shares, and is not taken) | the close's own walk of its tokens under the lock, the pump's own unit loop; type deletion: D3-8 (`CoopEngine` with its `SessionEngine` and `SessionDrive` impls, `Core` and `CoreLock`) | S1, S2, P1 | -3,000 to -5,000 | -300 to -700 |
+| **S2** | a group row stepped by the same look and walk | `step_group_row`, `poll_groups`, `read_groups` (`GroupHold` and `AwaitedGroup`, first listed here, stay: 5.11) | B2 (MC5), B3 (MC7) of twin-sessions; the round's arm is deleted by D6.5b (`d6-one-lock.md` 4.3.4), so S2 is built over the direct form alone | -4,000 to -7,000 | 0 (no group) |
+| **S3** | the close and the drive's calls of the C ABI on the pump: S3a the pump's step as the walk (`LinkSession::step` over `FaceRead::walk`), S3b folded into D3-8 (the lock's state and the words beside it, read with no lock, cannot be one value; the words go where the engine's replacement holds its session), S3c the close's rows let go of by its one walk, its tokens among them (the gets' retirement in two phases, kept in their slots, measured +1,989 B on the api image against the per-get walk an asker's cancellation shares, and is not taken) | the close's own walk of its tokens under the lock, the pump's own unit loop; type deletion: D3-8 (`CoopEngine` with its `SessionApi` and `SessionDrive` impls, `Core` and `CoreLock`) | S1, S2, P1 | -3,000 to -5,000 | -300 to -700 |
 | **S3t** | the tokio `FacePump` onto the walk (`FaceRead::walk` over its receive), its waiting outside the walk | the pump's own unit loop in `wz-runtime-tokio/src/face_pump.rs` | S3a | to be read | 0 |
 | **T1** (residual, named by U6-4c) | the observer engines (tokio, lwip) answer a peer's token Interest from the entity table's Token rows, as the cooperative engine does: the generic observer is handed the one session core's tables | `LocalTokenRegistry` as a holder of the session's tokens (`slot_observer.rs` @ `addr_of_mut!((*at).local_tokens),` and its `held_tokens`), its register and unregister in `wz-runtime-tokio` | S3 | to be read (no bytes on the twin: it links none of it) | 0 |
 
@@ -786,7 +786,7 @@ its sessions hold their link in a row of the same shape.
 | K4b | the statechart's open and close of the link recorded as intents of the step and carried out by the holder of the send place | `link_driver_open`'s and the close's `link_driver` |
 | K4c | the transmit half handed the resolved link per send (`LinkTx` keeps no sink); the cooperative engine's send place resolves the row's `LinkRef`, a stale one answering `WriterGone` | `LinkTx::driver`, `LinkTx::link_driver` and its 17 calls, the sends and their room in `session_actions.rs` |
 | K4d | a reconnect swaps the row's link by retire and place | `SwappableLink` and its 78 forwards |
-| K4e | the trait item and its implementations | `SessionRuntime::link_driver`, `LinkSink` where nothing names it |
+| K4e | the trait item and its implementations | `SessionRuntime::link_driver` (`LinkSink` was to go where nothing names it; every runtime names it, so it stays: "K4e as built") |
 
 
 **The main session's decisions on K4**, each by P2 (a sans-I/O core, one owner of each fact, one
@@ -1679,11 +1679,11 @@ records out of `LinkSupervisor`, which both forms hold; both wait for D6.5b. S1h
   `alloc`), `wz-runtime-tokio` (default and its router features), `wz-capi-core` (its
   `RecordIntake` impls), `wz-capi-coop` (`HandSink` and the hand's defaults).
 
-**Interlock.** `cut-hang-1203` (`d99243498a`) makes `EventSink::lend_rejoined` and
-`end_rejoined` required and writes them on every sink, the tokio host's and `HandSink` among them.
-S1h turns those sinks into hands. Whichever lands second carries the pair onto the other's form:
-after cut-hang, `RecordHand` gains the pair and `HandSink` forwards it in S1h; before it, cut-hang
-writes them on `HandSink` forwarding to `RecordHand`. The main session orders the two.
+**Interlock.** `cut-hang-1203` (`d99243498a`, a branch tip that is not on main) was to make
+`EventSink::lend_rejoined` and `end_rejoined` required on every sink, and S1h to carry the pair onto
+the hands. On main neither is forwarded: both are provided methods of `EventSink`
+(`wz-session-core/src/driver_loop.rs` @ `fn lend_rejoined(&mut self, _message: &crate::byte_cells::KeptBytes) {}`),
+and a hand is the sink itself since `bebde90bb7`, so no `HandSink` or `RecordHand` is left to carry them.
 
 **The second part (2026-12-05).** With the hands above landed (`1705d10579`), what was left of
 the tokio read beside the walk goes:
@@ -1749,6 +1749,35 @@ So S1 is closed. What its row and r3 named that S1 does not do:
   observer's `local_tokens` and `held_tokens` go when T6 and T7 delete their last writers in
   `wz-runtime-tokio`.
 
+### 5.14 State of the steps
+
+Read on main at `9d23f37f95` (2026-12-07), each name a step deletes searched in `crates/`. The
+sections above are each step's record; this table is where each ended. A step is done when what it
+deletes is gone or kept for a reason its record gives, partly when a named rest has another owner,
+open when it is not built, withdrawn when it was closed without being built.
+
+| step | state | commit | what is on main | left |
+|---|---|---|---|---|
+| K1 (K1b, K1c) | done | `6f380c33b7`, `bd34abe598` | no `RegistryOf`, no `Registry` type in `wz-capi-coop`, no `SpareSets`, `lend_set`, `rowless_over_zero`. `HeldPlaces` on main is another type (`crates/wz-capi-coop/src/arena.rs` @ `pub struct HeldPlaces {`, what an ABI keeps of its own in a session's arena) | nothing |
+| K2 | done, in the form 3.8.2 replaced it by | the relation `c471c90890`, `8859360b0e`; the column `a9b9aa6504`, `7cfd8a01ca` | a get's legs are a column of its row (`crates/wz-capi-coop/src/engine/registry.rs` @ `pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<`); no `FaceTables`, `end_legs_of`, `all_gets`, `LegChain`, `LegRelation`, `FaceLegs` of the relation. `Requesters` stands in the generic observer (`wz-session-core/src/slot_observer.rs`), for the engines T1 names | nothing |
+| K3 (K3a, K3b, the face table) | done | `e9e28370fc`, `a72bc0eb78`, `006a5e9458` | 5.10; `FaceMarks` stands, `FaceDue` of K3b went since and `life_due_us`, `pump_due_us`, `link_due_us` are gone | nothing |
+| K4 (K4a to K4e) | done | `7df5cd5d51`, `a9b798cf36`, `56f25258b2`, `f62ab4d566`, `b8940155a2` | no `link_driver` function (the word stands in two comments about a former module of that name, in `wz-runtime-tokio/src/lib.rs` and `wz-ap-demo/src/main.rs`). `LinkSink` stays (`wz-session-core/src/link.rs` @ `type LinkSink: Clone;`): the cooperative runtime names a sink never handed (`wz-runtime-coop/src/session_runtime.rs` @ `type LinkSink = NoLinkSink;`) | nothing |
+| R1 | done | `ffd6992222`, `ac51facda9`, `b3d107eaf3`, `abac547319`, `b0dbc76e2f`, `65ac5d1322`, `3108c67864` | `u1-r1-region-open.md` 3.1: two policies, the region and on-use; no `LentHold`, `SessionLent`, `Registry::init_at`. The const fn is `ArenaRegion::of` (`crates/wz-capi-coop/src/arena.rs` @ `pub const fn of(shape: PlanShape, limits: SessionLimits)`); no `RegionPlan::of` was written. `lend_session`, `TableLender` and `lay_direct_faces` stand as what the region's fallback keeps | nothing |
+| P1 | withdrawn | | closed with no bytes (5.8) | |
+| L1 (5.8, the hub with one holder) | done | `e4d6e2b26c` | no `wz_capi_coop::lodging`, `lend_lodging`, `LodgingPlaces`, `HubWatch`, `with_lodgings` | nothing |
+| P2 (`u456-advanced-group-kinds.md` U4-12) | partly | the lodge: `e4d6e2b26c` (L1), `c8000d1242` (U4-4) | advanced is on the rows (U4-1 to U4-11, u456 4.1). Of 5.8's three lodge holders the hub's is gone (L1), the advanced subscriber's part is counted by its place alone (U4-4), and the cancellation token's count stays, as 5.8 says. The row's wait is over: AS5 and AS6 landed and AS7 was taken back (`2fff97539a`) for the steps U4 then built | the host's bound: `wz-capi-port/src/engine.rs` @ `pub trait EngineHolder:` over `SessionApi` bounds the advanced and the group host of `wz-ext-pubsub`. `d3-one-call-path.md` keeps `SessionApi` as the doors' contract, so the forwarding impl is D3-8's, not a step of U1's |
+| S1 (S1a to S1h) | done | S1a `a72bc0eb78`, S1b `7665989d86`, S1c `2a3314ef27`, S1d `1051427537`, S1h `1705d10579`, `a7074761a3`; S1e to S1g in 5.7 | 5.13; `open_links` and `ArenaPart::DirectFaces` stand as the names of what replaced the bodies | nothing; `replay` and `facts` of the engine's face record become columns with D3-8 (5.13) |
+| S2 | done | `536d908d9a` | 5.11: no `step_group_row`, `poll_groups`, `read_groups`; `GroupHold`, `AwaitedGroup` and `read_awaited` stay, each for its reason there (`crates/wz-capi-coop/src/engine/direct.rs` @ `struct GroupHold<`, `struct AwaitedGroup<`) | nothing |
+| S3 | partly | S3a `bebde90bb7`; S3c `978bddff5c`, `7ff4fe7f7c` | one sink trait (`wz-session-core/src/driver_loop.rs` @ `pub trait EventSink {`, `fn reads_on(&self) -> bool {` provided); the close ends its gets by an owner's cancel walk and takes its tokens by its one row walk | S3b and the type deletion (`CoopEngine` with its `SessionApi` and `SessionDrive` impls, `Core`, `CoreLock`): D3-8's, which `d3-one-call-path.md` holds blocked on D3-2, D3-3, D3-5 and D3-6 |
+| S3t | withdrawn | | not built and not to be: `wz-runtime-tokio/src/face_pump.rs` @ `pub struct FacePump<R = FaceRouter> {` stands until the tokio engine goes (`tokio-engine-exit.md` T6, T7) | |
+| T1 | open | | `LocalTokenRegistry`, the observer's `local_tokens` and `held_tokens` stand (`wz-session-core/src/slot_observer.rs` @ `fn held_tokens(&self) -> &dyn crate::declare::local_token::HeldTokens;`) | waits on `tokio-engine-exit.md` T6 and T7, which delete their last writers; then the observer's two go (5.13) |
+| 3.8 (a), one reader | done | `5428ba6b90` | `crates/wz-capi-coop/src/engine/seat.rs` @ `pub(crate) struct ReaderSeat<T> {`; no `HandBack`, `held_elsewhere`, `try_read_slot`, `wait_on_faces`, `hand_back_held`, `hand_back_wait`. The steady pass's kept wait is named `KeptWaits` and its pass `pass_on_kept` on main (`engine/direct.rs` @ `struct KeptWaits {`, a field of the seat's `ReaderOwn`): the two names 3.8.1 lists as going name what it calls `KeptWait` and `wait_on_kept`, which are not in the tree | nothing |
+| 3.8 (b), plans and legs | done | `35dd3ffc5d`, `6e2ddda96b`, `9f32de0af1` | `crates/wz-capi-coop/src/engine/plan.rs`, `CoopEngine::planned_with`; no `SiteDebt`, `KeptSend`, `FacesMark`, `FacesHeld`, `hold_faces`, `close_or_owe`; `FaceSite` has no `owe` or `pay` (`wz-runtime-coop/src/faces.rs` @ `pub fn empty_or_next(&self) {`) | nothing |
+| 3.8.2, the gets' switch | done | `a9b9aa6504`, `7cfd8a01ca` | as K2's row; a get's request is written from a plan (`engine.rs` @ `let decided = self.planned_with(Some(&send), |core, legs| {`) | nothing |
+
+Totals: 11 done, 2 partly (P2, S3), 1 open (T1), 2 withdrawn (P1, S3t). None can start now: the
+rests of P2 and S3 are D3-8's, and T1 waits on the tokio engine's exit.
+
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
 | lane, step | the seam | how U1 takes it |
@@ -1775,7 +1804,7 @@ So S1 is closed. What its row and r3 named that S1 does not do:
   up face. Over a `RecordHand` double: `walk(Batch)` of two records whose first pins a row returns
   `Owed` with the cursor after the first, and `Resume` hands the second; a walk takes the hand's lock
   once per record and never across the batch.
-- **Region.** `RegionPlan::of` at compile time equals its run-time evaluation for the same limits; the
+- **Region.** `RegionPlan::of` (built as `ArenaRegion::of`, 5.14) at compile time equals its run-time evaluation for the same limits; the
   plan's bytes are the sum of its tables' (`SlotRows::places`, `ChainSlots::bytes`); a zeroed region
   placed by the walk holds no row in any table.
 

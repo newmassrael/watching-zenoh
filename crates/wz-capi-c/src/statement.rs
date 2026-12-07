@@ -137,7 +137,7 @@ mod tests {
     #[cfg(feature = "query")]
     #[test]
     fn a_query_statement_that_states_nothing_leaves_the_query_options_as_they_were() {
-        use wz_runtime_tokio::session::QueryOptions;
+        use wz_session_core::query_options::QueryOptions;
         let applied = QueryStatement::default().apply(QueryOptions::default());
         assert_eq!(applied.links, LinkRestriction::Any);
         assert_eq!(applied.target_peer, None);
@@ -146,7 +146,7 @@ mod tests {
     #[cfg(feature = "query")]
     #[test]
     fn each_part_of_a_query_statement_reaches_the_options() {
-        use wz_runtime_tokio::session::QueryOptions;
+        use wz_session_core::query_options::QueryOptions;
         let only_second = LinkRestriction::only([1]).expect("one slot");
         let applied = QueryStatement {
             links: only_second,

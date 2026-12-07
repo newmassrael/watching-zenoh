@@ -1301,12 +1301,10 @@ impl GetMoved {
             opts.set_source_info(si);
         }
 
-        // `Z_QUERY_TARGET_BEST_MATCHING` is deliberately NOT representable in wz's
-        // `QueryTarget`: pico's encoder clears the target ext when the value is
-        // BEST_MATCHING (`protocol/definitions/network.c:27`), so "no ext" IS how
-        // BEST_MATCHING is transmitted and leaving `opts.target` unset reproduces
-        // those bytes exactly. An unknown value takes the same path as pico's own
-        // `!=` predicate would.
+        // `Z_QUERY_TARGET_BEST_MATCHING` is the default `QueryTarget` leaves unset, and an
+        // unknown value takes the same path. A target set here is the get's own, kept with
+        // it as pico keeps `pq->_target`; its Request carries none in the session's wire
+        // dialect (`WireDialect::requests_carry_target`), as pico's carries none.
         match target {
             Z_QUERY_TARGET_ALL => opts.set_target(QueryTarget::All),
             Z_QUERY_TARGET_ALL_COMPLETE => opts.set_target(QueryTarget::AllComplete),
