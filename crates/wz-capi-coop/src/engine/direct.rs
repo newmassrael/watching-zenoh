@@ -8861,7 +8861,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         if let Some(pass) = pass.filter(|_| face.read.marks.kind() == RowKind::Face) {
-            let mut looked = pass.now_us >= face.read.due.life_us() || face.end.over();
+            // The dial role's face is looked at in every pass until the open's wait for it is over,
+            // whatever the clock reads: a dial under way is asked at a look, paced on the session's
+            // clock, and a clock the program moves does not move while the program waits in its
+            // open, so a pass that looked only at the life's time would ask the dial never again.
+            let opening = !self.dial_opened.load(Ordering::Acquire)
+                && core::ptr::eq(face, self.direct.dial());
+            let mut looked = opening || pass.now_us >= face.read.due.life_us() || face.end.over();
             if looked {
                 self.face_look(
                     face,
