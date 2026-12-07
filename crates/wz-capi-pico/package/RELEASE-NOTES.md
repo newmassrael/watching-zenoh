@@ -65,6 +65,10 @@ through it.
 - Gossip, which a session told of a node by a peer uses to dial it, is not in this build: the pico
   C API never starts it, and zenoh-pico has no such plane. Its peers are found by scouting and the
   endpoints the program configures.
+- A session joins a multicast group at a batch of 2,048 bytes, zenoh-pico's CMake default. A
+  zenohd's group and one of zenoh-pico built by its `make` state 8,192, which a session joins only
+  where its config states `PICO_MULTICAST_BATCH_BYTES=8192` (`ZEXT_CONFIG_LIMITS_KEY`):
+  `README.md`, "Joining a multicast group".
 - The library and its import library are not code-signed.
 - The library is linked with `/Brepro`, so its image carries no build time. Whether two builds of
   one commit give the same bytes has not been measured.
