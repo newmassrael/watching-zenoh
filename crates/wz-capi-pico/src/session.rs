@@ -74,7 +74,9 @@ use wz_capi_port::ReadTaskStartRefused;
 ))]
 use wz_platform::tls_material::SessionTls;
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::policy::{Original, SessionPolicy, SnResolution};
+use wz_session_core::policy::{
+    HandshakeCookie, Original, SessionPolicy, SnResolution, TxExpiryKeepsSession,
+};
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
 use wz_session_core::WhatAmI;
 
@@ -360,6 +362,24 @@ pub(crate) const STANDS_IN_FOR: Original = Original::ZenohPico;
 pub(crate) const fn opening_policy() -> SessionPolicy {
     SessionPolicy::of_original(STANDS_IN_FOR)
 }
+
+// A session that states nothing opens at zenoh-pico's own value of each policy zenoh-pico gives
+// one, in every build of this ABI and so in one that keeps only its defaults (the session core's
+// `original-zenoh-pico`, which this crate names on its dependency), unless the build's environment
+// states the policy or the value's allowance. Asserted in the library, not in a test: a test
+// build's dev-dependency on `policy-selection` widens every domain and would hide a narrow one.
+const _: () = assert!(
+    TxExpiryKeepsSession::STATED
+        || TxExpiryKeepsSession::own_allowance_stated(STANDS_IN_FOR)
+        || opening_policy().tx_expiry_keeps_session(),
+    "a session of the pico ABI opens at zenoh-pico's own tx-expiry-keeps-session, `on`"
+);
+const _: () = assert!(
+    HandshakeCookie::STATED
+        || HandshakeCookie::own_allowance_stated(STANDS_IN_FOR)
+        || matches!(opening_policy().handshake_cookie(), HandshakeCookie::Fixed),
+    "a session of the pico ABI opens at zenoh-pico's own handshake-cookie, `fixed`"
+);
 
 /// The policies a session opens under ([`opening_policy`]) with `policies` written over them,
 /// returned, and the limits they state written over `limits` in place. The one composition the

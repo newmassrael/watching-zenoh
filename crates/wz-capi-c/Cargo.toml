@@ -711,8 +711,9 @@ wz-capi-core = { path = "../wz-capi-core", optional = true, default-features = f
 # the doors of `src/lifecycle.rs`. Already in the graph through `wz-capi-core`; named here because
 # those doors are this crate's own and use it directly. The statements of a publish its doors make
 # (`statement`: a set of links, a retry, the all-or-none form) are `publish-statements`, which
-# `wz-capi-core`'s runtime already turns on.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["publish-statements"] }
+# `wz-capi-core`'s runtime already turns on. `original-zenoh-c` in every build: a session of
+# this ABI opens at zenoh-c's own value of each policy the build states nothing of.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["publish-statements", "original-zenoh-c"] }
 # The engine's port and the advanced plane's rules, for the advanced subscriber's host
 # (`advanced`), and for the counts a cancellation token
 # and a get's registration on it are shared by (`lodge::Strong`). Already in the graph through

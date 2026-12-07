@@ -4857,6 +4857,16 @@
 "wz-session-core:observer::tests::cross_talk:::31b95dd4 session-multicast" = ""
 "wz-session-core:observer::tests::cross_talk:::31b95dd4 transport-stats" = ""
 
+# A build that serves each original holds its own values in a domain that keeps only the defaults
+# (`WZ_POLICY_DOMAINS=defaults`), which the session core's default and its dev-dependency on
+# itself would otherwise widen: the one build in which only `Domain::keeping` holds the value.
+"wz-session-core:policy::tests::a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults:f15f87e8" = "wz-session-core|hook|policy::tests::a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults|"
+"wz-session-core:policy::tests::a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults:f15f87e8 @env:WZ_POLICY_DOMAINS=defaults" = ""
+"wz-session-core:policy::tests::a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults:f15f87e8 carries-local-subscriber" = ""
+"wz-session-core:policy::tests::a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults:f15f87e8 original-zenoh" = ""
+"wz-session-core:policy::tests::a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults:f15f87e8 original-zenoh-c" = ""
+"wz-session-core:policy::tests::a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults:f15f87e8 original-zenoh-pico" = ""
+
 # Every capability's policy admits `on` exactly where the build carries its code: the build
 # that carries them all, beside the default build, whose capability policies admit `off` alone.
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3" = "wz-session-core|hook|policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it|"

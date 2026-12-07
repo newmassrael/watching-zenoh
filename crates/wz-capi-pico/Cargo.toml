@@ -1572,10 +1572,9 @@ wz-runtime-zephyr = { path = "../wz-runtime-zephyr", optional = true, default-fe
 # (`docs/capi-pico-on-coop-engine.md`, decision D1). `alloc` is what those modules need; the
 # engine's own dependency on this crate unifies the rest. `process-runtime` for the limits of the
 # process's runtime, which the runtime document door states and the reports and facts read.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = [
-    "alloc",
-    "process-runtime",
-] }
+# `original-zenoh-pico` in every build: a session of this ABI opens at zenoh-pico's own value of
+# each policy the build states nothing of, a build that keeps only its defaults included.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "process-runtime", "original-zenoh-pico"] }
 # The wire vocabulary the ABI layer exports over: the encoding id table and the VLE codec of the
 # serialization format, named where they live for the reason above. Nothing named: both modules
 # are ungated, and a feature named here would become every dependent's (R311y614).

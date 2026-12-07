@@ -236,23 +236,8 @@ pub fn of_build(
     } else {
         "host"
     };
-    // A stage after the build selects a policy in every build of the zenoh-c ABI and the core,
-    // whose sessions open from a zenoh document on either engine, and in a pico build with a
-    // selecting feature.
-    let selects = abi != "pico"
-        || items::POLICY_SELECTION_FEATURES
-            .iter()
-            .any(|&feature| has_feature(feature));
     let zenoh = zenoh_preset(stated(items::ZENOH_LIMITS_STATED_BY).as_deref());
-    let defaults_only = match stated(items::POLICY_DOMAINS_ENV).as_deref() {
-        None => platform != "host" || !selects,
-        Some("full") => false,
-        Some("defaults") => true,
-        Some(other) => panic!(
-            "{} is neither `full` nor `defaults` ({other})",
-            items::POLICY_DOMAINS_ENV
-        ),
-    };
+    policy_domains(stated(items::POLICY_DOMAINS_ENV).as_deref());
     Statement {
         format: items::FORMAT,
         format_version: items::FORMAT_VERSION,
@@ -283,8 +268,8 @@ pub fn of_build(
         policies: items::POLICIES
             .iter()
             .map(|(id, env_name, values, upstream)| {
-                let unstated = original_value(abi, env_name, defaults_only, &has_feature, &stated)
-                    .unwrap_or(upstream);
+                let unstated =
+                    original_value(abi, env_name, &has_feature, &stated).unwrap_or(upstream);
                 let value = policy_value(env_name, stated(env_name).as_deref(), values, unstated);
                 refuse_uncarried(env_name, &value, values, &has_feature);
                 (*id, value)
@@ -307,6 +292,20 @@ fn zenoh_preset(stated: Option<&str>) -> bool {
     }
 }
 
+/// The rule the session core reads for the allowances a build does not state
+/// (`WZ_POLICY_DOMAINS`), `full` or `defaults`: refused in any other word, as the build refuses
+/// it. It decides no value a statement holds, since the own value of the ABI's original is kept
+/// under either rule.
+fn policy_domains(stated: Option<&str>) {
+    match stated {
+        None | Some("full" | "defaults") => {}
+        Some(other) => panic!(
+            "{} is neither `full` nor `defaults` ({other})",
+            items::POLICY_DOMAINS_ENV
+        ),
+    }
+}
+
 /// zenoh's own value of the limit stated by `env_name` in a core built for a zenoh preset
 /// (`items::ZENOH_LIMITS`); `None` where the core was not, or zenoh's preset keeps the default.
 fn zenoh_default(env_name: &str, zenoh: bool) -> Option<u64> {
@@ -321,11 +320,12 @@ fn zenoh_default(env_name: &str, zenoh: bool) -> Option<u64> {
 /// the ABI's sessions open at it; `None` where the original has no value of its own or the
 /// domain leaves it out. The domain holds it as the session core's build decides: the build carries
 /// the capability whose code the policy turns on (`items::CARRIED`), and its allowance
-/// (`<env_name>_ALLOWS_<VALUE>`) is `on`, or unstated where `defaults_only` does not hold.
+/// (`<env_name>_ALLOWS_<VALUE>`) is `on` or unstated: the ABI's crate builds the session core for
+/// its original (`original-<original>`), which keeps that value beside the build's defaults
+/// whatever rule its other allowances follow (`Domain::keeping`).
 fn original_value(
     abi: &str,
     env_name: &str,
-    defaults_only: bool,
     has_feature: &impl Fn(&str) -> bool,
     stated: &impl Fn(&str) -> Option<String>,
 ) -> Option<&'static str> {
@@ -345,8 +345,7 @@ fn original_value(
     }
     let allows = allows_name(env_name, own);
     let allowed = match stated(&allows).as_deref() {
-        None => !defaults_only,
-        Some("on") => true,
+        None | Some("on") => true,
         Some("off") => false,
         Some(other) => {
             panic!("a WZ_POLICY_*_ALLOWS_* value is neither `on` nor `off` ({allows}={other})")
@@ -671,11 +670,13 @@ mod tests {
 
     /// A build that states nothing runs a policy at the own value of the original its ABI stands
     /// in for where its domain holds it, as its sessions open at it: zenoh-pico's
-    /// `handshake-cookie` in a pico build that selects policies, and the declared default in a
-    /// zenoh-c build, a pico build whose domain keeps the default alone (no selecting feature,
-    /// `WZ_POLICY_DOMAINS=defaults`, a platform with no operating system) and one whose allowance
-    /// leaves the value out. A statement of either value is read as stated. Turned red by a
-    /// statement that ignores the original, or states its value outside the build's domain.
+    /// `handshake-cookie` in every pico build, one that keeps only its defaults among them (no
+    /// selecting feature, `WZ_POLICY_DOMAINS=defaults`, a platform with no operating system),
+    /// since the ABI's build keeps its original's value beside the defaults; and the declared
+    /// default in a zenoh-c build and in a pico build whose allowance leaves the value out. A
+    /// statement of either value is read as stated. Turned red by a statement that ignores the
+    /// original, drops its value from a build that keeps only its defaults, or states it outside
+    /// the build's domain.
     #[test]
     fn a_build_that_states_nothing_runs_its_originals_own_value_where_its_domain_holds_it() {
         let (env_name, original, own) = items::ORIGINAL_DEFAULTS
@@ -694,15 +695,12 @@ mod tests {
         assert_eq!(policy_of(&of_build("pico", selecting, |_| None), id), own);
         assert_eq!(policy_of(&of_build("c", |_| false, |_| None), id), declared);
         let host = |name: &str| name == "os-host";
-        assert_eq!(policy_of(&of_build("pico", host, |_| None), id), declared);
-        let zephyr = |name: &str| name == "os-zephyr" || name == "config-policy";
-        assert_eq!(policy_of(&of_build("pico", zephyr, |_| None), id), declared);
+        assert_eq!(policy_of(&of_build("pico", host, |_| None), id), own);
+        let zephyr = |name: &str| name == "os-zephyr";
+        assert_eq!(policy_of(&of_build("pico", zephyr, |_| None), id), own);
         let defaults =
             |name: &str| (name == items::POLICY_DOMAINS_ENV).then(|| String::from("defaults"));
-        assert_eq!(
-            policy_of(&of_build("pico", selecting, defaults), id),
-            declared
-        );
+        assert_eq!(policy_of(&of_build("pico", selecting, defaults), id), own);
         let full = |name: &str| (name == items::POLICY_DOMAINS_ENV).then(|| String::from("full"));
         assert_eq!(policy_of(&of_build("pico", host, full), id), own);
         let allows = allows_name(env_name, own);
@@ -801,6 +799,16 @@ mod tests {
             },
         );
         assert_eq!(value(&stated), Some(default));
+    }
+
+    #[test]
+    #[should_panic(expected = "is neither `full` nor `defaults`")]
+    fn a_rule_of_the_domains_in_no_word_of_it_is_refused() {
+        of_build(
+            "pico",
+            |_| false,
+            |name: &str| (name == items::POLICY_DOMAINS_ENV).then(|| String::from("some")),
+        );
     }
 
     #[test]

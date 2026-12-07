@@ -237,8 +237,9 @@ uhlc = { version = "0.8.0", default-features = false, features = ["std"] }
 wz-capi-core = { path = "../wz-capi-core", optional = true, features = ["transport-qos", "routing-namespace", "router-node"] }
 # What the engine's shared-memory seams are spelled in: the buffer a message is sent from, the
 # resolver of a received descriptor and the bytes it is read into. Only a build with shared memory
-# names them.
-wz-session-core = { path = "../wz-session-core", optional = true, default-features = false, features = ["alloc", "rx-shared-bytes", "session-extshm"] }
+# names them. `original-zenoh` wherever the engine is: a session of this API opens at zenoh's own
+# value of each policy the build states nothing of.
+wz-session-core = { path = "../wz-session-core", optional = true, default-features = false, features = ["alloc", "rx-shared-bytes", "session-extshm", "original-zenoh"] }
 # The vocabulary of the port the engine is run through: the query a queryable keeps and answers
 # later, which the engine's crate does not re-export. `shared-sinks`: a matching listener's
 # callback is the program's closure. `key-anchors`: an entity's key keeps what the program's

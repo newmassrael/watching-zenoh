@@ -194,6 +194,9 @@ limit and binds the name the code uses to the generated value.
      of the value could otherwise never select it and would pass on nothing.
  12. The capability features of an ABI crate that forward `wz-session-core/policy-selection` are
      `POLICY_SELECTION_CAPS`, which the Kconfig reads as `WZ_POLICY_RUN_TIME_SELECTION`.
+ 13. Each original that gives a policy its own value has the feature `original-<original>` in
+     wz-session-core, and the crate that stands in for it (`ORIGINAL_STAND_INS`, the one whose
+     `STANDS_IN_FOR` names it) turns that feature on on its own dependency on the session core.
 
 ## Domains
 
@@ -203,7 +206,10 @@ it), from Kconfig through one `default y` bool per value whose prompt hides whil
 chosen default, so the default is always allowed. A value the build does not state is allowed on
 a target with an operating system in a build where a stage after it selects a policy (a door,
 a document; `wz-session-core`'s `policy-selection` feature), and otherwise only when it is the
-default: a value no stage can select is code no session reaches.
+default: a value no stage can select is code no session reaches. The one exception is the own
+value of the original a build serves (`original-<original>`): its domain keeps it beside the
+default unless the build states the policy or that value's allowance, so the ABI's sessions open
+at it in a build that keeps only its defaults (`Domain::keeping`).
 `WZ_POLICY_DOMAINS` (`full` or `defaults`) forces either rule, and `--resolve-env` states `on`
 for an allowance a fragment assigns so that a configuration means the same on both. The generated
 module refuses, in a constant, a build whose domain leaves out its default, and so does
@@ -2701,6 +2707,19 @@ CARRIER_FEATURE_PREFIX = "carries-"
 ORIGINAL_DEFAULT_KEY = "original_default"
 
 
+# The feature of `wz-session-core` a build has when it serves the ABI that stands in for an
+# original (`original-<original>`), which that ABI's crate turns on in every build: the generated
+# domain of a policy that original's own build gives another value keeps that value beside the
+# build's defaults (`rust_domain_keeping`), so a build that keeps only its defaults still opens
+# the ABI's sessions at it (`SessionPolicy::of_original`).
+ORIGINAL_FEATURE_PREFIX = "original-"
+
+
+def original_feature(original: str) -> str:
+    """The `wz-session-core` feature of a build that serves the ABI standing in for `original`."""
+    return f"{ORIGINAL_FEATURE_PREFIX}{original}"
+
+
 def carrier_feature(pol: dict) -> str | None:
     """The `wz-session-core` feature a build has when it carries the code `pol` turns on, or None
     for a policy no capability carries."""
@@ -2742,7 +2761,8 @@ def policy_defaults_only(env: dict[str, str], no_os: bool, selects: bool = True)
 
 
 def policy_domain(pol: dict, env: dict[str, str], no_os: bool = False,
-                  selects: bool = True, carried: bool = True) -> list[str]:
+                  selects: bool = True, carried: bool = True,
+                  originals: tuple[str, ...] = ()) -> list[str]:
     """The values of `pol` a build whose environment states `env` allows, in the declaration's
     order: one whose `WZ_POLICY_<NAME>_ALLOWS_<VALUE>` is `on` is allowed and `off` leaves it out.
     One it does not state is allowed, except where `policy_defaults_only` holds (a target with no
@@ -2750,7 +2770,10 @@ def policy_domain(pol: dict, env: dict[str, str], no_os: bool = False,
     `WZ_POLICY_DOMAINS=defaults`): then only the default is. A policy that turns on what a
     capability carries (`capability`) allows its first value, upstream's, alone in a build that
     does not carry it (`not carried`), and an allowance `on` of another value is refused, as
-    `Domain::from_stated_carried` refuses it. The
+    `Domain::from_stated_carried` refuses it. The own value of each original of `originals`
+    (`own_defaults`), the originals whose ABI the build serves, is kept beside them where the
+    environment states nothing of the policy and nothing of that value's allowance, and the build
+    carries the policy's capability, as `Domain::keeping` keeps it. The
     build's default (its `WZ_POLICY_<NAME>`, else upstream's) must be one of them; a domain
     without it is refused here, as the generated module's constant refuses it in the build."""
     default = env.get(pol["kconfig"], pol["default"])
@@ -2765,6 +2788,10 @@ def policy_domain(pol: dict, env: dict[str, str], no_os: bool = False,
                              f"({name}={text})")
         if text == "on":
             allowed.append(value)
+    own = own_defaults(pol)
+    kept = {own[o] for o in originals if o in own and pol["kconfig"] not in env
+            and policy_allows_symbol(pol, own[o]) not in env}
+    allowed = [value for value in policy_values(pol) if value in allowed or value in kept]
     if "capability" in pol and not carried:
         upstream = policy_values(pol)[0]
         for value in policy_values(pol)[1:]:
@@ -5104,9 +5131,6 @@ def emit_rust_conformance_items(decl: dict) -> str:
                             for pol in decl["policies"]
                             for original, value in own_defaults(pol).items()])
     out += ["",
-            "/// The features through which a pico build selects a policy after it; a build of the",
-            "/// other ABIs always does.",
-            f"pub const POLICY_SELECTION_FEATURES: &[&str] = {rust_word_list(list(POLICY_SELECTION_CAPS))};",
             "/// The variable that forces the rule an allowance the build does not state follows.",
             f"pub const POLICY_DOMAINS_ENV: &str = {rust_word(POLICY_DOMAINS_ENV)};",
             "/// The feature that puts a zenoh-c build on the cooperative engine; a build without it",
@@ -5731,9 +5755,31 @@ def policy_of_original_rust(pol: dict) -> list[str]:
             "            Self::DEFAULT",
             "        }",
             "    }",
-            "}",
             ""]
-    return out
+    out += own_allowance_stated_rust(pol, own)
+    return out + ["}", ""]
+
+
+def own_allowance_stated_rust(pol: dict, own: dict[str, str]) -> list[str]:
+    """`own_allowance_stated`: whether the build's environment states the allowance of `original`'s
+    own value (`policy_allows_symbol`), which then decides alone whether the domain holds it, so an
+    ABI's crate can tell a build that narrowed the domain from one that lost its original's value
+    without reading a `WZ_POLICY_*` itself. As rustfmt lays a match arm out: on its line when it
+    fits, else its body in a block."""
+    out = ["    /// Whether the build's environment states the allowance of `original`'s own value, which",
+           "    /// then decides alone whether the domain holds it.",
+           "    pub const fn own_allowance_stated(original: Original) -> bool {",
+           "        let stated = match original {"]
+    for original, value in own.items():
+        head = f"            Original::{camel(original)} => "
+        body = f"option_env!({rust_word(policy_allows_symbol(pol, value))})"
+        if len(f"{head}{body},") <= RUST_MAX_WIDTH:
+            out.append(f"{head}{body},")
+        else:
+            out += [f"{head}{{", f"                {body}", "            }"]
+    if len(own) < len(BASE_ABI):
+        out.append("            _ => None,")
+    return out + ["        };", "        stated.is_some()", "    }"]
 
 
 def rust_static_array(head: str, items: list[str], indent: str = "") -> list[str]:
@@ -6060,8 +6106,10 @@ def policy_value_rust(pol: dict) -> list[str]:
             "        DEFAULTS_ONLY,"]
     if carrier is not None:
         out.append(f"        cfg!(feature = {rust_word(carrier)}),")
-    out += ["    );",
-            "    const DEFAULT: Self = match Self::stated() {",
+    out.append("    )")
+    out += rust_domain_keeping(pol, index, carrier)
+    out[-1] += ";"
+    out += ["    const DEFAULT: Self = match Self::stated() {",
             f"        {stated_arm}",
             f"        None => Self::{camel(upstream)},",
             "    };"]
@@ -6094,6 +6142,32 @@ def policy_value_rust(pol: dict) -> list[str]:
     out += policy_of_original_rust(pol)
     return (out + rust_stated_assert(pol) + [""] + rust_default_assert(name, pol["id"], index)
             + policy_field_rust(pol))
+
+
+def rust_domain_keeping(pol: dict, index: str, carrier: str | None) -> list[str]:
+    """The `.keeping(..)` of a policy's domain for each original whose own build gives it another
+    value than its declared default (`own_defaults`), as rustfmt lays the chain out: that value is
+    kept beside the build's defaults where the build serves the original's ABI (its
+    `original_feature`), states nothing of the policy, leaves the value's allowance unstated and,
+    for a policy a capability carries, carries it. Nothing for another policy."""
+    out: list[str] = []
+    for original, value in own_defaults(pol).items():
+        at = f"Self::{camel(value)} {index}" if index.startswith("as ") else f"Self::{camel(value)}{index}"
+        terms = ["!Self::STATED", f"cfg!(feature = {rust_word(original_feature(original))})"]
+        if carrier is not None:
+            terms.append(f"cfg!(feature = {rust_word(carrier)})")
+        out += ["    .keeping("]
+        out += [line[4:] for line in rust_domain_entry(rust_word(policy_allows_symbol(pol, value)))]
+        out += [f"        {at},"]
+        kept = " && ".join(terms)
+        if len(f"        {kept},") <= RUST_MAX_WIDTH:
+            out.append(f"        {kept},")
+        else:
+            out.append(f"        {terms[0]}")
+            out += [f"            && {term}" for term in terms[1:-1]]
+            out.append(f"            && {terms[-1]},")
+        out.append("    )")
+    return out
 
 
 def rust_policy_names(pid: str, values: list[str]) -> list[str]:
@@ -6590,6 +6664,57 @@ def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dic
     return out
 
 
+# The crate of the ABI that stands in for each original (`BASE_ABI`): the one whose `STANDS_IN_FOR`
+# names it, which opens that original's sessions and so turns on the original's feature
+# (`original_feature`) on its own dependency on the session core.
+ORIGINAL_STAND_INS = {"zenoh-pico": "wz-capi-pico", "zenoh-c": "wz-capi-c", "zenoh": "wz-zenoh"}
+STANDS_IN_FOR_RE = re.compile(r"\bSTANDS_IN_FOR\s*:[^=]*=\s*(?:[\w:]*::)?Original::(\w+)")
+
+
+def stand_in_of(crate: str) -> tuple[str | None, list[str] | None]:
+    """What `crate`'s sources say it stands in for (the variant of `Original` its `STANDS_IN_FOR`
+    names, None without one) and the features its own dependency on the session core turns on
+    (None without one)."""
+    named = None
+    for path in sorted((ROOT / "crates" / crate / "src").rglob("*.rs")):
+        found = STANDS_IN_FOR_RE.search(path.read_text(encoding="utf-8"))
+        if found is not None:
+            named = found.group(1)
+            break
+    dep = workspace_dependencies(crate).get(SESSION_CORE)
+    return named, (dep[3] if dep is not None else None)
+
+
+def check_original_features(decl: dict, core_feats: dict,
+                            stand_ins: dict[str, tuple[str | None, list[str] | None]]) -> list[str]:
+    """Each original whose own build gives a policy another value than its declared default
+    (`own_defaults`), against `core_feats`, the `[features]` of the crate the policies are
+    generated into, and `stand_ins`, what each crate of `ORIGINAL_STAND_INS` stands in for and
+    turns on of the session core (`stand_in_of`): the session core declares the original's
+    feature (`original_feature`), whose generated domains keep that value, and the crate that
+    stands in for the original turns it on on its own dependency line, so every build of it has
+    it. Without it a build that keeps only its defaults would open the crate's sessions at the
+    declared default, not at its original's own."""
+    crate = LIMIT_SNAPSHOTS_MANIFEST.relative_to(ROOT)
+    out: list[str] = []
+    originals = [o for o in BASE_ABI if any(o in own_defaults(pol) for pol in decl["policies"])]
+    for original in originals:
+        feature = original_feature(original)
+        if feature not in core_feats:
+            out.append(f"{original}'s own build gives a policy its own value, and `{feature}` is no "
+                       f"feature of {crate}, so no domain keeps it")
+        stand_in = ORIGINAL_STAND_INS[original]
+        named, feats = stand_ins.get(stand_in, (None, None))
+        if named != camel(original):
+            out.append(f"{stand_in} stands in for {original} by ORIGINAL_STAND_INS, and its sources "
+                       f"declare no STANDS_IN_FOR of Original::{camel(original)}")
+        if feats is None or feature not in feats:
+            out.append(f"{stand_in}: its own dependency on {SESSION_CORE} does not turn on "
+                       f"`{feature}`, so a build of it that keeps only its defaults opens its "
+                       f"sessions at the declared default of each policy {original} gives its own value")
+    return out
+
+
 def check_limit_reader_features(decl: dict, feats: dict) -> list[str]:
     """Each capability a limit is read by (`read_by`) against `feats`, the `[features]` of the crate
     the limit snapshots are generated into: the generated `READ_FROM_SNAPSHOT` reads the
@@ -7001,8 +7126,9 @@ def statement_selects(abi: str, have: set[str]) -> bool:
 def unstated_policy_value(pol: dict, abi: str, features: list[str], env: dict[str, str]) -> str:
     """The value a build of `abi` with `features` runs `pol` at where its environment `env`
     states none: the own value of the original the ABI stands in for (`original_policy_default`)
-    where the build's domain holds it (`policy_domain`), as its sessions open at it
-    (`SessionPolicy::of_original`); else the declared default."""
+    where the build's domain holds it (`policy_domain`), which keeps it in every build of the
+    ABI unless its allowance leaves it out or the build lacks its capability, as its sessions open
+    at it (`SessionPolicy::of_original`); else the declared default."""
     have = set(features)
     own = original_policy_default(pol, ORIGINAL_OF_ABI[abi])
     if own == pol["default"]:
@@ -7010,7 +7136,7 @@ def unstated_policy_value(pol: dict, abi: str, features: list[str], env: dict[st
     carried = pol.get("capability") is None or pol["capability"] in have
     no_os = statement_platform(abi, have) != "host"
     domain = policy_domain(pol, {k: v for k, v in env.items() if k != pol["kconfig"]}, no_os,
-                           statement_selects(abi, have), carried)
+                           statement_selects(abi, have), carried, (ORIGINAL_OF_ABI[abi],))
     return own if own in domain else pol["default"]
 
 
@@ -7343,6 +7469,8 @@ def cmd_check() -> int:
             decl, core_feats,
             {abi: manifest_features(path) for abi, path in MANIFESTS.items() if abi != "core"},
             {engine: manifest_features(path) for engine, path in CARRIER_ENGINES.items()})
+        findings += check_original_features(
+            decl, core_feats, {crate: stand_in_of(crate) for crate in ORIGINAL_STAND_INS.values()})
     except (KeyError, OSError) as exc:
         findings.append(f"{LIMIT_SNAPSHOTS_MANIFEST.relative_to(ROOT)}: {exc}")
     # The platform rows against the compiler that builds for them. A compiler that is absent is a
@@ -8313,7 +8441,14 @@ def cmd_selftest() -> int:
            {x["id"]: x["value"] for x in from_env["limits"]}[lim0["id"]] == lim0["default"] + 1
            and {p["id"]: p["value"] for p in from_env["policies"]}[pol0["id"]] == other0
            and env_statement(decl, "pico", arm, {lim0["kconfig"]: str(lim0["default"])},
-                             {})["digest"] == stated["digest"])
+                             {})["digest"] == env_statement(decl, "pico", arm, {}, {})["digest"])
+    own0 = next(pol for pol in decl["policies"]
+                if "zenoh-pico" in own_defaults(pol) and carrier_feature(pol) is None)
+    expect("a pico build that states nothing runs zenoh-pico's own value of a policy it gives one, "
+           "though the arm selects no policy",
+           {p["id"]: p["value"] for p in env_statement(decl, "pico", arm, {}, {})["policies"]}[
+               own0["id"]] == own_defaults(own0)["zenoh-pico"]
+           and not set(arm) & set(POLICY_SELECTION_CAPS))
     expect("an environment the build script would refuse is refused: a misspelt name, a limit "
            "that is not decimal or exceeds 64 bits, a policy outside its choices",
            all(_refuses_env(decl, env) for env in (
@@ -8797,7 +8932,9 @@ Close early.
     crust = emit_rust_policies(cpdecl)
     expect("a carried policy's domain reads the carrier feature of the session core",
            "    const DOMAIN: Domain<Self> = Domain::from_stated_carried(\n" in crust
-           and '        DEFAULTS_ONLY,\n        cfg!(feature = "carries-a"),\n    );\n' in crust
+           and '        DEFAULTS_ONLY,\n        cfg!(feature = "carries-a"),\n    )\n    .keeping(\n' in crust
+           and '        !Self::STATED && cfg!(feature = "original-zenoh-pico") && cfg!(feature = "carries-a"),\n'
+               in crust
            and "from_stated_carried" not in emit_rust_policies(pdecl)
            and carrier_feature({"capability": "a"}) == "carries-a" and carrier_feature({}) is None)
     cpols = cpdecl["policies"]
@@ -8911,18 +9048,54 @@ Close early.
         statement = env_statement(odecl, abi, features, env, {})
         return next(p["value"] for p in statement["policies"] if p["id"] == "wire-mode")
 
-    expect("a build that states nothing runs its original's own value where its domain holds it: "
-           "a pico build that selects policies, not one whose domain keeps the default alone",
+    expect("a build that states nothing runs its original's own value, a build whose domains keep "
+           "the defaults alone included; one that states the policy or the value's allowance does not",
            mode_of("pico", ["os-host", *POLICY_SELECTION_CAPS], {}) == "off"
-           and mode_of("pico", ["os-host"], {}) == "os-default"
-           and mode_of("pico", ["os-zephyr", *POLICY_SELECTION_CAPS], {}) == "os-default"
+           and mode_of("pico", ["os-host"], {}) == "off"
+           and mode_of("pico", ["os-zephyr", *POLICY_SELECTION_CAPS], {}) == "off"
            and mode_of("c", [], {}) == "os-default"
            and mode_of("pico", ["os-host", *POLICY_SELECTION_CAPS],
                        {"WZ_POLICY_WIRE_MODE": "os-default"}) == "os-default"
            and unstated_policy_value(omode, "pico", ["os-host", *POLICY_SELECTION_CAPS],
-                                     {POLICY_DOMAINS_ENV: "defaults"}) == "os-default"
+                                     {POLICY_DOMAINS_ENV: "defaults"}) == "off"
+           and unstated_policy_value(omode, "pico", ["os-host"],
+                                     {POLICY_DOMAINS_ENV: "defaults",
+                                      "WZ_POLICY_WIRE_MODE_ALLOWS_OFF": "on"}) == "off"
            and unstated_policy_value(omode, "pico", ["os-host", *POLICY_SELECTION_CAPS],
                                      {"WZ_POLICY_WIRE_MODE_ALLOWS_OFF": "off"}) == "os-default")
+    expect("a domain keeps an original's own value where the build serves that original and states "
+           "neither the policy nor the value's allowance; a policy no original gives its own keeps "
+           "nothing",
+           "        DEFAULTS_ONLY,\n    )\n    .keeping(\n"
+           '        option_env!("WZ_POLICY_WIRE_MODE_ALLOWS_OFF"),\n' in orust
+           and '        !Self::STATED && cfg!(feature = "original-zenoh-pico"),\n    );\n' in orust
+           and 'cfg!(feature = "original-zenoh-c"),\n    )\n    .keeping(\n' in brust
+           and '        !Self::STATED && cfg!(feature = "original-zenoh"),\n    );\n' in brust
+           and ".keeping(" not in emit_rust_policies(pdecl))
+    expect("whether a build states the allowance of an original's own value is read where the "
+           "policies are, so an ABI's crate need not read a WZ_POLICY_* itself",
+           "    pub const fn own_allowance_stated(original: Original) -> bool {\n"
+           "        let stated = match original {\n"
+           '            Original::ZenohPico => option_env!("WZ_POLICY_WIRE_MODE_ALLOWS_OFF"),\n'
+           "            _ => None,\n        };\n        stated.is_some()\n    }\n}\n" in orust
+           and '            Original::ZenohC => option_env!("WZ_POLICY_EAGER_FLUSH_ALLOWS_ON"),\n'
+               in brust
+           and "own_allowance_stated" not in emit_rust_policies(pdecl))
+    sample_feats = {f: [] for f in (original_feature(o) for o in BASE_ABI)}
+    stood_in = {crate: (camel(original), [original_feature(original)])
+                for original, crate in ORIGINAL_STAND_INS.items()}
+    expect("each original an own value is given has its feature in the session core and on the "
+           "dependency of the crate that stands in for it",
+           check_original_features(bdecl, sample_feats, stood_in) == []
+           and check_original_features(pdecl, {}, {}) == []
+           and any("original-zenoh-c` is no feature" in f
+                   for f in check_original_features(bdecl, {}, stood_in))
+           and any("wz-capi-c: its own dependency" in f
+                   for f in check_original_features(bdecl, sample_feats,
+                                                    {**stood_in, "wz-capi-c": ("ZenohC", ["alloc"])}))
+           and any("declare no STANDS_IN_FOR of Original::Zenoh\n" in f + "\n"
+                   for f in check_original_features(bdecl, sample_feats,
+                                                    {**stood_in, "wz-zenoh": (None, ["original-zenoh"])})))
     expect("the statement's items name each ABI's original and each original's own value",
            'pub const ORIGINALS: &[(&str, &str)] =\n    &[("pico", "zenoh-pico"), ("c", "zenoh-c"), '
            '("core", "zenoh")];\n' in emit_rust_conformance_items(odecl)
