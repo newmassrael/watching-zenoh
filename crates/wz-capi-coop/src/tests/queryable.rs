@@ -94,6 +94,52 @@ fn a_query_is_answered_and_its_final_follows_the_reply() {
     });
 }
 
+/// The Final of a query of a QoS of its own carries that QoS in zenoh's dialect and none in
+/// zenoh-pico's, whose queryable writes a Final of its header and request id alone. The CONTROL is
+/// zenoh's, whose Final carries the extension. Turned red by an open that leaves the plane's
+/// Finals in zenoh's dialect whatever the config states (`write_finals_in` in `engine.rs`), or a
+/// plane that writes the query's QoS past its dialect.
+#[test]
+fn a_finals_qos_extension_follows_the_sessions_wire_dialect() {
+    use wz_session_core::wire_dialect::WireDialect;
+    // A request of the default priority that blocks: the QoS whose Final zenoh writes as 0x0d.
+    let qos = wz_session_core::sample::QosLevel::from_parts(
+        wz_session_core::qos::Priority::Data,
+        wz_session_core::qos::CongestionControl::Block,
+        false,
+    );
+    each_seed(|seed| {
+        for (dialect, carries) in [(WireDialect::Zenoh, true), (WireDialect::Pico, false)] {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(crate::CoopConfig {
+                wire_dialect: dialect,
+                ..sim.config()
+            });
+            declare(&engine, "demo/fq/**", move |engine, query, row| {
+                reply_own(engine, query, row, b"one").expect("a reply on the query's own key");
+            });
+            sim.steps_until(&engine, 0, "the router to see the queryable", || {
+                router.seen(|s| s.declares) >= 1
+            });
+            router.send(Command::QueryOf(11, "demo/fq/a", qos));
+            sim.steps_until(&engine, 0, "the reply and the final", || {
+                router.seen(|s| s.answers.len()) >= 2
+            });
+            assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
+            let headers = router.seen(|s| s.final_headers.clone());
+            assert_eq!(
+                headers
+                    .iter()
+                    .map(|header| header & 0x80 != 0)
+                    .collect::<Vec<_>>(),
+                vec![carries],
+                "{dialect:?}: whether the Final carries an extension"
+            );
+        }
+    });
+}
+
 /// [`Sim::config`] with pico's queue under `policy`, as the pico ABI builds its session's queue
 /// from the policies it opened under.
 #[cfg(all(
