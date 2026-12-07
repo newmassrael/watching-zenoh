@@ -360,6 +360,28 @@ defaults, and one whose config states 8192 those of zenoh-pico built by make and
 A change of break, approved by coordinator under owner delegation 2026-12-05 (preset parity, mcast group batch): the group batch is a term every member of a group states alike; a session opens at the batch of zenoh-pico built with CMake and a config raises it up to the build's capacity
 '''
 
+[[revision]]
+revision = 27
+major = 1
+records = ["capi-pico-app-drive-refuses-for-room"]
+summary = '''
+On a session the application drives (ZEXT_DRIVE_APPLICATION) in a build with app-transport, a put
+or a delete with Z_CONGESTION_CONTROL_DROP that its link has no room for now is refused with
+Z_ERR_TRANSPORT_TX_FAILED, as one with Z_CONGESTION_CONTROL_BLOCK is. Before, it was dropped and
+answered Z_OK. A BLOCK one is refused at once on any thread of such a session: before, it waited
+for room up to its blocking wait, which on the drive thread only that thread's own step could make,
+and was refused after it. A build without app-transport runs such a session over the system's
+sockets, whose room the system makes, and keeps both as they were. zext/session.h, THE DRIVE OF A
+SESSION, states it.
+A change of meaning, approved by coordinator under owner delegation 2026-12-05 (preset parity: pico answers no OK for an unsent message): Preset parity: zenoh-pico answers no OK for an unsent message. A DROP message whose transmit
+lock is held is dropped and the error returned (src/transport/common/tx.c @
+"ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);"), which the put
+answers as a failed send (src/net/primitives.c @ "ret = _Z_ERR_TRANSPORT_TX_FAILED;"), and a
+stream that does not take the whole frame fails the send too (src/link/link.c @
+"if (link_is_streamed && wb != n) {"). zenoh-pico never answers Z_OK for a message that its
+link did not take. No signature, value or layout changes.
+'''
+
 [[capability]]
 id = 1
 name = "link-udp"
