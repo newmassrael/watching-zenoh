@@ -61,10 +61,10 @@ engine-tokio = ["dep:wz-capi-core", "dep:wz-capi-port", "dep:wz-open-plan", "dep
 # read by a task of the receive runtime and its keep-alives sent by one of the transmit runtime
 # (`wz-driver-tokio`, `driven-reader`) on a POSIX host, by a read task and a keep-alive thread
 # of the engine's on Windows, where the reactor cannot wait on the stack's handles. It opens from the configuration through
-# the engine's factory of the open plan, as a peer that listens or a client or a peer that dials; what
-# it does not carry yet (the router role, the entities of later slices) is refused by
-# name when it is asked for. Its limits are zenoh's where the document states them
-# (`wz-session-core/limits-zenoh`), so the default document's batch opens.
+# the engine's factory of the open plan, as a router, a peer that listens or a client or a peer that
+# dials; what it does not carry yet is refused by name when it is asked for. Its limits are zenoh's
+# where the document states them (`wz-session-core/limits-zenoh`), so the default document's batch
+# opens.
 engine-coop = [
     "dep:wz-capi-coop",
     "wz-capi-coop/open-plan",
@@ -73,6 +73,10 @@ engine-coop = [
     "wz-capi-coop/driven-reader",
     "dep:wz-driver-tokio",
     "wz-capi-coop/listen",
+    # `mode: "router"`, and a peer or a client that keeps its south apart: the session routes
+    # between its faces as a node (docs/design/t5-router-on-coop.md, R9). Upstream's crate opens
+    # a router whatever its features, so the engine's router is no door of its own here.
+    "wz-capi-coop/router",
     # A listen locator the open does not require is listened on again behind the open, and a peer
     # left with nothing to open starts alone, as zenoh's open does, under the session's policy of
     # the same name, which zenoh's preset turns on.
@@ -316,8 +320,9 @@ uhlc = { version = "0.8.0", default-features = false, features = ["std"] }
 wz-capi-core = { path = "../wz-capi-core", optional = true, features = ["transport-qos", "routing-namespace", "router-node"] }
 # What the engine's shared-memory seams are spelled in: the buffer a message is sent from, the
 # resolver of a received descriptor and the bytes it is read into. Only a build with shared memory
-# names them.
-wz-session-core = { path = "../wz-session-core", optional = true, default-features = false, features = ["alloc", "rx-shared-bytes", "session-extshm"] }
+# names them. `original-zenoh` wherever the engine is: a session of this API opens at zenoh's own
+# value of each policy the build states nothing of.
+wz-session-core = { path = "../wz-session-core", optional = true, default-features = false, features = ["alloc", "rx-shared-bytes", "session-extshm", "original-zenoh"] }
 # The vocabulary of the port the engine is run through: the query a queryable keeps and answers
 # later, which the engine's crate does not re-export. `shared-sinks`: a matching listener's
 # callback is the program's closure. `key-anchors`: an entity's key keeps what the program's

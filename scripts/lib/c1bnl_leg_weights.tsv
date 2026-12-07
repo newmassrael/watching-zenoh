@@ -100,7 +100,6 @@ wz-capi-core:faces::ext_listener_tests:::8ddc8707 0  # wz-capi-core --features <
 wz-capi-core:open_plan:::6a211afb 0  # wz-capi-core --features <3> open_plan::
 wz-capi-core:open_plan:::bbc7d74d 0  # wz-capi-core --features <2> open_plan::
 wz-capi-core:open_plan:::e5734ccf 0  # wz-capi-core --features <3> open_plan::
-wz-capi-core:session_defaults:::9834b8ee 0  # wz-capi-core --features <2> session_defaults::
 wz-capi-pico:*:09c7a5f1 3  # wz-capi-pico --features <1> <whole crate>
 wz-capi-pico:*:13415961 0  # wz-capi-pico --features <1> <whole crate>
 wz-capi-pico:*:160cfc5b 1  # wz-capi-pico --features <26> <whole crate>

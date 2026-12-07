@@ -194,6 +194,9 @@ limit and binds the name the code uses to the generated value.
      of the value could otherwise never select it and would pass on nothing.
  12. The capability features of an ABI crate that forward `wz-session-core/policy-selection` are
      `POLICY_SELECTION_CAPS`, which the Kconfig reads as `WZ_POLICY_RUN_TIME_SELECTION`.
+ 13. Each original that gives a policy its own value has the feature `original-<original>` in
+     wz-session-core, and the crate that stands in for it (`ORIGINAL_STAND_INS`, the one whose
+     `STANDS_IN_FOR` names it) turns that feature on on its own dependency on the session core.
 
 ## Domains
 
@@ -203,7 +206,10 @@ it), from Kconfig through one `default y` bool per value whose prompt hides whil
 chosen default, so the default is always allowed. A value the build does not state is allowed on
 a target with an operating system in a build where a stage after it selects a policy (a door,
 a document; `wz-session-core`'s `policy-selection` feature), and otherwise only when it is the
-default: a value no stage can select is code no session reaches.
+default: a value no stage can select is code no session reaches. The one exception is the own
+value of the original a build serves (`original-<original>`): its domain keeps it beside the
+default unless the build states the policy or that value's allowance, so the ABI's sessions open
+at it in a build that keeps only its defaults (`Domain::keeping`).
 `WZ_POLICY_DOMAINS` (`full` or `defaults`) forces either rule, and `--resolve-env` states `on`
 for an allowance a fragment assigns so that a configuration means the same on both. The generated
 module refuses, in a constant, a build whose domain leaves out its default, and so does
@@ -554,15 +560,20 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_package_features(data)
     out += validate_parity(data)
     out += validate_caps(data, sources)
+    out += upstream_default_findings(data)
     out += validate_platforms(data)
     out += validate_artifacts(data)
     out += validate_limits(data["limit"])
-    out += validate_policies(data.get("policy", []), data["catalog_version"])
+    policy_problems = validate_policies(data.get("policy", []), data["catalog_version"])
+    out += policy_problems
     out += validate_profiles(data.get("profile", []), data.get("policy", []))
     out += validate_facts(data.get("protocol_fact", []))
     out += validate_images(data)
     out += validate_policy_images(data)
-    out += validate_policy_capabilities(data)
+    carrier_problems = validate_policy_capabilities(data)
+    out += carrier_problems
+    if not policy_problems and not carrier_problems:
+        out += kconfig_policy_findings(data)
     out += validate_switches(data)
     out += validate_limit_presets(data)
     out += validate_limit_zenoh_presets(data)
@@ -1521,6 +1532,74 @@ def upstream_default(cap: dict, family: str) -> bool | None:
     return None
 
 
+# The ABIs whose build that names nothing is held to their original's own default build
+# (`ORIGINAL_OF_ABI`), the pico ABI's zenoh-pico's and the zenoh-c ABI's zenoh-c's: wz's defaults
+# are its originals', and an extension of wz's is on only where a build or a document turns it on
+# (owner, 2026-12-07). The Kconfig states the pico ABI's defaults
+# (`KCONFIG_ABI`), so its global axes are held to zenoh-pico's choices with them.
+UPSTREAM_DEFAULT_ABIS = ("pico", "c")
+
+
+def on_off(value: bool) -> str:
+    return "on" if value else "off"
+
+
+def upstream_default_findings(data: dict) -> list[str]:
+    """Where a build that names nothing departs from its original's own default build: a capability
+    of an ABI of `UPSTREAM_DEFAULT_ABIS` whose `default` is not what `upstream_on` says of that ABI's
+    original, a core default that is not what any ABI exporting the capability has by default, and a
+    global axis whose `default` is not the option the Kconfig ABI's original takes."""
+    out: list[str] = []
+    for cap in data["capability"]:
+        for abi in UPSTREAM_DEFAULT_ABIS:
+            if abi not in cap["abis"]:
+                continue
+            original = ORIGINAL_OF_ABI[abi]
+            want = upstream_default(cap, original)
+            if want is None:
+                # Not judged against the original: `validate_upstream_defaults` names that.
+                continue
+            have = default_on(cap, abi)
+            if have != want:
+                out.append(f"{cap['id']}: a {abi} build that names nothing has it {on_off(have)}, and "
+                           f"{original}'s own default build has it {on_off(want)}: a build that names "
+                           "nothing is its original's, and an extension is on only where a build or a "
+                           "document turns it on")
+        exporters = [abi for abi in cap["abis"] if abi != "core"]
+        union = any(default_on(cap, abi) for abi in exporters)
+        if exporters and default_on(cap, "core") != union:
+            out.append(f"{cap['id']}: core's build that names nothing has it {on_off(default_on(cap, 'core'))}, "
+                       f"and {'an ABI that exports it has' if union else 'no ABI that exports it has'} it by "
+                       "default: core has what any of them has")
+    original = kconfig_original()
+    for axis in data.get("axis", []):
+        if not is_global(axis):
+            continue
+        own = [o["id"] for o in data.get("axis_option", [])
+               if o["axis"] == axis["id"] and original in o.get("upstream_on", [])]
+        if own and axis.get("default") not in own:
+            out.append(f"axis {axis['id']}: its default is `{axis.get('default')}`, and {original}'s own "
+                       f"build takes `{own[0]}`: every default of the Kconfig is the {KCONFIG_ABI} ABI's")
+    return out
+
+
+def kconfig_policy_findings(data: dict) -> list[str]:
+    """Each policy, of a declaration whose policies are well formed, that a Kconfig build that
+    names nothing runs at another value than the Kconfig's original's own build
+    (`kconfig_original`): its capabilities at their Kconfig default (`kconfig_default_on`), as
+    `kconfig_policy_default` resolves the policy."""
+    out: list[str] = []
+    original = kconfig_original()
+    caps_on = {cap["id"] for cap in data["capability"] if kconfig_default_on(cap)}
+    for pol in data.get("policy", []):
+        have, own = kconfig_policy_default(pol, caps_on), original_policy_default(pol, original)
+        if have != own:
+            out.append(f"policy {pol['id']}: a Kconfig build that names nothing runs it {have}, and "
+                       f"{original}'s own build runs it {own}: every default of the Kconfig is the "
+                       f"{KCONFIG_ABI} ABI's")
+    return out
+
+
 def validate_upstream_defaults(cap: dict) -> list[str]:
     out: list[str] = []
     on, off = cap.get("upstream_on", []), cap.get("upstream_off", [])
@@ -1839,8 +1918,9 @@ LIMIT_UPSTREAM_NONE = "none"
 # by no count (a list on its heap, what its examples or tests happen to hold) has no preset and
 # keeps the build's value: the owner's decision of 2026-12-01, superseding decision Q3 of
 # docs/c-abi-engine-and-memory.md. One switch of the generated Kconfig makes every preset the
-# limit's default, and zenoh-pico's defconfig turns it on, so a build of the pico preset holds them
-# and every other build keeps the defaults.
+# limit's default. It is on by default, as every default of the Kconfig is zenoh-pico's own build
+# (`limit_presets_by_default`), and the defconfig of every other original turns it off, so a build
+# of the pico preset holds them and a build of another preset keeps the declared defaults.
 LIMIT_PRESET_KEYS = {"value", "derived", "reason"}
 LIMIT_PRESET_SWITCH = "WZ_LIMITS_ZENOH_PICO"
 # The zenoh preset (`[limit.zenoh_preset]`) raises a bound upstream zenoh has none of, where the
@@ -2683,6 +2763,19 @@ CARRIER_FEATURE_PREFIX = "carries-"
 ORIGINAL_DEFAULT_KEY = "original_default"
 
 
+# The feature of `wz-session-core` a build has when it serves the ABI that stands in for an
+# original (`original-<original>`), which that ABI's crate turns on in every build: the generated
+# domain of a policy that original's own build gives another value keeps that value beside the
+# build's defaults (`rust_domain_keeping`), so a build that keeps only its defaults still opens
+# the ABI's sessions at it (`SessionPolicy::of_original`).
+ORIGINAL_FEATURE_PREFIX = "original-"
+
+
+def original_feature(original: str) -> str:
+    """The `wz-session-core` feature of a build that serves the ABI standing in for `original`."""
+    return f"{ORIGINAL_FEATURE_PREFIX}{original}"
+
+
 def carrier_feature(pol: dict) -> str | None:
     """The `wz-session-core` feature a build has when it carries the code `pol` turns on, or None
     for a policy no capability carries."""
@@ -2724,7 +2817,8 @@ def policy_defaults_only(env: dict[str, str], no_os: bool, selects: bool = True)
 
 
 def policy_domain(pol: dict, env: dict[str, str], no_os: bool = False,
-                  selects: bool = True, carried: bool = True) -> list[str]:
+                  selects: bool = True, carried: bool = True,
+                  originals: tuple[str, ...] = ()) -> list[str]:
     """The values of `pol` a build whose environment states `env` allows, in the declaration's
     order: one whose `WZ_POLICY_<NAME>_ALLOWS_<VALUE>` is `on` is allowed and `off` leaves it out.
     One it does not state is allowed, except where `policy_defaults_only` holds (a target with no
@@ -2732,7 +2826,10 @@ def policy_domain(pol: dict, env: dict[str, str], no_os: bool = False,
     `WZ_POLICY_DOMAINS=defaults`): then only the default is. A policy that turns on what a
     capability carries (`capability`) allows its first value, upstream's, alone in a build that
     does not carry it (`not carried`), and an allowance `on` of another value is refused, as
-    `Domain::from_stated_carried` refuses it. The
+    `Domain::from_stated_carried` refuses it. The own value of each original of `originals`
+    (`own_defaults`), the originals whose ABI the build serves, is kept beside them where the
+    environment states nothing of the policy and nothing of that value's allowance, and the build
+    carries the policy's capability, as `Domain::keeping` keeps it. The
     build's default (its `WZ_POLICY_<NAME>`, else upstream's) must be one of them; a domain
     without it is refused here, as the generated module's constant refuses it in the build."""
     default = env.get(pol["kconfig"], pol["default"])
@@ -2747,6 +2844,10 @@ def policy_domain(pol: dict, env: dict[str, str], no_os: bool = False,
                              f"({name}={text})")
         if text == "on":
             allowed.append(value)
+    own = own_defaults(pol)
+    kept = {own[o] for o in originals if o in own and pol["kconfig"] not in env
+            and policy_allows_symbol(pol, own[o]) not in env}
+    allowed = [value for value in policy_values(pol) if value in allowed or value in kept]
     if "capability" in pol and not carried:
         upstream = policy_values(pol)[0]
         for value in policy_values(pol)[1:]:
@@ -3006,6 +3107,18 @@ def default_on(cap: dict, abi: str) -> bool:
 # Kconfig tree is a pico ABI node, so the Kconfig default of a capability is the pico ABI's, and
 # an original's defconfig is the difference from that same default.
 KCONFIG_ABI = "pico"
+
+
+def kconfig_original() -> str:
+    """The original whose own default build every default of the Kconfig is: `KCONFIG_ABI`'s."""
+    return ORIGINAL_OF_ABI[KCONFIG_ABI]
+
+
+def kconfig_default_on(cap: dict) -> bool:
+    """The Kconfig default of `cap`: what a `KCONFIG_ABI` build that names nothing has of it, which
+    is nothing of a capability that ABI does not export. Another ABI's own default comes with its
+    original's defconfig."""
+    return KCONFIG_ABI in cap.get("abis", []) and default_on(cap, KCONFIG_ABI)
 
 
 def closure(caps: dict, on: set[str]) -> set[str]:
@@ -3308,6 +3421,18 @@ def axis_option_features(decl: dict, kconf) -> list[str]:
     return out
 
 
+def default_axis_features(decl: dict) -> list[str]:
+    """The features the default option of each global axis names, in declared order: what a pico
+    build that names nothing has of the axes, as `axis_option_features` reads a configuration that
+    chooses nothing."""
+    out: list[str] = []
+    for axis in global_axes(decl):
+        for option in decl["options"]:
+            if option["axis"] == axis["id"] and option["id"] == axis["default"]:
+                out += [f for f in option.get("features", []) if f not in out]
+    return out
+
+
 def resolved_features(decl: dict, abi: str, kconf) -> list[str]:
     """The `--features` list of `abi` a resolved configuration gives: its capabilities on the
     ABI's engine (`engine_features`). A pico build also names what the global axes' chosen options
@@ -3500,40 +3625,42 @@ def enabled_features(feats: dict, start: list[str]) -> set[str]:
     return out
 
 
-# A dependency of a manifest's build graph as one line of a `[dependencies]` table (or a target's):
-# its key, the inline table after it.
-DEPENDENCY_LINE_RE = re.compile(r'^([A-Za-z0-9_-]+)\s*=\s*\{(.*)\}\s*(?:#.*)?$')
-DEPENDENCY_PATH_RE = re.compile(r'\bpath\s*=\s*"\.\./([A-Za-z0-9_-]+)"')
-DEPENDENCY_FEATURES_RE = re.compile(r'\bfeatures\s*=\s*\[([^\]]*)\]')
+def build_dependencies(package: dict, crates: pathlib.Path) -> dict[str, tuple[str, bool, bool, list[str]]]:
+    """The dependencies of `package`'s build graph (its `[dependencies]` and each target's, not its
+    dev- or build-dependencies) that are directories of `crates`, as `cargo metadata` describes the
+    package, each by its key (the name the package's features call it by): the crate's directory,
+    whether it is optional, whether its default features are on, and the features its entry turns
+    on. A key that more than one of those tables holds is read over them all, as a build of every
+    target would take it: optional only where each entry is, its defaults on where any has them,
+    and the features of all."""
+    out: dict[str, tuple[str, bool, bool, list[str]]] = {}
+    for dep in package["dependencies"]:
+        if dep["kind"] is not None or dep.get("path") is None:
+            continue
+        path = pathlib.Path(dep["path"]).resolve()
+        if path.parent != crates:
+            continue
+        key = dep.get("rename") or dep["name"]
+        optional, defaults, feats = dep["optional"], dep["uses_default_features"], list(dep["features"])
+        if key in out:
+            _, was_optional, had_defaults, had = out[key]
+            optional, defaults = optional and was_optional, defaults or had_defaults
+            feats = had + [f for f in feats if f not in had]
+        out[key] = (path.name, optional, defaults, feats)
+    return out
 
 
 def workspace_dependencies(crate: str) -> dict[str, tuple[str, bool, bool, list[str]]]:
-    """The workspace crates `crate`'s manifest depends on in its build graph (its
-    `[dependencies]` and each target's, not its dev- or build-dependencies), each by its key: the
-    crate's directory, whether it is optional, whether its default features are on, and the
-    features its line turns on. A dependency outside the workspace (no `path`) is left out."""
-    out: dict[str, tuple[str, bool, bool, list[str]]] = {}
-    section = ""
-    for line in (ROOT / "crates" / crate / "Cargo.toml").read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if stripped.startswith("["):
-            section = stripped
-            continue
-        if not (section == "[dependencies]"
-                or (section.startswith("[target.") and section.endswith(".dependencies]"))):
-            continue
-        m = DEPENDENCY_LINE_RE.match(stripped)
-        if m is None:
-            continue
-        spec = m.group(2)
-        path = DEPENDENCY_PATH_RE.search(spec)
-        if path is None:
-            continue
-        listed = DEPENDENCY_FEATURES_RE.search(spec)
-        feats = re.findall(r'"([^"]+)"', listed.group(1)) if listed else []
-        out[m.group(1)] = (path.group(1), "optional = true" in spec,
-                           "default-features = false" not in spec, feats)
-    return out
+    """The workspace crates the manifest of `crate` (a directory of `crates/`) depends on in its
+    build graph (`build_dependencies`). Cargo is asked, as for the features (`workspace_packages`):
+    an entry that spans lines is one the manifests are full of, and a reader of single lines left
+    each of them out without a word."""
+    crates = (ROOT / "crates").resolve()
+    manifest = crates / crate / "Cargo.toml"
+    for package in workspace_packages():
+        if pathlib.Path(package["manifest_path"]).resolve() == manifest:
+            return build_dependencies(package, crates)
+    raise KeyError(f"{manifest} is not a package of the crates workspace")
 
 
 def reached_features(crate: str, start: list[str]) -> set[tuple[str, str]]:
@@ -4016,7 +4143,7 @@ def emit_kconfig_capabilities(decl: dict) -> str:
         cap = caps[cid]
         lines.append(f"config {cap['kconfig']}")
         lines.append(f'\tbool "{cid}"')
-        lines.append("\tdefault y" if default_on(cap, KCONFIG_ABI) else "\tdefault n")
+        lines.append("\tdefault y" if kconfig_default_on(cap) else "\tdefault n")
         if cap.get("provided_by"):
             lines.append("\tdepends on " + " || ".join(caps[p]["kconfig"] for p in cap["provided_by"]))
         if cap.get("rides_on_any"):
@@ -4047,6 +4174,13 @@ def limit_reader_symbol(decl: dict, lim: dict) -> str | None:
     return decl["caps"][lim["read_by"]]["kconfig"]
 
 
+def limit_presets_by_default() -> bool:
+    """Whether a Kconfig build that states nothing holds the limits zenoh-pico bounds itself at
+    its own bound: it does, as every default of the Kconfig is zenoh-pico's own build
+    (`kconfig_original`)."""
+    return kconfig_original() == LIMIT_PRESET_ORIGINAL
+
+
 def emit_kconfig_limits(decl: dict) -> str:
     out = generated_header("#", "kconfig-limits") + [
         "",
@@ -4060,14 +4194,15 @@ def emit_kconfig_limits(decl: dict) -> str:
         out += [
             f"config {LIMIT_PRESET_SWITCH}",
             '\tbool "The limits zenoh-pico bounds itself, at its own bound"',
+        ] + (["\tdefault y"] if limit_presets_by_default() else []) + [
             "\thelp",
             "\t  Each limit zenoh-pico bounds by a constant or a structure of its own build that",
             "\t  no value switch sets (the peers a listener holds, the links accepted at once,",
             "\t  its one receive and one write buffer) defaults to that bound instead of the",
             "\t  value that sizes a host's session; each preset's reason cites the bound in",
             "\t  zenoh-pico's source. A limit zenoh-pico bounds by no count, a list on its heap,",
-            "\t  keeps the build's value. zenoh-pico's defconfig turns it on; an MCU image states",
-            "\t  its own sizes in its own Kconfig. A limit the image states is its own either way.",
+            "\t  keeps the build's value. On by default, as zenoh-pico's own build is; the zenoh",
+            "\t  and zenoh-c defconfigs turn it off. A limit an image states is its own either way.",
             "",
         ]
     for lim in decl["limits"]:
@@ -5068,9 +5203,6 @@ def emit_rust_conformance_items(decl: dict) -> str:
                             for pol in decl["policies"]
                             for original, value in own_defaults(pol).items()])
     out += ["",
-            "/// The features through which a pico build selects a policy after it; a build of the",
-            "/// other ABIs always does.",
-            f"pub const POLICY_SELECTION_FEATURES: &[&str] = {rust_word_list(list(POLICY_SELECTION_CAPS))};",
             "/// The variable that forces the rule an allowance the build does not state follows.",
             f"pub const POLICY_DOMAINS_ENV: &str = {rust_word(POLICY_DOMAINS_ENV)};",
             "/// The feature that puts a zenoh-c build on the cooperative engine; a build without it",
@@ -5105,7 +5237,8 @@ def statement_vectors(decl: dict) -> list[dict]:
       nothing stated); each capability and layout switch on alone.
     - Each limit one above its default (one below, for a parameter at the top of its range), and
       one bound at the largest value read. Each policy at each value other than upstream's.
-      Reading these does not depend on the ABI, so the ABIs take turns; a policy that turns on
+      Reading these does not depend on the ABI, so the ABIs take turns, among those whose build
+      does not already run the value with nothing stated; a policy that turns on
       what a capability carries (`capability`) takes the turns of the ABIs that have it, in a
       build with that capability on, and the same value without it is a refused vector.
     - Seeded random builds: each name, limit and policy stated with probability one half. A
@@ -5297,9 +5430,10 @@ def emit_rust_feature_bits(decl: dict) -> str:
 
 
 def policy_kconfig(pol: dict, requires: str | None = None, carrier: str | None = None) -> list[str]:
-    """One policy as Kconfig, followed by a blank line. A bool policy is a `bool` symbol that
-    defaults to `n`; a choice is a Kconfig `choice` with one option per value, the default being
-    upstream's. Each help ends with what upstream does. With `requires` the symbol (the choice,
+    """One policy as Kconfig, followed by a blank line. A bool policy is a `bool` symbol and a
+    choice a Kconfig `choice` with one option per value, each defaulting to the value of the
+    original the Kconfig is the default build of (`kconfig_original`), as every capability's
+    default is. Each help ends with what upstream does. With `requires` the symbol (the choice,
     for a choice) `depends on` it, so a profile that does not run the policy's code has no symbol
     to set. A bool that turns on what a capability carries also `depends on` that capability's
     symbol (`carrier`), and defaults to `y` where no stage after the build selects a policy
@@ -5311,10 +5445,14 @@ def policy_kconfig(pol: dict, requires: str | None = None, carrier: str | None =
     if carrier is not None:
         depends.append(f"\tdepends on {carrier}")
     if pol["kind"] == "bool":
-        default = f"\tdefault y if !{POLICY_RUN_TIME_SELECTION}" if carrier is not None else "\tdefault n"
+        own = original_policy_default(pol, kconfig_original())
+        if carrier is not None:
+            default = f"\tdefault y if !{POLICY_RUN_TIME_SELECTION}"
+        else:
+            default = f"\tdefault {'y' if own == 'on' else 'n'}"
         out = [f"config {pol['kconfig']}", f'\tbool "{pol["id"]}"', default] + depends + ["\thelp"]
         return out + help_lines("\n".join(help_text)) + [""]
-    default = f"{pol['kconfig']}_{snake(pol['default']).upper()}"
+    default = f"{pol['kconfig']}_{snake(original_policy_default(pol, kconfig_original())).upper()}"
     out = [f"choice {pol['kconfig']}", f'\tprompt "{pol["id"]}"', f"\tdefault {default}"] + depends + ["\thelp"]
     out += help_lines("\n".join(help_text))
     for value in pol["choices"]:
@@ -5355,7 +5493,7 @@ def emit_kconfig_policies(decl: dict) -> str:
         "",
         'menu "wz policies"',
         "",
-        'comment "Each policy is behaviour beyond upstream; the default of every one is upstream\'s."',
+        'comment "Each policy is behaviour beyond upstream; the default of every one is zenoh-pico\'s own."',
         "",
     ]
     if any("capability" in pol for pol in decl["policies"]):
@@ -5401,7 +5539,7 @@ def emit_image_policies(decl: dict, image: str) -> str:
         "",
         'menu "wz policies"',
         "",
-        'comment "Each policy is behaviour beyond upstream; the default of every one is upstream\'s."',
+        'comment "Each policy is behaviour beyond upstream; the default of every one is zenoh-pico\'s own."',
         'comment "Only the policies this image\'s code reads are here."',
         "",
     ]
@@ -5722,9 +5860,31 @@ def policy_of_original_rust(pol: dict) -> list[str]:
             "            Self::DEFAULT",
             "        }",
             "    }",
-            "}",
             ""]
-    return out
+    out += own_allowance_stated_rust(pol, own)
+    return out + ["}", ""]
+
+
+def own_allowance_stated_rust(pol: dict, own: dict[str, str]) -> list[str]:
+    """`own_allowance_stated`: whether the build's environment states the allowance of `original`'s
+    own value (`policy_allows_symbol`), which then decides alone whether the domain holds it, so an
+    ABI's crate can tell a build that narrowed the domain from one that lost its original's value
+    without reading a `WZ_POLICY_*` itself. As rustfmt lays a match arm out: on its line when it
+    fits, else its body in a block."""
+    out = ["    /// Whether the build's environment states the allowance of `original`'s own value, which",
+           "    /// then decides alone whether the domain holds it.",
+           "    pub const fn own_allowance_stated(original: Original) -> bool {",
+           "        let stated = match original {"]
+    for original, value in own.items():
+        head = f"            Original::{camel(original)} => "
+        body = f"option_env!({rust_word(policy_allows_symbol(pol, value))})"
+        if len(f"{head}{body},") <= RUST_MAX_WIDTH:
+            out.append(f"{head}{body},")
+        else:
+            out += [f"{head}{{", f"                {body}", "            }"]
+    if len(own) < len(BASE_ABI):
+        out.append("            _ => None,")
+    return out + ["        };", "        stated.is_some()", "    }"]
 
 
 def rust_static_array(head: str, items: list[str], indent: str = "") -> list[str]:
@@ -6051,8 +6211,10 @@ def policy_value_rust(pol: dict) -> list[str]:
             "        DEFAULTS_ONLY,"]
     if carrier is not None:
         out.append(f"        cfg!(feature = {rust_word(carrier)}),")
-    out += ["    );",
-            "    const DEFAULT: Self = match Self::stated() {",
+    out.append("    )")
+    out += rust_domain_keeping(pol, index, carrier)
+    out[-1] += ";"
+    out += ["    const DEFAULT: Self = match Self::stated() {",
             f"        {stated_arm}",
             f"        None => Self::{camel(upstream)},",
             "    };"]
@@ -6085,6 +6247,32 @@ def policy_value_rust(pol: dict) -> list[str]:
     out += policy_of_original_rust(pol)
     return (out + rust_stated_assert(pol) + [""] + rust_default_assert(name, pol["id"], index)
             + policy_field_rust(pol))
+
+
+def rust_domain_keeping(pol: dict, index: str, carrier: str | None) -> list[str]:
+    """The `.keeping(..)` of a policy's domain for each original whose own build gives it another
+    value than its declared default (`own_defaults`), as rustfmt lays the chain out: that value is
+    kept beside the build's defaults where the build serves the original's ABI (its
+    `original_feature`), states nothing of the policy, leaves the value's allowance unstated and,
+    for a policy a capability carries, carries it. Nothing for another policy."""
+    out: list[str] = []
+    for original, value in own_defaults(pol).items():
+        at = f"Self::{camel(value)} {index}" if index.startswith("as ") else f"Self::{camel(value)}{index}"
+        terms = ["!Self::STATED", f"cfg!(feature = {rust_word(original_feature(original))})"]
+        if carrier is not None:
+            terms.append(f"cfg!(feature = {rust_word(carrier)})")
+        out += ["    .keeping("]
+        out += [line[4:] for line in rust_domain_entry(rust_word(policy_allows_symbol(pol, value)))]
+        out += [f"        {at},"]
+        kept = " && ".join(terms)
+        if len(f"        {kept},") <= RUST_MAX_WIDTH:
+            out.append(f"        {kept},")
+        else:
+            out.append(f"        {terms[0]}")
+            out += [f"            && {term}" for term in terms[1:-1]]
+            out.append(f"            && {terms[-1]},")
+        out.append("    )")
+    return out
 
 
 def rust_policy_names(pid: str, values: list[str]) -> list[str]:
@@ -6255,15 +6443,17 @@ def emit_defconfig(decl: dict, original: str) -> str:
         out.append(f"CONFIG_{option['kconfig']}=y")
     values = original_values(decl, original)
     for cid in decl["order"]:
-        if cid in values and values[cid] != default_on(decl["caps"][cid], KCONFIG_ABI):
+        if cid in values and values[cid] != kconfig_default_on(decl["caps"][cid]):
             out.append(f"CONFIG_{decl['caps'][cid]['kconfig']}={'y' if values[cid] else 'n'}")
-    if original == LIMIT_PRESET_ORIGINAL and limit_presets(decl.get("limits", [])):
+    holds_presets = original == LIMIT_PRESET_ORIGINAL
+    if limit_presets(decl.get("limits", [])) and holds_presets != limit_presets_by_default():
         out += [
-            f"# The limits {original} bounds itself, at its own bound.",
-            f"CONFIG_{LIMIT_PRESET_SWITCH}=y",
+            f"# The limits {LIMIT_PRESET_ORIGINAL} bounds itself, "
+            f"{'at its own bound' if holds_presets else f'at the bound {original} declares'}.",
+            f"CONFIG_{LIMIT_PRESET_SWITCH}={'y' if holds_presets else 'n'}",
         ]
     caps_on = {cid for cid, cap in decl["caps"].items()
-               if values.get(cid, default_on(cap, KCONFIG_ABI))}
+               if values.get(cid, kconfig_default_on(cap))}
     own = [pol for pol in decl.get("policies", [])
            if original_policy_default(pol, original) != kconfig_policy_default(pol, caps_on)]
     if own:
@@ -6276,15 +6466,15 @@ def emit_defconfig(decl: dict, original: str) -> str:
 def kconfig_policy_default(pol: dict, caps_on: set[str]) -> str:
     """The value the Kconfig gives `pol` when nothing assigns it, in a configuration whose
     capabilities on are `caps_on` (`policy_kconfig`): a bool carried by a capability is on where
-    that capability is and nothing selects a policy after the build (`POLICY_SELECTION_CAPS`), any
-    other bool is off, and a choice is its `default`. A defconfig states a policy exactly where its
+    that capability is and nothing selects a policy after the build (`POLICY_SELECTION_CAPS`), and
+    off elsewhere; any other policy is the Kconfig's original's own (`kconfig_original`). A defconfig states a policy exactly where its
     original's own value differs from this, so the value a capability turns on follows the
     capability, and a capability its original's ABI does not reach still has that original's value
     of the policy it carries."""
-    if pol["kind"] != "bool":
-        return pol["default"]
     cap = pol.get("capability")
-    if cap is not None and cap in caps_on and not set(POLICY_SELECTION_CAPS) & caps_on:
+    if pol["kind"] != "bool" or cap is None:
+        return original_policy_default(pol, kconfig_original())
+    if cap in caps_on and not set(POLICY_SELECTION_CAPS) & caps_on:
         return "on"
     return "off"
 
@@ -6447,12 +6637,12 @@ def check_policy_reads(crates: pathlib.Path) -> list[str]:
 
 
 @functools.cache
-def workspace_features() -> dict:
-    """Every workspace package's `[features]` table, keyed by manifest path.
+def workspace_packages() -> tuple[dict, ...]:
+    """Every package of the crates workspace, as `cargo metadata` describes it.
 
     Cargo is asked rather than the manifest text parsed: the manifests carry multi-line arrays
-    with comments between the entries, which is not worth a hand-rolled reader, and cargo is
-    the reader that decides what a feature means.
+    and tables with comments between the entries, which is not worth a hand-rolled reader, and
+    cargo is the reader that decides what a feature and a dependency mean.
     """
     proc = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline"],
@@ -6464,9 +6654,15 @@ def workspace_features() -> dict:
     )
     if proc.returncode != 0:
         raise OSError(f"`cargo metadata` failed, so the manifests have no input: {proc.stderr.strip()}")
+    return tuple(json.loads(proc.stdout)["packages"])
+
+
+@functools.cache
+def workspace_features() -> dict:
+    """Every workspace package's `[features]` table, keyed by manifest path (`workspace_packages`)."""
     return {
         pathlib.Path(p["manifest_path"]).resolve(): p["features"]
-        for p in json.loads(proc.stdout)["packages"]
+        for p in workspace_packages()
     }
 
 
@@ -6526,6 +6722,8 @@ def check_manifest(decl: dict, abi: str, feats: dict,
         out.append(f"{abi}: has a feature `{cid}` the declaration does not give this ABI")
     default = set(feats.get("default", []))
     want = set(decl["base"][abi]) | {cid for cid in mine if default_on(caps[cid], abi)}
+    if abi == "pico":
+        want |= set(default_axis_features(decl))
     if default != want:
         out.append(f"{abi}: default is {sorted(default)}, expected {sorted(want)}")
     return out
@@ -6574,6 +6772,57 @@ def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dic
             out.append(f"{abi}: the capabilities that forward {selection} are {sorted(forwarding)}, "
                        f"and the Kconfig reads {sorted(read)} as the stage after the build "
                        f"({POLICY_RUN_TIME_SELECTION})")
+    return out
+
+
+# The crate of the ABI that stands in for each original (`BASE_ABI`): the one whose `STANDS_IN_FOR`
+# names it, which opens that original's sessions and so turns on the original's feature
+# (`original_feature`) on its own dependency on the session core.
+ORIGINAL_STAND_INS = {"zenoh-pico": "wz-capi-pico", "zenoh-c": "wz-capi-c", "zenoh": "wz-zenoh"}
+STANDS_IN_FOR_RE = re.compile(r"\bSTANDS_IN_FOR\s*:[^=]*=\s*(?:[\w:]*::)?Original::(\w+)")
+
+
+def stand_in_of(crate: str) -> tuple[str | None, list[str] | None]:
+    """What `crate`'s sources say it stands in for (the variant of `Original` its `STANDS_IN_FOR`
+    names, None without one) and the features its own dependency on the session core turns on
+    (None without one)."""
+    named = None
+    for path in sorted((ROOT / "crates" / crate / "src").rglob("*.rs")):
+        found = STANDS_IN_FOR_RE.search(path.read_text(encoding="utf-8"))
+        if found is not None:
+            named = found.group(1)
+            break
+    dep = workspace_dependencies(crate).get(SESSION_CORE)
+    return named, (dep[3] if dep is not None else None)
+
+
+def check_original_features(decl: dict, core_feats: dict,
+                            stand_ins: dict[str, tuple[str | None, list[str] | None]]) -> list[str]:
+    """Each original whose own build gives a policy another value than its declared default
+    (`own_defaults`), against `core_feats`, the `[features]` of the crate the policies are
+    generated into, and `stand_ins`, what each crate of `ORIGINAL_STAND_INS` stands in for and
+    turns on of the session core (`stand_in_of`): the session core declares the original's
+    feature (`original_feature`), whose generated domains keep that value, and the crate that
+    stands in for the original turns it on on its own dependency line, so every build of it has
+    it. Without it a build that keeps only its defaults would open the crate's sessions at the
+    declared default, not at its original's own."""
+    crate = LIMIT_SNAPSHOTS_MANIFEST.relative_to(ROOT)
+    out: list[str] = []
+    originals = [o for o in BASE_ABI if any(o in own_defaults(pol) for pol in decl["policies"])]
+    for original in originals:
+        feature = original_feature(original)
+        if feature not in core_feats:
+            out.append(f"{original}'s own build gives a policy its own value, and `{feature}` is no "
+                       f"feature of {crate}, so no domain keeps it")
+        stand_in = ORIGINAL_STAND_INS[original]
+        named, feats = stand_ins.get(stand_in, (None, None))
+        if named != camel(original):
+            out.append(f"{stand_in} stands in for {original} by ORIGINAL_STAND_INS, and its sources "
+                       f"declare no STANDS_IN_FOR of Original::{camel(original)}")
+        if feats is None or feature not in feats:
+            out.append(f"{stand_in}: its own dependency on {SESSION_CORE} does not turn on "
+                       f"`{feature}`, so a build of it that keeps only its defaults opens its "
+                       f"sessions at the declared default of each policy {original} gives its own value")
     return out
 
 
@@ -6988,8 +7237,9 @@ def statement_selects(abi: str, have: set[str]) -> bool:
 def unstated_policy_value(pol: dict, abi: str, features: list[str], env: dict[str, str]) -> str:
     """The value a build of `abi` with `features` runs `pol` at where its environment `env`
     states none: the own value of the original the ABI stands in for (`original_policy_default`)
-    where the build's domain holds it (`policy_domain`), as its sessions open at it
-    (`SessionPolicy::of_original`); else the declared default."""
+    where the build's domain holds it (`policy_domain`), which keeps it in every build of the
+    ABI unless its allowance leaves it out or the build lacks its capability, as its sessions open
+    at it (`SessionPolicy::of_original`); else the declared default."""
     have = set(features)
     own = original_policy_default(pol, ORIGINAL_OF_ABI[abi])
     if own == pol["default"]:
@@ -6997,7 +7247,7 @@ def unstated_policy_value(pol: dict, abi: str, features: list[str], env: dict[st
     carried = pol.get("capability") is None or pol["capability"] in have
     no_os = statement_platform(abi, have) != "host"
     domain = policy_domain(pol, {k: v for k, v in env.items() if k != pol["kconfig"]}, no_os,
-                           statement_selects(abi, have), carried)
+                           statement_selects(abi, have), carried, (ORIGINAL_OF_ABI[abi],))
     return own if own in domain else pol["default"]
 
 
@@ -7178,6 +7428,14 @@ def cmd_check_presets() -> int:
             print(f"  wz-config presets: {defconfig_path(original).name} reproduces {original}: "
                   f"{len(original_values(decl, original))} capabilities, "
                   f"{', '.join(o['id'] for o in original_choices(decl, original))}")
+    defaults = default_build_findings(decl)
+    for finding in defaults:
+        print(f"  wz-config presets FAIL: {finding}", file=sys.stderr)
+    bad += len(defaults)
+    if not defaults:
+        print(f"  wz-config presets: the cargo default of the {' and '.join(UPSTREAM_DEFAULT_ABIS)} "
+              f"ABIs builds what its original's defconfig builds, and the Kconfig's defaults alone "
+              f"are {kconfig_original()}'s")
     return 1 if bad else 0
 
 
@@ -7193,10 +7451,13 @@ def original_differences(decl: dict, original: str, kconf) -> list[str]:
     for option in original_choices(decl, original):
         if kconf.syms[option["kconfig"]].tri_value != 2:
             out.append(f"{option['kconfig']} is not the choice taken, and it is {original}'s")
-    if original == LIMIT_PRESET_ORIGINAL and limit_presets(decl.get("limits", [])) \
-            and kconf.syms[LIMIT_PRESET_SWITCH].tri_value != 2:
-        out.append(f"{LIMIT_PRESET_SWITCH} is off, and {original}'s own build holds the limits it "
-                   f"bounds itself at its own bound")
+    holds_presets = original == LIMIT_PRESET_ORIGINAL
+    if limit_presets(decl.get("limits", [])) \
+            and (kconf.syms[LIMIT_PRESET_SWITCH].tri_value == 2) != holds_presets:
+        held = ("the limits it bounds itself at its own bound" if holds_presets
+                else "the declared defaults")
+        out.append(f"{LIMIT_PRESET_SWITCH} is {'off' if holds_presets else 'on'}, and {original}'s "
+                   f"own build holds {held}")
     # C2: an original's own build departs from itself nowhere: each policy is at its own value.
     for pol in decl["policies"]:
         value = resolved_policy(kconf, pol)
@@ -7204,6 +7465,55 @@ def original_differences(decl: dict, original: str, kconf) -> list[str]:
         if value != own:
             out.append(f"policy {pol['id']} resolves {value}, and {original}'s own build has "
                        f"upstream's behaviour, {own}")
+    return out
+
+
+def default_build_findings(decl: dict, tables: dict[str, dict] | None = None) -> list[str]:
+    """Where the two routes to a build that names nothing disagree, for each ABI of
+    `UPSTREAM_DEFAULT_ABIS`: the crate's cargo default (`tables`, each ABI crate's `[features]`, read
+    from its manifest when not given) against its original's defconfig resolved on the Kconfig tree,
+    and, for the Kconfig's ABI, that defconfig against the tree's defaults alone. Each is compared as
+    the conformance statement of its build says it: the features both turn on in the crate, and every
+    policy the build runs. A limit differs only where the pico ABI's defconfig holds a pico preset
+    (`LIMIT_PRESET_SWITCH`): the limits are the build environment's, so a cargo build that states
+    none holds the declared values. Needs the pinned kconfiglib."""
+    out: list[str] = []
+    presets = limit_presets(decl["limits"])
+    for abi in UPSTREAM_DEFAULT_ABIS:
+        original = ORIGINAL_OF_ABI[abi]
+        table = (tables or {}).get(abi) or manifest_features(MANIFESTS[abi])
+        kconf = resolve([], original=original)
+        args, env_lines = resolved_build(decl, abi, kconf)
+        named = args[args.index("--features") + 1].split(",") if "--features" in args else []
+        via_kconfig = enabled_features(table, named)
+        via_cargo = enabled_features(table, list(table.get("default", [])))
+        where = f"the {abi} ABI's cargo default and {defconfig_path(original).name}"
+        for feature in sorted(via_cargo - via_kconfig):
+            out.append(f"{where}: the cargo default turns `{feature}` on and the defconfig does not")
+        for feature in sorted(via_kconfig - via_cargo):
+            out.append(f"{where}: the defconfig turns `{feature}` on and the cargo default does not")
+        env = dict(line.split("=", 1) for line in env_lines)
+        cargo = env_statement(decl, abi, sorted(via_cargo), {}, {"kind": "cargo-default"})
+        kconfig = env_statement(decl, abi, sorted(via_kconfig), env, {"kind": "defconfig"})
+        for mine, theirs in zip(cargo["policies"], kconfig["policies"]):
+            if mine["value"] != theirs["value"]:
+                out.append(f"{where}: policy {mine['id']} runs {mine['value']} in the cargo default "
+                           f"and {theirs['value']} from the defconfig")
+        held = presets if abi == KCONFIG_ABI and original == LIMIT_PRESET_ORIGINAL else {}
+        for mine, theirs in zip(cargo["limits"], kconfig["limits"]):
+            lid = mine["id"]
+            want = held.get(lid, mine["value"])
+            if theirs["value"] != want:
+                out.append(f"{where}: limit {lid} is {theirs['value']} from the defconfig, and "
+                           f"{'its pico preset is' if lid in held else 'the cargo default holds'} "
+                           f"{want}")
+    plain = resolved_build(decl, KCONFIG_ABI, resolve([]))
+    own = resolved_build(decl, KCONFIG_ABI, resolve([], original=kconfig_original()))
+    if plain != own:
+        out.append(f"the Kconfig tree's defaults alone build {' '.join(plain[0])} with "
+                   f"{' '.join(plain[1]) or 'nothing stated'}, and {defconfig_path(kconfig_original()).name} "
+                   f"builds {' '.join(own[0])} with {' '.join(own[1]) or 'nothing stated'}: every default "
+                   f"of the Kconfig is {kconfig_original()}'s own")
     return out
 
 
@@ -7327,6 +7637,8 @@ def cmd_check() -> int:
             decl, core_feats,
             {abi: manifest_features(path) for abi, path in MANIFESTS.items() if abi != "core"},
             {engine: manifest_features(path) for engine, path in CARRIER_ENGINES.items()})
+        findings += check_original_features(
+            decl, core_feats, {crate: stand_in_of(crate) for crate in ORIGINAL_STAND_INS.values()})
     except (KeyError, OSError) as exc:
         findings.append(f"{LIMIT_SNAPSHOTS_MANIFEST.relative_to(ROOT)}: {exc}")
     # The platform rows against the compiler that builds for them. A compiler that is absent is a
@@ -7955,10 +8267,12 @@ def cmd_selftest() -> int:
                and ("Z_FEATURE_UNSTABLE_API" in flags_on) == ("unstable-api" in enabled)
                and "Z_FEATURE_UNSTABLE_API" in flags_on | flags_off)
         if engine == "default" and not asked:
-            # The defect this mode exists for: the vendored library installs pico's default arm,
-            # which has no unstable API, under a library whose default build has it.
-            expect("the default build's header has the unstable API and the advanced plane",
-                   {"Z_FEATURE_UNSTABLE_API", "Z_FEATURE_ADVANCED_PUBLICATION"} <= flags_on)
+            # The default build is zenoh-pico's own default arm, which has neither
+            # (`vendor/zenoh-pico/cmake/feature_config.cmake` @
+            # `set(Z_FEATURE_UNSTABLE_API 0 CACHE STRING "Toggle unstable Zenoh-C API")`).
+            expect("the default build's header has neither the unstable API nor the advanced plane, "
+                   "as zenoh-pico's default arm",
+                   {"Z_FEATURE_UNSTABLE_API", "Z_FEATURE_ADVANCED_PUBLICATION"} <= flags_off)
     try:
         pico_build_features("coop", ["no-such-feature"], pico_table)
         expect("a feature the pico crate lacks is refused", False)
@@ -8295,7 +8609,14 @@ def cmd_selftest() -> int:
            {x["id"]: x["value"] for x in from_env["limits"]}[lim0["id"]] == lim0["default"] + 1
            and {p["id"]: p["value"] for p in from_env["policies"]}[pol0["id"]] == other0
            and env_statement(decl, "pico", arm, {lim0["kconfig"]: str(lim0["default"])},
-                             {})["digest"] == stated["digest"])
+                             {})["digest"] == env_statement(decl, "pico", arm, {}, {})["digest"])
+    own0 = next(pol for pol in decl["policies"]
+                if "zenoh-pico" in own_defaults(pol) and carrier_feature(pol) is None)
+    expect("a pico build that states nothing runs zenoh-pico's own value of a policy it gives one, "
+           "though the arm selects no policy",
+           {p["id"]: p["value"] for p in env_statement(decl, "pico", arm, {}, {})["policies"]}[
+               own0["id"]] == own_defaults(own0)["zenoh-pico"]
+           and not set(arm) & set(POLICY_SELECTION_CAPS))
     expect("an environment the build script would refuse is refused: a misspelt name, a limit "
            "that is not decimal or exceeds 64 bits, a policy outside its choices",
            all(_refuses_env(decl, env) for env in (
@@ -8427,6 +8748,13 @@ def cmd_selftest() -> int:
     extra["group"] = ["wz-capi-core/group"]
     expect("a feature the ABI does not have is a finding",
            any("group" in f for f in check_manifest(decl, "pico", extra, names_only)))
+    expect("the pico default names what the default option of each global axis names, and a "
+           "default without it is a finding",
+           default_axis_features(decl) == ["tables-on-use"]
+           and "tables-on-use" in good["default"]
+           and any("default is" in f for f in check_manifest(
+               decl, "pico", {**good, "default": [x for x in good["default"] if x != "tables-on-use"]},
+               names_only)))
     c_good = manifest_features(MANIFESTS["c"])
     nofwd = dict(c_good)
     nofwd["query"] = [x for x in c_good["query"] if not x.startswith("wz-capi-core")]
@@ -8503,11 +8831,15 @@ def cmd_selftest() -> int:
     expect("a pico preset is the limit's first default, under the switch it declares",
            f"config {LIMIT_PRESET_SWITCH}\n\tbool " in preset_kconfig
            and f"\tdefault 2 if {LIMIT_PRESET_SWITCH}\n\tdefault 4\n" in preset_kconfig)
-    expect("zenoh-pico's defconfig turns the preset switch on, and no other original's does",
-           f"\nCONFIG_{LIMIT_PRESET_SWITCH}=y\n"
-           in emit_defconfig({**decl_of(sample), "limits": [preset_limit]}, "zenoh-pico")
+    expect("the preset switch is on by default, as zenoh-pico's own build",
+           f"config {LIMIT_PRESET_SWITCH}\n\tbool \"The limits zenoh-pico bounds itself, at its "
+           f"own bound\"\n\tdefault y\n" in preset_kconfig)
+    expect("every other original's defconfig turns the preset switch off, and zenoh-pico's "
+           "states nothing of it",
+           f"\nCONFIG_{LIMIT_PRESET_SWITCH}=n\n"
+           in emit_defconfig({**decl_of(sample), "limits": [preset_limit]}, "zenoh")
            and LIMIT_PRESET_SWITCH
-           not in emit_defconfig({**decl_of(sample), "limits": [preset_limit]}, "zenoh"))
+           not in emit_defconfig({**decl_of(sample), "limits": [preset_limit]}, "zenoh-pico"))
 
     def preset_problems(preset: object) -> list[str]:
         return validate_limit_presets(
@@ -8742,8 +9074,14 @@ def cmd_selftest() -> int:
     expect("a live policy that changes at once, with no boundary, validates",
            validate_decl(read_decl_toml(with_policy.replace(quiescent, 'mutability = "hot"\n'))) == [])
     # A policy that turns on what a capability's code carries (`capability`).
-    carried_text = with_policy.replace('kconfig = "WZ_POLICY_EAGER_FLUSH"\n',
+    carried_bare = with_policy.replace('kconfig = "WZ_POLICY_EAGER_FLUSH"\n',
                                        'kconfig = "WZ_POLICY_EAGER_FLUSH"\ncapability = "a"\n')
+    expect("a carried policy a Kconfig build that names nothing runs on, where zenoh-pico's own "
+           "build runs it off, is refused",
+           any("policy eager-flush: a Kconfig build that names nothing runs it on" in p
+               for p in validate_decl(read_decl_toml(carried_bare))))
+    # zenoh-pico's own build has capability `a`, so it runs the policy that capability carries.
+    carried_text = carried_bare + '\n[policy.original_default]\nzenoh-pico = "on"\n'
     expect("a bool policy that turns on a declared capability's code validates",
            validate_decl(read_decl_toml(carried_text)) == [])
     expect("a policy that turns on a capability the declaration does not have is refused",
@@ -8798,7 +9136,9 @@ Close early.
     crust = emit_rust_policies(cpdecl)
     expect("a carried policy's domain reads the carrier feature of the session core",
            "    const DOMAIN: Domain<Self> = Domain::from_stated_carried(\n" in crust
-           and '        DEFAULTS_ONLY,\n        cfg!(feature = "carries-a"),\n    );\n' in crust
+           and '        DEFAULTS_ONLY,\n        cfg!(feature = "carries-a"),\n    )\n    .keeping(\n' in crust
+           and '        !Self::STATED && cfg!(feature = "original-zenoh-pico") && cfg!(feature = "carries-a"),\n'
+               in crust
            and "from_stated_carried" not in emit_rust_policies(pdecl)
            and carrier_feature({"capability": "a"}) == "carries-a" and carrier_feature({}) is None)
     cpols = cpdecl["policies"]
@@ -8848,10 +9188,13 @@ Close early.
            original_policy_default(omode, "zenoh-pico") == "off"
            and original_policy_default(omode, "zenoh") == "os-default"
            and original_policy_default(omode, "zenoh-c") == "os-default")
-    expect("zenoh-pico's defconfig chooses its own value of a policy, and no other original's does",
-           "\nCONFIG_WZ_POLICY_WIRE_MODE_OFF=y\n" in emit_defconfig(odecl, "zenoh-pico")
-           and "WZ_POLICY" not in emit_defconfig(odecl, "zenoh")
-           and "WZ_POLICY" not in emit_defconfig(odecl, "zenoh-c")
+    expect("the Kconfig defaults a policy to zenoh-pico's own value, so zenoh-pico's defconfig "
+           "states nothing of it and every other original's states its own",
+           "choice WZ_POLICY_WIRE_MODE\n\tprompt \"wire-mode\"\n\tdefault WZ_POLICY_WIRE_MODE_OFF\n"
+           in emit_kconfig_policies(odecl)
+           and "WZ_POLICY" not in emit_defconfig(odecl, "zenoh-pico")
+           and "\nCONFIG_WZ_POLICY_WIRE_MODE_OS_DEFAULT=y\n" in emit_defconfig(odecl, "zenoh")
+           and "\nCONFIG_WZ_POLICY_WIRE_MODE_OS_DEFAULT=y\n" in emit_defconfig(odecl, "zenoh-c")
            and "WZ_POLICY" not in emit_defconfig(pdecl, "zenoh-pico"))
     bdecl = decl_of(with_own(with_policy, "eager-flush", {"zenoh": "on", "zenoh-c": "on"}))
     expect("a bool's own value in an original's defconfig is its own symbol, y for on",
@@ -8865,10 +9208,11 @@ Close early.
            and kconfig_policy_default(kbool, {"a", POLICY_SELECTION_CAPS[0]}) == "off"
            and kconfig_policy_default(kbool, set()) == "off"
            and kconfig_policy_default({**kbool, "capability": None}, {"a"}) == "off"
-           and kconfig_policy_default(omode, set()) == omode["default"])
+           and kconfig_policy_default(omode, set()) == "off" != omode["default"])
     expect("a carried policy is on in an original's own build where its capability reaches that "
            "original's ABI, and refused where it does not",
-           validate_decl(with_own(carried_text, "eager-flush", {"zenoh": "on"})) == []
+           validate_decl(with_own(carried_text, "eager-flush",
+                                  {"zenoh": "on", "zenoh-pico": "on"})) == []
            and own_refused("eager-flush", {"zenoh-c": "on"},
                            "zenoh-c's value is on, and capability 'a' does not reach its ABI (c)",
                            carried_text))
@@ -8925,18 +9269,54 @@ Close early.
         statement = env_statement(odecl, abi, features, env, {})
         return next(p["value"] for p in statement["policies"] if p["id"] == "wire-mode")
 
-    expect("a build that states nothing runs its original's own value where its domain holds it: "
-           "a pico build that selects policies, not one whose domain keeps the default alone",
+    expect("a build that states nothing runs its original's own value, a build whose domains keep "
+           "the defaults alone included; one that states the policy or the value's allowance does not",
            mode_of("pico", ["os-host", *POLICY_SELECTION_CAPS], {}) == "off"
-           and mode_of("pico", ["os-host"], {}) == "os-default"
-           and mode_of("pico", ["os-zephyr", *POLICY_SELECTION_CAPS], {}) == "os-default"
+           and mode_of("pico", ["os-host"], {}) == "off"
+           and mode_of("pico", ["os-zephyr", *POLICY_SELECTION_CAPS], {}) == "off"
            and mode_of("c", [], {}) == "os-default"
            and mode_of("pico", ["os-host", *POLICY_SELECTION_CAPS],
                        {"WZ_POLICY_WIRE_MODE": "os-default"}) == "os-default"
            and unstated_policy_value(omode, "pico", ["os-host", *POLICY_SELECTION_CAPS],
-                                     {POLICY_DOMAINS_ENV: "defaults"}) == "os-default"
+                                     {POLICY_DOMAINS_ENV: "defaults"}) == "off"
+           and unstated_policy_value(omode, "pico", ["os-host"],
+                                     {POLICY_DOMAINS_ENV: "defaults",
+                                      "WZ_POLICY_WIRE_MODE_ALLOWS_OFF": "on"}) == "off"
            and unstated_policy_value(omode, "pico", ["os-host", *POLICY_SELECTION_CAPS],
                                      {"WZ_POLICY_WIRE_MODE_ALLOWS_OFF": "off"}) == "os-default")
+    expect("a domain keeps an original's own value where the build serves that original and states "
+           "neither the policy nor the value's allowance; a policy no original gives its own keeps "
+           "nothing",
+           "        DEFAULTS_ONLY,\n    )\n    .keeping(\n"
+           '        option_env!("WZ_POLICY_WIRE_MODE_ALLOWS_OFF"),\n' in orust
+           and '        !Self::STATED && cfg!(feature = "original-zenoh-pico"),\n    );\n' in orust
+           and 'cfg!(feature = "original-zenoh-c"),\n    )\n    .keeping(\n' in brust
+           and '        !Self::STATED && cfg!(feature = "original-zenoh"),\n    );\n' in brust
+           and ".keeping(" not in emit_rust_policies(pdecl))
+    expect("whether a build states the allowance of an original's own value is read where the "
+           "policies are, so an ABI's crate need not read a WZ_POLICY_* itself",
+           "    pub const fn own_allowance_stated(original: Original) -> bool {\n"
+           "        let stated = match original {\n"
+           '            Original::ZenohPico => option_env!("WZ_POLICY_WIRE_MODE_ALLOWS_OFF"),\n'
+           "            _ => None,\n        };\n        stated.is_some()\n    }\n}\n" in orust
+           and '            Original::ZenohC => option_env!("WZ_POLICY_EAGER_FLUSH_ALLOWS_ON"),\n'
+               in brust
+           and "own_allowance_stated" not in emit_rust_policies(pdecl))
+    sample_feats = {f: [] for f in (original_feature(o) for o in BASE_ABI)}
+    stood_in = {crate: (camel(original), [original_feature(original)])
+                for original, crate in ORIGINAL_STAND_INS.items()}
+    expect("each original an own value is given has its feature in the session core and on the "
+           "dependency of the crate that stands in for it",
+           check_original_features(bdecl, sample_feats, stood_in) == []
+           and check_original_features(pdecl, {}, {}) == []
+           and any("original-zenoh-c` is no feature" in f
+                   for f in check_original_features(bdecl, {}, stood_in))
+           and any("wz-capi-c: its own dependency" in f
+                   for f in check_original_features(bdecl, sample_feats,
+                                                    {**stood_in, "wz-capi-c": ("ZenohC", ["alloc"])}))
+           and any("declare no STANDS_IN_FOR of Original::Zenoh\n" in f + "\n"
+                   for f in check_original_features(bdecl, sample_feats,
+                                                    {**stood_in, "wz-zenoh": (None, ["original-zenoh"])})))
     expect("the statement's items name each ABI's original and each original's own value",
            'pub const ORIGINALS: &[(&str, &str)] =\n    &[("pico", "zenoh-pico"), ("c", "zenoh-c"), '
            '("core", "zenoh")];\n' in emit_rust_conformance_items(odecl)
@@ -9707,6 +10087,38 @@ Close early.
                for crate, (_, feature) in LIMIT_CRATES.items()))
     expect("no pico image of the size lane builds the core for a zenoh preset",
            size_lane_zenoh_limits_findings() == [])
+    coop_core = workspace_dependencies("wz-capi-coop").get(SESSION_CORE)
+    expect("a dependency whose entry spans lines is read: the cooperative engine's own on the "
+           "session core, with what the entry turns on",
+           coop_core is not None and coop_core[:3] == (SESSION_CORE, False, False)
+           and "alloc" in coop_core[3])
+    crates_dir = (ROOT / "crates").resolve()
+
+    def entry(name: str, at: pathlib.Path | None, **over: object) -> dict:
+        return {"name": name, "rename": None, "kind": None, "optional": False,
+                "uses_default_features": True, "features": [], "target": None,
+                "path": None if at is None else str(at), **over}
+
+    expect("a package's build graph is its own and its targets' dependencies in the workspace, "
+           "each by its key, and a key two tables hold is read over both",
+           build_dependencies({"dependencies": [
+               entry("a", crates_dir / "a", features=["x"]),
+               entry("a", crates_dir / "a", target="cfg(unix)", optional=True,
+                     uses_default_features=False, features=["y", "x"]),
+               entry("b-package", crates_dir / "b-dir", rename="b", optional=True,
+                     uses_default_features=False),
+               entry("c", crates_dir / "c", kind="dev"),
+               entry("d", crates_dir / "d", kind="build"),
+               entry("registry", None),
+               entry("e", ROOT / "vendor" / "e")]}, crates_dir)
+           == {"a": ("a", False, True, ["x", "y"]), "b": ("b-dir", True, False, [])})
+    try:
+        workspace_dependencies("no-such-crate")
+        unknown_crate_refused = False
+    except KeyError:
+        unknown_crate_refused = True
+    expect("a directory that holds no package of the workspace has no dependencies to read",
+           unknown_crate_refused)
     expect("the JSON5 reader keeps the first token of each member's value",
            json5_members('{ a: { b: 1 }, c: "x", d: [1] }')
            == {"a": "{", "a/b": "1", "c": '"x"', "d": "["})
@@ -10445,6 +10857,32 @@ Close early.
     expect("the shipped declaration judges every capability against exactly its originals",
            all(upstream_default(c, f) is not None for c in caps.values()
                for f in upstream_families(c)))
+    # A build that names nothing is its original's own default build (upstream_default_findings).
+    expect("a pico capability on by default that zenoh-pico's own build has off is refused",
+           any("a: a pico build that names nothing has it on, and zenoh-pico's own default build has "
+               "it off" in p for p in validate_decl(read_decl_toml(SAMPLE.replace(
+                   'upstream_on = ["zenoh-pico"]', 'upstream_off = ["zenoh-pico"]')))))
+    expect("such a capability declared off validates",
+           validate_decl(read_decl_toml(SAMPLE.replace(
+               'upstream_on = ["zenoh-pico"]', 'upstream_off = ["zenoh-pico"]\ndefault = "off"'))) == [])
+    c_only = {"id": "x", "abis": ["core", "c"], "upstream_off": ["zenoh", "zenoh-c"]}
+    expect("a zenoh-c ABI capability on by default that zenoh-c's own build has off is refused, and "
+           "declared off it is held",
+           any("x: a c build that names nothing has it on, and zenoh-c's own default build has it off"
+               in p for p in upstream_default_findings({"capability": [c_only]}))
+           and upstream_default_findings({"capability": [{**c_only, "default": "off"}]}) == [])
+    expect("a core default that no exporting ABI has is refused",
+           any("a: core's build that names nothing has it on, and no ABI that exports it has it by "
+               "default" in p for p in validate_decl(read_decl_toml(SAMPLE.replace(
+                   'upstream_on = ["zenoh-pico"]',
+                   'upstream_off = ["zenoh-pico"]\ndefault_off_abis = ["pico"]')))))
+    expect("the Kconfig default of a capability is the pico ABI's, and off where that ABI does not "
+           "export it",
+           kconfig_default_on({"abis": ["core", "pico"]})
+           and not kconfig_default_on({"abis": ["core", "pico"], "default": "off"})
+           and not kconfig_default_on({"abis": ["core", "c"]})
+           and "config WZ_CAP_SCOUT_WILDCARD_ASK\n\tbool \"scout-wildcard-ask\"\n\tdefault n\n"
+           in emit_kconfig_capabilities(decl))
     expect("a declaration of another schema is refused",
            any("schema_version" in p for p in validate_decl(read_decl_toml(
                SAMPLE.replace("schema_version = 1", "schema_version = 2")))))
@@ -10511,6 +10949,9 @@ Close early.
     named = with_global.replace('prompt = "Client"', 'prompt = "Client"\nupstream_on = ["zenoh-pico"]') \
         .replace('prompt = "Peer"', 'prompt = "Peer"\nupstream_on = ["zenoh", "zenoh-c"]')
     expect("a global axis naming each original once validates", validate_decl(read_decl_toml(named)) == [])
+    expect("a global axis whose default is not the option zenoh-pico takes is refused",
+           any("axis mode: its default is `p`, and zenoh-pico's own build takes `c`" in p
+               for p in validate_decl(read_decl_toml(named.replace('default = "c"', 'default = "p"')))))
     expect("a global axis naming an original twice, or leaving one out, is refused",
            any("exactly one" in p for p in validate_decl(read_decl_toml(
                named.replace('upstream_on = ["zenoh-pico"]', 'upstream_on = ["zenoh-pico", "zenoh"]'))))
@@ -10728,6 +11169,21 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    and {f"{declared[lid]['kconfig']}={value}"
                         for lid, value in limit_presets(decl["limits"]).items()
                         if value != declared[lid]["default"]} <= set(shipped_env))
+            expect("each ABI's cargo default builds what its original's defconfig builds, and the "
+                   "Kconfig's defaults alone are zenoh-pico's",
+                   default_build_findings(decl) == [])
+            pico_table = manifest_features(MANIFESTS["pico"])
+            c_table = manifest_features(MANIFESTS["c"])
+            wider = {**pico_table, "default": [*pico_table["default"], "advanced"]}
+            expect("a cargo default with an extension the defconfig leaves off is named",
+                   any("`advanced` on and the defconfig does not" in f
+                       for f in default_build_findings(decl, {"pico": wider})))
+            narrower = {**c_table, "default": [f for f in c_table["default"] if f != "local-subscriber"]}
+            lost = default_build_findings(decl, {"c": narrower})
+            expect("a cargo default without what the defconfig turns on is named, with the policy it "
+                   "then runs otherwise",
+                   any("`local-subscriber` on and the cargo default does not" in f for f in lost)
+                   and any("policy local-subscriber" in f for f in lost))
             doors_args, _ = build_of(decl, "pico", [], ["device-requires"])
 
             def features_of(args: list[str]) -> set[str]:

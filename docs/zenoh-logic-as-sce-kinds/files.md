@@ -163,6 +163,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/session/coop_engine/session_admin.rs` | S8 | |
 | `crates/wz-capi-c/src/session/coop_engine/tests/blocked_callback.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/one_transport.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-c/src/session/quiet_peer.rs` | excluded: test | The quiet session the doors' unit tests declare on, reached only by `#[cfg(all(test, feature = "peer"))] mod quiet_peer` (`session.rs:63`). |
 | `crates/wz-capi-c/src/session/tokio_engine.rs` | S8 | |
 | `crates/wz-capi-c/src/shm.rs` | S8 | |
 | `crates/wz-capi-c/src/slice.rs` | S8 | |
@@ -263,6 +264,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/host_unixpipe.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/router_links.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/router_role.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/routed_ping.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/rsa_identity.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/user_password.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena_host.rs` | excluded: test | Test-only file by its name. |
@@ -704,6 +706,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/face_io.rs` | S4 | |
 | `crates/wz-router-core/src/future_interest.rs` | S4 | |
 | `crates/wz-router-core/src/gossip.rs` | S4 | |
+| `crates/wz-router-core/src/gossip/rows.rs` | S4 | |
 | `crates/wz-router-core/src/hash.rs` | S4 | |
 | `crates/wz-router-core/src/host_router.rs` | S4 | |
 | `crates/wz-router-core/src/interceptor/access_control.rs` | S4 | |
@@ -759,6 +762,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/session_face.rs` | S4 | |
 | `crates/wz-router-core/src/shm_relay.rs` | S5 | |
 | `crates/wz-router-core/src/tables_hold.rs` | S4 | |
+| `crates/wz-router-core/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which refuses every allocation of a thread that asks it to; compiled only under `#[cfg(all(test, feature = "gossip"))]` (`lib.rs`). |
 | `crates/wz-router-core/src/tick.rs` | S4 | |
 | `crates/wz-routing-graph/src/autoconnect.rs` | S4 | |
 | `crates/wz-routing-graph/src/lib.rs` | S4 | |

@@ -874,6 +874,13 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
             waker: core::task::Waker::from(alloc::sync::Arc::clone(port)),
         })
     }
+
+    // Every set of events is made; one the system refuses answers no set then, and the link stays
+    // with the seat.
+    #[cfg(feature = "alloc")]
+    fn makes_ready_sets(&self) -> bool {
+        true
+    }
 }
 }
 

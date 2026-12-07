@@ -1712,7 +1712,8 @@ BINDGEN_FREE: dict[str, BindgenFree] = {
     "validate-codegen": BindgenFree(
         layers=frozenset({
             # R4290: C0 left this job; its one run is armed in gate-provenance.
-            "0", "A", "A2", "A3", "A4", "A5",
+            # Layer 0 left it for nightly.yml's preflight-lints.
+            "A", "A2", "A3", "A4", "A5",
             "C0s", "C0i", "C0b", "C0g", "C0d", "C0e", "C0f", "U",
         }),
         exempt={
@@ -1721,6 +1722,14 @@ BINDGEN_FREE: dict[str, BindgenFree] = {
                 "tree is the 56 crates the hosted job log lists (tree-sitter, "
                 "serde, regex, the mnemosyne crates and their build helpers): "
                 "no `bindgen` and no `clang-sys`, and nothing of this workspace."
+            ),
+            "wz-verify.sh": (
+                "`cargo build` of the static gates' own workspace, tools/wz-verify "
+                "(wz-verify and wz-corpus over regex, serde_json, toml and their "
+                "dependencies, 59 crates by `cargo tree -e normal,build` on "
+                "2026-12-07): no `bindgen`, no `clang-sys`, no `cc`, and nothing "
+                "of crates/. Layer C0i reaches it through append-round.sh, whose "
+                "prose precondition runs the citation gate on a prose file."
             ),
         },
         measured=(
@@ -1835,19 +1844,49 @@ def bindgen_free() -> list[str]:
 
 
 _RECORDER = """#!/usr/bin/env bash
-# Records every cargo call; refuses the ones that compile.
+# Records every cargo call and the script that made it (the first `*.sh` word of
+# the calling process, relative to scripts/, as BindgenFree.exempt names it);
+# refuses the ones that compile unless that script is in WZ_RECORD_EXEMPT.
+set -f
 verb=""
 for a in "$@"; do
     case "$a" in +*|-*) ;; *) verb="$a"; break ;; esac
 done
-printf '%s\\t%s\\t%s\\n' "${WZ_RECORD_TAG:-?}" "$verb" "$*" >> "$WZ_RECORD_LOG"
+caller=""
+if [ -r "/proc/$PPID/cmdline" ]; then
+    for w in $(tr '\\0' ' ' < "/proc/$PPID/cmdline"); do
+        case "$w" in *.sh) caller="${w##*scripts/}"; break ;; esac
+    done
+fi
+printf '%s\\t%s\\t%s\\t%s\\n' "${WZ_RECORD_TAG:-?}" "$verb" "$*" "$caller" >> "$WZ_RECORD_LOG"
 case "$verb" in
     build|test|run|check|clippy|doc|bench|rustc|install|b|t|r|c)
+        if [ -n "$caller" ]; then
+            case " ${WZ_RECORD_EXEMPT:-} " in
+                *" $caller "*) exec "$WZ_REAL_CARGO" "$@" ;;
+            esac
+        fi
         echo "cargo recorder: refused $verb" >&2
         exit 97 ;;
 esac
 exec "$WZ_REAL_CARGO" "$@"
 """
+
+
+def recorded_compiles(calls: str, exempt: dict[str, str]) -> tuple[list[str], list[str]]:
+    """(refused, exempted): the compiling calls of a recorder log, whose lines are
+    the layer, the verb, the arguments and the calling script. A compile made by a
+    script the row exempts is the one the exemption's reason answers for; any other
+    is what the measurement refutes."""
+    refused: list[str] = []
+    exempted: list[str] = []
+    for line in calls.splitlines():
+        tag, verb, args, caller = (line.split("\t") + ["", "", ""])[:4]
+        if COMPILE_VERB.search(f"cargo {verb} {args}"):
+            shown = f"{tag}: cargo {verb} {args}"[:160]
+            (exempted if caller and caller in exempt else refused).append(
+                f"{shown} (from {caller or 'no script'})")
+    return refused, exempted
 
 
 def measure_bindgen_free(job: str) -> int:
@@ -1876,6 +1915,7 @@ def measure_bindgen_free(job: str) -> int:
     ))
     verbs: dict[str, dict[str, int]] = {}
     refused: list[str] = []
+    exempted: list[str] = []
     failed_layers: list[str] = []
     with tempfile.TemporaryDirectory() as tmp:
         shim = Path(tmp) / "cargo"
@@ -1893,6 +1933,7 @@ def measure_bindgen_free(job: str) -> int:
                 "WZ_REAL_CARGO": real,
                 "WZ_RECORD_LOG": str(log),
                 "WZ_RECORD_TAG": layer,
+                "WZ_RECORD_EXEMPT": " ".join(sorted(row.exempt)),
             })
             proc = subprocess.run(
                 ["bash", str(RUN_CI), "--layer", layer],
@@ -1904,16 +1945,18 @@ def measure_bindgen_free(job: str) -> int:
                 print(f"  measure: layer {layer} rc={proc.returncode}, last lines:\n"
                       + "\n".join(f"    {t[:200]}" for t in tail), file=sys.stderr)
         if log.is_file():
-            for line in log.read_text().splitlines():
-                tag, verb, args = (line.split("\t") + ["", ""])[:3]
+            calls = log.read_text()
+            for line in calls.splitlines():
+                tag, verb = (line.split("\t") + [""])[:2]
                 verbs.setdefault(tag, {}).setdefault(verb, 0)
                 verbs[tag][verb] += 1
-                if COMPILE_VERB.search(f"cargo {verb} {args}"):
-                    refused.append(f"{tag}: cargo {verb} {args}"[:160])
+            refused, exempted = recorded_compiles(calls, row.exempt)
     for layer in sorted(row.layers):
         calls = verbs.get(layer, {})
         shown = ", ".join(f"{v or '?'} x{n}" for v, n in sorted(calls.items()))
         print(f"  measure[{job}] layer {layer}: {shown or 'no cargo call'}")
+    for line in exempted:
+        print(f"  measure: a compile by an exempt script, which its reason answers for -- {line}")
     for line in refused:
         print(f"  measure FAIL: asked cargo to compile -- {line}", file=sys.stderr)
     for layer in failed_layers:
@@ -2013,14 +2056,73 @@ def selftest() -> int:
                 failures.append(f"the {name} list was not refused by its cause: {got!r}")
     if site_packages("cmake clang \\", "j", "fixture") != {"cmake", "clang"}:
         failures.append("an argument site did not read its arguments")
+    failures += _selftest_recorder()
     if failures:
         for f in failures:
             print(f"  apt-packages selftest FAIL: {f}", file=sys.stderr)
         return 1
     print("  apt-packages selftest: the bindgen-free arm refuses a covered-layer "
           "gap, an installed package, a compiling line in a layer or script and an "
-          "SCE reach, and accepts a clean job, an exempt script and a read-only call")
+          "SCE reach, and accepts a clean job, an exempt script and a read-only call; "
+          "the measurement's cargo lets only an exempt script compile")
     return 0
+
+
+def _selftest_recorder() -> list[str]:
+    """The measurement's recording cargo and the reading of its log, both ways."""
+    failures: list[str] = []
+    refused, exempted = recorded_compiles(
+        "C0i\tbuild\tbuild -p wz-verify\twz-verify.sh\n"
+        "C0i\tbuild\tbuild -p wz\tother.sh\n"
+        "A\tmetadata\tmetadata --no-deps\t\n"
+        "A\ttest\ttest -p x\t\n",
+        {"wz-verify.sh": "fixture"},
+    )
+    if len(exempted) != 1 or "wz-verify" not in exempted[0]:
+        failures.append(f"an exempt script's compile was not set apart: {exempted}")
+    if len(refused) != 2 or not any("other.sh" in r for r in refused) or not any(
+        "no script" in r for r in refused
+    ):
+        failures.append(f"a compile by another script or by none was not refused: {refused}")
+    if not Path("/proc/self/cmdline").is_file():
+        # The recorder names its caller from /proc; the measurement runs on Linux.
+        return failures
+    import os
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "scripts").mkdir()
+        shim = root / "cargo"
+        shim.write_text(_RECORDER)
+        shim.chmod(0o755)
+        real = root / "real-cargo"
+        real.write_text("#!/bin/sh\nexit 0\n")
+        real.chmod(0o755)
+        for name in ("wz-verify.sh", "other.sh"):
+            (root / "scripts" / name).write_text("cargo build -p x\n")
+        log = root / "calls.tsv"
+        env = dict(os.environ)
+        env.update({
+            "PATH": f"{tmp}{os.pathsep}{env['PATH']}",
+            "WZ_REAL_CARGO": str(real),
+            "WZ_RECORD_LOG": str(log),
+            "WZ_RECORD_TAG": "L",
+            "WZ_RECORD_EXEMPT": "install-mnemosyne-cli.sh wz-verify.sh",
+        })
+        rcs = {
+            name: subprocess.run(
+                ["bash", str(root / "scripts" / name)],
+                env=env, capture_output=True, text=True, check=False,
+            ).returncode
+            for name in ("wz-verify.sh", "other.sh")
+        }
+        if rcs != {"wz-verify.sh": 0, "other.sh": 97}:
+            failures.append(f"the recorder's verdicts per calling script: {rcs}")
+        callers = [line.split("\t")[3] for line in log.read_text().splitlines()]
+        if callers != ["wz-verify.sh", "other.sh"]:
+            failures.append(f"the recorder named its callers as {callers}")
+    return failures
 
 
 def main() -> int:

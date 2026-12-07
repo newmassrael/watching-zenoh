@@ -77,7 +77,7 @@ unsafe extern "C" fn on_query_drop(ctx: *mut c_void) {
     drop(Box::from_raw(ctx as *const QCtx as *mut QCtx));
 }
 
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// The replies a get of the dialer was answered with, each payload as text.
 type Replies = Arc<Mutex<Vec<String>>>;

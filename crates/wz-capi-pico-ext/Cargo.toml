@@ -51,7 +51,7 @@ wz-cdylib-build = { path = "../wz-cdylib-build" }
 [features]
 # The arm of wz-capi-pico's default build that the doors' sources and the core view read: a build
 # of this crate with its defaults runs over a core built with its own.
-default = ["unstable-api", "multi-thread", "query"]
+default = ["multi-thread", "query"]
 # What the core library this one runs over is built with, as far as the doors read it: the layout
 # of the C types the doors allocate (`unstable-api`, `local-queryable` in `z_get_options_t`), the
 # interface functions a core has (`query`: `zext_interface_session_facts`), the event log the
