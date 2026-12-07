@@ -1923,6 +1923,56 @@ impl LinkSubject {
         cert_credential_zid: None,
     };
 
+    /// The subject of a link over IP of `kind`, on the NICs `interfaces` names: what its local
+    /// address resolved to when the link was made, `None` where that address could not be read
+    /// or resolved, which leaves the set indeterminate rather than empty. A link that presents a
+    /// certificate adds it afterwards ([`Self::with_cert_common_name`]).
+    pub fn ip(kind: LinkKind, interfaces: Option<Vec<String>>) -> Self {
+        Self {
+            kind: Some(kind),
+            interfaces,
+            ..Self::UNKNOWN
+        }
+    }
+
+    /// The subject of a group link of `kind` joined on `iface`, its locator's `#iface=`. A group
+    /// socket is bound to the group's address, which no NIC holds, so the NIC is the one the
+    /// membership was installed on: a name is that NIC as written, an address the NICs
+    /// `resolve` finds holding it, and no `#iface=` leaves the choice to the kernel's default
+    /// route, which nothing here reads, so the set is indeterminate.
+    pub fn group(
+        kind: LinkKind,
+        iface: Option<&str>,
+        resolve: impl FnOnce(core::net::IpAddr) -> Option<Vec<String>>,
+    ) -> Self {
+        let interfaces = match iface {
+            None => None,
+            Some(selector) => match selector.parse::<core::net::IpAddr>() {
+                Ok(address) => resolve(address),
+                Err(_) => Some(alloc::vec![String::from(selector)]),
+            },
+        };
+        Self::ip(kind, interfaces)
+    }
+
+    /// The subject of a link of `kind` that has no IP address (a unix socket, a pipe, a serial
+    /// line, a vsock channel), on the NICs its family states: a definite set, never
+    /// indeterminate, so a rule narrowed by `interfaces` is answered rather than applied blind.
+    /// Each family states upstream's answer for its link, which differs between them.
+    pub fn addressless(kind: LinkKind, interfaces: Vec<String>) -> Self {
+        Self::ip(kind, Some(interfaces))
+    }
+
+    /// The NICs a serial link on the device at `path` states: the device's name, its path's
+    /// last component, as a NIC names its link; none for a link on pins, which has no device,
+    /// or a path that names nothing.
+    pub fn serial_device_names(path: Option<&str>) -> Vec<String> {
+        match path.and_then(|path| path.rsplit('/').next()) {
+            Some(name) if !name.is_empty() => alloc::vec![String::from(name)],
+            _ => Vec::new(),
+        }
+    }
+
     /// R2794 — the protocol a RULE sees this link as, derived from its
     /// [`kind`](Self::kind) and never stored beside it.
     pub fn protocol(&self) -> Option<InterceptorLink> {
@@ -3143,6 +3193,57 @@ impl LostCause {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The subject's shapes keep "could not determine" apart from "on no NIC": an IP link whose
+    /// address resolved to nothing is `None`, an addressless link's stated empty set is
+    /// `Some([])`, and a group's NIC is its `#iface=` name as written, the NICs holding its
+    /// address, or none where no `#iface=` names one. Turned red by a constructor that folds
+    /// `None` into an empty set, which would make a rule narrowed by `interfaces` skip a link
+    /// it cannot read.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_link_subjects_shapes_keep_an_unread_set_apart_from_an_empty_one() {
+        let lo = || alloc::vec![String::from("lo")];
+        let ip = LinkSubject::ip(LinkKind::Tcp, Some(lo()));
+        assert_eq!((ip.kind, ip.interfaces), (Some(LinkKind::Tcp), Some(lo())));
+        assert_eq!(LinkSubject::ip(LinkKind::Udp, None).interfaces, None);
+        assert!(LinkSubject::ip(LinkKind::Udp, None).matches_interfaces(&[String::from("x")]));
+
+        let piped = LinkSubject::addressless(LinkKind::Unixpipe, Vec::new());
+        assert_eq!(piped.interfaces, Some(Vec::new()));
+        assert!(!piped.matches_interfaces(&[String::from("lo")]));
+
+        let named = LinkSubject::group(LinkKind::Udp, Some("eth7"), |_| unreachable!());
+        assert_eq!(named.interfaces, Some(alloc::vec![String::from("eth7")]));
+        let by_address = LinkSubject::group(LinkKind::Udp, Some("127.0.0.1"), |address| {
+            assert_eq!(address, core::net::IpAddr::from([127, 0, 0, 1]));
+            Some(lo())
+        });
+        assert_eq!(by_address.interfaces, Some(lo()));
+        let unpinned = LinkSubject::group(LinkKind::Udp, None, |_| unreachable!());
+        assert_eq!(
+            (unpinned.kind, unpinned.interfaces),
+            (Some(LinkKind::Udp), None)
+        );
+    }
+
+    /// A serial link states its device's name, the last component of its path, and nothing for
+    /// a link on pins or a path that ends in a separator. Turned red by a name that keeps the
+    /// directory, which no NIC list carries.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_serial_link_states_its_devices_name() {
+        assert_eq!(
+            LinkSubject::serial_device_names(Some("/dev/ttyUSB0")),
+            alloc::vec![String::from("ttyUSB0")]
+        );
+        assert_eq!(
+            LinkSubject::serial_device_names(Some("COM3")),
+            alloc::vec![String::from("COM3")]
+        );
+        assert!(LinkSubject::serial_device_names(Some("/dev/")).is_empty());
+        assert!(LinkSubject::serial_device_names(None).is_empty());
+    }
 
     /// A transmit conduit is the value that keeps a lock of its own (`OwnLocked`), whatever
     /// holds the rest of the session; that no other value is, the trait's sealed list and its

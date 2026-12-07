@@ -137,6 +137,16 @@ log = ["dep:log", "sce-rust-runtime?/log"]
 # dev-dependency.
 policy-selection = []
 
+# `original-<original>`: the build serves the ABI that stands in for that original, whose crate
+# names it in every build. The generated domain of each policy that original's own build gives
+# another value than its declared default keeps that value beside the build's defaults where the
+# build states nothing of it (`Domain::keeping`), so the ABI's sessions open at it
+# (`SessionPolicy::of_original`) even in a build that keeps only its defaults. It only widens a
+# domain, so unified across a graph that serves two ABIs it narrows neither.
+original-zenoh-pico = []
+original-zenoh-c = []
+original-zenoh = []
+
 # `carries-<capability>`: the build carries the code of a capability of the C ABI whose behaviour
 # a policy turns on (the policy's `capability` in deploy/wz-config.toml). The generated domain of
 # that policy reads it: without it the policy allows upstream's value alone, so a document that

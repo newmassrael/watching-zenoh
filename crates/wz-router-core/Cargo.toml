@@ -75,6 +75,8 @@ gossip = [
     "dep:wz-codecs",
     "wz-session-core/alloc",
     "wz-session-core/codec-linkstate",
+    # The parts and the sink a table of rows writes its lists with (`gossip::rows`).
+    "dep:sce-forge-runtime",
 ]
 # The instruments of the route memo (`route_cache`): the asks a memo answered off its version, the
 # form its changes leave routes out in, and the keys of a router of the tests. An engine's tests

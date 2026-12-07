@@ -81,7 +81,10 @@ P1 P2`, what `git show --remerge-diff` compares with), except inside the regions
 left in conflict, whose replacement is the resolution. A region git merged cleanly is
 kept as git merged it, on both sides; a fix the merged tree needs (a generic parameter
 one side's new caller lacks, an import, a renamed call) is a commit of its own after
-the merge, with its own subject. Pre-push gate 0m (`scripts/lib/merge_keeps_parents_gate.py`)
+the merge, with its own subject. The re-merge runs the merge drivers `.gitattributes`
+names as `git merge` runs them (HEAD at P1, `GITHEAD_<P2>`), so a file a driver derives
+from the merged tree (a `Cargo.lock`, a generated file) is what the driver wrote, and
+the merge carries that, not git's text merge of it. Pre-push gate 0m (`scripts/lib/merge_keeps_parents_gate.py`)
 refuses a pushed merge that differs from the re-merge outside its conflict regions, and
 names the file, the lines and the commits that brought them. To repair one, merge
 again with `git merge`, resolve only the conflicts and commit; then bring the old

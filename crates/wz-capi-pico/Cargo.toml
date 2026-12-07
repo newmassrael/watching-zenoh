@@ -96,8 +96,14 @@ wz-conformance-build = { path = "../wz-conformance-build" }
 
 [features]
 # The default build is the zenoh-pico preset on the cooperative engine (docs/c-abi-engine-and-memory.md,
-# E1 and P1): every capability of pico's default build, and the wz-own planes the preset turns on,
-# over `os-host`. `gossip` is off in the preset (decision Q7): an opt-in the cooperative engine runs.
+# E1 and P1): every capability of zenoh-pico's own default build and nothing beyond it, over
+# `os-host`, its tables taken at their first row as zenoh-pico's are (`tables-on-use`). Each
+# extension of wz's is on only where a build names it (owner, 2026-12-07; deploy/wz-config.toml).
+# Its limits are the build environment's (`WZ_LIMIT_*`), not a feature's: the build of this ABI
+# that names no preset (`wz_config.py`'s, the library's) states zenoh-pico's own bounds there, and a
+# cargo build that states none holds the declared values. A feature that lowered them here would
+# reach the session core of every graph holding this crate, the zenoh-c ABI's sessions among them.
+# `gossip` is off in the preset (decision Q7): an opt-in the cooperative engine runs.
 default = [
     "os-host",
     "link-udp",
@@ -108,50 +114,9 @@ default = [
     "queryable",
     "liveliness",
     "liveliness-get",
-    "advanced",
     "multi-thread",
-    "unstable-api",
-    "connectivity",
-    "config-policy",
-    "conformance-digest",
-    "device-requires",
-    "tx-expiry-run",
-    "tx-fragment-credit",
-    "tx-held-wait",
-    "dial-in-flight",
-    "dial-address-reader",
-    "handshake-regions",
     "lease-expiry-close",
-    "ext-body-rules",
-    "scouting-ext-read-past",
-    "outbound-key-canon",
-    "declaration-refusal-excludes",
-    "config-limits",
-    "multicast-locator-keys",
-    "query-replies-with-final",
-    "multicast-send-hold",
-    "multicast-beside-unicast",
-    "advanced-source-retention",
-    "advanced-node-clock",
-    "advanced-time-grammar",
-    "advanced-miss-self-retract",
-    "advanced-number-after-time",
-    "advanced-periodic-at-declare",
-    "udp-listen",
-    "interest-answer",
-    "interest-future",
-    "link-admission",
-    "accept-cookie",
-    "face-send-places",
-    "concurrent-reads",
-    "reassembly-router",
-    "scout-group-socket",
-    "scout-rx-verdicts",
-    "session-step",
-    "config-drive",
-    "redeclare",
-    "get-to-peer",
-    "callbacks-refused",
+    "tables-on-use",
 ]
 # The ENGINE that runs a session is the cooperative one (`wz-capi-coop`, one session the program
 # steps with `zp_read` and `zp_spin_once` and a read task that is a thread stepping it), named by
@@ -788,9 +753,9 @@ config-policy = [
 # `tables-on-use`: the cooperative engine's sessions take their tables' memory at each table's
 # first row and reserve no arena, the state the one block an open takes (`wz-capi-coop`'s
 # `tables-on-use`). A form, not a capability: the library's doors are the same, and the moment
-# the memory is taken is what changes. Off in every build that names nothing; on where the
-# configuration's axis of the moment (`table-memory`, deploy/wz-config.toml) chooses `on-use`, as
-# the zenoh-pico defconfig does and the release profiles do not.
+# the memory is taken is what changes. On in the default build, as zenoh-pico's own, and where
+# the configuration's axis of the moment (`table-memory`, deploy/wz-config.toml) chooses `on-use`;
+# off in a build without the defaults that does not name it, and in the release profiles.
 tables-on-use = ["wz-capi-coop?/tables-on-use"]
 # `conformance-digest`: `zext_conformance_digest`, the digest of the configuration the library
 # was built with (`src/conformance.rs`). wz's own: on in a build that names nothing and in a
@@ -1610,10 +1575,9 @@ wz-runtime-zephyr = { path = "../wz-runtime-zephyr", optional = true, default-fe
 # (`docs/capi-pico-on-coop-engine.md`, decision D1). `alloc` is what those modules need; the
 # engine's own dependency on this crate unifies the rest. `process-runtime` for the limits of the
 # process's runtime, which the runtime document door states and the reports and facts read.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = [
-    "alloc",
-    "process-runtime",
-] }
+# `original-zenoh-pico` in every build: a session of this ABI opens at zenoh-pico's own value of
+# each policy the build states nothing of, a build that keeps only its defaults included.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "process-runtime", "original-zenoh-pico"] }
 # The wire vocabulary the ABI layer exports over: the encoding id table and the VLE codec of the
 # serialization format, named where they live for the reason above. Nothing named: both modules
 # are ungated, and a feature named here would become every dependent's (R311y614).
@@ -1702,12 +1666,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # keys inline, as the stock examples do: the test encodes the PEM of the fixture's certificate.
 base64 = "0.22"
 # The port pickers (`free_port`) and the self-signed `localhost` certificate of the TLS and QUIC
-# tests, without the default `sessions`: those fixtures build on the tokio runtime, which a test
-# build of this crate must not link (`wz-runtime-tokio` refuses to be built beside the lent-only
-# selectors `os-host` names).
-wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", default-features = false, features = [
-    "tls-fixtures",
-] }
+# tests, from the crate that names no engine: a test build of this crate must not link the tokio
+# runtime (`wz-runtime-tokio` refuses to be built beside the lent-only selectors `os-host` names).
+wz-host-test-support = { path = "../wz-host-test-support", features = ["tls-fixtures"] }
 # The synthetic segment profile and its hand-laid piece builder (`segment_profile::synthetic`,
 # behind `fixtures`): the oracle the segment sender's door tests hold every piece to, which lays
 # each field by hand and computes the CRC from the model's parameters, not from a parsed profile.

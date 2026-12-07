@@ -1665,17 +1665,17 @@ jobs:
   # zip extracted and held to its manifest and to its one threading arm (its build statement, its
   # config.h and the door of that arm its library exports), the layout pins compiled against its
   # headers, and its example, a program of one session per process, run as two processes, and the
-  # check program, for both builds. Observed, as each new package has started: the job is
-  # `continue-on-error` until two consecutive hosted runs read both rows green, and then a red fails
-  # the run as `package-windows` does (the release workflow's rows already fail the release on
-  # one). It reads no size: the ceiling's rows hold the
-  # multi-threaded release DLL, and the single-threaded library's rows are not declared yet
-  # (docs/release-proof-pico-windows.md W04). No Rust cache, as for `package-windows`.
+  # check program, for both builds. A gate, as `package-windows` is: a red row fails the run. It was
+  # observed while new, and read green on both rows on the three Platform runs on main after the link
+  # of the library without the C runtime resolved a float's remainder again (47725216179,
+  # 47735287512 and 47740171324, 2026-12-07), each row in 8 to 10 minutes. It reads no size: the
+  # ceiling's rows hold the multi-threaded release DLL, and the single-threaded library's rows are
+  # not declared yet (docs/release-proof-pico-windows.md W04). No Rust cache, as for
+  # `package-windows`.
   package-windows-single-thread:
     name: pico library package ${{ matrix.arch }} single single-thread (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 120
-    continue-on-error: true
     if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
     strategy:
       fail-fast: false
