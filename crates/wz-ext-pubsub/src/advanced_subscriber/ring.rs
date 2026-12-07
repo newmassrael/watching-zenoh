@@ -339,6 +339,8 @@ impl<'a> RecordRing<'a> {
     }
 
     /// Let the ring's oldest record go, and take back its bytes.
+    // Out of line: placing a record and letting one go take back the tail through this one body.
+    #[inline(never)]
     fn pop_tail(&mut self) {
         let count = self.state(COUNT);
         if count == 0 {
