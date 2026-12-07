@@ -533,6 +533,19 @@ ZEXT_GROUP_LOOPBACK_* constants, and the zext/groups member of the config docume
 group the listen key names.
 '''
 
+[[revision]]
+revision = 36
+major = 1
+records = ["tls-material-policies"]
+summary = '''
+Two capabilities of the pico ABI, each off in its default build and in the zenoh-pico preset and
+on wherever a tls/ or quic/ link is built (`tls-mbedtls`, `transport-link-tls`,
+`transport-link-quic`): `tls-material-at-link` and `tls-empty-roots-refused`, each carrying the
+session policy of its name over the certificate material of those links. A build with no TLS link
+carries neither policy, as before it carried them and could select only off. Nothing a program
+built against the revision before calls changes.
+'''
+
 [[capability]]
 id = 1
 name = "link-udp"
@@ -1021,3 +1034,13 @@ since = 33
 id = 118
 name = "session-groups"
 since = 35
+
+[[capability]]
+id = 119
+name = "tls-material-at-link"
+since = 36
+
+[[capability]]
+id = 120
+name = "tls-empty-roots-refused"
+since = 36
