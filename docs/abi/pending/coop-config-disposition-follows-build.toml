@@ -12,4 +12,4 @@ either engine, as before.
 change = "meaning"
 family = "capi-c"
 reason = "the doors report what the library's own build reads, and the cooperative router reads the partition it places its remotes by"
-approved_by = "owner 2026-12-07"
+approved_by = "coordinator under owner delegation 2026-12-05 (gateway/south honoured on both engines)"
