@@ -108,7 +108,8 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
                                   preset's) reaches the build only through this environment
     --resolve-env PRESET...       the same merge; print WZ_LIMIT_<NAME>=<value> for each limit it
                                   sets off its default, WZ_POLICY_<NAME>=<value> for each policy
-                                  it sets off upstream's, and WZ_POLICY_<NAME>_ALLOWS_<VALUE>=off
+                                  it sets off upstream's or off the value the build of the presets'
+                                  original's ABI runs unstated, and WZ_POLICY_<NAME>_ALLOWS_<VALUE>=off
                                   for each value it leaves out of a policy's domain
     --conformance-statement pico [--engine coop] CONFIG
     --conformance-statement c HEADER
@@ -2816,11 +2817,12 @@ def header_policy_value(pol: dict, features: list[str]) -> str:
     capability on and nothing in the build selects the policies after it
     (`POLICY_SELECTION_CAPS`), as zenoh-pico built with that switch behaves and as the Kconfig
     resolves the same choices (`policy_kconfig`); every other policy is zenoh-pico's own
-    (`original_policy_default`)."""
+    (`original_policy_default`), except a carried one whose capability the header leaves off,
+    which a build without its code runs at its default (`own_build_policy_value`)."""
     cap = pol.get("capability")
     if cap is not None and cap in features and not set(POLICY_SELECTION_CAPS) & set(features):
         return "on"
-    return original_policy_default(pol, "zenoh-pico")
+    return own_build_policy_value(pol, "zenoh-pico", set(features))
 
 
 def policy_defaults_only(env: dict[str, str], no_os: bool, selects: bool = True) -> bool:
@@ -3189,6 +3191,23 @@ TEST_DOORS = "testing-doors"
 #: (`pico_windows_package.py` `RELEASE_PROFILES`, `LIKE_PROFILE`, `THREAD_ARMS`).
 RELEASE_PICO_PROFILES = ("host-peer-ext-admin", "host-peer-ext-admin-st", "host-peer-admin",
                          "host-peer-admin-st")
+
+
+def release_policy_findings(decl: dict, kconf, features: list[str]) -> list[str]:
+    """Each policy a release library of the pico ABI, configured as `kconf` and built with
+    `features`, carries at another value than zenoh-pico's own (`own_build_policy_value`): a
+    session of the release behaves as zenoh-pico's does until the program states otherwise (owner,
+    2026-12-03), so its build runs, and its statement names, zenoh-pico's own value of each, a
+    policy whose code the build lacks at its default."""
+    have = set(features)
+    out: list[str] = []
+    for pol in decl["policies"]:
+        own = own_build_policy_value(pol, "zenoh-pico", have)
+        value = resolved_policy(kconf, pol)
+        if value != own:
+            out.append(f"policy {pol['id']} is {value} in a release library and {own} in "
+                       "zenoh-pico's own build")
+    return out
 
 
 def release_test_door_findings(decl: dict, profiles: dict[str, str]) -> list[str]:
@@ -6453,27 +6472,58 @@ def emit_image_cmake(decl: dict, image: str) -> str:
     return "\n".join(out) + "\n"
 
 
+def image_unstated_policy_value(pol: dict) -> str:
+    """The value an image's build runs `pol` at where its environment states none: the build
+    default, upstream's. An image opens its sessions from the build's defaults
+    (`SessionPolicy::defaults`, the `resolve_policy` of its crate) and stands in for no
+    original, so its domain keeps no original's own value (`unstated_policy_value`)."""
+    return pol["default"]
+
+
+def image_policy_env(decl: dict, image: str) -> list[tuple[dict, str]]:
+    """Each policy of `image` with each value its environment states when the image's Kconfig
+    selects that value (`policy_env_value` over `image_unstated_policy_value`), in the
+    declaration's order."""
+    return [(pol, value) for pol, _ in image_policy_rows(decl, image) for value in policy_values(pol)
+            if policy_env_value(pol, value, image_unstated_policy_value(pol)) is not None]
+
+
+def image_route_findings(decl: dict, image: str, told: list[tuple[dict, str]]) -> list[str]:
+    """Where a value the Kconfig of `image` selects for a policy it reads is not the value its
+    build runs, given `told`, the values its environment states (`image_policy_env`): a value
+    the environment does not state runs at `image_unstated_policy_value`."""
+    stated = {(pol["id"], value) for pol, value in told}
+    out: list[str] = []
+    for pol, _ in image_policy_rows(decl, image):
+        for value in policy_values(pol):
+            built = value if (pol["id"], value) in stated else image_unstated_policy_value(pol)
+            if built != value:
+                out.append(f"image {image}: policy {pol['id']} is {value} in its configuration and "
+                           f"{built} in the build its environment gives")
+    return out
+
+
 def policy_env_cmake(decl: dict, image: str) -> list[str]:
-    """`wz_axes_policy_env`: the `WZ_POLICY_<NAME>=<value>` of every policy of `image` whose
-    Kconfig value is not upstream's, for the image's CMake to hand to `wz_zephyr_rust_app` as
-    cargo environment, where `SessionPolicy` reads it. A value that is upstream's states nothing,
-    as `resolved_policy_env` leaves it out, so an image that sets no policy builds as it did.
-    A symbol the build's Kconfig does not have (its `depends on` does not hold) is not set in
+    """`wz_axes_policy_env`: the `WZ_POLICY_<NAME>=<value>` of every value of a policy of `image`
+    its environment states (`image_policy_env`), for the image's CMake to hand to
+    `wz_zephyr_rust_app` as cargo environment, where `SessionPolicy` reads it. Upstream's value
+    of a build that runs it unstated states nothing, so an image that sets no policy builds as it
+    did. A symbol the build's Kconfig does not have (its `depends on` does not hold) is not set in
     CMake, so its condition is false."""
-    rows = image_policy_rows(decl, image)
-    if not rows:
+    if not image_policy_rows(decl, image):
         return []
     out = ["", 'set(wz_axes_policy_env "")']
-    for pol, _ in rows:
-        if pol["kind"] == "bool":
-            out += [f"if(CONFIG_{pol['kconfig']})",
-                    f"  list(APPEND wz_axes_policy_env {pol['kconfig']}=on)", "endif()"]
-            continue
-        for value in pol["choices"]:
-            if value != pol["default"]:
-                symbol = f"{pol['kconfig']}_{snake(value).upper()}"
-                out += [f"if(CONFIG_{symbol})",
-                        f"  list(APPEND wz_axes_policy_env {pol['kconfig']}={value})", "endif()"]
+    for pol, value in image_policy_env(decl, image):
+        if pol["kind"] == "choice":
+            symbol = f"{pol['kconfig']}_{snake(value).upper()}"
+        elif value == "on":
+            symbol = pol["kconfig"]
+        else:
+            # A bool's default is `off`, which an image runs unstated: Zephyr's CMake leaves a
+            # bool that is off unset, as it leaves one its `depends on` hides.
+            raise ValueError(f"policy {pol['id']}: an image's CMake cannot state its {value}")
+        out += [f"if(CONFIG_{symbol})",
+                f"  list(APPEND wz_axes_policy_env {pol['kconfig']}={value})", "endif()"]
     return out
 
 
@@ -6517,6 +6567,11 @@ def emit_defconfig(decl: dict, original: str) -> str:
         out.append(f"CONFIG_{option['kconfig']}=y")
     values = original_values(decl, original)
     for cid in decl["order"]:
+        # A capability a provider brings is the Kconfig's `select` of its providers, so the
+        # defconfig names the providers alone: a line of its own would pin it where a preset
+        # merged after turns every provider off, and the strict merge refuses that line.
+        if decl["caps"][cid].get("provided_by"):
+            continue
         if cid in values and values[cid] != kconfig_default_on(decl["caps"][cid]):
             out.append(f"CONFIG_{decl['caps'][cid]['kconfig']}={'y' if values[cid] else 'n'}")
     holds_presets = original == LIMIT_PRESET_ORIGINAL
@@ -7123,11 +7178,26 @@ def resolved_policy_domain(kconf, pol: dict) -> list[str]:
             if kconf.syms[policy_allows_symbol(pol, value)].tri_value == 2]
 
 
-def resolved_policy_env(decl: dict, kconf) -> list[str]:
-    """`WZ_POLICY_<NAME>=<value>` for every policy the configuration sets off upstream's, each
-    followed by `WZ_POLICY_<NAME>_ALLOWS_<VALUE>=off` for every value the configuration leaves out
-    of its domain and `=on` for every other value a fragment assigns its allowance, so a
-    configuration that narrows nothing states no allowance. An assigned `on` is what keeps a value
+def policy_env_value(pol: dict, value: str, unstated: str) -> str | None:
+    """What the environment of a build states of `pol` for a configuration that gives it `value`,
+    where the build runs it at `unstated` when its environment states none: nothing where both
+    are upstream's (the policy's `default`), so a configuration that sets no policy builds as it
+    did, and the value itself otherwise, also where it is upstream's, so the build runs the
+    configuration's value whatever it would run unstated. The one rule of every route from a
+    configuration to a build's environment (`resolved_policy_env`, `policy_env_cmake`)."""
+    return None if value == pol["default"] == unstated else value
+
+
+def resolved_policy_env(decl: dict, kconf, abi: str, features: list[str]) -> list[str]:
+    """`WZ_POLICY_<NAME>=<value>` for every policy the configuration sets off upstream's or off the
+    value the build of `abi` with `features` runs it at where its environment states none
+    (`unstated_policy_value`: its original's own value, which a carried policy keeps where the
+    build has the capability; `policy_env_value`), each followed by `WZ_POLICY_<NAME>_ALLOWS_<VALUE>=off` for every
+    value the configuration leaves out of its domain and `=on` for every other value a fragment
+    assigns its allowance, so a configuration that narrows nothing states no allowance. The value
+    reaches the build whenever the build would run another one unstated, so the library states
+    the configuration's value, as the statement the configuration gives does
+    (`statement_route_findings`). An assigned `on` is what keeps a value
     on a target with no operating system, or in a build where nothing selects a policy, where an
     unstated allowance keeps the default alone (`policy_defaults_only`); the default's own
     allowance has no prompt and is never assigned. A
@@ -7140,14 +7210,21 @@ def resolved_policy_env(decl: dict, kconf) -> list[str]:
             # The capability's absent feature already leaves the domain upstream's value alone,
             # and the symbol's `depends on` holds the value there.
             continue
-        env = {} if value == pol["default"] else {pol["kconfig"]: value}
+        allows: dict[str, str] = {}
         domain = resolved_policy_domain(kconf, pol)
         for v in policy_values(pol):
             symbol = policy_allows_symbol(pol, v)
             if v not in domain:
-                env[symbol] = "off"
+                allows[symbol] = "off"
             elif v != value and kconf.syms[symbol].user_value == 2:
-                env[symbol] = "on"
+                allows[symbol] = "on"
+        try:
+            unstated = unstated_policy_value(pol, abi, features, allows)
+        except ValueError as exc:
+            raise PresetError(str(exc)) from exc
+        stated = policy_env_value(pol, value, unstated)
+        env = {} if stated is None else {pol["kconfig"]: stated}
+        env.update(allows)
         try:
             policy_domain(pol, env)
             policy_domain(pol, env, no_os=True)
@@ -7167,8 +7244,9 @@ def resolved_build(decl: dict, abi: str, kconf) -> tuple[list[str], list[str]]:
     runs under. The one place a configuration becomes a build: the limits and policies reach the
     code only through the environment (`option_env!`), so a path that took the arguments alone
     would build the configuration's capabilities at the host defaults of every build constant."""
-    return (cargo_args_of(resolved_features(decl, abi, kconf)).split(),
-            resolved_limit_env(decl, kconf) + resolved_policy_env(decl, kconf))
+    features = resolved_features(decl, abi, kconf)
+    return (cargo_args_of(features).split(),
+            resolved_limit_env(decl, kconf) + resolved_policy_env(decl, kconf, abi, features))
 
 
 def configuration_of(abi: str, presets: list[pathlib.Path]):
@@ -7285,8 +7363,10 @@ def conformance_statement(decl: dict, abi: str, features: list[str], limits: dic
                          if abi in decl["caps"][cid]["abis"]],
         "limits": [{"id": lim["id"], "value": limits[lim["id"]], "default": lim["default"]}
                    for lim in decl["limits"]],
+        # What the original's own build with this build's capabilities runs: its own value, or
+        # the default of a policy whose capability the build lacks (`own_build_policy_value`).
         "policies": [{"id": pol["id"], "value": policies[pol["id"]],
-                      "upstream": original_policy_default(pol, ORIGINAL_OF_ABI[abi])}
+                      "upstream": own_build_policy_value(pol, ORIGINAL_OF_ABI[abi], have)}
                      for pol in decl["policies"]],
     }
     # The ABI's protocol facts: fixed by the ABI and the catalogue version, which the digest
@@ -7336,10 +7416,13 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
     a limit that is not decimal digits or exceeds 64 bits and a policy value outside its choices;
     and, as the session core's build refuses it, a value other than upstream's of a policy whose
     capability the build does not have. It also refuses a name the declaration does not read. Both sides would ignore such a name, so
-    a case built to state it would state nothing."""
+    a case built to state it would state nothing. A policy's allowance
+    (`WZ_POLICY_<NAME>_ALLOWS_<VALUE>`, which `resolved_policy_env` writes) is read: it decides
+    whether the build's domain keeps its original's own value."""
     limits = {lim["kconfig"]: lim for lim in decl["limits"]}
     policies = {pol["kconfig"]: pol for pol in decl["policies"]}
-    unknown = sorted(set(env) - limits.keys() - policies.keys() - {ZENOH_LIMITS_STATED_BY})
+    allowances = {policy_allows_symbol(pol, value) for pol in decl["policies"] for value in policy_values(pol)}
+    unknown = sorted(set(env) - limits.keys() - policies.keys() - allowances - {ZENOH_LIMITS_STATED_BY})
     if unknown:
         raise ValueError(f"{', '.join(unknown)}: not a limit or policy the declaration reads")
     zenoh_core = env.get(ZENOH_LIMITS_STATED_BY, "0")
@@ -7349,6 +7432,8 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
     for name, text in env.items():
         if name == ZENOH_LIMITS_STATED_BY:
             continue
+        if name in allowances and text not in ("on", "off"):
+            raise ValueError(f"a WZ_POLICY_*_ALLOWS_* value is neither `on` nor `off` ({name}={text})")
         if name in limits and not (text.isascii() and text.isdigit() and int(text) < 1 << 64):
             raise ValueError(f"a WZ_LIMIT_* value is not a 64-bit decimal number ({name}={text})")
         if name in policies and text not in policy_values(policies[name]):
@@ -7395,6 +7480,38 @@ def resolved_statement(decl: dict, abi: str, kconf, derived_from: dict) -> dict:
         {lim["id"]: resolved_limit(kconf, lim) for lim in decl["limits"]},
         {pol["id"]: resolved_policy(kconf, pol) for pol in decl["policies"]},
         derived_from)
+
+
+def env_of_lines(lines: list[str]) -> dict[str, str]:
+    """`NAME=value` lines (`resolved_build`'s environment) as a mapping."""
+    return dict(line.split("=", 1) for line in lines)
+
+
+def statement_route_findings(decl: dict, abi: str, features: list[str], kconf,
+                             env: dict[str, str]) -> list[str]:
+    """Where the statement a configuration gives of the build of `abi` with `features` (its
+    resolved limits and policies, as `resolved_statement` writes them into a package) and the
+    statement that build gives itself from the environment `env` the configuration hands it
+    (`env_statement`, as `wz-conformance-build` states it inside the build script and the
+    library answers it) disagree: a limit or a policy each route gives another value. A package
+    whose statement is the first and whose library answers the second is refused by its own
+    check, so every configuration that becomes a build has one statement."""
+    stated = conformance_statement(decl, abi, features,
+                                   {lim["id"]: resolved_limit(kconf, lim) for lim in decl["limits"]},
+                                   {pol["id"]: resolved_policy(kconf, pol) for pol in decl["policies"]},
+                                   {})
+    try:
+        built = env_statement(decl, abi, features, env, {})
+    except ValueError as exc:
+        return [f"the build's environment is refused: {exc}"]
+    out: list[str] = []
+    for kind in ("limits", "policies"):
+        for mine, theirs in zip(stated[kind], built[kind]):
+            if mine["value"] != theirs["value"]:
+                out.append(f"{kind[:-1] if kind == 'limits' else 'policy'} {mine['id']} is "
+                           f"{mine['value']} in the configuration's statement and {theirs['value']} "
+                           "in the one its build gives itself")
+    return out
 
 
 def zenoh_c_header_statement(decl: dict, text: str, name: str) -> dict:
@@ -7483,6 +7600,14 @@ def cmd_check_presets() -> int:
             continue
         if abi == "pico" and profile.stem in RELEASE_PICO_PROFILES:
             released[profile.stem] = feats
+            for finding in release_policy_findings(decl, kconf, feats):
+                print(f"  wz-config presets FAIL: {profile.name}: {finding}", file=sys.stderr)
+                bad += 1
+        routes = statement_route_findings(decl, abi, feats, kconf,
+                                          env_of_lines(resolved_build(decl, abi, kconf)[1]))
+        for finding in routes:
+            print(f"  wz-config presets FAIL: {profile.name}: {finding}", file=sys.stderr)
+        bad += bool(routes)
         print(f"  wz-config presets: {profile.name} -> {abi}: {cargo_args_of(feats)}")
     for finding in release_std_only_findings(released, manifest_features(MANIFESTS["pico"])):
         print(f"  wz-config presets FAIL: {finding}", file=sys.stderr)
@@ -7494,7 +7619,10 @@ def cmd_check_presets() -> int:
             print(f"  wz-config presets FAIL: {defconfig_path(original).name}: {exc}", file=sys.stderr)
             bad += 1
             continue
-        differences = original_differences(decl, original, kconf)
+        abi = BASE_ABI[original]
+        differences = original_differences(decl, original, kconf) + statement_route_findings(
+            decl, abi, resolved_features(decl, abi, kconf), kconf,
+            env_of_lines(resolved_build(decl, abi, kconf)[1]))
         for difference in differences:
             print(f"  wz-config presets FAIL: {defconfig_path(original).name}: {difference}",
                   file=sys.stderr)
@@ -7674,6 +7802,7 @@ def cmd_check() -> int:
                         "policy: remove it")
     findings += check_policy_reads(CRATES_ROOT)
     for image in decl["images"]:
+        findings += image_route_findings(decl, image, image_policy_env(decl, image))
         kconfig = ROOT / decl["image_dirs"][image] / "Kconfig"
         if kconfig.is_file():
             findings += check_image_sources(image, kconfig.read_text(encoding="utf-8"),
@@ -8853,6 +8982,12 @@ def cmd_selftest() -> int:
            and header_policy_value(carried_bool, []) == "off"
            and header_policy_value({"kind": "choice", "choices": ["x", "y"], "default": "x",
                                     "original_default": {"zenoh-pico": "y"}}, ["a"]) == "y")
+    owned_bool = {**carried_bool, "original_default": {"zenoh-pico": "on"}}
+    expect("a header's carried policy with zenoh-pico's own value on runs it where the build has "
+           "the capability, and its default where the header leaves the capability off",
+           header_policy_value(owned_bool, ["a", *POLICY_SELECTION_CAPS]) == "on"
+           and header_policy_value(owned_bool, [*POLICY_SELECTION_CAPS]) == "off"
+           and header_policy_value(owned_bool, []) == "off")
     expect("a Kconfig result is not read as a pico header",
            pico_header_statement(decl, "CONFIG_WZ_CAP_QUERY=y\n", identity_macros, ".config")[0]
            is None)
@@ -11145,6 +11280,20 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
            and "if(CONFIG_WZ_POLICY_WIRE_MODE_ON)\n  list(APPEND wz_axes_policy_env WZ_POLICY_WIRE_MODE=on)\n" in icmake
            and "if(CONFIG_WZ_POLICY_WIRE_MODE_OFF)\n  list(APPEND wz_axes_policy_env WZ_POLICY_WIRE_MODE=off)\n" in icmake
            and "CONFIG_WZ_POLICY_WIRE_MODE_OS_DEFAULT" not in icmake)
+    expect("an image's build runs every value its Kconfig selects of a policy it reads",
+           image_route_findings(ipdecl, "img", image_policy_env(ipdecl, "img")) == [])
+    expect("an image whose environment leaves out a value its Kconfig selects is found",
+           image_route_findings(ipdecl, "img", [(pol, value) for pol, value in image_policy_env(ipdecl, "img")
+                                                if pol["id"] != "eager-flush"])
+           == ["image img: policy eager-flush is on in its configuration and off in the build its "
+               "environment gives"])
+    expect("an image's environment follows the rule of a configuration's: upstream's value that "
+           "the build runs unstated states nothing, every other value is stated",
+           policy_env_value({"default": "off"}, "off", "off") is None
+           and policy_env_value({"default": "off"}, "on", "off") == "on"
+           and policy_env_value({"default": "off"}, "off", "on") == "off"
+           and [(pol["id"], value) for pol, value in image_policy_env(ipdecl, "img")]
+           == [("wire-mode", "on"), ("wire-mode", "off"), ("eager-flush", "on")])
     expect("an image that reads no policy has no policy environment and no policy Kconfig",
            "wz_axes_policy_env" not in emit_image_cmake(gdecl, "img")
            and "image-policies:img" not in generated_files(gdecl))
@@ -11299,6 +11448,24 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                     for lid, value in limit_presets(decl["limits"]).items()
                     if value != declared[lid]["default"]}
                    <= set(resolved_limit_env(decl, resolve([], original="zenoh-pico"))))
+            release = PROFILES / "host-peer-ext-admin.conf"
+            release_kconf = resolve([release])
+            release_feats = resolved_features(decl, "pico", release_kconf)
+            expect("a release library runs every policy it carries at zenoh-pico's own value, and its "
+                   "build is told the TLS one, which its defconfig leaves off",
+                   all(release_policy_findings(decl, kconf, resolved_features(decl, "pico", kconf)) == []
+                       for kconf in [resolve([PROFILES / f"{name}.conf"])
+                                     for name in RELEASE_PICO_PROFILES])
+                   and "tls-empty-roots-refused" in release_feats
+                   and "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED=on"
+                   in resolved_build(decl, "pico", release_kconf)[1])
+            unrefusing = preset(d, "unrefusing.conf", release.read_text(encoding="utf-8").replace(
+                "CONFIG_WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED=y\n", ""), "")
+            expect("a release library that takes a dial's empty roots for the public authorities is "
+                   "found",
+                   release_policy_findings(decl, resolve([unrefusing]), release_feats)
+                   == ["policy tls-empty-roots-refused is off in a release library and on in "
+                       "zenoh-pico's own build"])
             shipped_args, shipped_env = build_of(decl, "pico", [])
             expect("a build of the pico ABI that names no preset is its defconfig's: the "
                    "arguments --resolve-features gives it and every pico preset limit",
@@ -11455,10 +11622,10 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
 
             expect("a policy no fragment names resolves to upstream's behaviour",
                    [resolved_policy(policy_tree(), p) for p in wpdecl["policies"]] == ["os-default", "off"]
-                   and resolved_policy_env(wpdecl, policy_tree()) == [])
+                   and resolved_policy_env(wpdecl, policy_tree(), "pico", []) == [])
             departed = policy_tree("CONFIG_WZ_POLICY_WIRE_MODE_OFF=y", "CONFIG_WZ_POLICY_EAGER_FLUSH=y")
             expect("a policy set off upstream's behaviour reaches the environment",
-                   resolved_policy_env(wpdecl, departed)
+                   resolved_policy_env(wpdecl, departed, "pico", [])
                    == ["WZ_POLICY_WIRE_MODE=off", "WZ_POLICY_EAGER_FLUSH=on"])
             # The domain each policy is left with: every value until a fragment turns an
             # allowance off, and never without the policy's chosen value.
@@ -11471,13 +11638,13 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                                    "CONFIG_WZ_POLICY_WIRE_MODE_ALLOWS_ON=n")
             expect("an allowance turned off leaves the value out and reaches the environment",
                    resolved_policy_domain(narrowed, peager) == ["off"]
-                   and resolved_policy_env(wpdecl, narrowed)
+                   and resolved_policy_env(wpdecl, narrowed, "pico", [])
                    == ["WZ_POLICY_WIRE_MODE_ALLOWS_ON=off", "WZ_POLICY_EAGER_FLUSH_ALLOWS_ON=off"])
             widened = policy_tree("CONFIG_WZ_POLICY_EAGER_FLUSH_ALLOWS_ON=y")
             expect("an allowance a fragment assigns reaches the environment as on, for a target "
                    "with no operating system",
                    resolved_policy_domain(widened, peager) == ["off", "on"]
-                   and resolved_policy_env(wpdecl, widened) == ["WZ_POLICY_EAGER_FLUSH_ALLOWS_ON=on"])
+                   and resolved_policy_env(wpdecl, widened, "pico", []) == ["WZ_POLICY_EAGER_FLUSH_ALLOWS_ON=on"])
             pinned = policy_tree("CONFIG_WZ_POLICY_EAGER_FLUSH_ALLOWS_OFF=n")
             expect("the chosen default's allowance has no prompt, so turning it off does not take",
                    resolved_policy_domain(pinned, peager) == ["off", "on"]
@@ -11489,7 +11656,7 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
             expect("a policy turned off upstream's value may leave upstream's value out of its domain",
                    resolved_policy_domain(turned, peager) == ["on"]
                    and resolved_policy_domain(turned, pmode) == ["on", "off"]
-                   and resolved_policy_env(wpdecl, turned)
+                   and resolved_policy_env(wpdecl, turned, "pico", [])
                    == ["WZ_POLICY_WIRE_MODE=off", "WZ_POLICY_WIRE_MODE_ALLOWS_OS_DEFAULT=off",
                        "WZ_POLICY_EAGER_FLUSH=on", "WZ_POLICY_EAGER_FLUSH_ALLOWS_OFF=off"])
             expect("an original's build with a policy on is not that original's",
@@ -11521,18 +11688,59 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    "its capability is off",
                    resolved_policy(without, cweager) == "off"
                    and resolved_policy_domain(without, cweager) == ["off"]
-                   and resolved_policy_env(cwdecl, without) == []
+                   and resolved_policy_env(cwdecl, without, "pico", []) == []
                    and without.warnings == [])
             chosen = carried_tree("CONFIG_WZ_MODE_P=y")
             expect("a carried policy defaults on once its capability is selected where nothing "
                    "selects a policy after the build, and reaches the environment",
                    resolved_policy(chosen, cweager) == "on"
                    and resolved_policy_domain(chosen, cweager) == ["off", "on"]
-                   and resolved_policy_env(cwdecl, chosen) == ["WZ_POLICY_EAGER_FLUSH=on"])
+                   and resolved_policy_env(cwdecl, chosen, "pico", ["b"]) == ["WZ_POLICY_EAGER_FLUSH=on"])
             declined = carried_tree("CONFIG_WZ_MODE_P=y", "CONFIG_WZ_POLICY_EAGER_FLUSH=n")
             expect("a fragment turns a carried policy off over the capability it carries",
                    resolved_policy(declined, cweager) == "off"
-                   and resolved_policy_env(cwdecl, declined) == [])
+                   and resolved_policy_env(cwdecl, declined, "pico", ["b"]) == [])
+            # The same policy with zenoh's own value on: a build of the core ABI that carries it
+            # runs that value where its environment states none (`Domain::keeping`), so a
+            # configuration that turns it off states the off, and the statement the configuration
+            # gives is the one the build gives itself.
+            owned_raw = read_decl_toml((with_global + POLICY_SAMPLE).replace(
+                'kconfig = "WZ_POLICY_EAGER_FLUSH"\n',
+                'kconfig = "WZ_POLICY_EAGER_FLUSH"\ncapability = "b"\n'))
+            next(p for p in owned_raw["policy"]
+                 if p["id"] == "eager-flush")[ORIGINAL_DEFAULT_KEY] = {"zenoh": "on"}
+            owndecl = decl_of(owned_raw)
+            owntree = d / "owntree"
+            owntree.mkdir()
+            for name, emit in (("Kconfig", emit_kconfig_root), ("Kconfig.axes", emit_kconfig_axes),
+                               ("Kconfig.capabilities", emit_kconfig_capabilities),
+                               ("Kconfig.limits", emit_kconfig_limits),
+                               ("Kconfig.policies", emit_kconfig_policies)):
+                (owntree / name).write_text(emit(owndecl), encoding="utf-8")
+
+            def owned_tree(*assigned: str):
+                frag = d / "owned.conf"
+                frag.write_text("".join(f"{a}\n" for a in assigned), encoding="utf-8")
+                tree_conf = kconfiglib_module().Kconfig(str(owntree / "Kconfig"), warn_to_stderr=False)
+                tree_conf.load_config(str(frag), replace=False)
+                return tree_conf
+
+            turned_off = owned_tree("CONFIG_WZ_MODE_P=y", "CONFIG_WZ_POLICY_EAGER_FLUSH=n")
+            off_env = resolved_policy_env(owndecl, turned_off, "core", ["b"])
+            expect("a configuration that turns a carried policy off where the build would run its "
+                   "original's own value states the off, and its statement is the build's",
+                   off_env == ["WZ_POLICY_EAGER_FLUSH=off"]
+                   and statement_route_findings(owndecl, "core", ["b"], turned_off,
+                                                env_of_lines(off_env)) == [])
+            expect("a build left to run another value than its configuration's is told by name",
+                   statement_route_findings(owndecl, "core", ["b"], turned_off, {})
+                   == ["policy eager-flush is off in the configuration's statement and on in the "
+                       "one its build gives itself"])
+            expect("a configuration at the own value states it, and one without the capability "
+                   "states nothing",
+                   resolved_policy_env(owndecl, owned_tree("CONFIG_WZ_MODE_P=y"), "core", ["b"])
+                   == ["WZ_POLICY_EAGER_FLUSH=on"]
+                   and resolved_policy_env(owndecl, owned_tree(), "core", []) == [])
     # Red if a mode prints other than its function gives, an engine between a mode and its words is
     # not read, or a run of no mode, two modes, an engine alone or the wrong words is not refused.
     def mode(*words: str) -> tuple[int, str]:
@@ -11739,9 +11947,13 @@ def main() -> int:
         if not w:
             return usage()
         decl = load_decl()
+        paths = [pathlib.Path(p) for p in w]
         try:
-            kconf = resolve([pathlib.Path(p) for p in w])
-            lines = resolved_limit_env(decl, kconf) + resolved_policy_env(decl, kconf)
+            kconf = resolve(paths)
+            # The build of the ABI the presets' original is built through, which `resolve` holds
+            # to one: the values its build runs unstated are that original's own.
+            base = preset_header(paths[0].read_text(encoding="utf-8"))["base"]
+            _, lines = resolved_build(decl, BASE_ABI[base], kconf)
         except PresetError as exc:
             print(f"  wz-config FAIL: {exc}", file=sys.stderr)
             return 1
