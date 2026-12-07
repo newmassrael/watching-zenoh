@@ -7970,6 +7970,50 @@ mod tests {
         }
     }
 
+    /// A router whose south is kept apart by subregions (`gateway/south`) reads the partition into
+    /// its plan and opens as the node that places its remotes by it. The CONTROL is the preset,
+    /// which the plan reads as no partition and which opens too. Turned red by a build whose reader
+    /// of the key is left out (the open refuses `gateway/south` as not carried) or that drops the
+    /// subregions from the plan.
+    #[cfg(feature = "router-node")]
+    #[test]
+    fn a_router_that_keeps_its_south_apart_plans_the_partition_and_opens() {
+        use wz_session_core::region_partition::SouthPartition;
+
+        let batch = wz_session_core::limits::SessionLimits::defaults()
+            .pico_unicast_batch_bytes()
+            .to_string();
+        for (south, partitioned) in [
+            (
+                r#"{ south: [ { filters: [ { modes: ["peer"] } ] } ] }"#,
+                true,
+            ),
+            (r#"{ south: "auto" }"#, false),
+        ] {
+            let listen = format!(
+                "[\"tcp/127.0.0.1:{}\"]",
+                wz_runtime_tokio_test_support::free_port()
+            );
+            let document = || {
+                stating(&[
+                    ("mode", "\"router\""),
+                    ("listen/endpoints", &listen),
+                    ("gateway", south),
+                    ("scouting/multicast/enabled", "false"),
+                    ("transport/link/tx/batch_size", &batch),
+                ])
+            };
+            let plan = plan_of::<CoopBuild>(&document()).expect("the router's document plans");
+            assert_eq!(
+                matches!(plan.gateway_south, SouthPartition::Custom(_)),
+                partitioned,
+                "{south}"
+            );
+            let opened = open_config(document(), NO_SHM_CLIENTS);
+            assert!(opened.is_ok(), "{south}: {:?}", opened.err());
+        }
+    }
+
     /// A session's own get reaches its own queryable as zenoh's does, which hands a get to the
     /// session's queryables beside sending it (`zenoh/src/api/session.rs` @
     /// `if destination != Locality::Remote {`), under the zenoh-c original's `local-queryable`

@@ -2185,6 +2185,20 @@ mod config_disposition_tests {
         }
     }
 
+    /// The partition a node places its remotes by (`gateway/south`) is answered by the library's
+    /// `router-node` on either engine: honoured by a library that holds a node, and `NOT_IN_BUILD`
+    /// by one that does not. Turned red by an engine whose build leaves the partition's reader out
+    /// of a library that holds a node, which then refuses the key it carries.
+    #[test]
+    fn the_south_of_a_node_is_answered_by_router_node_on_either_engine() {
+        let want = if cfg!(feature = "router-node") {
+            WZ_CAPI_C_CONFIG_HONOURED
+        } else {
+            WZ_CAPI_C_CONFIG_NOT_IN_BUILD
+        };
+        assert_eq!(ask("gateway/south"), (Z_OK, want));
+    }
+
     #[test]
     fn a_refused_argument_is_not_a_fourth_disposition() {
         let mut out = i32::MIN;
