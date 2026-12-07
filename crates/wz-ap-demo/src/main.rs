@@ -2964,8 +2964,10 @@ fn demo_main() -> ExitCode {
                 zid: node_zid,
                 tuning,
                 timestamping,
-                connect_retry_stated: connect_retry.is_some(),
-                connect_timeout_stated: connect_timeout.is_some(),
+                connect: crate::coop_demo::ConnectPhase {
+                    retry: connect_retry,
+                    timeout: connect_timeout,
+                },
                 scout_listen: scout_listen_requested,
                 admin_host: admin_host.is_some(),
             })

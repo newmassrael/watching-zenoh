@@ -29,17 +29,18 @@ use wz_app_frame::transfer_reassembly::{
 use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
-use crate::additional::{Clock, TimeBaseLoan};
 use crate::closures::{
     zext_closure_transfer_call, zext_closure_transfer_drop, zext_closure_transfer_loan,
     zext_closure_transfer_move, zext_internal_closure_transfer_check,
     zext_internal_closure_transfer_null, zext_moved_closure_transfer_t,
     zext_owned_closure_transfer_t,
 };
+use crate::door_reads::{Clock, TimeBaseLoan};
 use crate::e2e::{
     adopt, behind, bytes_arg, clear_refusal, locked, release, utf8_arg, write_refusal,
 };
-use crate::e2e_receiver::{take_receiver, to_c, zext_e2e_verdict_t, zext_moved_e2e_receiver_t};
+use crate::e2e_receiver::{take_receiver, zext_moved_e2e_receiver_t};
+use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{write_defaults, Defaults};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
@@ -1126,9 +1127,9 @@ mod tests {
     };
     use crate::closures::{zext_closure_transfer, zext_transfer_event_t as Event};
     use crate::e2e_receiver::{
-        zext_e2e_receiver_move, zext_e2e_receiver_new, zext_owned_e2e_receiver_t, ZEXT_E2E_FIRST,
-        ZEXT_E2E_INTEGRITY,
+        zext_e2e_receiver_move, zext_e2e_receiver_new, zext_owned_e2e_receiver_t,
     };
+    use crate::e2e_verdict::{ZEXT_E2E_FIRST, ZEXT_E2E_INTEGRITY};
 
     /// A CRC-16 over a one-byte counter, a two-byte length and the payload.
     const PROTECTION: &str = r#"{

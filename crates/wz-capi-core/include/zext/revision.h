@@ -17,7 +17,7 @@
 #define INCLUDE_ZEXT_REVISION_H
 
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 32
+#define ZEXT_ABI_REVISION 35
 
 /* The retired capability ids, each with the revision that retired it:
  *   79  tx-probe, revision 18
@@ -136,5 +136,7 @@
 #define ZEXT_CAP_LOG_SINK ((zext_capability_t)114)
 #define ZEXT_CAP_LOCALITY_OPTIONS_SUB ((zext_capability_t)115)
 #define ZEXT_CAP_LOCALITY_OPTIONS_QUERY ((zext_capability_t)116)
+#define ZEXT_CAP_CONFIG_E2E ((zext_capability_t)117)
+#define ZEXT_CAP_SESSION_GROUPS ((zext_capability_t)118)
 
 #endif /* INCLUDE_ZEXT_REVISION_H */

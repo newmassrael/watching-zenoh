@@ -408,7 +408,7 @@ mod threads {
     use super::clock_now;
     use super::Clock;
     use crate::result::{ZResult, Z_OK};
-    use crate::sync::{Z_ERR_SYSTEM_GENERIC, Z_ETIMEDOUT};
+    use crate::result::{Z_ERR_SYSTEM_GENERIC, Z_ETIMEDOUT};
 
     /// pico `_z_mutex_t`: `pthread_mutex_t`. 40 B on x86_64 Linux, measured; 24 B on 32-bit x86
     /// glibc; 64 B on macOS.

@@ -2085,13 +2085,16 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// `endpoint` is the text it was read from, which a stack whose links are a program's hands
     /// the program as written. A stack that joins no group, or not the one named, is
     /// [`LinkOpenError::Unsupported`]: the default, so a stack without groups writes nothing here.
+    /// `options` is what the session states of the group beside its endpoint
+    /// ([`GroupJoiner::join`](crate::group_transport::GroupJoiner::join) reads it so).
     #[cfg(feature = "alloc")]
     fn open_group(
         &self,
         endpoint: &str,
         group: &wz_session_core::group_locator::GroupLocator,
+        options: crate::group_transport::GroupOptions,
     ) -> Result<Self::Group, LinkOpenError> {
-        let _ = (endpoint, group);
+        let _ = (endpoint, group, options);
         Err(LinkOpenError::Unsupported)
     }
 
@@ -2149,10 +2152,11 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         endpoint: &str,
         group: &wz_session_core::group_locator::GroupLocator,
+        options: crate::group_transport::GroupOptions,
         carrier: wz_session_core::link_settings::LinkCarrier,
     ) -> Result<Self::Group, LinkOpenError> {
         let _ = carrier;
-        self.open_group(endpoint, group)
+        self.open_group(endpoint, group, options)
     }
 
     /// Whether the groups these links join keep each datagram by the address it was sent to
@@ -3303,6 +3307,9 @@ impl<
         } else {
             self.link.service();
         }
+        // The service may have written the frame that stood in front of a batch a conduit keeps
+        // for want of the link's room to begin it: offered again here, the step that owns it.
+        self.actions.offer_kept();
         Opened::Ready
     }
 

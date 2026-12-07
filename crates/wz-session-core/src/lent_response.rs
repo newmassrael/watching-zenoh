@@ -918,18 +918,20 @@ mod tests {
         let mut recorded = TsStack::new(point::SEND | point::RECEIVE);
         assert!(recorded.record(point::SEND, alloc::vec![1, 2, 3, 4, 5, 6, 7, 8, 9], false));
         let unrecorded = TsStack::new(point::RECEIVE);
-        let mut kinds = alloc::vec![PartsKind::Reply {
-            body: PartsBody::Put(b"hello"),
-            encoding: None,
-            timestamp: None,
-            attachment: None,
-            source_info: None,
-        }];
-        #[cfg(feature = "query-reply-err")]
-        kinds.push(PartsKind::Err {
-            encoding: None,
-            payload: b"boom",
-        });
+        let kinds = [
+            PartsKind::Reply {
+                body: PartsBody::Put(b"hello"),
+                encoding: None,
+                timestamp: None,
+                attachment: None,
+                source_info: None,
+            },
+            #[cfg(feature = "query-reply-err")]
+            PartsKind::Err {
+                encoding: None,
+                payload: b"boom",
+            },
+        ];
         let responders: [Option<(&[u8], u32)>; 2] = [None, Some((&[1, 2, 3, 4], 5))];
         let mut compared = 0usize;
         for stack in [&recorded, &unrecorded] {

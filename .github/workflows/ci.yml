@@ -1990,6 +1990,15 @@ jobs:
       - name: Layer C1cs — what a capability costs in the C ABI binaries
         run: bash scripts/run-ci.sh --layer C1cs
 
+      - name: Layer C1tw — the API twin's jobs against their ratchet
+        # The fleet's postsubmit tier runs this lane at each landing; this step wires it into
+        # hosted CI (unwired_lane_lint.py), on each shard: the shard that built the twin in C1cs
+        # reads it again from its case directory, the other builds it.
+        # `!cancelled()` rather than the default `success()`: a red of C1cs must not leave the
+        # twin's jobs unjudged.
+        if: ${{ !cancelled() }}
+        run: bash scripts/run-ci.sh --layer C1tw
+
       - name: Budget margin — this job's own clock
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1200 90 20 '${{ job.status }}'

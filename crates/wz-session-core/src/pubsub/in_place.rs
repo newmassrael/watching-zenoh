@@ -207,6 +207,7 @@ impl KeptNaming {
         } else {
             return Err(NotKept);
         };
+        // A payload of a shared frame is named as its range, which a keeper takes a share of.
         Ok(sample_of(
             body,
             keyexpr,
@@ -215,7 +216,8 @@ impl KeptNaming {
             push,
             source_info,
             self.own_zid.held(),
-        ))
+        )
+        .map(|sample| record.place_in_frame(sample)))
     }
 
     /// Keep what the lend of `record` with the peer's side held read of the side's naming,
@@ -369,14 +371,10 @@ fn sample_of<'s>(
     // attachment and the payload are the link's, lent for the call: a subscriber
     // that keeps them copies them, as it does loose bytes.
     let sample = SampleRef {
-        keyexpr,
         held,
-        payload: body.payload,
         // The session's engine names the receive buffer the payload lies in, which the
         // session's tables do not know.
         payload_cell: None,
-        kind: body.kind,
-        reliability,
         qos,
         attachment: body.attachment,
         encoding: body.encoding.map(|encoding| {
@@ -412,6 +410,7 @@ fn sample_of<'s>(
         plain: false,
         #[cfg(feature = "pubsub-ts-stack")]
         ts_stack: None,
+        ..SampleRef::new(keyexpr, body.payload, body.kind, reliability)
     };
     // The self-echo rule of `dispatch_push`, on the same fields: a
     // wire-arrived sample whose source names this session is not fired.
@@ -593,6 +592,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
             why.count_in(in_place_fallbacks);
             OwedToProjection
         })
+        // A payload of a shared frame is named as its range, which a keeper takes a share of.
+        .map(|lent| lent.map(|sample| record.place_in_frame(sample)))
     }
 
     /// [`Self::lend_in_place`], the sample's key written into `key` wherever it does not lie in
@@ -620,10 +621,13 @@ impl<Q: Storage> SubscriberPeer<Q> {
             in_place_fallbacks,
             ..
         } = self;
-        Self::lend_sample_apart(naming, keys, subs, push, origin, room, key).map_err(|why| {
-            why.count_in(in_place_fallbacks);
-            OwedToProjection
-        })
+        Self::lend_sample_apart(naming, keys, subs, push, origin, room, key)
+            .map_err(|why| {
+                why.count_in(in_place_fallbacks);
+                OwedToProjection
+            })
+            // A payload of a shared frame is named as its range, which a keeper takes a share of.
+            .map(|lent| lent.map(|sample| record.place_in_frame(sample)))
     }
 
     /// The owned projection of the Push `record` lends, which the lent form does not represent

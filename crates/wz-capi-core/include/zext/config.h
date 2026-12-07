@@ -148,7 +148,24 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * or bound; a listener whose address names no node is refused the same way
  * by the cooperative engine. In a build with the switch-doors capability its
  * zext/entity-links states the rows zext_config_set_entity_links is lent (see
- * there); a build without it refuses the member. */
+ * there); a build without it refuses the member. In a build with the
+ * config-e2e capability (since revision 33) its zext/e2e states
+ * { node, catalog }: the node the session is and the deployment's message
+ * catalog, as zext_message_catalog_new reads one, from which the open makes
+ * the session's protection (zext/e2e.h); a build without it refuses the
+ * member, and so does a runtime document.
+ * ZEXT_ERR_CONFIG_INVALID_VALUE: a member of zext/e2e of a refused form, a
+ * catalog the catalog door refuses, a node it does not name.
+ * ZEXT_ERR_UNSUPPORTED: a catalog of a shape this form does not take yet (an
+ * instance key, a segment profile, senders named for a message the node
+ * receives in a build without e2e-sender-demux, a protection with no frame
+ * bound); the member's
+ * path is logged with each. In a build with the session-groups capability
+ * its zext/groups states group rows (zext_config_group, zext/links.h), and
+ * listen/endpoints may name several groups beside at most one unicast
+ * locator: Z_CONFIG_LISTEN_KEY takes the unicast one, else the first group,
+ * and each other group is an unnamed row; a build without it refuses
+ * zext/groups and, as above, a listen/endpoints of more than one. */
 #if defined(ZEXT_FEATURE_CONFIG_POLICY) && ZEXT_FEATURE_CONFIG_POLICY == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_policy(z_loaned_config_t *config, const char *policy,

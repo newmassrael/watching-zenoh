@@ -363,8 +363,8 @@ compile_error!(
 );
 
 pub mod abi;
-// The doors of the additional features (end-to-end protection, stream supervision, instance keys, the
-// replay cache, the message catalog) are a layer over this core that names it only through its C
+// The doors of the additional features (end-to-end protection, instance keys, the replay cache, the
+// message catalog) are a layer over this core that names it only through its C
 // ABI and the extension interface (`ext_interface`). The default build links them into this library.
 // The same sources also build as two: this crate compiled with `--cfg wz_additional_apart` is the
 // core alone, and `wz-capi-pico-ext` compiles the doors' files again as a library of its own that
@@ -430,6 +430,10 @@ pub mod config;
 // (`zext.h`) in a build with `config-policy`, which the zenoh-pico preset leaves out; without
 // them the open runs a session under the build's policies and limits.
 pub mod config_policy;
+// `zext/e2e` of a config's document and the table a session opened from it runs: the session's
+// own state, so the core's in either form of the library.
+#[cfg(feature = "config-e2e")]
+pub mod config_e2e;
 // The members of a zenoh document other than `zext` that a config takes, each to a numbered key:
 // read by the document doors of `config_policy`, in a build with `config-document`.
 #[cfg(feature = "config-document")]
@@ -700,6 +704,10 @@ pub mod session;
 // The callbacks the cooperative engine's rows hold of the program, typed by this ABI.
 mod callbacks;
 mod session_ext;
+// One session in several groups, each a row of the config: wz doors (`zext.h`) of the unstable
+// surface.
+#[cfg(feature = "session-groups")]
+pub mod session_groups;
 // The place a session's handle lies in, and what stays in it once the handle is let go of.
 mod session_place;
 // The most memory a session holds, computed from the limits it opened under: wz doors
@@ -742,6 +750,28 @@ pub mod transmit_hold;
     feature = "connectivity"
 ))]
 mod sim_world;
+// A judge's verdict as C reads it, with its writer: the receiving doors' and, for the verdict a
+// session's judge gave a received sample, the core's.
+#[cfg(any(
+    feature = "config-e2e",
+    all(not(wz_additional_apart), feature = "e2e-receiver")
+))]
+pub mod e2e_verdict;
+// What a machine of the additional features reads of the core through the extension interface:
+// the runtime's rows and the program's time base as a clock. The stream supervisor's in the core
+// alone, and the doors' too where they are linked in.
+#[cfg(any(
+    feature = "e2e-supervision",
+    all(
+        not(wz_additional_apart),
+        any(
+            feature = "message-catalog",
+            feature = "replay-cache",
+            feature = "transfer-receiver"
+        )
+    )
+))]
+mod door_reads;
 // The structs the doors write into memory the program sized: each starts with its size. Every
 // build has one such door, `zext_version_info`.
 mod sized;
@@ -756,6 +786,7 @@ mod sized;
     feature = "log-sink",
     feature = "placed-channels",
     feature = "link-settings",
+    feature = "session-groups",
     feature = "time-base",
     feature = "segment-sender",
     feature = "publish-retry",
@@ -782,6 +813,7 @@ mod sized_in;
     feature = "advanced",
     feature = "placed-channels",
     feature = "link-settings",
+    feature = "session-groups",
     feature = "segment-sender",
     feature = "get-options",
     feature = "get-to-peer",
@@ -806,9 +838,9 @@ mod sized_options;
 #[cfg(feature = "resource-snapshot")]
 pub mod snapshot;
 // Reception supervision per stream: wz doors (`zext.h`) of the unstable surface, over the
-// supervisor of `wz-session-core`.
+// supervisor of `wz-session-core`. The core's own in both forms: a session runs the supervisor its
+// config states, and the message catalog's door adds its rows through the C door.
 #[cfg(feature = "e2e-supervision")]
-#[cfg(not(wz_additional_apart))]
 pub mod stream_supervision;
 pub mod string_array;
 #[cfg(feature = "supervision")]
