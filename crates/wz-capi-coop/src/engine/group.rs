@@ -1244,6 +1244,15 @@ pub(super) struct GroupFace<
     /// send place, where the read steps the group's session itself: the transmit state is reached
     /// only through that place, which owns the join's send part (`GroupPump::seat`).
     counts: InRow<GroupTxCounts<super::LinkRuntime<C, K>>>,
+    /// The form the group's session writes a Declare in, which [`Self::reply_stage`] frames an
+    /// owned reply by; held where that is compiled.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "app-transport",
+        feature = "transport-stats"
+    ))]
+    declare_form: DeclareForm,
     /// The counters the group's sends and receives are counted into (`transport-stats`), atomics
     /// read with no hold of the row's send place.
     #[cfg(feature = "transport-stats")]
@@ -1480,7 +1489,11 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
             stats,
         );
         let counts = tx.part(Stage::<L, C>::counts);
-        let replies = RowReplies { slot, counts };
+        let replies = RowReplies {
+            slot,
+            counts,
+            form: DeclareForm::of(declare_form),
+        };
         let join = GroupJoinPart {
             reads: GroupReads {
                 slot,
@@ -1551,6 +1564,13 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
             #[cfg(feature = "queryable")]
             replies: MulticastReplySink::new(replies, declare_form),
             counts,
+            #[cfg(all(
+                test,
+                feature = "std",
+                feature = "app-transport",
+                feature = "transport-stats"
+            ))]
+            declare_form: DeclareForm::of(declare_form),
             #[cfg(feature = "transport-stats")]
             stats,
             waiting: None,
@@ -1674,6 +1694,7 @@ impl<
         RowReplies {
             slot: self.slot,
             counts: self.counts,
+            form: self.declare_form,
         }
     }
 
@@ -3755,6 +3776,9 @@ pub(super) struct RowReplies<
     slot: SlotRef<K, C, G, Abi>,
     /// What the join's transmit state counts, where a reply the held place refused is counted.
     counts: InRow<GroupTxCounts<super::LinkRuntime<C, K>>>,
+    /// The form the group's session writes a Declare in, which an owned reply is framed by before
+    /// the row's send place is tried: a send no framing carries is neither tried nor counted.
+    form: DeclareForm,
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks> Clone
@@ -3775,22 +3799,30 @@ impl<
         C: ClockSource + 'static,
         G: SplitGroup + 'static,
         Abi: EngineCallbacks,
-    > MulticastReplyEnqueue for RowReplies<K, C, G, Abi>
+    > RowReplies<K, C, G, Abi>
 {
-    // An owned reply is framed where the row's send place is held, by the form of the group's
-    // session its transmit state states, and sent through that place; one tried while another
-    // holder has the place is dropped and counted.
-    fn enqueue(&self, send: OwnedSend) {
-        let tried = self.slot.row_place().is_some_and(|row| {
-            row.try_tx(&mut |tx| {
-                let _ = with_send(&send, tx.stage.declare_form(), |message| {
-                    tx.stage.admit_reply(&message)
-                });
-            })
-        });
+    /// Send `message`, an owned reply framed for the call, through a try of the row's send place,
+    /// or drop it and count it where another holder has the place.
+    fn admit(&self, message: &OutboundMessage<'_>) {
+        let tried = self
+            .slot
+            .row_place()
+            .is_some_and(|row| row.try_tx(&mut |tx| tx.stage.admit_reply(message)));
         if !tried {
             self.counts.count_reply_drop();
         }
+    }
+}
+
+impl<
+        K: ?Sized + DynSink,
+        C: ClockSource + 'static,
+        G: SplitGroup + 'static,
+        Abi: EngineCallbacks,
+    > MulticastReplyEnqueue for RowReplies<K, C, G, Abi>
+{
+    fn enqueue(&self, send: OwnedSend) {
+        let _ = with_send(&send, self.form.get(), |message| self.admit(&message));
     }
 
     // Out of line: tried through the row's send place, the reply is written by the one body
