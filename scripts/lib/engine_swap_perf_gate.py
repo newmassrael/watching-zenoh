@@ -610,7 +610,7 @@ def selftest() -> int:
            any("swap router: capic-router-node" in f for f in fails)
            and not any("swap client" in f for f in fails))
 
-    # A cell marked as lost, with the step that pays it off.
+    # A cell marked as not won, with the step that pays it off.
     marked = _table({"thr": _marked(_cell()), "rtt": _marked(_cell("lower")), "lat": _cell("lower")},
                     {"fan-out": _cell()})
     fails, notes = run(marked)
@@ -621,20 +621,24 @@ def selftest() -> int:
     expect("a mark excuses no unmeasured cell of a build on the cooperative engine",
            any("capic-client on the cooperative engine with cell thr not measured" in f
                for f in fails))
-    marked_lost = _table({"thr": _marked(_cell("higher", 100.0, 50.0), paid_by="T9")},
+    marked_lost = _table({"thr": _marked(_cell("higher", 100.0, 50.0, (0.45, 0.55)), paid_by="T9")},
                          {"fan-out": _cell()})
     fails, notes = run(marked_lost)
-    expect("a marked cell the reading loses is reported LOSING with its payer, not failed on tokio",
+    expect("a marked cell the reading does not win is LOSING with its payer, not failed on tokio",
            fails == [] and any("LOSING thr; marked losing, paid by T9 (one engine thread): thr" in n
                                for n in notes))
     fails, _ = run(marked_lost, coop={"wz-capi-c:"})
-    expect("a mark excuses no lost cell of a build on the cooperative engine",
-           any("cell thr lost to the tokio engine" in f for f in fails))
-    stale = _table({"thr": _marked(_cell("higher", 100.0, 99.0))}, {"fan-out": _cell()})
+    expect("a mark excuses no cell not won of a build on the cooperative engine",
+           any("cell thr not won from the tokio engine" in f for f in fails))
+    stale = _table({"thr": _marked(_cell("higher", 100.0, 110.0, (1.05, 1.15)))}, {"fan-out": _cell()})
     fails, _ = run(stale)
-    expect("a mark on a cell the reading holds is stale and fails, every build still on tokio",
-           any("cell thr is marked as lost to the tokio engine (paid by T8) and the reading holds "
-               "it: the mark is stale" in f for f in fails))
+    expect("a mark on a cell the reading wins is stale and fails, every build still on tokio",
+           any("cell thr is marked losing (paid by T8) and the reading wins it: the mark is "
+               "stale" in f for f in fails))
+    inside = _table({"thr": _marked(_cell("higher", 100.0, 101.0, (0.99, 1.03)))}, {"fan-out": _cell()})
+    fails, notes = run(inside)
+    expect("a mark on a cell whose interval holds 1 stands: not won, so not stale",
+           fails == [] and any("LOSING thr; marked losing" in n for n in notes))
     two_payers = _table({"thr": _marked(_cell()), "rtt": _marked(_cell("lower"), "other", "T7")},
                         {"fan-out": _cell()})
     _, notes = run(two_payers)
