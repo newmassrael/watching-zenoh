@@ -70,6 +70,8 @@ mod segment_sender_doors;
 mod serial_link_refused;
 mod serial_link_roundtrip;
 mod session_check;
+mod session_groups;
+mod session_groups_sockets;
 mod session_memory_door;
 mod session_step_door;
 mod session_task_door;

@@ -720,7 +720,8 @@ enum AtomicHold {
 /// and sent to under that room.
 #[cfg(feature = "multicast-transport")]
 struct AtomicGroups<'a> {
-    groups: &'a [multicast::McastLeg],
+    /// The groups the publish's links allow.
+    groups: Vec<&'a multicast::McastLeg>,
     /// The literal the publish names its key by on a group.
     literal: std::borrow::Cow<'a, str>,
     /// The declaration a group told the session's keyexprs is sent instead of the literal.
@@ -5408,16 +5409,14 @@ impl SharedSession {
                 (true, retry, Some(wire)) => {
                     let selected = selected();
                     let faces = selected.len();
-                    // The groups are legs of the same two phases, numbered after the faces. A
-                    // multicast group is a link no slot names, so a publish limited to some links
-                    // reaches no group.
+                    // The groups are legs of the same two phases, numbered after the faces; a
+                    // publish limited to some links has the legs of the groups its set names.
                     #[cfg(feature = "multicast-transport")]
-                    let groups =
-                        if WIRE_LEGS_IN_BUILD && !opts.links.is_restricted() && node.is_none() {
-                            self.atomic_groups(&targets, key, payload.leg_bytes())
-                        } else {
-                            None
-                        };
+                    let groups = if WIRE_LEGS_IN_BUILD && node.is_none() {
+                        self.atomic_groups(&targets, key, payload.leg_bytes(), opts.links)
+                    } else {
+                        None
+                    };
                     #[cfg(feature = "multicast-transport")]
                     let group_legs = groups.as_ref().map_or(0, AtomicGroups::legs);
                     #[cfg(not(feature = "multicast-transport"))]
@@ -5506,11 +5505,11 @@ impl SharedSession {
                     }
                 }
             }
-            // A multicast group is a link no slot names, so a limited publisher skips it, and no
-            // node's own link, so a publish addressed to one skips it too. A publish that reaches
-            // all of its links or none was sent to its groups in its own second phase.
-            if !opts.links.is_restricted() && !opts.atomic_tx && node.is_none() {
-                delivered += self.group_fan(&targets, &remote, key, &payload)?;
+            // A limited publisher reaches the groups its set names; a group is no node's own
+            // link, so a publish addressed to one skips them. A publish that reaches all of its
+            // links or none was sent to its groups in its own second phase.
+            if !opts.atomic_tx && node.is_none() {
+                delivered += self.group_fan(&targets, &remote, key, &payload, opts.links)?;
             }
         }
         if opts.allowed_destination.allows_local() && node.is_none() {
@@ -5588,13 +5587,19 @@ impl SharedSession {
         targets: &'a FanTargets,
         key: PutKey<'a>,
         bytes: &'a [u8],
+        links: LinkRestriction,
     ) -> Option<AtomicGroups<'a>> {
-        if targets.groups.is_empty() {
+        let groups: Vec<&multicast::McastLeg> = targets
+            .groups
+            .iter()
+            .filter(|group| links.allows(group.slot))
+            .collect();
+        if groups.is_empty() {
             return None;
         }
         let (literal, declared) = self.group_naming(key)?;
         Some(AtomicGroups {
-            groups: targets.groups.as_slice(),
+            groups,
             literal,
             declared,
             bytes,
@@ -5618,6 +5623,7 @@ impl SharedSession {
         remote: &PublishOptions,
         key: PutKey<'_>,
         payload: &dyn LegBytes,
+        links: LinkRestriction,
     ) -> Result<usize, FanoutError> {
         if targets.groups.is_empty() {
             return Ok(0);
@@ -5626,7 +5632,11 @@ impl SharedSession {
             return Ok(0);
         };
         let mut delivered = 0usize;
-        for group in targets.groups.iter() {
+        for group in targets
+            .groups
+            .iter()
+            .filter(|group| links.allows(group.slot))
+        {
             let name = declared.filter(|_| group.declarations.declares_keyexprs());
             // A chunk of shared memory goes to a group that is a shared-memory one as its
             // descriptor, the one send that reaches every member; any other group, and a
@@ -5678,6 +5688,7 @@ impl SharedSession {
         _remote: &PublishOptions,
         _key: PutKey<'_>,
         _payload: &dyn LegBytes,
+        _links: LinkRestriction,
     ) -> Result<usize, FanoutError> {
         Ok(0)
     }
@@ -6311,7 +6322,7 @@ impl SharedSession {
     ///
     /// Limited to the links of `links` (policy `entity-link-restriction`): it is announced to
     /// the nodes behind those links only, a link that comes up later is told of it only if its
-    /// slot is named, and a multicast group, which no slot names, is not told. The session's own
+    /// slot is named, and so is a multicast group, by its group slot. The session's own
     /// liveliness subscribers are not behind a link and hear it whatever the restriction says.
     #[cfg(feature = "liveliness")]
     pub(crate) fn declare_liveliness_token_on_links(
@@ -6363,9 +6374,7 @@ impl SharedSession {
         // Open-debt item 913 — and every group the session joined is told of it, as its ABI
         // says.
         #[cfg(feature = "multicast-transport")]
-        if !links.is_restricted() {
-            Self::announce_token_on_groups(&guard, id, &keyexpr, &wire);
-        }
+        Self::announce_token_on_groups(&guard, id, &keyexpr, &wire, links);
         // The session's own liveliness subscribers, told of the token once the registry is
         // unlocked: what they run may re-enter the session.
         let legs = self.own_liveliness_legs(&guard, &keyexpr);
@@ -6402,14 +6411,13 @@ impl SharedSession {
                 // Open-debt item 913 — retracted from every group told of it, by the key the
                 // entry holds.
                 #[cfg(feature = "multicast-transport")]
-                if !guard.tokens[pos].links.is_restricted() {
-                    Self::retract_token_on_groups(
-                        &guard,
-                        id,
-                        &guard.tokens[pos].keyexpr,
-                        &guard.tokens[pos].wire,
-                    );
-                }
+                Self::retract_token_on_groups(
+                    &guard,
+                    id,
+                    &guard.tokens[pos].keyexpr,
+                    &guard.tokens[pos].wire,
+                    guard.tokens[pos].links,
+                );
                 dropped_entry = Some(guard.tokens.remove(pos));
             }
             // R2580 — including the plane's, or a C `z_drop` on the token would
@@ -6507,11 +6515,15 @@ impl SharedSession {
         }
         // The groups hear the tokens of their members, which no face of a unicast peer carries.
         #[cfg(all(feature = "multicast-transport", feature = "liveliness"))]
-        let replayed_on_groups = if links.is_restricted() {
-            Vec::new()
-        } else {
-            Self::listen_on_groups(&mut guard, id, &keyexpr, options.history, &wire, &sink)
-        };
+        let replayed_on_groups = Self::listen_on_groups(
+            &mut guard,
+            id,
+            &keyexpr,
+            options.history,
+            &wire,
+            &sink,
+            links,
+        );
         // A history lists the tokens the session itself holds as it lists those of its peers.
         let history: Vec<(TokenId, String)> = if options.history && self.liveliness_to_self {
             guard
@@ -6612,7 +6624,7 @@ impl SharedSession {
     /// behind no link and is always asked, and one for each face whose slot the restriction
     /// names. Each face's Interest names the key as that face's link names it in `wire`'s form,
     /// by a declaration where the key was declared, as a query's leg does. A multicast group is
-    /// a link no slot names, and the liveliness get has never been asked on one. `leg` mints the callback of each leg, whose drop is that leg's end, and
+    /// not asked, as the liveliness get has never been asked on one. `leg` mints the callback of each leg, whose drop is that leg's end, and
     /// `fan`, when the get can be cancelled, is told of each leg as it is issued. Each face's leg
     /// that its `timeout_ms` ends is told so as `told` says. The number of legs that were issued
     /// on a face.
@@ -7407,12 +7419,12 @@ impl SharedSession {
                 }
                 revised.notify_one();
             }
-            // A multicast group is a link no slot names and no one node's, so a limited or
-            // addressed query skips it, and so does every query on a group the calling ABI's
-            // upstream asks none on.
+            // A group is asked by a query whose links name its slot. It is no one node's link,
+            // so an addressed query skips it, and so does every query on a group the calling
+            // ABI's upstream asks none on.
             #[cfg(feature = "multicast-transport")]
             for group in targets.groups.iter().filter(|group| {
-                !links.is_restricted()
+                links.allows(group.slot)
                     && target.is_none()
                     && group.declarations.asks_queries()
                     && matching.is_none_or(|matching| matching.group(group))
@@ -7576,11 +7588,11 @@ impl SharedSession {
     /// (policy `entity-link-restriction`) is declared to the nodes behind those links
     /// only, so it hears nothing that arrives over the others, and a link that comes up later
     /// is declared to only if its slot is named. The local plane is not a link and always
-    /// holds it. A multicast group is a link no slot names, so a limited subscriber does not
-    /// join one. Refused, recording and sending nothing, by its cause (`Self::admit_entry`): no
-    /// entity id left, or a declaration its key names with no room for one more holder; or by the
-    /// node's half, whose subscriber table has no room for its row (the session's
-    /// `MAX_SUBSCRIPTIONS`). Every `_on_links` declaration of this registry answers so.
+    /// holds it. A multicast group is joined when the set names its group slot, as a link is.
+    /// Refused, recording and sending nothing, by its cause (`Self::admit_entry`): no entity id
+    /// left, or a declaration its key names with no room for one more holder; or by the node's
+    /// half, whose subscriber table has no room for its row (the session's `MAX_SUBSCRIPTIONS`).
+    /// Every `_on_links` declaration of this registry answers so.
     pub(crate) fn declare_subscriber_on_links(
         &self,
         keyexpr: String,
@@ -7664,11 +7676,10 @@ impl SharedSession {
             row,
             loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
         };
-        // Open-debt item 913 — and on every group the session joined, by the literal.
+        // Open-debt item 913 — and on every group the session joined that its links allow, by
+        // the literal.
         #[cfg(feature = "multicast-transport")]
-        if !links.is_restricted() {
-            Self::subscribe_on_groups(&mut guard, &entry);
-        }
+        Self::subscribe_on_groups(&mut guard, &entry);
         // The text is the entry's heap buffer, which stays where it is when the entries move and
         // goes with the entry.
         let lent = lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
@@ -8973,9 +8984,7 @@ impl SharedSession {
         // Open-debt item 913 — and on every group the session joined: a member's query
         // reaches it, and its replies leave on the group.
         #[cfg(all(feature = "multicast-transport", feature = "queryable"))]
-        if !links.is_restricted() {
-            Self::answer_on_groups(&mut guard, &entry);
-        }
+        Self::answer_on_groups(&mut guard, &entry);
         // The text is the entry's heap buffer, which stays where it is when the entries move and
         // goes with the entry.
         let lent = lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
@@ -9154,17 +9163,19 @@ pub struct CApiForwarder {
 /// ever accept, and 2^22 listeners fit below [`DIAL_FACE_ID`].
 const LISTENER_FACE_STRIDE: u64 = 1 << 40;
 
-/// The link slot of the face `id` (policy `entity-link-restriction`): the dialling role is slot
-/// 0 and the listener bound `n`th is slot `n + 1`, so the faces one listener accepts share a
-/// slot and a restriction that names it names all of them, the ones that come up later
-/// included. `None` for a face the numbering cannot place: a listener past the slots a
-/// restriction can name ([`wz_session_core::link_restriction::LINK_SLOTS`]).
+/// The link slot of the face `id` (policy `entity-link-restriction`): the dialling role's slot,
+/// and the slot of listener row `n` (its place in the listen list as stated) for a face that
+/// listener accepted, so the faces one listener accepts share a slot and a restriction that names
+/// it names all of them, the ones that come up later included. `None` for a face the numbering
+/// cannot place: a listener past the listener slots
+/// ([`wz_session_core::link_restriction::LISTENER_SLOTS`]).
 fn link_slot_of_face(id: u64) -> Option<LinkSlot> {
     if id == DIAL_FACE_ID {
-        return LinkSlot::new(0);
+        return Some(wz_session_core::link_restriction::DIAL_SLOT);
     }
-    let listener = id / LISTENER_FACE_STRIDE;
-    u8::try_from(listener + 1).ok().and_then(LinkSlot::new)
+    usize::try_from(id / LISTENER_FACE_STRIDE)
+        .ok()
+        .and_then(LinkSlot::listener)
 }
 
 /// The set of links the key expression declaration in row `row` was told to
@@ -11901,11 +11912,11 @@ mod face_up_order_tests {
         assert_eq!(slot(0), Some(1), "the first listener's first face");
         assert_eq!(slot(7), Some(1), "any face of the first listener");
         assert_eq!(slot(LISTENER_FACE_STRIDE + 3), Some(2));
-        assert_eq!(slot(62 * LISTENER_FACE_STRIDE), Some(63));
+        assert_eq!(slot(30 * LISTENER_FACE_STRIDE), Some(31));
         assert_eq!(
-            slot(63 * LISTENER_FACE_STRIDE),
+            slot(31 * LISTENER_FACE_STRIDE),
             None,
-            "past the slots a restriction names"
+            "past the listener slots, which the group slots follow"
         );
     }
 
@@ -14829,6 +14840,7 @@ mod send_deferral_tests {
                 is_shm: false,
                 // Each subscriber declared while the group is up is announced on it.
                 declarations: crate::drive::GroupDeclarations::Subscribers,
+                slot: wz_session_core::link_restriction::LinkSlot::group(0),
                 #[cfg(feature = "resource-snapshot")]
                 messages: &messages,
             },
@@ -15020,6 +15032,7 @@ mod send_deferral_tests {
                 endpoint: "udp/224.0.0.224:7447",
                 is_shm: false,
                 declarations,
+                slot: wz_session_core::link_restriction::LinkSlot::group(0),
                 #[cfg(feature = "resource-snapshot")]
                 messages: &messages,
             },
@@ -15126,7 +15139,261 @@ mod send_deferral_tests {
         assert_eq!(
             pushes_on(&mut up.tap),
             (0, 0),
-            "a limited publish reaches no group"
+            "a publish limited to the face's link reaches no group"
+        );
+    }
+
+    /// A publish limited to the group's slot is sent to the group and not to the face, one limited
+    /// to the face's slot to the face and not to the group, and one of both slots to both: a group
+    /// is a link of the session's set like a face. Red when the fan-out skips every group for a
+    /// limited publish, or when it reads no group's slot.
+    #[cfg(feature = "multicast-transport")]
+    #[tokio::test]
+    async fn a_limited_publish_reaches_the_group_its_set_names() {
+        let mut up = face_and_group(&prompt_group(2_048)).await;
+        let group_slot = wz_session_core::link_restriction::LinkSlot::group(0)
+            .expect("a group slot")
+            .get();
+        assert_eq!(
+            pushes_on(&mut up.tap),
+            (0, 0),
+            "the group came up told of nothing"
+        );
+        let limited = |slots: &[u8]| {
+            PublishOptions::put()
+                .with_links(LinkRestriction::only(slots.iter().copied()).expect("a set"))
+        };
+        for (slots, to_face, to_group) in [
+            (&[group_slot][..], 0, 1),
+            (&[2][..], 1, 0),
+            (&[2, group_slot][..], 1, 1),
+        ] {
+            let before = up.face.resp_driver.snapshot().sends.len();
+            up.shared
+                .publish_all("wz/limited/group", b"x", &limited(slots))
+                .expect("a limited put");
+            assert_eq!(pushes_since(&up.face, before), to_face, "face, {slots:?}");
+            assert_eq!(pushes_on(&mut up.tap).0, to_group, "group, {slots:?}");
+        }
+    }
+
+    /// The entities of a session, of each kind, as the group face holds or is told them.
+    #[cfg(all(
+        feature = "multicast-transport",
+        feature = "queryable",
+        feature = "liveliness"
+    ))]
+    fn held_on_group(shared: &SharedSession) -> (usize, usize, usize) {
+        let guard = shared.lock();
+        guard
+            .mcast_faces
+            .values()
+            .fold((0, 0, 0), |(subs, qbls, live), face| {
+                (
+                    subs + face.subs.len(),
+                    qbls + face.qbls.len(),
+                    live + face.live_subs.len(),
+                )
+            })
+    }
+
+    /// The order of an entity of kind `kind`: a subscriber, a queryable, a liveliness token or a
+    /// liveliness subscriber, each with a callback that does nothing.
+    #[cfg(all(
+        feature = "multicast-transport",
+        feature = "queryable",
+        feature = "liveliness"
+    ))]
+    fn order_of(kind: usize) -> wz_capi_port::EntityOrder {
+        use wz_capi_port::{EntityOrder, LivelinessSink, QueryableSink, SubscriberSink};
+        match kind {
+            0 => EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
+            },
+            1 => EntityOrder::Queryable {
+                history: false,
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: QueryableSink::shared(|_, _| {}),
+            },
+            2 => EntityOrder::Token,
+            _ => EntityOrder::LivelinessSubscriber {
+                history: false,
+                sink: LivelinessSink::shared(|_sample: LivelinessSample<'_>| {}),
+            },
+        }
+    }
+
+    /// An entity of each kind limited to some links is put on the group (held by the group's
+    /// face, or announced on it for a token) when its set names the group's slot, and not when
+    /// its set names the face's alone. Red when one of the declaring paths skips every group for
+    /// a limited entity, or reads no group's slot.
+    #[cfg(all(
+        feature = "multicast-transport",
+        feature = "queryable",
+        feature = "liveliness"
+    ))]
+    #[tokio::test]
+    async fn a_limited_entity_of_each_kind_is_put_on_the_group_its_set_names() {
+        use wz_capi_port::SessionApi;
+        let mut up = face_and_group_under(
+            &prompt_group(2_048),
+            wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::ZenohC,
+            ),
+            crate::drive::GroupDeclarations::Entities,
+        )
+        .await;
+        let group = wz_session_core::link_restriction::LinkSlot::group(0)
+            .expect("a group slot")
+            .get();
+        let face_only = LinkRestriction::only([2]).expect("one slot");
+        let with_group = LinkRestriction::only([2, group]).expect("two slots");
+        for kind in 0..4usize {
+            for (links, on_group) in [(face_only, false), (with_group, true)] {
+                let _ = declarations_on(&mut up.tap);
+                let before = held_on_group(&up.shared);
+                up.shared
+                    .declare_entity_on_link_set(
+                        &format!("wz/kinds/{kind}/{on_group}"),
+                        WireKey::literal(),
+                        links,
+                        None,
+                        order_of(kind),
+                    )
+                    .expect("declared");
+                let after = held_on_group(&up.shared);
+                let held = match kind {
+                    0 => after.0 - before.0,
+                    1 => after.1 - before.1,
+                    2 => declarations_on(&mut up.tap),
+                    _ => after.2 - before.2,
+                };
+                assert_eq!(
+                    held,
+                    usize::from(on_group),
+                    "kind {kind}, on the group: {on_group}"
+                );
+            }
+        }
+    }
+
+    /// A group that comes up is given the entities whose set names its slot, and every entity
+    /// that states no set, and not one limited to the face's link. Red when the replay of a group
+    /// coming up keeps every limited entity off it, or puts each on it.
+    #[cfg(all(
+        feature = "multicast-transport",
+        feature = "queryable",
+        feature = "liveliness"
+    ))]
+    #[tokio::test]
+    async fn a_group_that_comes_up_is_given_the_entities_its_slot_is_named_by() {
+        use wz_capi_port::SessionApi;
+        use wz_runtime_tokio::multicast_glue::{McastGroupMembership, MulticastTxTap};
+        let face = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &face.resp_actions, false));
+        let group = wz_session_core::link_restriction::LinkSlot::group(0)
+            .expect("a group slot")
+            .get();
+        let sets = [
+            LinkRestriction::Any,
+            LinkRestriction::only([2]).expect("one slot"),
+            LinkRestriction::only([group]).expect("one slot"),
+        ];
+        for kind in [0usize, 1, 3] {
+            for (at, links) in sets.iter().enumerate() {
+                shared
+                    .declare_entity_on_link_set(
+                        &format!("wz/replay/{kind}/{at}"),
+                        WireKey::literal(),
+                        *links,
+                        None,
+                        order_of(kind),
+                    )
+                    .expect("declared");
+            }
+        }
+        assert_eq!(held_on_group(&shared), (0, 0, 0), "no group yet");
+        let params = prompt_group(2_048);
+        let (producer, _tap) = MulticastTxTap::attach(&params);
+        let membership = McastGroupMembership::new();
+        let session = shared.new_mcast_face_session(producer.clone(), &membership, false);
+        let revised = Arc::new(Notify::new());
+        #[cfg(feature = "resource-snapshot")]
+        let messages = Arc::new(wz_session_core::interval_meter::BuildIntervalMeter::new());
+        shared.mcast_face_up(
+            LISTENER_FACE_STRIDE + 2,
+            McastFaceParts {
+                session: &session,
+                revised: &revised,
+                membership: &membership,
+                producer: &producer,
+                endpoint: "udp/224.0.0.224:7447",
+                is_shm: false,
+                declarations: crate::drive::GroupDeclarations::None,
+                slot: wz_session_core::link_restriction::LinkSlot::group(0),
+                #[cfg(feature = "resource-snapshot")]
+                messages: &messages,
+            },
+        );
+        assert_eq!(
+            held_on_group(&shared),
+            (2, 2, 2),
+            "of each kind, the one with no set and the one naming the group"
+        );
+    }
+
+    /// A get limited to some links is asked on the group when its set names the group's slot, and
+    /// not when it names the face's alone. Red when the fan of a get skips every group for a
+    /// limited get, or reads no group's slot.
+    #[cfg(feature = "multicast-transport")]
+    #[tokio::test]
+    async fn a_limited_get_is_asked_on_the_group_its_set_names() {
+        let up = face_and_group_under(
+            &prompt_group(2_048),
+            wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::ZenohC,
+            ),
+            crate::drive::GroupDeclarations::Entities,
+        )
+        .await;
+        let group = wz_session_core::link_restriction::LinkSlot::group(0)
+            .expect("a group slot")
+            .get();
+        let legs = |links: LinkRestriction| {
+            let (mut faces, mut groups) = (0, 0);
+            let reach = QueryReach {
+                links,
+                target_peer: None,
+                matching: None,
+            };
+            up.shared.fan_query(Locality::Remote, reach, None, |leg| {
+                match leg {
+                    QueryLeg::Face(_) => faces += 1,
+                    QueryLeg::Group(_) => groups += 1,
+                    _ => {}
+                }
+                None
+            });
+            (faces, groups)
+        };
+        assert_eq!(legs(LinkRestriction::Any), (1, 1), "no set: both");
+        assert_eq!(
+            legs(LinkRestriction::only([2]).expect("one slot")),
+            (1, 0),
+            "the face's slot alone"
+        );
+        assert_eq!(
+            legs(LinkRestriction::only([group]).expect("one slot")),
+            (0, 1),
+            "the group's slot alone"
         );
     }
 }

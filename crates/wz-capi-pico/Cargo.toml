@@ -242,6 +242,16 @@ group-shared-port = [
     "multicast-beside-unicast",
     "wz-capi-coop?/group-shared-port",
 ]
+# `session-groups`: one session in several groups, each a row the config states beside the group
+# its listen key names, the door `zext_config_group`, the `zext/groups` member of the config
+# document and the group entries of its `listen/endpoints` (`docs/design/pico-session-groups.md`).
+# wz's own, which zenoh-pico has not, so off as the reference build is, and part of the unstable
+# surface: it implies `unstable-api`. A config that states no row opens as it always has.
+session-groups = [
+    "unstable-api",
+    "multicast-transport",
+    "multicast-beside-unicast",
+]
 # Open-debt item 913 — pico's `Z_FEATURE_MULTICAST_DECLARATIONS` (vendor default 0), off here
 # as there. The engine tells a group the session's keyexprs, asks it for its members' on it and
 # reads each member's keys by that member's own declarations: its group reads the declarations the open hands it, and keeps the members'
@@ -1408,6 +1418,7 @@ pinning-lock = [
     "multicast-send-hold",
     "multicast-beside-unicast",
     "group-shared-port",
+    "session-groups",
     "advanced-source-retention",
     "advanced-node-clock",
     "advanced-time-grammar",

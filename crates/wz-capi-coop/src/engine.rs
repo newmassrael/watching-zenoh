@@ -10187,8 +10187,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(join) = config.groups.get_mut(at) else {
             return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
         };
+        let options = wz_runtime_coop::group_transport::GroupOptions {
+            loopback: join.loopback,
+        };
         let plan = transport
-            .plan_group(&join.endpoint)
+            .plan_group(&join.endpoint, options)
             .map_err(|why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(at), why)))?;
         join.endpoint = String::new();
         groups.set_plan(at, plan);

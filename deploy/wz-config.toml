@@ -2699,6 +2699,20 @@ default = "off"
 abis = ["core", "pico"]
 implies = ["multicast-beside-unicast"]
 help = "Two groups of a session on one port, each group's link keeping the datagrams sent to its own group by the address the host tells it each was sent to (wz-own). Off, a group on the port of an earlier group of the session is refused by its row before it is joined, and no reading of a datagram's destination is linked."
+
+# One pico session in several groups, each a row of the config beside the group its listen key
+# names (docs/design/pico-session-groups.md). wz's own, off in the zenoh-pico preset, whose session
+# holds one transport: a config that states no row opens as it always has. The engine holds the
+# groups beside the session's unicast links, which multicast-beside-unicast selects.
+[[capability]]
+id = "session-groups"
+kconfig = "WZ_CAP_SESSION_GROUPS"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+default = "off"
+abis = ["core", "pico"]
+implies = ["unstable-api", "multicast-transport", "multicast-beside-unicast"]
+help = "One session in several multicast groups: each a row of the config, with its own loopback, member cap and batch, beside the group the listen key names, stated by zext_config_group, the zext/groups member of the config document or a group entry of its listen/endpoints (zext_config_group and zext_group_options_default, wz-own doors)."
 [[capability]]
 id = "udp-listen"
 kconfig = "WZ_CAP_UDP_LISTEN"
@@ -5219,6 +5233,32 @@ held, and is heard again once a member is lost.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the rows of a group's members: its multicast transport keeps each peer on the heap, and the count a profile states for a group's sessions is a quota within these rows, not their capacity; the default is the member table the cooperative engine's group session already held."
+
+[[limit]]
+id = "MAX_SESSION_GROUPS"
+kconfig = "WZ_LIMIT_MAX_SESSION_GROUPS"
+kind = "bound"
+open_count = true
+driven = "local"
+on_heap = "advisory"
+default = 4
+storage = "both"
+scope = "session"
+binding_heap = "open"
+binding_fixed = "open"
+read = "snapshot"
+wire = "none"
+help = '''
+The multicast groups a session joins at once: the group its listen key
+names and the rows its config states beside it (the pico ABI's
+zext_config_group, zext/groups and the group entries of listen/endpoints).
+An open whose groups are more is refused before anything is joined. At most
+32, the group slots of a set of links, whatever the build's value.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds the groups a session joins: zenoh opens a multicast transport for each multicast endpoint of its listen list, and zenoh-pico's session holds one transport, a group or its unicast links. The default holds four, a session's group beside three more."
 
 [[limit]]
 id = "MAX_MEMBER_KEYEXPRS"

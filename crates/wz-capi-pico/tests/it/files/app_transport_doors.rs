@@ -1467,7 +1467,7 @@ fn a_two_member_group_carries_a_put_and_a_get() {
 /// seconds (T); both next sequence numbers 0; and the patch level its fragmentation states, the one
 /// extension (Z).
 #[cfg(feature = "multicast-transport")]
-fn pico_join(zid: [u8; 16], batch: u16, sn_res: u8) -> Vec<u8> {
+pub(super) fn pico_join(zid: [u8; 16], batch: u16, sn_res: u8) -> Vec<u8> {
     let stated = batch != 8192 || sn_res != 0x02;
     let s_flag = if stated { 0x40 } else { 0x00 };
     // mid 0x07 with T, S and Z; the protocol version; a peer whose zid is 16 bytes
@@ -1491,7 +1491,7 @@ unsafe extern "C" fn on_member(id: *const wz_capi_pico::zid::z_id_t, context: *m
 
 /// The zids of the peers `session` knows, as `z_info_peers_zid` lists them.
 #[cfg(feature = "multicast-transport")]
-unsafe fn members(session: &z_owned_session_t) -> Vec<Vec<u8>> {
+pub(super) unsafe fn members(session: &z_owned_session_t) -> Vec<Vec<u8>> {
     use wz_capi_pico::zid::{z_closure_zid, z_closure_zid_move, z_info_peers_zid};
     let found = Mutex::new(Vec::new());
     let mut closure = std::mem::zeroed();

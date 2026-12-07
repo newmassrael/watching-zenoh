@@ -1,0 +1,8 @@
+summary = '''
+One session in several multicast groups (the session-groups capability): the door
+zext_config_group, its options struct zext_group_options_t with zext_group_options_default and the
+ZEXT_GROUP_LOOPBACK_* constants, and the zext/groups member of the config document, beside the
+group the listen key names.
+'''
+change = "addition"
+adds = ["session-groups"]
