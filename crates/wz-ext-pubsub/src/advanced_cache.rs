@@ -386,8 +386,8 @@ impl CacheRoom {
 struct Held<'a> {
     keyexpr: &'a str,
     payload: RunRef<'a>,
-    source_info: Option<SourceInfo>,
-    timestamp: Option<TimestampHint>,
+    source_info: Option<&'a SourceInfo>,
+    timestamp: Option<&'a TimestampHint>,
     kind: SampleKind,
     encoding: Option<ReplyEncoding<'a>>,
     attachment: Option<RunRef<'a>>,
@@ -402,8 +402,8 @@ impl<'a> Held<'a> {
         Self {
             keyexpr: &sample.keyexpr,
             payload: RunRef::Flat(sample.bytes()),
-            source_info: sample.source_info.clone(),
-            timestamp: Some(sample.timestamp.clone()),
+            source_info: sample.source_info.as_ref(),
+            timestamp: Some(&sample.timestamp),
             kind: sample.kind,
             encoding: sample
                 .encoding
@@ -449,8 +449,8 @@ impl HeldSamples for QueuedSamples<'_> {
                 payload: payload.as_run(),
                 #[cfg(feature = "transport-shm")]
                 shared: kept.shared(&head),
-                source_info: head.source_info,
-                timestamp: head.timestamp,
+                source_info: head.source_info.as_ref(),
+                timestamp: head.timestamp.as_ref(),
                 kind: head.kind,
                 encoding: head.encoding.map(|packed_id| ReplyEncoding {
                     packed_id,
@@ -924,14 +924,7 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
     // rejects, leaves this `None` = unfiltered, which is what upstream does with
     // a range it cannot read.
     let time_range = params.time.and_then(|value| filter.read(value, now_ntp64));
-    let matches = |s: &Held<'_>| {
-        sample_matches_sn(s.source_info.as_ref().map(|si| si.sn), sn_range)
-            && s.timestamp.as_ref().map_or(time_range.is_none(), |ts| {
-                time_range
-                    .as_ref()
-                    .is_none_or(|range| F::contains(range, ts.time))
-            })
-    };
+    let matches = |s: &Held<'_>| held_matches::<F>(s, sn_range, time_range.as_ref());
 
     // `_max`: keep the newest `m` (the ring tail), still replied oldest-first. The ring is walked
     // twice, counting and then replying, so an answer keeps no list of its own.
@@ -977,8 +970,8 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
         // `z_query_reply_options_t` each do. Set on the shared `meta` so the
         // Put and Del arms cannot drift.
         let meta = ReplyMeta::new()
-            .with_timestamp(s.timestamp.as_ref())
-            .with_source_info(s.source_info.as_ref())
+            .with_timestamp(s.timestamp)
+            .with_source_info(s.source_info)
             .with_qos(Some(replies_config.qos()));
         // R3063 -- a sample cached as a buffer of shared memory is replied AS the buffer, so a
         // recovering subscriber that can map the segment is sent the descriptor again, as
@@ -1002,6 +995,21 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
             wz_session_core::diag_warn!("AdvancedCache{{}} Error replying to query: {}", e);
         }
     });
+}
+
+/// Whether `held` lies in a query's `_sn` range and its `_time` range, each `None` for no filter.
+// Out of line: an answer's count and its replies read each sample through this one body, and
+// each closure that calls it is reached through a vtable whose shim would lay the test again.
+#[inline(never)]
+fn held_matches<F: TimeFilter>(
+    held: &Held<'_>,
+    sn_range: Option<(Option<u32>, Option<u32>)>,
+    time_range: Option<&F::Range>,
+) -> bool {
+    sample_matches_sn(held.source_info.map(|si| si.sn), sn_range)
+        && held.timestamp.map_or(time_range.is_none(), |ts| {
+            time_range.is_none_or(|range| F::contains(range, ts.time))
+        })
 }
 
 /// The values of `_sn`, `_max` and `_time` a cache answers by, each the first occurrence of
