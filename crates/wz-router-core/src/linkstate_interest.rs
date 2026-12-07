@@ -337,6 +337,14 @@ impl<V> LinkstatepeerInterest<V> {
         self.by_key.get(keyexpr).map_or(0, |peers| peers.len())
     }
 
+    /// Whether `peer` is registered under the EXACT `keyexpr`: a registration of the pair would
+    /// add no row to the table ([`count`](Self::count)), whatever value it carries.
+    pub fn holds(&self, keyexpr: &str, peer: &Zid) -> bool {
+        self.by_key
+            .get(keyexpr)
+            .is_some_and(|peers| peers.contains_key(peer))
+    }
+
     /// The sources registered under the EXACT `keyexpr` — the listing twin of
     /// [`source_count`](Self::source_count), for a caller that decides per
     /// source rather than counting them (R2881: the router's token plane asks
@@ -442,6 +450,29 @@ mod tests {
     // A subscription-plane table (V = ()), the common case the route filter uses.
     fn subs() -> LinkstatepeerInterest<()> {
         LinkstatepeerInterest::new(keys())
+    }
+
+    /// A pair is held from its registration to its withdrawal, and a registration of a held pair
+    /// leaves the count where it was: what a router's declaration limit reads as no new row.
+    #[test]
+    fn a_pair_is_held_until_it_is_withdrawn_and_holding_it_adds_no_row() {
+        let mut subs = subs();
+        assert!(!subs.holds("demo/a", &zid(0xAA)));
+        subs.register("demo/a", zid(0xAA), ());
+        assert!(subs.holds("demo/a", &zid(0xAA)));
+        assert!(
+            !subs.holds("demo/a", &zid(0xBB)),
+            "another source of the key"
+        );
+        assert!(
+            !subs.holds("demo/b", &zid(0xAA)),
+            "another key of the source"
+        );
+        let before = subs.count();
+        subs.register("demo/a", zid(0xAA), ());
+        assert_eq!(subs.count(), before, "a held pair adds no row");
+        subs.withdraw("demo/a", &zid(0xAA));
+        assert!(!subs.holds("demo/a", &zid(0xAA)));
     }
 
     #[test]

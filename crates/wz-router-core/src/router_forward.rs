@@ -1383,6 +1383,52 @@ enum DeclKind {
     Token,
 }
 
+impl DeclKind {
+    /// The limit of the node's session limits that bounds the plane's rows.
+    fn limit_id(self) -> &'static str {
+        match self {
+            DeclKind::Subscriber => "ROUTER_MAX_SUBSCRIBERS",
+            DeclKind::Queryable => "ROUTER_MAX_QUERYABLES",
+            #[cfg(feature = "routing-token-tables")]
+            DeclKind::Token => "ROUTER_MAX_TOKENS",
+        }
+    }
+}
+
+/// The declarations a node that routes refused because their plane held as many rows as its
+/// limits state, by plane ([`FaceRouter::refused_declarations`]).
+#[derive(Default)]
+struct DeclarationsRefused {
+    subscribers: Counter,
+    queryables: Counter,
+    tokens: Counter,
+}
+
+impl DeclarationsRefused {
+    fn of(&self, plane: DeclKind) -> &Counter {
+        match plane {
+            DeclKind::Subscriber => &self.subscribers,
+            DeclKind::Queryable => &self.queryables,
+            #[cfg(feature = "routing-token-tables")]
+            DeclKind::Token => &self.tokens,
+        }
+    }
+}
+
+/// How many declarations of each plane a node that routes has refused since it was made, because
+/// the plane held as many rows as the node's limits state (`ROUTER_MAX_SUBSCRIBERS`,
+/// `ROUTER_MAX_QUERYABLES`, `ROUTER_MAX_TOKENS`): what tells an operator a limit was reached.
+/// Each only rises; a build without the token tables refuses no token.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RefusedDeclarations {
+    /// The subscribers refused.
+    pub subscribers: usize,
+    /// The queryables refused.
+    pub queryables: usize,
+    /// The liveliness tokens refused.
+    pub tokens: usize,
+}
+
 /// The key of each declaration a face of a mesh region made, by the id the face numbered it:
 /// what a retraction that names only the id (a session's own, as the pin's clients and peers send
 /// it, `zenoh/src/net/routing/hat/peer/pubsub.rs` @ `ext_wire_expr: WireExprType::null(),`) is
@@ -3400,6 +3446,8 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// [`future_pushes`](Self#structfield.future_pushes)). Rises once per CLIENT
     /// face told a newly-learned OR completeness-flipped queryable.
     future_qabl_pushes: Counter,
+    /// The declarations refused because their plane was full ([`Self::refused_declarations`]).
+    declarations_refused: DeclarationsRefused,
     /// R2388 (open-debt item 671) — running total of declarations replayed to a
     /// face that has just come up, by
     /// [`replay_declarations_to_new_face`](Self::replay_declarations_to_new_face).
@@ -5395,6 +5443,17 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         self
     }
 
+    /// How many declarations of each plane this node has refused because the plane held as many
+    /// rows as its limits ([`Self::with_limits`]) state. A node whose limits state no number for a
+    /// plane, the build's default where its tables grow, refuses none of it, as zenoh's router.
+    pub fn refused_declarations(&self) -> RefusedDeclarations {
+        RefusedDeclarations {
+            subscribers: self.declarations_refused.subscribers.get(),
+            queryables: self.declarations_refused.queryables.get(),
+            tokens: self.declarations_refused.tokens.get(),
+        }
+    }
+
     /// The bounds a hosted queryable's replies are staged under ([`Self::with_limits`]).
     fn reply_bounds(&self) -> wz_session_core::reply_stage::ReplyBounds {
         wz_session_core::reply_stage::ReplyBounds::of(&self.limits)
@@ -5815,6 +5874,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             future_pushes: Counter::new(),
             face_up_replays: Counter::new(),
             future_qabl_pushes: Counter::new(),
+            declarations_refused: DeclarationsRefused::default(),
             #[cfg(feature = "routing-token-tables")]
             future_token_pushes: Counter::new(),
             ingress_interceptors: L::rw_lock(InterceptorChain::new()),
@@ -6563,6 +6623,115 @@ impl<
     /// readiness barrier for a CLIENT's queryable must not count.
     pub fn client_queryables_seen(&self) -> usize {
         self.client_hats().map(|h| h.qabls.declarations()).sum()
+    }
+
+    /// The bound the node's limits state for the rows of `plane`.
+    fn declaration_limit(&self, plane: DeclKind) -> wz_session_core::limit_binding::Quota {
+        match plane {
+            DeclKind::Subscriber => self.limits.router_max_subscribers(),
+            DeclKind::Queryable => self.limits.router_max_queryables(),
+            #[cfg(feature = "routing-token-tables")]
+            DeclKind::Token => self.limits.router_max_tokens(),
+        }
+    }
+
+    /// The rows of `plane` the node holds for every face: each id a face of a broker hat declared
+    /// under, what the node hosts among them, and each source a mesh hat holds under a key.
+    fn declarations_held(&self, plane: DeclKind) -> usize {
+        let by_face: usize = self
+            .broker_hats()
+            .map(|hat| match plane {
+                DeclKind::Subscriber => hat.subs.declarations(),
+                DeclKind::Queryable => hat.qabls.declarations(),
+                #[cfg(feature = "routing-token-tables")]
+                DeclKind::Token => hat.tokens.declarations(),
+            })
+            .sum();
+        let by_source: usize = self
+            .mesh_hats()
+            .map(|hat| match plane {
+                DeclKind::Subscriber => hat.subs.count(),
+                DeclKind::Queryable => hat.qabls.count(),
+                #[cfg(feature = "routing-token-tables")]
+                DeclKind::Token => hat.tokens.count(),
+            })
+            .sum();
+        by_face + by_source
+    }
+
+    /// Whether `declared`, which `inbound` declared under `decl_id`, would add a row of `plane`:
+    /// an id the face holds already (a queryable whose completeness changed, a token moved to
+    /// another key) and a source a mesh hat holds under the key already are updates of the row.
+    fn adds_a_declaration(
+        &self,
+        plane: DeclKind,
+        inbound: FaceId,
+        region: Region,
+        decl_id: u64,
+        declared: &Declared,
+    ) -> bool {
+        match declared {
+            Declared::Face(_) => {
+                let hat = self.tables.owner_broker(region);
+                let held = match plane {
+                    DeclKind::Subscriber => hat.subs.get(&inbound),
+                    DeclKind::Queryable => hat.qabls.get(&inbound),
+                    #[cfg(feature = "routing-token-tables")]
+                    DeclKind::Token => hat.tokens.get(&inbound),
+                };
+                !held.is_some_and(|ids| ids.contains_key(&decl_id))
+            }
+            Declared::Sourced(sourced) => {
+                let hat = self.tables.mesh(region);
+                let (keyexpr, source) = (&sourced.keyexpr, &sourced.source_zid);
+                !match plane {
+                    DeclKind::Subscriber => hat.subs.holds(keyexpr, source),
+                    DeclKind::Queryable => hat.qabls.holds(keyexpr, source),
+                    #[cfg(feature = "routing-token-tables")]
+                    DeclKind::Token => hat.tokens.holds(keyexpr, source),
+                }
+            }
+        }
+    }
+
+    /// Whether the node takes `declared` on `plane` from `inbound`: refused when it would add a
+    /// row to a plane that holds as many as the node's limits state, and then counted
+    /// ([`FaceRouter::refused_declarations`]) and neither held nor passed on, so its withdrawal
+    /// finds nothing. What the node hosts is written to the tables without passing here, and is
+    /// counted among the rows held.
+    fn admits_declaration(
+        &self,
+        plane: DeclKind,
+        inbound: FaceId,
+        region: Region,
+        decl_id: u64,
+        declared: &Declared,
+    ) -> bool {
+        let limit = self.declaration_limit(plane);
+        let Some(most) = limit.most() else {
+            return true;
+        };
+        if !self.adds_a_declaration(plane, inbound, region, decl_id, declared) {
+            return true;
+        }
+        if limit.admits(self.declarations_held(plane).saturating_add(1)) {
+            return true;
+        }
+        let refused = self.declarations_refused.of(plane);
+        refused.bump();
+        let so_far = refused.get();
+        // Each refusal is counted; the line is written at the first and at each doubling, so a
+        // face that keeps declaring past the limit does not flood the log.
+        if so_far.is_power_of_two() {
+            wz_session_core::diag_warn!(
+                "router: node={} refused a declaration of {} by face {inbound:?}: the node holds \
+                 {most} under {}, its limit; {so_far} refused so far",
+                self.own_zid,
+                declared.keyexpr(),
+                plane.limit_id()
+            );
+        }
+        false
     }
 
     /// The nodes of the NORTH region interested in `keyexpr`: the peers on a peer node, the
@@ -8378,6 +8547,9 @@ impl<
         }) else {
             return;
         };
+        if !self.admits_declaration(DeclKind::Subscriber, inbound, region, decl_id, &declared) {
+            return;
+        }
         let snapshot = self.snapshot_owned::<SubPlane>(declared.keyexpr(), region);
         let registered = self.register_subscriber(inbound, region, reliable, &declared, decl_id);
         self.remember_declared(DeclKind::Subscriber, inbound, region, decl_id, &declared);
@@ -8552,6 +8724,9 @@ impl<
         }) else {
             return;
         };
+        if !self.admits_declaration(DeclKind::Queryable, inbound, region, decl_id, &declared) {
+            return;
+        }
         let snapshot = self.snapshot_owned::<QablPlane>(declared.keyexpr(), region);
         let registered =
             self.register_queryable(inbound, region, reliable, &declared, decl_id, info);
@@ -8718,6 +8893,9 @@ impl<
         }) else {
             return;
         };
+        if !self.admits_declaration(DeclKind::Token, inbound, region, decl_id, &declared) {
+            return;
+        }
         let displaced = match &declared {
             Declared::Face(keyexpr) => self
                 .tables
@@ -8780,6 +8958,9 @@ impl<
         }) else {
             return;
         };
+        if !self.admits_declaration(DeclKind::Token, inbound, region, decl_id, &declared) {
+            return;
+        }
         self.register_token(inbound, region, reliable, &declared, decl_id);
         self.remember_declared(DeclKind::Token, inbound, region, decl_id, &declared);
     }
@@ -32777,6 +32958,336 @@ mod tests {
             ten_replies_then_the_final(43)
         );
         assert_eq!(TestLocks::guard(&fwd.pending).len(), 0, "no branch is held");
+    }
+
+    /// Session limits stating `n` for the subscribers, the queryables and the tokens a node that
+    /// routes holds, where the build lets a statement choose them, and the build's value otherwise.
+    fn declarations_limited_to(n: usize) -> wz_session_core::limits::SessionLimits {
+        use wz_session_core::limit_binding::{LimitSpec, Quota};
+        use wz_session_core::limits::{
+            RouterMaxQueryables, RouterMaxSubscribers, RouterMaxTokens, SessionLimits,
+        };
+        let mut limits = SessionLimits::defaults();
+        if !RouterMaxSubscribers::DOMAIN.is_singleton() {
+            limits
+                .select_router_max_subscribers(Quota::at_most(n))
+                .expect("the number is inside the domain");
+        }
+        if !RouterMaxQueryables::DOMAIN.is_singleton() {
+            limits
+                .select_router_max_queryables(Quota::at_most(n))
+                .expect("the number is inside the domain");
+        }
+        if !RouterMaxTokens::DOMAIN.is_singleton() {
+            limits
+                .select_router_max_tokens(Quota::at_most(n))
+                .expect("the number is inside the domain");
+        }
+        limits
+    }
+
+    /// A client's `DeclareSubscriber` for `keyexpr` under its id `id`.
+    fn declare_sub_id(id: u64, keyexpr: &str) -> NetworkMessage {
+        NetworkMessage::Declare(Box::new(
+            build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+                0,
+                Some(keyexpr),
+            )
+            .expect("build declare"),
+        ))
+    }
+
+    /// A client's withdrawal of its subscriber `id`, which names only the id.
+    fn undeclare_sub_id(id: u64) -> NetworkMessage {
+        NetworkMessage::Declare(Box::new(
+            wz_session_core::declare_build::build_undeclare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+            ),
+        ))
+    }
+
+    /// A client's `DeclareQueryable` for `keyexpr` under its id `id`.
+    fn declare_qabl_id(id: u64, keyexpr: &str, complete: bool) -> NetworkMessage {
+        NetworkMessage::Declare(Box::new(
+            wz_session_core::declare_build::build_declare_queryable_with_id_info(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+                keyexpr,
+                QueryableInfo {
+                    complete,
+                    distance: 0,
+                },
+            )
+            .expect("build queryable"),
+        ))
+    }
+
+    /// The number of rows `limits` state for the subscribers.
+    fn subscribers_stated(limits: &wz_session_core::limits::SessionLimits) -> usize {
+        limits
+            .router_max_subscribers()
+            .most()
+            .expect("the limits state a number")
+    }
+
+    /// A router stating its subscribers takes as many from its client, passing each on to its
+    /// peer, and refuses the next: it is counted, not held, and not passed on.
+    #[test]
+    fn a_router_refuses_and_counts_the_subscriber_past_its_limit() {
+        let limits = declarations_limited_to(2);
+        let most = subscribers_stated(&limits);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (client, _sc) = face(zid(0xAA), WIRE_CLIENT);
+        let (peer, sink_p) = face(zid(0xBB), WIRE_PEER);
+        fwd.register(FaceId(0), &client);
+        fwd.register(FaceId(1), &peer);
+        advertise_link_back(&fwd, FaceId(1), 0x01, 0xBB, 5);
+        fwd.tick();
+        sink_p.reset();
+        for n in 1..=most {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                declare_sub_id(n as u64, &format!("demo/{n}")),
+            );
+        }
+        assert_eq!(fwd.client_subs_seen(), most);
+        assert_eq!(sink_p.frame_count(), most, "each taken one is passed on");
+        assert_eq!(fwd.refused_declarations(), RefusedDeclarations::default());
+        sink_p.reset();
+        forward_one(
+            &fwd,
+            FaceId(0),
+            declare_sub_id(most as u64 + 1, "demo/past"),
+        );
+        assert_eq!(
+            fwd.client_subs_seen(),
+            most,
+            "the one past the limit is not held"
+        );
+        assert_eq!(sink_p.frame_count(), 0, "and not passed on");
+        assert_eq!(
+            fwd.refused_declarations(),
+            RefusedDeclarations {
+                subscribers: 1,
+                ..RefusedDeclarations::default()
+            }
+        );
+    }
+
+    /// A full router takes what changes no row: a subscriber id its face holds declared again,
+    /// and a queryable id whose completeness changed.
+    #[test]
+    fn a_full_router_takes_a_declaration_of_an_id_its_face_holds() {
+        let limits = declarations_limited_to(2);
+        let most = subscribers_stated(&limits);
+        let qabls = limits
+            .router_max_queryables()
+            .most()
+            .expect("the limits state a number");
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (client, _sc) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &client);
+        for n in 1..=most {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                declare_sub_id(n as u64, &format!("demo/{n}")),
+            );
+        }
+        for n in 1..=qabls {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                declare_qabl_id(n as u64, &format!("demo/q{n}"), false),
+            );
+        }
+        forward_one(&fwd, FaceId(0), declare_sub_id(1, "demo/1"));
+        forward_one(&fwd, FaceId(0), declare_qabl_id(1, "demo/q1", true));
+        assert_eq!(fwd.refused_declarations(), RefusedDeclarations::default());
+        assert_eq!(fwd.client_subs_seen(), most);
+        assert_eq!(fwd.client_queryables_seen(), qabls);
+    }
+
+    /// The withdrawal of a refused id finds nothing and moves no count; the withdrawal of a taken
+    /// one makes room, and the next declaration is taken.
+    #[test]
+    fn a_refused_id_withdraws_nothing_and_a_withdrawal_makes_room() {
+        let limits = declarations_limited_to(2);
+        let most = subscribers_stated(&limits);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (client, _sc) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &client);
+        for n in 1..=most {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                declare_sub_id(n as u64, &format!("demo/{n}")),
+            );
+        }
+        let past = most as u64 + 1;
+        forward_one(&fwd, FaceId(0), declare_sub_id(past, "demo/past"));
+        forward_one(&fwd, FaceId(0), undeclare_sub_id(past));
+        assert_eq!(
+            fwd.client_subs_seen(),
+            most,
+            "the refused id withdrew nothing"
+        );
+        assert_eq!(fwd.refused_declarations().subscribers, 1);
+        forward_one(&fwd, FaceId(0), undeclare_sub_id(1));
+        assert_eq!(fwd.client_subs_seen(), most - 1);
+        forward_one(&fwd, FaceId(0), declare_sub_id(past, "demo/past"));
+        assert_eq!(fwd.client_subs_seen(), most, "the room made is taken");
+        assert_eq!(
+            fwd.refused_declarations().subscribers,
+            1,
+            "and nothing refused"
+        );
+    }
+
+    /// The limit is the node's, not a face's: what a router neighbour sourced and what each
+    /// client declared fill one plane, and a source the mesh holds under a key already is no new
+    /// row.
+    #[test]
+    fn the_subscriber_limit_counts_every_face_and_every_mesh_source() {
+        let limits = declarations_limited_to(2);
+        let most = subscribers_stated(&limits);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (router, _sr) = face(zid(0xCC), WIRE_ROUTER);
+        let (first, _sf) = face(zid(0xAA), WIRE_CLIENT);
+        let (second, _ss) = face(zid(0xBB), WIRE_CLIENT);
+        fwd.register(FaceId(0), &router);
+        fwd.register(FaceId(1), &first);
+        fwd.register(FaceId(2), &second);
+        for n in 1..most {
+            forward_one(&fwd, FaceId(0), declare_sub(&format!("mesh/{n}")));
+        }
+        forward_one(&fwd, FaceId(1), declare_sub_id(1, "demo/first"));
+        assert_eq!(fwd.on_tables().mesh(NORTH_REGION).subs.count(), most - 1);
+        assert_eq!(fwd.client_subs_seen(), 1);
+        assert_eq!(fwd.refused_declarations().subscribers, 0);
+        forward_one(&fwd, FaceId(2), declare_sub_id(1, "demo/second"));
+        forward_one(&fwd, FaceId(0), declare_sub("mesh/past"));
+        assert_eq!(fwd.refused_declarations().subscribers, 2);
+        assert_eq!(fwd.client_subs_seen(), 1);
+        assert_eq!(fwd.on_tables().mesh(NORTH_REGION).subs.count(), most - 1);
+        if most > 1 {
+            forward_one(&fwd, FaceId(0), declare_sub("mesh/1"));
+            assert_eq!(
+                fwd.refused_declarations().subscribers,
+                2,
+                "a source held under its key"
+            );
+        }
+    }
+
+    /// Each plane is bounded and counted on its own: a router full of subscribers takes a
+    /// queryable, and refuses the queryable past its own limit.
+    #[test]
+    fn the_planes_are_limited_and_counted_apart() {
+        let limits = declarations_limited_to(2);
+        let most = subscribers_stated(&limits);
+        let qabls = limits
+            .router_max_queryables()
+            .most()
+            .expect("the limits state a number");
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (client, _sc) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &client);
+        for n in 1..=most {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                declare_sub_id(n as u64, &format!("demo/{n}")),
+            );
+        }
+        for n in 1..=qabls {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                declare_qabl_id(n as u64, &format!("demo/q{n}"), true),
+            );
+        }
+        assert_eq!(fwd.client_queryables_seen(), qabls);
+        forward_one(
+            &fwd,
+            FaceId(0),
+            declare_qabl_id(qabls as u64 + 1, "demo/q-past", true),
+        );
+        assert_eq!(fwd.client_queryables_seen(), qabls);
+        assert_eq!(
+            fwd.refused_declarations(),
+            RefusedDeclarations {
+                queryables: 1,
+                ..RefusedDeclarations::default()
+            }
+        );
+    }
+
+    /// The token plane: the token past the limit is refused and counted, and a held id moved to
+    /// another key is an update of its row, taken.
+    #[cfg(feature = "routing-token-tables")]
+    #[test]
+    fn a_router_refuses_and_counts_the_token_past_its_limit() {
+        let limits = declarations_limited_to(2);
+        let most = limits
+            .router_max_tokens()
+            .most()
+            .expect("the limits state a number");
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (client, _sc) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &client);
+        for n in 1..=most {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                declare_client_token_msg(n as u64, &format!("live/{n}")),
+            );
+        }
+        forward_one(
+            &fwd,
+            FaceId(0),
+            declare_client_token_msg(most as u64 + 1, "live/past"),
+        );
+        let held = |key: &str| {
+            fwd.on_tables()
+                .token_contributions(Holder::Hat(CLIENTS_REGION), key)
+        };
+        assert_eq!(held("live/past"), 0, "the token past the limit is not held");
+        assert_eq!(fwd.refused_declarations().tokens, 1);
+        forward_one(&fwd, FaceId(0), declare_client_token_msg(1, "live/moved"));
+        assert!(
+            held("live/moved") > 0,
+            "a held id moved to another key is taken"
+        );
+        assert_eq!(fwd.refused_declarations().tokens, 1);
+    }
+
+    /// A router whose limits state no number for a plane, the default where its tables grow,
+    /// refuses nothing, as zenoh's router; a build whose tables are fixed states their capacity.
+    #[test]
+    fn a_router_of_the_default_limits_refuses_no_declaration() {
+        use wz_session_core::limits::SessionLimits;
+        let stated = SessionLimits::BUILD.router_max_subscribers().most();
+        assert_eq!(
+            SessionLimits::defaults().router_max_subscribers().most(),
+            stated
+        );
+        if stated.is_some() {
+            assert_eq!(stated, Some(wz_session_core::caps::ROUTER_MAX_SUBSCRIBERS));
+            return;
+        }
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (client, _sc) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &client);
+        for n in 1..=100u64 {
+            forward_one(&fwd, FaceId(0), declare_sub_id(n, &format!("demo/{n}")));
+        }
+        assert_eq!(fwd.client_subs_seen(), 100);
+        assert_eq!(fwd.refused_declarations(), RefusedDeclarations::default());
     }
 
     /// The same for a query the hosted queryable keeps: ten replies made through it all reach the
