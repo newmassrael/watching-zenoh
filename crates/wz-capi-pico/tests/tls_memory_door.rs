@@ -23,7 +23,7 @@ use wz_capi_pico::{
     Z_CONFIG_LISTEN_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
     Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::{free_port, localhost_cert_key_pem};
+use wz_host_test_support::{free_port, localhost_cert_key_pem};
 
 /// Room for the library's start and one listener's identity.
 const PLACED: usize = 1 << 20;

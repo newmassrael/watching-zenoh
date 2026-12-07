@@ -47,6 +47,10 @@ pub(crate) struct GetShown {
     /// get's first leg is asked; let go of after the callback, so a cancel waiting on it returns
     /// after the callback's drop. None for a get of no token.
     link: Option<TokenLink>,
+    /// What completes the timestamp stack of each reply as it is admitted, ahead of the
+    /// consolidation that may hold it, when the get's options state it.
+    #[cfg(feature = "pubsub-ts-stack")]
+    arrival: Option<wz_session_core::reply_sink::ReplyArrival>,
 }
 
 impl GetShown {
@@ -58,6 +62,8 @@ impl GetShown {
             #[cfg(feature = "advanced")]
             _hold: None,
             link: None,
+            #[cfg(feature = "pubsub-ts-stack")]
+            arrival: None,
         }
     }
 
@@ -73,6 +79,21 @@ impl GetShown {
     /// The get's link, where its row lies.
     pub(crate) fn link(&self) -> Option<&TokenLink> {
         self.link.as_ref()
+    }
+
+    /// The get shown so, its replies' stacks completed by `arrival` as each is admitted.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub(crate) fn arriving(
+        self,
+        arrival: Option<wz_session_core::reply_sink::ReplyArrival>,
+    ) -> Self {
+        Self { arrival, ..self }
+    }
+
+    /// What completes the stack of each of the get's replies as it is admitted, if anything.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub(crate) fn arrival(&self) -> Option<&wz_session_core::reply_sink::ReplyArrival> {
+        self.arrival.as_ref()
     }
 
     /// The get shown so, holding the place of the column that owns it while its row stands.
