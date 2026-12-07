@@ -3612,8 +3612,9 @@
 
 # The buffers of a stream socket an endpoint states (`stream-socket-buffers`): a stack whose
 # dial sizes no socket refuses to listen on a `tcp/` or `tls/` endpoint that states one.
-"wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:601e6680" = "wz-runtime-coop|hook|ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer|"
-"wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:601e6680 stream-socket-buffers" = ""
+"wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:446353e1" = "wz-runtime-coop|hook|ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer|"
+"wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:446353e1 alloc" = ""
+"wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:446353e1 stream-socket-buffers" = ""
 
 "wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b" = "wz-runtime-coop|hook|ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun|"
 "wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b -default" = ""
@@ -3774,8 +3775,9 @@
 
 # A dial and a listener that size no socket (`stream-socket-buffers`) refuse an endpoint that
 # states a buffer before they connect or bind.
-"wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:601e6680" = "wz-runtime-coop|hook|stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer|"
-"wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:601e6680 stream-socket-buffers" = ""
+"wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1" = "wz-runtime-coop|hook|stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer|"
+"wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1 alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1 stream-socket-buffers" = ""
 
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd" = "wz-runtime-coop|hook|sync::face_place_tests::|"
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd alloc" = ""

@@ -303,7 +303,7 @@ secure-stream = []
 # names those keys alone, and a dial or a listener that sizes no socket refuses an endpoint that
 # states one (`stream_link::refuse_stated_buffers`), so no stack opens a link and leaves a key
 # unapplied. Without it the reader refuses the part as every `#config` of an IP endpoint.
-stream-socket-buffers = []
+stream-socket-buffers = ["session-unicast"]
 
 # QUIC links (`quic/` locators): the locator of one, read at the socket address a TCP link is
 # reached at with the `multistream` and `mixed_rel` keys the session core reads, and written under
