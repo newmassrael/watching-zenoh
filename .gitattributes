@@ -77,6 +77,29 @@ deploy/zephyr-admin-node/Kconfig.axes merge=wz-derived
 deploy/zephyr-admin-node/Kconfig.policies merge=wz-derived
 deploy/zephyr-admin-node/wz_axes.cmake merge=wz-derived
 
+# The row tables of the logic census and of the tokio exit's note are cited by their rows' ids, and
+# lanes that each add a row meet at the end of a table as a text conflict though no row conflicts.
+# The driver merges each conflict of table rows alone by the rows' first cells and leaves any other
+# conflict as git's; a row added now takes a name, so two lanes' rows never share an id. A clone
+# registers it once (scripts/lib/doc_rows.py, "Merging the files by their rows"); one that has not
+# falls back to git's text merge, and the landing queue installs its own from bx.toml.
+# doc_rows.py --check holds these lines to its PATHS.
+docs/design/tokio-engine-exit.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S1.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S2.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S3.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S4.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S5.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S6.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S7.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S8.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S9.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S10.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S11.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S12.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/crates.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/files.md merge=wz-doc-rows
+
 # A Rust source a Rust test reads from the tree is the same kind of bytes.
 # `wz-capi-pico`'s `result::tests::no_door_answers_a_bare_number` cuts each
 # file at "#[cfg(test)]\nmod "; on the Windows checkout the sources arrived
