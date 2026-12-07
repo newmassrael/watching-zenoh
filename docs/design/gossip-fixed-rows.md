@@ -1,7 +1,7 @@
 # Gossip in the rows a session's open reserved
 
-Status: design, 2026-12-07. Not built. The readings of section 1 are committed and red; the
-decision of section 4 is proposed and waits for a ruling on the points of section 8.
+Status: design, 2026-12-07, ruled on the same day (section 8). Not built. The readings of
+section 1 are committed and red.
 
 ## 1. What is read
 
@@ -84,7 +84,7 @@ Multihop (`scouting/gossip/multihop` on) takes the other ingest (`process_linkst
 ride every entry, the entries of every node are passed on, a destination a link names and the
 graph does not hold is introduced as a node, and the nodes an update detaches are let go.
 
-## 4. Decision (proposed)
+## 4. Decision
 
 A peer's gossip is one table of rows, written for the pin's `Gossip` object alone, and held as
 the session holds what its peers add: at the build's rows where the build fixes them, a node
@@ -138,52 +138,56 @@ Two limits are new, declared in `deploy/wz-config.toml` beside MAX_FACES and
 MAX_LOCATOR_LEN, both sizing a session's reservation and both read only by a build with
 `gossip`:
 
-- the nodes a session's gossip holds beside its own (proposed name: MAX GOSSIP NODES);
-- the locators it keeps of one node (proposed name: MAX GOSSIP LOCATORS).
+- the nodes a session's gossip holds beside its own, 16 by default;
+- the locators it keeps of one node, 4 by default.
 
 The face rows are the session's faces (`MAX_FACES` and the dial role's). A face's numbers for
 the nodes are as many as the node rows. The owed span is derived: the longest list the rows can
-write, once for a new face and once more for what is passed on. Their defaults are a ruling
-(section 8): upstream bounds neither, so each default is a size wz states, with its reason, as
-MAX_GROUP_MEMBERS does.
+write, once for a new face and once more for what is passed on. Upstream bounds neither count,
+so each default is a size wz states, with its reason, as `MAX_GROUP_MEMBERS` does.
 
 ### 4.5 Past a bound
 
-Each refusal is counted by its reason and the session goes on; nothing is dropped silently and
+The session goes on past each of them, and each is a value a reader finds: a count of its own
+among the gossip's counts, raised once for each thing refused. Nothing is dropped silently and
 nothing is cut short.
 
-| What does not fit | What happens | Why that |
-|---|---|---|
-| a node told of, no node row free | not kept, not named to dial | a node that is not recorded is told of again by the next list that names it |
-| the far end of a new face, no node row free | the face is held unlinked, as one with no zid is: told nothing, its lists dropped | the face itself is the session's and is not refused for gossip's sake |
-| a locator past a node's locator rows, or longer than a row | skipped whole, the rest kept | `MAX_LOCATOR_LEN`'s own rule: skipped, never cut short |
-| a number of the far end past the face's rows | the entry is dropped | as an entry with an unresolvable number is |
-| a list longer than the owed span, or the span full | not sent | the core's rule already: a node that cannot be told rather than one that is lied to (`GossipCore::built`) |
+| What does not fit | What happens | The count it raises | Why that |
+|---|---|---|---|
+| a node told of, no node row free | not kept, not named to dial | nodes refused | a node that is not recorded is told of again by the next list that names it |
+| the far end of a new face, no node row free | the face is held unlinked, as one with no zid is: told nothing, its lists dropped | neighbours refused | the face itself is the session's and is not refused for gossip's sake |
+| a locator past a node's locator rows | skipped whole, the rest kept | locators refused | a node is dialled at the first of its locators a dial begins to, so the first kept are the ones read |
+| a locator longer than a locator row | skipped whole, the rest kept | locators refused | `MAX_LOCATOR_LEN`'s own rule: skipped, never cut short |
+| a number of the far end past the face's rows | the entry is dropped | entries refused | as an entry with an unresolvable number is |
+| a list longer than the owed span, or the span full | not sent | lists unsent | the core's rule already: a node that cannot be told rather than one that is lied to (`GossipCore::built`) |
 
 The counts are read as the answers to Scouts are (`ScoutAnswerCounts`,
-`CoopEngine::scout_answers`). A door of the C ABI for them is not part of this change.
+`CoopEngine::scout_answers`), one value of all of them for a session. A door of the C ABI for
+them is not part of this change.
 
 ### 4.6 Multihop
 
 The same rows carry it: links are already a set of node rows, the nodes an update detaches are
 found by a walk of those sets from the session's row, and a destination a link names is
-introduced as a row. It is built as a step of its own (section 6, step 4). Until that step a
-session of the fixed form whose document states multihop is refused when it opens, by the key's
-path; it is not opened on the graph of the heap.
+introduced as a row. A session whose document states multihop opens at every tip of main, as it
+does now: the engine moves to the table for both in one landing (section 6, steps 3 and 4), so
+no tip refuses the key and none runs one of the two on the graph of the heap beside the other
+on the rows.
 
-### 4.7 The growing form stays as it is, in this change
+### 4.7 The growing form moves last
 
-`grow-with-peers` keeps `GossipCore` over `LinkstateNetwork`. Two bodies of the same rules
-then stand, for as long as this change is the last: the table is held to the core by a test
+Until step 5, `grow-with-peers` keeps `GossipCore` over `LinkstateNetwork`. Two bodies of the
+same rules stand between those steps, which is the drift two engines are: the table is held to
+the core by a test
 that drives both with the same events (faces up and down, lists read, in the orders the
 existing meshes of `crates/wz-router-core/src/gossip.rs` and
 `crates/wz-capi-coop/src/engine/gossip.rs` use, and seeded ones) and compares what each
-answers, list bytes and nodes named. The step that ends the second body is section 6, step 5.
+answers, list bytes and nodes named. Step 5 ends the second body and is part of this change.
 
 ## 5. Sizing
 
-Estimates from the row shapes, to be replaced by the plan's own figures once the span is laid
-out (the open's memory is read by `crates/wz-capi-pico/tests/open_heap.rs`).
+Estimates from the row shapes, about 17 KiB a session that gossips. The landing of steps 3 and
+4 replaces them with what the open reserves for gossip, read off the session's plan.
 
 - A node row: about 56 bytes and 72 a locator row. At 16 nodes beside the session's own and 4
   locators a node, about 5.7 KiB.
@@ -204,15 +208,17 @@ that feature or one it turns on, so their target is no byte.
    the lists its tests carry, and by a counted test that neither direction allocates.
 2. Router core: the table and its rules, single hop, both growths compiled, the fixed one used.
    Held by the test of 4.7, and by a test of each row of 4.5.
-3. Cooperative engine: `SessionGossip` over the table where `PeerGrowth` is fixed; the span in
-   the plan; the two limits; the counts; multihop refused at the open. The two readings of
-   section 1 turn green here, and the program's leg with them.
-4. Multihop on the table; the refusal of step 3 lifted.
+3. Multihop on the table, held by the test of 4.7 under a policy that states it.
+4. Cooperative engine: `SessionGossip` over the table where `PeerGrowth` is fixed; the span in
+   the plan; the two limits; the counts. The two readings of section 1 turn green here, and the
+   program's leg with them. Steps 3 and 4 land as one (section 4.6).
 5. The growing form on the same table, the `Gossip` object's arms taken out of
-   `LinkstateNetwork`, the test of 4.7 retired with the body it compared against. A change of
-   its own: the router's regions keep `LinkstateNetwork` as their `Network`, and the tokio
-   engine's gossip plane is the other holder of `GossipCore` while it stands
-   (`docs/design/tokio-engine-exit.md`).
+   `LinkstateNetwork`, the test of 4.7 retired with the body it compared against. The router's
+   regions keep `LinkstateNetwork` as their `Network`; the tokio engine's gossip plane is the
+   other holder of `GossipCore` while it stands (`docs/design/tokio-engine-exit.md`) and moves
+   with it.
+
+Each step is a tip of its own, in that order.
 
 ## 7. What this leaves
 
@@ -223,11 +229,13 @@ that feature or one it turns on, so their target is no byte.
   door (`dial_gossip_named` from `engine/router_role.rs`). That build grows with its peers and
   keeps the vector form of a named node.
 
-## 8. Points to rule on
+## 8. Rulings (2026-12-07)
 
-1. The axis: `PeerGrowth`, so the fixed form is every build without `grow-with-peers`
-   (section 4.1), not a new switch.
-2. Multihop refused at the open between steps 3 and 4 (section 4.6), against holding the
-   change until step 4 is in.
-3. The two limits and their defaults (section 4.4). Proposed: 16 nodes, 4 locators a node.
-4. Step 5: whether the growing form moves to the table (one body of the rules), and when.
+1. The axis is `PeerGrowth`: every build of the pico ABI is the fixed form and `wz-capi-c` the
+   growing one. No new switch.
+2. No tip of main refuses multihop or loses it: the engine's move to the table lands with
+   multihop on it (section 4.6).
+3. The two limits, 16 nodes and 4 locators a node. What is past either is a count a reader
+   finds, never a silent drop (section 4.5). The sizes of section 5 are estimates until the
+   landing of steps 3 and 4 measures the reservation.
+4. Step 5 is part of this change: two bodies of the rules are not left standing.
