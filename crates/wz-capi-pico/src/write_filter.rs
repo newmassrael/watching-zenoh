@@ -23,22 +23,19 @@
 //! composition in `_z_write_filter_create`.) Both are read at DECLARE time and
 //! not again, as upstream reads them.
 //!
-//! ⚠ TWO DIVERGENCES ARE NOT REPRODUCED, both upstream's, both wz doing less,
-//! and both measured by the peer legs of `pico_keyexpr_declaration_twice_and_diff`
-//! (R2968), which pin each from both sides and compare everything else whole:
+//! Two behaviours of pico's filter are not reproduced, by decision; each is a row of section 7 of
+//! `docs/upstream-parity.md`, and the peer legs of `pico_keyexpr_declaration_twice_and_diff`
+//! pin each from both sides and compare everything else whole:
 //!
-//! - A pico peer that asked never sends the `Interest(Final)` —
-//!   `_z_remove_interest` sends it for a client (or multicast) only — so the
-//!   router keeps the interest until the session closes. wz retracts it, which
-//!   no program can observe and which costs the peer nothing to hold. Copying it
-//!   would be copying a leak.
-//! - A pico peer's filter is opened by ANY matching declaration the session
-//!   already holds, of either kind: `_z_interest_replay_declare` replays them
-//!   without regard to what the filter counts. A subscriber the peer declared
-//!   therefore opens a querier's filter, and pico sends a Query nothing can
-//!   answer. wz opens a querier's filter on queryables only, as zenoh does. The
-//!   replay is kind-blind for a peer alone: a client's interest is aggregate,
-//!   and an aggregate replay matches on key equality.
+//! - A pico peer that asked never sends the `Interest(Final)` (`_z_remove_interest` sends it
+//!   for a client or a group alone), so the router keeps the interest until the session closes.
+//!   wz retracts it in every mode, as zenoh does.
+//! - A pico filter is opened by any declaration the session already holds whose key matches,
+//!   of either kind: `_z_interest_replay_declare` replays them whatever the filter counts. A
+//!   subscriber therefore opens a querier's filter: a peer's whose key meets the querier's, and a
+//!   client's on the querier's key exactly, a client's interest being aggregate. pico then sends
+//!   a Query nothing can answer and `z_querier_get_matching_status` reports a match. wz opens a
+//!   querier's filter on queryables only, as zenoh does.
 //!
 //! What IS reproduced, and is what a peer's mode changes on the wire: whether it
 //! asks at all (above), and that its subscriber and queryable retractions name
