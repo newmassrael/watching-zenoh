@@ -2049,8 +2049,9 @@ fn sessions_open_past_the_builds_rows_on_the_heap_policy_and_closed_ones_are_rea
 
 /// The router stand-in's link lends its session two slots of the stand-in's whole batch, which a
 /// lend-only session that batches needs. The CONTROL is links of the stand-in's kind as they come,
-/// stated no slots, which lend the slots their session needs (`SESSION_TX_SLOTS`), each as long
-/// as their receive buffer, and none past them while those are out. Not the engine's links: where
+/// stated no slots, whose ring holds the frames their session needs (`SESSION_TX_SLOTS`), each as
+/// long as their receive buffer, and none past them while those are out: a frame is lent as long
+/// as it is asked for, so each is asked for the whole buffer. Not the engine's links: where
 /// the open lends their tables, one bound outside an open has none and is refused.
 #[test]
 fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
@@ -2087,22 +2088,20 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
         .open_acceptor(0)
         .expect("bind a plain end")
         .into_sink();
+    let frame = plain.link_rx_capacity();
     let held = [(); wz_session_core::link::SESSION_TX_SLOTS].map(|()| {
         plain
-            .tx_lend(usize::from(batch), Priority::DEFAULT)
-            .expect("CONTROL: a link given no storage lends its session's slots")
+            .tx_lend(frame, Priority::DEFAULT)
+            .expect("CONTROL: a link given no storage lends its session's frames")
     });
     for lent in &held {
         assert_eq!(
-            lent.len,
-            plain.link_rx_capacity(),
+            lent.len, frame,
             "CONTROL: each as long as its receive buffer"
         );
     }
     assert!(
-        plain
-            .tx_lend(usize::from(batch), Priority::DEFAULT)
-            .is_none(),
+        plain.tx_lend(1, Priority::DEFAULT).is_none(),
         "CONTROL: and none past them while they are out"
     );
     for lent in held {
