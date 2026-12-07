@@ -3695,11 +3695,20 @@ def vs_root() -> pathlib.Path:
 # A line a program's source states its run prints: ` * expect-line: <line>` in its comment, as
 # `scripts/pico-c-program.sh` reads it (crates/wz-capi-pico/examples/c/example_common.h).
 EXPECT_LINE_RE = re.compile(r"^[ \t]*\*[ \t]*expect-line: (.*\S)\s*$", re.M)
+# A file a program's source states it reads, relative to the source's directory (`stated_files`).
+PROGRAM_ARG_RE = re.compile(r"^[ \t]*\*[ \t]*program-arg: (.*\S)\s*$", re.M)
 
 
 def expected_lines(source: str) -> list[str]:
     """The lines a program's source states its run prints, in the order it states them."""
     return EXPECT_LINE_RE.findall(source)
+
+
+def stated_files(src: pathlib.Path) -> list[str]:
+    """The files a program's source states it reads (` * program-arg: <path>`, each relative to the
+    source's directory), as the absolute paths its run is handed, in the order stated: what
+    `scripts/pico-c-program.sh` hands the same program, so it finds its data from any directory."""
+    return [str((src.parent / arg).resolve()) for arg in PROGRAM_ARG_RE.findall(src.read_text(encoding="utf-8"))]
 
 
 def missing_lines(expected: list[str], output: str) -> list[str]:
@@ -3917,7 +3926,7 @@ def run_programs(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: path
         work.mkdir()
         path = [str(package / where / "bin"), *([str(runtime)] if runtime else []), os.environ.get("PATH", "")]
         env = {**os.environ, "PATH": os.pathsep.join(path)}
-        runs = [(src, []) for src in programs]
+        runs = [(src, stated_files(src)) for src in programs]
         # The check program as a program of this package includes wz's header by its name here.
         check = work / CHECK_PROGRAM.name
         copy_named(CHECK_PROGRAM, check, header)
@@ -6317,6 +6326,11 @@ def selftest() -> int:
     expect("the example of a stepped session states its cycles and its samples",
            expected_lines((EXAMPLES_DIR / "periodic_step.c").read_text(encoding="utf-8"))
            == ["example-periodic-step: 25 cycles, 25 samples received"])
+    expect("the example of a config file is handed its sample by an absolute path beside it",
+           stated_files(EXAMPLES_DIR / "config_file.c")
+           == [str((EXAMPLES_DIR / "config_file.json5").resolve())])
+    expect("an example that states no file is handed none",
+           stated_files(EXAMPLES_DIR / "periodic_step.c") == [])
 
     # A pipe read as text without a stated encoding is decoded with the host's code page, which on a
     # Windows runner is not the UTF-8 the tools write: every read of a tool here names its encoding.

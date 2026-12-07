@@ -4211,7 +4211,7 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
 /// snapshot holds it and a document that states it is refused by name. The build's value is
 /// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the
 /// most the process reserves.
-pub static CAPACITY_LIMITS: [&str; 44] = [
+pub static CAPACITY_LIMITS: [&str; 48] = [
     "MATCH_MEMO_FIXED_SLOTS",
     "MATCH_MEMO_KEY_BYTES",
     "HELD_SESSIONS",
@@ -4250,12 +4250,16 @@ pub static CAPACITY_LIMITS: [&str; 44] = [
     "MAX_RAWETH_ENDPOINT_LEN",
     "MAX_GROUP_MEMBERS",
     "MAX_MEMBER_KEYEXPRS",
+    "MAX_GOSSIP_NODES",
+    "MAX_GOSSIP_LOCATORS",
     "MAX_SCOUT_INTERFACES",
     "MAX_PEER_NODES",
     "HANDSHAKE_COOKIE_BYTES",
     "EVENT_RECORD_ARGS",
-    "LOG_RECORDS_HELD",
-    "LOG_MESSAGE_BYTES",
+    "QUIC_SENT_ROWS",
+    "QUIC_RANGE_ROWS",
+    "QUIC_SEND_RING_BYTES",
+    "QUIC_RECEIVE_RING_BYTES",
 ];
 
 /// The capacities of the process pools whose count the config of the process's first open

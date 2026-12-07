@@ -55,8 +55,9 @@ population is DERIVED from `git ls-files`. A finding is
 A slice's rows are cited by their id (`S9 row 88`, `as row 117`), so an id two rows of one
 slice carry names neither: S7, S9 and S12 had grown such pairs as lanes added rows in
 parallel, each taking the next free number of its own base. A finding is an id that two rows
-(table lines `| <id> | ...`) of one slice carry; a new row takes a number past the slice's
-last.
+(table lines `| <id> | ...`) of one slice carry. Numbering is closed (2026-12-07): a new row
+takes a name, lowercase words joined by `-` (`S7 row driven-reader`), which no lane's base
+decides, and `scripts/lib/doc_rows.py` holds the ids and merges the slices by their rows.
 
 ## What this does NOT claim
 
@@ -72,6 +73,9 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import doc_rows  # noqa: E402 -- after the path insert: the one reader of a row's id
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CENSUS_DIR = "docs/zenoh-logic-as-sce-kinds"
@@ -166,7 +170,7 @@ def tracked_crates(root: Path) -> set[str]:
 # ---- file level --------------------------------------------------------------------------
 
 FILE_EXCLUSION_KINDS = ("test", "generated", "scope")
-TABLE_ROW_LINE = re.compile(r"^\|\s*[0-9A-Z][0-9A-Za-z.-]*\s*\|")
+TABLE_ROW_LINE = doc_rows.ROW_ID_LINE
 FILE_PATH = re.compile(r"^crates/([^/]+)/src/(.+\.rs)$")
 DIR_CITE = re.compile(r"crates/([^/`\s]+)/src/((?:[^/`\s:,]+/)*)(?=[`\s,;)]|$)")
 
@@ -222,7 +226,7 @@ def tracked_files(root: Path, crate_rows: list[tuple[str, str, str]]) -> list[st
     return sorted(p for p in run.stdout.split() if p.endswith(".rs"))
 
 
-ROW_ID = re.compile(r"^\|\s*([0-9A-Z][0-9A-Za-z.-]*)\s*\|")
+ROW_ID = doc_rows.ROW_ID_LINE
 
 
 def duplicate_row_ids(slice_text: dict[str, str]) -> list[str]:
@@ -238,7 +242,7 @@ def duplicate_row_ids(slice_text: dict[str, str]) -> list[str]:
             if len(at) > 1:
                 out.append(f"slice {s}: row id {row_id} is carried by {len(at)} rows (lines "
                            f"{', '.join(map(str, at))}); keep it on the row its citations mean and "
-                           f"give the others numbers past the slice's last")
+                           f"give the others names")
     return out
 
 
@@ -488,9 +492,18 @@ def selftest() -> int:
     })
     expect("an id two rows of one slice carry is a finding, named with its lines",
            twice, ["slice S1: row id 2 is carried by 2 rows (lines 4, 8); keep it on the row "
-                   "its citations mean and give the others numbers past the slice's last"])
+                   "its citations mean and give the others names"])
     expect("the same id in two slices is no finding",
            duplicate_row_ids({"S1": "| 7 | a |\n", "S2": "| 7 | b |\n"}), [])
+    # Red if a row added with a name is not read as a row: its citations would cover no file,
+    # and two rows of one name would pass.
+    expect("a named row is a row of its slice",
+           rows_name_file(slice_rows({"S1": "| driven-reader | r | `crates/alpha/src/named.rs:3` |\n"})["S1"],
+                          "alpha", "named.rs"), True)
+    expect("a name two rows of one slice carry is a finding",
+           duplicate_row_ids({"S1": "| one-row | a |\n| one-row | b |\n"}),
+           ["slice S1: row id one-row is carried by 2 rows (lines 1, 2); keep it on the row "
+            "its citations mean and give the others names"])
     print(f"logic-census-coverage selftest: "
           f"{'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0

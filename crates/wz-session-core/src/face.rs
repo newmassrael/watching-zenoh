@@ -102,9 +102,9 @@ impl LinkSnapshot {
     }
 
     /// The link of `row`, `None` for the row of a face alone: what a watcher of snapshots told
-    /// through rows builds a face's links from. What a row does not hold reads as not known (the
-    /// NICs, the name on the peer's certificate, the band and the class the handshake
-    /// negotiated), and a group's locator is the endpoint it was joined by without its metadata
+    /// through rows builds a face's links from. What a row does not hold reads as not known (a
+    /// unicast link's NICs, the name on the peer's certificate, the band and the class the
+    /// handshake negotiated), a group member's link is on no NIC ([`group_member_interfaces`]), and a group's locator is the endpoint it was joined by without its metadata
     /// and config, as the group is labelled where it is joined. Its texts are read from `texts`.
     pub fn of_row<T: RowTexts + ?Sized>(row: &FaceLinkRow, texts: &T) -> Option<Self> {
         if row.links == 0 {
@@ -118,7 +118,7 @@ impl LinkSnapshot {
             src: row.src_text(texts),
             dst: row.dst_text(texts),
             kind: row.kind,
-            interfaces: None,
+            interfaces: group.as_ref().and_then(|_| group_member_interfaces()),
             mtu: row.mtu,
             group,
             cert_common_name: None,
@@ -1156,6 +1156,14 @@ impl FaceLinkRow {
     }
 }
 
+/// The NICs a link to a member of a group is on: none, whatever interface the group was joined
+/// on, as upstream reports a multicast link
+/// (`io/zenoh-link-commons/src/lib.rs` @ `pub fn new_multicast(link: &LinkMulticast) -> Self {`).
+/// A definite answer, so a rule narrowed by `interfaces` is not applied to it blind.
+fn group_member_interfaces() -> Option<Vec<String>> {
+    Some(Vec::new())
+}
+
 /// The locator of the end of a member of the group joined by `endpoint` whose datagrams come
 /// from `at`, written into `out`: a raweth group's member is the `reth/` locator of its MAC
 /// (`raweth_member_text`), any other group's its address on UDP, as upstream records a member's
@@ -1509,7 +1517,7 @@ impl FaceSnapshot {
                 src: String::from(src),
                 dst,
                 kind,
-                interfaces: None,
+                interfaces: group_member_interfaces(),
                 mtu: 0,
                 group: Some(GroupLink {
                     locator: String::from(group),
@@ -1874,8 +1882,16 @@ mod tests {
             assert_eq!((&made.src, &made.dst), (&held.src, &held.dst));
             assert_eq!((made.kind, made.mtu), (held.kind, held.mtu));
             assert_eq!(made.group, held.group);
-            assert_eq!(made.interfaces, None, "the NICs are not in a row");
         }
+        assert_eq!(
+            again.links[0].interfaces, None,
+            "a unicast link's NICs are not in a row"
+        );
+        assert_eq!(
+            again.links[1].interfaces,
+            Some(Vec::new()),
+            "a group member's link is on no NIC"
+        );
     }
 
     /// In a build with the raweth transport the texts of a group's row hold a raw Ethernet
@@ -2372,6 +2388,56 @@ mod tests {
                 locator: String::from(group),
                 endpoint: String::from(endpoint),
             })
+        );
+    }
+
+    /// A group member's link is on no NIC, whatever interface the group was joined on, read off
+    /// the member as off its row, as upstream reports a multicast link
+    /// (`io/zenoh-link-commons/src/lib.rs` @ `pub fn new_multicast(link: &LinkMulticast) -> Self {`).
+    /// CONTROL: a unicast link's row reads its NICs as not known. Turned red by a member's link
+    /// that reads its NICs as not known (`group_member_interfaces` answering `None`), which a
+    /// rule narrowed by `interfaces` would apply to.
+    #[cfg(feature = "session-multicast")]
+    #[test]
+    fn a_group_members_link_is_on_no_nic_as_upstream_reports_one() {
+        use crate::multicast_dispatch::MulticastMember;
+        use crate::multicast_peer_lost::MulticastPeerId;
+        let member = MulticastMember {
+            peer: MulticastPeerId::from_wire(&[0x0a, 0x0b]),
+            whatami: crate::WhatAmI::Peer,
+            locator: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
+        };
+        let group = "udp/239.1.2.3:7447";
+        let endpoint = "udp/239.1.2.3:7447#iface=lo";
+        let face = FaceSnapshot::of_group_member(
+            &member,
+            GroupMemberLink::udp(group, &member, group, endpoint),
+            false,
+        );
+        assert_eq!(face.links[0].interfaces, Some(Vec::new()));
+
+        let endpoints = [endpoint];
+        let row = FaceLinkRow::of_group_peer(
+            &peer_of(&member),
+            EndpointId::new(0),
+            member_link_kind(endpoint),
+            false,
+        );
+        let link = LinkSnapshot::of_row(&row, &Groups(&endpoints)).expect("a member's link");
+        assert_eq!(
+            link.group.map(|group| group.endpoint).as_deref(),
+            Some(endpoint)
+        );
+        assert_eq!(link.interfaces, Some(Vec::new()));
+
+        let unicast = face_of("tcp/127.0.0.1:1", "tcp/127.0.0.1:2");
+        let (row, texts) = FaceLinkRow::of_snapshot(&unicast, 0).expect("the TCP link");
+        assert_eq!(
+            LinkSnapshot::of_row(&row, &texts)
+                .expect("a link")
+                .interfaces,
+            None,
+            "CONTROL: a unicast link's NICs are not in its row"
         );
     }
 }

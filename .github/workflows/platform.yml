@@ -1422,6 +1422,15 @@ jobs:
         shell: bash
         run: bash scripts/pico-c-program.sh crates/wz-capi-pico/examples/c/redial.c "example of a client that dials its lost link again" "$WZ_EXAMPLE_FEATURES"
 
+      # Observed, as every new program of this job starts, until two consecutive hosted runs read
+      # it green on both hosts.
+      - name: example, a session configured from one file (observed)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
+        timeout-minutes: 15
+        continue-on-error: true
+        shell: bash
+        run: bash scripts/pico-c-program.sh crates/wz-capi-pico/examples/c/config_file.c "example of a session configured from one file" "$WZ_EXAMPLE_FEATURES"
+
       # The platform exports the periodic task stands on (its timer, lock, task and event
       # wait), on the Linux row too, which the `capi` job does not run.
       - name: every platform export (gated)

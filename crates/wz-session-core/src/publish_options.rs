@@ -73,8 +73,8 @@ pub struct PublishOptions<'a> {
     pub links: LinkRestriction,
     /// The retry the publish makes when no link had room (policy `publisher-admission-retry`).
     /// `None` (the default, and upstream's behaviour) waits for room on every link as before; a
-    /// retry offers the frame without waiting and, when no link queued it, again to the links
-    /// that had no room (see [`AdmissionRetry`]). An engine with one link per node applies it
+    /// retry offers the frame without waiting and, when some link had no room, again to those
+    /// links alone, each on its own (see [`AdmissionRetry`]). An engine with one link per node applies it
     /// per face; the loopback leg is not a link and has no queue to lack room in.
     #[cfg(feature = "publish-statements")]
     pub admission_retry: Option<AdmissionRetry>,

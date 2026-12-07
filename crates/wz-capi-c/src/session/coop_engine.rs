@@ -96,11 +96,14 @@ mod posix_host {
     pub(super) type SockStream = wz_runtime_posix::sock_stream::PosixSockStream;
 
     /// Links bound on every IPv4 interface of the host, counted as the engine's sessions count the
-    /// parts of a link, and joining the session's groups under `policy` where the build joins
-    /// them; a dial to an IPv6 locator binds the unspecified IPv6 address, so both families are
-    /// reached.
-    pub(super) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Joined {
-        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial())
+    /// parts of a link, each `tcp/` socket given `layer` where its endpoint states no buffer, and
+    /// joining the session's groups under `policy` where the build joins them; a dial to an IPv6
+    /// locator binds the unspecified IPv6 address, so both families are reached.
+    pub(super) fn links(
+        policy: &wz_session_core::policy::SessionPolicy,
+        layer: wz_session_core::locator_grammar::StreamBuffers,
+    ) -> Joined {
+        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(layer))
             .counted_by::<wz_capi_coop::LinkCount>();
         #[cfg(feature = "multicast-transport")]
         let counted = counted
@@ -110,8 +113,9 @@ mod posix_host {
         counted
     }
 
-    pub(super) fn tcp_dial() -> TcpDial {
-        wz_runtime_posix::stream::PosixTcpDial
+    /// The host's `tcp/` dial, each socket given `layer` where its endpoint states no buffer.
+    pub(super) fn tcp_dial(layer: wz_session_core::locator_grammar::StreamBuffers) -> TcpDial {
+        wz_runtime_posix::stream::PosixTcpDial::of_layer(layer)
     }
 
     /// `links`, and links over the host's Unix-domain stream sockets beside them, each listener
@@ -216,11 +220,14 @@ mod windows_host {
     pub(super) type Joined = Counted;
 
     /// Links bound on every IPv4 interface of the host, counted as the engine's sessions count the
-    /// parts of a link, and joining the session's groups under `policy` where the build joins
-    /// them; a dial to an IPv6 locator binds the unspecified IPv6 address, so both families are
-    /// reached.
-    pub(super) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Joined {
-        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial())
+    /// parts of a link, each `tcp/` socket given `layer` where its endpoint states no buffer, and
+    /// joining the session's groups under `policy` where the build joins them; a dial to an IPv6
+    /// locator binds the unspecified IPv6 address, so both families are reached.
+    pub(super) fn links(
+        policy: &wz_session_core::policy::SessionPolicy,
+        layer: wz_session_core::locator_grammar::StreamBuffers,
+    ) -> Joined {
+        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(layer))
             .counted_by::<wz_capi_coop::LinkCount>();
         #[cfg(feature = "multicast-transport")]
         let counted = counted
@@ -230,8 +237,9 @@ mod windows_host {
         counted
     }
 
-    pub(super) fn tcp_dial() -> TcpDial {
-        wz_runtime_posix::windows::stream::WindowsTcpDial
+    /// The host's `tcp/` dial, each socket given `layer` where its endpoint states no buffer.
+    pub(super) fn tcp_dial(layer: wz_session_core::locator_grammar::StreamBuffers) -> TcpDial {
+        wz_runtime_posix::windows::stream::WindowsTcpDial::of_layer(layer)
     }
 
     /// The links `S` with WebSocket links over Winsock's TCP beside them, which `ws/` locators
@@ -1260,6 +1268,9 @@ fn open_planned(
     };
     #[cfg(feature = "peer")]
     let scouting = scouted::ScoutedPlan::of(&plan);
+    // The socket buffers the document states for each stream kind, which the `tcp/` dial and the
+    // dial under the `tls/` channel are made of below.
+    let link_socket_buffers = plan.link_socket_buffers;
     let PlannedOpen {
         config,
         policy,
@@ -1314,7 +1325,7 @@ fn open_planned(
     let opened_policy = policy;
     #[cfg(feature = "peer")]
     let scouting_policy = policy;
-    let links = host::links(&policy);
+    let links = host::links(&policy, link_socket_buffers.tcp());
     // The `tls/` links' secure channel over the host's streams, for the dial and the listen. A
     // material that cannot make one (a key that is not a key, roots that hold no certificate)
     // refuses the open as material that cannot be read does, and never degrades to a session
@@ -1323,7 +1334,7 @@ fn open_planned(
     #[cfg(feature = "transport_tls")]
     let links = links.with_tls(
         wz_capi_coop::tls::HostTls::from_config(
-            host::tcp_dial(),
+            host::tcp_dial(link_socket_buffers.tls()),
             &tls,
             config.timeouts.accepting_inactivity_ms,
             &clock,
@@ -1452,6 +1463,9 @@ mod tests {
     // is a peer's.
     #[cfg(feature = "peer")]
     mod blocked_callback;
+    // A second link to a node the session holds, against the one transport zenoh-c holds to it.
+    #[cfg(all(feature = "link-admission", not(feature = "zenoh-c-no-unstable-api")))]
+    mod one_transport;
 
     use wz_open_plan::open_plan::EngineBuild;
 
@@ -3575,6 +3589,55 @@ mod tests {
                 (&mut client as *mut z_owned_session_t).cast::<crate::abi::z_moved_session_t>(),
             );
         }
+    }
+
+    /// A peer's listener socket is given the buffers the config states for `tcp/` links, and an
+    /// endpoint's own `#config` is laid over them key by key, each read back from the kernel
+    /// against a socket asked for the same sizes; a peer that states none keeps the kernel's own
+    /// (the CONTROL). Turned red by the host's dial made without the plan's layer (`tcp_dial`
+    /// handed `StreamBuffers::NONE` in `open_planned`).
+    #[cfg(all(feature = "peer", target_os = "linux"))]
+    #[test]
+    fn a_peers_listener_takes_the_configs_buffers_under_its_endpoints() {
+        use wz_host_test_support::socket_buffers::{asked, of_listener};
+
+        let listened = |endpoint: &str, stated: &[(&str, String)]| {
+            let port = wz_host_test_support::free_port();
+            let mut entries = vec![
+                ("mode", "\"peer\"".to_owned()),
+                (
+                    "listen/endpoints",
+                    format!("[\"tcp/127.0.0.1:{port}{endpoint}\"]"),
+                ),
+            ];
+            entries.extend(stated.iter().cloned());
+            // SAFETY: the session is a local of the test's, dropped by move.
+            unsafe {
+                let (code, mut peer) = open_stating(&entries);
+                assert_eq!(code, Z_OK, "the peer listens");
+                let buffers = of_listener(port);
+                z_session_drop(
+                    (&mut peer as *mut z_owned_session_t).cast::<crate::abi::z_moved_session_t>(),
+                );
+                buffers
+            }
+        };
+        let stated = asked(8192, 16384);
+        assert_ne!(
+            listened("", &[]).receive,
+            stated.receive,
+            "CONTROL: the kernel's own buffer differs"
+        );
+        let config = [
+            ("transport/link/tcp/so_sndbuf", "8192".to_owned()),
+            ("transport/link/tcp/so_rcvbuf", "16384".to_owned()),
+        ];
+        assert_eq!(listened("", &config), stated);
+        assert_eq!(
+            listened("#so_rcvbuf=32768", &config),
+            asked(8192, 32768),
+            "the endpoint's own over the config's"
+        );
     }
 
     /// A socket path of this test process alone, short enough for every row's locator.
@@ -8003,11 +8066,13 @@ mod tests {
 
     /// The switch doors' statements on this engine, on sessions whose document turns their
     /// policies on: a put limited to the client's dialled link (slot 0) reaches the peer and one
-    /// limited to a slot the client has no link at reaches nobody; a put stating a retry is sent;
-    /// the all-or-none form, which this engine does not carry yet, is refused by name
-    /// (`Z_EUNAVAILABLE`) and sends nothing; a get addressed to the peer is answered by it and one
-    /// addressed to a node no face reaches ends with no reply. Turned red by an engine that drops
-    /// a stated set, a retry or a target, or that sends an all-or-none publish it cannot carry.
+    /// limited to a slot the client has no link at reaches nobody; a put stating a retry, and one
+    /// stating the all-or-none form, are each sent once where the form of the build carries them
+    /// out (`wz_capi_coop::CARRIES_ADMISSION_RETRY`, `wz_capi_coop::CARRIES_ATOMIC_TX`, asserted
+    /// against the form's features) and refused by name (`Z_EUNAVAILABLE`), sending nothing,
+    /// where it does not; a get addressed to the peer is answered by it and one addressed
+    /// to a node no face reaches ends with no reply. Turned red by an engine that drops a stated
+    /// set, a retry, a target or an all-or-none publish it carries, or that sends one it cannot.
     #[cfg(all(feature = "peer", feature = "switch-doors"))]
     #[test]
     fn the_switch_doors_statements_are_carried_where_their_policies_are_on() {
@@ -8021,6 +8086,23 @@ mod tests {
             wz_capi_c_put_ext, wz_capi_c_query_ext_default, wz_capi_c_query_ext_t,
         };
         use std::sync::atomic::Ordering::SeqCst;
+
+        // The branch the all-or-none and retry legs below take is the form's: the engine carries
+        // both out on a build that listens (`peer`), on each face's own send place where the
+        // face's locks are made, a build that joins a peer's second link to its face
+        // (`transport_multilink` without `router-node`) among them, and under the session's one
+        // lock where they are not.
+        let carried = cfg!(feature = "peer");
+        assert_eq!(
+            wz_capi_coop::CARRIES_ATOMIC_TX,
+            carried,
+            "whether this form carries the all-or-none form out"
+        );
+        assert_eq!(
+            wz_capi_coop::CARRIES_ADMISSION_RETRY,
+            carried,
+            "whether this form carries a stated retry out"
+        );
 
         static ANSWERS: usize = 5;
         let policies = r#"{ policies: { "entity-link-restriction": "on",
@@ -8081,11 +8163,13 @@ mod tests {
             let before = heard.samples.load(SeqCst);
             for _ in 0..3 {
                 assert_eq!(put_stating(&no_link), Z_OK);
-                assert_eq!(
-                    put_stating(&atomic),
-                    crate::result::Z_EUNAVAILABLE,
-                    "the all-or-none form is refused by name"
-                );
+                if !carried {
+                    assert_eq!(
+                        put_stating(&atomic),
+                        crate::result::Z_EUNAVAILABLE,
+                        "a build that cannot carry the all-or-none form refuses it by name"
+                    );
+                }
             }
             settle();
             assert_eq!(
@@ -8093,21 +8177,55 @@ mod tests {
                 before,
                 "neither a put on no link nor a refused all-or-none one was heard"
             );
+            let before = if carried {
+                assert_eq!(
+                    put_stating(&atomic),
+                    Z_OK,
+                    "a build that carries the all-or-none form sends it"
+                );
+                let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while heard.samples.load(SeqCst) == before && std::time::Instant::now() < stall {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                settle();
+                assert_eq!(
+                    heard.samples.load(SeqCst),
+                    before + 1,
+                    "the all-or-none put reached the client's one face once"
+                );
+                before + 1
+            } else {
+                before
+            };
             let retried = wz_capi_c_publish_ext_t {
                 attempts: 2,
                 delay_ms: 10,
                 ..stated
             };
-            assert_eq!(put_stating(&retried), Z_OK);
             let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            while heard.samples.load(SeqCst) == before && std::time::Instant::now() < stall {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+            if carried {
+                assert_eq!(put_stating(&retried), Z_OK);
+                while heard.samples.load(SeqCst) == before && std::time::Instant::now() < stall {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert_eq!(
+                    heard.samples.load(SeqCst),
+                    before + 1,
+                    "the retried put was heard"
+                );
+            } else {
+                assert_eq!(
+                    put_stating(&retried),
+                    crate::result::Z_EUNAVAILABLE,
+                    "a build that cannot carry a retry out refuses it by name"
+                );
+                settle();
+                assert_eq!(
+                    heard.samples.load(SeqCst),
+                    before,
+                    "a refused retried put was not heard"
+                );
             }
-            assert_eq!(
-                heard.samples.load(SeqCst),
-                before + 1,
-                "the retried put was heard"
-            );
 
             let mut queryable = answer_on(&peer, ke, &ANSWERS);
             let ask = |target: crate::zid::z_id_t, answered: &Answered| {

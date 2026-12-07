@@ -206,7 +206,7 @@ fn with_the_policy_off_a_filter_and_a_listener_count_none_of_the_sessions_own_qu
                 suffix: Some("demo/lq/x"),
                 aggregate: false,
             }),
-            true,
+            Locality::Any,
             None,
         )
         .expect("a session with ids left declares")
@@ -511,7 +511,11 @@ fn a_filter_and_a_listener_count_the_sessions_own_queryables_when_asked() {
                     suffix: Some("demo/lq/x"),
                     aggregate: false,
                 }),
-                count_local,
+                if count_local {
+                    Locality::Any
+                } else {
+                    Locality::Remote
+                },
                 None,
             )
             .expect("a session with ids left declares")

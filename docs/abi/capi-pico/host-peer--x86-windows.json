@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 28,
+ "revision": 29,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -2201,6 +2201,7 @@
   "zext_pfn_closure_transfer_move_t": "typedef zext_pfn_closure_transfer_move_t = zext_moved_closure_transfer_t * (*)(zext_owned_closure_transfer_t *)",
   "zext_pfn_closure_transfer_t": "typedef zext_pfn_closure_transfer_t = z_result_t (*)(zext_owned_closure_transfer_t *, zext_closure_transfer_callback_t, z_closure_drop_callback_t, void *)",
   "zext_pfn_config_apply_document_t": "typedef zext_pfn_config_apply_document_t = z_result_t (*)(z_loaned_config_t *, const char *)",
+  "zext_pfn_config_apply_file_t": "typedef zext_pfn_config_apply_file_t = z_result_t (*)(z_loaned_config_t *, const char *)",
   "zext_pfn_config_get_device_requires_t": "typedef zext_pfn_config_get_device_requires_t = z_result_t (*)(const z_loaned_config_t *, z_owned_string_t *)",
   "zext_pfn_config_set_drive_t": "typedef zext_pfn_config_set_drive_t = z_result_t (*)(z_loaned_config_t *, zext_drive_t)",
   "zext_pfn_config_set_entity_links_t": "typedef zext_pfn_config_set_entity_links_t = z_result_t (*)(z_loaned_config_t *, const zext_entity_links_row_t *, size_t)",
@@ -2612,7 +2613,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 28",
+  "ZEXT_ABI_REVISION": "= 29",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text __cdecl",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2731,6 +2732,7 @@
   "ZEXT_CLOCK_HOLDOVER_EXPIRED": "= 2",
   "ZEXT_CLOCK_SYNC_ACQUIRED": "= 0",
   "ZEXT_CLOCK_SYNC_LOST": "= 1",
+  "ZEXT_CONFIG_FILE_MOST_BYTES": "= 1048576",
   "ZEXT_CONFIG_LIMITS_KEY": "= 192",
   "ZEXT_DECLARATION_DECLARED": "= 0",
   "ZEXT_DECLARATION_LOST": "= 3",

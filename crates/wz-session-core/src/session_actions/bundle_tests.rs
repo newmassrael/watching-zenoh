@@ -2192,6 +2192,87 @@ mod egress_gate {
         assert_eq!(written(&link), before, "a second message is refused");
     }
 
+    /// A Push its sender asks the link's room for is judged as the gate answers it, asked as the
+    /// sender names: kept where the gate admits it, `None` where it refuses it, and a Push offered
+    /// again (`EgressAsk::Qos`) not asked whether it leaves. The CONTROL is the same Push on the
+    /// link before it has a gate, kept and asked nothing. Turned red by a judgement that asks the
+    /// gate whole whatever its caller names, or that keeps a Push the gate refused
+    /// (`SessionLinkActions::egress_judged_for_room`).
+    #[test]
+    fn a_push_judged_for_its_room_is_what_the_gate_leaves_of_it() {
+        let (actions, _link) = established_bundle();
+        let owned = || {
+            NetworkMessage::Push(Box::new(
+                crate::push_build::build_push_literal("lab/a", b"value").expect("a push"),
+            ))
+        };
+        let judged = |ask: EgressAsk| {
+            actions
+                .egress_judged_for_room(owned(), true, true, Priority::DEFAULT, ask)
+                .map(|kept| kept.map(|(_, express, priority)| (express, priority)))
+        };
+        let kept = Ok(Some((true, Priority::DEFAULT)));
+        assert_eq!(judged(EgressAsk::Admission), kept, "CONTROL: no gate");
+
+        let asked_whole = Arc::new(AtomicUsize::new(0));
+        actions.set_egress_gate(Some(one_message(&asked_whole)));
+        assert_eq!(judged(EgressAsk::Admission), kept, "the first message");
+        assert_eq!(judged(EgressAsk::Qos), kept, "offered again");
+        assert_eq!(asked_whole.load(Ordering::SeqCst), 1, "asked whole once");
+        assert_eq!(
+            judged(EgressAsk::Admission),
+            Ok(None),
+            "a second message is refused"
+        );
+    }
+
+    /// A Push judged for its room and sent under the room it then takes
+    /// (`SessionLinkActions::send_network_message_reserved_chain`) is written, and the gate is
+    /// asked of it once, as a Push of its literal, by the judgement and never by the send. The
+    /// CONTROL is the judgement, which writes nothing. Turned red by a reserved send that asks the
+    /// gate again, or by a judgement that hands the gate another kind or key.
+    #[test]
+    fn a_push_sent_under_the_room_of_its_judgement_asks_the_gate_nothing_more() {
+        let (actions, link) = established_bundle();
+        let asked = Asked::default();
+        actions.set_egress_gate(Some(gate(&asked)));
+        let push = crate::push_build::build_push_literal("lab/open/a", b"value").expect("a push");
+        let (msg, express, priority) = actions
+            .egress_judged_for_room(
+                NetworkMessage::Push(Box::new(push)),
+                true,
+                true,
+                Priority::DEFAULT,
+                EgressAsk::Admission,
+            )
+            .expect("a publication's judgement tells its sender nothing")
+            .expect("the gate admits it");
+        assert_eq!(
+            asked_of(&asked),
+            [(
+                JudgedKind::Push(DataArm::Put),
+                Some(String::from("lab/open/a"))
+            )],
+            "asked once, as a Push of its literal"
+        );
+        assert_eq!(written(&link), 0, "CONTROL: a judgement writes nothing");
+        assert_eq!(
+            actions.send_network_message_reserved_chain(
+                msg,
+                true,
+                express,
+                priority,
+                crate::link::RoomPermit::trivial()
+            ),
+            Ok(())
+        );
+        assert_ne!(written(&link), 0, "the Push is written under its room");
+        assert!(
+            asked_of(&asked).is_empty(),
+            "the reserved send asks the gate nothing"
+        );
+    }
+
     /// A gate that gives what it admits a QoS of its own (`EgressVerdict::AdmitWith`) has each
     /// send write the message as the same send of a message that carried that QoS would.
     #[cfg(wz_egress_qos)]
@@ -2341,6 +2422,73 @@ mod egress_gate {
                     "CONTROL {name}: one admitted as it is is written otherwise"
                 );
             }
+        }
+
+        /// A put judged for its room (`egress_judged_for_room`) and sent under room taken for
+        /// what the judgement handed back.
+        fn judged_put(actions: &Actions, qos: Option<QosLevel>) {
+            let send = sent_as(qos);
+            let (msg, express, priority) = actions
+                .egress_judged_for_room(
+                    owned(qos),
+                    true,
+                    send.express,
+                    send.priority,
+                    EgressAsk::Admission,
+                )
+                .expect("a publication's judgement tells its sender nothing")
+                .expect("the gate admits it");
+            assert_eq!(
+                actions.send_network_message_reserved_chain(
+                    msg,
+                    true,
+                    express,
+                    priority,
+                    crate::link::RoomPermit::trivial()
+                ),
+                Ok(())
+            );
+        }
+
+        /// A message judged for its room under a gate that gives it `GIVEN` is handed back with
+        /// that QoS's flag and band, and the send under its room writes the frames the same send
+        /// of a message carrying `GIVEN` writes under no gate. The CONTROL is the judgement of a
+        /// gate that admits it as it is, written otherwise. Turned red by a judgement that hands
+        /// the message back with the QoS, the flag or the band it came with.
+        #[test]
+        fn a_message_judged_for_its_room_carries_the_qos_the_gate_gives() {
+            let (actions, _link) = established_bundle();
+            actions.set_egress_gate(Some(Box::new(
+                |_: &JudgedFacts<'_>, _: &Actions, _: EgressAsk| EgressVerdict::AdmitWith(GIVEN),
+            )));
+            let (_, express, priority) = actions
+                .egress_judged_for_room(
+                    owned(None),
+                    true,
+                    false,
+                    Priority::DEFAULT,
+                    EgressAsk::Admission,
+                )
+                .expect("a publication's judgement tells its sender nothing")
+                .expect("the gate admits it");
+            assert_eq!(
+                (express, priority),
+                (GIVEN.is_express(), GIVEN.priority()),
+                "the flag and the band of the QoS the gate gives"
+            );
+
+            let given = frames(Some(EgressVerdict::AdmitWith(GIVEN)), judged_put, None);
+            assert!(!given.is_empty(), "the message is written");
+            assert_eq!(
+                given,
+                frames(None, judged_put, Some(GIVEN)),
+                "as one that carried the QoS"
+            );
+            assert_ne!(
+                given,
+                frames(Some(EgressVerdict::Admit), judged_put, None),
+                "CONTROL: one admitted as it is is written otherwise"
+            );
         }
     }
 }
@@ -8791,6 +8939,125 @@ mod room_ask {
                     "the expiry closes the transport"
                 );
             }
+        }
+    }
+
+    /// A put that may be dropped, long enough to be a chain, on a session that tries, names its
+    /// sender and drops nothing for room (`set_drops_for_room(false)`), is sent as a blocking one:
+    /// the fragment past its first that finds no room has the chain kept for that sender and the
+    /// put refused for want of room with nothing closed, and the same put once there is room goes
+    /// on with the chain at the number the first fragment left it. The CONTROL is the same on a
+    /// session that drops for room, as one starts, whose chain is not kept: the put made again
+    /// once there is room sends it from its first fragment. Turned red by a dispatch that reads
+    /// the message's own droppability past the session's word, which cuts the chain, or drops it
+    /// and answers it sent.
+    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[test]
+    fn a_droppable_chain_of_a_session_that_drops_nothing_is_kept_for_its_sender() {
+        let droppable = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Drop,
+            false,
+        );
+        for drops in [false, true] {
+            let link = RoomLink::first_only(false);
+            let actions = session(&link);
+            actions.set_room_ask(RoomAsk::Tries);
+            actions.set_chain_sender(7);
+            assert!(
+                actions.set_drops_for_room(drops),
+                "a session drops for room"
+            );
+            let (budget, _) = actions
+                .negotiated_tx_limits_for(Reliability::Reliable)
+                .expect("the limits are settled at establishment");
+            let payload = alloc::vec![0x5a; budget + 16];
+            let first = actions.send_plain_put_qos(key(), &payload, Some(droppable), SEND);
+            if !drops {
+                assert_eq!(
+                    first,
+                    Some(Err(SendWireError::NoRoom)),
+                    "kept: the probe's want of room"
+                );
+                assert!(actions.take_room_refused(), "the put is its sender's again");
+                assert_eq!(link.sent().len(), 1, "the first fragment alone");
+                assert!(!actions.congestion_close_ordered(), "nothing closed");
+            }
+            let before = link.sent().len();
+            link.free();
+            assert_eq!(
+                actions.send_plain_put_qos(key(), &payload, Some(droppable), SEND),
+                Some(Ok(()))
+            );
+            let sent = link.sent();
+            if drops {
+                assert_eq!(
+                    sent.len(),
+                    before + 2,
+                    "CONTROL: a session that drops for room keeps no chain, and the put made \
+                     again is a chain of its own"
+                );
+            } else {
+                assert_eq!(
+                    sent.len(),
+                    2,
+                    "the rest of the chain, not a chain begun again"
+                );
+                // The second byte of a fragment is its SN while it is below 128.
+                assert_eq!(sent[1][1], 1, "at the number the first fragment left it");
+                assert!(!actions.congestion_close_ordered(), "nothing closed");
+            }
+        }
+    }
+
+    /// A put long enough to be a chain, on a session that tries, names its sender and drops
+    /// nothing for room, whose link has no room for its first fragment, is refused for want of
+    /// room with nothing of it sent and nothing kept, BLOCK and DROP alike: zenoh-pico refuses a
+    /// message before its first fragment and never after it
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_Z_INFO("Dropping zenoh message because of congestion control");`).
+    /// The same put once there is room is a chain from its first fragment, at the first number.
+    /// The chain begun and cut past its first fragment is the case above. Turned red by a refused
+    /// chain that left a fragment, or one that took a number it did not send.
+    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[test]
+    fn a_chain_with_no_room_for_its_first_fragment_is_refused_whole() {
+        for congestion in [
+            crate::qos::CongestionControl::Block,
+            crate::qos::CongestionControl::Drop,
+        ] {
+            let qos = crate::sample::QosLevel::from_parts(Priority::DEFAULT, congestion, false);
+            let link = RoomLink::new(false);
+            let actions = session(&link);
+            actions.set_room_ask(RoomAsk::Tries);
+            actions.set_chain_sender(7);
+            actions.set_drops_for_room(false);
+            let (budget, _) = actions
+                .negotiated_tx_limits_for(Reliability::Reliable)
+                .expect("the limits are settled at establishment");
+            let payload = alloc::vec![0x5a; budget + 16];
+            assert_eq!(
+                actions.send_plain_put_qos(key(), &payload, Some(qos), SEND),
+                Some(Err(SendWireError::NoRoom)),
+                "refused for want of room ({congestion:?})"
+            );
+            assert!(actions.take_room_refused(), "the put is its sender's again");
+            assert!(
+                link.sent().is_empty(),
+                "nothing of it sent ({congestion:?})"
+            );
+            assert!(!actions.congestion_close_ordered(), "nothing closed");
+            link.free();
+            assert_eq!(
+                actions.send_plain_put_qos(key(), &payload, Some(qos), SEND),
+                Some(Ok(()))
+            );
+            let sent = link.sent();
+            assert_eq!(sent.len(), 2, "the whole chain ({congestion:?})");
+            // The second byte of a fragment is its SN while it is below 128.
+            assert_eq!(
+                sent[0][1], 0,
+                "from the first number: none was taken before"
+            );
         }
     }
 
