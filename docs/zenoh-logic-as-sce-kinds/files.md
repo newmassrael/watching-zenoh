@@ -203,6 +203,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/filter_scope.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/get.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/gossip.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/gossip/grown.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/gossip/held.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/group.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/hold.rs` | S7 | |

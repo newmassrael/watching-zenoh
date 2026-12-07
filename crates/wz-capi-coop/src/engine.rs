@@ -22388,9 +22388,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(crate::scout_answer::ScoutAnswer::counts)
     }
 
-    /// What the bounds of the session's gossip refused so far, each a count of its own
-    /// (`wz_gossip_rows`): `None` for a session that does not gossip, or one that is closed.
-    #[cfg(wz_gossip_rows)]
+    /// What the bounds of the session's gossip refused so far, each a count of its own: `None`
+    /// for a session that does not gossip, or one that is closed.
+    #[cfg(feature = "gossip")]
     pub fn gossip_counts(&self) -> Option<wz_router_core::gossip::rows::GossipCounts> {
         let core = self.live()?;
         core.0
