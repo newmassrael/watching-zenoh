@@ -8647,6 +8647,20 @@ impl PolicyValue for TlsMaterialAtLink {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-tls-material-at-link"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-tls-material-at-link"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-tls-material-at-link"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -8696,6 +8710,17 @@ impl TlsMaterialAtLink {
         } else {
             Self::DEFAULT
         }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 
@@ -8791,6 +8816,13 @@ impl PolicyValue for TlsEmptyRootsRefused {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-tls-empty-roots-refused"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-pico")
+            && cfg!(feature = "carries-tls-empty-roots-refused"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -8839,6 +8871,16 @@ impl TlsEmptyRootsRefused {
         } else {
             Self::DEFAULT
         }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 

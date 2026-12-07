@@ -1775,8 +1775,9 @@ help = "The quic/ link, dial and accept, with the certificate material of transp
 # names, as the session's policies of the same names decide: when the files are read, and whether
 # a dial refuses roots that hold no certificate. Neither has code of its own: a TLS link provides
 # both, so a build with no such link carries neither policy and the zenoh-pico default build has
-# none of their rows. Off by default, on in zenoh's and zenoh-c's default builds, whose tls/ and
-# quic/ links are on.
+# none of their rows. Off by default, as a capability a provider brings is: a build has them where
+# its tls/ or quic/ link is, so a zenoh-c ABI build that names nothing has both, as zenoh's and
+# zenoh-c's default builds do, and a pico ABI build that names nothing has neither.
 [[capability]]
 id = "tls-material-at-link"
 kconfig = "WZ_CAP_TLS_MATERIAL_AT_LINK"

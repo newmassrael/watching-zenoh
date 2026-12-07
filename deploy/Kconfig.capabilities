@@ -473,6 +473,8 @@ config WZ_CAP_TLS_MBEDTLS
 config WZ_CAP_TRANSPORT_TLS
 	bool "transport_tls"
 	default n
+	select WZ_CAP_TLS_MATERIAL_AT_LINK
+	select WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
 	help
 	  The tls/ link, dial and accept, with the certificate material of transport/link/tls.
 	  Exported by: c.
@@ -480,6 +482,8 @@ config WZ_CAP_TRANSPORT_TLS
 config WZ_CAP_TRANSPORT_QUIC
 	bool "transport_quic"
 	default n
+	select WZ_CAP_TLS_MATERIAL_AT_LINK
+	select WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
 	help
 	  The quic/ link, dial and accept, with the certificate material of transport/link/tls.
 	  Exported by: c.
