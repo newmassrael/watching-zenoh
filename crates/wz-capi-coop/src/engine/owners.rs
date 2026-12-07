@@ -745,7 +745,7 @@ impl OwnerPool {
                 }
                 entries.retain(|entry| !entry.over && !entry.mine.faces.is_empty());
             }
-            if self.take_stuck(me, &mut seen) {
+            if self.take_stuck(me, &mut seen, wz_host_sync::monotonic_ns()) {
                 continue;
             }
             // An owner holding faces waits for them alone, so a stuck turn costs its waits
@@ -900,13 +900,12 @@ impl OwnerPool {
     }
 
     /// Take the faces of every owner stuck in a turn by what the owner `me` has seen of it
-    /// (`seen`, [`Seen::look`]) or marked blocked (`Self::block_here`), each one whose read
-    /// slot is free: into the set of the owner `me`
+    /// (`seen`, [`Seen::look`]) at `now_ns` on the host's monotonic clock, or marked blocked
+    /// (`Self::block_here`), each one whose read slot is free: into the set of the owner `me`
     /// and out of the stuck one's. Whether one was taken.
-    fn take_stuck(&'static self, me: usize, seen: &mut [Seen; MOST_OWNERS]) -> bool {
+    fn take_stuck(&'static self, me: usize, seen: &mut [Seen; MOST_OWNERS], now_ns: u64) -> bool {
         let mut stuck = [false; MOST_OWNERS];
         let mut any = false;
-        let now_ns = wz_host_sync::monotonic_ns();
         for (member, (seen, turns)) in seen.iter_mut().zip(&self.turns).enumerate() {
             if seen.look(turns.load(Ordering::Acquire), now_ns, self.blocked(member))
                 && member != me
@@ -1633,6 +1632,59 @@ mod tests {
         );
         assert!(other.threads().len() > 1, "turned on another thread");
         stop_all(pool, &[&blocking, &other]);
+    }
+
+    /// An owner marked blocked has its faces taken by the first look of another owner at its turn,
+    /// at a time the clock has not judged the turn stuck: the mark, not the bound, takes them. The
+    /// pool's two owners are made by hand with no thread, the first in a turn holding a face of
+    /// another session, and the look is made at instants the test names, with no clock read.
+    /// CONTROL: unmarked, the same turn first seen is not stuck and its face stays. Turned red by a
+    /// look at the turns that does not read the mark (`OwnerPool::take_stuck`, `Seen::look`).
+    #[test]
+    fn a_marked_owners_faces_are_taken_before_the_clock_judges_its_turn() {
+        use super::{Face, Registered};
+
+        let pool = pool(2);
+        let other = Fake::new();
+        for member in 0..2 {
+            let set: Box<dyn ReadySet> = Box::new(FakeSet::default());
+            pool.sets[member].store(Box::into_raw(Box::new(set)), Ordering::Release);
+            pool.live[member].store(true, Ordering::Release);
+        }
+        pool.turns[0].store(1, Ordering::Release);
+        {
+            let mut state = pool.state.get().lock();
+            state.register.push(Some(Registered {
+                session: other.at(),
+                run: RUN,
+                reach: other.clone(),
+                faces: 1,
+            }));
+            state.slots[0].faces.push(Face {
+                place: 0,
+                run: RUN,
+                at: 0,
+                on: WaitOn::Socket(0),
+            });
+        }
+        other.owners.give(0, 0, RUN);
+        let mut seen = [Seen::default(); MOST_OWNERS];
+        assert!(
+            !pool.take_stuck(1, &mut seen, 1_000),
+            "CONTROL: an unmarked turn first seen is not stuck"
+        );
+        assert_eq!(other.owners.owner_of(0), Some(0), "CONTROL: its face stays");
+        pool.blocked[0].store(true, Ordering::Release);
+        assert!(
+            pool.take_stuck(1, &mut seen, 1_000 + STUCK_NS / 4),
+            "a marked turn's face is taken within the clock's bound"
+        );
+        assert_eq!(other.owners.owner_of(0), Some(1), "the face moved");
+        assert_eq!(
+            pool.state.get().lock().slots[1].faces.len(),
+            1,
+            "the taker's share holds it"
+        );
     }
 
     /// A wait an owner counted for a session's faces ends once they left it for another owner,
