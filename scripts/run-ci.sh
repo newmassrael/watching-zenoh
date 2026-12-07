@@ -11730,6 +11730,26 @@ layer_c1pw_pico_windows_release_check() {
     _runci_lane_did C1pw 1 "check of each release profile's library for x64 Windows, its debug and release builds"
 }
 
+# ─── Layer C1pd — each release profile's DLL, linked on Linux and read ─────
+#
+# A Windows package refuses a DLL that carries a name of the core, a path of its build or an
+# internal name among its strings, or that imports Visual Studio's C runtime; the strings are the
+# compiled program's (a module name a log record carries, say), which no check of the source text
+# sees. The DLL is linked by the toolchain's own linker with no library of Visual Studio
+# (crates/.cargo/capi-nostd.toml), so this host links it too: `--dll-check-release` links each
+# profile a release ships for x64, its debug and its release build, as the packager links them,
+# and reads each DLL and import library as the packager reads them. Mbed TLS and its C side, which
+# no C compiler of this host builds for Windows, are stood in for, so what is read is the DLL less
+# their objects; the Windows package job reads the whole.
+layer_c1pd_pico_windows_release_dll() {
+    bash scripts/provision-kconfiglib.sh || return 1
+    python3 scripts/lib/pico_windows_package.py --dll-check-release || {
+        echo "  C1pd FAIL: a release profile's DLL holds what a package's DLL must not, or did not link" >&2
+        return 1
+    }
+    _runci_lane_did C1pd 1 "link of each release profile's DLL for x64 Windows, its debug and release builds, each read as the packager reads it"
+}
+
 # ─── Layer C1x — routing-routes: the route cache the forwarders compute through ─
 #
 # The routes a routing node computes and keeps (`route_cache`): a route per (source, keyexpr),
@@ -31169,6 +31189,7 @@ run_layer C1bl layer_c1bl_cargo_test_router_failfast || overall=1
 run_layer C1bm layer_c1bm_cargo_test_pico_failfast || overall=1
 run_layer C1pc layer_c1pc_capi_pico_engines || overall=1
 run_layer C1pw layer_c1pw_pico_windows_release_check || overall=1
+run_layer C1pd layer_c1pd_pico_windows_release_dll || overall=1
 run_layer C1x layer_c1x_cargo_test_routing_routes || overall=1
 run_layer C1y layer_c1y_cargo_test_routing_peer || overall=1
 run_layer C1z layer_c1z_cargo_test_storage_driver || overall=1
