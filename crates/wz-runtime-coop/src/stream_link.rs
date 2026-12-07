@@ -2547,6 +2547,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             self.seal(bytes, at, end)
         });
         if sealed.is_none() {
+            // The reservation let go may have led the ring: what was published behind it leads now.
+            self.write_owed(&tx);
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
         }
         self.write_owed(&tx);
@@ -2559,7 +2561,11 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn tx_slot_abort(&self, slot: TxSlot) {
-        self.tx.hold().region().abort(slot);
+        let tx = self.tx.hold();
+        tx.region().abort(slot);
+        // What was published behind the reservation leads once it goes, and leaves now rather than
+        // at the link's next step.
+        self.write_owed(&tx);
     }
 
     pub(crate) fn open_blocking(&self) {}
@@ -3756,7 +3762,8 @@ mod tests {
         );
         assert_eq!(
             link.pipe().writes.borrow().as_slice(),
-            &[batch(b"abc"), lean_batch(b"abc")]
+            &[batch(b"abc")],
+            "the lean frame waits behind the slot lent before it"
         );
         assert_eq!(
             link.tx_slot_send(
@@ -3768,6 +3775,11 @@ mod tests {
             ),
             LinkSendOutcome::Dropped(LinkDropCause::Oversize),
             "a slot with room for the short length"
+        );
+        assert_eq!(
+            link.pipe().writes.borrow().as_slice(),
+            &[batch(b"abc"), lean_batch(b"abc")],
+            "and leaves as that slot is let go"
         );
         let lent = link.tx_lend(10, Priority::Data).expect("a slot");
         assert_eq!(lent.grant.headroom, LEAN_LENGTH_BYTES);
@@ -5464,6 +5476,27 @@ mod tests {
             [batch(b"late"), batch(b"later")],
             "the owed frame, then the one behind it"
         );
+    }
+
+    /// A frame published behind a reservation the session lets go unsent leaves as the reservation
+    /// goes: it leads the ring then, and is written without waiting for the link's next step.
+    /// Turned red by an abort that leaves the frame behind it unwritten (`write_owed` dropped from
+    /// `tx_slot_abort`).
+    #[test]
+    fn a_frame_behind_a_reservation_let_go_leaves_as_it_goes() {
+        let link = trying();
+        let open = lend(&link, b"open");
+        assert_eq!(
+            link.send_blocking(b"behind", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert!(
+            link.pipe().writes.borrow().is_empty(),
+            "CONTROL: it waits behind the reservation"
+        );
+        link.tx_slot_abort(open.slot);
+        assert_eq!(link.pipe().writes.borrow().concat(), batch(b"behind"));
+        assert!(!link.owes());
     }
 
     /// A stream that takes half a frame and then would block leaves the call at once: the frame is
