@@ -6,7 +6,7 @@
 
 menu "wz policies"
 
-comment "Each policy is behaviour beyond upstream; the default of every one is upstream's."
+comment "Each policy is behaviour beyond upstream; the default of every one is zenoh-pico's own."
 
 config WZ_POLICY_RUN_TIME_SELECTION
 	def_bool WZ_CAP_CONFIG_POLICY
@@ -94,7 +94,7 @@ config WZ_POLICY_TX_NO_PROGRESS_DEADLINE_ALLOWS_ON
 
 config WZ_POLICY_TX_EXPIRY_KEEPS_SESSION
 	bool "tx-expiry-keeps-session"
-	default n
+	default y
 	help
 	  What happens when a blocking message finds no room within its deadline. Off,
 	  the session is closed as unresponsive and the send reports success. On, the
@@ -1305,7 +1305,7 @@ config WZ_POLICY_HANDSHAKE_STRAY_MESSAGE_ALLOWS_IGNORE_AND_REPLAY
 
 choice WZ_POLICY_HANDSHAKE_COOKIE
 	prompt "handshake-cookie"
-	default WZ_POLICY_HANDSHAKE_COOKIE_STATELESS
+	default WZ_POLICY_HANDSHAKE_COOKIE_FIXED
 	help
 	  What cookie a node puts in the InitAck of a link it accepts, and what it takes
 	  back. `stateless` is upstream's: the cookie carries what the acceptor

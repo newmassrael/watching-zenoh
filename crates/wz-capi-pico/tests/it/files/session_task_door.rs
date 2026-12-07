@@ -42,7 +42,7 @@ use wz_capi_pico::{
     zp_config_insert, zp_start_read_task, zp_stop_read_task, Z_CONFIG_CONNECT_KEY,
     Z_CONFIG_LISTEN_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// What the subscriber's callback saw: how many samples, and the thread of the last.
 struct Seen {

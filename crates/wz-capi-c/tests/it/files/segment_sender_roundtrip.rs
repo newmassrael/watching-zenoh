@@ -298,14 +298,12 @@ fn a_callback_that_stops_the_split_has_used_the_number() {
 /// The put door on a real publisher: a subscriber of the same session receives
 /// every piece, in order, each with the timestamp the options gave, and the
 /// reader joins them into the message.
-// One session that listens and hears its own pieces: a tokio build that listens names `peer`, and
-// the cooperative engine listens in any build and hears its own puts under `local-subscriber`.
+// One session that listens and hears its own pieces: a build with `peer`, whose cooperative engine
+// hears its own puts under `local-subscriber`.
 #[cfg(all(
     feature = "timestamping",
-    any(
-        feature = "peer",
-        all(feature = "os-host", feature = "local-subscriber")
-    )
+    feature = "peer",
+    any(feature = "engine-tokio", feature = "local-subscriber")
 ))]
 #[test]
 fn the_put_door_puts_every_piece_in_order_with_one_timestamp() {
@@ -326,7 +324,7 @@ fn the_put_door_puts_every_piece_in_order_with_one_timestamp() {
     use wz_capi_c::slice::{z_slice_data, z_slice_drop, z_slice_len, z_slice_loan};
     use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber, z_undeclare_subscriber};
     use wz_capi_c::timestamp::{z_timestamp_new, z_timestamp_ntp64_time, z_timestamp_t};
-    use wz_runtime_tokio_test_support::free_port;
+    use wz_host_test_support::free_port;
 
     type Seen = Arc<Mutex<Vec<(Vec<u8>, Option<u64>)>>>;
 

@@ -213,7 +213,8 @@ on a finding.
 
 ## Why each piece is what it is
 
-* The headers are zenoh-pico's own, as the vendored library's build installs them, with
+* The headers are zenoh-pico's own, as its CMake install lays them out, made from the vendored
+  source (`stage_pico_headers`) and not by building it, with
   `zenoh-pico/config.h` replaced by the one of THIS library's arm, rendered from the build's own
   feature list and limits (the rendering `wz_config.py --pico-config-h` does, called here on the
   exact list the DLL is built with, so no default feature can be assumed on top of it). A program
@@ -1583,18 +1584,54 @@ def artifact_files(report: str, target_name: str) -> list[str]:
     return out
 
 
-def pico_include(report: str) -> pathlib.Path:
-    """The include directory the vendored zenoh-pico build installed, from cargo's report."""
-    found = set()
-    for line in report.splitlines():
-        if not line.startswith("{"):
-            continue
-        msg = json.loads(line)
-        if msg.get("reason") == "build-script-executed" and "zenoh-pico-sys" in msg.get("package_id", ""):
-            found.add(os.path.join(msg["out_dir"], "include"))
-    if len(found) != 1:
-        raise Refusal(f"cargo reported {len(found)} zenoh-pico-sys build(s), not one")
-    return pathlib.Path(found.pop())
+# The names zenoh-pico's CMake gives its `configure_file` of `include/zenoh-pico.h.in`, each read
+# off `version.txt` (`vendor/zenoh-pico/CMakeLists.txt` @ `set(ZENOH_PICO_MAJOR`).
+PICO_VERSION_NAMES = ("ZENOH_PICO", "ZENOH_PICO_MAJOR", "ZENOH_PICO_MINOR", "ZENOH_PICO_PATCH", "ZENOH_PICO_TWEAK")
+PICO_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?")
+PICO_NAME_RE = re.compile(r"@([A-Za-z0-9_]+)@")
+
+
+def pico_version_header(template: str, version: str) -> str:
+    """`zenoh-pico.h` as zenoh-pico's CMake writes it from `template` (its `zenoh-pico.h.in`)
+    with `@ONLY`: each `@NAME@` the version of `version.txt`, the whole, its major, minor and
+    patch, and its tweak or 0 where it has none. The header is written before CMake reads the build
+    type, so the patch is `version.txt`'s in every build. A version of another shape, or a name the
+    template holds that CMake does not set there, is refused: either would ship a header CMake
+    would not write."""
+    shape = PICO_VERSION_RE.fullmatch(version)
+    if shape is None:
+        raise Refusal(f"zenoh-pico's version.txt states {version!r}, not MAJOR.MINOR.PATCH[.TWEAK]")
+    major, minor, patch, tweak = shape.groups()
+    values = dict(zip(PICO_VERSION_NAMES, (version, major, minor, patch, tweak or "0")))
+
+    def value(match: re.Match) -> str:
+        if match.group(1) not in values:
+            raise Refusal(f"zenoh-pico.h.in names @{match.group(1)}@, which its CMake does not set")
+        return values[match.group(1)]
+
+    return PICO_NAME_RE.sub(value, template)
+
+
+def stage_pico_headers(tree: pathlib.Path, include: pathlib.Path) -> None:
+    """zenoh-pico's headers as its CMake `install` lays them out (`vendor/zenoh-pico/CMakeLists.txt`
+    @ `install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/zenoh-pico`), written under
+    `include` from the source `tree`: `zenoh-pico.h` rendered from its template
+    (`pico_version_header`) and every file under `include/zenoh-pico` but `config.h`, which the
+    install leaves out and the package writes for its own build. Made from the source and not by
+    building zenoh-pico: the headers are text the build only copies, and the build of the bindings
+    beside it needs a C parser (libclang) a host that packages the DLL has no other use for."""
+    source = tree / "include"
+    template = source / "zenoh-pico.h.in"
+    if not template.is_file() or not (tree / "version.txt").is_file():
+        raise Refusal(f"{tree.name} has no include/zenoh-pico.h.in or version.txt: is the submodule checked out?")
+    version = (tree / "version.txt").read_text(encoding="utf-8").strip()
+    header = pico_version_header(template.read_text(encoding="utf-8"), version)
+    include.mkdir(parents=True, exist_ok=True)
+    (include / "zenoh-pico.h").write_text(header, encoding="utf-8", newline="\n")
+    for src in sorted(p for p in (source / "zenoh-pico").rglob("*") if p.is_file()):
+        rel = src.relative_to(source)
+        if rel != pathlib.PurePath("zenoh-pico", "config.h"):
+            copy(src, include / rel)
 
 
 def pick(files: list[str], suffix: str) -> pathlib.Path | None:
@@ -3096,13 +3133,8 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         pathlib.Path(metadata["target_directory"]) / NOSTD_DIR, libraries)
 
     # The headers are the same text for either width (a width is the compiler's, and the config.h
-    # of the build's switches, rendered above for the width's platform, is written below), so they
-    # come from the vendored library's build for the host, which is the build of them a host
-    # already has.
-    include = pico_include(run(["cargo", "build", "-p", "zenoh-pico-sys", "--message-format=json-render-diagnostics"],
-                               CRATES, env))
-    for src in sorted(p for p in include.rglob("*") if p.is_file()):
-        copy(src, stage / "include" / src.relative_to(include))
+    # of the build's switches, rendered above for the width's platform, is written below).
+    stage_pico_headers(PICO_TREE, stage / "include")
     (stage / "include" / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
     copy_text_named(EXT_HEADER, stage / "include" / naming.ext_header, naming, licensing)
     copy_text_named(SPI_HEADER, stage / "include" / SPI_HEADER.name, naming, licensing)
@@ -4365,8 +4397,6 @@ def selftest() -> int:
 
     report = "\n".join([
         "warning text",
-        json.dumps({"reason": "build-script-executed", "package_id": "path+file:///w/crates/zenoh-pico-sys#0.1.0",
-                    "out_dir": "/t/build/zenoh-pico-sys-1/out"}),
         json.dumps({"reason": "compiler-artifact", "target": {"name": "wz_capi_pico", "kind": ["cdylib", "rlib"]},
                     "filenames": ["/t/wz_capi_pico.dll", "/t/wz_capi_pico.dll.lib", "/t/wz_capi_pico.pdb",
                                   "/t/libwz_capi_pico.rlib"]}),
@@ -4400,13 +4430,54 @@ def selftest() -> int:
     expect("the symbols are kept in a directory of their own, so the package's zip is the only one "
            "beside it", SYMBOLS_DIR == "symbols" and FORMAT_VERSION == 8)
     expect("a library the report does not name has no files", artifact_files(report, "absent") == [])
-    expect("the installed headers are the build script's out directory",
-           pico_include(report) == pathlib.Path("/t/build/zenoh-pico-sys-1/out/include"))
+    template = "// h\n#define ZENOH_PICO \"@ZENOH_PICO@\"\n#define ZENOH_PICO_MAJOR @ZENOH_PICO_MAJOR@\n" \
+        "#define ZENOH_PICO_MINOR @ZENOH_PICO_MINOR@\n#define ZENOH_PICO_PATCH @ZENOH_PICO_PATCH@\n" \
+        "#define ZENOH_PICO_TWEAK @ZENOH_PICO_TWEAK@\n"
+    expect("zenoh-pico.h takes each name of the version as CMake sets it, the tweak 0 where it has none",
+           pico_version_header(template, "1.10.2") == "// h\n#define ZENOH_PICO \"1.10.2\"\n"
+           "#define ZENOH_PICO_MAJOR 1\n#define ZENOH_PICO_MINOR 10\n#define ZENOH_PICO_PATCH 2\n"
+           "#define ZENOH_PICO_TWEAK 0\n")
+    expect("a version with a tweak gives it", pico_version_header("@ZENOH_PICO_TWEAK@", "1.2.3.4") == "4")
+    for version, words in (("1.10", "not MAJOR.MINOR.PATCH"), ("1.10.2-dev", "not MAJOR.MINOR.PATCH")):
+        try:
+            pico_version_header(template, version)
+            expect(f"version {version!r} is refused", False)
+        except Refusal as err:
+            expect(f"version {version!r} is refused for its shape", words in str(err))
     try:
-        pico_include("")
-        expect("a report with no header build is refused", False)
-    except Refusal:
-        pass
+        pico_version_header("@ZENOH_PICO_BUILD@", "1.10.2")
+        expect("a name CMake does not set is refused", False)
+    except Refusal as err:
+        expect("a name CMake does not set is refused by name", "@ZENOH_PICO_BUILD@" in str(err))
+    with tempfile.TemporaryDirectory() as tmp:
+        tree, include = pathlib.Path(tmp) / "pico", pathlib.Path(tmp) / "include"
+        (tree / "include" / "zenoh-pico" / "api").mkdir(parents=True)
+        (tree / "version.txt").write_text("1.10.2\n", encoding="utf-8")
+        (tree / "include" / "zenoh-pico.h.in").write_text(template, encoding="utf-8")
+        (tree / "include" / "zenoh-pico" / "api" / "types.h").write_bytes(b"types\r\n")
+        (tree / "include" / "zenoh-pico" / "config.h.in").write_bytes(b"in")
+        (tree / "include" / "zenoh-pico" / "config.h").write_bytes(b"a configured copy")
+        stage_pico_headers(tree, include)
+        expect("the staged headers are the install's: the rendered zenoh-pico.h, every file under "
+               "zenoh-pico byte for byte, and no config.h",
+               sorted(p.relative_to(include).as_posix() for p in include.rglob("*") if p.is_file())
+               == ["zenoh-pico.h", "zenoh-pico/api/types.h", "zenoh-pico/config.h.in"]
+               and "#define ZENOH_PICO_MINOR 10" in (include / "zenoh-pico.h").read_text(encoding="utf-8")
+               and (include / "zenoh-pico" / "api" / "types.h").read_bytes() == b"types\r\n")
+        (tree / "version.txt").unlink()
+        try:
+            stage_pico_headers(tree, pathlib.Path(tmp) / "again")
+            expect("a tree with no version.txt is refused", False)
+        except Refusal:
+            pass
+    # zenoh-pico commits the header its CMake writes, so the vendored copy is a reading of what CMake
+    # makes of its template: the rendering is held to it where the submodule is checked out.
+    vendored = PICO_TREE / "include" / "zenoh-pico.h"
+    if vendored.is_file():
+        expect("zenoh-pico.h rendered from the vendored template is the one zenoh-pico's CMake wrote",
+               pico_version_header((PICO_TREE / "include" / "zenoh-pico.h.in").read_text(encoding="utf-8"),
+                                   (PICO_TREE / "version.txt").read_text(encoding="utf-8").strip())
+               == vendored.read_text(encoding="utf-8"))
 
     statement = built_statement(["query"], {"PICO_UNICAST_BATCH_BYTES": 4096}, {"tx-no-progress-deadline": "on"})
     notes = release_notes("# Notes\n\nwritten\n", {

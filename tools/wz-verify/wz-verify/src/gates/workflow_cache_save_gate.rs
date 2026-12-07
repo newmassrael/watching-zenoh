@@ -182,6 +182,49 @@ fn matrices_by_job(doc: &Y) -> BTreeMap<String, Axes> {
     out
 }
 
+/// Each job's matrix axes whose values the run computes (an expression), so no list of them is
+/// in the file.
+fn dealt_axes_by_job(doc: &Y) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out = BTreeMap::new();
+    let Some(Y::Map(jobs)) = doc.get("jobs") else {
+        return out;
+    };
+    for (name, job) in jobs {
+        if let Y::Map(rows) = get(get(job, "strategy"), "matrix") {
+            let dealt = rows
+                .iter()
+                .filter(|(_, values)| matches!(values, Y::Str(s) if s.contains("${{")))
+                .map(|(axis, _)| axis.py_str())
+                .collect();
+            out.insert(name.py_str(), dealt);
+        }
+    }
+    out
+}
+
+/// The keys a written key stands for when it names an axis the run deals: each such reference
+/// read as any one non-empty value, the rest of the text as it is. None when it names no dealt
+/// axis.
+fn shape(written_key: &str, dealt: &BTreeSet<String>) -> Option<Re> {
+    let refs = MATRIX_REF.finditer(written_key);
+    if !refs.iter().any(|m| dealt.contains(m.g(1))) {
+        return None;
+    }
+    let mut pattern = String::new();
+    let mut at = 0;
+    for m in &refs {
+        pattern.push_str(&pyre::escape(&written_key[at..m.start()]));
+        if dealt.contains(m.g(1)) {
+            pattern.push_str(r"\S+");
+        } else {
+            pattern.push_str(&pyre::escape(m.whole()));
+        }
+        at = m.end();
+    }
+    pattern.push_str(&pyre::escape(&written_key[at..]));
+    Some(Re::new(&pattern, pyre::NONE))
+}
+
 /// The keys a save step writes across the job's matrix cells: its key text, and that text with
 /// every `${{ matrix.<axis> }}` replaced by each value of the axis.
 fn written_keys(save_key: &str, axes: &Axes) -> BTreeSet<String> {
@@ -217,6 +260,7 @@ pub fn check(docs: &Docs) -> (Vec<String>, usize) {
     let mut seen = 0;
     for (path, doc) in docs {
         let matrices = matrices_by_job(doc);
+        let dealt = dealt_axes_by_job(doc);
         for (job, steps) in steps_by_job(doc) {
             let mut restores = Vec::new();
             let mut saves = Vec::new();
@@ -251,6 +295,9 @@ pub fn check(docs: &Docs) -> (Vec<String>, usize) {
                 .iter()
                 .flat_map(|sk| written_keys(sk, axes))
                 .collect();
+            let none_dealt = BTreeSet::new();
+            let job_dealt = dealt.get(&job).unwrap_or(&none_dealt);
+            let shapes: Vec<Re> = written.iter().filter_map(|w| shape(w, job_dealt)).collect();
             for step in restores {
                 let rid = get(step, "id");
                 let key = or_empty(get(get(step, "with"), "key"));
@@ -258,7 +305,9 @@ pub fn check(docs: &Docs) -> (Vec<String>, usize) {
                 let paired = save_keys
                     .iter()
                     .any(|sk| rid.truthy() && sk.contains(&reference))
-                    || (!key.is_empty() && written.contains(&key));
+                    || (!key.is_empty()
+                        && (written.contains(&key)
+                            || shapes.iter().any(|s| s.fullmatch(&key).is_some())));
                 if !paired {
                     let shown =
                         first_truthy(&[get(step, "name"), rid]).unwrap_or_else(|| rid.py_str());
@@ -938,6 +987,14 @@ fn matrix_wf(targets: &[&str], reads: &str) -> String {
     )
 }
 
+/// The job of `matrix_wf` with its axis dealt by the run, as the fuzz targets of a night are.
+fn matrix_dealt_wf(reads: &str) -> String {
+    format!(
+        "{{jobs: {{j: {{strategy: {{matrix: {{target: '${{{{ fromJSON(needs.t.outputs.targets) }}}}'}}}}, steps: [{OWN}, {}, {SAVE_CELL}]}}}}}}",
+        other(reads)
+    )
+}
+
 /// One arm's line, as the script prints it.
 fn arm_line(ok: bool, label: &str, want: Option<&str>) -> String {
     format!(
@@ -1005,6 +1062,21 @@ fn cache_cases() -> Vec<Case> {
         (
             "a restore of a cell the matrix does not run does not pair",
             a(matrix_wf(&["live", "term"], "c-pcap-1")),
+            Some("never warms"),
+        ),
+        (
+            "a restore of another cell's cache pairs by a save whose axis the run deals",
+            a(matrix_dealt_wf("c-pcap-1")),
+            None,
+        ),
+        (
+            "a dealt axis pairs only a key of the save's shape",
+            a(matrix_dealt_wf("d-pcap-1")),
+            Some("never warms"),
+        ),
+        (
+            "a dealt axis stands for one value, not for the text around it",
+            a(matrix_dealt_wf("c-pcap-2")),
             Some("never warms"),
         ),
         (
@@ -1455,7 +1527,7 @@ mod tests {
         assert_eq!(bad, 0, "{}", lines.join("\n"));
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("  45/45 arm(s) behaved as claimed")
+            Some("  48/48 arm(s) behaved as claimed")
         );
         assert_eq!(lines[0], "  ok   combined cache: expected COMBINED");
         assert_eq!(lines[4], "  ok   save by reference pairs: expected clean");
@@ -1469,6 +1541,17 @@ mod tests {
         assert_eq!(got, [key, "c-a-1", "c-b-1"]);
         let other_axis = Axes::from([("os".to_string(), vec!["x".to_string()])]);
         assert_eq!(written_keys(key, &other_axis).len(), 1);
+    }
+
+    #[test]
+    fn workflow_cache_save_reads_a_dealt_axis_as_one_value() {
+        let dealt = BTreeSet::from(["target".to_string()]);
+        let key = "c-${{ matrix.target }}-${{ matrix.os }}-1";
+        let got = shape(key, &dealt).expect("the key names a dealt axis");
+        assert!(got.fullmatch("c-pcap-${{ matrix.os }}-1").is_some());
+        assert!(got.fullmatch("c-pcap-linux-1").is_none());
+        assert!(got.fullmatch("c--${{ matrix.os }}-1").is_none());
+        assert!(shape(key, &BTreeSet::new()).is_none());
     }
 
     #[test]
