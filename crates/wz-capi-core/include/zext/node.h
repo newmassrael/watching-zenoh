@@ -355,8 +355,9 @@ ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
  * a write must not wait for a thread that sets the sink. Z_OK; ZEXT_ERR_NULL
  * for a NULL write; Z_EINVAL for a struct_size short of the end of write;
  * ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table whose bytes
- * past it are not all zero; ZEXT_ERR_LOG_REENTERED from inside the sink's
- * write or drop. Nothing changed on an error. Since revision @abi-revision. */
+ * past it are not all zero, or when another logger of the process took the
+ * library's log first; ZEXT_ERR_LOG_REENTERED from inside the sink's write or
+ * drop. Nothing changed on an error. Since revision @abi-revision. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_log_set_callback(const zext_log_sink_t *sink);
 
