@@ -12,6 +12,12 @@
 //! test's on the simulated world's. The race between a sender's wake and the thread's wait on the
 //! condition variable (`Told::owe_batch` rings under the lock the wait reads under) is the
 //! thread's host's alone, and no deterministic test reaches it.
+//!
+//! The turns of the keep-alives also end the gets whose deadline passed, as upstream times a query
+//! out on a runtime apart from its receive (`zenoh/src/api/session.rs` @
+//! `.spawn_with_rt(zenoh_runtime::ZRuntime::Net, {`): a get asked since the last turn that falls
+//! due before the next wakes the thread through the waker the session's ledger is given
+//! (`CoopEngine::watch_lease`), and the turn is owed at once.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -38,8 +44,8 @@ pub struct LeaseTask {
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
-/// What the task's thread waits on between its turns, and what wakes it: its stop, and a batch a
-/// sender left in a paced window.
+/// What the task's thread waits on between its turns, and what wakes it: its stop, a batch a
+/// sender left in a paced window, and a get that falls due before the next turn.
 #[derive(Default)]
 struct Told {
     stopped: Mutex<bool>,
@@ -47,6 +53,9 @@ struct Told {
     /// A sender left a batch in a paced window that no write carries yet: raised through the wake
     /// the windows are given, lowered by the thread before it writes them.
     batch_owed: AtomicBool,
+    /// A get asked since the last turn of the keep-alives falls due before the next: raised
+    /// through the waker the session's ledger is given, lowered by the thread before it turns.
+    lease_owed: AtomicBool,
 }
 
 impl Told {
@@ -61,6 +70,21 @@ impl Told {
     }
 }
 
+impl Wake for Told {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    /// The waker the session's ledger calls: rung as [`Told::owe_batch`] is, under the lock the
+    /// thread reads the flag under before it waits.
+    fn wake_by_ref(self: &Arc<Self>) {
+        if !self.lease_owed.swap(true, Ordering::AcqRel) {
+            let _held = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
+            self.woken.notify_one();
+        }
+    }
+}
+
 /// What the turns are driven through: the reading of the instant the turns are decided at, the
 /// wait between them, and the wake the paced windows ring with the flag it raises. The thread's
 /// is `std`'s clock and a condition variable; a test's is the simulated world.
@@ -68,8 +92,8 @@ pub(crate) trait TurnsHost {
     /// The instant, in microseconds on the host's own epoch.
     fn now_us(&self) -> u64;
 
-    /// Wait until `at_us`, the task's stop or, where `wakes`, a batch owed: whether the task
-    /// is stopped.
+    /// Wait until `at_us`, the task's stop, a turn of the keep-alives owed early
+    /// ([`Self::lower_lease`]) or, where `wakes`, a batch owed: whether the task is stopped.
     fn wait(&self, at_us: u64, wakes: bool) -> bool;
 
     /// The wake the paced windows are given, which raises [`Self::batch_owed`].
@@ -80,6 +104,14 @@ pub(crate) trait TurnsHost {
 
     /// Lower [`Self::batch_owed`], before the windows are written: a batch left after rings again.
     fn lower_batch(&self);
+
+    /// The waker the session's ledger is given (`CoopEngine::watch_lease`), rung when a get is
+    /// asked that falls due before the next turn of the keep-alives.
+    fn lease_waker(&self) -> Waker;
+
+    /// Lower the flag [`Self::lease_waker`] raises, before the turn it owes: whether it was
+    /// raised. A get asked after rings again.
+    fn lower_lease(&self) -> bool;
 }
 
 /// What the task does next ([`Turns::next`]).
@@ -152,6 +184,12 @@ impl Turns {
         }
     }
 
+    /// A turn of the keep-alives is owed at `now_us`, earlier than the last turn said: a get
+    /// asked since falls due before it.
+    pub(crate) fn owe_lease(&mut self, now_us: u64) {
+        self.lease_at_us = self.lease_at_us.min(now_us);
+    }
+
     /// The keep-alives' turn made at `now_us` said the next is owed `next_in_ms` on, at least a
     /// millisecond.
     pub(crate) fn leased(&mut self, now_us: u64, next_in_ms: u64) {
@@ -183,7 +221,11 @@ impl TurnsHost for ThreadHost {
             .wait_timeout_while(
                 held,
                 until.saturating_duration_since(Instant::now()),
-                |stopped| !*stopped && !(wakes && self.batch_owed()),
+                |stopped| {
+                    !*stopped
+                        && !self.told.lease_owed.load(Ordering::Acquire)
+                        && !(wakes && self.batch_owed())
+                },
             )
             .unwrap_or_else(PoisonError::into_inner);
         *held
@@ -200,6 +242,14 @@ impl TurnsHost for ThreadHost {
 
     fn lower_batch(&self) {
         self.told.batch_owed.store(false, Ordering::Release);
+    }
+
+    fn lease_waker(&self) -> Waker {
+        Waker::from(Arc::clone(&self.told))
+    }
+
+    fn lower_lease(&self) -> bool {
+        self.told.lease_owed.swap(false, Ordering::AcqRel)
     }
 }
 
@@ -263,10 +313,15 @@ where
 {
     // A session whose queue does not batch, or whose read sends its keep-alives, paces nothing.
     let limit_us = engine.pace_batches(host.wake()).ok().flatten();
+    engine.watch_lease(host.lease_waker());
     let mut turns = Turns::new(host.now_us(), limit_us);
     let mut stopped = false;
     loop {
-        match turns.next(host.now_us(), host.batch_owed(), stopped) {
+        let now_us = host.now_us();
+        if host.lower_lease() {
+            turns.owe_lease(now_us);
+        }
+        match turns.next(now_us, host.batch_owed(), stopped) {
             Next::End => break,
             Next::LeaseTurn => {
                 // A refused turn is a closed session, which owes no keep-alive any more.
