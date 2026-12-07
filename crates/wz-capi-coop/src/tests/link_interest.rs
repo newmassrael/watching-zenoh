@@ -285,7 +285,7 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
                     CLIENT_KEY,
                     &WireKey::literal(),
                     ask(),
-                    false,
+                    Locality::Remote,
                     None,
                 )
                 .expect("a session with ids left declares")

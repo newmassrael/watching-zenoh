@@ -1598,6 +1598,17 @@ struct KeptName {
     suffix: Option<(u16, u16)>,
 }
 
+/// Whether a write filter's row keeps whether the peers' declarations count
+/// ([`EntityAsk::WriteFilter`]'s `count_peers`): in a build that delivers to the session's own
+/// entities, the one where an entity is declared for its own session alone, as zenoh-pico has a
+/// destination to state only with its local switches
+/// (`vendor/zenoh-pico/src/api/api.c` @ `allowed_destination = opt.allowed_destination;`). In
+/// any other every filter counts the peers, and its row keeps no column for it.
+pub const WRITE_FILTERS_KEEP_PEERS: bool = cfg!(any(
+    feature = "carries-local-subscriber",
+    feature = "carries-local-queryable"
+));
+
 /// A publisher's or a querier's write filter: whether a put or a get is sent at all.
 #[derive(Debug)]
 pub struct WriteFilterRow<Key: KeyBacking> {
@@ -1610,6 +1621,13 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     /// its own ([`EntityKey::named`]), so the entity keeps no hold of its key; `None` for none.
     own: Option<KeyexprHandle>,
     count_local: bool,
+    /// Whether the peers' declarations count: not for an entity that sends to its own session
+    /// alone ([`WRITE_FILTERS_KEEP_PEERS`]).
+    #[cfg(any(
+        feature = "carries-local-subscriber",
+        feature = "carries-local-queryable"
+    ))]
+    count_peers: bool,
     /// Who it is declared for: an entity, or a matching listener declared on a key, which owns it,
     /// counts apart from the publishers' and the queriers' bounds, and takes it with it.
     owner: FilterOwner,
@@ -1873,6 +1891,25 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// Whether the session's own entities count.
     pub fn count_local(&self) -> bool {
         self.count_local
+    }
+
+    /// Whether the peers' declarations count: always in a build whose rows keep no column for it
+    /// ([`WRITE_FILTERS_KEEP_PEERS`]).
+    pub fn counts_peers(&self) -> bool {
+        #[cfg(any(
+            feature = "carries-local-subscriber",
+            feature = "carries-local-queryable"
+        ))]
+        {
+            self.count_peers
+        }
+        #[cfg(not(any(
+            feature = "carries-local-subscriber",
+            feature = "carries-local-queryable"
+        )))]
+        {
+            true
+        }
     }
 
     /// Whether it matched when it was last read for its listeners.
@@ -2918,7 +2955,8 @@ pub enum EntityAsk<'a, F: RowCallbacks> {
     #[cfg(feature = "declaration-aggregation")]
     Aggregate,
     /// The write filter of a publisher or a querier, counting what `plane` does, the session's
-    /// own entities too with `count_local`, holding an Interest named as `ask` says, or none for
+    /// own entities too with `count_local` and the peers' with `count_peers`, holding an Interest
+    /// named as `ask` says, or none for
     /// one that asks the peers nothing ([`SessionTables::declare_write_filter_as`]). Its row is in
     /// the Interests' table and holds the declaration its key is named by, the form's `prefix`;
     /// it is retracted as its Interest's end, so the form's `own` and `retraction` name nothing
@@ -2928,6 +2966,12 @@ pub enum EntityAsk<'a, F: RowCallbacks> {
         plane: Plane,
         /// Whether the session's own entities count.
         count_local: bool,
+        /// Whether the peers' declarations count: not for an entity that sends to its own
+        /// session alone, whose filter zenoh-pico gives a target from no peer
+        /// (`vendor/zenoh-pico/src/net/filtering.c` @
+        /// `ctx->allow_remote = _z_locality_allows_remote(locality);`). A build whose rows keep
+        /// no column for it counts them whatever this says ([`WRITE_FILTERS_KEEP_PEERS`]).
+        count_peers: bool,
         /// How its Interest is named, `None` for none.
         ask: Option<InterestName<'a>>,
         /// The schema of the encoding its entity is declared with, kept in its row as given;
@@ -3362,11 +3406,13 @@ fn includes(superset: &str, subset: &str) -> bool {
 
 /// A key a table refused to keep, as the declaration's refusal.
 /// What a write filter is put as ([`SessionTables::put_filter`]): what it counts, the key it is
-/// on, whether the session's own entities count, and the schema of its entity's encoding.
+/// on, whether the session's own entities and the peers' count, and the schema of its entity's
+/// encoding.
 struct FilterAsk<'a> {
     plane: Plane,
     key: &'a str,
     count_local: bool,
+    count_peers: bool,
     schema: Option<&'a [u8]>,
 }
 
@@ -4810,6 +4856,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             EntityAsk::WriteFilter {
                 plane,
                 count_local,
+                count_peers,
                 ask,
                 schema,
             } => {
@@ -4817,6 +4864,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     plane,
                     key,
                     count_local,
+                    count_peers,
                     schema,
                 };
                 return self
@@ -5260,6 +5308,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             plane: Plane::Subscribers,
             key,
             count_local: false,
+            count_peers: true,
             schema: None,
         };
         self.put_filter(
@@ -5285,10 +5334,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Result<Watching<kind::WriteFilter>, RegisterError> {
         let asks = ask.is_some();
         let number = ask.map_or(FilterNumber::Quiet, FilterNumber::Asks);
+        // An entity declared here and a listener on a key count the peers: a listener that counts
+        // none says so by its owner.
         let ask = FilterAsk {
             plane,
             key,
             count_local,
+            count_peers: true,
             schema: None,
         };
         self.put_filter(ask, number, own, owner, RowLinks::ANY)
@@ -5323,8 +5375,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             plane,
             key,
             count_local,
+            count_peers,
             schema,
         } = ask;
+        #[cfg(not(any(
+            feature = "carries-local-subscriber",
+            feature = "carries-local-queryable"
+        )))]
+        let _ = count_peers;
         // Tables that keep no write filter have no room for one, nor has an owner at its own
         // bound, whatever room the table they share has left.
         match self.write_filters_table() {
@@ -5380,6 +5438,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             key: key.key,
             own: key.prefix,
             count_local,
+            #[cfg(any(
+                feature = "carries-local-subscriber",
+                feature = "carries-local-queryable"
+            ))]
+            count_peers,
             owner,
             listeners: 0,
             loan: KeyLoan::zero(),
@@ -5746,19 +5809,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             node.is_none() && row.count_local && tables.local_declares(row.plane, key)
         };
         // A listener on a key reads what zenoh's matching status reads: the session's own
-        // entities whatever their origin, and the peers' only where it counts them.
+        // entities whatever their origin, and the peers' only where it counts them. An entity's
+        // filter counts the peers' unless the entity sends to its own session alone.
         #[cfg(feature = "key-matching-listener")]
         let (local, asks_peers) = match row.owner {
             FilterOwner::KeyListener { peers: counted } => (
                 row.count_local && self.local_matches(row.plane, key),
                 counted,
             ),
-            FilterOwner::Entity => (entity_local(self), true),
+            FilterOwner::Entity => (entity_local(self), row.counts_peers()),
             #[cfg(feature = "declaration-aggregation")]
             FilterOwner::Aggregate => (false, true),
         };
         #[cfg(not(feature = "key-matching-listener"))]
-        let (local, asks_peers) = (entity_local(self), true);
+        let (local, asks_peers) = (entity_local(self), row.counts_peers());
         if local {
             return true;
         }

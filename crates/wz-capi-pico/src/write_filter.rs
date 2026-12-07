@@ -113,7 +113,9 @@ pub(crate) struct Filtered {
 /// row's own words, which are all its handle reads them by. An engine whose record lends no key,
 /// or whose row lends no words, refuses the entity, its filter undeclared, with `Z_ERR_GENERIC`;
 /// a refusal of the engine is answered by its cause ([`Door::WriteFilter`]). One body for the
-/// publisher and the querier;
+/// publisher and the querier; `destination` is where the entity sends, which says whose
+/// declarations its filter counts, as pico's takes its entity's locality
+/// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_create`);
 /// every write of the entity is limited to `links`, which its door admitted (`Any` for none),
 /// and addressed to `node` alone, which its door admitted too (`None` for every node); an engine
 /// that cannot honour a set or a node refuses the entity with `ZEXT_ERR_UNSUPPORTED`.
@@ -123,7 +125,7 @@ pub(crate) fn declare_filtered(
     plane: FilterPlane,
     keyexpr: &str,
     existing: Option<&DeclaredKeyexpr>,
-    count_local: bool,
+    destination: wz_session_core::locality::Locality,
     schema: Option<&[u8]>,
     links: wz_session_core::link_restriction::LinkRestriction,
     node: Option<wz_session_core::session_zid::SessionZid>,
@@ -143,7 +145,7 @@ pub(crate) fn declare_filtered(
             held: existing.and_then(|existing| existing.held_on(engine, asked_on)),
             plane,
             interest: interest_rule(session.mode),
-            count_local,
+            destination,
             schema,
             links,
             node,

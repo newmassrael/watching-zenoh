@@ -1330,7 +1330,7 @@ impl Engine {
                         key,
                         &wire,
                         ask,
-                        destination != Locality::Remote,
+                        destination,
                         None,
                     )
                     .map_err(|refused| zerror!("the engine refused a publisher: {refused}"))?
@@ -1549,7 +1549,7 @@ impl Engine {
                         key,
                         &wire,
                         ask,
-                        destination != Locality::Remote,
+                        destination,
                         None,
                     )
                     .map_err(|refused| zerror!("the engine refused a querier: {refused}"))?

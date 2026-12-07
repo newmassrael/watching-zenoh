@@ -130,7 +130,7 @@ impl CPlane {
                         suffix: Some(keyexpr),
                         aggregate: false,
                     }),
-                    options.allowed_destination.allows_local(),
+                    options.allowed_destination,
                     None,
                 )
                 .map_err(|_| Self::refusal("publisher"))?

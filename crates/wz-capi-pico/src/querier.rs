@@ -493,7 +493,7 @@ unsafe fn declare_querier_into(
         ke,
         // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
         unsafe { declared_of(keyexpr) },
-        shape.qos.destination.allows_local(),
+        shape.qos.destination,
         None,
         links,
         None,

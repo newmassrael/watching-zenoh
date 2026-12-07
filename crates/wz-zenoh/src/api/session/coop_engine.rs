@@ -553,7 +553,7 @@ impl CoopSession {
                 keyexpr: key,
                 wire: &wire,
                 ask: port_glue::interest_ask(scope, suffix.as_deref(), destination),
-                count_local: destination != Locality::Remote,
+                destination,
                 schema: None,
             },
             links,

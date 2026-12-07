@@ -239,7 +239,7 @@ fn counts_a_subscriber_declared_by_id(
                 key,
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a session with ids left declares")
@@ -570,7 +570,14 @@ fn a_filtered_plain_put_names_its_key_as_the_links_form_says() {
         ]
         .map(|(key, wire)| {
             let filter = listener
-                .declare_write_filter(FilterPlane::Subscribers, key, &wire, None, false, None)
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    key,
+                    &wire,
+                    None,
+                    Locality::Remote,
+                    None,
+                )
                 .expect("a session with ids left declares")
                 .id;
             (key, filter)
@@ -848,7 +855,7 @@ fn filter_by(engine: &IpEngine, declared: ExprId) {
                 suffix: None,
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares");
@@ -980,7 +987,14 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
             let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
             // Declared on the key's own declaration, which the filter's row names its puts by.
             let filter = listener
-                .declare_write_filter(FilterPlane::Subscribers, "lab/p", &wire, None, false, None)
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "lab/p",
+                    &wire,
+                    None,
+                    Locality::Remote,
+                    None,
+                )
                 .expect("a session with ids left declares")
                 .id;
             sim.turns_until("the client's subscriber to open the filter", || {

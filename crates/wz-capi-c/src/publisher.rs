@@ -964,7 +964,7 @@ pub(crate) unsafe fn declare_publisher_stated(
                     suffix: Some(keyexpr.as_str()),
                     aggregate: false,
                 }),
-                base.allowed_destination.allows_local(),
+                base.allowed_destination,
                 None,
             );
             match asked {

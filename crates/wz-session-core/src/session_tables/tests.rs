@@ -1619,6 +1619,87 @@ fn the_sessions_own_subscribers_count_only_where_the_filter_asks_and_their_origi
     assert_eq!(tables.write_filter_open(blind, &NoPeers), Some(false));
 }
 
+/// A write filter declared to count no peer, an entity's that sends to its own session alone, is
+/// opened by nothing the peers declared and asks them nothing, on either plane, and its listener
+/// is told of none; the session's own entity opens it. In a build whose rows keep no column for it
+/// ([`WRITE_FILTERS_KEEP_PEERS`]) it counts the peers as every filter does. CONTROL: the filter
+/// beside it that counts the peers is opened by them. Turned red by a row that drops
+/// `count_peers` (`put_filter`), or an answer that reads the peers whatever the row says
+/// (`write_filter_row_open`).
+#[test]
+fn a_filter_that_counts_no_peer_is_opened_by_the_sessions_own_alone() {
+    let planes = [
+        Plane::Subscribers,
+        Plane::Queryables {
+            complete_required: false,
+        },
+    ];
+    for plane in planes {
+        let mut tables = Tables::new();
+        let filter = |count_peers| EntityAsk::WriteFilter {
+            plane,
+            count_local: true,
+            count_peers,
+            ask: Some(InterestName::whole("k")),
+            schema: None,
+        };
+        let own: WriteFilterHandle = tables
+            .declare_entity("k", KeyForm::default(), filter(false))
+            .unwrap()
+            .row
+            .handle()
+            .unwrap();
+        let any: WriteFilterHandle = tables
+            .declare_entity("k", KeyForm::default(), filter(true))
+            .unwrap()
+            .row
+            .handle()
+            .unwrap();
+        assert_eq!(
+            tables.write_filters().get(own).unwrap().counts_peers(),
+            !WRITE_FILTERS_KEEP_PEERS,
+            "{plane:?}"
+        );
+        tables.declare_matching_listener(own, 3).unwrap();
+        let peers = Peers::default();
+        peers.declares.set(true);
+        assert_eq!(
+            tables.write_filter_open(any, &peers),
+            Some(true),
+            "CONTROL: {plane:?}: a filter that counts the peers is opened by them"
+        );
+        let asked = peers.asked.get();
+        assert_eq!(
+            tables.write_filter_open(own, &peers),
+            Some(!WRITE_FILTERS_KEEP_PEERS),
+            "{plane:?}"
+        );
+        if WRITE_FILTERS_KEEP_PEERS {
+            assert_eq!(peers.asked.get(), asked, "{plane:?}: no peer is asked");
+            assert_eq!(
+                tables.next_matching_change(&mut 0, &peers),
+                None,
+                "{plane:?}: its listener is told of none"
+            );
+        }
+        match plane {
+            Plane::Subscribers => {
+                subscribe(&mut tables, "k", Locality::Any, 1);
+            }
+            Plane::Queryables { .. } => {
+                tables
+                    .declare_queryable("k", Locality::Any, false, KeyForm::default(), 2)
+                    .unwrap();
+            }
+        }
+        assert_eq!(
+            tables.write_filter_open(own, &peers),
+            Some(true),
+            "{plane:?}: the session's own entity opens it"
+        );
+    }
+}
+
 #[test]
 fn only_a_complete_queryable_counts_where_completeness_is_required() {
     let mut tables = Tables::new();
@@ -9267,6 +9348,7 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
     let filter = |ask| EntityAsk::WriteFilter {
         plane: Plane::Subscribers,
         count_local: false,
+        count_peers: true,
         ask,
         schema: None,
     };
@@ -9332,6 +9414,7 @@ fn a_write_filters_row_keeps_its_schema_loan_and_facts() {
     let filter = |schema| EntityAsk::WriteFilter {
         plane: Plane::Subscribers,
         count_local: false,
+        count_peers: true,
         ask: None,
         schema,
     };
@@ -9407,6 +9490,7 @@ fn a_quiet_filter_is_admitted_with_no_id_left() {
             EntityAsk::WriteFilter {
                 plane: Plane::Subscribers,
                 count_local: false,
+                count_peers: true,
                 ask: None,
                 schema: None,
             },
@@ -9461,6 +9545,7 @@ fn a_write_filter_is_admitted_as_every_entity_is() {
             EntityAsk::WriteFilter {
                 plane: Plane::Subscribers,
                 count_local: false,
+                count_peers: true,
                 ask: None,
                 schema: None,
             },
@@ -9527,6 +9612,7 @@ fn an_undeclared_write_filter_hands_back_the_id_it_spent() {
     let filter = |ask| EntityAsk::WriteFilter {
         plane: Plane::Subscribers,
         count_local: false,
+        count_peers: true,
         ask,
         schema: None,
     };
@@ -10252,6 +10338,7 @@ fn a_write_filter_declared_on_a_set_is_told_through_that_set_alone() {
     let filter = |key| EntityAsk::WriteFilter {
         plane: Plane::Subscribers,
         count_local: false,
+        count_peers: true,
         ask: Some(InterestName::whole(key)),
         schema: None,
     };

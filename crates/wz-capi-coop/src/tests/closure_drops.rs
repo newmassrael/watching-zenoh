@@ -785,7 +785,7 @@ fn a_filters_undeclaration_waits_for_its_listeners_running_call_and_takes_both()
                 suffix: Some(key),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a row is free")

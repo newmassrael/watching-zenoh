@@ -66,7 +66,7 @@ fn publisher_filter(engine: &Engine) -> wz_capi_port::FilterId {
                 suffix: Some(KEY),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -308,7 +308,7 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
                 KEY,
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a session with ids left declares")
@@ -397,7 +397,7 @@ mod groups {
                 KEY,
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a session with ids left declares")

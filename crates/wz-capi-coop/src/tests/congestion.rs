@@ -1532,7 +1532,11 @@ mod stalled_link {
                     suffix: Some(key),
                     aggregate: false,
                 }),
-                count_local,
+                if count_local {
+                    Locality::Any
+                } else {
+                    Locality::Remote
+                },
                 None,
             )
             .expect("a session with ids left declares")
