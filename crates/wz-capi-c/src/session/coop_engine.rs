@@ -1297,6 +1297,10 @@ fn open_planned(
     };
     #[cfg(feature = "peer")]
     let scouting = scouted::ScoutedPlan::of(&plan);
+    // The mode the document states for the FIFOs of every `unixpipe/` link, which the links are
+    // made with below once the plan is the open's.
+    #[cfg(all(feature = "transport_unixpipe", unix))]
+    let unixpipe_file_mask = plan.unixpipe_file_mask;
     let PlannedOpen {
         config,
         policy,
@@ -1405,9 +1409,12 @@ fn open_planned(
     #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
     let links: FamLinks = host::with_vsock(links).waited_by_owner();
     // The host's named FIFOs are links beside those, waited for the same way: a `unixpipe/`
-    // locator is dialled and listened on over them.
+    // locator is dialled and listened on over them, its FIFOs made with the document's mode where
+    // the locator states none.
     #[cfg(all(feature = "transport_unixpipe", unix))]
-    let links: PipeLinks = wz_capi_coop::host_unixpipe::with_unixpipe(links).waited_by_owner();
+    let links: PipeLinks = wz_capi_coop::host_unixpipe::with_unixpipe(links)
+        .with_file_mask(unixpipe_file_mask)
+        .waited_by_owner();
     // The host's QUIC connections are links beside those, over its UDP sockets and waited for the
     // same way, under the TLS the config's material makes for its `tls/` links too, as zenoh
     // feeds one block to both: material that cannot make it refuses the open as a `tls/` link's
@@ -9559,6 +9566,17 @@ mod tests {
         }
     }
 
+    /// The umask of this process, which every `mkfifo` clears from the mode it is asked for.
+    #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
+    fn process_umask() -> u32 {
+        let status = std::fs::read_to_string("/proc/self/status").expect("the process's status");
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("Umask:"))
+            .map(|mask| u32::from_str_radix(mask.trim(), 8).expect("an octal umask"))
+            .expect("the kernel states the umask")
+    }
+
     /// A listener's request FIFO is its owner's alone unless the locator states a mode, and a
     /// stated `file_mask=511` (upstream's `0o777`) is the mode it is made with, both less the
     /// process's umask as every `mkfifo` is. Turned red by a default wider than the owner's, or a
@@ -9569,12 +9587,7 @@ mod tests {
         use crate::abi::z_moved_session_t;
         use std::os::unix::fs::PermissionsExt;
 
-        let status = std::fs::read_to_string("/proc/self/status").expect("the process's status");
-        let umask = status
-            .lines()
-            .find_map(|line| line.strip_prefix("Umask:"))
-            .map(|mask| u32::from_str_radix(mask.trim(), 8).expect("an octal umask"))
-            .expect("the kernel states the umask");
+        let umask = process_umask();
         for (suffix, mode) in [("", 0o600), ("#file_mask=511", 0o777)] {
             let base = pipe_base();
             // SAFETY: the session is a local of the test's, dropped by move.
@@ -9591,6 +9604,54 @@ mod tests {
                     .mode()
                     & 0o777;
                 assert_eq!(made, mode & !umask, "the request FIFO of {suffix:?}");
+                z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            }
+        }
+    }
+
+    /// A listener's request FIFO takes the mode the document states for every `unixpipe/` link
+    /// (`transport/link/unixpipe/file_access_mask`) where its locator states none, and the
+    /// locator's own over it; owner only where neither states one (the CONTROL). Each is less the
+    /// process's umask. Turned red by links made without the plan's mode (`open_planned`'s
+    /// `with_file_mask`), or by the document's mode laid over the locator's.
+    #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
+    #[test]
+    fn a_unixpipe_listeners_fifo_takes_the_documents_mode() {
+        use crate::abi::z_moved_session_t;
+        use std::os::unix::fs::PermissionsExt;
+
+        let umask = process_umask();
+        let cases = [
+            (None, "", 0o600),
+            (Some("416"), "", 0o640),
+            (Some("416"), "#file_mask=511", 0o777),
+        ];
+        for (stated, suffix, mode) in cases {
+            let base = pipe_base();
+            let mut entries = vec![
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", format!("[\"unixpipe/{base}{suffix}\"]")),
+            ];
+            if let Some(mask) = stated {
+                entries.push(("transport/link/unixpipe/file_access_mask", mask.to_owned()));
+            }
+            // SAFETY: the session is a local of the test's, dropped by move.
+            unsafe {
+                let (code, mut peer) = open_stating(&entries);
+                assert_eq!(
+                    code, Z_OK,
+                    "the peer listens under {stated:?} and {suffix:?}"
+                );
+                let made = std::fs::metadata(format!("{base}_uplink"))
+                    .expect("the request FIFO is there")
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(
+                    made,
+                    mode & !umask,
+                    "the document's {stated:?} and {suffix:?}"
+                );
                 z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
             }
         }

@@ -175,9 +175,15 @@ transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic", "wz-open
 # `serial/` link over its lines, and the `unixpipe/` link over its named FIFOs (on Linux, Android
 # and macOS on the cooperative engine). The cooperative engine lays them over the host's
 # (`api::session::coop_engine::links`) and refuses an endpoint of a scheme its build lacks.
+# `transport_unixpipe` also turns on the plan's reader of `transport/link/unixpipe`, whose
+# `file_access_mask` a build without the link refuses.
 transport_ws = ["wz-capi-core?/transport_ws", "wz-runtime-posix?/ws"]
 transport_serial = ["wz-capi-core?/transport-link-serial", "wz-capi-coop?/serial-host"]
-transport_unixpipe = ["wz-capi-core?/transport-link-unixpipe", "wz-capi-coop?/unixpipe-host"]
+transport_unixpipe = [
+    "wz-capi-core?/transport-link-unixpipe",
+    "wz-capi-coop?/unixpipe-host",
+    "wz-open-plan?/transport-link-unixpipe",
+]
 internal =["zenoh-config/internal", "zenoh-keyexpr/internal", "zenoh-protocol/internal"]
 # Upstream's marker for the plugin interface: with it the configuration's notifier can be
 # subscribed to (`Notifier::subscribe`).

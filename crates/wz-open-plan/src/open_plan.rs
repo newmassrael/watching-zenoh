@@ -1166,6 +1166,13 @@ pub struct OpenPlan {
     /// What the session's links rejoin from fragments: `transport/link/rx/max_message_size`. A
     /// config that states none is zenoh's default.
     pub link_rx: LinkRxConf,
+    /// The mode the FIFOs of a `unixpipe/` link are made with where its locator states no
+    /// `file_mask`: `transport/link/unixpipe/file_access_mask`, which upstream renders into the
+    /// configuration of every unixpipe endpoint
+    /// (`io/zenoh-links/zenoh-link-unixpipe/src/unix/mod.rs` @ `properties.push((config::FILE_ACCESS_MASK, &file_access_mask_));`).
+    /// `None` when the document states none, which leaves the engine's own mode; a build without
+    /// the link refuses the key (`OpenRefusal::LinkNotInBuild`).
+    pub unixpipe_file_mask: Option<u32>,
     /// The transmit-queue keys the document states away from upstream's defaults, laid over the
     /// ABI's transmit model when the plan becomes the open's arguments.
     pub tx_queue: StatedTxQueue,
@@ -1503,6 +1510,9 @@ impl OpenPlan {
         let link_rx = node
             .as_ref()
             .map_or_else(LinkRxConf::default, |node| node.link_rx);
+        let unixpipe_file_mask = node
+            .as_ref()
+            .and_then(|node| node.unixpipe_file_access_mask);
         let tx_queue = node
             .as_ref()
             .map_or_else(StatedTxQueue::default, StatedTxQueue::of);
@@ -1771,6 +1781,7 @@ impl OpenPlan {
             sn_resolution,
             accept,
             link_rx,
+            unixpipe_file_mask,
             tx_queue,
             offer,
             max_links,
@@ -2361,6 +2372,42 @@ mod tests {
                 "{key} has no mechanism refusal"
             );
         }
+    }
+
+    /// The FIFO mode the document states for the `unixpipe/` links is the plan's, and none is when
+    /// it states none (the CONTROL). Turned red by `resolve` leaving the document's mode out.
+    #[cfg(all(feature = "transport-link-unixpipe", unix))]
+    #[test]
+    fn the_unixpipe_file_mask_is_the_documents() {
+        let mask = |document: &str| {
+            plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], document)
+                .expect("a plan")
+                .unixpipe_file_mask
+        };
+        assert_eq!(mask(&format!("{{ {OFF} }}")), None, "CONTROL");
+        assert_eq!(
+            mask(&format!(
+                "{{ {OFF}, transport: {{ link: {{ unixpipe: {{ file_access_mask: 416 }} }} }} }}"
+            )),
+            Some(416)
+        );
+    }
+
+    /// A build without the `unixpipe/` link refuses a document that states the FIFO mode, where
+    /// the same document without it opens (the CONTROL). Turned red by a key the build cannot act
+    /// on read as if it were acted on.
+    #[cfg(not(all(feature = "transport-link-unixpipe", unix)))]
+    #[test]
+    fn a_build_without_unixpipe_refuses_the_file_mask() {
+        let plan = |document: &str| plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], document);
+        assert!(plan(&format!("{{ {OFF} }}")).is_ok(), "CONTROL");
+        assert_eq!(
+            plan(&format!(
+                "{{ {OFF}, transport: {{ link: {{ unixpipe: {{ file_access_mask: 416 }} }} }} }}"
+            ))
+            .map(|plan| plan.unixpipe_file_mask),
+            Err(OpenRefusal::LinkNotInBuild)
+        );
     }
 
     /// The count of links to one peer is the document's, and upstream's one when it states none.

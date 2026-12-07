@@ -536,7 +536,13 @@ auth_pubkey = ["wz-capi-core?/auth_pubkey", "wz-capi-coop?/auth-pubkey"]
 # The links zenoh-c leaves out of its default set, and so does this crate: `serial/`, the
 # `unixpipe/` named pipe (Unix), and `vsock/` (Linux).
 transport_serial = ["wz-capi-core?/transport-link-serial", "wz-capi-coop?/serial-host"]
-transport_unixpipe = ["wz-capi-core?/transport-link-unixpipe", "wz-capi-coop?/unixpipe-host"]
+transport_unixpipe = [
+    # The reader of the `transport/link/unixpipe` keys, which the plan reads the FIFOs' mode by on
+    # either engine; without it a document that states them is refused by those keys.
+    "wz-open-plan/transport-link-unixpipe",
+    "wz-capi-core?/transport-link-unixpipe",
+    "wz-capi-coop?/unixpipe-host",
+]
 # Both engines carry the `vsock/` link, the cooperative one over the host's vsock sockets
 # (`wz-runtime-posix`'s `vsock`), so it selects neither.
 transport_vsock = ["wz-capi-core?/transport-link-vsock", "wz-runtime-posix?/vsock"]

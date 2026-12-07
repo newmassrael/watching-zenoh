@@ -228,7 +228,9 @@ pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
         feature = "transport_unixpipe",
         any(target_os = "linux", target_os = "android", target_os = "macos")
     ))]
-    let links: Pipe = wz_capi_coop::host_unixpipe::with_unixpipe(links).waited_by_owner();
+    let links: Pipe = wz_capi_coop::host_unixpipe::with_unixpipe(links)
+        .with_file_mask(plan.unixpipe_file_mask)
+        .waited_by_owner();
     #[cfg(feature = "transport_quic")]
     let links: Links =
         wz_capi_coop::quic::with_quic::<Pipe, Udp>(links, (), quic_tls).waited_by_owner();
@@ -694,6 +696,56 @@ mod host_link_tests {
         let base = std::env::temp_dir().join(format!("wz-zenoh-coop-pipe-{}", std::process::id()));
         let pipe = format!("unixpipe/{}", base.display());
         carries(&pipe, &pipe);
+    }
+
+    /// A peer's `unixpipe/` listener makes its request FIFO owner only where neither the document
+    /// nor the locator states a mode (the CONTROL), with the mode the document states for every
+    /// unixpipe link (`transport/link/unixpipe/file_access_mask`), and with the locator's own
+    /// `file_mask` over the document's, each less the process's umask as every `mkfifo` is.
+    /// Turned red by links made without the plan's mode (`made`'s `with_file_mask`), or by the
+    /// document's mode laid over the locator's.
+    #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
+    #[test]
+    fn a_unixpipe_listener_makes_its_fifo_with_the_documents_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let status = std::fs::read_to_string("/proc/self/status").expect("the process's status");
+        let umask = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Umask:"))
+            .map(|mask| u32::from_str_radix(mask.trim(), 8).expect("an octal umask"))
+            .expect("the kernel states the umask");
+        let cases = [
+            (None, "", 0o600),
+            (Some(416), "", 0o640),
+            (Some(416), "#file_mask=511", 0o777),
+        ];
+        for (n, (stated, suffix, mode)) in cases.into_iter().enumerate() {
+            let base = std::env::temp_dir()
+                .join(format!("wz-zenoh-coop-mask-{}-{n}", std::process::id()))
+                .display()
+                .to_string();
+            let section = stated.map_or(String::new(), |mask: u32| {
+                format!(", transport: {{ link: {{ unixpipe: {{ file_access_mask: {mask} }} }} }}")
+            });
+            let config = Config::from_json5(&format!(
+                r#"{{ mode: "peer",
+                      listen: {{ endpoints: ["unixpipe/{base}{suffix}"] }},
+                      scouting: {{ multicast: {{ enabled: false }} }}{section} }}"#
+            ))
+            .expect("a configuration zenoh reads");
+            let _peer = opened(config, "the listening peer opens");
+            let made = std::fs::metadata(format!("{base}_uplink"))
+                .expect("the request FIFO is there")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                made,
+                mode & !umask,
+                "the document's {stated:?} and {suffix:?}"
+            );
+        }
     }
 
     /// A build that opens no named FIFO refuses a `unixpipe/` endpoint. Turned red by an open that
