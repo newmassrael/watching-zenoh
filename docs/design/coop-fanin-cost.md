@@ -239,6 +239,16 @@ read thread is the same structure with one owner of every face.
 pairs to one `epoll_wait` and one `recv`; what is left of the pass's cost after 4.2, about
 0.4 us per message, gone [estimate].
 
+**Landed (2026-12-07, `5c1a82dd1c`, then one pool for the process with 4.4, `2e806792bd`;
+after section 1's reading).** The owners of `crates/wz-capi-coop/src/engine/owners.rs` are this
+structure: each owner waits in a readiness set of its own, registered once
+(`LinkWaits::ready_set`), on the faces it was given, and steps a face its wait found ready under
+that face's session alone; the session's seat waits only on what no owner owns (its ports, faces
+not yet up or given back, its groups, its own entry and timers). Arm W's build has them: `os-host`
+turns on `read-team` and `peer` turns on `listen`, the terms on which
+`crates/wz-capi-coop/build.rs` sets `wz_owners` on a host's stack. So the re-read of section 1
+(M0) reads 4.2, 4.3 and 4.4 at once, and what it leaves is read against the 4.5 row of all four.
+
 ### 4.4 One pool of owners for the process, as wide as its CPUs
 
 **What.** The team is 2 threads (`engine.rs:5765`), upstream's default worker count; the tokio
