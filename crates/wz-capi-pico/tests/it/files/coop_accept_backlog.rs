@@ -37,7 +37,7 @@ use wz_capi_pico::{
     z_session_move, zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
     Z_CONFIG_MODE_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 use wz_session_core::caps::PICO_ACCEPT_TIMEOUT_MS;
 
 /// The peers that dial the listener at once.

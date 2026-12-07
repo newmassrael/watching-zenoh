@@ -1096,8 +1096,8 @@ mod tests {
 }
 
 /// A querier of the registry asks through the session's engine.
-// The tests below open their sessions on the tokio engine's quiet peer.
-#[cfg(all(test, feature = "engine-tokio"))]
+// The tests open a peer that listens, which a build does with `peer`.
+#[cfg(all(test, feature = "peer"))]
 mod engine_tests {
     use std::ffi::CString;
 
@@ -1105,7 +1105,7 @@ mod engine_tests {
     use crate::abi::{z_moved_querier_t, z_owned_session_t, z_view_keyexpr_t};
     use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
     use crate::publisher::zc_locality_t;
-    use crate::session::quiet_peer::{close, open, open_as};
+    use crate::session::quiet_peer::{close, open};
     use crate::session::z_session_loan;
 
     const KEY: &str = "wz/querier/engine";
@@ -1152,7 +1152,7 @@ mod engine_tests {
             match querier_handle(z_querier_loan(&querier)).expect("a declared querier") {
                 QuerierHandle::Registry(state) => {
                     assert!(
-                        std::ptr::addr_eq(Arc::as_ptr(&state.engine), Arc::as_ptr(&held.engine())),
+                        std::ptr::eq::<crate::session::Engine>(&*state.engine, &*held.engine()),
                         "the querier holds the session's engine"
                     );
                     assert_eq!(
@@ -1198,15 +1198,12 @@ mod engine_tests {
                     };
                 assert_eq!(interest.is_some(), asks, "destination {destination}");
                 if let Some(id) = interest {
-                    assert!(
-                        engine.write_filter_links(id).is_some(),
-                        "held while it stands"
-                    );
+                    assert!(engine.filter_key_loan(id).is_some(), "held while it stands");
                 }
                 undeclare(&mut querier);
                 if let Some(id) = interest {
                     assert!(
-                        engine.write_filter_links(id).is_none(),
+                        engine.filter_key_loan(id).is_none(),
                         "the question went with the querier"
                     );
                 }
@@ -1250,7 +1247,12 @@ mod engine_tests {
 
     /// A querier's matching status counts the queryables where it asks: a queryable of its own
     /// session matches a querier that asks both or the session alone, and not one that asks the
-    /// peers alone.
+    /// peers alone. The cooperative engine counts the session's own queryables under
+    /// `local-queryable`.
+    #[cfg(all(
+        feature = "queryable",
+        any(feature = "engine-tokio", feature = "local-queryable")
+    ))]
     #[test]
     fn a_querier_is_matched_only_where_it_asks() {
         matched_only_where_it_asks("peer");
@@ -1263,8 +1265,15 @@ mod engine_tests {
         matched_only_where_it_asks("router");
     }
 
+    // The session declares the queryable itself, through the port's order a build without
+    // `queryable` does not have.
+    #[cfg(all(
+        feature = "queryable",
+        any(feature = "engine-tokio", feature = "local-queryable")
+    ))]
     fn matched_only_where_it_asks(mode: &str) {
         use crate::matching::{z_matching_status_t, z_querier_get_matching_status};
+        use crate::session::quiet_peer::open_as;
         use wz_capi_port::{EntityOrder, QueryableSink, WireKey};
         use wz_session_core::link_restriction::LinkRestriction;
         use wz_session_core::locality::Locality;
