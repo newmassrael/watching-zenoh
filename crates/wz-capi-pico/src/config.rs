@@ -865,7 +865,7 @@ pub(crate) struct ConfigState {
     /// The key ids every node of the deployment shares (`zext_config_set_key_ids`) and the
     /// endpoints whose key-wire form is stated apart (`zext_config_set_key_wire_form`), which
     /// the open hands the engine.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "key-wire-forms")]
     pub(crate) key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
     /// What each link the session opens states apart from the session's, by its endpoint
     /// (`zext_config_set_link_settings`), which the open hands the engine.
@@ -989,7 +989,7 @@ impl ConfigState {
             addr_of_mut!((*at).policies).write(Default::default());
             #[cfg(feature = "app-transport")]
             addr_of_mut!((*at).transport).write(None);
-            #[cfg(feature = "shared-key-ids")]
+            #[cfg(feature = "key-wire-forms")]
             addr_of_mut!((*at).key_ids).write(Default::default());
             #[cfg(feature = "link-settings")]
             addr_of_mut!((*at).link_settings).write(Default::default());
@@ -1016,7 +1016,7 @@ impl ConfigState {
             policies,
             #[cfg(feature = "app-transport")]
             transport,
-            #[cfg(feature = "shared-key-ids")]
+            #[cfg(feature = "key-wire-forms")]
             key_ids,
             #[cfg(feature = "link-settings")]
             link_settings,
@@ -1039,7 +1039,7 @@ impl ConfigState {
         addr_of_mut!((*at).policies).write(policies.clone());
         #[cfg(feature = "app-transport")]
         addr_of_mut!((*at).transport).write(transport.clone());
-        #[cfg(feature = "shared-key-ids")]
+        #[cfg(feature = "key-wire-forms")]
         addr_of_mut!((*at).key_ids).write(key_ids.clone());
         #[cfg(feature = "link-settings")]
         addr_of_mut!((*at).link_settings).write(link_settings.clone());

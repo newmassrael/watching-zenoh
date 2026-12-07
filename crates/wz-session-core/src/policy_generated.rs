@@ -972,9 +972,9 @@ impl Default for HandshakeCookie {
 /// dials or listens on may be stated a value of its own (zext/key-ids/links,
 /// zext_config_set_key_wire_form), which every link to or from that endpoint takes. A
 /// session opened with `shared`, for itself or an endpoint, and no dictionary is refused,
-/// and so is one whose value is not `declared` in a build without the capability, and a
-/// router node, whose faces read no id of a dictionary, with any value but `declared`.
-/// Interests and liveliness interests name their keys as under `declared`.
+/// and so is one whose value is not `declared` in a build without the key-wire-forms
+/// capability, and a router node, whose faces read no id of a dictionary, with any value
+/// but `declared`. Interests and liveliness interests name their keys as under `declared`.
 /// Upstream: Names a key on the wire by the id of a key expression it declared to that peer
 /// first, or by the whole key; a peer reads an id only when it was declared to it, and
 /// refuses one it never was.

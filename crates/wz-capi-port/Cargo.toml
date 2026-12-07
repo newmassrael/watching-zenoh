@@ -47,10 +47,10 @@ test-groups = ["std", "wz-session-core/app-link"]
 # (`Engine::publish_shm_on_wire_all`): the buffer's type is the session core's, behind its own
 # feature. An engine that has no shared memory answers the method with the bytes.
 transport-shm = ["wz-session-core/transport-shm"]
-# The key ids every node of a deployment shares (`SessionApi::key_wire_by_form`): the engine
-# that holds a dictionary answers how a key goes on the wire under the session's key-wire form.
-# The dictionary and the rule are session-core's; an engine that holds none answers nothing.
-shared-key-ids = ["wz-session-core/shared-key-ids"]
+# How each link names its keys (`wire_on_link`, `SessionApi::names_keys_by_link`): the key-wire
+# form of a link, which may name a key otherwise than the ABI hands it. The forms and the rule are
+# session-core's; an engine that names every key as the ABI hands it answers nothing.
+key-wire-forms = ["wz-session-core/key-wire-forms"]
 # The platform's lock, mutex and condition variable made of the host's own calls (`wz-platform`'s
 # `os-sys`: pthreads, or Win32's slim lock) in place of `std`'s and of the critical section an image
 # links, for a host library built without `std`, which runs threads and must export nothing but its

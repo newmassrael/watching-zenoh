@@ -118,6 +118,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("placed-channels", &["core", "pico"]),
     ("scout-storage", &["core", "pico"]),
     ("config-plan", &["core", "pico"]),
+    ("key-wire-forms", &["core", "pico"]),
     ("shared-key-ids", &["core", "pico", "c"]),
     ("link-settings", &["core", "pico"]),
     ("rx-callback-offload", &["core", "c"]),

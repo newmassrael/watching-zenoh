@@ -43,6 +43,16 @@
 //!   stated a form of its own ([`LinkKeyForms`]): each link names its keys in the form of the
 //!   endpoint it was dialled to or taken on.
 //!
+//! # What a build carries
+//!
+//! The module is compiled with the `key-wire-forms` feature: the values of the `key-wire-form`
+//! policy that need no dictionary, the form of each link ([`LinkKeys`]) and the endpoints stated a
+//! form apart from the session's ([`LinkKeyForms`], [`KeyIdsAtOpen`]). The dictionary, the
+//! `shared` form that names a key by it and the replies that mirror a query's id are the
+//! `shared-key-ids` feature's, which turns `key-wire-forms` on: a build with the forms alone
+//! refuses `shared` at the open as a session given no dictionary is refused, and refuses a
+//! document's `zext/key-ids/dictionary` by name.
+//!
 //! # Where it lives
 //!
 //! The dictionary is data an open is handed ([`KeyIdsAtOpen`]), held on the heap and shared by
@@ -57,26 +67,35 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+#[cfg(feature = "shared-key-ids")]
 use core::cmp::Ordering;
 use core::fmt;
 
-use crate::json5::{number_as_u64, Json5Value};
+#[cfg(feature = "shared-key-ids")]
+use crate::json5::number_as_u64;
+use crate::json5::Json5Value;
 use crate::json5_lex::{Json5Error, Json5Str, Lexer};
-use crate::keyexpr_canon::{validate_keyexpr, KeyexprRefusal};
+#[cfg(feature = "shared-key-ids")]
+use crate::keyexpr_canon::validate_keyexpr;
+use crate::keyexpr_canon::KeyexprRefusal;
+#[cfg(feature = "shared-key-ids")]
 use crate::keyexpr_match::is_wild;
+#[cfg(feature = "shared-key-ids")]
 use crate::limit_binding::Quota;
+#[cfg(feature = "shared-key-ids")]
 use crate::limits::SessionLimits;
 use crate::policy::{KeyWireForm, SessionPolicy};
 use crate::policy_document::{KeyIdsReason, Origin, Reason, Refusal, Refusals};
 use crate::wire_id::ExprId;
 
-#[cfg(not(target_has_atomic = "ptr"))]
+#[cfg(all(feature = "shared-key-ids", not(target_has_atomic = "ptr")))]
 compile_error!(
     "the `shared-key-ids` feature of wz-session-core needs a target with atomic pointers: \
      a session's links share one dictionary through an `Arc`"
 );
 
 /// The dictionary as a session's links hold it: one copy, shared.
+#[cfg(feature = "shared-key-ids")]
 pub type SharedKeyIds = alloc::sync::Arc<KeyIds>;
 
 /// Why a dictionary, or a form that needs one, was refused.
@@ -168,6 +187,7 @@ impl core::error::Error for KeyIdsRefused {}
 /// for [`KeyIds::new`], which refuses the first, and for the reader of a document's
 /// `zext/key-ids`, which reports each ([`read_document_member`]). How many entries a session may
 /// hold is not a rule of the entries but of the session's limits ([`KeyIds::within`]).
+#[cfg(feature = "shared-key-ids")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fault<'a> {
     ZeroId {
@@ -186,6 +206,7 @@ pub(crate) enum Fault<'a> {
     },
 }
 
+#[cfg(feature = "shared-key-ids")]
 impl<'a> Fault<'a> {
     /// The fault as an open's door refuses it.
     fn refused(self) -> KeyIdsRefused {
@@ -216,6 +237,7 @@ impl<'a> Fault<'a> {
 /// its id and its key: each entry's own faults in their order (id 0, then a key that is not a
 /// canonical key expression), then each id and each key named more than once, ascending, once
 /// each. An id 0 named twice is refused as id 0 and not again as a duplicate.
+#[cfg(feature = "shared-key-ids")]
 pub(crate) fn dictionary_faults<'a>(
     entries: &[(usize, ExprId, &'a str)],
     mut report: impl FnMut(Fault<'a>),
@@ -261,6 +283,7 @@ pub(crate) fn dictionary_faults<'a>(
 /// (O(n log n) comparisons, no memory beyond the places) and not speed. `slice::sort_unstable_by`
 /// gives the same bound by a tuned quicksort that links about 7 KB of bodies for this one element
 /// type, more than the rest of the dictionary's checks.
+#[cfg(feature = "shared-key-ids")]
 #[inline(never)]
 fn sorted_places(len: usize, order: &dyn Fn(usize, usize) -> Ordering) -> Vec<usize> {
     let mut places: Vec<usize> = (0..len).collect();
@@ -278,6 +301,7 @@ fn sorted_places(len: usize, order: &dyn Fn(usize, usize) -> Ordering) -> Vec<us
 
 /// Move the place at `root` down the heap `places` (each node at or after its children in
 /// `order`) until neither child is after it.
+#[cfg(feature = "shared-key-ids")]
 fn sift_down(places: &mut [usize], mut root: usize, order: &dyn Fn(usize, usize) -> Ordering) {
     loop {
         let Some(mut child) = root.checked_mul(2).and_then(|twice| twice.checked_add(1)) else {
@@ -307,6 +331,7 @@ fn sift_down(places: &mut [usize], mut root: usize, order: &dyn Fn(usize, usize)
 }
 
 /// One entry: an id and the key it names.
+#[cfg(feature = "shared-key-ids")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
     id: ExprId,
@@ -317,6 +342,7 @@ struct Entry {
 ///
 /// Built once and read only. Both reads are binary searches: an id to its key (what a receiver
 /// asks) and a key to its id (what a sender asks).
+#[cfg(feature = "shared-key-ids")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyIds {
     /// Ascending by id.
@@ -325,6 +351,7 @@ pub struct KeyIds {
     by_key: Vec<usize>,
 }
 
+#[cfg(feature = "shared-key-ids")]
 impl KeyIds {
     /// The dictionary of `entries`, each an id and the key it names. Refused when an id is 0 or
     /// named twice, when a key is named twice, and when a key is not a canonical key expression;
@@ -511,6 +538,7 @@ pub enum KeyWire<'k> {
 /// How `key` goes on the wire to a peer under `form`, the `key-wire-form` policy's value for the
 /// link to it. `peer_is_router` is what the peer announced at its handshake: a router is sent the
 /// declared form under `shared`.
+#[cfg(feature = "shared-key-ids")]
 pub fn key_wire<'k>(
     form: KeyWireForm,
     ids: &KeyIds,
@@ -525,17 +553,18 @@ pub fn key_wire<'k>(
     }
 }
 
-/// Whether a session may open under `form` with the dictionary `ids`: `shared` needs one, and the
-/// other two do not.
-pub fn check_open(form: KeyWireForm, ids: Option<&KeyIds>) -> Result<(), KeyIdsRefused> {
-    match (form, ids) {
-        (KeyWireForm::Shared, None) => Err(KeyIdsRefused::SharedWithoutDictionary),
+/// Whether a session may open under `form`, holding a dictionary when `holds_dictionary`: `shared`
+/// needs one, and no other form does.
+pub fn check_open(form: KeyWireForm, holds_dictionary: bool) -> Result<(), KeyIdsRefused> {
+    match (form, holds_dictionary) {
+        (KeyWireForm::Shared, false) => Err(KeyIdsRefused::SharedWithoutDictionary),
         _ => Ok(()),
     }
 }
 
 /// The key a request was sent under, as it arrived: its id (0 for a literal), the rest of the key
 /// after the id, and its `M` bit (`sender_mapping`: the id is in the requester's space).
+#[cfg(feature = "shared-key-ids")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequestKey<'k> {
     /// The id, 0 for a literal.
@@ -547,6 +576,7 @@ pub struct RequestKey<'k> {
 }
 
 /// How a reply names its key.
+#[cfg(feature = "shared-key-ids")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplyKey<'k> {
     /// The whole key, under id 0: what a reply carries without the dictionary.
@@ -569,6 +599,7 @@ pub enum ReplyKey<'k> {
 /// requester's space, which the requester sent with `M=1` as the space of the sender and reads
 /// back with `M=0` as the space of the receiver. Any other reply, a request sent as the literal,
 /// and every other form keep the literal.
+#[cfg(feature = "shared-key-ids")]
 pub fn reply_key<'k>(
     form: KeyWireForm,
     request: RequestKey<'_>,
@@ -604,15 +635,16 @@ pub struct LinkKeyForms {
 
 impl LinkKeyForms {
     /// The forms of a session whose links take `session` but those `links` name. Refused when a
-    /// locator is named twice, or when any of the forms is `shared` and `ids` is `None`.
+    /// locator is named twice, or when any of the forms is `shared` and the session holds no
+    /// dictionary (`holds_dictionary`).
     pub fn new(
         session: KeyWireForm,
         links: Vec<(String, KeyWireForm)>,
-        ids: Option<&KeyIds>,
+        holds_dictionary: bool,
     ) -> Result<Self, KeyIdsRefused> {
-        check_open(session, ids)?;
+        check_open(session, holds_dictionary)?;
         for (at, (locator, form)) in links.iter().enumerate() {
-            check_open(*form, ids)?;
+            check_open(*form, holds_dictionary)?;
             let before = links.get(..at).unwrap_or_default();
             if before.iter().any(|(other, _)| other == locator) {
                 return Err(KeyIdsRefused::DuplicateLink {
@@ -677,6 +709,7 @@ impl LinkKeyForms {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeyIdsAtOpen {
     /// The dictionary.
+    #[cfg(feature = "shared-key-ids")]
     pub ids: Option<SharedKeyIds>,
     /// The links' own forms, by locator.
     pub links: Vec<(String, KeyWireForm)>,
@@ -686,7 +719,19 @@ impl KeyIdsAtOpen {
     /// The forms of the session's links when the session's own form is `session`: refused as
     /// [`LinkKeyForms::new`] refuses.
     pub fn forms(&self, session: KeyWireForm) -> Result<LinkKeyForms, KeyIdsRefused> {
-        LinkKeyForms::new(session, self.links.clone(), self.ids.as_deref())
+        LinkKeyForms::new(session, self.links.clone(), self.holds_dictionary())
+    }
+
+    /// Whether the open hands the session a dictionary: never in a build without one.
+    pub fn holds_dictionary(&self) -> bool {
+        #[cfg(feature = "shared-key-ids")]
+        {
+            self.ids.is_some()
+        }
+        #[cfg(not(feature = "shared-key-ids"))]
+        {
+            false
+        }
     }
 
     /// The forms of the session's links under `policy`: refused as [`Self::forms`] refuses its
@@ -708,6 +753,7 @@ impl KeyIdsAtOpen {
     /// Whether a session opened under `limits` may be handed the dictionary: refused as
     /// [`KeyIds::within`] refuses it under the session's `MAX_SHARED_KEY_IDS`. No dictionary is
     /// within every limit.
+    #[cfg(feature = "shared-key-ids")]
     pub fn check_limits(&self, limits: &SessionLimits) -> Result<(), KeyIdsRefused> {
         match self.ids.as_deref() {
             Some(ids) => ids.within(limits.max_shared_key_ids()),
@@ -728,6 +774,7 @@ impl KeyIdsAtOpen {
     /// document's.
     pub fn over(&self, document: KeyIdsAtOpen) -> KeyIdsAtOpen {
         let mut composed = document;
+        #[cfg(feature = "shared-key-ids")]
         if let Some(ids) = &self.ids {
             composed.ids = Some(ids.clone());
         }
@@ -739,6 +786,7 @@ impl KeyIdsAtOpen {
 }
 
 /// The two lists of `zext/key-ids`, by the paths a refusal names them with.
+#[cfg(feature = "shared-key-ids")]
 const DICTIONARY: &str = crate::ext_member!("key-ids/dictionary");
 const LINKS: &str = crate::ext_member!("key-ids/links");
 
@@ -766,9 +814,12 @@ pub(crate) fn read_document_member<'a>(
         });
         return read;
     };
-    let (mut dictionary, mut links) = (false, false);
+    #[cfg(feature = "shared-key-ids")]
+    let mut dictionary = false;
+    let mut links = false;
     for (key, value) in members {
         match key.as_str() {
+            #[cfg(feature = "shared-key-ids")]
             "dictionary" => {
                 if dictionary {
                     refusals.push(Refusal {
@@ -779,6 +830,9 @@ pub(crate) fn read_document_member<'a>(
                 dictionary = true;
                 read.ids = read_dictionary(value, refusals);
             }
+            // The forms alone hold no dictionary to read the list into.
+            #[cfg(not(feature = "shared-key-ids"))]
+            "dictionary" => refuse(refusals, KeyIdsReason::DictionaryNotInBuild),
             "links" => {
                 if links {
                     refusals.push(Refusal {
@@ -805,6 +859,7 @@ fn refuse<'a>(refusals: &mut Refusals<'a>, reason: KeyIdsReason<'a>) {
 
 /// The dictionary `zext/key-ids/dictionary` states, or `None` when it states no entry or a
 /// refusal of it was pushed.
+#[cfg(feature = "shared-key-ids")]
 fn read_dictionary<'a>(value: &'a Json5Value, refusals: &mut Refusals<'a>) -> Option<SharedKeyIds> {
     let Json5Value::Array(items) = value else {
         refuse(refusals, KeyIdsReason::NotAnArray { member: DICTIONARY });
@@ -1014,13 +1069,19 @@ pub fn read_member_in(
 ) -> Result<KeyIdsAtOpen, MemberRefused> {
     let mut read = KeyIdsAtOpen::default();
     open_in(lex, b'{', max_depth)?;
-    let (mut dictionary, mut links) = (false, false);
+    #[cfg(feature = "shared-key-ids")]
+    let mut dictionary = false;
+    let mut links = false;
     while let Some(name) = next_member_in(lex)? {
+        #[cfg(feature = "shared-key-ids")]
         if name.eq_str("dictionary") {
             first_in(&mut dictionary)?;
             // `open_in` refused a depth of 0 above.
             read.ids = lexed_dictionary(lex, max_depth.saturating_sub(1))?;
-        } else if name.eq_str("links") {
+            after_in(lex, b'}')?;
+            continue;
+        }
+        if name.eq_str("links") {
             first_in(&mut links)?;
             read.links = lexed_links(lex, max_depth.saturating_sub(1), &in_domain)?;
         } else {
@@ -1032,6 +1093,7 @@ pub fn read_member_in(
 }
 
 /// `zext/key-ids/dictionary` at `lex`: `None` for a list of no entry, as the tree reader reads it.
+#[cfg(feature = "shared-key-ids")]
 fn lexed_dictionary(
     lex: &mut Lexer<'_>,
     depth: usize,
@@ -1211,6 +1273,7 @@ pub fn form_in_domain(form: KeyWireForm) -> bool {
 }
 
 /// The key form a request arrived under, kept until its `Final` for the replies that mirror it.
+#[cfg(feature = "shared-key-ids")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NotedRequest {
     id: ExprId,
@@ -1218,28 +1281,49 @@ struct NotedRequest {
     sender_mapping: bool,
 }
 
-/// What one link knows of the key ids: the dictionary, the link's key-wire form, and the key form
-/// of the queries it is answering. Held by the link's session, installed by the engine that opened
-/// it before the link carries anything.
+/// What one link knows of the key ids: the link's key-wire form, and, in a build with the
+/// dictionary, the dictionary and the key form of the queries it is answering. Held by the link's
+/// session, installed by the engine that opened it before the link carries anything.
 #[derive(Debug, Clone)]
 pub struct LinkKeys {
+    #[cfg(feature = "shared-key-ids")]
     ids: Option<SharedKeyIds>,
     form: KeyWireForm,
+    #[cfg(feature = "shared-key-ids")]
     requests: Vec<(crate::wire_id::RequestId, NotedRequest)>,
     /// How many queries the link remembers the key form of at once: a query that is never ended
     /// gives way to the newest, so a peer cannot grow the table. The peer's queries, not this
     /// node's, so a limit of its own and not `MAX_PENDING_QUERIES`.
+    #[cfg(feature = "shared-key-ids")]
     noted_requests: usize,
     /// The ids of this node's declarations the link was not sent
     /// ([`Self::withholds_declaration`]), whose retractions it is not sent either.
+    #[cfg(feature = "shared-key-ids")]
     withheld: Vec<ExprId>,
 }
 
 impl LinkKeys {
+    /// A link that names keys as `form` says and holds no dictionary: what a link is installed
+    /// with in a build without one, where `shared` was refused at the open.
+    pub fn of_form(form: KeyWireForm) -> Self {
+        Self {
+            #[cfg(feature = "shared-key-ids")]
+            ids: None,
+            form,
+            #[cfg(feature = "shared-key-ids")]
+            requests: Vec::new(),
+            #[cfg(feature = "shared-key-ids")]
+            noted_requests: 1,
+            #[cfg(feature = "shared-key-ids")]
+            withheld: Vec::new(),
+        }
+    }
+
     /// A link that holds `ids`, names keys as `form` says, and remembers the key form of at most
     /// `noted_requests` queries, the session's `LINK_NOTED_REQUESTS`
     /// ([`crate::limits::SessionLimits::link_noted_requests`]). `0` is read as 1, the least the
     /// declaration's range allows.
+    #[cfg(feature = "shared-key-ids")]
     pub fn new(ids: Option<SharedKeyIds>, form: KeyWireForm, noted_requests: usize) -> Self {
         Self {
             ids,
@@ -1257,6 +1341,7 @@ impl LinkKeys {
     /// retraction is withheld too ([`Self::withholds_retraction`]); an id declared again is judged
     /// by that declaration, as a retraction the link never sent leaves the id behind. A key the
     /// dictionary does not hold, another form and a router are declared as upstream declares.
+    #[cfg(feature = "shared-key-ids")]
     pub fn withholds_declaration(&mut self, id: ExprId, key: &str, peer_is_router: bool) -> bool {
         let by_dictionary = self.form == KeyWireForm::Shared
             && !peer_is_router
@@ -1278,6 +1363,7 @@ impl LinkKeys {
     /// Whether the retraction of this node's declaration `id` is withheld from the link: its
     /// declaration was ([`Self::withholds_declaration`]). Forgotten as it is answered, so an id
     /// a later declaration takes again is judged by that declaration.
+    #[cfg(feature = "shared-key-ids")]
     pub fn withholds_retraction(&mut self, id: ExprId) -> bool {
         match self.withheld.iter().position(|held| *held == id) {
             Some(at) => {
@@ -1289,11 +1375,13 @@ impl LinkKeys {
     }
 
     /// The dictionary, when the link holds one.
+    #[cfg(feature = "shared-key-ids")]
     pub fn ids(&self) -> Option<&KeyIds> {
         self.ids.as_deref()
     }
 
     /// The dictionary as the session's links share it, when the link holds one.
+    #[cfg(feature = "shared-key-ids")]
     pub fn shared_ids(&self) -> Option<&SharedKeyIds> {
         self.ids.as_ref()
     }
@@ -1307,10 +1395,15 @@ impl LinkKeys {
     /// With no dictionary the shared form cannot be the link's (its open refused it), so the
     /// answer is the literal or the declared form.
     pub fn key_wire<'k>(&self, key: &'k str, peer_is_router: bool) -> KeyWire<'k> {
-        match self.ids.as_deref() {
-            Some(ids) => key_wire(self.form, ids, key, peer_is_router),
-            None if self.form == KeyWireForm::Literal => KeyWire::Literal,
-            None => KeyWire::Declared,
+        #[cfg(feature = "shared-key-ids")]
+        if let Some(ids) = self.ids.as_deref() {
+            return key_wire(self.form, ids, key, peer_is_router);
+        }
+        #[cfg(not(feature = "shared-key-ids"))]
+        let _ = (key, peer_is_router);
+        match self.form {
+            KeyWireForm::Literal => KeyWire::Literal,
+            _ => KeyWire::Declared,
         }
     }
 
@@ -1318,6 +1411,7 @@ impl LinkKeys {
     /// `sender_mapping`, when a reply to it may mirror it: the link's form is `shared`, the peer
     /// is no router and the id is one of the dictionary's. The oldest kept gives way once the
     /// link keeps as many as it was made with ([`Self::new`]).
+    #[cfg(feature = "shared-key-ids")]
     pub fn note_request(
         &mut self,
         rid: crate::wire_id::RequestId,
@@ -1349,6 +1443,7 @@ impl LinkKeys {
     /// How a reply on `reply` to the request `rid` names its key: mirrored ([`reply_key`]) when
     /// the request was kept and `reply` is the key it named, the dictionary's entry followed by
     /// its rest; the literal otherwise.
+    #[cfg(feature = "shared-key-ids")]
     pub fn reply_key<'r>(&self, rid: crate::wire_id::RequestId, reply: &'r str) -> ReplyKey<'r> {
         let Some(ids) = self.ids.as_deref() else {
             return ReplyKey::Literal;
@@ -1375,15 +1470,18 @@ impl LinkKeys {
     }
 
     /// The request `rid` is ended: its key form is not kept any more.
+    #[cfg(feature = "shared-key-ids")]
     pub fn forget_request(&mut self, rid: crate::wire_id::RequestId) {
         self.requests.retain(|(noted, _)| *noted != rid);
     }
 }
 
 // The bytes a VLE takes on the wire: the codec crate's one count.
+#[cfg(feature = "shared-key-ids")]
 use wz_codecs::vle::zint_len as vle_len;
 
 /// The bytes of a wireexpr that names `key` as the literal: id 0, the length, the text.
+#[cfg(feature = "shared-key-ids")]
 fn literal_cost(key: &str) -> usize {
     vle_len(0)
         .saturating_add(vle_len(key.len() as u64))
@@ -1391,13 +1489,14 @@ fn literal_cost(key: &str) -> usize {
 }
 
 /// The bytes of a wireexpr that names `id`, and `rest` after it when there is one.
+#[cfg(feature = "shared-key-ids")]
 fn id_cost(id: ExprId, rest: Option<&str>) -> usize {
     vle_len(u64::from(id)).saturating_add(rest.map_or(0, |rest| {
         vle_len(rest.len() as u64).saturating_add(rest.len())
     }))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "shared-key-ids"))]
 mod tests {
     use super::*;
     use alloc::string::ToString;
@@ -1675,14 +1774,13 @@ mod tests {
 
     #[test]
     fn only_the_shared_form_needs_a_dictionary_to_open() {
-        let ids = dictionary();
         assert_eq!(
-            check_open(KeyWireForm::Shared, None),
+            check_open(KeyWireForm::Shared, false),
             Err(KeyIdsRefused::SharedWithoutDictionary)
         );
-        assert_eq!(check_open(KeyWireForm::Shared, Some(&ids)), Ok(()));
-        assert_eq!(check_open(KeyWireForm::Declared, None), Ok(()));
-        assert_eq!(check_open(KeyWireForm::Literal, None), Ok(()));
+        assert_eq!(check_open(KeyWireForm::Shared, true), Ok(()));
+        assert_eq!(check_open(KeyWireForm::Declared, false), Ok(()));
+        assert_eq!(check_open(KeyWireForm::Literal, false), Ok(()));
     }
 
     #[test]
@@ -1775,11 +1873,10 @@ mod tests {
 
     #[test]
     fn a_link_takes_its_stated_form_and_every_other_the_sessions() {
-        let ids = dictionary();
         let forms = LinkKeyForms::new(
             KeyWireForm::Shared,
             vec![("tcp/192.0.2.7:7447".to_string(), KeyWireForm::Literal)],
-            Some(&ids),
+            true,
         )
         .expect("valid forms");
         assert_eq!(
@@ -1799,12 +1896,11 @@ mod tests {
             LinkKeyForms::new(
                 KeyWireForm::Declared,
                 vec![("tcp/192.0.2.7:7447".to_string(), KeyWireForm::Shared)],
-                None,
+                false,
             ),
             Err(KeyIdsRefused::SharedWithoutDictionary),
             "a link may not be shared with no dictionary either"
         );
-        let ids = dictionary();
         assert_eq!(
             LinkKeyForms::new(
                 KeyWireForm::Declared,
@@ -1812,7 +1908,7 @@ mod tests {
                     ("tcp/192.0.2.7:7447".to_string(), KeyWireForm::Shared),
                     ("tcp/192.0.2.7:7447".to_string(), KeyWireForm::Literal),
                 ],
-                Some(&ids),
+                true,
             ),
             Err(KeyIdsRefused::DuplicateLink {
                 locator: "tcp/192.0.2.7:7447".to_string()
@@ -1891,7 +1987,7 @@ mod tests {
 
 /// The receive path's reading of an id only the dictionary holds, on both mapping bits and in the
 /// resolver's heap and bounded forms (`crate::wireexpr_resolve`).
-#[cfg(test)]
+#[cfg(all(test, feature = "shared-key-ids"))]
 mod resolve_tests {
     use super::*;
     use crate::codec_owned::owned_string;
@@ -2059,7 +2155,7 @@ mod resolve_tests {
 
 /// One link's knowledge of the key ids: the form it names keys in, and the queries it keeps for
 /// the replies that mirror them.
-#[cfg(test)]
+#[cfg(all(test, feature = "shared-key-ids"))]
 mod link_keys_tests {
     use super::*;
     use alloc::string::ToString;
@@ -2246,7 +2342,7 @@ mod link_keys_tests {
 
 /// A reply that mirrors its query, as the bytes the link carries: the id and the rest, and the
 /// header bits the decoder reads the space and the rest's presence from.
-#[cfg(all(test, feature = "codec-response"))]
+#[cfg(all(test, feature = "shared-key-ids", feature = "codec-response"))]
 mod reply_frame_tests {
     use crate::network_message::{parse_frame_payload, NetworkMessage};
     use crate::response_build::{build_response_reply, set_response_keyexpr_aliased};
@@ -2303,7 +2399,7 @@ mod reply_frame_tests {
 
 /// A subscriber of a session that holds the dictionary hears a put sent by a dictionary id with
 /// no declaration; the same put to a session without it is dropped.
-#[cfg(all(test, feature = "pubsub-put"))]
+#[cfg(all(test, feature = "shared-key-ids", feature = "pubsub-put"))]
 mod registry_tests {
     use super::*;
     use crate::network_message::NetworkMessage;
@@ -2368,7 +2464,7 @@ mod registry_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "shared-key-ids"))]
 mod document_tests {
     use super::*;
     use crate::json5::parse;
@@ -2967,5 +3063,117 @@ mod document_tests {
             "an empty list is within two levels"
         );
         assert!(lexed("{}", 0).is_none(), "no level at all reads no object");
+    }
+}
+
+/// The key-wire forms with no dictionary: what a link and an open of a build with the forms hold,
+/// with `shared-key-ids` or without it.
+#[cfg(test)]
+mod forms_tests {
+    use super::*;
+
+    /// A link that holds no dictionary names a key as its form says: the declared form as the
+    /// session names it, the literal whole. `shared` was refused at the open of such a link, so a
+    /// link handed it anyway names as upstream does. Turned red by a link that names a key whole
+    /// under `declared` or by its declaration under `literal`.
+    #[test]
+    fn a_link_with_no_dictionary_names_a_key_by_its_form() {
+        let declared = LinkKeys::of_form(KeyWireForm::Declared);
+        assert_eq!(declared.form(), KeyWireForm::Declared);
+        assert_eq!(declared.key_wire("lab/rig", false), KeyWire::Declared);
+        let literal = LinkKeys::of_form(KeyWireForm::Literal);
+        assert_eq!(literal.key_wire("lab/rig", false), KeyWire::Literal);
+        assert_eq!(
+            literal.key_wire("lab/rig", true),
+            KeyWire::Literal,
+            "the literal reads the same at a router"
+        );
+        assert_eq!(
+            LinkKeys::of_form(KeyWireForm::Shared).key_wire("lab/rig", false),
+            KeyWire::Declared
+        );
+    }
+
+    /// An open handed no dictionary takes every form but `shared`, for the session and for an
+    /// endpoint, and refuses `shared` by name for either. Turned red by forms that let `shared`
+    /// through with nothing to name a key by, or that refuse `literal` for want of a dictionary.
+    #[test]
+    fn an_open_with_no_dictionary_refuses_shared_alone() {
+        const AT: &str = "tcp/192.0.2.7:7447";
+        let mut at_open = KeyIdsAtOpen::default();
+        assert!(!at_open.holds_dictionary());
+        at_open.set_link(AT, KeyWireForm::Literal);
+        let forms = at_open
+            .forms(KeyWireForm::Declared)
+            .expect("no form but shared needs a dictionary");
+        assert_eq!(forms.form_of(Some(AT)), KeyWireForm::Literal);
+        assert_eq!(
+            forms.form_of(Some("tcp/192.0.2.8:7447")),
+            KeyWireForm::Declared
+        );
+        assert!(forms.departs_from_declared());
+        assert_eq!(
+            at_open.forms(KeyWireForm::Shared),
+            Err(KeyIdsRefused::SharedWithoutDictionary),
+            "the session's form"
+        );
+        at_open.set_link(AT, KeyWireForm::Shared);
+        assert_eq!(
+            at_open.forms(KeyWireForm::Declared),
+            Err(KeyIdsRefused::SharedWithoutDictionary),
+            "an endpoint's form"
+        );
+        assert_eq!(
+            check_open(KeyWireForm::Declared, false),
+            Ok(()),
+            "CONTROL: the declared form opens with no dictionary"
+        );
+    }
+
+    /// A build of the forms alone reads a document's endpoints and refuses its dictionary by name,
+    /// the tree reader and the reader with no tree alike. Turned red by a build that reads the
+    /// dictionary it cannot hold, or that refuses the endpoints with it.
+    #[cfg(not(feature = "shared-key-ids"))]
+    #[test]
+    fn a_build_of_the_forms_alone_reads_the_links_and_refuses_the_dictionary() {
+        use crate::json5::parse;
+        use crate::policy_document::statements_from_json5;
+        use alloc::string::ToString;
+        use alloc::vec;
+
+        let links = r#"{ links: [ { locator: "tcp/192.0.2.7:7447", form: "literal" } ] }"#;
+        let tree =
+            parse(&alloc::format!(r#"{{ zext: {{ "key-ids": {links} }} }}"#)).expect("JSON5");
+        assert_eq!(
+            statements_from_json5(&tree).expect("well formed").key_ids,
+            KeyIdsAtOpen {
+                links: vec![("tcp/192.0.2.7:7447".to_string(), KeyWireForm::Literal)],
+            }
+        );
+        let mut lex = Lexer::new(links);
+        assert_eq!(
+            read_member_in(&mut lex, 8, form_in_domain).map(|read| read.links),
+            Ok(vec![(
+                "tcp/192.0.2.7:7447".to_string(),
+                KeyWireForm::Literal
+            )])
+        );
+
+        let dictionary = r#"{ dictionary: [ { id: 40, key: "lab/rig" } ] }"#;
+        let tree = parse(&alloc::format!(
+            r#"{{ zext: {{ "key-ids": {dictionary} }} }}"#
+        ))
+        .expect("JSON5");
+        let refusals = statements_from_json5(&tree).expect_err("the dictionary is refused");
+        let reasons: Vec<_> = refusals.iter().map(|refusal| refusal.reason).collect();
+        assert_eq!(
+            reasons,
+            vec![Reason::KeyIds(KeyIdsReason::DictionaryNotInBuild)]
+        );
+        let mut lex = Lexer::new(dictionary);
+        assert_eq!(
+            read_member_in(&mut lex, 8, form_in_domain),
+            Err(MemberRefused)
+        );
     }
 }

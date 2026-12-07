@@ -125,7 +125,7 @@ impl PolicyStatements {
 
     /// No key ids: a config handed no document states none, and only `config-document`, which
     /// brings the doors, hands one.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "key-wire-forms")]
     pub(crate) fn document_key_ids(
         &self,
     ) -> Result<wz_session_core::shared_key_ids::KeyIdsAtOpen, ZResult> {
@@ -269,7 +269,7 @@ impl PolicyStatements {
 
     /// The key ids the `zext/key-ids` of the document `zext_config_apply_document` was handed states,
     /// which its door read, or none when the config was handed no document.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "key-wire-forms")]
     pub(crate) fn document_key_ids(
         &self,
     ) -> Result<wz_session_core::shared_key_ids::KeyIdsAtOpen, ZResult> {
@@ -456,7 +456,7 @@ struct DocumentRows {
     /// What `zext/transport` states, which the open judges; a session's statement, so a runtime's
     /// document that states it is refused.
     transport: Option<DocumentTransport>,
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "key-wire-forms")]
     key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
     owned_address: Option<[u8; 4]>,
     /// The rows `zext/entity-links` states, in its order: what `zext_config_set_entity_links` lends.
@@ -1186,7 +1186,7 @@ impl DocumentRows {
 
     /// How deep a member of the `zext` member may nest, two levels below the document's object.
     #[cfg(any(
-        feature = "shared-key-ids",
+        feature = "key-wire-forms",
         feature = "entity-link-table",
         feature = "gossip",
         feature = "session-groups"
@@ -1204,7 +1204,7 @@ impl DocumentRows {
             || !self.limits.is_empty()
             || self.owned_address.is_some()
             || self.transport.is_some();
-        #[cfg(feature = "shared-key-ids")]
+        #[cfg(feature = "key-wire-forms")]
         let stated =
             stated || self.key_ids != wz_session_core::shared_key_ids::KeyIdsAtOpen::default();
         #[cfg(feature = "entity-link-table")]
@@ -1280,7 +1280,7 @@ impl DocumentRows {
         self.statements = PolicySet::new();
         self.limits = LimitSet::new();
         self.transport = None;
-        #[cfg(feature = "shared-key-ids")]
+        #[cfg(feature = "key-wire-forms")]
         {
             self.key_ids = Default::default();
         }
@@ -1400,7 +1400,7 @@ impl DocumentRows {
                     first(&mut seen.key_ids)?;
                     // Read where it lies, into the rows of its entries, by the rules of the reader
                     // the other ABIs read it with: the member nests below `zext`, two levels down.
-                    #[cfg(feature = "shared-key-ids")]
+                    #[cfg(feature = "key-wire-forms")]
                     {
                         self.key_ids = wz_session_core::shared_key_ids::read_member_in(
                             lex,
@@ -1410,7 +1410,7 @@ impl DocumentRows {
                         .map_err(|_| Refused)?;
                     }
                     // A build without the capability refuses the member by name.
-                    #[cfg(not(feature = "shared-key-ids"))]
+                    #[cfg(not(feature = "key-wire-forms"))]
                     return Err(Refused);
                 }
                 b"owned-address" => {
@@ -2154,7 +2154,7 @@ mod tests {
     /// `zext_config_set_profile` names `fixed-keys` and the open resolves every value of it from the
     /// profile. The open's reading then asks for what the profile cannot state: given a listener
     /// and no key ids it refuses the `shared` key wire, with no dictionary to name keys by in a
-    /// build with `shared-key-ids` and as a form the build lacks in one without. Turned red by a
+    /// build with `key-wire-forms` and as a form the build lacks in one without. Turned red by a
     /// profile value the door does not reach, or by an open that takes the profile with no
     /// dictionary.
     #[test]
@@ -2186,9 +2186,9 @@ mod tests {
                 .insert(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7448"),
             Z_OK
         );
-        #[cfg(feature = "shared-key-ids")]
+        #[cfg(feature = "key-wire-forms")]
         let no_key_ids = crate::result::Z_EINVAL;
-        #[cfg(not(feature = "shared-key-ids"))]
+        #[cfg(not(feature = "key-wire-forms"))]
         let no_key_ids = crate::result::ZEXT_ERR_UNSUPPORTED;
         assert_eq!(read_open_of(&config), Err(OpenRefused::KeyIds(no_key_ids)));
     }
@@ -2324,7 +2324,7 @@ mod tests {
                     .iter()
                     .any(|entry| entry.id() == stated.limit)
             });
-        #[cfg(feature = "shared-key-ids")]
+        #[cfg(feature = "key-wire-forms")]
         let of_a_session = of_a_session
             || read.key_ids != wz_session_core::shared_key_ids::KeyIdsAtOpen::default();
         let of_a_session = of_a_session || read.owned_address.is_some();
@@ -3592,13 +3592,16 @@ mod tests {
         .into_iter()
         .map(String::from)
         .collect();
-        #[cfg(feature = "shared-key-ids")]
-        taken.extend([
-            String::from("{ zext: { \"key-ids\": {} } }"),
-            String::from("{ zext: { \"key-ids\": { dictionary: [], links: [] } } }"),
-        ]);
-        #[cfg(not(feature = "shared-key-ids"))]
+        #[cfg(feature = "key-wire-forms")]
+        taken.push(String::from("{ zext: { \"key-ids\": {} } }"));
+        #[cfg(not(feature = "key-wire-forms"))]
         refused.push(String::from("{ zext: { \"key-ids\": {} } }"));
+        // A dictionary, empty or not, is the dictionary's capability's to read.
+        let dictionary = String::from("{ zext: { \"key-ids\": { dictionary: [], links: [] } } }");
+        #[cfg(feature = "shared-key-ids")]
+        taken.push(dictionary);
+        #[cfg(not(feature = "shared-key-ids"))]
+        refused.push(dictionary);
         let runtime = RuntimeLimits::defaults();
         if let Some(entry) = RUNTIME_LIMITS
             .iter()

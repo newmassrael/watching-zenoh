@@ -1118,7 +1118,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// own form says ([`wire_on_link`](crate::wire_on_link)), so an ABI that would send a
     /// declared id straight to every link (a declared publisher's plain put) goes the general
     /// way instead. The provided answer is no, an engine with none of it.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "key-wire-forms")]
     fn names_keys_by_link(&self) -> bool {
         false
     }

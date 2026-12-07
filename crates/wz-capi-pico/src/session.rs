@@ -1256,7 +1256,7 @@ pub(crate) struct OpenReading<'cfg> {
     /// The policies the session runs under ([`resolve_open`]).
     pub(crate) policy: SessionPolicy,
     /// The key ids every node shares that the config states, admitted for the key-wire form.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "key-wire-forms")]
     key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
     /// What each link states apart from the session's, admitted for the config's endpoints and
     /// stacks (`crate::link_settings::admit_at_open`).
@@ -1504,10 +1504,10 @@ pub(crate) fn read_open<'cfg>(
         .map_err(|_| OpenRefused::GossipTarget)?;
     // The key-wire form, judged for the engine the session opens on, and the key ids every
     // node shares that the config states (`crate::key_ids`).
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "key-wire-forms")]
     let key_ids =
         crate::key_ids::admit_at_open(cfg, &policy, &stated.limits).map_err(OpenRefused::KeyIds)?;
-    #[cfg(not(feature = "shared-key-ids"))]
+    #[cfg(not(feature = "key-wire-forms"))]
     crate::key_ids::admit_at_open(cfg, &policy).map_err(OpenRefused::KeyIds)?;
     // What each link states apart from the session's, judged against the config's endpoints and
     // stacks (`crate::link_settings`); the engine judges each against its link's layer.
@@ -1576,7 +1576,7 @@ pub(crate) fn read_open<'cfg>(
         ))]
         tls,
         policy,
-        #[cfg(feature = "shared-key-ids")]
+        #[cfg(feature = "key-wire-forms")]
         key_ids,
         #[cfg(feature = "link-settings")]
         link_settings,
@@ -1636,7 +1636,7 @@ unsafe fn open_request(
         ))]
         tls,
         policy,
-        #[cfg(feature = "shared-key-ids")]
+        #[cfg(feature = "key-wire-forms")]
         key_ids,
         #[cfg(feature = "link-settings")]
         link_settings,
@@ -1677,7 +1677,7 @@ unsafe fn open_request(
         SessionTls::default()
     };
     let key_ids = crate::key_ids::coop_key_ids(
-        #[cfg(feature = "shared-key-ids")]
+        #[cfg(feature = "key-wire-forms")]
         key_ids,
     );
     // The node's own address the config's document states, which heads a zid the session derives

@@ -1602,14 +1602,14 @@ pub struct SessionFacts {
     /// session of several links holds where no gate can read it; empty on a link with no gate.
     #[cfg(wz_egress_gate)]
     egress_keys: crate::declared_keyexprs::DeclaredKeyexprs<crate::bounded::Heap>,
-    /// What this link knows of the key ids every node of the deployment shares
-    /// (`shared-key-ids`), installed by the engine that opened the link
-    /// ([`SessionLinkActions::install_link_keys`]): the dictionary, the link's key-wire form and the key form of
-    /// the queries it is answering. An id the dictionary holds names its key in this node's space
+    /// The link's key-wire form (`key-wire-forms`) and what it knows of the key ids every node of
+    /// the deployment shares (`shared-key-ids`), installed by the engine that opened the link
+    /// ([`SessionLinkActions::install_link_keys`]): the dictionary and the key form of the queries
+    /// it is answering. An id the dictionary holds names its key in this node's space
     /// as well as the peer's, so [`SessionLinkActions::resolve_outbound_mapping`] answers it when no
     /// declaration of ours does, and a declaration or a message this node sends by such an id
     /// needs no `DeclareKeyExpr` first.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "key-wire-forms")]
     link_keys: crate::shared_key_ids::LinkKeys,
     /// §5.21 routing-namespace — the per-participant EGRESS prefix (the wz
     /// mirror of zenoh's `Namespace` decorator value). `None` until the AP
@@ -4165,9 +4165,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Read before `params` moves into the core: the ring the inbound gates judge on before
         // the peer's capabilities are known.
         let own_sn_mask = Self::sn_mask_of(&params, None);
-        // Read before `params` moves into the core: the queries a link remembers the key form of.
+        // Upstream's form until the engine that opened the link says otherwise, read before
+        // `params` moves into the core: the queries a link remembers the key form of.
         #[cfg(feature = "shared-key-ids")]
-        let noted_requests = params.limits.link_noted_requests();
+        let link_keys = crate::shared_key_ids::LinkKeys::new(
+            None,
+            crate::policy::KeyWireForm::Declared,
+            params.limits.link_noted_requests(),
+        );
+        #[cfg(all(feature = "key-wire-forms", not(feature = "shared-key-ids")))]
+        let link_keys =
+            crate::shared_key_ids::LinkKeys::of_form(crate::policy::KeyWireForm::Declared);
         // The registry's partition the first link was opened in is the transmit state's.
         #[cfg(feature = "transport-stats")]
         let tx = crate::transport_tx::TransportTx::new(initial_frame_sn, seed.metrics);
@@ -4248,13 +4256,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     own_keyexprs: crate::declared_keyexprs::LinkKeyexprs::new(),
                     #[cfg(wz_egress_gate)]
                     egress_keys: crate::declared_keyexprs::DeclaredKeyexprs::default(),
-                    #[cfg(feature = "shared-key-ids")]
-                    // Upstream's form until the engine that opened the link says otherwise.
-                    link_keys: crate::shared_key_ids::LinkKeys::new(
-                    None,
-                    crate::policy::KeyWireForm::Declared,
-                    noted_requests,
-                ),
+                    #[cfg(feature = "key-wire-forms")]
+                    link_keys,
                     // §5.21 routing-namespace — `None` until the AP layer installs the
                     // namespace via `set_namespace` at bring-up (the `is_lowlatency`
                     // config-default pattern). Zero footprint when the feature is off.
@@ -15181,10 +15184,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         f(key.ok_or(SendDeclareError::MissingKeyexpr)?)
     }
 
-    /// `key` as this link names it, by the link's key-wire form (`shared-key-ids`): the declared
+    /// `key` as this link names it, by the link's key-wire form (`key-wire-forms`): the declared
     /// form keeps it as the session names it, the literal form names it whole, and the shared form
     /// by the dictionary's id whose entry begins it and the rest after the entry.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "key-wire-forms")]
     pub fn named_on_link<'k>(
         &self,
         key: crate::named_key::NamedKey<'k>,
@@ -15245,7 +15248,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// declares no key expression under it (the engine allocates its ids past the dictionary's).
     /// Installed before the link carries anything; a second install replaces the first and
     /// forgets the queries the first kept.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "key-wire-forms")]
     pub fn install_link_keys(&self, keys: crate::shared_key_ids::LinkKeys) {
         self.with_facts(|facts| {
             let held = &mut facts.link_keys;
@@ -15273,7 +15276,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// among the others: it is written once, by the admission of the Init that names it, before
     /// any send names a key on the link, so reading it apart, in a hold of its own just before,
     /// read the same value at the cost of one more hold for every send.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "key-wire-forms")]
     #[inline(never)]
     pub fn key_wire_on_link<'k>(&self, keyexpr: &'k str) -> crate::shared_key_ids::KeyWire<'k> {
         self.with_facts(|facts| {

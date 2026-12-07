@@ -446,16 +446,26 @@ segment-sender = [
     "unstable-api",
     "dep:wz-app-frame",
 ]
-# `shared-key-ids`: the key ids every node of a deployment shares and the doors that hand a config
-# its dictionary and the key-wire form of an endpoint (`zext_config_set_key_ids`,
-# `zext_config_set_key_wire_form`). wz's own, which zenoh-pico has not, so off as the reference
-# build is, and part of the unstable surface: it implies `unstable-api`. The engine holds the
-# dictionary: it reads an id only the dictionary names and names a key on each link as that
-# link's form says. The model is session-core's.
+# `key-wire-forms`: a key-wire form other than `declared`, for the session or one endpoint, and
+# the door that states an endpoint's (`zext_config_set_key_wire_form`). wz's own, which
+# zenoh-pico has not, so off as the reference build is, and part of the unstable surface: it
+# implies `unstable-api`. The engine names a key on each link as that link's form says; a form
+# that needs a dictionary is refused at the open of a build without `shared-key-ids`.
+key-wire-forms = [
+    "unstable-api",
+    "wz-session-core/key-wire-forms",
+    "wz-capi-port/key-wire-forms",
+    "wz-capi-coop?/key-wire-forms",
+]
+# `shared-key-ids`: the key ids every node of a deployment shares and the door that hands a config
+# its dictionary (`zext_config_set_key_ids`). wz's own, which zenoh-pico has not, so off as the
+# reference build is, and part of the unstable surface: it implies `unstable-api`, and the forms
+# it names keys by. The engine holds the dictionary: it reads an id only the dictionary names. The
+# model is session-core's.
 shared-key-ids = [
     "unstable-api",
+    "key-wire-forms",
     "wz-session-core/shared-key-ids",
-    "wz-capi-port/shared-key-ids",
     "wz-capi-coop?/shared-key-ids",
 ]
 # `link-settings`: what one link is opened with apart from the session's, the door
@@ -1477,6 +1487,7 @@ pinning-lock = [
     "session-memory",
     "panic-report-formatted",
     "segment-sender",
+    "key-wire-forms",
     "shared-key-ids",
     "switch-doors",
     "publish-retry",
