@@ -2274,7 +2274,9 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     /// write now (or the link has ended, which drops what was published), `false` when the
     /// stream took less than all of it (or would not take bytes without waiting), the rest the
     /// ring's one tail, written first by the next step that finds the stream room. A record
-    /// published behind one the session still writes waits for it.
+    /// published behind one the session still writes waits for it. Out of line: every step of
+    /// the link writes through it, one body for all of them.
+    #[inline(never)]
     fn write_owed(&self, tx: &TxHold<'_, C>) -> bool {
         loop {
             if self.lost.gone() {
@@ -2546,12 +2548,12 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         let sealed = ring.publish(slot, start, len, lane_mark(priority), |bytes, at, end| {
             self.seal(bytes, at, end)
         });
+        // A reservation refused here is let go, and may have led the ring: what was published
+        // behind it leads now, and is written with the rest.
+        self.write_owed(&tx);
         if sealed.is_none() {
-            // The reservation let go may have led the ring: what was published behind it leads now.
-            self.write_owed(&tx);
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
         }
-        self.write_owed(&tx);
         if self.lost.gone() {
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
         } else {
