@@ -482,6 +482,7 @@
 # tells the peer with a Close carrying the expiry, as zenoh-pico's lease task does, where the
 # library that names nothing (Layer C1cq) lets the link go with nothing on the wire, as zenoh
 # does; the library's build answers which (`lease_expiry_closes_exactly_where_the_library_names_it`).
+# MEASURED: 2 passed, 1.1 s.
 "wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468" = "wz-capi-c|hook|session::coop_engine::tests::lease_expiry|"
 "wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468 -default" = ""
 "wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468 lease-expiry-close" = ""
