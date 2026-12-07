@@ -1316,7 +1316,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::AnswerSubscriberByAlias(interest, id, key) => {
                 let mut subscriber =
                     wz_session_core::declare_build::build_declare_subscriber_nonlocal(
-                        id, key, None,
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        key,
+                        None,
                     )
                     .expect("a declaration naming an id");
                 // The Interest's id and the envelope's flag that says it is there go together.
@@ -1330,7 +1333,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 );
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(
-                        wz_session_core::declare_build::build_declare_final_reply(interest),
+                        wz_session_core::declare_build::build_declare_final_reply(
+                            wz_session_core::policy::DeclareQosExt::Stamped,
+                            interest,
+                        ),
                     )),
                     true,
                     false,
