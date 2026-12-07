@@ -97,6 +97,9 @@ default = [
     # The forwarding node behind the session handle: zenoh and zenoh-c open a router in their default
     # builds, so the default of this ABI does too (deploy/wz-config.toml, `router-node`).
     "router-node",
+    # One transport to a node, as zenoh's session holds (deploy/wz-config.toml, `link-admission`):
+    # the name this crate carries for the capability, which zenoh's original turns on.
+    "link-admission",
 ]
 # The roles beyond the CLIENT: a session that listens, that accepts the sessions of others, that
 # is a peer or a router, and what those roles bring with them: the accept loop, the listener's

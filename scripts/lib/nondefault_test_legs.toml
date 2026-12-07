@@ -470,6 +470,15 @@
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa -default" = ""
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa os-host" = ""
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa peer" = ""
+
+# One transport to a node on the cooperative engine under the session's `link-admission`: a peer
+# that dials two ports of one listener holds one transport over one link to it, the second link
+# refused in its handshake as zenoh-c's session refuses it (`tests::one_transport::`, 1).
+# MEASURED: 1 passed, 1.6 s.
+"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326" = "wz-capi-c|hook|session::coop_engine::tests::one_transport::|"
+"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326 -default" = ""
+"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326 link-admission" = ""
+"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326 os-host" = ""
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b" = "wz-capi-c|hook|session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open|"
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b -default" = ""
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b config-verdict" = ""
@@ -1697,6 +1706,7 @@
 # built under, its queryables and gets (`local-queryable` brings both, and a get of the
 # session's own queryables), its tokens and liveliness, its matching and its faces, a put
 # addressed to one node (`publish-target`), and a node under a namespace (`routing-namespace`).
+# With `pubsub-ts-stack` the router records its routing on the stack of what it routes.
 "wz-capi-coop:tests::router_role:::240be29a" = "wz-capi-coop|hook|tests::router_role::|"
 "wz-capi-coop:tests::router_role:::240be29a connectivity" = ""
 "wz-capi-coop:tests::router_role:::240be29a get-to-peer" = ""
@@ -1704,6 +1714,7 @@
 "wz-capi-coop:tests::router_role:::240be29a liveliness-get" = ""
 "wz-capi-coop:tests::router_role:::240be29a local-queryable" = ""
 "wz-capi-coop:tests::router_role:::240be29a publish-target" = ""
+"wz-capi-coop:tests::router_role:::240be29a pubsub-ts-stack" = ""
 "wz-capi-coop:tests::router_role:::240be29a router" = ""
 "wz-capi-coop:tests::router_role:::240be29a routing-namespace" = ""
 
@@ -6265,6 +6276,15 @@
 "wz-tls-mbedtls:*:9a3212b4" = "wz-tls-mbedtls|hook||"
 "wz-tls-mbedtls:*:9a3212b4 host-lock" = ""
 "wz-tls-mbedtls:*:9a3212b4 vendored" = ""
+
+# QUIC's packet protection over the library's PSA Crypto (`quic`): RFC 9001 appendix A, a
+# forged payload, the refused lengths, the key store given back (`tests::quic::`), and every
+# call refused before the library started (`tests/quic_before_start.rs`), which only that
+# feature compiles. The filter `quic` names both.
+"wz-tls-mbedtls:quic:8d8d19a5" = "wz-tls-mbedtls|hook|quic|"
+"wz-tls-mbedtls:quic:8d8d19a5 host-lock" = ""
+"wz-tls-mbedtls:quic:8d8d19a5 quic" = ""
+"wz-tls-mbedtls:quic:8d8d19a5 vendored" = ""
 
 # ES256 over the library's PSA Crypto (`es256`, decision D17): a signature `ring` made verifies
 # and any change does not, two echoes drawn differ, and an identity's signer signs under the key

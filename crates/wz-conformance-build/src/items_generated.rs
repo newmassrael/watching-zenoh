@@ -141,7 +141,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("multicast-beside-unicast", &["core", "pico"]),
     ("group-shared-port", &["core", "pico"]),
     ("udp-listen", &["core", "pico"]),
-    ("link-admission", &["core", "pico"]),
+    ("link-admission", &["core", "pico", "c"]),
     ("accept-cookie", &["core", "pico"]),
     ("face-send-places", &["core", "pico"]),
     ("concurrent-reads", &["core", "pico"]),
@@ -988,6 +988,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh-c", "on"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh", "on"),
     ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED", "zenoh-pico", "on"),
+    ("WZ_POLICY_LINK_ADMISSION", "zenoh-c", "on"),
+    ("WZ_POLICY_LINK_ADMISSION", "zenoh", "on"),
     ("WZ_POLICY_DECLARE_QOS_EXT", "zenoh-pico", "implied"),
 ];
 
