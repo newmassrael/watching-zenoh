@@ -192,9 +192,10 @@ The crate depends on `core`, `libc` on a POSIX host, `windows-sys` on Windows an
 `panic-report-formatted` (the report with its message; the core's feature of that name turns it
 on) and `host-std` (a host build that links `std`: the C runtime is `std`'s, so
 `wz-msvc-runtime` is not loaded beside it; the core's `host-std` turns it on). `wz-capi-pico`
-depends on it under `os-host` and keeps the path its last crates name:
+depends on `wz-cdylib-runtime` under its feature `os-host` and keeps the path its last crates name:
 `abi::c_library_runtime!()` in `wz-capi-pico-lib` and in a pinning repository's own library crate
-names the core's macro, and neither names this crate. `wz-capi-pico-ext` depends on it directly.
+names the core's macro, and neither names this crate. `wz-capi-pico-ext` depends on `wz-cdylib-runtime`
+directly.
 
 The one library's exports, C ABI and behaviour are those of the same code compiled from this
 crate; the records that name the code's Rust path name `wz_cdylib_runtime::...`
