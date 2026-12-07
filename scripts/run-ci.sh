@@ -13672,6 +13672,25 @@ layer_c1cs_capability_cost() {
     _runci_legs_close
 }
 
+# ─── Layer C1tw — the API twin's jobs, read at every landed prefix ──────
+#
+# The size ledger's API twin (`pico-api-coop-nostd`) alone, its jobs graded against the ratchet
+# of deploy/size_ledger.json and nothing else (`size_ledger_gate.py --landing`): every job, family
+# and `other` at most its ceiling, the reading valid, the reading printed on one line. The
+# postsubmit tier runs it at each tip of main whose landing moved the twin's inputs, so the landing
+# that grows a job is the one its reading fails at, and the sheriff lowers the ratchet to each
+# passing reading (docs/design/twin-reading-per-landing.md). C1cs grades the same case's areas,
+# and every other case, once a night. It builds the case and its zenoh-pico reference itself, in
+# the case's own target directory, where C1cs's first leg builds them, so after that leg on one
+# machine it reads them and builds nothing.
+layer_c1tw_twin_jobs() {
+    _runci_legs_open C1tw || return 1
+    # The twin's features are a registered profile's, which the pinned Kconfig interpreter resolves.
+    _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
+    _runci_leg size_ledger_landing --after kconfig -- python3 scripts/lib/size_ledger_gate.py --landing pico-api-coop-nostd
+    _runci_legs_close
+}
+
 # ─── Layer C1pl — a pinning repository's C library, built by reference ──────
 #
 # A repository that pins wz ships the pico C library under its own name by naming wz's build, not by
@@ -31143,6 +31162,7 @@ run_layer C1cg layer_c1cg_cargo_test_runtime_partition || overall=1
 run_layer C1ch layer_c1ch_capi_c_config_surface || overall=1
 run_layer C1cf layer_c1cf_reduced_features || overall=1
 run_layer C1cs layer_c1cs_capability_cost || overall=1
+run_layer C1tw layer_c1tw_twin_jobs || overall=1
 run_layer C1pl layer_c1pl_pinned_library || overall=1
 run_layer Z8 layer_z8_upstream_suite || overall=1
 run_layer C1co layer_c1co_pico_client_dials_a_listener || overall=1
