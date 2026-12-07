@@ -764,6 +764,16 @@ cadence = "nightly"
 packages = ["crates:wz-capi-c", "crates:wz-capi-pico-lib"]
 
 [[lane]]
+id = "C1tw"
+fn = "layer_c1tw_twin_jobs"
+class = "D"
+tier = "postsubmit"
+cadence = "nightly"
+# size_ledger_gate.py --landing builds the API twin, the artifact crate of wz-capi-pico, as C1cs's
+# first leg does.
+packages = ["crates:wz-capi-pico-lib"]
+
+[[lane]]
 id = "C1pl"
 fn = "layer_c1pl_pinned_library"
 class = "E"

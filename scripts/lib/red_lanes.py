@@ -51,7 +51,10 @@ A landing is HEAD on main's tip BASE, judged on main's rows at BASE. Each is a r
              nothing and would stand as one on main's record
   UNKNOWN    a `Repays: <unit>` whose lane is not one of scripts/lib/lanes.toml at HEAD
 
-A landing that changes this file alone (the sheriff closing or reopening a unit) is not held.
+A landing that changes this file alone (the sheriff closing or reopening a unit) is not held, nor
+one that changes it, or not, with `deploy/size_ledger.json` whose change only lowers job ceilings
+(the sheriff's lowering of the ratchet to the API twin's reading, `size_ledger_gate.lowers_only`):
+the ledger is an input of the size lanes, and a red row of one of them would hold the lowering.
 
 ## --check (Layer C0): each a FAIL
 
@@ -92,6 +95,7 @@ import lane_decl  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 RED_LANES = "deploy/red-lanes.json"
+SIZE_LEDGER = "deploy/size_ledger.json"
 ABOUT = ("The units the postsubmit tier confirmed red on main, each closing the landing queue to "
          "the items that move it until a later tip passes it. Written only by the postsubmit "
          "sheriff's clone; held by scripts/lib/red_lanes.py --check (Layer C0); read by pre-push "
@@ -200,11 +204,12 @@ def repays_of(message: str) -> list[str]:
 
 
 def judge(rows: list[dict], changed: list[str], messages: list[str], lane_ids: set[str],
-          moved: Callable[[str], bool]) -> list[str]:
+          moved: Callable[[str], bool], ledger_lowers_only: bool = False) -> list[str]:
     """The refusals of a landing (see "--judge"): `rows` main's rows at its base, `changed` the
     paths the landing changes, `messages` its commits' messages, `lane_ids` the lanes at its head,
-    `moved(unit)` whether it moves the unit's digest (ValueError: it could not be told)."""
-    if set(changed) <= {RED_LANES}:
+    `moved(unit)` whether it moves the unit's digest (ValueError: it could not be told), and
+    `ledger_lowers_only` whether its change of the size ledger only lowers job ceilings."""
+    if set(changed) <= {RED_LANES} or (set(changed) <= {RED_LANES, SIZE_LEDGER} and ledger_lowers_only):
         return []
     said: dict[str, str] = {}
     for message in messages:
@@ -256,7 +261,15 @@ def judge_range(root: Path, base: str, head: str, moved: Callable[[str], bool]) 
     rows, problems = load(text)
     if problems:
         return [f"READ main's {RED_LANES} at {base[:12]} does not read: {'; '.join(problems)}"]
-    return judge(rows, changed, messages, set(lane_decl.ids(lanes_text)), moved)
+    lowers = False
+    if SIZE_LEDGER in changed and set(changed) <= {RED_LANES, SIZE_LEDGER}:
+        import size_ledger_gate  # noqa: E402  (its readers are heavy; only this landing needs them)
+        try:
+            lowers = size_ledger_gate.lowers_only(_git(root, "show", f"{base}:{SIZE_LEDGER}"),
+                                                  _git(root, "show", f"{head}:{SIZE_LEDGER}"))
+        except ValueError:
+            lowers = False
+    return judge(rows, changed, messages, set(lane_decl.ids(lanes_text)), moved, lowers)
 
 
 def digest_moved(root: Path, base: str, head: str) -> Callable[[str], bool]:
@@ -374,12 +387,13 @@ def selftest() -> int:
            repays_of(trailer))
     red = [dict(good, lane="Z8")]
 
-    def kinds_of(rows: list[dict], changed: list[str], messages: list[str], moves: set[str]) -> list[str]:
+    def kinds_of(rows: list[dict], changed: list[str], messages: list[str], moves: set[str],
+                 lowers: bool = False) -> list[str]:
         def moved(unit: str) -> bool:
             if unit.startswith("C1cs"):
                 raise ValueError("no record")
             return unit in moves
-        return [p.split(" ", 1)[0] for p in judge(rows, changed, messages, lanes, moved)]
+        return [p.split(" ", 1)[0] for p in judge(rows, changed, messages, lanes, moved, lowers)]
 
     item = ["feat(x): y\n\n- z\n"]
     repaying = ["feat(x): y\n\n- z\n\nRepays: Z8\n"]
@@ -397,6 +411,14 @@ def selftest() -> int:
            kinds_of(red, ["a.rs"], ["fix: y\n\n- z\n\nRepays: Q9\n"], {"Z8"}) == ["UNKNOWN", "MOVES"])
     expect("a landing that changes the red file alone is not held",
            kinds_of(red, [RED_LANES], item + ["fix: y\n\n- z\n\nRepays: Q9\n"], {"Z8"}) == [])
+    # Red when the sheriff's lowering of the size ledger is held by a red unit it moves, or a
+    # landing that changes the ledger otherwise, or beside other files, is let through.
+    expect("a landing that only lowers the size ledger's ceilings, with the red rows or alone, is not held",
+           kinds_of(red, [RED_LANES, SIZE_LEDGER], item, {"Z8"}, lowers=True) == []
+           and kinds_of(red, [SIZE_LEDGER], item, {"Z8"}, lowers=True) == [])
+    expect("a landing that changes the size ledger otherwise, or other files beside it, is judged",
+           kinds_of(red, [SIZE_LEDGER], item, {"Z8"}) == ["MOVES"]
+           and kinds_of(red, [SIZE_LEDGER, "a.rs"], item, {"Z8"}, lowers=True) == ["MOVES"])
     text_refused = judge(red, ["a.rs"], item, lanes, lambda unit: True)
     expect("a refusal names the unit, its culprit and the repay command",
            len(text_refused) == 1 and "Z8" in text_refused[0] and good["culprit"] in text_refused[0]
