@@ -57,6 +57,13 @@ as today (`begin_frame` at the frame's open); no reserved header room or late pa
    cursor as far as the socket takes them without waiting; a short stream write advances the cursor and
    the rest is the ring's one tail. A datagram link sends one record per call. The driver flushes on its
    own steps (the pump's service, the writable wait) and after each commit; the session never waits.
+   The ring follows the send place (`docs/design/d4a-one-send-place.md` section 1): one place, so one
+   ring, per transport where the build carries one conduit, zenoh-pico's form; one place and one ring
+   per conduit where `transport-qos` holds a place per conduit, as upstream zenoh holds one queue per
+   priority (`io/zenoh-transport/src/common/pipeline.rs` @ `// Each priority queue has its own Mutex`).
+   A ring has one reservation, so two places never share one; the link takes the rings in ascending
+   priority, as the conduits drain today. The place numbers its frames from whatever holder D4a gives
+   it (`TxNumbers`); the ring does not number.
 5. **Full is `WouldBlock`.** A reservation the ring has no room for is answered before anything is
    numbered: a droppable message is dropped as congested, a blocking one waits outside every lock of the
    session for the writable signal, as `wait_for_room` does today.
