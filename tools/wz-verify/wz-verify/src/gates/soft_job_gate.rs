@@ -10,6 +10,10 @@
 //! `--hosted-last` ask GitHub's API through `gh`; they stay with the script, and the port refuses
 //! them with exit 2.
 //!
+//! `--check` also fails a workflow file larger than `WORKFLOW_SIZE_CEILING` (OVERSIZE): GitHub
+//! starts no run of a workflow file over 500 KB, so every verdict of its jobs is lost at once. The
+//! script's docstring carries the citation and the measurement.
+//!
 //! Deliberate differences:
 //!
 //! 1. The workflows and the declaration file are read from the corpus (README, case 12); Python
@@ -46,6 +50,10 @@ const WORKFLOWS_DIR: &str = ".github/workflows";
 const DECLARATIONS: &str = "deploy/soft_jobs.json";
 
 const MAX_TERM_DAYS: i64 = 90;
+/// GitHub's 500 KB per workflow file, in the bytes a run of ci.yml measured it at.
+const WORKFLOW_SIZE_LIMIT: usize = 512_000;
+/// The largest workflow file OVERSIZE passes: about 30 KB, a few jobs, under the limit.
+const WORKFLOW_SIZE_CEILING: usize = 480_000;
 const SOON_DAYS: i64 = 14;
 const MIN_PROSE: usize = 20;
 
@@ -1108,11 +1116,65 @@ pub fn check(
     (problems, scan, decls)
 }
 
-/// `read_tree`: the workflows' texts and the parsed declaration file (none when it is not
-/// there); an error is a declaration file that is not JSON.
-fn read_tree(cx: &Context) -> Result<(BTreeMap<String, String>, Option<J>), String> {
+/// Python's `f"{n:,}"`: the digits in groups of three, joined by commas.
+fn grouped(n: usize) -> String {
+    let mut groups = Vec::new();
+    let mut rest = n;
+    while rest >= 1000 {
+        groups.push(format!("{:03}", rest % 1000));
+        rest /= 1000;
+    }
+    groups.push(rest.to_string());
+    groups.reverse();
+    groups.join(",")
+}
+
+/// `oversize`: the OVERSIZE problems of workflow files, given each file's size in bytes by its
+/// path.
+pub fn oversize(sizes: &BTreeMap<String, usize>) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (rel, &size) in sizes {
+        if size <= WORKFLOW_SIZE_CEILING {
+            continue;
+        }
+        let past = if size > WORKFLOW_SIZE_LIMIT {
+            format!(
+                "past GitHub's limit of {}, so no run of it starts",
+                grouped(WORKFLOW_SIZE_LIMIT)
+            )
+        } else {
+            format!(
+                "{} bytes under GitHub's limit of {}",
+                grouped(WORKFLOW_SIZE_LIMIT - size),
+                grouped(WORKFLOW_SIZE_LIMIT)
+            )
+        };
+        problems.push(format!(
+            "OVERSIZE {rel}: {} bytes, over the ceiling of {} ({past}); move jobs to another \
+             workflow, a reusable workflow or a composite action",
+            grouped(size),
+            grouped(WORKFLOW_SIZE_CEILING)
+        ));
+    }
+    problems
+}
+
+/// The workflows the tree holds.
+struct Tree {
+    /// Each workflow's text, by its path.
+    texts: BTreeMap<String, String>,
+    /// Each workflow file's size in bytes, by its path.
+    sizes: BTreeMap<String, usize>,
+    /// The parsed declaration file, none when it is not there.
+    doc: Option<J>,
+}
+
+/// `read_tree` and `workflow_sizes`: the workflows and the declaration file; an error is a
+/// declaration file that is not JSON.
+fn read_tree(cx: &Context) -> Result<Tree, String> {
     let corpus = cx.corpus().map_err(|e| e.to_string())?;
     let mut texts = BTreeMap::new();
+    let mut sizes = BTreeMap::new();
     let prefix = format!("{WORKFLOWS_DIR}/");
     for file in corpus.files() {
         let Some(name) = file.path().strip_prefix(&prefix) else {
@@ -1121,6 +1183,8 @@ fn read_tree(cx: &Context) -> Result<(BTreeMap<String, String>, Option<J>), Stri
         if name.contains('/') || !(name.ends_with(".yml") || name.ends_with(".yaml")) {
             continue;
         }
+        let size = file.bytes().map_err(|e| e.to_string())?.len();
+        sizes.insert(file.path().to_string(), size);
         let text = file.text().map_err(|e| e.to_string())?;
         texts.insert(file.path().to_string(), py::universal_newlines(text));
     }
@@ -1133,12 +1197,12 @@ fn read_tree(cx: &Context) -> Result<(BTreeMap<String, String>, Option<J>), Stri
         }
         None => None,
     };
-    Ok((texts, doc))
+    Ok(Tree { texts, sizes, doc })
 }
 
 fn run_check(cx: &Context, today: i64) -> Report {
     let mut report = Report::default();
-    let (texts, doc) = match read_tree(cx) {
+    let Tree { texts, sizes, doc } = match read_tree(cx) {
         Ok(read) => read,
         Err(e) => {
             report.err(format!("soft-job gate FAIL: {e}"));
@@ -1151,7 +1215,8 @@ fn run_check(cx: &Context, today: i64) -> Report {
         report.code = EXIT_FAIL;
         return report;
     }
-    let (problems, scan, decls) = check(&texts, doc.as_ref(), today);
+    let (mut problems, scan, decls) = check(&texts, doc.as_ref(), today);
+    problems.extend(oversize(&sizes));
     if !problems.is_empty() {
         report.err(format!("soft-job gate FAIL: {} problem(s)", problems.len()));
         for p in &problems {
@@ -1941,6 +2006,66 @@ fn selftest_static(arms: &mut Arms) {
     );
     let got = check(&BTreeMap::new(), Some(&fixture_decls()), today).0;
     arm(arms, "EMPTY: no workflow read", has(&got, "EMPTY"), &got);
+
+    let ci = format!("{WORKFLOWS_DIR}/ci.yml");
+    let sizes = |files: &[(&str, usize)]| -> BTreeMap<String, usize> {
+        files
+            .iter()
+            .map(|&(rel, size)| (rel.to_string(), size))
+            .collect()
+    };
+    let nightly = format!("{WORKFLOWS_DIR}/nightly.yml");
+    let got = oversize(&sizes(&[
+        (ci.as_str(), 431_179),
+        (nightly.as_str(), 93_582),
+    ]));
+    arm(
+        arms,
+        "control: workflow files under the size ceiling",
+        got.is_empty(),
+        &got,
+    );
+    let got = oversize(&sizes(&[(ci.as_str(), WORKFLOW_SIZE_CEILING)]));
+    arm(
+        arms,
+        "control: a workflow file at the size ceiling exactly",
+        got.is_empty(),
+        &got,
+    );
+    let got = oversize(&sizes(&[
+        (ci.as_str(), WORKFLOW_SIZE_CEILING + 1),
+        (FX, 10_000),
+    ]));
+    arm(
+        arms,
+        "OVERSIZE: a workflow file one byte over the ceiling, and only it",
+        got.len() == 1
+            && got[0].starts_with(&format!("OVERSIZE {ci}: 480,001 bytes"))
+            && got[0].contains("31,999 bytes under GitHub's limit"),
+        &got,
+    );
+    let got = oversize(&sizes(&[(ci.as_str(), 517_361)]));
+    arm(
+        arms,
+        "OVERSIZE: a workflow file past GitHub's limit says no run starts",
+        got.len() == 1
+            && got[0].contains("517,361 bytes")
+            && got[0].contains("no run of it starts"),
+        &got,
+    );
+    let a = format!("{WORKFLOWS_DIR}/a.yml");
+    let b = format!("{WORKFLOWS_DIR}/b.yaml");
+    let got = oversize(&sizes(&[(b.as_str(), 500_000), (a.as_str(), 490_000)]));
+    let named: Vec<&str> = got
+        .iter()
+        .map(|p| p.split_once(':').map_or(p.as_str(), |(head, _)| head))
+        .collect();
+    arm(
+        arms,
+        "OVERSIZE: each workflow file over the ceiling is named, in path order",
+        named == [format!("OVERSIZE {a}"), format!("OVERSIZE {b}")],
+        &got,
+    );
 }
 
 /// `_api_job`.
@@ -2402,7 +2527,7 @@ mod tests {
     #[test]
     fn soft_job_gate_static_arms_hold() {
         let arms = arms_of(selftest_static);
-        assert_eq!(arms.len(), 25);
+        assert_eq!(arms.len(), 30);
         all_hold(&arms);
     }
 
@@ -2415,12 +2540,12 @@ mod tests {
     }
 
     #[test]
-    fn soft_job_gate_selftest_counts_fifty_arms() {
+    fn soft_job_gate_selftest_counts_every_arm() {
         let report = selftest();
         assert_eq!(report.code, 0, "{}", report.stdout);
         assert!(report
             .stdout
-            .ends_with("soft-job gate selftest: 50/50 arm(s) behaved as claimed\n"));
+            .ends_with("soft-job gate selftest: 55/55 arm(s) behaved as claimed\n"));
         assert!(report
             .stdout
             .starts_with("  ok   control: a declared tree is clean\n"));

@@ -20,10 +20,10 @@ yet are built by step T0, before any engine code moves.
 - **A1. `wz-capi-core` is deleted.** No workspace member depends on it. Judged by T0's exit ratchet,
   `scripts/lib/tokio_exit_ratchet.py` over `deploy/tokio_exit_ratchet.json` (row `dependents` of
   `wz-capi-core` empty).
-- **A2. No workspace member depends on `wz-runtime-tokio`.** What survives is the driver crate of
-  section 2.5. Its manifest depends on `tokio` and on the crate that defines the engine's drive
-  interface and on nothing else, and the gate holds its dependency list as a table, so no protocol
-  rule can be written in it.
+- **A2. `wz-runtime-tokio` is a dependency of no workspace member.** What survives is the driver
+  crate of section 2.5. Its manifest lists two dependencies, `tokio` and the crate that defines the
+  engine's drive interface, and the gate holds its dependency list as a table, so no protocol rule
+  can be written in it.
 - **A3. Every upstream suite is graded on the single engine, at its committed expectation or better,
   before the step that deletes the tokio arm of that preset** (E5):
   - zenoh-pico's API tests (Layer Z), already on the cooperative engine for the pico default;
@@ -188,7 +188,7 @@ ratchet counts them (A6); the tables above do not.
   - `wz-capi-c`: 49 of 50 (all but `zenoh-c-no-unstable-api`), and the crate itself without any
     feature;
   - `wz-zenoh`: 14 of 17 (8 select `engine-tokio`, 6 forward to it weakly).
-- Members that depend on `wz-runtime-tokio`: 10. Members that depend on `wz-capi-core`: 3.
+- Members with `wz-runtime-tokio` among their dependencies: 10; with `wz-capi-core`: 3.
 
 ### 1.7 What the reading changes about the cost
 
@@ -901,24 +901,32 @@ Tests of q2, through `z_open`:
 ### 3.6 T6, what runs on which engine while the tokio-only capabilities wait
 
 The tokio engine's own capabilities, read off the manifest (`wz_config.py`'s
-`tokio_only_features`, the features whose closure turns `engine-tokio` on): `gossip`,
-`multicast-transport`, `router-node`, `transport_quic`, `transport_quic_datagram`. Everything
-else of `wz-capi-c`'s default runs on the cooperative engine
-(`wz_config.py --default-on-engine c coop`). What waits on the five, one line each:
+`tokio_only_features`, the features whose closure turns `engine-tokio` on): none but the
+engine's own feature. `gossip`, `multicast-transport`, `transport_quic` and
+`transport_quic_datagram` left the list first, and `router-node` last, at T5's R8d
+(`docs/design/t5-router-on-coop.md`), so the whole of `wz-capi-c`'s default runs on the
+cooperative engine (`wz_config.py --default-on-engine c coop`). What still waits, one line each:
 
-- C1cc builds the drop-in on the cooperative engine for its C consumers and every interop leg
-  (`scripts/run-ci.sh`, `_runci_build_capi_c_for_oracle C1cc coop`), but these, which run at
-  the lane's end on the tokio build: the session-roles legs (a router opened), the scouting and
-  gossip legs (a router found, a hub's introductions) and the node-clock leg (a router's clock).
-  They move with `router-node` (T5, or T8) and `gossip`.
+- C1cc runs its C consumers and every interop leg on the drop-in built on the cooperative
+  engine (`scripts/run-ci.sh`, `_runci_build_capi_c_for_oracle C1cc coop`), the session-roles
+  legs (a router opened), the scouting and gossip legs (a router found, a hub's introductions)
+  and the node-clock leg (a router's clock) among them, and rebuilds the manifest's default, the
+  tokio one, at its end for the lanes after it.
 - C1cc's unit tests and clippy legs still build the manifest's default, the tokio one, until the
   default moves with the router.
 - `capic-router-node`, `capic-default` and `statement-capic-shm-arm` hold `router-node`: they
-  move at the router's swap.
-- `capic-default-lean` holds `gossip`, `multicast-transport`, `transport_quic` and
-  `transport_quic_datagram`: it moves when the last of the four runs on the cooperative engine.
-- `crates/wz-capi-c/src/zenoh_ext.rs` and `fetching.rs` build only with `engine-tokio`
-  (`crates/wz-capi-c/src/lib.rs:248-254`, `:307-313`): a cooperative build exports neither.
+  move at the router's swap. `capic-router-node-coop`, the same capability on `os-host`, stands
+  beside `capic-router-node` until then (a build marked `beside` in the router's swap).
+- `capic-client`, `capic-client-small`, `capic-scout`, `capic-peer` and `capic-default-lean`
+  name `engine-tokio` themselves, as every size case of the zenoh-c ABI on the tokio engine does
+  now that no capability turns it on. Each has its cooperative twin (`capic-client-coop`, ...,
+  `capic-default-lean-coop`, the same capabilities on `os-host`), marked `beside` it in the
+  client and peer swap: the size of each is read before that swap's cells are, and the tokio cases
+  move only when the cells do (`engine_swap_perf_gate.py` holds decision 5 to each build).
+- The zenoh-ext families (`crates/wz-capi-c/src/zenoh_ext.rs`, `fetching.rs`) build on either
+  engine. C1cc runs their three legs on the cooperative build against the published archive
+  (`unstable-shm`); C1ce runs them on the tokio build of the `unstable` arm until its build
+  moves with the default.
 - The engine pair's cells (`deploy/engine_swap_perf.json`, swap `zenoh-c-client-peer`) are read by
   `scripts/pico-compare.sh parity c-engines` (arm P `engine-tokio`, arm W `os-host`, each with
   `peer` and `interest-answer`), before the case move of T6.
@@ -977,7 +985,7 @@ lands alone.
 |---|---|---|---|---|
 | 9 | where the listeners are reached (`info().locators()`) and the transports (`info().transports()`, `links()`) | an empty list, so a port named 0 could not be told | this lane | done: `host-locators` lists each port as bound, a port named 0 by the port the stack chose and an unspecified address by the host's addresses without loopback, as upstream lists them after binding (`zenoh/src/net/runtime/orchestrator.rs` @ `fn print_locators(&self) {`); the faces come from the connectivity snapshots |
 | 1 | `declare_publisher` | refused as not carried | this lane | done: the write filter of the subscribers on the publisher's links, its Interest asked as the tokio arm asks it (one reading, `port_glue::interest_ask`); the data goes by the put path's door |
-| 2 | TLS and QUIC links | `transport_tls` and `transport_quic` reach `wz-capi-core` alone | the QUIC lane | after its QUIC step |
+| 2 | TLS and QUIC links | `transport_tls` and `transport_quic` reach `wz-capi-core` alone | the QUIC lane, then this lane | done: `transport_tls` and `transport_quic` turn on the cooperative `tls/` and `quic/` links (`wz-capi-coop/tls-rustls`, `wz-capi-coop/quic`), made of the one `transport/link/tls` block upstream reads (`root_ca_certificate`, `listen_certificate`, `listen_private_key`, `connect_certificate`, `connect_private_key`, `verify_name_on_connect`, `enable_mtls`); the listener's half is read only where a `tls/` or `quic/` listener is stated, and refused there in upstream's sentence (`coop_engine/links.rs`, `material`); `a_put_and_a_get_pass_over_a_tls_link_of_the_documents_material` and its QUIC twin, `a_tls_listener_of_half_its_material_refuses_in_upstreams_words`, `a_tls_dial_trusting_another_root_is_refused` |
 | 3 | shared memory | refused at the open; promoter, transport and bytes are tokio-only | the shared-memory lane | done: a document that enables it opens, read through the process's reader or the clients the application gave; a put, a publisher's put, a query value and a reply that are buffers go as their descriptors to a peer that negotiated it and as their bytes to any other, a put to all of its faces or none among them, and a large one is copied into the session's provider from the threshold for each message the document lists (`port_glue::put_buffer`, `query_glue::shm_buffer_of`, one reading for both engines); `coop_engine::tests::shared_memory` (7) and `wz-capi-coop`'s `tests::shared_memory` |
 | 4 | `declare_querier` | refused as not carried | the scouting lane | done: a querier is an id the engine holds nothing for; each get of it is the session's get with the querier's destination, links and target, and its undeclaration ends its gets by their owner |
 | 5 | matching listener and status | refused as not carried | this lane | done for a publisher's key: the engine's listener and status on the key (`key-matching-listener`), the destination read as upstream reads it; a querier's on the queryables of its key with row 4 |
@@ -989,6 +997,13 @@ lands alone.
 | 12 | the `tracing-instrument` spans of the runtime and its close | tokio-only | this lane | done: one carrier below both engines (`wz-platform/src/caller_span.rs`), which the facade's `tracing-instrument` turns on; the read task, the keep-alive thread, the autoconnect, the router's offloaded sends and a scout run in the span current where they are started, and the facade's close in its caller's, as upstream's spawns and close carry it (`commons/zenoh-task/src/lib.rs` @ `let future = tracing::Instrument::instrument(future, tracing::Span::current());`); `a_session_opened_in_a_span_calls_back_and_closes_in_it_exactly_when_the_feature_is_on` holds both engines to it |
 | 13 | the tests: `session.rs`'s tests module, four of `config.rs`, the scouting tests | built with `engine-tokio` alone | this lane | cooperative variants before the default moves |
 | 14 | `mode` = `"router"` | refused | R8 | depends on R8, not part of this table's close |
+
+Debts the rows above found and left unassigned:
+
+| debt | where | what it leaves |
+|---|---|---|
+| `quic/` on an image | `quic_link` is built without `session-slot` alone (`crates/wz-runtime-coop/src/lib.rs:219`), `quic` takes `alloc` (`crates/wz-runtime-coop/Cargo.toml:308`), and the connections are quinn-proto's over `std` (`crates/wz-capi-coop/src/quic.rs:11`, `crates/wz-link-quic/Cargo.toml:16`) | an image of the slot profile, and an MCU image, carry no `quic/` link |
+| a `ws/` open that is not asked again | `crates/wz-runtime-coop/src/ws_link/links.rs:626-634`: the dial's own wait loop holds the caller until the server answers | a caller's thread held through a handshake, where a `quic/` open is refused instead (`QuicLinks::open_initiator`) |
 
 ## 4. Interlocks: rows of other lanes that close by deletion
 

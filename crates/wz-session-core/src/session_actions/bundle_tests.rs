@@ -9389,6 +9389,51 @@ mod link_place {
         );
     }
 
+    /// A frame's room replaces the one before it, whose slot goes back as it is replaced, and a
+    /// claim takes the room whole: the slot lent with it is the claim's, and the wire is left
+    /// holding nothing to give back, so the next claim is lent no slot of that room and the wire's
+    /// end gives nothing back. Turned red by a replaced room kept past its replacement, or a claim
+    /// that leaves the room's slot with the wire, which its end would give back as well as send.
+    #[cfg(feature = "transport-tx-lend")]
+    #[test]
+    fn a_frames_room_replaces_the_last_and_its_claim_takes_it_whole() {
+        use crate::send_place::PlaceWire;
+        let link = Lender::new(64, true);
+        let group = group(&link);
+        let route = group.route();
+        {
+            let wire = LinkWire::new(&route);
+            let mut lend = LinkLend::new();
+            let _ = wire.frame_room(Priority::DEFAULT, true, RoomWait::Block { wait_us: 0 });
+            assert_eq!(link.aborted.load(Ordering::SeqCst), 0, "CONTROL: one room");
+            let _ = wire.frame_room(Priority::DEFAULT, true, RoomWait::Block { wait_us: 0 });
+            assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
+            assert_eq!(
+                link.aborted.load(Ordering::SeqCst),
+                1,
+                "the replaced room's slot went back as it was replaced"
+            );
+            assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+            assert_eq!(
+                link.from_slot(),
+                [alloc::vec![1, 2, 3, 4]],
+                "the room's slot"
+            );
+            assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+            assert_eq!(
+                link.as_bytes(),
+                [alloc::vec![1, 2, 3, 4]],
+                "a claim past the room's is lent no slot of it"
+            );
+            assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
+        }
+        assert_eq!(
+            link.aborted.load(Ordering::SeqCst),
+            1,
+            "the wire's end gives back nothing the claim took"
+        );
+    }
+
     /// A window's batch open in the slot of a link that leaves the session is taken off it: copied
     /// into the place's own bytes, the slot given back, counted moved, and handed over as bytes;
     /// a link that did not lend the batch's slot takes nothing off it. Turned red by a move that

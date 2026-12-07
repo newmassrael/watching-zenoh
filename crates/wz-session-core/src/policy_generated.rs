@@ -8178,11 +8178,12 @@ const CARRIED: [bool; 25] = [
 
 /// How many of `flags` are set.
 const fn count_set(flags: &[bool]) -> usize {
-    let mut count = 0;
+    let mut count: usize = 0;
     let mut rest = flags;
     while let [flag, tail @ ..] = rest {
         if *flag {
-            count += 1;
+            // At most `flags.len()`, so the sum never meets the bound.
+            count = count.saturating_add(1);
         }
         rest = tail;
     }

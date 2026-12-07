@@ -1979,6 +1979,15 @@ impl Sim {
         .inspect(|engine| opened_on(engine, host))
     }
 
+    /// What the open of `config` over the engine's own IP links on the session's host was
+    /// refused with, under the policy the config resolves to; `None` when it opened, the session
+    /// then let go of. The refusals a config earns before anything is bound read here as on a host.
+    pub(super) fn refusal_of(&self, config: CoopConfig) -> Option<crate::OpenError> {
+        let policy = crate::engine::resolve_policy(&config);
+        self.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .err()
+    }
+
     /// The links of a session on the simulated network.
     pub(super) fn links(&self) -> SimLinks {
         SimLinks {
@@ -2612,12 +2621,16 @@ pub(super) struct HandedSession {
 
 impl HandedSession {
     /// The holder of the engine handed over, which what reaches the session without holding it
-    /// is taken from: the queryables of the world's sessions answer through it.
-    #[cfg(all(
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads"
+    /// is taken from: the queryables of the world's sessions answer through it, and the routing
+    /// session's callbacks reach it through it.
+    #[cfg(any(
+        feature = "router",
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads"
+        )
     ))]
     pub(super) fn holder(&self) -> &EngineHold<IpEngine> {
         &self.engine

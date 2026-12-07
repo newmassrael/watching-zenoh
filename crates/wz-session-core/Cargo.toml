@@ -245,6 +245,14 @@ outbound-key-canon = []
 # own `key-matching-listener`, which the pico C ABI leaves off.
 key-matching-listener = []
 
+# `declaration-aggregation`: a row of the one table of entities that stands for the subscribers an
+# aggregate of the session's `aggregation/subscribers` includes (`ListenerKind::Aggregate`): told
+# to the peers as a subscriber on the aggregate, it calls nothing and hears nothing, while each
+# subscriber under it keeps its row, hears by its own key and is told to no peer
+# (`EntityAsk::untold`). Off by default; the cooperative engine names it through its
+# `open-plan`, the one way a plan's `aggregation/*` reaches it, which the pico C ABI leaves off.
+declaration-aggregation = []
+
 # `shared-application-half`: an application half that several faces share, each face with its own
 # peer (docs/c-abi-l3-tables.md, section 7). A matching watch keeps the vote of each peer whose
 # declarations match it and judges by their union (`declare::matching::MatchingVoter`), and a
