@@ -97,12 +97,10 @@ mod tests {
         assert_eq!(code, Z_ERR_NULL);
     }
 
-    /// A build with the test doors and without the engine's hold exports the door, and a take and
-    /// a let go on an open session are both refused as a hold the engine does not keep. Turned
-    /// red by a door that takes a hold, or answers another code, where the engine keeps none.
-    #[cfg(all(not(feature = "transmit-hold"), feature = "peer"))]
-    #[test]
-    fn without_the_engines_hold_the_door_answers_unsupported() {
+    /// Open a session that listens on a port of the host's choosing, lend it to `with`, and
+    /// drop it.
+    #[cfg(feature = "peer")]
+    fn on_a_listening_session(with: impl FnOnce(*const z_loaned_session_t)) {
         use crate::abi::z_owned_config_t;
         use crate::config::{
             z_config_default, z_config_loan_mut, z_config_move, zp_config_insert,
@@ -128,16 +126,49 @@ mod tests {
                 z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
                 Z_OK
             );
-            let loaned = z_session_loan(&session);
-            assert_eq!(
-                zext_session_hold_transmit(loaned, true, 0),
-                ZEXT_ERR_UNSUPPORTED
-            );
-            assert_eq!(
-                zext_session_hold_transmit(loaned, false, 0),
-                ZEXT_ERR_UNSUPPORTED
-            );
+            with(z_session_loan(&session));
             z_session_drop(z_session_move(&mut session));
         }
+    }
+
+    /// A build with the test doors and without the engine's hold exports the door, and a take and
+    /// a let go on an open session are both refused as a hold the engine does not keep. Turned
+    /// red by a door that takes a hold, or answers another code, where the engine keeps none.
+    #[cfg(all(not(feature = "transmit-hold"), feature = "peer"))]
+    #[test]
+    fn without_the_engines_hold_the_door_answers_unsupported() {
+        on_a_listening_session(|loaned| {
+            // SAFETY: `loaned` is the open session the helper lends for this call.
+            unsafe {
+                assert_eq!(
+                    zext_session_hold_transmit(loaned, true, 0),
+                    ZEXT_ERR_UNSUPPORTED
+                );
+                assert_eq!(
+                    zext_session_hold_transmit(loaned, false, 0),
+                    ZEXT_ERR_UNSUPPORTED
+                );
+            }
+        });
+    }
+
+    /// A build with the engine's hold takes it through the door and lets go of it: the take and
+    /// the let go are each done once, a second take while the hold is held and a second let go
+    /// with none held are the header's misuse, and the session closes after. Turned red by a
+    /// door that answers unsupported in this build (the capability no longer turning the
+    /// engine's `transmit-hold` on), or by a take that claims nothing, which the second take
+    /// would then be given.
+    #[cfg(all(feature = "transmit-hold", feature = "peer"))]
+    #[test]
+    fn with_the_engines_hold_a_take_and_a_let_go_are_each_done_once() {
+        on_a_listening_session(|loaned| {
+            // SAFETY: `loaned` is the open session the helper lends for this call.
+            unsafe {
+                assert_eq!(zext_session_hold_transmit(loaned, true, 0), Z_OK);
+                assert_eq!(zext_session_hold_transmit(loaned, true, 0), Z_EINVAL);
+                assert_eq!(zext_session_hold_transmit(loaned, false, 0), Z_OK);
+                assert_eq!(zext_session_hold_transmit(loaned, false, 0), Z_EINVAL);
+            }
+        });
     }
 }

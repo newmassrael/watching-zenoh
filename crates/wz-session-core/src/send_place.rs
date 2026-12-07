@@ -1138,6 +1138,13 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         self.state.len
     }
 
+    /// Whether the place keeps a chain for `sender` (`KeptChain`): nothing else is written on
+    /// it until that sender comes back.
+    #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+    pub fn keeps_chain_for(&self, sender: u64) -> bool {
+        self.state.kept.is_some_and(|kept| kept.sender == sender)
+    }
+
     /// Let go of what the batch holds, unsent, and of the lender's bytes with it: a transport
     /// that starts again.
     pub fn discard<W: PlaceWire + ?Sized>(&mut self, wire: &W)
@@ -1985,10 +1992,12 @@ impl PlaceState {
                         });
                         return Ok(PushOutcome::Congested);
                     }
+                    // A probe waited for nothing, so its cut is not the message's expiry: the
+                    // message is its caller's, whose own wait for room bounds it.
                     LinkRoom::Congested => {
                         #[cfg(feature = "tx-fragment-credit")]
                         self.owe_stop(io, sns, lane, span.sn);
-                        return Ok(if deadline.droppable() {
+                        return Ok(if deadline.droppable() || deadline.is_probe() {
                             PushOutcome::Congested
                         } else {
                             PushOutcome::ChainExpired
@@ -3096,21 +3105,33 @@ mod tests {
         );
     }
 
-    /// A chain a sender that may not wait begins asks for the room of each fragment after its
-    /// first with its message's own wait where the message blocks, so a lane that fills while
-    /// the chain leaves is waited for and does not cut it, as upstream's queue waits for each
-    /// fragment's batch; a droppable message's chain asks with none to the end (the CONTROL).
-    /// Turned red by a probe's deadline that keeps its no-wait past the first fragment
-    /// (`PushDeadline::next_fragment`).
+    /// A chain a sender that may not wait begins asks for the room of every fragment with no
+    /// wait, blocking or droppable: a wait there would be made under the place its sender may not
+    /// wait under. The CONTROL is the same blocking chain of an ordinary deadline, whose next
+    /// fragments ask with the message's own wait. Turned red by a probe's deadline that takes the
+    /// message's waits past its first fragment (`PushDeadline::next_fragment`).
     #[cfg(feature = "transport-fragmentation")]
     #[test]
-    fn a_chain_a_probe_begins_asks_its_next_fragments_room_with_its_messages_wait() {
+    fn a_chain_a_probe_begins_asks_every_fragments_room_with_no_wait() {
         const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
         let conf = waits(0);
-        for (droppable, next) in [
-            (false, PushDeadline::new(false, &conf).ask()),
-            (true, RoomWait::Drop { wait_us: 0 }),
+        let own_wait = PushDeadline::new(false, &conf).ask();
+        assert!(
+            own_wait != RoomWait::Block { wait_us: 0 },
+            "CONTROL: a blocking message's own wait is not none"
+        );
+        for (deadline, next) in [
+            (PushDeadline::new(false, &conf), own_wait),
+            (
+                PushDeadline::probe(false, &conf),
+                RoomWait::Block { wait_us: 0 },
+            ),
+            (
+                PushDeadline::probe(true, &conf),
+                RoomWait::Drop { wait_us: 0 },
+            ),
         ] {
+            let droppable = deadline.droppable();
             let socket = Socket::with_room(64);
             let mut place = SendPlace::new(OwnBatch::new(vec![0; 256]), limits(24), false);
             let body = body(LONG);
@@ -3120,26 +3141,15 @@ mod tests {
                     message(true, droppable),
                     &body as &dyn WireWrite,
                     ALONE,
-                    PushDeadline::probe(droppable, &conf)
+                    deadline
                 ),
                 Ok(PushOutcome::Pushed)
             );
             assert!(socket.seen().len() > 2, "a chain: {}", socket.seen().len());
             let asked = socket.asked.borrow();
-            assert_eq!(
-                asked.first().map(|first| match *first {
-                    RoomWait::Drop { wait_us } | RoomWait::Block { wait_us } => wait_us,
-                }),
-                Some(0),
-                "the first frame's room is asked without a wait (droppable {droppable})"
-            );
             assert!(
                 asked.len() > 1 && asked[1..].iter().all(|ask| *ask == next),
-                "each next fragment asks with {next:?} (droppable {droppable}): {asked:?}"
-            );
-            assert!(
-                next != RoomWait::Block { wait_us: 0 },
-                "CONTROL: a blocking message's own wait is not none"
+                "each next fragment asks with {next:?} ({deadline:?}): {asked:?}"
             );
         }
     }
@@ -3193,7 +3203,7 @@ mod tests {
     /// named itself: nothing else is written on the place meanwhile, another sender, named or
     /// not, being answered congested, and once its sender comes back the chain goes on from the
     /// fragment that found no room, byte for byte the chain an unbroken send leaves. The CONTROL
-    /// is the same chain of a sender that names none, cut there as the message's expiry. Turned
+    /// is the same chain of a sender that names none, cut there and left to its caller. Turned
     /// red by a chain cut while its sender may come back, a kept chain another sender writes
     /// behind, or a return that begins the chain again or skips a number.
     #[cfg(feature = "transport-fragmentation")]
@@ -3229,7 +3239,7 @@ mod tests {
                 LONG,
                 PushDeadline::probe(false, &conf)
             ),
-            Ok(PushOutcome::ChainExpired),
+            Ok(PushOutcome::Congested),
             "CONTROL: a sender that names none has its chain cut"
         );
 

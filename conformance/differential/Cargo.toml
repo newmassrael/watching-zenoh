@@ -94,6 +94,12 @@ wz_config = { package = "zenoh-config", path = "../../crates/wz-zenoh-config", f
 json5 = "0.4.1"
 serde_yaml = "0.9.34"
 serde = { version = "1", features = ["derive"] }
+# `zenoh-ext`: the pair again, each over its own `zenoh` (the pair named `up_zenoh` / `wz_zenoh`),
+# each built with `unstable` and `internal` and without its default features, which would turn on
+# the default transports of that `zenoh` the pair leaves off. `zenoh_ext_serialization.rs` holds
+# the bytes each writes equal.
+up_ext = { package = "zenoh-ext", version = "=1.10.2", default-features = false, features = ["unstable", "internal"] }
+wz_ext = { package = "zenoh-ext", path = "../../crates/wz-zenoh-ext", default-features = false, features = ["unstable", "internal"] }
 # The timer tests implement `Timed`, whose method is an `async fn` of a trait: one package for both
 # crates.
 async-trait = "0.1"

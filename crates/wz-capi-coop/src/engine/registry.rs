@@ -3473,7 +3473,13 @@ mod tests {
         use wz_session_core::declare_build::build_declare_subscriber;
 
         let peer = &mut set.peer;
-        let declare = build_declare_subscriber(sub, 0, Some(key)).expect("a declaration");
+        let declare = build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            sub,
+            0,
+            Some(key),
+        )
+        .expect("a declaration");
         let views = peer.views_mut();
         app.remote_subscribers.dispatch_declare(
             views.remote.into_subscribers(),
@@ -3764,7 +3770,13 @@ mod tests {
             let peer = &mut row_in(&mut held.state.faces, id).peer;
             for token in tokens {
                 let key = std::format!("demo/{id}/{token}");
-                let declare = build_declare_token(token, 0, Some(&key)).expect("a declaration");
+                let declare = build_declare_token(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    token,
+                    0,
+                    Some(&key),
+                )
+                .expect("a declaration");
                 let (_, mut subscribers) = held.state.app.tables.liveliness_mut();
                 let wz_session_core::peer_tables::PeerTablesMut {
                     subscribers: aliases,

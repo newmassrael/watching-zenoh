@@ -59,10 +59,13 @@ pub enum MulticastReply<'a> {
         keyexpr: &'a str,
         /// The interest it answers.
         interest_id: u64,
+        /// The form the group's session writes its Declares in, which reads the reply's QoS.
+        form: crate::policy::DeclareQosExt,
     },
-    /// A declaration that answers a member's interest, as the arguments of its writer.
+    /// A declaration that answers a member's interest, as the arguments of its writer, and the
+    /// form the group's session writes its Declares in.
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    Declaration(DeclarationReply<'a>),
+    Declaration(DeclarationReply<'a>, crate::policy::DeclareQosExt),
     /// The final of the replies to `request_id`, with its query's `qos`.
     #[cfg(feature = "codec-response-final")]
     ResponseFinal {
@@ -98,6 +101,7 @@ impl MulticastReply<'_> {
                 token_id,
                 keyexpr,
                 interest_id,
+                ..
             } => crate::declare::local_token::build_token_reply(token_id, keyexpr, interest_id)
                 .and_then(|reply| {
                     reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
@@ -105,8 +109,8 @@ impl MulticastReply<'_> {
                 .ok()
                 .map(|declare| OwnedSend::reliable(NetworkMessage::Declare(Box::new(declare)))),
             #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            Self::Declaration(reply) => reply
-                .owned()
+            Self::Declaration(reply, form) => reply
+                .owned(form)
                 .map(|declare| OwnedSend::reliable(NetworkMessage::Declare(Box::new(declare)))),
             #[cfg(feature = "codec-response-final")]
             Self::ResponseFinal { request_id, qos } => {
@@ -142,10 +146,17 @@ impl MulticastReply<'_> {
                 token_id,
                 keyexpr,
                 interest_id,
-            } => crate::multicast_tx::multicast_tx_token_reply(token_id, keyexpr, interest_id, f),
+                form,
+            } => crate::multicast_tx::multicast_tx_token_reply(
+                form,
+                token_id,
+                keyexpr,
+                interest_id,
+                f,
+            ),
             #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            Self::Declaration(reply) => {
-                crate::multicast_tx::multicast_tx_declaration_reply(reply, f)
+            Self::Declaration(reply, form) => {
+                crate::multicast_tx::multicast_tx_declaration_reply(form, reply, f)
             }
             #[cfg(feature = "codec-response-final")]
             Self::ResponseFinal { request_id, qos } => {
@@ -204,20 +215,27 @@ pub trait MulticastReplyEnqueue {
 /// closure can hold a sink clone while the loop owns the backing's other end.
 pub struct MulticastReplySink<Q> {
     queue: Q,
+    /// The form the group's session writes its Declares in: no byte in a build of one form.
+    form: crate::declare_ext_qos::DeclareForm,
 }
 
 impl<Q: Clone> Clone for MulticastReplySink<Q> {
     fn clone(&self) -> Self {
         Self {
             queue: self.queue.clone(),
+            form: self.form,
         }
     }
 }
 
 impl<Q> MulticastReplySink<Q> {
-    /// Wrap an enqueue backing as a reply sink.
-    pub fn new(queue: Q) -> Self {
-        Self { queue }
+    /// Wrap an enqueue backing as the reply sink of a group session whose Declares are written in
+    /// `form` (its `declare-qos-ext`).
+    pub fn new(queue: Q, form: crate::policy::DeclareQosExt) -> Self {
+        Self {
+            queue,
+            form: crate::declare_ext_qos::DeclareForm::of(form),
+        }
     }
 }
 
@@ -288,24 +306,27 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::DeclareReplySink for Multic
             token_id,
             keyexpr,
             interest_id,
+            form: self.form.get(),
         });
     }
     // Each answer goes to the backing as the arguments of its writer, so that a backing that writes
     // its replies where they wait builds no owned record of it.
     fn send_declare_final_reply(&self, interest_id: u64) {
-        self.queue
-            .enqueue_reply(MulticastReply::Declaration(DeclarationReply::Final {
-                interest_id,
-            }));
+        self.queue.enqueue_reply(MulticastReply::Declaration(
+            DeclarationReply::Final { interest_id },
+            self.form.get(),
+        ));
     }
     #[cfg(feature = "declare-subscriber")]
     fn send_declare_subscriber_reply(&self, subscriber_id: u64, keyexpr: &str, interest_id: u64) {
-        self.queue
-            .enqueue_reply(MulticastReply::Declaration(DeclarationReply::Subscriber {
+        self.queue.enqueue_reply(MulticastReply::Declaration(
+            DeclarationReply::Subscriber {
                 interest_id,
                 subscriber_id,
                 keyexpr,
-            }));
+            },
+            self.form.get(),
+        ));
     }
     /// Open-debt item 913 — a member's interest in queryables is answered on the group with each
     /// matching queryable, as zenoh-pico answers one on a multicast transport
@@ -322,19 +343,22 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::DeclareReplySink for Multic
         complete: bool,
         interest_id: u64,
     ) {
-        self.queue
-            .enqueue_reply(MulticastReply::Declaration(DeclarationReply::Queryable {
+        self.queue.enqueue_reply(MulticastReply::Declaration(
+            DeclarationReply::Queryable {
                 interest_id,
                 queryable_id,
                 keyexpr,
                 complete,
-            }));
+            },
+            self.form.get(),
+        ));
     }
     // The id-only retraction the unicast sink sends, through this transport's own enqueue.
     #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
     fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) {
         self.queue.enqueue_reply(MulticastReply::Declaration(
             DeclarationReply::UndeclareSubscriber { subscriber_id },
+            self.form.get(),
         ));
     }
 }
@@ -504,7 +528,8 @@ impl<Q: MulticastReplyEnqueue> MulticastReplySink<Q> {
         declared: impl IntoIterator<Item = (crate::wire_id::ExprId, &'d str)>,
     ) {
         ask.answer(declared, &mut |reply| {
-            self.queue.enqueue_reply(MulticastReply::Declaration(reply));
+            self.queue
+                .enqueue_reply(MulticastReply::Declaration(reply, self.form.get()));
         });
     }
 }
@@ -594,12 +619,16 @@ impl GroupKeyexprAnswers {
         }
     }
 
-    /// [`Self::take_declarations`], each answer handed as the owned message of its `Declare`
-    /// ([`DeclarationReply::owned`]); one the wire cannot carry is skipped. An engine whose push may
-    /// wait for room queues each with its own lock let go.
-    pub fn take_answers(&mut self, mut each: impl FnMut(OwnedSend)) {
+    /// [`Self::take_declarations`], each answer handed as the owned message of its `Declare` in
+    /// `form` ([`DeclarationReply::owned`]); one the wire cannot carry is skipped. An engine whose
+    /// push may wait for room queues each with its own lock let go.
+    pub fn take_answers(
+        &mut self,
+        form: crate::policy::DeclareQosExt,
+        mut each: impl FnMut(OwnedSend),
+    ) {
         self.take_declarations(|reply| {
-            if let Some(declare) = reply.owned() {
+            if let Some(declare) = reply.owned(form) {
                 each(OwnedSend::reliable(NetworkMessage::Declare(Box::new(
                     declare,
                 ))));
@@ -665,7 +694,7 @@ mod tests {
     fn an_owned_response_is_queued_as_its_owned_item() {
         use crate::response_sink::OwnedResponseSink;
         let doors = Doors::default();
-        let sink = MulticastReplySink::new(&doors);
+        let sink = MulticastReplySink::new(&doors, crate::policy::DeclareQosExt::Stamped);
         let response = crate::response_build::build_response_reply(
             42,
             crate::wire_key::WireKey::literal("k").expect("a literal key"),
@@ -684,7 +713,7 @@ mod tests {
     #[test]
     fn a_group_sink_takes_a_whole_drain_and_prunes_nothing() {
         let recorded = Recorded(RefCell::new(Vec::new()));
-        let sink = MulticastReplySink::new(&recorded);
+        let sink = MulticastReplySink::new(&recorded, crate::policy::DeclareQosExt::Stamped);
         drains_a_whole_observer(&sink);
         #[cfg(feature = "liveliness-get")]
         sink.prune_liveliness_get_interest(7);
@@ -708,7 +737,7 @@ mod tests {
 
         fn enqueue_reply(&self, reply: MulticastReply<'_>) {
             match reply {
-                MulticastReply::Declaration(reply) => self
+                MulticastReply::Declaration(reply, _) => self
                     .declarations
                     .borrow_mut()
                     .push(alloc::format!("{reply:?}")),
@@ -733,7 +762,7 @@ mod tests {
     #[test]
     fn the_group_sink_hands_each_answer_to_its_backing_as_its_parts() {
         let parts = Parts::default();
-        let sink = MulticastReplySink::new(&parts);
+        let sink = MulticastReplySink::new(&parts, crate::policy::DeclareQosExt::Stamped);
         sink.send_declare_final_reply(42);
         #[cfg(feature = "declare-subscriber")]
         sink.send_declare_subscriber_reply(9, "demo/s", 42);
@@ -785,7 +814,7 @@ mod tests {
     #[test]
     fn an_answer_reaches_an_owned_backing_as_its_builders_reply() {
         let recorded = Recorded(RefCell::new(Vec::new()));
-        let sink = MulticastReplySink::new(&recorded);
+        let sink = MulticastReplySink::new(&recorded, crate::policy::DeclareQosExt::Stamped);
         sink.send_declare_final_reply(42);
         #[cfg(feature = "declare-subscriber")]
         {
@@ -803,15 +832,24 @@ mod tests {
             OwnedSend::reliable(NetworkMessage::Declare(alloc::boxed::Box::new(declare)))
         };
         let expected = Vec::from([
-            declare(crate::declare_build::build_declare_final_reply(42)),
+            declare(crate::declare_build::build_declare_final_reply(
+                crate::policy::DeclareQosExt::Stamped,
+                42,
+            )),
             #[cfg(feature = "declare-subscriber")]
             declare(
-                crate::declare_build::build_declare_subscriber_reply_with_id(42, 9, "demo/s")
-                    .expect("a reply"),
+                crate::declare_build::build_declare_subscriber_reply_with_id(
+                    crate::policy::DeclareQosExt::Stamped,
+                    42,
+                    9,
+                    "demo/s",
+                )
+                .expect("a reply"),
             ),
             #[cfg(feature = "declare-queryable")]
             declare(
                 crate::declare_build::build_declare_queryable_reply_with_id(
+                    crate::policy::DeclareQosExt::Stamped,
                     42,
                     8,
                     "demo/q",
@@ -820,7 +858,10 @@ mod tests {
                 .expect("a reply"),
             ),
             #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-            declare(crate::declare_build::build_undeclare_subscriber(9)),
+            declare(crate::declare_build::build_undeclare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                9,
+            )),
             #[cfg(feature = "codec-response-final")]
             OwnedSend::reliable(NetworkMessage::ResponseFinal(
                 crate::response_final_build::build_response_final(
@@ -837,12 +878,14 @@ mod tests {
 
     /// Each kind of reply written where it lies (`MulticastReply::encoded`) is the message its owned
     /// item is (`MulticastReply::owned`, framed as `owned_send::with_send` frames it): framed
-    /// alike and written to the same bytes. Turned red by an arm of `encoded` that hands another
-    /// writer or another framing than the owned item of the same reply reads.
+    /// alike and written to the same bytes, in either `declare-qos-ext` form. Turned red by an arm
+    /// of `encoded` that hands another writer or another framing than the owned item of the same
+    /// reply reads.
     #[cfg(feature = "codec-push")]
     #[test]
     fn a_reply_written_where_it_lies_is_its_owned_items_message() {
         use crate::owned_send::with_send;
+        use crate::policy::DeclareQosExt::{Implied, Stamped};
         use crate::transport_tx::{Outbound, OutboundMessage};
         fn read(message: &OutboundMessage<'_>) -> (Outbound, Vec<u8>) {
             let mut bytes: Vec<u8> = Vec::new();
@@ -852,30 +895,64 @@ mod tests {
                 .expect("the message encodes");
             (message.outbound, bytes)
         }
+        // Each reply with the form of the session that framed its owned item.
         let replies = [
-            MulticastReply::Declaration(DeclarationReply::Final { interest_id: 42 }),
+            (
+                MulticastReply::Declaration(DeclarationReply::Final { interest_id: 42 }, Stamped),
+                Stamped,
+            ),
+            (
+                MulticastReply::Declaration(DeclarationReply::Final { interest_id: 42 }, Implied),
+                Implied,
+            ),
             #[cfg(feature = "declare-subscriber")]
-            MulticastReply::Declaration(DeclarationReply::Subscriber {
-                interest_id: 42,
-                subscriber_id: 9,
-                keyexpr: "demo/s",
-            }),
+            (
+                MulticastReply::Declaration(
+                    DeclarationReply::Subscriber {
+                        interest_id: 42,
+                        subscriber_id: 9,
+                        keyexpr: "demo/s",
+                    },
+                    Implied,
+                ),
+                Implied,
+            ),
             #[cfg(feature = "liveliness-token")]
-            MulticastReply::Token {
-                token_id: 9,
-                keyexpr: "demo/token",
-                interest_id: 42,
-            },
+            (
+                MulticastReply::Token {
+                    token_id: 9,
+                    keyexpr: "demo/token",
+                    interest_id: 42,
+                    form: Stamped,
+                },
+                Stamped,
+            ),
+            #[cfg(feature = "liveliness-token")]
+            (
+                MulticastReply::Token {
+                    token_id: 9,
+                    keyexpr: "demo/token",
+                    interest_id: 42,
+                    form: Implied,
+                },
+                Implied,
+            ),
             #[cfg(feature = "codec-response-final")]
-            MulticastReply::ResponseFinal {
-                request_id: 7,
-                qos: crate::sample::QosLevel::DEFAULT,
-            },
+            (
+                MulticastReply::ResponseFinal {
+                    request_id: 7,
+                    qos: crate::sample::QosLevel::DEFAULT,
+                },
+                Stamped,
+            ),
         ];
-        for reply in replies {
+        for (reply, form) in replies {
             let lent = reply.encoded(read).expect("the writer takes the reply");
             let owned = reply.owned().expect("the wire carries the reply");
-            assert_eq!(Some(lent), with_send(&owned, |message| read(&message)));
+            assert_eq!(
+                Some(lent),
+                with_send(&owned, form, |message| read(&message))
+            );
         }
     }
 
@@ -887,7 +964,7 @@ mod tests {
     #[test]
     fn a_token_reply_reaches_an_owned_backing_as_the_owned_reply() {
         let recorded = Recorded(RefCell::new(Vec::new()));
-        let sink = MulticastReplySink::new(&recorded);
+        let sink = MulticastReplySink::new(&recorded, crate::policy::DeclareQosExt::Stamped);
         sink.send_declare_token_reply(9, "demo/token", 42);
         let past = "k".repeat(usize::from(u16::MAX) + 1);
         sink.send_declare_token_reply(10, &past, 42);
@@ -948,19 +1025,22 @@ mod tests {
         crate::driver_loop::deliver_frame(&frame, |event| owed = answers.asked(&event));
         assert!(owed);
         let mut replies = Vec::new();
-        answers.take_answers(|send| match send.into_message() {
-            Some(NetworkMessage::Declare(declare)) => replies.push(*declare),
-            _ => panic!("an answer is a declaration reply"),
+        answers.take_answers(crate::policy::DeclareQosExt::Stamped, |send| {
+            match send.into_message() {
+                Some(NetworkMessage::Declare(declare)) => replies.push(*declare),
+                _ => panic!("an answer is a declaration reply"),
+            }
         });
         assert_eq!(
             replies,
             [
-                build_declare_kexpr_reply(42, 5, "demo/a/x").expect("a reply"),
-                build_declare_final_reply(42),
+                build_declare_kexpr_reply(crate::policy::DeclareQosExt::Stamped, 42, 5, "demo/a/x")
+                    .expect("a reply"),
+                build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 42),
             ]
         );
         let mut again = 0usize;
-        answers.take_answers(|_| again += 1);
+        answers.take_answers(crate::policy::DeclareQosExt::Stamped, |_| again += 1);
         assert_eq!(again, 0, "an answer is taken once");
     }
 
@@ -1000,16 +1080,25 @@ mod tests {
         crate::driver_loop::deliver_frame(&frame, |event| owed = answers.asked(&event));
         assert!(owed);
         let mut replies = Vec::new();
-        answers.take_answers(|send| match send.into_message() {
-            Some(NetworkMessage::Declare(declare)) => replies.push(*declare),
-            _ => panic!("an answer is a declaration reply"),
+        answers.take_answers(crate::policy::DeclareQosExt::Stamped, |send| {
+            match send.into_message() {
+                Some(NetworkMessage::Declare(declare)) => replies.push(*declare),
+                _ => panic!("an answer is a declaration reply"),
+            }
         });
         assert_eq!(
             replies,
             [
-                build_declare_kexpr_reply(42, 3, "k/three/again").expect("a reply"),
-                build_declare_kexpr_reply(42, 9, "k/nine").expect("a reply"),
-                build_declare_final_reply(42),
+                build_declare_kexpr_reply(
+                    crate::policy::DeclareQosExt::Stamped,
+                    42,
+                    3,
+                    "k/three/again"
+                )
+                .expect("a reply"),
+                build_declare_kexpr_reply(crate::policy::DeclareQosExt::Stamped, 42, 9, "k/nine")
+                    .expect("a reply"),
+                build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 42),
             ]
         );
     }
@@ -1047,8 +1136,12 @@ mod tests {
         crate::driver_loop::deliver_frame(&frame, |event| owed = answers.asked(&event));
         assert!(owed);
         let mut handed = Vec::new();
-        answers
-            .take_declarations(|reply| handed.push((alloc::format!("{reply:?}"), reply.owned())));
+        answers.take_declarations(|reply| {
+            handed.push((
+                alloc::format!("{reply:?}"),
+                reply.owned(crate::policy::DeclareQosExt::Stamped),
+            ))
+        });
         let key = |id: crate::wire_id::ExprId| core::num::NonZero::new(id).expect("a declared id");
         assert_eq!(
             handed,
@@ -1062,7 +1155,15 @@ mod tests {
                             keyexpr: "k/three",
                         }
                     ),
-                    Some(build_declare_kexpr_reply(42, 3, "k/three").expect("a reply")),
+                    Some(
+                        build_declare_kexpr_reply(
+                            crate::policy::DeclareQosExt::Stamped,
+                            42,
+                            3,
+                            "k/three"
+                        )
+                        .expect("a reply")
+                    ),
                 ),
                 (
                     alloc::format!(
@@ -1073,11 +1174,22 @@ mod tests {
                             keyexpr: "k/nine",
                         }
                     ),
-                    Some(build_declare_kexpr_reply(42, 9, "k/nine").expect("a reply")),
+                    Some(
+                        build_declare_kexpr_reply(
+                            crate::policy::DeclareQosExt::Stamped,
+                            42,
+                            9,
+                            "k/nine"
+                        )
+                        .expect("a reply")
+                    ),
                 ),
                 (
                     alloc::format!("{:?}", DeclarationReply::Final { interest_id: 42 }),
-                    Some(build_declare_final_reply(42)),
+                    Some(build_declare_final_reply(
+                        crate::policy::DeclareQosExt::Stamped,
+                        42
+                    )),
                 ),
             ]
         );
@@ -1122,7 +1234,7 @@ mod tests {
         };
         let table = [(6, "other/y"), (0, "demo/none"), (5, "demo/a/x")];
         let recorded = Recorded(RefCell::new(Vec::new()));
-        let sink = MulticastReplySink::new(&recorded);
+        let sink = MulticastReplySink::new(&recorded, crate::policy::DeclareQosExt::Stamped);
         let mut asks = 0usize;
         crate::driver_loop::deliver_frame(&frame, |event| {
             if let IterationEvent::InPlace(record) = &event {
@@ -1148,11 +1260,14 @@ mod tests {
         assert_eq!(
             sent,
             [
-                build_declare_kexpr_reply(42, 5, "demo/a/x").expect("a reply"),
-                build_declare_final_reply(42),
-                build_declare_kexpr_reply(45, 6, "other/y").expect("a reply"),
-                build_declare_kexpr_reply(45, 5, "demo/a/x").expect("a reply"),
-                build_declare_final_reply(45),
+                build_declare_kexpr_reply(crate::policy::DeclareQosExt::Stamped, 42, 5, "demo/a/x")
+                    .expect("a reply"),
+                build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 42),
+                build_declare_kexpr_reply(crate::policy::DeclareQosExt::Stamped, 45, 6, "other/y")
+                    .expect("a reply"),
+                build_declare_kexpr_reply(crate::policy::DeclareQosExt::Stamped, 45, 5, "demo/a/x")
+                    .expect("a reply"),
+                build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 45),
             ]
         );
         let mut answers = GroupKeyexprAnswers::default();
@@ -1162,18 +1277,23 @@ mod tests {
             answers.asked(&event);
         });
         let mut later = Vec::new();
-        answers.take_answers(|send| match send.into_message() {
-            Some(NetworkMessage::Declare(declare)) => later.push(*declare),
-            _ => panic!("an answer is a declaration reply"),
+        answers.take_answers(crate::policy::DeclareQosExt::Stamped, |send| {
+            match send.into_message() {
+                Some(NetworkMessage::Declare(declare)) => later.push(*declare),
+                _ => panic!("an answer is a declaration reply"),
+            }
         });
         assert_eq!(
             later,
             [
-                build_declare_kexpr_reply(42, 5, "demo/a/x").expect("a reply"),
-                build_declare_final_reply(42),
-                build_declare_kexpr_reply(45, 5, "demo/a/x").expect("a reply"),
-                build_declare_kexpr_reply(45, 6, "other/y").expect("a reply"),
-                build_declare_final_reply(45),
+                build_declare_kexpr_reply(crate::policy::DeclareQosExt::Stamped, 42, 5, "demo/a/x")
+                    .expect("a reply"),
+                build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 42),
+                build_declare_kexpr_reply(crate::policy::DeclareQosExt::Stamped, 45, 5, "demo/a/x")
+                    .expect("a reply"),
+                build_declare_kexpr_reply(crate::policy::DeclareQosExt::Stamped, 45, 6, "other/y")
+                    .expect("a reply"),
+                build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 45),
             ],
             "the same answers, the held table's in the order of its ids"
         );

@@ -3823,6 +3823,7 @@ dependencies = [
  "zenoh-collections",
  "zenoh-config",
  "zenoh-core",
+ "zenoh-ext",
  "zenoh-keyexpr",
  "zenoh-macros",
  "zenoh-protocol",
@@ -3935,7 +3936,6 @@ dependencies = [
  "libc",
  "rcgen",
  "tempfile",
- "tokio",
  "wz-abi-stamp",
  "wz-app-frame",
  "wz-auth",
@@ -3948,13 +3948,14 @@ dependencies = [
  "wz-codegen-build",
  "wz-conformance-build",
  "wz-ext-pubsub",
+ "wz-host-net",
  "wz-host-sync",
+ "wz-host-test-support",
  "wz-node-time",
  "wz-open-plan",
  "wz-router-core",
  "wz-runtime-posix",
  "wz-runtime-tokio",
- "wz-runtime-tokio-test-support",
  "wz-session-core",
  "wz-shm-host",
  "wz-tls-rustls",
@@ -4048,11 +4049,11 @@ dependencies = [
  "wz-conformance-build",
  "wz-ext-pubsub",
  "wz-host-sync",
+ "wz-host-test-support",
  "wz-node-time",
  "wz-platform",
  "wz-router-core",
  "wz-runtime-posix",
- "wz-runtime-tokio-test-support",
  "wz-runtime-zephyr",
  "wz-session-core",
  "wz-tls-pem",
@@ -4337,6 +4338,16 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "wz-host-test-support"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rcgen",
+ "rustls",
+ "socket2",
 ]
 
 [[package]]
@@ -4737,12 +4748,9 @@ dependencies = [
 name = "wz-runtime-tokio-test-support"
 version = "0.1.0"
 dependencies = [
- "libc",
- "rcgen",
  "sce-rust-runtime",
- "socket2",
  "tokio",
- "tokio-rustls",
+ "wz-host-test-support",
  "wz-runtime-tokio",
 ]
 
@@ -5037,6 +5045,7 @@ dependencies = [
  "wz-capi-core",
  "wz-capi-port",
  "wz-driver-tokio",
+ "wz-node-time",
  "wz-open-plan",
  "wz-platform",
  "wz-runtime-posix",
@@ -5120,6 +5129,20 @@ dependencies = [
  "tokio",
  "zenoh-result",
  "zenoh-runtime",
+]
+
+[[package]]
+name = "zenoh-ext"
+version = "1.10.2"
+dependencies = [
+ "futures",
+ "tokio",
+ "tracing",
+ "wz-ext-pubsub",
+ "wz-runtime-tokio-test-support",
+ "wz-session-core",
+ "zenoh",
+ "zenoh-macros",
 ]
 
 [[package]]

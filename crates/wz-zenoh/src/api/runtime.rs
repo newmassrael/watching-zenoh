@@ -113,6 +113,8 @@ impl Runtime {
                 None,
                 #[cfg(feature = "shared-memory")]
                 None,
+                #[cfg(feature = "program-driver")]
+                crate::api::session::TurnedBy::Library,
             )
         })?;
         let node = Session::on(core.clone(), false)?;
