@@ -18,13 +18,13 @@
 #[cfg(any(feature = "engine-tokio", feature = "zenoh-c-shared-memory"))]
 use std::sync::Arc;
 
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 use wz_capi_core::drive::PeriodicJob;
 #[cfg(feature = "engine-tokio")]
 use wz_capi_core::faces::SharedSession;
 // The cooperative engine is its own type and answers the port's calls by the trait; the tokio
 // engine is reached as the trait's object, whose calls need no import, but by a node.
-#[cfg(any(feature = "router-node", feature = "os-host"))]
+#[cfg(any(wz_tokio_node, feature = "os-host"))]
 use wz_capi_port::SessionApi;
 use wz_capi_port::{FilterId, FilterPlane, WireKey};
 #[cfg(any(feature = "router-node", all(test, feature = "engine-tokio")))]
@@ -36,7 +36,7 @@ use wz_ext_pubsub::advanced_publisher::{
     AdvancedPublisherError, AdvancedPublisherOptions, AdvancedPutOptions, PublisherBlock,
     PublisherPlan,
 };
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 use wz_node_time::node_clock::NodeHlc;
 use wz_node_time::node_clock::NodeHlcRef;
 use wz_session_core::declare_form::InterestAsk;
@@ -331,14 +331,14 @@ impl Drop for SessionPublisher {
 /// own, so the cache's queryable is hosted on it (the queries of its faces and of its session
 /// reach the ring), the token is its own liveliness token, and a put is the node's publication,
 /// stamped by the node's one clock.
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 pub(crate) struct NodePlane {
     node: Arc<wz_capi_core::drive::RouterState>,
     /// The node's clock, shared with the node (never a second clock of the same identity).
     hlc: NodeHlc,
 }
 
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 impl NodePlane {
     /// The host of `node`.
     fn new(node: &Arc<wz_capi_core::drive::RouterState>) -> Self {
@@ -411,13 +411,13 @@ impl NodePlane {
 }
 
 /// A cache queryable the node hosts, retracted when this is dropped.
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 pub(crate) struct NodeCacheQueryable {
-    forwarder: Arc<wz_runtime_tokio::router_forward::RouterForwarder>,
+    forwarder: wz_runtime_tokio::router_forward::RouterForwarder,
     id: u64,
 }
 
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 impl Drop for NodeCacheQueryable {
     fn drop(&mut self) {
         self.forwarder.unhost_queryable(self.id);
@@ -425,13 +425,13 @@ impl Drop for NodeCacheQueryable {
 }
 
 /// A liveliness token the node declared, retracted when this is dropped.
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 pub(crate) struct NodeToken {
     node: Arc<wz_capi_core::drive::RouterState>,
     id: u64,
 }
 
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 impl Drop for NodeToken {
     fn drop(&mut self) {
         self.node.undeclare_token(self.id);
@@ -441,7 +441,7 @@ impl Drop for NodeToken {
 /// An advanced publisher of a node: its `@adv` entities on the node's data plane, the beacon's
 /// job, and the block its samples are stamped and kept by. Its plain publisher is the node's
 /// publication itself, which declares nothing.
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 pub(crate) struct NodePublisher {
     token: Option<NodeToken>,
     beacon: Option<PeriodicJob>,
@@ -451,7 +451,7 @@ pub(crate) struct NodePublisher {
     plane: Arc<NodePlane>,
 }
 
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 impl NodePublisher {
     /// Declare an advanced publisher on `keyexpr` of `node`, whose zid `zid` is the publisher's
     /// source identity: where the node's role does not stamp, a cache with no miss detection is
@@ -531,7 +531,7 @@ impl NodePublisher {
 
 /// The entities go in the reference library's order of retraction, as a session's do: the token,
 /// the beacon's job, the cache's queryable, and then the block.
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 impl Drop for NodePublisher {
     fn drop(&mut self) {
         drop(self.token.take());

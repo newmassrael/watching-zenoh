@@ -559,15 +559,9 @@ impl AdminViews {
 #[cfg(feature = "engine-tokio")]
 pub(crate) struct RouterAdminViews {
     /// The sessions the router holds, one for each face.
-    pub(crate) sessions: wz_runtime_tokio::router_forward::RouterSessionsView<
-        wz_runtime_tokio::router_forward::TokioFace,
-        wz_runtime_tokio::sync::PlainLocks,
-    >,
+    pub(crate) sessions: wz_runtime_tokio::router_forward::RouterSessions,
     /// What the faces declared, by kind, folded by tier as the pin folds them.
-    pub(crate) declarations: wz_runtime_tokio::router_forward::RouterDeclarationsView<
-        wz_runtime_tokio::router_forward::TokioFace,
-        wz_runtime_tokio::sync::PlainLocks,
-    >,
+    pub(crate) declarations: wz_runtime_tokio::router_forward::RouterDeclarations,
     /// The graph of the north region: the routers.
     pub(crate) routers: wz_runtime_tokio::router_forward::LinkstateNetView,
     /// Where the router's listeners can be reached.
@@ -1384,7 +1378,7 @@ impl Engine {
                 // The node is held weakly: the queryable lives in it.
                 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
                 let promotion = shm_promoter.map(|promoter| {
-                    let forwarder = Arc::downgrade(&router.node.shared_forwarder());
+                    let forwarder = router.node.forwarder().downgrade();
                     query_glue::ReplyPromotion::new(promoter, move || {
                         forwarder
                             .upgrade()

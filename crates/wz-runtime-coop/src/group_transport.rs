@@ -1056,9 +1056,12 @@ impl GroupJoiner for NoGroups {
 /// A table of `N` places, one for each group the session joins at most, each the endpoint's text
 /// and its port: its holder names the bound, and a first join past it is refused before the group
 /// is joined.
+///
+/// Each place is a cell of its own (`Cell::as_slice_of_cells`): a lookup copies a place out, and
+/// a keep writes one free place whole, so no borrow is held and none can be refused.
 #[cfg(feature = "alloc")]
 #[derive(Debug)]
-pub struct JoinedPorts<const N: usize>(core::cell::RefCell<[JoinedPort; N]>);
+pub struct JoinedPorts<const N: usize>(core::cell::Cell<[JoinedPort; N]>);
 
 /// A group a session's links joined: the text of its endpoint, the one copy of its keys
 /// ([`UdpGroup::endpoint`](wz_session_core::group_locator::UdpGroup::endpoint)), and the port it
@@ -1094,7 +1097,7 @@ impl JoinedPort {
 #[cfg(feature = "alloc")]
 impl<const N: usize> Default for JoinedPorts<N> {
     fn default() -> Self {
-        Self(core::cell::RefCell::new([JoinedPort::FREE; N]))
+        Self(core::cell::Cell::new([JoinedPort::FREE; N]))
     }
 }
 
@@ -1115,7 +1118,9 @@ impl<const N: usize> JoinedPorts<N> {
         let named = group.group().port();
         let mut shared = false;
         let mut free = false;
-        for joined in self.0.borrow().iter() {
+        let places: &core::cell::Cell<[JoinedPort]> = &self.0;
+        for place in places.as_slice_of_cells() {
+            let joined = place.get();
             if joined.len == 0 {
                 free = true;
             } else if joined.endpoint() == endpoint {
@@ -1147,7 +1152,7 @@ impl<const N: usize> JoinedPorts<N> {
 #[cfg(feature = "alloc")]
 #[inline(never)]
 fn keep_in(
-    places: &core::cell::RefCell<[JoinedPort]>,
+    places: &core::cell::Cell<[JoinedPort]>,
     group: &wz_session_core::group_locator::UdpGroup,
     port: u16,
 ) {
@@ -1156,14 +1161,19 @@ fn keep_in(
     let Ok(len) = u16::try_from(endpoint.len()) else {
         return;
     };
-    let mut places = places.borrow_mut();
-    let Some(place) = places.iter_mut().find(|place| place.len == 0) else {
+    let Some(place) = places
+        .as_slice_of_cells()
+        .iter()
+        .find(|place| place.get().len == 0)
+    else {
         return;
     };
-    if let Some(text) = place.endpoint.get_mut(..endpoint.len()) {
+    let mut kept = JoinedPort::FREE;
+    if let Some(text) = kept.endpoint.get_mut(..endpoint.len()) {
         text.copy_from_slice(endpoint);
-        place.len = len;
-        place.port = port;
+        kept.len = len;
+        kept.port = port;
+        place.set(kept);
     }
 }
 
@@ -1263,6 +1273,54 @@ mod tests {
             Err(LinkOpenError::Exhausted),
             "a keep past the bound keeps nothing"
         );
+    }
+
+    /// Every answer of `port_of` (a port found, none, a port shared, a full table) and a look at
+    /// the table leave each kept port in place, and a keep writes the one free place it finds.
+    /// Turned red by a lookup or a look that moves a place out and does not put it back, or a keep
+    /// that writes over a place it did not find free.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn every_answer_of_the_joined_ports_leaves_them_kept() {
+        use wz_session_core::group_locator::{parse_group_locator, UdpGroup};
+        use wz_session_core::transport_refusal::LinkOpenError;
+
+        let udp = |endpoint: &str| -> UdpGroup {
+            parse_group_locator(endpoint)
+                .expect("a group endpoint")
+                .udp()
+                .expect("a UDP group")
+                .clone()
+        };
+        let (first, beside, own) = (
+            udp("udp/239.1.1.1:7447#iface=lo"),
+            udp("udp/239.1.1.2:7447#iface=lo"),
+            udp("udp/239.1.1.3:7448#iface=lo"),
+        );
+        let ports = JoinedPorts::<2>::default();
+        ports.keep(&first, 7447);
+        let found = || ports.port_of(&first, false);
+        assert_eq!(found(), Ok(Some(7447)), "found");
+        assert_eq!(found(), Ok(Some(7447)), "found again");
+        assert_eq!(ports.port_of(&own, false), Ok(None), "none");
+        assert_eq!(found(), Ok(Some(7447)), "kept after none");
+        assert_eq!(
+            ports.port_of(&beside, false),
+            Err(LinkOpenError::GroupPortShared)
+        );
+        assert_eq!(found(), Ok(Some(7447)), "kept after a refusal");
+        let shown = alloc::format!("{ports:?}");
+        assert!(shown.contains("7447"), "the look shows the port: {shown}");
+        assert_eq!(found(), Ok(Some(7447)), "kept after a look");
+        ports.keep(&own, 7448);
+        assert_eq!(found(), Ok(Some(7447)), "a keep writes the free place");
+        assert_eq!(ports.port_of(&own, false), Ok(Some(7448)));
+        assert_eq!(
+            ports.port_of(&beside, true),
+            Err(LinkOpenError::Exhausted),
+            "CONTROL: the table is full"
+        );
+        assert_eq!(found(), Ok(Some(7447)), "kept after a full table's refusal");
     }
 
     /// A buffer of the transport's own stays with it; a lent one is the session's, read and

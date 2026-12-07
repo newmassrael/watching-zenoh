@@ -35,8 +35,8 @@ fact it asserts lives in a YAML workflow, and no reader crosses the two.
 * The CLAIMS are every `LOCAL-ONLY` / `local-only` occurrence in a live
   inventory reason, with the lane tokens read out of the surrounding window.
   Nothing is listed here by name.
-* The HOSTED SET is every `--layer <X>` the workflow actually invokes, read out
-  of `.github/workflows/ci.yml`. So the day a lane is wired -- or unwired --
+* The HOSTED SET is every `--layer <X>` the workflows actually invoke, read out
+  of `runci_plan.HOSTED_WORKFLOWS`. So the day a lane is wired -- or unwired --
   this gate's verdict moves with it and no one has to remember.
 * A claim naming NO lane is not graded: "local-only" said of something other
   than a lane is not this gate's subject, and guessing would manufacture
@@ -70,9 +70,11 @@ import pathlib
 import re
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from runci_plan import HOSTED_WORKFLOWS  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 STORE = pathlib.Path("docs/.atomic/workspace.atomic.json")
-WORKFLOW = pathlib.Path(".github/workflows/ci.yml")
 
 # R2380 -- the remaining FALSE claims, to be driven to zero. Lowered by the
 # round that corrects an entry, in the same commit. See the module doc for why
@@ -143,13 +145,17 @@ DEBT_PREFIX = "debt-"
 
 
 def hosted_lanes(root: pathlib.Path) -> set[str]:
-    """Every lane the hosted workflow actually invokes.
+    """Every lane the hosted workflows (`runci_plan.HOSTED_WORKFLOWS`) actually invoke.
 
     Read from the `run:` lines rather than from job NAMES: a job name is prose
-    that can say anything, while `--layer X` is what the runner executes.
+    that can say anything, while `--layer X` is what the runner executes. The
+    push workflow, the first, must be there; a tree older than another of them
+    is read without it.
     """
-    text = (root / WORKFLOW).read_text(encoding="utf-8")
-    return set(re.findall(r"--layer\s+([A-Za-z0-9]+)", text))
+    first, *rest = HOSTED_WORKFLOWS
+    texts = [(root / first).read_text(encoding="utf-8")]
+    texts += [(root / p).read_text(encoding="utf-8") for p in rest if (root / p).is_file()]
+    return {lane for text in texts for lane in re.findall(r"--layer\s+([A-Za-z0-9]+)", text)}
 
 
 def live_reasons(root: pathlib.Path) -> dict[str, str]:
@@ -252,7 +258,7 @@ def main() -> int:
     if n > FALSE_LOCALITY_CLAIMS:
         for atom, lane in violations:
             print(
-                f"lane-locality: {atom} calls {lane} local-only, but ci.yml runs it",
+                f"lane-locality: {atom} calls {lane} local-only, but a hosted workflow runs it",
                 file=sys.stderr,
             )
         print(

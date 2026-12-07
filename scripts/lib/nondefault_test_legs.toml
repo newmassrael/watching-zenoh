@@ -240,6 +240,20 @@
 "wz-capi-c:config::tests::wz_member:::821ad718" = "wz-capi-c|hook|config::tests::wz_member::|"
 "wz-capi-c:config::tests::wz_member:::821ad718 shared-key-ids" = ""
 
+# The router on the cooperative engine: a router's plan that asks it for what its router does
+# not carry yet is refused by the key, a peer's not.
+"wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_is_refused_and_a_peer_is_not:d2f84202" = "wz-capi-c|hook|files::session_roles::a_cooperative_router_asked_to_aggregate_is_refused_and_a_peer_is_not|"
+"wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_is_refused_and_a_peer_is_not:d2f84202 -default" = ""
+"wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_is_refused_and_a_peer_is_not:d2f84202 os-host" = ""
+"wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_is_refused_and_a_peer_is_not:d2f84202 router-node" = ""
+
+# The router on the cooperative engine (`router-node` on `os-host`): the session itself routes
+# between the clients that dial it.
+"wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:d2f84202" = "wz-capi-c|hook|files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients|"
+"wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:d2f84202 -default" = ""
+"wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:d2f84202 os-host" = ""
+"wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:d2f84202 router-node" = ""
+
 # The offloaded subscriber on the cooperative engine (`rx-callback-offload` over `os-host`):
 # the lane's thread (`offload::tests`) and a callback that blocks while the session's read task
 # goes on (`coop_engine`'s offloaded test). The filter is the shared word.
@@ -634,6 +648,19 @@
 "wz-capi-coop:advertised:::7142bed0" = "wz-capi-coop|hook|advertised::|"
 "wz-capi-coop:advertised:::7142bed0 host-locators" = ""
 
+# A session's declaration aggregation in a node's build (`router`): the aggregation's tests
+# with what a routing node's router hosts of an aggregate and hands the subscribers on it.
+"wz-capi-coop:aggregation:::7a4598e8" = "wz-capi-coop|hook|aggregation::|"
+"wz-capi-coop:aggregation:::7a4598e8 open-plan" = ""
+"wz-capi-coop:aggregation:::7a4598e8 router" = ""
+
+# A session's declaration aggregation (`open-plan`, whose `declaration-aggregation` the
+# core keeps): the bookkeeping of its aggregates and what the wire is told of them, a face
+# attached later (`listen`) among it.
+"wz-capi-coop:aggregation:::a72a5f06" = "wz-capi-coop|hook|aggregation::|"
+"wz-capi-coop:aggregation:::a72a5f06 listen" = ""
+"wz-capi-coop:aggregation:::a72a5f06 open-plan" = ""
+
 # The arena's own claim of that ring's span, as the table it was lent from lent it, in the same
 # build (`arena::tests::`, compiled with `advanced-cache`).
 "wz-capi-coop:arena::tests::the_caches_span_is_claimed_as_its_table_lent_it:8ddc8707" = "wz-capi-coop|hook|arena::tests::the_caches_span_is_claimed_as_its_table_lent_it|"
@@ -739,6 +766,14 @@
 "wz-capi-coop:engine::link_sets::target_tests:::d050a176" = "wz-capi-coop|hook|engine::link_sets::target_tests::|"
 "wz-capi-coop:engine::link_sets::target_tests:::d050a176 publish-target" = ""
 
+# The record of which faces each thread of a read team owns (`engine::owners`), in the form
+# the team ships in: `read-team` on a listening session that answers queries.
+"wz-capi-coop:engine::owners:::0eda59a7" = "wz-capi-coop|hook|engine::owners::|"
+"wz-capi-coop:engine::owners:::0eda59a7 listen" = ""
+"wz-capi-coop:engine::owners:::0eda59a7 query" = ""
+"wz-capi-coop:engine::owners:::0eda59a7 queryable" = ""
+"wz-capi-coop:engine::owners:::0eda59a7 read-team" = ""
+
 # The process's table of engines grown on the host's pages (`host-pages`): a table that grows
 # with nothing of the allocator (`engine::reach::tests::`), and an open refused at its dials
 # that leaves nothing of the heap held (`tests::redial_heap::`). One build for the two rows.
@@ -785,11 +820,6 @@
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508" = "wz-capi-coop|hook|engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone|"
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508 app-transport" = ""
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508 group" = ""
-"wz-capi-coop:engine::watch:::0eda59a7" = "wz-capi-coop|hook|engine::watch::|"
-"wz-capi-coop:engine::watch:::0eda59a7 listen" = ""
-"wz-capi-coop:engine::watch:::0eda59a7 query" = ""
-"wz-capi-coop:engine::watch:::0eda59a7 queryable" = ""
-"wz-capi-coop:engine::watch:::0eda59a7 read-team" = ""
 "wz-capi-coop:form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack:400d993a" = "wz-capi-coop|hook|form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack|"
 "wz-capi-coop:form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack:400d993a app-transport" = ""
 "wz-capi-coop:form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack:400d993a listen" = ""
@@ -911,6 +941,18 @@
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153" = "wz-capi-coop|hook|open_plan::tests::a_documents_timestamping_is_the_clock_ask|"
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 open-plan" = ""
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 timestamping" = ""
+
+# A node's plan that states a namespace (`routing-namespace`) or an aggregation of its
+# declarations opens a node that keeps it.
+"wz-capi-coop:open_plan::tests::a_nodes_plan_:f4865bfd" = "wz-capi-coop|hook|open_plan::tests::a_nodes_plan_|"
+"wz-capi-coop:open_plan::tests::a_nodes_plan_:f4865bfd open-plan" = ""
+"wz-capi-coop:open_plan::tests::a_nodes_plan_:f4865bfd router" = ""
+"wz-capi-coop:open_plan::tests::a_nodes_plan_:f4865bfd routing-namespace" = ""
+
+# A router's plan opens the session as a node (`CoopConfig::node`), a client's as none.
+"wz-capi-coop:open_plan::tests::a_routers_plan_:c48f2b49" = "wz-capi-coop|hook|open_plan::tests::a_routers_plan_|"
+"wz-capi-coop:open_plan::tests::a_routers_plan_:c48f2b49 open-plan" = ""
+"wz-capi-coop:open_plan::tests::a_routers_plan_:c48f2b49 router" = ""
 "wz-capi-coop:open_plan::tests::the_documents_shared_memory_is_the_sessions:05c6e5cb" = "wz-capi-coop|hook|open_plan::tests::the_documents_shared_memory_is_the_sessions|"
 "wz-capi-coop:open_plan::tests::the_documents_shared_memory_is_the_sessions:05c6e5cb open-plan" = ""
 "wz-capi-coop:open_plan::tests::the_documents_shared_memory_is_the_sessions:05c6e5cb transport-shm" = ""
@@ -1395,9 +1437,9 @@
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e queryable" = ""
 
 # The whole of `tests::listen_host` in the team's form, as it ships in the zenoh-c preset: the
-# passes on the kept set and a round trip's cost hold there too, and a thread of the team that
-# watches the face it stepped gives it back at its due, the stop and the close. The watches'
-# own record of who watches and who recalls is `engine::watch`.
+# team's threads own the faces, so a round trip costs each side one wait of the face's owner, an
+# owned face keeps its KeepAlives' due, and the stop and the close give every face back. The
+# owners' own record of who owns what is `engine::owners`.
 "wz-capi-coop:tests::listen_host:::0eda59a7" = "wz-capi-coop|hook|tests::listen_host::|"
 "wz-capi-coop:tests::listen_host:::0eda59a7 listen" = ""
 "wz-capi-coop:tests::listen_host:::0eda59a7 query" = ""
@@ -1555,10 +1597,50 @@
 "wz-capi-coop:tests::redial_heap:::5d9aa174 link-settings" = ""
 
 # The router role (`router`, which brings `listen` and `threads`): the engine's router over the
-# two faces two clients dial a hub on in the simulated world, routing a put one face reads to
-# the face that declared its key (`tests::router_role::`, 1).
+# faces clients dial a hub on in the simulated world, with the program's session as its local
+# face (`tests::router_role::`): its puts and subscribers, and, with the planes each module is
+# built under, its queryables and gets (`local-queryable` brings both, and a get of the
+# session's own queryables), its tokens and liveliness, its matching and its faces, a put
+# addressed to one node (`publish-target`), and a node under a namespace (`routing-namespace`).
 "wz-capi-coop:tests::router_role:::240be29a" = "wz-capi-coop|hook|tests::router_role::|"
+"wz-capi-coop:tests::router_role:::240be29a connectivity" = ""
+"wz-capi-coop:tests::router_role:::240be29a get-to-peer" = ""
+"wz-capi-coop:tests::router_role:::240be29a liveliness" = ""
+"wz-capi-coop:tests::router_role:::240be29a liveliness-get" = ""
+"wz-capi-coop:tests::router_role:::240be29a local-queryable" = ""
+"wz-capi-coop:tests::router_role:::240be29a publish-target" = ""
 "wz-capi-coop:tests::router_role:::240be29a router" = ""
+"wz-capi-coop:tests::router_role:::240be29a routing-namespace" = ""
+
+# A node refused the key ids every node shares and a key-wire form other than `declared`.
+"wz-capi-coop:tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused:0d4f52c6" = "wz-capi-coop|hook|tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused|"
+"wz-capi-coop:tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused:0d4f52c6 router" = ""
+"wz-capi-coop:tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused:0d4f52c6 shared-key-ids" = ""
+
+# A node's own gossip (`gossip`): the peers its router's link-state names, dialled as its
+# autoconnect admits, and its ports named in the lists it sends.
+"wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f" = "wz-capi-coop|hook|tests::router_role::node_autoconnect::|"
+"wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f gossip" = ""
+"wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f router" = ""
+
+# A node's traffic policy installed on its router (`interceptors`): what a face reads judged by
+# the ingress rules before it is routed, what the router sends on a face by the egress rules.
+"wz-capi-coop:tests::router_role::node_traffic_policy:::8d13fa1e" = "wz-capi-coop|hook|tests::router_role::node_traffic_policy::|"
+"wz-capi-coop:tests::router_role::node_traffic_policy:::8d13fa1e interceptors" = ""
+"wz-capi-coop:tests::router_role::node_traffic_policy:::8d13fa1e router" = ""
+
+# The router role with shared memory (`transport-shm`, which the router core carries beside
+# it): the routing session's own buffer, put, asked with or answered with, sent to each face as
+# its descriptor or its bytes as that face negotiated, a face's buffer handed to the routing
+# session's own subscriber, queryable and get as the buffer, a put or get with a buffer addressed
+# to one node (`publish-target`, `get-to-peer`), and a get with a buffer ended by its owner
+# (`tests::router_role::routed_shared_memory::`).
+"wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346" = "wz-capi-coop|hook|tests::router_role::routed_shared_memory::|"
+"wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 get-to-peer" = ""
+"wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 local-queryable" = ""
+"wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 publish-target" = ""
+"wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 router" = ""
+"wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 transport-shm" = ""
 
 # Links that run the RSA identity (`auth-pubkey`), alone and beside a password (`auth-usrpwd`).
 "wz-capi-coop:tests::rsa_identity:::adb02dca" = "wz-capi-coop|hook|tests::rsa_identity::|"
@@ -1690,23 +1772,6 @@
 # none. The filter is the module path, so a test added there is covered.
 "wz-capi-core:drive::router_node:::3bd2a72b" = "wz-capi-core|hook|drive::router_node::|"
 "wz-capi-core:drive::router_node:::3bd2a72b router-node" = ""
-
-# A router node taken through the port's engine (`drive::router_node::engine::port_tests`):
-# a node and a registry client in one process over one link, which a build without
-# `transport-qos` does not have, so the module is compiled only with both features. The row
-# above leaves `transport-qos` off, so the census of the hosted run of c91572906a named its
-# five tests unclaimed. The filter is the module path, so a test added there is covered.
-"wz-capi-core:drive::router_node::engine::port_tests:::cd349f1e" = "wz-capi-core|hook|drive::router_node::engine::port_tests::|"
-"wz-capi-core:drive::router_node::engine::port_tests:::cd349f1e router-node" = ""
-"wz-capi-core:drive::router_node::engine::port_tests:::cd349f1e transport-qos" = ""
-
-# The port's shared-memory publication (`port_tests::shared_memory`): a node and two registry
-# clients, one of which offers shared memory, so the module is compiled only with
-# `session-extshm` beside the two features above, which the row above leaves off.
-"wz-capi-core:drive::router_node::engine::port_tests::shared_memory:::9567c493" = "wz-capi-core|hook|drive::router_node::engine::port_tests::shared_memory::|"
-"wz-capi-core:drive::router_node::engine::port_tests::shared_memory:::9567c493 router-node" = ""
-"wz-capi-core:drive::router_node::engine::port_tests::shared_memory:::9567c493 session-extshm" = ""
-"wz-capi-core:drive::router_node::engine::port_tests::shared_memory:::9567c493 transport-qos" = ""
 
 # The extension listener rows the tokio engine's session holds (`advanced`, which names the
 # port's `ext-listeners`): a table that grows by blocks past the rows of its own, since the
@@ -2343,6 +2408,16 @@
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7 config-document" = ""
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7 gossip" = ""
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7 object-pool" = ""
+
+# Sends of one session that overlap on its faces (`files::coop_sends_overlap::`, the `it`
+# target): threads that put, by key and through publishers, blocking and dropping, and get on a
+# listener and its diallers at once, on the build the host library is (the pools' door and the
+# shared key ids). A blocking put's chain that meets a full link waits for room between its
+# fragments, and every reply made reaches its get. Threads and the wall clock, so the lane's: 1
+# passed in 29 s, 114 s through bx with the build (2026-12-07).
+"wz-capi-pico:files::coop_sends_overlap:::77c630eb" = "wz-capi-pico|lane|files::coop_sends_overlap::|"
+"wz-capi-pico:files::coop_sends_overlap:::77c630eb object-pool" = ""
+"wz-capi-pico:files::coop_sends_overlap:::77c630eb shared-key-ids" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9" = "wz-capi-pico|lane|files::decl_watch_doors::|"
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 -default" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 advanced" = ""
@@ -5337,6 +5412,11 @@
 "wz-session-core:session_tables::tests:::08f80a50 transport-keepalive" = ""
 "wz-session-core:session_tables::tests:::08f80a50 tx-lend-only" = ""
 
+# The row an aggregate's subscribers stand on and the filter its publishers share
+# (`declaration-aggregation`), which no default build keeps.
+"wz-session-core:session_tables::tests::an_aggregate:ab253ff5" = "wz-session-core|hook|session_tables::tests::an_aggregate|"
+"wz-session-core:session_tables::tests::an_aggregate:ab253ff5 declaration-aggregation" = ""
+
 # The key ids every node of a deployment shares and the reader of a document's `zext/key-ids`
 # (`shared_key_ids`, a module built with `shared-key-ids` alone). Pure functions over a
 # dictionary and a parsed document; the filter is the module path. Its reply-frame tests also
@@ -6054,6 +6134,18 @@
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 shared-memory" = ""
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 unstable" = ""
+
+# Shared memory on the cooperative engine's session (`engine-coop`), which a build that also
+# names `engine-tokio` does not compile, so the leg builds without the default features: a
+# value and a reply in shared memory each way, a large one copied from the threshold, a link
+# whose document turns it off, and what the session copies stated by its key. The filter is the
+# module, so a test added there is run. MEASURED: 4 passed.
+"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202" = "zenoh|hook|api::session::coop_engine::tests::shared_memory::|"
+"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202 -default" = ""
+"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202 engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202 shared-memory" = ""
+"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202 transport_tcp" = ""
+"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202 unstable" = ""
 
 # The span an open and a close are called in, carried onto the engine's threads and the
 # facade's close exactly when `tracing-instrument` is on (`span_witness::`): on the cooperative

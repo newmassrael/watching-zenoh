@@ -46,8 +46,7 @@
     "wz-capi-c": {
       "activate": [
         "default",
-        "engine-tokio",
-        "router-node"
+        "engine-tokio"
       ],
       "forward": [
         "accept-pending-close",
@@ -78,6 +77,7 @@
         "query",
         "queryable",
         "resource-snapshot",
+        "router-node",
         "rx-callback-offload",
         "scout",
         "scout-wildcard-ask",
