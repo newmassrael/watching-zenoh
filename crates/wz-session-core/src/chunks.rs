@@ -42,6 +42,13 @@ impl ChunkId {
     pub const fn index(self) -> usize {
         self.0 as usize
     }
+
+    /// The chunk at `index` among a table's chunks: how a holder that keeps a chunk's index in
+    /// memory of its own (a link of a list it lays in its chunks) names the chunk again. Every
+    /// call of a table that takes an id answers nothing for an index of none of its chunks.
+    pub const fn from_index(index: u32) -> Self {
+        Self(index)
+    }
 }
 
 /// One class of a plan: `count` chunks of `size` bytes each.
@@ -532,6 +539,16 @@ mod tests {
         assert_eq!(table.class_of(ChunkId(5)), None);
         assert_eq!(table.chunk_size(large), Some(32));
         assert_eq!(table.take_in(2), None, "no third class");
+        assert_eq!(
+            ChunkId::from_index(3),
+            large,
+            "an index read back names its chunk"
+        );
+        assert_eq!(
+            table.place(ChunkId::from_index(5)),
+            None,
+            "an index of no chunk"
+        );
         for id in [first, second, ChunkId(2), large] {
             assert!(table.give(id));
         }
