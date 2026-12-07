@@ -11,7 +11,8 @@
 //! shutdown signal or, for a run that does not reconnect, until the session has lost the node it
 //! reached. A run that reconnects keeps its session open across the loss: the engine dials its
 //! endpoints again, as upstream's client does when its session closes
-//! (`zenoh/src/net/runtime/orchestrator.rs` @ `fn closed_session`).
+//! (`zenoh/src/net/runtime/orchestrator.rs` @ `fn closed_session`), and a client that looked its
+//! node up looks again ([`Lookup`]).
 //!
 //! What the arguments ask that this run does not carry is refused by its flag before the session
 //! opens ([`CoopRun::refused`]); each refusal is a debt of docs/design/tokio-engine-exit.md, T9.
@@ -86,7 +87,24 @@ pub(crate) struct CoopRun {
     /// The socket a client that answers Scouts (`--scout-listen`) answers on; `None` for one
     /// that answers none.
     pub(crate) scout_listen: Option<ScoutSocketArgs>,
+    /// The node a client looks up (`--scout`); `None` for a run that states its endpoints.
+    pub(crate) lookup: Option<Lookup>,
     pub(crate) admin: Option<SessionAdminSpec>,
+}
+
+/// A client's lookup (`--scout`): its session states no endpoint and scouts for its node, as
+/// upstream's client does when it states none (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `if listen || peers.is_empty() {`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Lookup {
+    /// The group, the interface and the hop limit its Scouts leave by (`--scout-addr`,
+    /// `--scout-iface`, `--scout-ttl`).
+    pub(crate) socket: ScoutSocketArgs,
+    /// How long the open looks before it fails (`--scout-timeout-ms`), `scouting/timeout`.
+    pub(crate) timeout_ms: u64,
+    /// Whether the session looks again once it lost its node (`--reconnect`): wz's
+    /// `lookup-after-loss` policy, where upstream's client does not.
+    pub(crate) again: bool,
 }
 
 impl CoopRun {
@@ -142,8 +160,8 @@ fn publisher_refused(publisher: &PublisherSpec) -> Vec<&'static str> {
     refused
 }
 
-/// The flags of `role` the run does not carry, in the order the run reads them: the discovery of
-/// the tokio run.
+/// The flags of `role` the run does not carry, in the order the run reads them: the region
+/// partition of the tokio run.
 fn role_refused(role: &Role) -> Vec<&'static str> {
     let mut refused = Vec::new();
     let mut refuse = |asked: bool, flag: &'static str| {
@@ -152,12 +170,9 @@ fn role_refused(role: &Role) -> Vec<&'static str> {
         }
     };
     if let Role::Initiator {
-        rescout,
-        south_partition,
-        ..
+        south_partition, ..
     } = role
     {
-        refuse(rescout.is_some(), "--scout with --reconnect");
         refuse(
             *south_partition != wz::runtime_tokio::region_partition::SouthPartition::Auto,
             "--gateway-south",
@@ -540,25 +555,31 @@ pub(crate) fn json_list(texts: &[&str]) -> String {
 
 /// What a run's role asks of its session beside its endpoints: what a dialler asks of its
 /// transport, the certificate material named, whether the session offers shared memory, and the
-/// socket it answers Scouts on.
+/// socket it answers Scouts on and the node it looks up.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct RoleAsks<'a> {
     dial: Option<DialTransport<'a>>,
     material: LinkMaterial<'a>,
     shared_memory: bool,
     answers: Option<&'a ScoutSocketArgs>,
+    lookup: Option<&'a Lookup>,
 }
 
 impl<'a> RoleAsks<'a> {
-    /// What `role` asks, answering Scouts on `answers`; refused where its certificate material
-    /// is ([`LinkMaterial::of`]).
-    fn of(role: &'a Role, answers: Option<&'a ScoutSocketArgs>) -> io::Result<Self> {
+    /// What `role` asks, answering Scouts on `answers` and looking its node up as `lookup`
+    /// says; refused where its certificate material is ([`LinkMaterial::of`]).
+    fn of(
+        role: &'a Role,
+        answers: Option<&'a ScoutSocketArgs>,
+        lookup: Option<&'a Lookup>,
+    ) -> io::Result<Self> {
         let (Role::Acceptor { shm, .. } | Role::Initiator { shm, .. }) = role;
         Ok(RoleAsks {
             dial: DialTransport::of(role),
             material: LinkMaterial::of(role)?,
             shared_memory: *shm,
             answers,
+            lookup,
         })
     }
 
@@ -572,24 +593,34 @@ impl<'a> RoleAsks<'a> {
             "transport/shared_memory/enabled",
             self.shared_memory.to_string(),
         ));
-        members.extend(scouting_members(self.answers));
+        members.extend(scouting_members(self.answers, self.lookup));
         members
     }
 }
 
-/// The scouting a session of the run states. It looks for nobody, being told where to dial or
-/// listen, and answers no Scout but where `answers` names the socket it answers on: a client's
-/// `--scout-listen`, which upstream's client answers on as its `start_client` binds its group
-/// (`zenoh/src/net/runtime/orchestrator.rs` @ `if listen || peers.is_empty() {`), on the group,
-/// the interface and the hop limit the flags name and upstream's defaults where they name none.
-fn scouting_members(answers: Option<&ScoutSocketArgs>) -> Vec<(&'static str, String)> {
-    let Some(socket) = answers else {
+/// The scouting a session of the run states. It looks for nobody but where `lookup` says, being
+/// told where to dial or listen, and answers no Scout but where `answers` names the socket it
+/// answers on: a client's `--scout-listen`, which upstream's client answers on as its
+/// `start_client` binds its group (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `if listen || peers.is_empty() {`), on the group, the interface and the hop limit the flags
+/// name and upstream's defaults where they name none. The flags name one socket for both.
+fn scouting_members(
+    answers: Option<&ScoutSocketArgs>,
+    lookup: Option<&Lookup>,
+) -> Vec<(&'static str, String)> {
+    let Some(socket) = answers.or(lookup.map(|lookup| &lookup.socket)) else {
         return vec![("scouting/multicast/enabled", "false".to_owned())];
     };
     let mut members = vec![
         ("scouting/multicast/enabled", "true".to_owned()),
-        ("scouting/multicast/listen", "true".to_owned()),
+        ("scouting/multicast/listen", answers.is_some().to_string()),
     ];
+    if let Some(lookup) = lookup {
+        members.push(("scouting/timeout", lookup.timeout_ms.to_string()));
+        if lookup.again {
+            members.push(("zext/policies/lookup-after-loss", json_text("on")));
+        }
+    }
     if let Some(address) = socket.address {
         members.push((
             "scouting/multicast/address",
@@ -742,6 +773,7 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         connect,
         admin,
         scout_listen,
+        lookup,
         ..
     } = run;
     let (endpoints, reconnect) = match &role {
@@ -752,7 +784,7 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
     };
     let config = config_of(
         endpoints,
-        RoleAsks::of(&role, scout_listen.as_ref())?,
+        RoleAsks::of(&role, scout_listen.as_ref(), lookup.as_ref())?,
         admin.as_ref(),
         connect,
         &zid,
@@ -1908,7 +1940,7 @@ mod tests {
             (dialling, Endpoints::Connect(&connect)),
         ] {
             assert!(role_refused(&role).is_empty());
-            let asks = RoleAsks::of(&role, None).expect("asks");
+            let asks = RoleAsks::of(&role, None, None).expect("asks");
             assert!(asks.shared_memory);
             let config = config_of(
                 endpoints,
@@ -1924,7 +1956,7 @@ mod tests {
         }
 
         for role in [listener_with(false), dialler(None, false, false, false)] {
-            let asks = RoleAsks::of(&role, None).expect("asks");
+            let asks = RoleAsks::of(&role, None, None).expect("asks");
             assert!(!asks.shared_memory);
             let config = config_of(
                 Endpoints::Connect(&connect),
@@ -1995,7 +2027,7 @@ mod tests {
         let configured = |answers: Option<&ScoutSocketArgs>| {
             config_of(
                 Endpoints::Connect(&["tcp/127.0.0.1:7447".to_owned()]),
-                RoleAsks::of(&role, answers).expect("asks"),
+                RoleAsks::of(&role, answers, None).expect("asks"),
                 None,
                 ConnectPhase::default(),
                 &zid,
@@ -2032,6 +2064,58 @@ mod tests {
 
         let silent = configured(None);
         assert_eq!(read(&silent, "scouting/multicast/enabled"), "false");
+    }
+
+    /// A client that looks its node up (`--scout`) states no endpoint and scouting on, without
+    /// answering Scouts, on the socket its flags name, for the time `--scout-timeout-ms` names;
+    /// with `--reconnect` it states wz's `lookup-after-loss` on, and without it states nothing of
+    /// it, keeping upstream's client, which does not look again. Turned red by a lookup's scouting
+    /// left off, its timeout or its socket not written, or the policy stated without
+    /// `--reconnect`.
+    #[test]
+    fn a_client_that_looks_its_node_up_states_its_scouting() {
+        let role = dialler(None, false, false, false);
+        let zid = [0x01, 0x02, 0x03, 0x04];
+        let tuning = TransportTuning::default();
+        let lookup = |again: bool| Lookup {
+            socket: ScoutSocketArgs {
+                address: Some("239.255.0.9:7998".parse().expect("an address")),
+                interface: Some("lo".to_owned()),
+                ttl: None,
+            },
+            timeout_ms: 1_500,
+            again,
+        };
+        let configured = |lookup: &Lookup| {
+            config_of(
+                Endpoints::Connect(&[]),
+                RoleAsks::of(&role, None, Some(lookup)).expect("asks"),
+                None,
+                ConnectPhase::default(),
+                &zid,
+                &tuning,
+                None,
+            )
+            .expect("configures")
+        };
+        let once = configured(&lookup(false));
+        assert_eq!(read(&once, "mode"), r#""client""#);
+        assert_eq!(read(&once, "connect/endpoints"), "[]");
+        assert_eq!(read(&once, "scouting/multicast/enabled"), "true");
+        assert_eq!(read(&once, "scouting/multicast/listen"), "false");
+        assert_eq!(
+            read(&once, "scouting/multicast/address"),
+            r#""239.255.0.9:7998""#
+        );
+        assert_eq!(read(&once, "scouting/multicast/interface"), r#""lo""#);
+        assert_eq!(read(&once, "scouting/timeout"), "1500");
+        assert!(
+            once.get_json("zext/policies/lookup-after-loss").is_err(),
+            "upstream's client does not look again"
+        );
+
+        let again = configured(&lookup(true));
+        assert_eq!(read(&again, "zext/policies/lookup-after-loss"), r#""on""#);
     }
 
     /// A build with the demo's `session-extshm` carries the zenoh crate's shared memory, so the

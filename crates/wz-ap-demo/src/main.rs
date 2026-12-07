@@ -1711,7 +1711,13 @@ fn demo_main() -> ExitCode {
     // scouting; from here on the two paths are indistinguishable, which is the
     // point (a scouted locator is dialed by the same one-shot Initiator code as
     // an argv one).
-    let connect_opt = if scout_requested {
+    // On the cooperative engine `--scout` is the session's own lookup, stated in its
+    // configuration (`coop_demo::Lookup`): no locator is found for it before it opens.
+    #[cfg(feature = "engine-coop")]
+    let looks_up = scout_requested && coop_engine;
+    #[cfg(not(feature = "engine-coop"))]
+    let looks_up = false;
+    let connect_opt = if scout_requested && !looks_up {
         let budget_ms = scout_budget_ms.unwrap_or(DEFAULT_SCOUT_BUDGET_MS);
         match resolve_scouted_locator(
             &runtime,
@@ -1811,8 +1817,17 @@ fn demo_main() -> ExitCode {
             print_usage();
             return ExitCode::from(2);
         }
-        (None, Some(addr)) => Role::Initiator {
-            connect: crate::args::split_endpoint_list(&addr),
+        (None, None) if !looks_up => {
+            eprintln!("wz-ap-demo: exactly one of --listen / --connect is required");
+            eprintln!();
+            print_usage();
+            return ExitCode::from(2);
+        }
+        (None, connect) => Role::Initiator {
+            // A client that looks its node up states no endpoint.
+            connect: connect
+                .map(|addr| crate::args::split_endpoint_list(&addr))
+                .unwrap_or_default(),
             reconnect,
             // R311y365 — the root-CA PEM path for a `tls/...` --connect (verified
             // against server name `localhost`). Read here, applied only on the
@@ -1848,14 +1863,16 @@ fn demo_main() -> ExitCode {
             // (`_z_open`'s no-locator branch). Built only for `--reconnect`,
             // because a one-shot open never reopens and would retain a plan
             // nothing reads.
-            rescout: (scout_requested && reconnect).then(|| crate::args::RescoutPlan {
-                // Path-qualified rather than via the `use` at the top of this
-                // file: that import is `scouting-active`-gated, while this
-                // construction is feature-uniform like every other field of the
-                // variant (the flag PARSES in both builds and only its
-                // execution is gated — `resolve_scouted_locator`).
-                zid: node_zid.clone(),
-                socket: scout_socket.clone(),
+            rescout: (scout_requested && reconnect && !looks_up).then(|| {
+                crate::args::RescoutPlan {
+                    // Path-qualified rather than via the `use` at the top of this
+                    // file: that import is `scouting-active`-gated, while this
+                    // construction is feature-uniform like every other field of the
+                    // variant (the flag PARSES in both builds and only its
+                    // execution is gated — `resolve_scouted_locator`).
+                    zid: node_zid.clone(),
+                    socket: scout_socket.clone(),
+                }
             }),
             // Item 751 — `--gateway-south`, which a one-shot client's session
             // carries to its Open; refused above on a `--reconnect` or `--scout`
@@ -1864,12 +1881,6 @@ fn demo_main() -> ExitCode {
         },
         (Some(_), Some(_)) => {
             eprintln!("wz-ap-demo: --listen and --connect are mutually exclusive");
-            eprintln!();
-            print_usage();
-            return ExitCode::from(2);
-        }
-        (None, None) => {
-            eprintln!("wz-ap-demo: exactly one of --listen / --connect is required");
             eprintln!();
             print_usage();
             return ExitCode::from(2);
@@ -2974,6 +2985,11 @@ fn demo_main() -> ExitCode {
                     timeout: connect_timeout,
                 },
                 scout_listen: scout_listen_requested.then(|| scout_socket.clone()),
+                lookup: looks_up.then(|| crate::coop_demo::Lookup {
+                    socket: scout_socket.clone(),
+                    timeout_ms: scout_budget_ms.unwrap_or(DEFAULT_SCOUT_BUDGET_MS),
+                    again: reconnect,
+                }),
                 admin: admin_host,
             })
             .await;
