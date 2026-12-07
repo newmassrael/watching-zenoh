@@ -3,7 +3,7 @@
 
 //! How a node gossips, as its document states it: `scouting/gossip/{enabled,target,autoconnect,
 //! autoconnect_strategy,multihop}` resolved for the node's role. The policy and its one resolver
-//! are the gossip core's (`wz_router_core::gossip`), which every engine runs and every reader of
+//! are `wz_router_core::gossip`'s, around the table every engine runs, and every reader of
 //! a configuration resolves through; what this module adds is the document's keys as the keys the
 //! resolver reads ([`GossipKeys`] for [`ZenohNodeConfig`]).
 
