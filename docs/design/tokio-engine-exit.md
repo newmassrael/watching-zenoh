@@ -348,9 +348,17 @@ engine.
 
 ### 2.4 The router
 
-- **End state:** P7 and E2 (`docs/c-abi-engine-and-memory.md:289-291`, `:65-67`). One cooperative engine
-  per core, the faces partitioned among them, nothing shared but the rings between cores
-  (`docs/router-data-plane-scaling.md` 4.4).
+- **End state (decision 6):** the router's faces on the process's pool of owners, the shape decision 4
+  gives zenoh-c's callbacks: each owner a thread that holds a share of the faces, as many as the CPUs
+  the process may run on (`docs/design/coop-fanin-cost.md` 4.4). A router face is read on its owner
+  with nothing of the session held: the read hands each unit to the router's inbound seam
+  (`crates/wz-capi-coop/src/engine/direct.rs` @ `RouterInbound::read_unit(`), and a face the router
+  reads goes to an owner like any other (`crates/wz-capi-coop/src/engine/direct.rs` @ `fn ownable(`,
+  which keeps back only one the
+  router gates). The tables are the router's own, shared among the owners by the
+  `routing-table-sharing` policy (`docs/router-table-snapshots.md`). P7's one engine per core with
+  rings between cores (`docs/c-abi-engine-and-memory.md:65-67`) is not built: it would copy the
+  tables to every core and broadcast every declaration to them, and no measured cell asks for it yet.
 - **Intermediate, stated:** one cooperative engine holding the router role over every face.
   - Its tables are the router tables T1 lifts out of `wz-runtime-tokio`, unchanged, behind the face
     seam. There is no second router.
@@ -392,7 +400,7 @@ The size columns are estimates unless a cell is 0 by construction; section 3.1 g
 | **T5** | the router role on the cooperative engine, the intermediate of 2.4, over T1's router tables; a `capic-router-node-coop` case first, the swap of `capic-router-node` only when A5's router cells are all won (else at T8) | the tokio router node (`wz-capi-core/src/drive/router_node.rs` and `router_node/`) at the swap | C1w, C1x, C1y, C1ax on the cooperative router; Z8's router-mode rows; the cells of `docs/router-fanout-cost.md`; `router_node/engine/port_tests.rs` carried to the new engine | T1b; U1 S1 and S2; U5-6 | 0 | 0 at landing; at the swap -25% to -50% | 0 |
 | **T6** | `wz-capi-c`'s client and peer builds onto the cooperative engine: every capic case without `router-node` built there, C1cc graded there (A3); its default follows with the router's swap (T5, or T8 if a router cell is not won), and C1cc's router legs with it | at T6, `wz-capi-c`'s tokio arm for every build without `router-node`, the tokio multicast form's remaining rows (section 4) and `rx-callback-offload`'s tokio body; at the router's swap, the rest of the arm and its dependencies at `Cargo.toml:451` and `:502`, and `TOKIO_ENGINE` leaves `capic-client`'s require list (`capability_cost_gate.py:1671`) for every capic case's forbid list | C1cc whole (24 programs and the drop-in legs); every `wz-capi-c` test; the Windows legs (A7); the zenoh-c performance cells (A5) | T3, T4; not the router (decision 5) | 0 at T6 (it holds `router-node`); -10% to -30% at the router's swap | 0 at T6; at its swap | 0 |
 | **T7** | `wz-zenoh` onto the cooperative engine with driver C (2.3); its `engine-tokio` feature and the 13 others that reach the tokio crates move to the cooperative engine | `wz-zenoh`'s tokio arm; **`wz-capi-core`, whole**, since this was its last consumer (pico left at T2, zenoh-c with the router's swap) | E18 `zenoh_api_session` (25) and the router-ordering legs; Z8 tests and examples (A3); the D4 rule's test (a blocking get inside a callback); the fan-in lane (A5) | T4 (namespace, shared memory, QoS); the router's swap (T5, or T8), since `wz-zenoh`'s default holds `router-node`; D3-8 helps but does not block | 0 | 0 | 0 |
-| **T8** | the router thread-per-core (P7): one cooperative engine per core, faces partitioned, rings between cores | the intermediate's single engine as the router default | the router's performance cells; the routing layers again | T5; U1 S1 to S3 | 0 to +2% | +1% to +5% | 0 |
+| **T8** | the router on the pool of owners (decision 6): the routed differential with a wz router (3.9, row 1), the A5 reading of the router cells on both engines (`bx --command ap-router-engines`), and, for each cell that reading loses, a design of its cause | the intermediate's single engine as the router default | the router's performance cells; the routing layers again | T5; U1 S1 to S3 | 0 to +2% | +1% to +5% | 0 |
 | **T9** | the rest of `wz-runtime-tokio`'s consumers onto the cooperative engine: storage, plugins, the REST bridge and configuration hot reload over the router preset (`wz-ap-demo`, `wz-rest`, `wz`), the switchboard (`wz-ap-demo-app`), `wz-mesh-client`; then the crate itself. Residual with an end: `wz-rest`'s dev edge to `wz-runtime-tokio` and its test support, for the admin-space test alone, until the Rust API's admin space folds plugin records (section 3.7) | **`wz-runtime-tokio`**, all but the driver of 2.5; `wz-runtime-tokio-multicast-tests`; the test support's tokio harness | `wz-integration-tests`' storage and REST targets; the demo's E-layer legs | T5, T1d | 0 | 0 | 0 |
 
 T2e is in: `wz-capi-pico` names no `engine-tokio` and has no `wz-capi-core` dependency, `fixed-by-engine-tokio` is gone from `wz-session-core`, `wz_config.py` states the cooperative engine for every pico build, and the pico lanes of `scripts/run-ci.sh` build the cooperative library without `std` alone.
@@ -1161,13 +1169,12 @@ Debts the rows above found and left unassigned:
 
 ### 3.9 T8, the rows it is done by
 
-T8 is done when each row below holds on the build T8 lands. A row names the test that judges it;
-the test builds the cells the row speaks of and leaves them out of its matrix until T8 lands, when
-the step turns them on in the same commit series.
+T8 is done when each row below holds on the build T8 lands. A row names what judges it.
 
 | # | row | judged by |
 |---|---|---|
-| 1 | the routed differential's four combinations with a wz router, of clients and of peers, give the lines two upstream nodes give through an upstream router | `conformance/differential-coop/tests/routed/mod.rs` (`ROUTERS`), run by `zenoh_routed` and `zenoh_routed_peers` |
+| 1 | the routed differential's four combinations with a wz router, of clients and of peers, give the lines two upstream nodes give through an upstream router | `conformance/differential-coop/tests/routed/mod.rs` (`ROUTERS`, which holds the wz router), run by `zenoh_routed` and `zenoh_routed_peers` |
+| 2 | every cell of the router swap is won by the cooperative router (decision 5) | the router swap of `deploy/engine_swap_perf.json`, filled from `bx --command ap-router-engines` by `scripts/lib/engine_swap_perf_gate.py --fill` |
 
 ### 3.10 T4r, the socket keys of an endpoint and of a link kind on the cooperative engine
 
@@ -1395,6 +1402,7 @@ the tokio run wrong, and demo-legs-coop reads it so.
 | U5-1, left (`docs/design/u456-advanced-group-kinds.md:464`) | the tokio engine's member snapshot (`wz-capi-core/src/faces/multicast.rs`) | T6 |
 | U5-2, left (`:465`) | `GroupKeyexprAnswers`, kept for the tokio engine alone | T6 |
 | U5-3, left (`:466`) | `retraction_key` in `wz-capi-core/src/faces/multicast.rs` | T6 |
+| U5-4, left (`:467`) | `wz-host-net`'s `multicast` and `link_interfaces::unicast_addresses_of_multicast_interfaces`, read by the tokio runtime's group sockets (`wz-runtime-tokio/src/lib.rs:3835`, `:3918`) and by wz-capi-c's scouting stand-in (`wz-capi-c/tests/it/scout_stand_in.rs:20`) | T9: the stand-in moves first to the socket the cooperative host joins a group with (`wz-runtime-posix/src/multicast.rs` @ `pub fn lay_link<S: MulticastSocket>(`), then the module goes with the tokio runtime |
 | U5-5, left (`:468`) | the tokio beacon's own `encode_join` | T6, and T9 for `multicast_glue` |
 | U4-21 (`:454`) | the Rust door's `periodic_list` in `wz-runtime-tokio/src/advanced_subscriber.rs` | T7 |
 | D3 G1 and K7 (`docs/design/d3-one-call-path.md:418`, `:471`), D3-9 (`:493`) | a second engine behind the doors | T2 for pico, T6 for zenoh-c; `SessionApi` then has one instantiation |
@@ -1431,6 +1439,8 @@ The steps the exit waits on:
   - The tokio router routes a frame under one table read and writes no face's frames on the routing
     thread (`docs/router-fanout-cost.md` rows 1, 2 and 4).
   - The intermediate (2.4) writes every face's leg from the routing thread, under that face's lock.
+    Since the pool of owners (decision 6) the routing thread is each face's owner, so the router's
+    reads run on as many threads as the pool is wide; the A5 reading is the first of that form.
   - At many faces it is expected to lose throughput cells against the tokio router's several workers.
   - A5 makes that a reading before the swap, and T8 is the remedy. If any router cell is not won, the
     swap waits for T8 (decision 5), and `capic-router-node` stays on tokio until then. The client and peer
@@ -1532,6 +1542,12 @@ to it.
    cooperative side of 1 (A5). A tie or a lead inside the interval is not won, and the preset stays
    on tokio. If the single-engine router does not win every cell, its swap waits for T8. The client
    and peer swap of T6 does not wait for the router.
+6. **T8's shape is the pool of owners** (2026-12-07). The router's faces are read on the process's
+   pool of owners (decision 4), its tables shared by the `routing-table-sharing` policy, which is
+   what 2.4 states. A per-core engine with rings (P7) is not built ahead of a reading: the A5
+   reading of the router cells decides, and a cell it loses gets a design of its own cause. The
+   cells the swap table marked as lost by construction (one engine thread) are read again on the
+   pool, and the table says what the reading says.
 
 ## 7. What this note does not claim
 
