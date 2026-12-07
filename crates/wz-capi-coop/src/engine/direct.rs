@@ -8091,7 +8091,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's faces go to the pool's owners and this thread is the seat's, an owner makes them
     /// all (`Self::owe_calls`), so a callback that blocks holds up no accept of the seat's.
     #[cfg(any(feature = "listen", feature = "group"))]
-    #[inline(never)]
     fn make_seat_calls(&self, calls: SeatCalls) -> Option<u64> {
         #[cfg(wz_owners)]
         let calls = self.owe_calls(calls);
