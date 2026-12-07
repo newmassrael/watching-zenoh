@@ -1413,6 +1413,12 @@ pub mod tx_buf;
 #[cfg(feature = "storage-profile")]
 pub mod tx_lease;
 
+// The transmit ring of one transport (docs/design/link-tx-ring.md): records a session reserves,
+// writes in place and commits, and its link writes to the wire. No allocation; gated with `link`,
+// whose stream length it frames its records with.
+#[cfg(feature = "storage-profile")]
+pub mod tx_ring;
+
 // Outbound `T_MID_FRAME` envelope encoders (`encode_frame_envelope` +
 // the `encode_frame_with_*` family) hoisted from
 // `wz-runtime-tokio::session_glue` so the session action layer shares
