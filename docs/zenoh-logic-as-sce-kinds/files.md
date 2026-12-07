@@ -1631,6 +1631,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh-ext/src/advanced_publisher/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh-ext/src/advanced_subscriber.rs` | S6 | |
 | `crates/wz-zenoh-ext/src/advanced_subscriber/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh-ext/src/group.rs` | S6 | |
 | `crates/wz-zenoh-ext/src/lib.rs` | S6 | |
 | `crates/wz-zenoh-ext/src/publication_cache.rs` | S6 | |
 | `crates/wz-zenoh-ext/src/publisher_ext.rs` | S6 | |

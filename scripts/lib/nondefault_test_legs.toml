@@ -6567,11 +6567,11 @@
 # the session's engine): two peers that join one group see each other, a member that leaves runs
 # out of its lease, and wild ids are refused. The leg above runs the same tests on the tokio
 # engine.
-"zenoh-ext:member:5320a7df" = "zenoh-ext|hook|member|"
-"zenoh-ext:member:5320a7df -default" = ""
-"zenoh-ext:member:5320a7df unstable" = ""
-"zenoh-ext:member:5320a7df zenoh/engine-coop" = ""
-"zenoh-ext:member:5320a7df zenoh/transport_tcp" = ""
+"zenoh-ext:member:2aa40a21" = "zenoh-ext|hook|member|"
+"zenoh-ext:member:2aa40a21 -default" = ""
+"zenoh-ext:member:2aa40a21 unstable" = ""
+"zenoh-ext:member:2aa40a21 zenoh/engine-coop" = ""
+"zenoh-ext:member:2aa40a21 zenoh/transport_tcp" = ""
 
 # ── R3506 — zenoh-keyexpr, the family crate that carries upstream's feature names ──
 #
