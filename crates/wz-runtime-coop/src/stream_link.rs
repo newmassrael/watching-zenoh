@@ -372,6 +372,29 @@ impl<'a> DialPeer<'a> {
     }
 }
 
+/// The two buffers `endpoint`'s config span states for its stream (`stream-socket-buffers`): what a
+/// dial that sizes its socket lays over its link kind's, and what one that does not refuses. The
+/// reader of an endpoint's text refused a value the grammar refuses as the text naming no link, so
+/// one met here is refused as a key no dial applies.
+#[cfg(feature = "stream-socket-buffers")]
+pub fn endpoint_buffers(
+    endpoint: &str,
+) -> Result<wz_session_core::locator_grammar::StreamBuffers, LinkOpenError> {
+    let config = wz_session_core::endpoint::read_endpoint(endpoint).config;
+    wz_session_core::locator_grammar::stream_buffers(config).map_err(|_| LinkOpenError::Unsupported)
+}
+
+/// [`LinkOpenError::Unsupported`] for `endpoint` where it states a buffer of its stream
+/// ([`endpoint_buffers`]): the answer of a stack, a dial or a listener that sizes no socket, so none
+/// opens a link and leaves a key the endpoint states unapplied.
+#[cfg(feature = "stream-socket-buffers")]
+pub fn refuse_stated_buffers(endpoint: &str) -> Result<(), LinkOpenError> {
+    match endpoint_buffers(endpoint)? {
+        wz_session_core::locator_grammar::StreamBuffers::NONE => Ok(()),
+        _ => Err(LinkOpenError::Unsupported),
+    }
+}
+
 /// How a stack opens the connected streams its `tcp/` links run over: a value the stack holds,
 /// so whatever a dial needs besides the address (a secure channel's identity, its context
 /// table) is the dial's, and the stack and the link stay written once.
@@ -396,8 +419,12 @@ pub trait StreamDial {
     /// [`Self::dial`] of `to` as one address of `peer`, the endpoint the stack dials: what the
     /// stack calls for every stream it dials. A stream that names no peer of its own (a plain
     /// connection) is the dial of the address; a secure channel checks the server by the host
-    /// `peer` names, and takes the material of that endpoint.
+    /// `peer` names, and takes the material of that endpoint. A dial that sizes no socket refuses
+    /// an endpoint that states a buffer (`stream-socket-buffers`, [`refuse_stated_buffers`]).
     fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
+        #[cfg(feature = "stream-socket-buffers")]
+        refuse_stated_buffers(peer.endpoint())?;
+        #[cfg(not(feature = "stream-socket-buffers"))]
         let _ = peer;
         self.dial(to)
     }
@@ -408,6 +435,9 @@ pub trait StreamDial {
         to: SocketAddr,
         peer: DialPeer<'_>,
     ) -> Result<Self::Stream, LinkOpenError> {
+        #[cfg(feature = "stream-socket-buffers")]
+        refuse_stated_buffers(peer.endpoint())?;
+        #[cfg(not(feature = "stream-socket-buffers"))]
         let _ = peer;
         self.dial_started(to)
     }
@@ -434,6 +464,22 @@ pub trait StreamDial {
     ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
         let _ = at;
         Err(LinkOpenError::Unsupported)
+    }
+
+    /// [`Self::listen`] on `at` for `endpoint`, the text the session listens on: what the stack
+    /// calls for every port it listens on, as [`Self::dial_for`] is for a dial. A listener that
+    /// sizes no socket refuses an endpoint that states a buffer (`stream-socket-buffers`).
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn listen_for(
+        &self,
+        at: SocketAddr,
+        endpoint: &str,
+    ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+        #[cfg(feature = "stream-socket-buffers")]
+        refuse_stated_buffers(endpoint)?;
+        #[cfg(not(feature = "stream-socket-buffers"))]
+        let _ = endpoint;
+        self.listen(at)
     }
 }
 
@@ -2864,6 +2910,61 @@ mod tests {
     use std::collections::VecDeque;
     use std::vec::Vec;
     use wz_session_core::link::LinkEndpoints;
+
+    /// A dial and a listener that size no socket refuse an endpoint that states a buffer before
+    /// they connect or bind, and dial one that states none, or no endpoint at all. Turned red by a
+    /// provided form that drops the keys and dials anyway.
+    #[cfg(feature = "stream-socket-buffers")]
+    #[test]
+    fn a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer() {
+        use wz_session_core::locator_grammar::StreamBuffers;
+        struct Plain(Cell<u32>);
+        impl StreamDial for Plain {
+            type Stream = NoStream;
+            fn dial(&self, _to: SocketAddr) -> Result<NoStream, LinkOpenError> {
+                self.0.set(self.0.get() + 1);
+                Err(LinkOpenError::Refused)
+            }
+        }
+        let plain = Plain(Cell::new(0));
+        let to = SocketAddr::from(([127, 0, 0, 1], 7447));
+        let sized = DialPeer::of("tcp/127.0.0.1:7447#so_rcvbuf=4096");
+        assert!(matches!(
+            plain.dial_for(to, sized),
+            Err(LinkOpenError::Unsupported)
+        ));
+        assert!(matches!(
+            plain.dial_started_for(to, sized),
+            Err(LinkOpenError::Unsupported)
+        ));
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        assert!(matches!(
+            plain.listen_for(to, "tcp/127.0.0.1:7447#so_sndbuf=1"),
+            Err(LinkOpenError::Unsupported)
+        ));
+        assert_eq!(plain.0.get(), 0, "nothing dialled");
+        assert!(matches!(
+            plain.dial_for(to, DialPeer::of("tcp/127.0.0.1:7447")),
+            Err(LinkOpenError::Refused)
+        ));
+        assert!(matches!(
+            plain.dial_for(to, DialPeer::NONE),
+            Err(LinkOpenError::Refused)
+        ));
+        assert_eq!(
+            plain.0.get(),
+            2,
+            "CONTROL: an endpoint of no buffer is dialled"
+        );
+        assert_eq!(
+            endpoint_buffers("tcp/127.0.0.1:7447#so_sndbuf=1;so_rcvbuf=2"),
+            Ok(StreamBuffers {
+                send: Some(1),
+                receive: Some(2),
+            })
+        );
+        assert_eq!(endpoint_buffers(""), Ok(StreamBuffers::NONE));
+    }
 
     /// The place of the tests' links: each stream they hold one in, as a composer states it.
     #[cfg(feature = "posted-reads")]

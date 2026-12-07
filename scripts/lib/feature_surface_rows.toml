@@ -185,6 +185,7 @@
 "axis_reachable wz-runtime-coop session-unicast" = ""
 "axis_reachable wz-runtime-coop session-unicast-accept" = ""
 "axis_reachable wz-runtime-coop shared-key-ids" = ""
+"axis_reachable wz-runtime-coop stream-socket-buffers" = ""
 "axis_reachable wz-runtime-coop switchboard" = ""
 "axis_reachable wz-runtime-coop transport-multilink" = ""
 
@@ -911,6 +912,7 @@
 # inside a `pub mod` or an `impl`, the shape `udp-listen`'s have.
 "off_axis wz-runtime-coop session-unicast-accept" = ""
 "off_axis wz-runtime-coop shared-key-ids" = ""
+"off_axis wz-runtime-coop stream-socket-buffers" = ""
 "off_axis wz-runtime-coop switchboard" = ""
 "off_axis wz-runtime-coop transport-multilink" = ""
 
