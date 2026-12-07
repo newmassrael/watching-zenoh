@@ -43,6 +43,15 @@ mod multicast;
     any(target_os = "linux", target_os = "android", target_os = "macos")
 ))]
 mod ready;
+// The same set, held by a driver of the program's that waits on a session's handed wait in its
+// own reactor by the set's one descriptor.
+#[cfg(all(
+    feature = "alloc",
+    any(target_os = "linux", target_os = "android", target_os = "macos")
+))]
+wz_runtime_coop::with_heap_link_seams! {
+    pub use ready::KernelSet;
+}
 #[cfg(feature = "host-multicast")]
 mod scouting;
 

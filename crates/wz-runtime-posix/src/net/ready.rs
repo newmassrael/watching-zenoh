@@ -23,25 +23,26 @@ wz_runtime_coop::with_heap_link_seams! {
     /// rest at the next wait, which finds them ready at once.
     const EVENTS: usize = 32;
 
-    /// The descriptor a set registers for `on`: a socket of this host's; `None` for a handle of
-    /// another stack's, which no set of this one can hold.
+    /// The descriptor a set registers for `on`: a socket of this host's, or a session's wake of
+    /// this host's, which a driver of the program's waits on beside the session's links; `None`
+    /// for a handle of another stack's, which no set of this one can hold.
     fn descriptor(on: WaitOn) -> Option<c_int> {
         match on {
-            WaitOn::Socket(handle) => c_int::try_from(handle).ok(),
-            WaitOn::AppLink(_) | WaitOn::Wake(_) | WaitOn::Event(_) => None,
+            WaitOn::Socket(handle) | WaitOn::Wake(handle) => c_int::try_from(handle).ok(),
+            WaitOn::AppLink(_) | WaitOn::Event(_) => None,
         }
     }
 
     /// The set of this host's kernel.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    pub(crate) type KernelSet = EpollSet;
+    pub type KernelSet = EpollSet;
     /// The set of this host's kernel.
     #[cfg(target_os = "macos")]
-    pub(crate) type KernelSet = KqueueSet;
+    pub type KernelSet = KqueueSet;
 
     /// An `epoll` instance and the set's wake, registered in it under [`WAKE_KEY`].
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    pub(crate) struct EpollSet {
+    pub struct EpollSet {
         epoll: c_int,
         wake: FdWake,
     }
@@ -49,7 +50,7 @@ wz_runtime_coop::with_heap_link_seams! {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     impl EpollSet {
         /// A set holding its wake alone; `None` where the kernel made no instance or no wake.
-        pub(crate) fn made() -> Option<Self> {
+        pub fn made() -> Option<Self> {
             let wake = FdWake::open()?;
             // SAFETY: a flag argument; the call makes a descriptor or fails.
             let epoll = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
@@ -59,6 +60,12 @@ wz_runtime_coop::with_heap_link_seams! {
             let set = Self { epoll, wake };
             set.control(libc::EPOLL_CTL_ADD, set.wake.read, WAKE_KEY, false)
                 .then_some(set)
+        }
+
+        /// The instance's own descriptor, readable while a link held is ready or the set's wake
+        /// is: what a reactor of the program's registers to wait on the whole set.
+        pub fn descriptor(&self) -> c_int {
+            self.epoll
         }
 
         /// One `epoll_ctl` of `fd`: whether the kernel took it.
@@ -144,7 +151,7 @@ wz_runtime_coop::with_heap_link_seams! {
 
     /// A `kqueue` and the set's wake, registered in it under [`WAKE_KEY`].
     #[cfg(target_os = "macos")]
-    pub(crate) struct KqueueSet {
+    pub struct KqueueSet {
         queue: c_int,
         wake: FdWake,
     }
@@ -152,7 +159,7 @@ wz_runtime_coop::with_heap_link_seams! {
     #[cfg(target_os = "macos")]
     impl KqueueSet {
         /// A set holding its wake alone; `None` where the kernel made no queue or no wake.
-        pub(crate) fn made() -> Option<Self> {
+        pub fn made() -> Option<Self> {
             let wake = FdWake::open()?;
             // SAFETY: no argument; the call makes a descriptor or fails.
             let queue = unsafe { libc::kqueue() };
@@ -163,6 +170,12 @@ wz_runtime_coop::with_heap_link_seams! {
             (super::set_close_on_exec(queue).is_ok()
                 && set.change(set.wake.read, libc::EVFILT_READ, libc::EV_ADD, WAKE_KEY))
             .then_some(set)
+        }
+
+        /// The queue's own descriptor, readable while a link held is ready or the set's wake is:
+        /// what a reactor of the program's registers to wait on the whole set.
+        pub fn descriptor(&self) -> c_int {
+            self.queue
         }
 
         /// One change of the queue's registration of `fd` for `filter`: whether the kernel took it.
@@ -396,6 +409,33 @@ wz_runtime_coop::with_heap_link_seams! {
                 "the wake ended the wait from another thread"
             );
             woke.join().expect("the waker ends");
+        }
+
+        /// A session's wake is held beside the links, answered by its key once woken, and the set's
+        /// own descriptor reads ready while it is: what a reactor of the program's waits on. CONTROL:
+        /// a set with nothing ready reads not ready. Turned red by a set that refuses a wake, or a
+        /// descriptor that is not the set's.
+        #[test]
+        fn a_sessions_wake_is_held_and_the_set_reads_ready_by_its_descriptor() {
+            use wz_runtime_coop::session_drive::SessionWake;
+            let set = KernelSet::made().expect("the host makes a set");
+            let wake = super::FdWake::open().expect("the host makes a wake");
+            assert!(set.hold(wake.on(), 9, false), "a session's wake is held");
+            let mut look = libc::pollfd {
+                fd: set.descriptor(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one live entry, for the length of the call.
+            let quiet = unsafe { libc::poll(&mut look, 1, 0) };
+            assert_eq!(quiet, 0, "CONTROL: nothing ready");
+            wake.wake();
+            // SAFETY: as above.
+            let woken = unsafe { libc::poll(&mut look, 1, 1_000) };
+            assert_eq!(woken, 1, "the set's descriptor reads ready");
+            let mut keys = [0usize; 4];
+            assert_eq!(set.wait(&mut keys, 1_000), 1);
+            assert_eq!(keys[0], 9, "answered by the key it was held under");
         }
     }
 }
