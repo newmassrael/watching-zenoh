@@ -201,11 +201,12 @@ any session. A node's traffic policy (`access_control`, `downsampling`, `low_pas
 reads reaches the router and not the session's receive, so the router's ingress rules judge it
 before it is routed, and the router's egress rules judge what it sends on each face, which the
 node's links then give no gate of their own (`CoopConfig::link_traffic_policy`), so a message
-leaving a node is judged once; `tests::router_role::node_traffic_policy::` runs it. A node is
-refused the key ids every node shares, and a key-wire form other than `declared`, by the engine's
-open whoever opens it (`OpenError::NodeKeyIds`, `Z_EINVAL` through `z_open`), as the tokio
-engine's node refuses them: its router resolves a key in the spaces its faces declared and holds
-no copy of the dictionary, so a peer's id of it would be routed nowhere. A node's gossip is its
+leaving a node is judged once; `tests::router_role::node_traffic_policy::` runs it. A node
+opens under every key-wire form, with the key ids every node shares or without them: its router
+reads a peer's id of the dictionary its face's link holds, and names each key it sends a face as
+that face's link names keys (`FaceKeyForm`, `docs/design/router-face-key-form.md`);
+`tests::router_role::node_shared_key_ids::` runs it. The tokio engine's node still refuses both,
+its router built without the dictionary. A node's gossip is its
 router's: its link-state names the node where its ports are reached from another host, as a
 Hello names them (`CoopEngine::advertise_ports`, before each face the router holds, so a port
 bound since rides the next list), and the nodes the router is told of that the gossip's
