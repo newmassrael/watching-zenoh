@@ -24,6 +24,18 @@ and resolves the set when the lane runs:
 A crate a build does not reach fails the lane; it is never measured as an empty set. Run
 `bash scripts/verify.sh units <lane>` to print a lane's units as they resolve.
 
+A lane runs a part of itself alone: `asan tests`, `tsan tests` and `miri` take the units to run
+(`library` names every crate of that id, `library/wz-capi-pico` the one) and, after `--`, the
+tests, which take the place of the unit's own filters. A test of one unit then runs under the
+lane's build without the rest of the lane:
+
+```text
+bash scripts/verify.sh asan tests library/wz-capi-pico -- files::coop_sends_overlap::
+```
+
+A name the lane has not is refused, and a unit whose filters match no test fails, so a misspelt
+name never passes by running nothing.
+
 Every lane builds with the nightly `crates/wz-fuzz/rust-toolchain.toml` pins, the one nightly of
 the tree: branch coverage, the sanitizers, `-Zbuild-std` and the interpreter exist only there.
 Moving it is a commit of its own, for the fuzz targets and these lanes together.

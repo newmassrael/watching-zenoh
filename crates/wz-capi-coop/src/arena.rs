@@ -1342,7 +1342,7 @@ pub struct FacePeers {
 impl FacePeers {
     /// The sets of face tables the session's arena lends: one for each face counted, and one of
     /// no rows for the dial face of a session that dials nothing, which holds the first place of
-    /// the faces as every session's dial face does (`engine::registry::PartsAt::init`).
+    /// the faces as every session's dial face does (`engine::registry::make_place`, at the open).
     pub const fn sets(&self) -> usize {
         Self::sets_of(self.tables, self.dial)
     }
@@ -2214,7 +2214,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             );
             // A place for each link, which bounds the links that open where the slots are a
             // pool, and is the link's reserved slot: a slot of its own beside the one it holds of
-            // the pool, which only the frames its peer waits on take (`TxStore::reserved`), so a
+            // the pool, which only the frames its peer waits on take (`TxRegion::reserved`), so a
             // handshake's answer or a query's `Final` is never left waiting on the slots the
             // session's other links hold.
             #[cfg(feature = "listen")]

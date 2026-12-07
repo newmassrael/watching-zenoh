@@ -572,7 +572,7 @@ fn apfull_adminspace_plane_decoded_by_a_real_pico_z_get() {
             panic!("pico decoded no plugins leg at `{plugins_key}` — the AP-full binary carries storage-backend, so storage_manager must be reported\n--- z_get ---\n{out}")
         });
     assert!(
-        plugins.contains(r#""state":"Loaded""#) && plugins.contains(r#""path":"__static__""#),
+        plugins.contains(r#""state":"Loaded""#) && plugins.contains(r#""path":"__static_lib__""#),
         "the plugins leg reports the statically compiled storage_manager as Loaded\n  got: {plugins}"
     );
 

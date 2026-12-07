@@ -33,9 +33,9 @@
 //!
 //! What builds each face's set ([`Sets`]), what the faces' departures count ([`Departed`]), the
 //! read of the session's own queryables' replies, its delivery and its declaration watches are parts
-//! of the session's state, each written at its place by the open (`PartsAt`), and this module keeps no
-//! value of its own beside them. A dispatch of a face is handed the session's state and the face
-//! table together, each borrowed for it ([`Dispatch`]).
+//! of the session's state, each written at its place by the open (`lend_session`), and this module
+//! keeps no value of its own beside them. A dispatch of a face is handed the session's state and
+//! the face table together, each borrowed for it ([`Dispatch`]).
 //!
 //! A matching listener on a publisher matches while ANY face's peer holds a subscriber for it,
 //! so the verdicts that one face's dispatch reaches count the other faces' declarations beside
@@ -1934,15 +1934,21 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
     }
 
     /// A Push of face `face` lent where its frame lies, read into the sample its subscribers are
-    /// handed, over the frame, the face's peer and `room` (`SubscriberPeer::lend_in_place`), for
-    /// a walk that hands it to one subscriber at a time with the session let go of (`pinned`).
-    /// A face the face table no longer holds lends nothing.
-    pub(super) fn lend_push<'s, 'a: 's>(
-        &'s mut self,
+    /// handed, over the frame, `room` and `key`, the key written into `key` wherever it does
+    /// not lie in the frame (`SubscriberPeer::lend_in_place_apart`), for a walk that hands it to
+    /// one subscriber at a time with the session let go of (`pinned`): the sample borrows nothing
+    /// of the face's peer, whose row another hold of the session writes meanwhile. A face the face
+    /// table no longer holds lends nothing. Where `kept` is named, what the lend read of the
+    /// peer's naming is kept there, for the Pushes of the face's link read after it with nothing of
+    /// the session held (`KeptNaming::lend`).
+    pub(super) fn lend_push<'r, 'a: 'r>(
+        &mut self,
         face: HeldFace,
         record: &InPlaceRecord<'a, '_>,
-        room: &'s mut PeerRoom,
-    ) -> LentPush<'s> {
+        room: &'r mut PeerRoom,
+        key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
+        #[cfg(wz_pushes_apart)] kept: Option<&mut wz_session_core::pubsub::KeptNaming>,
+    ) -> LentPush<'r> {
         match face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
@@ -1952,9 +1958,13 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
             false,
         ) {
             Some(set) => {
-                let peer = &mut set.peer;
-                peer.subscribers_mut()
-                    .lend_in_place(&self.state.app.tables, record, room)
+                let side = set.peer.subscribers_mut();
+                let tables = &self.state.app.tables;
+                #[cfg(wz_pushes_apart)]
+                if let Some(kept) = kept {
+                    return side.lend_in_place_kept(tables, record, room, key, kept);
+                }
+                side.lend_in_place_apart(tables, record, room, key)
             }
             None => Ok(None),
         }
@@ -2096,8 +2106,11 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
                 return TokenLent::Nothing;
             }
         }
-        let told =
-            tokens.take_token_view(&declare.body, spaces, declare.interest_id.is_some(), news);
+        // A peer's declarations of the initial interest are news to every row, as a live one is.
+        let historical = wz_session_core::extbound::answers_current_interest(
+            declare.interest_id.as_option().copied(),
+        );
+        let told = tokens.take_token_view(&declare.body, spaces, historical, news);
         if told {
             TokenLent::News
         } else {
