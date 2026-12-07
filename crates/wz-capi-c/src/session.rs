@@ -67,12 +67,12 @@ pub(crate) mod quiet_peer;
 mod coop_engine;
 #[cfg(feature = "os-host")]
 use coop_engine as engine;
-#[cfg(feature = "os-host")]
-pub use coop_engine::info_locators;
 #[cfg(all(feature = "os-host", feature = "scout"))]
 pub(crate) use coop_engine::survey;
 #[cfg(feature = "os-host")]
 pub(crate) use coop_engine::{own_publication, Engine, EngineHold, SessionHandle};
+/// Where a session's listeners can be dialled, the one path either engine answers it on.
+pub use engine::info_locators;
 /// The link schemes a session of this build opens a link of, as its engine carries them.
 #[cfg(feature = "config-verdict")]
 pub(crate) use engine::link_schemes;
@@ -83,8 +83,6 @@ pub(crate) use engine::{Build, SESSION_REACH};
 mod tokio_engine;
 #[cfg(feature = "engine-tokio")]
 use tokio_engine as engine;
-#[cfg(feature = "engine-tokio")]
-pub use tokio_engine::info_locators;
 #[cfg(feature = "engine-tokio")]
 pub(crate) use tokio_engine::{Engine, EngineHold, SessionHandle};
 // Gated as its callers are, which `tokio_engine` states.
