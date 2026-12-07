@@ -160,6 +160,39 @@ impl Pieces for usize {
     }
 }
 
+macro_rules! pieces_of_narrower_signed {
+    ($($int:ty),*) => {$(
+        impl Pieces for $int {
+            fn put_to(&self, out: &mut dyn PieceOut) {
+                put_signed(out, i64::from(*self));
+            }
+        }
+    )*};
+}
+
+pieces_of_narrower_signed!(i8, i16, i32);
+
+impl Pieces for i64 {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        put_signed(out, *self);
+    }
+}
+
+impl Pieces for isize {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        // An `isize` is at most 64 bits on every target this builds for.
+        put_signed(out, *self as i64);
+    }
+}
+
+/// `n` put to `out` as `{n}` prints it: a minus before the digits of a negative number.
+fn put_signed(out: &mut dyn PieceOut, n: i64) {
+    if n < 0 {
+        out.put("-");
+    }
+    put_number(out, n.unsigned_abs());
+}
+
 /// `n` put to `out` in decimal, one piece. Out of line: a sentence that states a number carries
 /// a call of this and not the digits' buffer.
 #[inline(never)]
@@ -1189,5 +1222,21 @@ mod tests {
         assert!(write!(short, "{}", Named("id", 7)).is_err());
         assert_eq!(short.prefix(), "the field `");
         assert_eq!(short.demanded(), "the field `".len() + "id".len());
+    }
+
+    /// A signed number is its decimal, with a minus before a negative one, as `{n}` prints it,
+    /// at both ends of its width. Turned red by a minus lost, or by the magnitude of the most
+    /// negative number taken by negating it.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_signed_number_is_its_decimal_after_its_sign() {
+        assert_eq!(
+            crate::sentence![-7i8, " ", i8::MIN, " ", i8::MAX, " ", 0i16],
+            "-7 -128 127 0"
+        );
+        assert_eq!(
+            crate::sentence![i64::MIN, " ", i32::MIN, " ", isize::MAX],
+            std::format!("{} {} {}", i64::MIN, i32::MIN, isize::MAX)
+        );
     }
 }
