@@ -294,8 +294,11 @@
         "fan-in-delivered-fraction": {
           "unit": "share",
           "better": "higher",
-          "source": "scripts/host-bench/fanin.py, the median of its rounds of arm W: delivered fraction",
-          "row": null,
+          "source": "scripts/pico-compare.sh fanin with pairs WW,CC (arm W the family on the tokio engine, arm C on the cooperative one): scripts/host-bench/fanin.py's rows.json, metric fanin_delivered, the delivered fraction of each round, the medians of the rounds of each arm and the ratio and its interval as kit_compare.bootstrap_ratio draws them",
+          "row": {
+            "family": "fanin-engines",
+            "metric": "fanin_delivered"
+          },
           "tokio": null,
           "coop": null,
           "ratio": null,
@@ -304,10 +307,13 @@
           "run": null
         },
         "fan-in-one-way-latency": {
-          "unit": "ms",
+          "unit": "us",
           "better": "lower",
-          "source": "scripts/host-bench/fanin.py, the median of its rounds of arm W: one-way latency",
-          "row": null,
+          "source": "scripts/pico-compare.sh fanin with pairs WW,CC (arm W the family on the tokio engine, arm C on the cooperative one): scripts/host-bench/fanin.py's rows.json, metric fanin_lat_us_p50, the median one-way latency of each round, the medians of the rounds of each arm and the ratio and its interval as kit_compare.bootstrap_ratio draws them",
+          "row": {
+            "family": "fanin-engines",
+            "metric": "fanin_lat_us_p50"
+          },
           "tokio": null,
           "coop": null,
           "ratio": null,
@@ -316,10 +322,13 @@
           "run": null
         },
         "fan-in-put-time": {
-          "unit": "ms",
+          "unit": "us",
           "better": "lower",
-          "source": "scripts/host-bench/fanin.py, the median of its rounds of arm W: the time a put took",
-          "row": null,
+          "source": "scripts/pico-compare.sh fanin with pairs WW,CC (arm W the family on the tokio engine, arm C on the cooperative one): scripts/host-bench/fanin.py's rows.json, metric fanin_put_us_p99, the 99th percentile of the time a put took, the slowest publisher's of each round, the medians of the rounds of each arm and the ratio and its interval as kit_compare.bootstrap_ratio draws them",
+          "row": {
+            "family": "fanin-engines",
+            "metric": "fanin_put_us_p99"
+          },
           "tokio": null,
           "coop": null,
           "ratio": null,
@@ -330,8 +339,11 @@
         "fan-in-subscriber-peak-rss": {
           "unit": "KiB",
           "better": "lower",
-          "source": "scripts/host-bench/fanin.py, the median of its rounds of arm W: the subscriber's peak RSS",
-          "row": null,
+          "source": "scripts/pico-compare.sh fanin with pairs WW,CC (arm W the family on the tokio engine, arm C on the cooperative one): scripts/host-bench/fanin.py's rows.json, metric fanin_rss_kib_sub, the subscriber's peak RSS of each round, the medians of the rounds of each arm and the ratio and its interval as kit_compare.bootstrap_ratio draws them",
+          "row": {
+            "family": "fanin-engines",
+            "metric": "fanin_rss_kib_sub"
+          },
           "tokio": null,
           "coop": null,
           "ratio": null,
