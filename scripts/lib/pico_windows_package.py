@@ -5695,15 +5695,19 @@ def selftest() -> int:
                    for case, (width, door) in FEATURE_CASES.items() if door in RELEASE_DOORS))
     # A door's row is a ratchet at its reading until the door reaches its budget: at that reading it
     # passes and prints its distance to the budget, grown past the tolerance it fails, and within
-    # its budget it is to be locked at it.
+    # its budget it is to be locked at it. The row is the one the measuring lane sets
+    # (`ceiling_row`) for a door's committed reading with the door over its budget, so the rule is
+    # held whichever of the committed doors have reached theirs.
     door_case = "pico-api-windows-x86-with-time-base"
-    door_row = committed_rows[door_case]
-    door_then = door_row["reading"]
+    door_then = committed_rows[door_case]["reading"]
+    door_budget = committed_rows[door_case]["budget"]
 
     def door_reading(wz_text: int, door_bytes: int | None) -> dict:
         return ceiling.ceiling_reading(wz_text, door_then["pico_text"], door_then["pico_pin"],
                                        door_then["toolchain"], "2026-11-28", door_bytes)
 
+    door_row = ceiling.ceiling_row(door_reading(door_then["wz_text"], 21_504), None, ceiling.TARGET_BUDGET,
+                                   door_budget)
     door_found, door_said = ceiling.grade_ceiling(door_case, door_row, door_reading(door_then["wz_text"], 21_504))
     door_grown, _ = ceiling.grade_ceiling(door_case, door_row,
                                           door_reading(door_then["wz_text"] * 103 // 100, 21_504))
@@ -5717,6 +5721,18 @@ def selftest() -> int:
            len(door_grown) == 1 and "budget of its own" in door_grown[0])
     expect("a door within its budget is to be locked at it",
            len(door_in) == 1 and '"verdict": "budget"' in door_in[0] and '"budget": 5000' in door_in[0])
+    # Locked, the row holds the door to its budget whatever the library under it reads.
+    door_locked = ceiling.ceiling_row(door_reading(door_then["wz_text"], 4_900), None, ceiling.TARGET_BUDGET,
+                                      door_budget)
+    held_found, held_said = ceiling.grade_ceiling(door_case, door_locked,
+                                                  door_reading(door_then["wz_text"] * 103 // 100, 5_000))
+    over_found, _ = ceiling.grade_ceiling(door_case, door_locked, door_reading(door_then["wz_text"], 5_001))
+    expect("a door that reached its budget is a locked row with no ratchet",
+           door_locked.get("verdict") == ceiling.LOCKED[ceiling.TARGET_BUDGET]
+           and door_locked.get("budget") == 5_000 and "ratio_at_most" not in door_locked)
+    expect("a locked door at its budget passes over a library that grew, and one byte over it fails",
+           held_found == [] and len(held_said) == 1 and "within its budget of 5000" in held_said[0]
+           and len(over_found) == 1 and "1 over its budget of 5000" in over_found[0])
     # The release DLL's row refuses growth and nothing more: read against its committed row, a DLL
     # over zenoh-pico at its ratchet passes with no note, one that grew past the tolerance fails,
     # and one that reads WIN passes with no lock asked of it.

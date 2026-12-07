@@ -3599,10 +3599,14 @@ version = "0.1.0"
 dependencies = [
  "portable-atomic",
  "sce-forge-runtime",
+ "wz-admin",
  "wz-capi-port",
+ "wz-host-net",
  "wz-host-sync",
  "wz-node-time",
+ "wz-open-plan",
  "wz-platform",
+ "wz-router-core",
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-runtime-posix",
@@ -3654,6 +3658,14 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "wz-driver-tokio"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "wz-capi-port",
 ]
 
 [[package]]
@@ -4020,8 +4032,10 @@ dependencies = [
  "wz-capi-coop",
  "wz-capi-core",
  "wz-capi-port",
+ "wz-driver-tokio",
  "wz-open-plan",
  "wz-platform",
+ "wz-runtime-posix",
  "wz-runtime-tokio",
  "wz-session-core",
  "wz-storage",
