@@ -15,6 +15,7 @@ use super::test_session::{SessionLinkActions, TestFace};
 use super::*;
 use crate::route_cache::TEST_KEYS;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Instant;
 use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
 use wz_session_core::reliability::Reliability;
 

@@ -99,7 +99,6 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 
 use wz_session_core::encoded_push::EncodedPush;
 use wz_session_core::network_message::NetworkMessage;
@@ -234,9 +233,9 @@ pub(super) struct Held {
     reliable: bool,
     express: bool,
     priority: Priority,
-    /// When it was held: a destination is closed when its oldest message has waited its
-    /// `wait_before_close`.
-    since: Instant,
+    /// When it was held, a reading of the router's clock: a destination is closed when its oldest
+    /// message has waited its `wait_before_close`.
+    since: u64,
     /// What it costs the budgets, fixed when it is held so that what is taken back is what was
     /// put in whatever happens to the message between.
     cost: usize,
@@ -300,7 +299,7 @@ impl EgressQueue {
     }
 
     /// When the oldest message was held.
-    fn oldest(&self) -> Option<Instant> {
+    fn oldest(&self) -> Option<u64> {
         self.items.front().map(|held| held.since)
     }
 
@@ -904,13 +903,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         let actions = runtime.actions.clone();
         let own_zid = self.own_zid;
         let kind = super::kind_label(&msg);
+        let clock = Arc::clone(&self.clock);
         let send = move || {
             let _gone = gone;
-            let began = Instant::now();
+            let began = clock();
             let sent = actions
                 .send_network_message_qos(msg, reliable, express, priority)
                 .is_ok();
-            let took = began.elapsed();
+            let took = super::between(began, clock());
             if took >= super::SLOW_TABLES_WAIT || !sent {
                 wz_session_core::diag_debug!(
                     "router: node={own_zid} a {kind} chain waited {took:?} for room on its \
@@ -1178,7 +1178,7 @@ impl<
                 (Some(a), None) | (None, Some(a)) => a,
                 (None, None) => continue,
             };
-            if now.saturating_duration_since(oldest) < state.runtime.actions.wait_before_close() {
+            if super::between(oldest, now) < state.runtime.actions.wait_before_close() {
                 continue;
             }
             let ((data_dropped, data_bytes), (control_dropped, control_bytes)) =
@@ -1191,7 +1191,7 @@ impl<
                 self.own_zid,
                 id.0,
                 peer_label(state.peer_zid),
-                now.saturating_duration_since(oldest),
+                super::between(oldest, now),
                 state.runtime.actions.wait_before_close()
             );
             self.credit.held.sub(dropped);
@@ -1422,7 +1422,7 @@ mod lane_queue_tests {
             reliable: true,
             express: false,
             priority: Priority::DEFAULT,
-            since: Instant::now(),
+            since: 0,
             cost,
         }
     }

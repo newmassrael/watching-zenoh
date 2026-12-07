@@ -346,7 +346,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sce_forge_runtime::codec::CodecError;
 
@@ -455,7 +455,7 @@ use crate::routing_region::is_primary_gateway;
 use crate::routing_region::{
     hat_kind, regions_of, GatewayView, HatKind, InterRegionFilter, RegionMap,
 };
-use crate::tick::Tick;
+use crate::tick::{RouterClock, Tick};
 #[cfg(test)]
 use test_engine::SessionFaces;
 use wz_node_time::node_clock::ForwardStamp;
@@ -3132,7 +3132,7 @@ fn local_face_event(msg: NetworkMessage) -> Option<LocalFaceEvent> {
 /// The router: it maintains zenoh's DUAL router meshes — `routers_net`
 /// (Router-tier) and `linkstatepeers_net` (Peer-tier) — from the face lifecycle
 /// and inbound `OAM_LINKSTATE` topology. It is the peer node's forwarder too, built
-/// by [`for_node`](Self::for_node) at Peer. Slice 1a owns
+/// by [`for_node_with_clock`](Self::for_node_with_clock) at Peer. Slice 1a owns
 /// the topology STATE; see the module docs for the deferred slices.
 pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// The routing tables: the hats, the faces and the stores a declaration writes, in one
@@ -3274,7 +3274,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// The per-query timeout (zenoh `queries_default_timeout`, 10s) — how long a
     /// forwarded Query's pending return entry lives before the C5c tick sweep
     /// abandons it. [`route_request`](Self::route_request) stamps each allocated
-    /// entry with [`now`](Self::now)` + this`. `Cell` (it is `Copy`, set through a
+    /// entry with [`now_us`](Self::now_us)` + this`. `Cell` (it is `Copy`, set through a
     /// `&self` config seam).
     query_timeout: LockCell<L, Duration>,
     /// Count of pending queries reaped by the timeout sweep (C5c) — the GC
@@ -3510,14 +3510,14 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// The coalescing window the [`tick_period`](crate::router_inbound::RouterInbound::tick_period)
     /// reports — zenoh's `TREES_COMPUTATION_DELAY_MS`.
     trees_delay: Duration,
-    /// The monotonic clock the pending-query deadlines are stamped from (C5b) and
-    /// reaped against (C5c) — [`Box`]ed so a deterministic test injects a
-    /// controllable `base + offset` closure via [`with_clock`](Self::with_clock),
-    /// exactly as the retired single-net forwarder did. Production is `Instant::now`.
-    clock: Box<dyn Fn() -> Instant + Send + Sync>,
-    /// The instant [`clock`](Self#structfield.clock) read when the router was built, from which
-    /// the tables count their ticks ([`tick_at`](Self::tick_at)): the tables read no clock.
-    epoch: Instant,
+    /// The engine's monotonic clock, the one time the router reads: the pending-query deadlines
+    /// are stamped from it and reaped against it, a held message is aged on it, the interceptors
+    /// measure their rates on it and a slow path is timed on it. The engine hands it in
+    /// ([`with_clock`](Self::with_clock)), so a test that scripts it moves every one of them.
+    clock: RouterClock,
+    /// What [`clock`](Self#structfield.clock) read when the router was built, from which the
+    /// tables count their ticks ([`tick_at`](Self::tick_at)): the tables read no clock.
+    epoch_us: u64,
     /// The snapshot of this node's policies its creator resolved: the node's machines (its table
     /// sharing, its link admission, the rule for a second link to one node) read them here and
     /// never from the build.
@@ -3708,6 +3708,12 @@ const SELF_ECHO_QUEUE_CAP: usize = 256;
 /// milliseconds; a wait this long means a holder was kept from letting go, and was 5 s when a send
 /// waited for a link's room inside them (measured, `docs/router-task-per-face.md`).
 const SLOW_TABLES_WAIT: Duration = Duration::from_millis(250);
+
+/// The time between two readings of the engine's clock ([`RouterClock`]), none when the second
+/// is not after the first.
+fn between(began_us: u64, ended_us: u64) -> Duration {
+    Duration::from_micros(ended_us.saturating_sub(began_us))
+}
 
 /// How long a writer of the routing tables waits before the faces' frames queue behind it
 /// ([`FaceRouter::on_tables_for_a_frame`]). A route holds the tables for microseconds, so a
@@ -4412,9 +4418,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// published before, and the write is published when the result is dropped.
     #[cfg_attr(debug_assertions, track_caller)]
     fn on_tables_mut(&self) -> OnTables<'_, WrittenTables<'_, F, L, C>, F, L, C> {
-        let began = Instant::now();
+        let began = (self.clock)();
         let guard = self.tables.write();
-        let waited = began.elapsed();
+        let waited = between(began, (self.clock)());
         if waited >= SLOW_TABLES_WAIT {
             // Under `rwlock` the holder is a reader or a writer; under `snapshot` it is a writer,
             // as the readers hold no lock a writer waits for.
@@ -4919,7 +4925,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         // holds them up.
         deliveries.finish();
         for owed in scope.finish::<F>() {
-            owed.send();
+            owed.send(&*self.clock);
         }
         result
     }
@@ -5243,16 +5249,36 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             .any(|face| face.runtime.actions.shm_admits(0))
     }
 
-    /// A router driver seeded with the local node (`self_zid`), using the
-    /// production `Instant::now` clock. Self is a `WhatAmI::Router` in BOTH meshes,
-    /// so both nets are constructed with [`WhatAmI::Router`].
-    pub fn new(self_zid: Zid) -> Self {
-        Self::with_clock(self_zid, Box::new(Instant::now))
+    /// [`with_clock`](Self::with_clock) on the test's host clock (`test_engine::host_clock`).
+    #[cfg(test)]
+    pub(crate) fn new(self_zid: Zid) -> Self {
+        Self::with_clock(self_zid, test_engine::host_clock())
     }
 
-    /// The forwarder of a node of role `node_mode`, whose machines read `policy`, the snapshot
-    /// the node's creator resolved from its configuration, and whose clock is bounded by the
-    /// `CLOCK_MAX_FORWARD_STEP_MS` of `limits`, the runtime limits the creator resolved.
+    /// [`for_node_with_clock`](Self::for_node_with_clock) on the test's host clock
+    /// (`test_engine::host_clock`).
+    #[cfg(test)]
+    pub(crate) fn for_node(
+        node_mode: WhatAmI,
+        self_zid: Zid,
+        timestamping: wz_node_time::node_clock::TimestampingEnabled,
+        policy: &wz_session_core::policy::SessionPolicy,
+        limits: &wz_session_core::limits::RuntimeLimits,
+    ) -> Self {
+        Self::for_node_with_clock(
+            node_mode,
+            self_zid,
+            test_engine::host_clock(),
+            timestamping,
+            policy,
+            limits,
+        )
+    }
+
+    /// The forwarder of a node of role `node_mode` on `clock`, the engine's, whose machines read
+    /// `policy`, the snapshot the node's creator resolved from its configuration, and whose node
+    /// clock is bounded by the `CLOCK_MAX_FORWARD_STEP_MS` of `limits`, the runtime limits the
+    /// creator resolved.
     ///
     /// The role decides the hats the node runs:
     ///
@@ -5279,29 +5305,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// because the gate is evaluated here against `node_mode`, the role both nets are seeded
     /// with: a host that resolved the boolean itself would assert the role a second time, and
     /// the two assertions could drift.
-    pub fn for_node(
-        node_mode: WhatAmI,
-        self_zid: Zid,
-        timestamping: wz_node_time::node_clock::TimestampingEnabled,
-        policy: &wz_session_core::policy::SessionPolicy,
-        limits: &wz_session_core::limits::RuntimeLimits,
-    ) -> Self {
-        Self::for_node_with_clock(
-            node_mode,
-            self_zid,
-            Box::new(Instant::now),
-            timestamping,
-            policy,
-            limits,
-        )
-    }
-
-    /// [`Self::for_node`] on an injected monotonic clock, as [`Self::with_clock`] is
-    /// [`Self::new`] on one: the clock of the engine that holds the node, whose sessions read it.
     pub fn for_node_with_clock(
         node_mode: WhatAmI,
         self_zid: Zid,
-        clock: Box<dyn Fn() -> Instant + Send + Sync>,
+        clock: RouterClock,
         timestamping: wz_node_time::node_clock::TimestampingEnabled,
         policy: &wz_session_core::policy::SessionPolicy,
         limits: &wz_session_core::limits::RuntimeLimits,
@@ -5309,11 +5316,11 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         Self::build(node_mode, self_zid, clock, timestamping, policy, limits)
     }
 
-    /// The snapshot a forwarder made by [`new`](Self::new) or [`with_clock`](Self::with_clock),
-    /// which are handed none, resolves: zenoh's own values, the forwarder standing in for zenoh's
+    /// The snapshot a forwarder made by [`with_clock`](Self::with_clock), which is handed none,
+    /// resolves: zenoh's own values, the forwarder standing in for zenoh's
     /// router, until a run-time document is read here. Such a forwarder runs under the build's
     /// runtime limits as well. A node whose creator holds its own snapshots is made by
-    /// [`Self::for_node`].
+    /// [`Self::for_node_with_clock`].
     fn resolve_policy() -> wz_session_core::policy::SessionPolicy {
         wz_session_core::policy::SessionPolicy::of_original(
             wz_session_core::policy::Original::Zenoh,
@@ -5598,10 +5605,12 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         );
     }
 
-    /// As [`new`](Self::new), but with an INJECTED monotonic clock: the engine's own, so that the
-    /// router's deadlines (a destination's hold, a pending query's) run on the clock its sessions
-    /// read, and a test's, which advances "now" across a deadline.
-    pub fn with_clock(self_zid: Zid, clock: Box<dyn Fn() -> Instant + Send + Sync>) -> Self {
+    /// A router driver seeded with the local node (`self_zid`) on `clock`, the engine's: the one
+    /// its sessions read, so that the router's deadlines (a destination's hold, a pending query's)
+    /// and its interceptors' rates run on it, or a test's, which moves "now" across a deadline.
+    /// Self is a `WhatAmI::Router` in BOTH meshes, so both nets are constructed with
+    /// [`WhatAmI::Router`].
+    pub fn with_clock(self_zid: Zid, clock: RouterClock) -> Self {
         Self::build(
             WhatAmI::Router,
             self_zid,
@@ -5614,7 +5623,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
 
     #[cfg(test)]
     fn peer(self_zid: Zid) -> Self {
-        Self::peer_with_clock(self_zid, Box::new(Instant::now))
+        Self::peer_with_clock(self_zid, test_engine::host_clock())
     }
 
     /// The forwarder of a client node ([`for_node`](Self::for_node) at Client) with the shipped
@@ -5633,7 +5642,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// [`peer`](Self::peer) with an injected monotonic clock, for a test that
     /// moves "now" across a query's deadline.
     #[cfg(test)]
-    fn peer_with_clock(self_zid: Zid, clock: Box<dyn Fn() -> Instant + Send + Sync>) -> Self {
+    fn peer_with_clock(self_zid: Zid, clock: RouterClock) -> Self {
         Self::build(
             WhatAmI::Peer,
             self_zid,
@@ -5663,13 +5672,13 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     fn build(
         node_mode: WhatAmI,
         self_zid: Zid,
-        clock: Box<dyn Fn() -> Instant + Send + Sync>,
+        clock: RouterClock,
         timestamping: wz_node_time::node_clock::TimestampingEnabled,
         policy: &wz_session_core::policy::SessionPolicy,
         limits: &wz_session_core::limits::RuntimeLimits,
     ) -> Self {
         let keys = Self::draw_table_keys();
-        let epoch = clock();
+        let epoch_us = clock();
         Self {
             // Shared as the snapshot's `routing-table-sharing` value says; a test names the other
             // value with [`Self::with_table_sharing`].
@@ -5817,7 +5826,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             recomputes: Counter::new(),
             trees_delay: Self::DEFAULT_TREES_DELAY,
             clock,
-            epoch,
+            epoch_us,
             policy: *policy,
             limits: wz_session_core::limits::SessionLimits::BUILD,
             #[cfg(feature = "transport-fragmentation")]
@@ -6290,9 +6299,9 @@ impl<
         // that can say which kind of message waited and for how long: a wait here is a loop that
         // served no face meanwhile (measured at 5 s).
         let kind = kind_label(&msg);
-        let began = Instant::now();
+        let began = self.now_us();
         let sent = self.send_to_face_unmeasured(actions, msg, reliable, express, priority);
-        let took = began.elapsed();
+        let took = self.took_since(began);
         if took >= SLOW_TABLES_WAIT {
             wz_session_core::diag_warn!(
                 "router: node={} a {kind} send waited {took:?} for room on its destination's \
@@ -6641,9 +6650,10 @@ impl<
         }
         let link = L::read_guard(&self.mcast_link);
         let facts = JudgedFacts::of_message(msg, reliable);
+        let now = || interceptor_now(&*self.clock);
         let ctx = match keyexpr {
-            Some(keyexpr) => crate::interceptor::GroupContext::resolved(&link, keyexpr, L::now),
-            None => crate::interceptor::GroupContext::of_facts(&link, &facts, L::now),
+            Some(keyexpr) => crate::interceptor::GroupContext::resolved(&link, keyexpr, &now),
+            None => crate::interceptor::GroupContext::of_facts(&link, &facts, &now),
         };
         // The group is one transport, with downsamplers of its own.
         #[cfg(feature = "access-downsampling")]
@@ -6746,7 +6756,11 @@ impl<
             // an unknown face has no relay path anyway
             return InterceptorVerdict::Admit;
         };
-        let ctx = RouterFaceContext { face, known: None };
+        let ctx = RouterFaceContext {
+            face,
+            known: None,
+            clock: &*self.clock,
+        };
         #[cfg(feature = "access-downsampling")]
         {
             let limited = self.face_rate(id, InterceptorFlow::Ingress, &ctx, &facts);
@@ -6865,7 +6879,11 @@ impl<
         let Some(face) = self.tables.faces.get(&id) else {
             return Some((None, band));
         };
-        let ctx = RouterFaceContext { face, known: None };
+        let ctx = RouterFaceContext {
+            face,
+            known: None,
+            clock: &*self.clock,
+        };
         let overwritten = chain.overwritten_qos(&ctx, &JudgedFacts::of_message(message, reliable));
         let Some(qos) = overwritten else {
             return Some((None, band));
@@ -7034,19 +7052,29 @@ impl<
         )
     }
 
-    /// The current instant from the injected clock — the single read site the
-    /// pending-query deadline stamp ([`route_request`](Self::route_request)) and
-    /// the C5c timeout sweep will share, so an injected test clock governs both.
-    fn now(&self) -> Instant {
+    /// The engine's clock now, in microseconds: what the pending-query deadline stamp
+    /// ([`route_request`](Self::route_request)) and the C5c timeout sweep read, so an injected
+    /// test clock governs both.
+    fn now_us(&self) -> u64 {
         (self.clock)()
     }
 
-    /// `at` as the tables count time: nanoseconds since the clock read when the router was built.
-    /// An instant before that is the first tick, and one past what 64 bits of nanoseconds hold
-    /// (some 584 years) the last.
-    fn tick_at(&self, at: Instant) -> Tick {
-        let since = at.saturating_duration_since(self.epoch);
-        Tick(u64::try_from(since.as_nanos()).unwrap_or(u64::MAX))
+    /// `at_us`, a reading of the engine's clock, as the tables count time: microseconds since the
+    /// clock's reading when the router was built. A reading before that is the first tick.
+    fn tick_at(&self, at_us: u64) -> Tick {
+        Tick(at_us.saturating_sub(self.epoch_us))
+    }
+
+    /// How long the engine's clock moved since `began_us`, a reading of it.
+    fn took_since(&self, began_us: u64) -> Duration {
+        between(began_us, self.now_us())
+    }
+
+    /// The reading of the engine's clock `deadline` after now, in microseconds; one past what 64
+    /// bits of microseconds hold is the last.
+    fn deadline_after(&self, deadline: Duration) -> u64 {
+        self.now_us()
+            .saturating_add(u64::try_from(deadline.as_micros()).unwrap_or(u64::MAX))
     }
 
     /// The graph of a region, or `None` for a region with
@@ -7398,7 +7426,11 @@ impl<
         // A declaration for a face that keeps declarations by id is numbered first: the gate then
         // reads the message that goes out.
         let msg = self.number_declaration(state, msg);
-        let context = RouterFaceContext { face: state, known };
+        let context = RouterFaceContext {
+            face: state,
+            known,
+            clock: &*self.clock,
+        };
         self.egress_through(
             id,
             state.send_face(),
@@ -7429,7 +7461,7 @@ impl<
             return false;
         }
         let send = face.send_face();
-        let context = HeldFaceContext::new(send);
+        let context = HeldFaceContext::new(send, &*self.clock);
         self.egress_through(
             face.id,
             send,
@@ -7698,6 +7730,7 @@ impl<
             reliable,
             express,
             priority,
+            &*self.clock,
         ) {
             Ok(sent) => {
                 if sent {
@@ -13286,7 +13319,7 @@ impl<
         request: &RequestOwned,
         keyexpr: &str,
         fan: &Arc<QueryFan>,
-        deadline: Instant,
+        deadline: u64,
         calls: &local_publish::DeliveryScope<'_, F, L, C>,
     ) -> usize {
         let target = read_request_target(request);
@@ -13662,10 +13695,11 @@ impl<
         routing_spans::query_routed(self.own_zid, LOCAL_FACE, request.rid);
         let qos = wz_session_core::declare_ext_qos::read_request_qos(request);
         let fan = QueryFan::new(LOCAL_FACE, request.rid, qos);
-        let deadline = self.now()
-            + read_request_timeout_ms(request)
+        let deadline = self.deadline_after(
+            read_request_timeout_ms(request)
                 .map(Duration::from_millis)
-                .unwrap_or_else(|| self.query_timeout.get());
+                .unwrap_or_else(|| self.query_timeout.get()),
+        );
         let face = self.face_of_node(node).map(|(id, _)| id);
         let keyexpr = resolve_wireexpr(&request.keyexpr.body, &hashbrown::HashMap::new());
         if let (Some(face), Some(keyexpr)) = (face, keyexpr) {
@@ -13923,10 +13957,11 @@ impl<
         // present, else this relay's configured default: zenoh route_query's
         // `ext_timeout.unwrap_or(queries_default_timeout)`
         // (dispatcher/queries.rs:514), honored at EVERY relay hop.
-        let deadline = self.now()
-            + read_request_timeout_ms(request)
+        let deadline = self.deadline_after(
+            read_request_timeout_ms(request)
                 .map(Duration::from_millis)
-                .unwrap_or_else(|| self.query_timeout.get());
+                .unwrap_or_else(|| self.query_timeout.get()),
+        );
 
         // R2910 — each block's mesh queryables, read once per query from its
         // hat's query-route cache; the target below is applied to these.
@@ -14185,7 +14220,7 @@ impl<
         request: &RequestOwned,
         keyexpr: &str,
         fan: &Arc<QueryFan>,
-        deadline: Instant,
+        deadline: u64,
     ) -> usize {
         let mut forwarded = 0;
         for (block, candidates) in blocks.iter().zip(&route.mesh) {
@@ -14304,7 +14339,7 @@ impl<
         request: &RequestOwned,
         keyexpr: &str,
         fan: &Arc<QueryFan>,
-        deadline: Instant,
+        deadline: u64,
     ) -> usize {
         let mut forwarded = 0;
         for (block, candidates) in blocks.iter().zip(&route.mesh) {
@@ -14356,7 +14391,7 @@ impl<
         request: &RequestOwned,
         keyexpr: &str,
         fan: &Arc<QueryFan>,
-        deadline: Instant,
+        deadline: u64,
     ) -> usize {
         if hops.is_empty() {
             return 0;
@@ -14412,7 +14447,7 @@ impl<
         request: &RequestOwned,
         keyexpr: &str,
         fan: &Arc<QueryFan>,
-        deadline: Instant,
+        deadline: u64,
     ) -> usize {
         let mut template = request.clone();
         if stamped(
@@ -14458,7 +14493,7 @@ impl<
         inbound: FaceId,
         template: &RequestOwned,
         fan: &Arc<QueryFan>,
-        deadline: Instant,
+        deadline: u64,
     ) -> usize {
         if leg.is_empty() {
             return 0;
@@ -14498,7 +14533,7 @@ impl<
         request: &RequestOwned,
         keyexpr: &str,
         fan: &Arc<QueryFan>,
-        deadline: Instant,
+        deadline: u64,
     ) -> usize {
         gateways
             .iter()
@@ -14528,7 +14563,7 @@ impl<
         request: &RequestOwned,
         keyexpr: &str,
         fan: &Arc<QueryFan>,
-        deadline: Instant,
+        deadline: u64,
     ) -> usize {
         if !self.tables.faces.contains_key(&out_face) {
             return 0;
@@ -14703,7 +14738,7 @@ impl<
     /// send re-borrows the faces table.
     fn reap_timed_out_queries(&self) {
         let reaped = L::with(&self.pending, |pending| {
-            pending.expired(self.tick_at(self.now()))
+            pending.expired(self.tick_at(self.now_us()))
         });
         if reaped.is_empty() {
             return;
@@ -15558,7 +15593,7 @@ impl<
         // `new_transport_unicast_face` whatami branch): a Router/Peer face with
         // a routing zid joins the matching net; a Client face — or one whose
         // zid never surfaced — is HELD without a graph link (it routes nothing).
-        let registering = Instant::now();
+        let registering = self.now_us();
         hold_face_link(self.tables.node_mode, actions);
         let whatami = peer_whatami_routing(actions);
         // A face the rules cannot place was refused by `refuses_face` before it got
@@ -15626,7 +15661,7 @@ impl<
             replaced.runtime.close();
         }
         self.shed_registry.add(id, actions.clone());
-        let graph_done = Instant::now();
+        let graph_done = self.now_us();
         // Self gained a routing link in this tier's net (its link-state changed):
         // bootstrap the new face + delta the existing same-tier faces NOW
         // (event-driven), and SCHEDULE that net's recompute (coalesced onto the
@@ -15638,7 +15673,7 @@ impl<
                 self.tables.mesh_mut(tier).trees_dirty = true;
             }
         }
-        let flood_done = Instant::now();
+        let flood_done = self.now_us();
         self.replay_declarations_to_new_face(id, tier);
         self.end_initial_declarations(id, tier);
         // The publishers, queriers and liveliness subscribers the node already has ask the router
@@ -15660,19 +15695,19 @@ impl<
                 pending_dials.remove(&zid)
             });
         }
-        let replay_done = Instant::now();
+        let replay_done = self.now_us();
         self.queue_face_event(FaceEventKind::Up, actions);
-        let took = registering.elapsed();
+        let took = self.took_since(registering);
         let (own, peer) = (self.own_zid, peer_label(peer_zid_routing(actions)));
         if took >= SLOW_TABLES_WAIT {
             wz_session_core::diag_warn!(
                 "router: node={own} face={} up peer={peer} role={whatami:?} region={tier:?} took \
                  {took:?} to register (graph {:?}, flood {:?}, replay {:?}, event {:?})",
                 id.0,
-                graph_done.duration_since(registering),
-                flood_done.duration_since(graph_done),
-                replay_done.duration_since(flood_done),
-                replay_done.elapsed()
+                between(registering, graph_done),
+                between(graph_done, flood_done),
+                between(flood_done, replay_done),
+                self.took_since(replay_done)
             );
         } else {
             wz_session_core::diag_info!(
@@ -16882,6 +16917,14 @@ struct RouterFaceContext<'a, F: FaceIo, L: RouterEngine> {
     /// context (`RoutingContext::with_expr(.., res.expr())`) and its egress interceptors read it
     /// from there. `None` for a message that arrived, which says its own key.
     known: Option<&'a str>,
+    /// The router's clock, read only when an interceptor times the message.
+    clock: &'a (dyn Fn() -> u64 + Send + Sync),
+}
+
+/// What an interceptor context of the router answers for its `now`: the router's clock, from the
+/// engine's origin, so that every context a chain is called with reads one clock.
+fn interceptor_now(clock: &(dyn Fn() -> u64 + Send + Sync)) -> Duration {
+    Duration::from_micros(clock())
 }
 
 impl<F: FaceIo, L: RouterEngine> InterceptorContext for RouterFaceContext<'_, F, L> {
@@ -16909,7 +16952,7 @@ impl<F: FaceIo, L: RouterEngine> InterceptorContext for RouterFaceContext<'_, F,
     }
 
     fn now(&self) -> core::time::Duration {
-        L::now()
+        interceptor_now(self.clock)
     }
 }
 
@@ -16960,7 +17003,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> RouterLinkWeightSi
 
 #[cfg(test)]
 mod tests {
-    use super::test_engine::TestLocks;
+    use super::test_engine::{clock_at, TestLocks};
     use super::test_session::TestRouter as RouterForwarder;
     use super::test_session::{recording_actions, RecordingLinkDriver};
     use super::test_session::{SessionLinkActions, TestFace};
@@ -16998,7 +17041,7 @@ mod tests {
                 Option<<TestLocks as RouterEngine>::DialQueue>,
             >,
         >();
-        shared::<Box<dyn Fn() -> Instant + Send + Sync>>();
+        shared::<RouterClock>();
         shared::<
             <TestLocks as wz_session_core::plane_lock::RwLockFamily>::RwLock<
                 wz_session_core::link::LinkSubject,
@@ -20147,6 +20190,65 @@ mod tests {
         );
     }
 
+    /// A downsampling rule on the router's ingress is measured on the clock the router was handed:
+    /// a second Put at the same reading of it is dropped, and one a whole interval later on it is
+    /// relayed, though next to no wall time passed between them. Turned red by a rate measured on
+    /// any other clock, by which the third Put came inside the interval and is dropped.
+    #[cfg(feature = "access-downsampling")]
+    #[test]
+    fn a_downsampling_rule_is_measured_on_the_routers_clock() {
+        use crate::interceptor::downsampling::{DownsamplingMessage, DownsamplingRule};
+        use std::sync::atomic::Ordering;
+        let (clock, now_us) = super::test_engine::scripted_clock();
+        let fwd = RouterForwarder::with_clock(zid(0x01), clock);
+        let (a, _sink_a) = face(zid(0xAA), WIRE_ROUTER); // router source
+        let (c, sink_c) = face(zid(0xCC), WIRE_ROUTER); // router subscriber (tree child)
+        fwd.register(FaceId(0), &a);
+        fwd.register(FaceId(1), &c);
+        advertise_link_back(&fwd, FaceId(0), 0x01, 0xAA, 5);
+        advertise_link_back(&fwd, FaceId(1), 0x01, 0xCC, 5);
+        fwd.tick();
+        forward_one(&fwd, FaceId(1), declare_sub("demo/data"));
+        sink_c.reset();
+        fwd.set_interceptors(InterceptorConfig::default().with_downsampling(vec![
+            DownsamplingRule {
+                key_exprs: vec!["demo/**".to_owned()],
+                min_interval: Duration::from_millis(100),
+                messages: vec![DownsamplingMessage::Put],
+                flows: vec![InterceptorFlow::Ingress],
+                link_protocols: Vec::new(),
+                interfaces: Vec::new(),
+            },
+        ]));
+        let put = || {
+            let push = wz_session_core::push_build::build_push_literal("demo/data", b"v")
+                .expect("build push");
+            NetworkMessage::Push(Box::new(push))
+        };
+        forward_one(&fwd, FaceId(0), put());
+        assert_eq!(sink_c.frame_count(), 1, "the first Put is relayed");
+        forward_one(&fwd, FaceId(0), put());
+        assert_eq!(
+            sink_c.frame_count(),
+            1,
+            "CONTROL: a second Put at the same reading is dropped"
+        );
+        now_us.store(100_000, Ordering::SeqCst);
+        forward_one(&fwd, FaceId(0), put());
+        assert_eq!(
+            sink_c.frame_count(),
+            2,
+            "a Put a whole interval later on the router's clock is relayed"
+        );
+        now_us.store(150_000, Ordering::SeqCst);
+        forward_one(&fwd, FaceId(0), put());
+        assert_eq!(
+            sink_c.frame_count(),
+            2,
+            "one inside the next interval is dropped"
+        );
+    }
+
     /// OPEN-DEBT 655, CLOSED by R2347 — a peer cannot buy its way out of the
     /// egress ACL by choosing its own identity bytes.
     ///
@@ -20860,16 +20962,11 @@ mod tests {
     #[cfg(feature = "routing-interest-pending-gc")]
     #[test]
     fn a_silent_gateway_is_abandoned_at_its_deadline_and_the_client_finalized() {
-        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::atomic::Ordering;
         use wz_session_core::interest_build::build_interest_liveliness_get;
 
-        let began = Instant::now();
-        let moved = Arc::new(AtomicU64::new(0));
-        let read = Arc::clone(&moved);
-        let fwd = RouterForwarder::peer_with_clock(
-            zid(0x05),
-            Box::new(move || began + Duration::from_millis(read.load(Ordering::SeqCst))),
-        );
+        let (clock, moved) = super::test_engine::scripted_clock();
+        let fwd = RouterForwarder::peer_with_clock(zid(0x05), clock);
         fwd.set_interest_timeout(Duration::from_millis(2_500));
         let (gateway, _sink_gateway) = face(zid(0xAA), WIRE_ROUTER);
         let (client, sink_client) = face(zid(0xCC), WIRE_CLIENT);
@@ -20880,12 +20977,12 @@ mod tests {
         forward_one(&fwd, FaceId(1), NetworkMessage::Interest(get));
         assert_eq!(fwd.pending_interests_len(), 1);
 
-        moved.store(2_400, Ordering::SeqCst);
+        moved.store(2_400_000, Ordering::SeqCst);
         fwd.tick();
         assert_eq!(fwd.pending_interests_len(), 1, "not before its deadline");
         assert_eq!(sink_client.frame_count(), 0);
 
-        moved.store(2_600, Ordering::SeqCst);
+        moved.store(2_600_000, Ordering::SeqCst);
         fwd.tick();
         assert_eq!(fwd.pending_interests_len(), 0, "abandoned at its deadline");
         assert_eq!(fwd.pending_interests_timed_out(), 1, "and counted");
@@ -32004,12 +32101,10 @@ mod tests {
     /// querier is: the branch is the session's own face's, and the node names it.
     #[test]
     fn a_local_query_kept_past_its_deadline_is_told_the_timeout_then_its_end() {
-        let base = Instant::now();
         let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
-        let offset_clock = offset.clone();
         let fwd = Arc::new(RouterForwarder::with_clock(
             zid(0x01),
-            Box::new(move || base + offset_clock.get()),
+            clock_at(Arc::clone(&offset)),
         ));
         let kept = Arc::new(std::sync::Mutex::new(None));
         let keeper = kept.clone();
@@ -32718,32 +32813,34 @@ mod tests {
         );
     }
 
-    /// The tables count time in nanoseconds from the clock's reading when the router was built,
-    /// and an instant before that is their first tick. Turned red by a tick counted from another
-    /// instant, in another unit, or wrapped below the build.
+    /// The tables count time in microseconds from the clock's reading when the router was built,
+    /// and a reading before that is their first tick. Turned red by a tick counted from another
+    /// reading, in another unit, or wrapped below the build.
     #[test]
     fn the_tables_count_ticks_from_the_routers_build() {
-        let base = Instant::now() + Duration::from_secs(1);
-        let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
-        let offset_clock = offset.clone();
-        let router =
-            RouterForwarder::with_clock(zid(0x01), Box::new(move || base + offset_clock.get()));
+        let built = Duration::from_secs(1);
+        let offset = Arc::new(LockCell::<TestLocks, _>::new(built));
+        let router = RouterForwarder::with_clock(zid(0x01), clock_at(Arc::clone(&offset)));
         let fwd = router.on_tables();
-        assert_eq!(fwd.tick_at(base), Tick(0), "the build is the first tick");
         assert_eq!(
-            fwd.tick_at(base + Duration::from_millis(3)),
-            Tick(3_000_000),
-            "a tick is a nanosecond"
-        );
-        assert_eq!(
-            fwd.tick_at(base - Duration::from_millis(1)),
+            fwd.tick_at(1_000_000),
             Tick(0),
-            "an instant before the build is the first tick"
+            "the build is the first tick"
         );
-        offset.set(Duration::from_micros(5));
         assert_eq!(
-            fwd.tick_at(fwd.now()),
-            Tick(5_000),
+            fwd.tick_at(1_003_000),
+            Tick(3_000),
+            "a tick is a microsecond"
+        );
+        assert_eq!(
+            fwd.tick_at(999_000),
+            Tick(0),
+            "a reading before the build is the first tick"
+        );
+        offset.set(built + Duration::from_micros(5));
+        assert_eq!(
+            fwd.tick_at(fwd.now_us()),
+            Tick(5),
             "the clock moves the tick"
         );
     }
@@ -32755,8 +32852,8 @@ mod tests {
     fn each_router_hashes_under_keys_of_its_own() {
         use std::hash::BuildHasher;
         let key = "demo/**";
-        let a = RouterForwarder::with_clock(zid(0x01), Box::new(Instant::now));
-        let b = RouterForwarder::with_clock(zid(0x01), Box::new(Instant::now));
+        let a = RouterForwarder::new(zid(0x01));
+        let b = RouterForwarder::new(zid(0x01));
         let (a, b) = (a.on_tables(), b.on_tables());
         assert_ne!(
             a.tables.keys.hash_one(key),
@@ -32776,12 +32873,9 @@ mod tests {
         // ResponseFinal never arrives is reaped at — not before — its deadline by
         // the tick, which synthesizes an Err("Timeout") Response + the closing
         // ResponseFinal back to the querier (rid rewritten), freeing the entry.
-        // Deterministic via the injected clock (base + controllable offset).
-        let base = Instant::now();
+        // Deterministic via the injected clock (a controllable offset).
         let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
-        let offset_clock = offset.clone();
-        let fwd =
-            RouterForwarder::with_clock(zid(0x01), Box::new(move || base + offset_clock.get()));
+        let fwd = RouterForwarder::with_clock(zid(0x01), clock_at(Arc::clone(&offset)));
         // R2889 — router mesh (751 rule 8b: no query relay within the peer region).
         let (a, sink_a) = face(zid(0xAA), WIRE_ROUTER); // querier
         let (c, sink_c) = face(zid(0xCC), WIRE_ROUTER); // queryable (never replies)
@@ -33021,11 +33115,8 @@ mod tests {
         // carried ext_timeout (`ext_timeout.unwrap_or(queries_default_timeout)`,
         // dispatcher/queries.rs:514) — the router must honor it, not its 10s
         // knob: a 5ms ext on an un-answered query is reaped at 5ms.
-        let base = Instant::now();
         let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
-        let offset_clock = offset.clone();
-        let fwd =
-            RouterForwarder::with_clock(zid(0x01), Box::new(move || base + offset_clock.get()));
+        let fwd = RouterForwarder::with_clock(zid(0x01), clock_at(Arc::clone(&offset)));
         // R2889 — router mesh (751 rule 8b: no query relay within the peer region).
         let (a, sink_a) = face(zid(0xAA), WIRE_ROUTER); // querier
         let (c, _sc) = face(zid(0xCC), WIRE_ROUTER); // queryable (never replies)

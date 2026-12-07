@@ -11,7 +11,6 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
-use core::time::Duration;
 
 #[cfg(feature = "transport-shm")]
 use alloc::sync::Arc;
@@ -53,10 +52,6 @@ pub trait RouterEngine: RouterLocks {
     /// the bound the node's own publications are held to before any face is sent them.
     /// `usize::MAX` declares none.
     const REASSEMBLY_CHAIN_CAP: usize;
-
-    /// The time since an origin fixed for the process, monotonic: what every interceptor context
-    /// of the router reads, so that a rate is measured on one clock however the chain is called.
-    fn now() -> Duration;
 
     /// Put `send` on the group `tx` is the producer of. `true` when it is on the group's queue;
     /// `false` when it was dropped (no link attached, no room in its deadline, or refused).

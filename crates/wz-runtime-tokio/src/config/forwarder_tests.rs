@@ -22,7 +22,7 @@ use wz_session_core::transport_profile::owned::{LinkstateListOwned, LinkstateOwn
 use crate::accept_loop::{FaceForwarder, FaceId};
 #[cfg(feature = "access-acl")]
 use crate::interceptor::InterceptorConfig;
-use crate::router_forward::TokioRouter;
+use crate::router_forward::{router_clock, TokioRouter};
 use crate::session_glue::SessionLinkActions;
 use crate::test_fixtures::{recording_actions, RecordingLinkDriver};
 #[cfg(feature = "access-acl")]
@@ -33,9 +33,10 @@ use wz_routing_graph::Zid;
 /// map and the build's limits.
 #[cfg(feature = "access-acl")]
 fn peer_node(self_zid: Zid) -> TokioRouter {
-    TokioRouter::for_node(
+    TokioRouter::for_node_with_clock(
         WhatAmI::Peer,
         self_zid,
+        router_clock(),
         wz_node_time::node_clock::TimestampingEnabled::default(),
         &wz_session_core::policy::SessionPolicy::of_original(
             wz_session_core::policy::Original::Zenoh,
@@ -454,7 +455,7 @@ fn document_topology() -> (
     Arc<RecordingLinkDriver>,
     Arc<RecordingLinkDriver>,
 ) {
-    let fwd = TokioRouter::new(zid(0x01));
+    let fwd = TokioRouter::with_clock(zid(0x01), router_clock());
     let (publisher, _sink_publisher) = face(zid(0xAA), WIRE_PEER);
     let (demo, sink_demo) = face(zid(0xCC), WIRE_CLIENT);
     let (other, sink_other) = face(zid(0xDD), WIRE_CLIENT);
@@ -587,7 +588,7 @@ fn rate_topology(
     Arc<RecordingLinkDriver>,
     Arc<RecordingLinkDriver>,
 ) {
-    let fwd = TokioRouter::new(zid(0x01));
+    let fwd = TokioRouter::with_clock(zid(0x01), router_clock());
     let (publisher, _sink_publisher) = face(zid(0xAA), WIRE_PEER);
     let (second, _sink_second) = face(zid(0xBB), WIRE_CLIENT);
     let (first_sub, sink_first) = face(zid(0xCC), WIRE_CLIENT);

@@ -43,7 +43,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use wz_runtime_tokio::accept_loop::{FaceForwarder, FaceId};
-use wz_runtime_tokio::router_forward::TokioRouter;
+use wz_runtime_tokio::router_forward::{router_clock, TokioRouter};
 use wz_runtime_tokio::routing_policy::Zid;
 use wz_runtime_tokio::session_glue::{
     BoxedLinkDriver, HostSink, IterationEvent, LinkSendOutcome, SessionLinkActions,
@@ -175,7 +175,7 @@ struct Measured {
 /// message of each frame is built outside the counted span, so that what is counted is the router's
 /// forward and not the test's construction of its input.
 fn measure(case: &str, congestion: CongestionControl, subscribers: usize, n: usize) -> Measured {
-    let fwd = TokioRouter::new(zid(0x01));
+    let fwd = TokioRouter::with_clock(zid(0x01), router_clock());
     let publisher_link = Arc::new(CountingLink {
         frames: AtomicUsize::new(0),
     });

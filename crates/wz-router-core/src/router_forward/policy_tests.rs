@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A forwarder's machines read the snapshot its creator handed [`FaceRouter::for_node`], not
-//! the build: each test selects every value the build's domain allows and observes it.
+//! A forwarder's machines read the snapshot its creator handed
+//! [`FaceRouter::for_node_with_clock`], not the build: each test selects every value the build's
+//! domain allows and observes it.
 
 use super::test_session::TestRouter as RouterForwarder;
 use super::*;

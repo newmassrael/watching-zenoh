@@ -20,7 +20,7 @@ use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::sample::QosLevel;
 
 use crate::accept_loop::{FaceForwarder, FaceId};
-use crate::router_forward::TokioRouter;
+use crate::router_forward::{router_clock, TokioRouter};
 use crate::session_glue::SessionLinkActions;
 use crate::test_fixtures::{established_actions, recording_driver};
 use crate::Reliability;
@@ -122,7 +122,7 @@ fn router_over_a_queue() -> (TokioRouter, impl Sized, super::OutboundRx) {
     let (tx, mut rx) = super::outbound_channel_with_capacity([2; Priority::NUM], 65_535);
     let link = Arc::new(QueueLink { tx });
     let dest = established_face(link, zid(0xCC));
-    let fwd = TokioRouter::new(zid(0x01));
+    let fwd = TokioRouter::with_clock(zid(0x01), router_clock());
     fwd.register(SOURCE, &quiet_client(zid(0xAA)));
     fwd.register(DEST, &dest);
     forward_frame(
@@ -248,7 +248,7 @@ async fn a_real_write_queue_tells_the_router_when_its_writer_makes_room() {
     let (tx, mut rx) = super::outbound_channel_with_capacity([1; Priority::NUM], 4);
     let link = Arc::new(QueueLink { tx });
     let dest = established_face(link, zid(0xCC));
-    let fwd = TokioRouter::new(zid(0x01));
+    let fwd = TokioRouter::with_clock(zid(0x01), router_clock());
     fwd.register(SOURCE, &quiet_client(zid(0xAA)));
     fwd.register(DEST, &dest);
     forward_frame(

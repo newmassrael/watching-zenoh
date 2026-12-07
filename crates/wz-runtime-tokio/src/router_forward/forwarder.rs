@@ -123,9 +123,10 @@ impl RouterForwarder {
         limits: &RuntimeLimits,
     ) -> RouterBuild {
         RouterBuild {
-            router: ManuallyDrop::new(TokioRouter::for_node(
+            router: ManuallyDrop::new(TokioRouter::for_node_with_clock(
                 node_mode,
                 self_zid,
+                super::router_clock(),
                 timestamping,
                 policy,
                 limits,

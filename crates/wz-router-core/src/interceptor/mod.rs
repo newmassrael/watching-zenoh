@@ -218,14 +218,14 @@ pub struct GroupContext<'a> {
     link: &'a LinkSubject,
     keyexpr: Option<String>,
     /// The engine's clock, read only when an interceptor times the message.
-    clock: fn() -> Duration,
+    clock: &'a dyn Fn() -> Duration,
 }
 
 #[cfg(feature = "access-acl-multicast")]
 impl<'a> GroupContext<'a> {
     /// A context whose key the caller has already resolved to a literal (the router's group face
     /// holds it).
-    pub fn resolved(link: &'a LinkSubject, keyexpr: &str, clock: fn() -> Duration) -> Self {
+    pub fn resolved(link: &'a LinkSubject, keyexpr: &str, clock: &'a dyn Fn() -> Duration) -> Self {
         Self {
             link,
             keyexpr: Some(String::from(keyexpr)),
@@ -240,7 +240,7 @@ impl<'a> GroupContext<'a> {
     pub fn of_facts(
         link: &'a LinkSubject,
         facts: &JudgedFacts<'_>,
-        clock: fn() -> Duration,
+        clock: &'a dyn Fn() -> Duration,
     ) -> Self {
         let no_aliases = hashbrown::HashMap::new();
         let keyexpr = keyexpr::resolve_governed_keyexpr_in(

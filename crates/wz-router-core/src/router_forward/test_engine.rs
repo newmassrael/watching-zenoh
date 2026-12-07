@@ -5,14 +5,18 @@
 //! ([`TestLocks`]), and the calls an engine makes with a session's actions ([`SessionFaces`]),
 //! which the router takes as its faces.
 
+use core::time::Duration;
 use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::host_router::{HostDial, HostRouter, HostSide};
 use crate::router_engine::RouterEngine;
 use crate::router_inbound::RouterInbound;
+use crate::router_locks::LockCell;
 use crate::session_face::SessionFace;
 use crate::tables_hold::TablesHold;
+use crate::tick::RouterClock;
 use wz_runtime_core::TimeSource;
 use wz_session_core::driver_loop::EventSink;
 use wz_session_core::link::SessionRuntime;
@@ -62,6 +66,26 @@ pub(crate) type TestLocks = HostRouter<TestHost>;
 
 /// A node the router names to dial.
 pub(crate) type Dial = HostDial;
+
+/// The host's monotonic clock as a router's ([`RouterClock`]), from the instant it is made: the
+/// clock of the tests that let time pass as it passes.
+pub(crate) fn host_clock() -> RouterClock {
+    let origin = std::time::Instant::now();
+    Arc::new(move || u64::try_from(origin.elapsed().as_micros()).unwrap_or(u64::MAX))
+}
+
+/// A router's clock that reads `offset`, which the test moves, from an origin of zero.
+pub(crate) fn clock_at(offset: Arc<LockCell<TestLocks, Duration>>) -> RouterClock {
+    Arc::new(move || u64::try_from(offset.get().as_micros()).unwrap_or(u64::MAX))
+}
+
+/// A router's clock the test moves, and the hand that moves it: it reads the microseconds the hand
+/// holds, and stands until the test sets them.
+pub(crate) fn scripted_clock() -> (RouterClock, Arc<AtomicU64>) {
+    let hand = Arc::new(AtomicU64::new(0));
+    let read = Arc::clone(&hand);
+    (Arc::new(move || read.load(Ordering::SeqCst)), hand)
+}
 
 /// The calls an engine makes of the router with a session's actions, which the router holds as
 /// the session's face: what the tests drive a router through.

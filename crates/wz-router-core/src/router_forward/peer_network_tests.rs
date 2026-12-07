@@ -127,12 +127,11 @@ struct Outcome {
 
 impl Network {
     fn new(mode: Mode, nodes: &[u8]) -> Self {
-        let began = Instant::now();
         Self {
             nodes: nodes
                 .iter()
                 .map(|&n| {
-                    let (fwd, _clock) = make(n, mode, began);
+                    let (fwd, _clock) = make(n, mode);
                     (
                         n,
                         NetNode {
