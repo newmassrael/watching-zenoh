@@ -13165,6 +13165,32 @@ impl<
             return;
         };
         let push: &PushOwned = &stamped;
+        // A publication given no time leaves with the node's, and the session's own subscribers
+        // are handed that time too: upstream's session binds one time for both legs
+        // (`zenoh/src/api/session.rs` @ `let timestamp = timestamp.or_else(|| self.0.runtime.new_timestamp());`).
+        // A time the publisher gave is what they are handed whatever the faces are sent, as
+        // upstream hands its own subscribers the publication before the router treats it.
+        let minted = own
+            .timestamp
+            .is_none()
+            .then(|| wz_session_core::push_build::read_publication_timestamp(push))
+            .flatten();
+        let (own_stamped, relative_stamped);
+        let (own, own_relative) = match minted.as_ref() {
+            Some(time) => {
+                let time = Some((time.time, time.zid.as_slice()));
+                own_stamped = SampleRef {
+                    timestamp: time,
+                    ..*own
+                };
+                relative_stamped = SampleRef {
+                    timestamp: time,
+                    ..*own_relative
+                };
+                (&own_stamped, &relative_stamped)
+            }
+            None => (own, own_relative),
+        };
         let settled = ForwardStamp::settled(push);
         // `reliable` follows the inbound frame for a relayed message; a publication of the
         // node's own session is as reliable as its publisher asked it to be.
@@ -24841,6 +24867,80 @@ mod tests {
             wz_session_core::push_build::read_publication_timestamp(&push).is_some(),
             "a router's own session stamps a delete it publishes"
         );
+    }
+
+    /// The session of the node hands its own subscribers the time its publication leaves with: a
+    /// put and a delete given no time are handed the node's, the one the faces are sent, and a put
+    /// given a time is handed that one. Turned red by a node that stamps the Push its faces are sent
+    /// after it made the sample its own subscribers are handed, which then reach them bare.
+    #[cfg(all(
+        feature = "pubsub-delete",
+        feature = "pubsub-timestamp",
+        feature = "time-hlc"
+    ))]
+    #[test]
+    fn the_nodes_own_subscribers_are_handed_the_time_its_publication_leaves_with() {
+        use wz_session_core::sample::TimestampHint;
+        type Heard = Option<(u64, Vec<u8>)>;
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (client, sink) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &client);
+        fwd.tick();
+        forward_one(&fwd, FaceId(0), declare_sub("demo/pub"));
+        let heard: Arc<std::sync::Mutex<Vec<Heard>>> = Arc::default();
+        let kept = heard.clone();
+        fwd.host_subscriber_from(
+            "demo/pub",
+            wz_session_core::locality::Locality::Any,
+            Box::new(move |sample: &SampleRef<'_>| {
+                kept.lock()
+                    .unwrap()
+                    .push(sample.timestamp.map(|(time, id)| (time, id.to_vec())))
+            }),
+        );
+        let publish = |options: PublishOptions| -> (Heard, Heard) {
+            sink.reset();
+            heard.lock().unwrap().clear();
+            fwd.publish_with("demo/pub", b"x", &options)
+                .expect("publish");
+            assert_eq!(sink.frame_count(), 1, "the client face is sent it");
+            let sent = wz_session_core::push_build::read_publication_timestamp(&forwarded_push(
+                &sink.frame_bytes(0),
+            ))
+            .map(|time| (time.time, time.zid.to_vec()));
+            let handed = heard.lock().unwrap().clone();
+            assert_eq!(handed.len(), 1, "the session's subscriber is handed it");
+            (sent, handed[0].clone())
+        };
+
+        for (kind, options) in [
+            ("put", PublishOptions::put()),
+            ("delete", PublishOptions::del()),
+        ] {
+            let (sent, handed) = publish(options);
+            let sent = sent.unwrap_or_else(|| panic!("the node stamps the {kind} it publishes"));
+            assert_eq!(
+                Some(sent.1.as_slice()),
+                fwd.node_hlc.stamp_zid(),
+                "with its own clock"
+            );
+            assert_eq!(
+                handed,
+                Some(sent),
+                "the {kind} is handed the time it is sent with"
+            );
+        }
+
+        // The control: a time the publisher gave is the one both legs carry.
+        let given = fwd.node_hlc.stamp().expect("a router stamps");
+        let given = TimestampHint::new(given.time, &[0xAA]).expect("a timestamp");
+        let (sent, handed) = publish(PublishOptions::put().with_timestamp(given.clone()));
+        let given = Some((given.time, given.zid.to_vec()));
+        assert_eq!(
+            sent, given,
+            "the faces are sent the time the publisher gave"
+        );
+        assert_eq!(handed, given, "and the session's subscribers are handed it");
     }
 
     /// The key a wire expression names when it is literal.
