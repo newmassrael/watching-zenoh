@@ -468,7 +468,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             let key = row.key().as_str();
             match row.callback().kind() {
+                // A subscriber under an aggregate is declared as the aggregate's row.
+                #[cfg(feature = "open-plan")]
+                ListenerKind::Samples if row.untold() => {}
                 ListenerKind::Samples => own.subscribers.push(key),
+                #[cfg(feature = "open-plan")]
+                ListenerKind::Aggregate => own.subscribers.push(key),
                 ListenerKind::Queries => own.queryables.push(key),
                 ListenerKind::Token => own.tokens.push(key),
                 ListenerKind::Tokens | ListenerKind::Matching => {}

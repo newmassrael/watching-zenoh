@@ -183,11 +183,11 @@ needed_by = ["Qz", "kit-size-delta"]
 # prints each machine's `lacks_tools=`). `needed_by` is a substring: a lane id that begins another
 # (`E` of `E6i`) asks the same tool of both.
 [tools.shellcheck]
-version_file = ".github/workflows/ci.yml"
+version_file = ".github/workflows/nightly.yml"
 version_pattern = 'SHELLCHECK_VERSION: *"?([0-9.]+)"?'
 path = "~/.local/bin/shellcheck"
 install = "PREFIX={prefix} bash scripts/install-shellcheck.sh --force"
-install_inputs = ["scripts/install-shellcheck.sh", ".github/workflows/ci.yml"]
+install_inputs = ["scripts/install-shellcheck.sh", ".github/workflows/nightly.yml"]
 prefix_file = "shellcheck"
 needed_by = ["--layer 0"]
 
@@ -522,14 +522,14 @@ inputs = [
 ]
 outputs = ["out/**"]
 
-# THE PICO C ABI'S NUMBERS, filed on the candidate (docs/design/abi-revision-at-landing.md): the
-# pending records a commit carries are numbered as one revision with the register's next ids, the
-# register and the files generated from it are written, the token `@abi-revision` is replaced, the
-# baselines are written by the pinned compiler (`[tools.zig]`, with the arms resolved by
-# `[tools.kconfiglib]`) and the records deleted. A candidate with no record writes nothing and
+# THE C ABIS' NUMBERS, filed on the candidate (docs/design/abi-revision-at-landing.md): the
+# pending records a commit carries are numbered as one revision of each family they name (the pico
+# C ABI, wz-capi-c's), the registers and the files generated from them are written, the token
+# `@abi-revision` is replaced, the pico baselines are written by the pinned compiler (`[tools.zig]`,
+# with the arms resolved by `[tools.kconfiglib]`) and the records deleted. A candidate with no record writes nothing and
 # runs no tool; one with a record installs nothing and reaches no network. The inputs are what the
 # baseline gate reads to resolve the arms and read the headers; the outputs are the register, the
-# records and baselines under docs/abi, the generated files and the tokens.
+# records and baselines under docs/abi, the generated files and the tokens of each family.
 [actions.abi-file]
 run = "bash scripts/abi-file.sh"
 inputs = [
@@ -543,7 +543,8 @@ inputs = [
     "scripts/requirements-kconfig.txt",
     "scripts/lib/**",
 ]
-outputs = ["docs/abi/**", "crates/wz-capi-core/include/**", "crates/wz-capi-pico/src/**"]
+outputs = ["docs/abi/**", "crates/wz-capi-core/include/**", "crates/wz-capi-pico/src/**",
+           "crates/wz-capi-c/include/**", "crates/wz-capi-c/src/**"]
 # Run only when a candidate carries a pending record: with none the action files nothing, and it is
 # a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
 when = ["docs/abi/pending/*.toml"]
@@ -551,7 +552,9 @@ when = ["docs/abi/pending/*.toml"]
 # THE LEDGER ROUND A COMMIT CARRIES (`scripts/file-round.sh`): a descriptor under
 # `docs/rounds/pending/` is the round's prose and impact ids without its number; the action takes the
 # number the store gives it on the candidate (last round + 1), files the round and deletes the
-# descriptor. A candidate with no descriptor changes nothing. This is what a queue integrator runs
+# descriptor. A candidate with no descriptor changes nothing. The number is written in the gate
+# headers that cite `R<landing>` too (`gate_provenance_lint.py --fill`), which is why the action
+# writes under scripts/lib. This is what a queue integrator runs
 # after it cherry-picks an item onto the remote tip (`bx --land`, bx RFC 0024), because the number
 # is a fact of the tree it lands on and not of the commit. `scripts/land.sh` writes a descriptor
 # from an author's append-round arguments and submits it, so there is one way to file a round.
@@ -570,7 +573,7 @@ inputs = [
     "scripts/append-round.sh",
     "scripts/lib/**",
 ]
-outputs = ["docs/.atomic/**", "docs/rounds/pending/**"]
+outputs = ["docs/.atomic/**", "docs/rounds/pending/**", "scripts/lib/**"]
 # Run only when a candidate carries a round descriptor; with none it is a recorded no-op.
 when = ["docs/rounds/pending/*.toml"]
 
@@ -623,11 +626,13 @@ local = "never"
 # the whole gate (`checks = "ci"`) waits on kept verdicts; docs/verdicts-in-the-fleet.md, stage 4,
 # says why.
 #
-# `derive = ["abi-file", "file-round"]`: the pico C ABI's pending records and the ledger round are
+# `derive = ["abi-file", "file-round"]`: the C ABIs' pending records and the ledger round are
 # filed on the candidate, with the numbers the register and the store give them there, and the
 # derived commit carries the fixed message below. The message states no number because the register
 # and the store are the places that know them; nothing here reads a number from a commit subject.
-# The two write disjoint files, so neither waits on the other. `regen-codegen` is not derived:
+# The two write disjoint files. `file-round` writes the gate headers under scripts/lib, which
+# `abi-file` reads, so `abi-file` runs after it (bx RFC 0029, 4.8); `file-round` reads nothing
+# `abi-file` writes, so the order has one direction. `regen-codegen` is not derived:
 # `scripts/land.sh` never regenerated either, and each candidate would pay a whole regeneration.
 #
 # `window_max` is 1, so the integrator does not speculate: the hook is heavy and the workstation's
