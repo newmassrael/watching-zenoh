@@ -419,7 +419,7 @@ What the cooperative run refuses by its flag, each a debt of T9 until the run ca
 |---|---|
 | `--declare-id`, `--batch`, `--matching-log`, `--matching-poll` | options of a declared publisher, which the zenoh crate refuses on the cooperative engine by name |
 | `--querier-matching-log` | the querier, refused there by name too |
-| `--tls-cert`/`--tls-key`, `--tls-ca`, `--tls-connect-cert`/`--tls-connect-key`, `--quic-cert`/`--quic-key`, `--quic-ca`, `--shm` | link and transport options the run does not write into the configuration yet |
+| `--shm` | a transport option the run does not write into the configuration yet |
 | transport tuning other than the lease and the batch size, `--connect-retry`, `--connect-timeout` | the same |
 | `--scout` with `--reconnect`, `--scout-listen`, `--gateway-south` | discovery and region options of the tokio run |
 | `--liveliness-get`, `--declare-token`, `--liveliness-subscribe`, `--query-attachment` | entities and options the run does not declare yet |
@@ -1391,6 +1391,14 @@ tokio run prefixes what the session sends and nothing else (`crates/wz-ap-demo/s
 outside it, as upstream's face decorator does (`zenoh/src/net/routing/namespace.rs`). The
 cooperative run is the preset's behaviour; a leg whose verdict depends on the difference judges
 the tokio run wrong, and demo-legs-coop reads it so.
+
+**The name a dialler verifies differs too, and again the tokio run's is the defect.** The tokio
+run checks the certificate of every `tls/` and `quic/` link it dials against the name
+`localhost`, whatever host the endpoint names. The cooperative run hands `--tls-ca` or
+`--quic-ca` to `transport/link/tls/root_ca_certificate` and keeps upstream's
+`verify_name_on_connect`, so it checks the endpoint's own host, as upstream's link does. A TLS
+flag and its QUIC twin fill one key of that block, as the `--config` expansion reads them, so two
+that name two files are refused.
 
 ## 4. Interlocks: rows of other lanes that close by deletion
 

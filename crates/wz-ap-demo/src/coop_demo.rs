@@ -147,8 +147,8 @@ impl CoopRun {
     }
 }
 
-/// The flags of `role` the run does not carry, in the order the run reads them: the link
-/// material, shared memory and the discovery of the tokio run.
+/// The flags of `role` the run does not carry, in the order the run reads them: shared memory
+/// and the discovery of the tokio run.
 fn role_refused(role: &Role) -> Vec<&'static str> {
     let mut refused = Vec::new();
     let mut refuse = |asked: bool, flag: &'static str| {
@@ -157,38 +157,15 @@ fn role_refused(role: &Role) -> Vec<&'static str> {
         }
     };
     match role {
-        Role::Acceptor {
-            listen: _,
-            tls_cert,
-            tls_key,
-            quic_cert,
-            quic_key,
-            shm,
-        } => {
-            refuse(
-                tls_cert.is_some() || tls_key.is_some(),
-                "--tls-cert/--tls-key",
-            );
-            refuse(
-                quic_cert.is_some() || quic_key.is_some(),
-                "--quic-cert/--quic-key",
-            );
+        Role::Acceptor { shm, .. } => {
             refuse(*shm, "--shm");
         }
         Role::Initiator {
-            tls_ca,
-            tls_connect,
-            quic_ca,
             shm,
             rescout,
             south_partition,
             ..
         } => {
-            refuse(tls_ca.is_some(), "--tls-ca");
-            refuse(tls_connect.cert.is_some(), "--tls-connect-cert");
-            #[cfg(feature = "tls")]
-            refuse(tls_connect.key.is_some(), "--tls-connect-key");
-            refuse(quic_ca.is_some(), "--quic-ca");
             refuse(*shm, "--shm");
             refuse(rescout.is_some(), "--scout with --reconnect");
             refuse(
@@ -288,6 +265,117 @@ impl<'a> DialTransport<'a> {
     }
 }
 
+/// The certificate material the arguments name, as upstream's one `transport/link/tls` block
+/// holds it for every link that speaks TLS, the `quic/` link among them
+/// (`io/zenoh-link-commons/src/quic/utils.rs` @ `let c = config.transport().link().tls();`). It is
+/// the inverse of the `--config` expansion, which hands each key to the flag of each link kind
+/// (`args::expand_stock_zenoh_config`). A dialler verifies the host of the endpoint it dials, as
+/// upstream's `verify_name_on_connect` defaults to, where the tokio run verifies the name
+/// `localhost`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct LinkMaterial<'a> {
+    root_ca_certificate: Option<&'a str>,
+    listen_certificate: Option<&'a str>,
+    listen_private_key: Option<&'a str>,
+    connect_certificate: Option<&'a str>,
+    connect_private_key: Option<&'a str>,
+}
+
+impl<'a> LinkMaterial<'a> {
+    /// What `role` names. A TLS flag and its QUIC twin that name two files are refused: the one
+    /// block holds one of each, so one of them would be dropped.
+    fn of(role: &'a Role) -> io::Result<Self> {
+        match role {
+            Role::Acceptor {
+                tls_cert,
+                tls_key,
+                quic_cert,
+                quic_key,
+                ..
+            } => Ok(LinkMaterial {
+                listen_certificate: one_of(
+                    ("--tls-cert", tls_cert.as_deref()),
+                    ("--quic-cert", quic_cert.as_deref()),
+                )?,
+                listen_private_key: one_of(
+                    ("--tls-key", tls_key.as_deref()),
+                    ("--quic-key", quic_key.as_deref()),
+                )?,
+                ..LinkMaterial::default()
+            }),
+            Role::Initiator {
+                tls_ca,
+                tls_connect,
+                quic_ca,
+                ..
+            } => {
+                #[cfg(feature = "tls")]
+                let connect_private_key = tls_connect.key.as_deref();
+                #[cfg(not(feature = "tls"))]
+                let connect_private_key = None;
+                Ok(LinkMaterial {
+                    root_ca_certificate: one_of(
+                        ("--tls-ca", tls_ca.as_deref()),
+                        ("--quic-ca", quic_ca.as_deref()),
+                    )?,
+                    connect_certificate: tls_connect.cert.as_deref(),
+                    connect_private_key,
+                    ..LinkMaterial::default()
+                })
+            }
+        }
+    }
+
+    /// The members of the configuration that state it; none for material the arguments did not
+    /// name, which keeps upstream's.
+    fn members(&self) -> Vec<(&'static str, String)> {
+        [
+            (
+                "transport/link/tls/root_ca_certificate",
+                self.root_ca_certificate,
+            ),
+            (
+                "transport/link/tls/listen_certificate",
+                self.listen_certificate,
+            ),
+            (
+                "transport/link/tls/listen_private_key",
+                self.listen_private_key,
+            ),
+            (
+                "transport/link/tls/connect_certificate",
+                self.connect_certificate,
+            ),
+            (
+                "transport/link/tls/connect_private_key",
+                self.connect_private_key,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(key, path)| path.map(|path| (key, json_text(path))))
+        .collect()
+    }
+}
+
+/// The file a TLS flag and its QUIC twin name together: either one, or both naming the same file.
+fn one_of<'a>(
+    tls: (&'static str, Option<&'a str>),
+    quic: (&'static str, Option<&'a str>),
+) -> io::Result<Option<&'a str>> {
+    match (tls.1, quic.1) {
+        (Some(a), Some(b)) if a != b => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{} and {} name two files; the cooperative run's configuration holds one \
+                 (transport/link/tls)",
+                tls.0, quic.0
+            ),
+        )),
+        (Some(a), _) => Ok(Some(a)),
+        (None, b) => Ok(b),
+    }
+}
+
 /// `endpoint` as the locator the configuration names: the demo's scheme-less `HOST:PORT` is a
 /// tcp endpoint, as its tokio run reads it; any other is kept.
 fn locator_of(endpoint: &str) -> String {
@@ -321,11 +409,12 @@ pub(crate) fn json_list(texts: &[&str]) -> String {
 
 /// The configuration a session of the run opens with: a peer that listens or a client that dials,
 /// named `zid`, scouting for nobody, with the lease and the batch size of `tuning` where they are
-/// not the build's, the timestamping the arguments stated and what a dialler asks of its
-/// transport.
+/// not the build's, the timestamping the arguments stated, what a dialler asks of its transport
+/// and the certificate material named.
 fn config_of(
     endpoints: Endpoints<'_>,
     dial: Option<DialTransport<'_>>,
+    material: LinkMaterial<'_>,
     zid: &[u8],
     tuning: &TransportTuning,
     timestamping: Option<bool>,
@@ -368,6 +457,7 @@ fn config_of(
     if let Some(dial) = dial {
         members.extend(dial.members());
     }
+    members.extend(material.members());
     let mut config = Config::default();
     for (key, value) in members {
         config.insert_json5(key, &value).map_err(|e| {
@@ -454,6 +544,7 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
     let config = config_of(
         endpoints,
         DialTransport::of(&role),
+        LinkMaterial::of(&role)?,
         &zid,
         &tuning,
         timestamping.stated(),
@@ -1052,6 +1143,7 @@ mod tests {
         let listen = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
             None,
+            LinkMaterial::default(),
             &zid,
             &tuning,
             None,
@@ -1076,8 +1168,15 @@ mod tests {
         }
 
         let connect = ["10.0.0.1:7447".to_owned(), "tcp/10.0.0.2:7447".to_owned()];
-        let dial =
-            config_of(Endpoints::Connect(&connect), None, &zid, &tuning, None).expect("configures");
+        let dial = config_of(
+            Endpoints::Connect(&connect),
+            None,
+            LinkMaterial::default(),
+            &zid,
+            &tuning,
+            None,
+        )
+        .expect("configures");
         assert_eq!(read(&dial, "mode"), r#""client""#);
         assert_eq!(
             read(&dial, "connect/endpoints"),
@@ -1099,6 +1198,7 @@ mod tests {
         let config = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
             None,
+            LinkMaterial::default(),
             &[0x0a],
             &tuning,
             Some(true),
@@ -1139,6 +1239,7 @@ mod tests {
         let Err(refused) = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
             None,
+            LinkMaterial::default(),
             &[0u8; 17],
             &tuning,
             None,
@@ -1201,8 +1302,15 @@ mod tests {
                 compression: true,
             })
         );
-        let config =
-            config_of(Endpoints::Connect(&connect), dial, &zid, &tuning, None).expect("configures");
+        let config = config_of(
+            Endpoints::Connect(&connect),
+            dial,
+            LinkMaterial::default(),
+            &zid,
+            &tuning,
+            None,
+        )
+        .expect("configures");
         assert_eq!(read(&config, "namespace"), r#""site/a""#);
         assert_eq!(read(&config, "transport/unicast/qos/enabled"), "false");
         assert_eq!(read(&config, "transport/unicast/lowlatency"), "true");
@@ -1215,6 +1323,7 @@ mod tests {
         let config = config_of(
             Endpoints::Connect(&connect),
             DialTransport::of(&qos),
+            LinkMaterial::default(),
             &zid,
             &tuning,
             None,
@@ -1243,6 +1352,7 @@ mod tests {
         let config = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
             DialTransport::of(&listener),
+            LinkMaterial::default(),
             &zid,
             &tuning,
             None,
@@ -1268,6 +1378,7 @@ mod tests {
         let Err(refused) = config_of(
             Endpoints::Connect(&connect),
             DialTransport::of(&asked),
+            LinkMaterial::default(),
             &[0x0c],
             &TransportTuning::default(),
             None,
@@ -1275,5 +1386,127 @@ mod tests {
             panic!("a wildcard namespace is refused");
         };
         assert!(refused.to_string().contains("namespace"), "{refused}");
+    }
+
+    fn listener(tls: (Option<&str>, Option<&str>), quic: (Option<&str>, Option<&str>)) -> Role {
+        Role::Acceptor {
+            listen: "tls/127.0.0.1:7447".to_owned(),
+            tls_cert: tls.0.map(str::to_owned),
+            tls_key: tls.1.map(str::to_owned),
+            quic_cert: quic.0.map(str::to_owned),
+            quic_key: quic.1.map(str::to_owned),
+            shm: false,
+        }
+    }
+
+    /// A listener's certificate and key, named by its TLS flags or by its QUIC ones, are the
+    /// block's listener half, and no flag of the material is refused any more. Turned red by a
+    /// QUIC flag dropped, by a key written as the certificate, or by a material flag left in
+    /// `role_refused`.
+    #[test]
+    fn a_listeners_material_is_the_blocks_listener_half() {
+        let tls = listener((Some("c.pem"), Some("k.pem")), (None, None));
+        assert!(role_refused(&tls).is_empty());
+        let material = LinkMaterial::of(&tls).expect("one of each");
+        assert_eq!(material.listen_certificate, Some("c.pem"));
+        assert_eq!(material.listen_private_key, Some("k.pem"));
+        assert_eq!(material.root_ca_certificate, None);
+        assert_eq!(material.connect_certificate, None);
+
+        let quic = listener((None, None), (Some("qc.pem"), Some("qk.pem")));
+        let material = LinkMaterial::of(&quic).expect("one of each");
+        assert_eq!(material.listen_certificate, Some("qc.pem"));
+        assert_eq!(material.listen_private_key, Some("qk.pem"));
+
+        let same = listener((Some("c.pem"), None), (Some("c.pem"), None));
+        assert_eq!(
+            LinkMaterial::of(&same)
+                .expect("one file")
+                .listen_certificate,
+            Some("c.pem")
+        );
+    }
+
+    /// A TLS flag and its QUIC twin that name two files are refused by both names, since the
+    /// one block would hold one of them. Turned red by either file taken silently.
+    #[test]
+    fn two_files_for_one_key_of_the_block_are_refused() {
+        let two = listener((Some("a.pem"), None), (Some("b.pem"), None));
+        let refused = LinkMaterial::of(&two).expect_err("two certificates");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
+        let text = refused.to_string();
+        assert!(
+            text.contains("--tls-cert") && text.contains("--quic-cert"),
+            "{text}"
+        );
+
+        let mut dial = dialler(None, false, false, false);
+        if let Role::Initiator {
+            tls_ca, quic_ca, ..
+        } = &mut dial
+        {
+            *tls_ca = Some("a.pem".to_owned());
+            *quic_ca = Some("b.pem".to_owned());
+        }
+        let text = LinkMaterial::of(&dial).expect_err("two roots").to_string();
+        assert!(
+            text.contains("--tls-ca") && text.contains("--quic-ca"),
+            "{text}"
+        );
+    }
+
+    /// A dialler's root and its own certificate reach the block under upstream's keys, and a
+    /// material nobody named keeps upstream's. Turned red by a member written under another key,
+    /// or by an unnamed one written at all.
+    #[test]
+    fn a_diallers_material_reaches_the_block() {
+        let mut dial = dialler(None, false, false, false);
+        if let Role::Initiator {
+            quic_ca,
+            tls_connect,
+            ..
+        } = &mut dial
+        {
+            *quic_ca = Some("root.pem".to_owned());
+            tls_connect.cert = Some("me.pem".to_owned());
+            #[cfg(feature = "tls")]
+            {
+                tls_connect.key = Some("me.key".to_owned());
+            }
+        }
+        assert!(role_refused(&dial).is_empty());
+        let material = LinkMaterial::of(&dial).expect("one of each");
+        assert_eq!(material.root_ca_certificate, Some("root.pem"));
+        assert_eq!(material.connect_certificate, Some("me.pem"));
+        #[cfg(feature = "tls")]
+        assert_eq!(material.connect_private_key, Some("me.key"));
+        #[cfg(not(feature = "tls"))]
+        assert_eq!(material.connect_private_key, None);
+
+        let connect = ["tls/127.0.0.1:7447".to_owned()];
+        let config = config_of(
+            Endpoints::Connect(&connect),
+            None,
+            material,
+            &[0x0d],
+            &TransportTuning::default(),
+            None,
+        )
+        .expect("configures");
+        assert_eq!(
+            read(&config, "transport/link/tls/root_ca_certificate"),
+            r#""root.pem""#
+        );
+        assert_eq!(
+            read(&config, "transport/link/tls/connect_certificate"),
+            r#""me.pem""#
+        );
+        let default = Config::default();
+        for key in [
+            "transport/link/tls/listen_certificate",
+            "transport/link/tls/listen_private_key",
+        ] {
+            assert_eq!(read(&config, key), read(&default, key), "{key}");
+        }
     }
 }
