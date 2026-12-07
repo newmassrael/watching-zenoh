@@ -470,6 +470,15 @@
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa -default" = ""
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa os-host" = ""
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa peer" = ""
+
+# One transport to a node on the cooperative engine under the session's `link-admission`: a peer
+# that dials two ports of one listener holds one transport over one link to it, the second link
+# refused in its handshake as zenoh-c's session refuses it (`tests::one_transport::`, 1).
+# MEASURED: 1 passed, 1.6 s.
+"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326" = "wz-capi-c|hook|session::coop_engine::tests::one_transport::|"
+"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326 -default" = ""
+"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326 link-admission" = ""
+"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326 os-host" = ""
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b" = "wz-capi-c|hook|session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open|"
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b -default" = ""
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b config-verdict" = ""
