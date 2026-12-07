@@ -70,9 +70,9 @@ use crate::startup_phase::{DialPhase, ListenPhase, PhasePolicy};
 use crate::zenoh_config::{
     admit_connect_list, config_key_disposition, config_key_in_build, default_listen_endpoint,
     honoured_config_keys_in_build, honours_config_key, ConfigIngestError, ConfigKeyDisposition,
-    LinkSocketBuffers, ShmInitMode, ZenohConfigIngest, ZenohNodeConfig, HONOURED_CONFIG_KEYS,
-    HONOURED_KEY_PROBES, UNHONOURED_READER_GAP, UNHONOURED_UPSTREAM_CONFIG_KEYS,
-    UPSTREAM_INERT_CONFIG_KEYS, WZ_EXTENSION_CONFIG_KEYS,
+    ShmInitMode, ZenohConfigIngest, ZenohNodeConfig, HONOURED_CONFIG_KEYS, HONOURED_KEY_PROBES,
+    UNHONOURED_READER_GAP, UNHONOURED_UPSTREAM_CONFIG_KEYS, UPSTREAM_INERT_CONFIG_KEYS,
+    WZ_EXTENSION_CONFIG_KEYS,
 };
 
 /// What the engine that opens a plan carries of the capabilities a document can ask for. A
@@ -126,10 +126,6 @@ pub struct EngineCarries {
     /// The shared-memory transport, whose subsystem the engine's open makes when a session asks
     /// for it (`transport/shared_memory/mode`, [`session_key_state`]).
     pub shared_memory: bool,
-    /// The socket buffers the document states for every `tcp/` and `tls/` link
-    /// (`transport/link/tcp/so_rcvbuf` and its three siblings). Without them the keys are
-    /// [`KeyState::Unmapped`] ([`engine_key_state`]).
-    pub link_socket_buffers: bool,
     /// The close of a `tls/` or `quic/` link when its peer's chain expires
     /// (`transport/link/tls/close_link_on_expiration`). Without it the key is
     /// [`KeyState::Unmapped`].
@@ -169,7 +165,6 @@ impl EngineCarries {
         auth_pubkey: false,
         interceptors: false,
         shared_memory: false,
-        link_socket_buffers: false,
         link_expiry: false,
         unixpipe_mode: false,
         interest_timeout: false,
@@ -193,7 +188,6 @@ impl EngineCarries {
         auth_pubkey: true,
         interceptors: true,
         shared_memory: true,
-        link_socket_buffers: true,
         link_expiry: true,
         unixpipe_mode: true,
         interest_timeout: true,
@@ -298,10 +292,6 @@ pub struct SessionReach {
 /// shape, as there is none upstream when scouting is off.
 pub fn engine_key_state<E: EngineBuild>(path: &str) -> Option<KeyState> {
     let carried = match path {
-        "transport/link/tcp/so_rcvbuf"
-        | "transport/link/tcp/so_sndbuf"
-        | "transport/link/tls/so_rcvbuf"
-        | "transport/link/tls/so_sndbuf" => E::CARRIES.link_socket_buffers,
         "transport/link/tls/close_link_on_expiration" => E::CARRIES.link_expiry,
         "transport/link/unixpipe/file_access_mask" => E::CARRIES.unixpipe_mode,
         "routing/interests/timeout" => E::CARRIES.interest_timeout,
@@ -1405,13 +1395,6 @@ pub struct OpenPlan {
     /// `None` when the document states none, which leaves the engine's own mode; a build without
     /// the link refuses the key (`OpenRefusal::LinkNotInBuild`).
     pub unixpipe_file_mask: Option<u32>,
-    /// The kernel buffers of every `tcp/` and every `tls/` link's socket:
-    /// `transport/link/{tcp,tls}/{so_rcvbuf,so_sndbuf}`, which upstream renders into the
-    /// configuration of every endpoint of the kind (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @
-    /// `ps.push((TCP_SO_RCV_BUF, &rx_buffer_size));`). A size the document does not state is
-    /// `None`, the kernel's own; an engine that cannot give them refuses the keys
-    /// ([`EngineCarries::link_socket_buffers`]).
-    pub link_socket_buffers: LinkSocketBuffers,
     /// The transmit-queue keys the document states away from upstream's defaults, laid over the
     /// ABI's transmit model when the plan becomes the open's arguments.
     pub tx_queue: StatedTxQueue,
@@ -1786,9 +1769,6 @@ impl OpenPlan {
         let unixpipe_file_mask = node
             .as_ref()
             .and_then(|node| node.unixpipe_file_access_mask);
-        let link_socket_buffers = node
-            .as_ref()
-            .map_or_else(LinkSocketBuffers::default, |node| node.link_socket_buffers);
         let tx_queue = node
             .as_ref()
             .map_or_else(StatedTxQueue::default, StatedTxQueue::of);
@@ -2064,7 +2044,6 @@ impl OpenPlan {
             accept,
             link_rx,
             unixpipe_file_mask,
-            link_socket_buffers,
             tx_queue,
             offer,
             max_links,
@@ -2708,11 +2687,11 @@ mod tests {
     #[test]
     fn a_key_the_engine_drops_is_answered_as_dropped() {
         use ConfigKeyDisposition as D;
-        const BUFFER: &str = "transport/link/tcp/so_rcvbuf";
+        const DROPPED: &str = "routing/interests/timeout";
         const LEASE: &str = "transport/link/tx/lease";
         const SCOUT_WAIT: &str = "scouting/timeout";
         let reach = SessionReach::default();
-        for key in [BUFFER, LEASE, SCOUT_WAIT] {
+        for key in [DROPPED, LEASE, SCOUT_WAIT] {
             assert_eq!(config_key_disposition(key), D::Honoured, "CONTROL: {key}");
             assert_eq!(
                 config_key_disposition_of::<Everything>(key, reach),
@@ -2721,7 +2700,7 @@ mod tests {
             );
         }
         assert_eq!(
-            config_key_disposition_of::<Nothing>(BUFFER, reach),
+            config_key_disposition_of::<Nothing>(DROPPED, reach),
             D::DeclaredUnhonoured
         );
         assert_eq!(
@@ -2751,64 +2730,29 @@ mod tests {
         );
         let nothing: Vec<_> = honoured_config_keys_of::<Nothing>().collect();
         assert!(nothing.contains(&LEASE), "CONTROL");
-        assert!(!nothing.contains(&BUFFER));
+        assert!(!nothing.contains(&DROPPED));
         assert!(!nothing.contains(&SCOUT_WAIT));
     }
 
-    /// A key of a link kind's configuration is acted on by an engine that carries the kind's
-    /// capability and by no other: it is `Mapped` for the engine that does (the CONTROL), and for
-    /// one that does not it is `Unmapped` and among the plan's ignored keys, so an open that
-    /// refuses what it does not act on refuses it. Turned red by `engine_key_state` answering for a
-    /// key whatever the engine, or by `resolve` leaving such a key out of `ignored`.
+    /// A key of a link kind's configuration is left to the reader for an engine that carries the
+    /// kind's capability (the CONTROL) and `Unmapped` for one that does not, and a key no
+    /// capability decides is left to the reader for either; that such a key is among the plan's
+    /// ignored keys is `the_close_at_expiry_is_stated_to_the_links_of_an_engine_that_carries_it`'s.
+    /// Turned red by `engine_key_state` answering for a link key whatever the engine.
     #[test]
     fn a_link_kinds_key_is_acted_on_only_by_an_engine_that_carries_it() {
-        const BUFFER: &str = "transport/link/tcp/so_rcvbuf";
-        let reach = SessionReach::default();
-        assert_eq!(engine_key_state::<Everything>(BUFFER), None, "CONTROL");
-        assert_eq!(
-            key_state::<Everything>(BUFFER, reach),
-            Some(KeyState::Mapped)
-        );
         for key in [
-            BUFFER,
-            "transport/link/tcp/so_sndbuf",
-            "transport/link/tls/so_rcvbuf",
-            "transport/link/tls/so_sndbuf",
             "transport/link/tls/close_link_on_expiration",
             "transport/link/unixpipe/file_access_mask",
         ] {
-            assert_eq!(engine_key_state::<Everything>(key), None, "{key}");
+            assert_eq!(engine_key_state::<Everything>(key), None, "CONTROL: {key}");
             assert_eq!(
                 engine_key_state::<Nothing>(key),
                 Some(KeyState::Unmapped),
                 "{key}"
             );
         }
-        assert_eq!(
-            key_state::<Nothing>(BUFFER, reach),
-            Some(KeyState::Unmapped)
-        );
         assert_eq!(engine_key_state::<Nothing>("connect/timeout_ms"), None);
-        let ignored = |document: &str| {
-            plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], document)
-                .expect("a plan")
-                .ignored
-        };
-        let stated =
-            format!("{{ {OFF}, transport: {{ link: {{ tcp: {{ so_rcvbuf: 4096 }} }} }} }}");
-        assert!(ignored(&format!("{{ {OFF} }}")).is_empty(), "CONTROL");
-        assert_eq!(ignored(&stated), vec![BUFFER.to_owned()]);
-        let everything = OpenPlan::resolve::<Everything>(
-            WhatAmI::Client,
-            StatedEndpoints {
-                connect: vec![DIAL.to_owned()],
-                listen: Vec::new(),
-            },
-            Some(stated.as_str()),
-            Original::ZenohC,
-        )
-        .expect("a plan");
-        assert!(everything.ignored.is_empty(), "{:?}", everything.ignored);
     }
 
     /// A routing key whose capability the engine does not carry is `Unmapped` for it and among
@@ -2889,47 +2833,6 @@ mod tests {
         )
         .expect("a plan");
         assert!(plan.ignored.is_empty(), "{:?}", plan.ignored);
-    }
-
-    /// The plan carries the socket buffers a document states for its `tcp/` and `tls/` links,
-    /// each kind its own, and none when the document states none (the CONTROL). Turned red by
-    /// `resolve` leaving them out or crossing the two kinds.
-    #[test]
-    fn the_plan_carries_the_documents_link_socket_buffers() {
-        let plan = |document: &str| {
-            plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], document).expect("a plan")
-        };
-        let unstated = plan(&format!("{{ {OFF} }}"));
-        assert_eq!(
-            unstated.link_socket_buffers,
-            LinkSocketBuffers::default(),
-            "CONTROL"
-        );
-        let tcp = plan(&format!(
-            "{{ {OFF}, transport: {{ link: {{ tcp: {{ so_rcvbuf: 4096, so_sndbuf: 8192 }} }} }} }}"
-        ));
-        assert_eq!(
-            tcp.link_socket_buffers,
-            LinkSocketBuffers {
-                tcp_so_rcvbuf: Some(4096),
-                tcp_so_sndbuf: Some(8192),
-                ..LinkSocketBuffers::default()
-            }
-        );
-        // A build without the `tls/` link refuses its keys, so only a build with it plans them.
-        #[cfg(feature = "transport-link-tls")]
-        {
-            let tls = plan(&format!(
-                "{{ {OFF}, transport: {{ link: {{ tls: {{ so_rcvbuf: 16384 }} }} }} }}"
-            ));
-            assert_eq!(
-                tls.link_socket_buffers,
-                LinkSocketBuffers {
-                    tls_so_rcvbuf: Some(16384),
-                    ..LinkSocketBuffers::default()
-                }
-            );
-        }
     }
 
     /// The plan carries the node's `timestamping/drop_future_timestamp` and the

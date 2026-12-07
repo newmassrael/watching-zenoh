@@ -129,7 +129,7 @@ fn open_in(memory: &'static dyn ArenaMemory) -> Result<EngineHold<Engine>, OpenE
         Engine::open_region(rows, HeldPlaces::NONE).expect("the engine's places lay out"),
     ));
     Engine::open_made_in(
-        wz_runtime_posix::links::PosixLinks::new(LOOPBACK, PosixTcpDial::DEFAULT)
+        wz_runtime_posix::links::PosixLinks::new(LOOPBACK, PosixTcpDial)
             .counted_by::<wz_capi_coop::LinkCount>()
             .waited_by_owner()
             .closed(),

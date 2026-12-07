@@ -73,10 +73,6 @@ impl EngineBuild for CoopBuild {
         // The mode of the FIFOs of the `unixpipe/` links an ABI lays over its sockets
         // (`host_unixpipe::with_unixpipe`, `with_file_mask`).
         unixpipe_mode: cfg!(feature = "unixpipe-host"),
-        // The socket buffers the plan reads (`OpenPlan::link_socket_buffers`) are given to every
-        // socket an ABI's `tcp/` dial and the dial under its `tls/` channel open, each kind its
-        // own (`wz_runtime_posix::stream::PosixTcpDial::with_buffers`).
-        link_socket_buffers: true,
         // A group the document compresses (`transport/multicast/compression/enabled`) has its
         // profile say so (`GroupProfile::compression`), and the session wraps each of its batches
         // in the lz4 batch codec the unicast links use, the JOIN and the Close among them.
@@ -618,13 +614,12 @@ impl EndpointsPhase {
 }
 
 /// The texts of `endpoints` the engine is handed, each as [`crate::endpoint_tails::engine_text`]
-/// cuts it: the open read the rest.
-fn engine_texts(mut endpoints: Vec<String>) -> Vec<String> {
-    for endpoint in &mut endpoints {
-        let kept = crate::endpoint_tails::engine_text(endpoint).len();
-        endpoint.truncate(kept);
-    }
+/// makes it: the open read the rest.
+fn engine_texts(endpoints: Vec<String>) -> Vec<String> {
     endpoints
+        .iter()
+        .map(|endpoint| crate::endpoint_tails::engine_text(endpoint).into_owned())
+        .collect()
 }
 
 /// `duration` in whole milliseconds, held to `u64::MAX`.
@@ -916,10 +911,11 @@ mod tests {
     }
 
     /// An IP endpoint's `#` config is read by the open and the engine is handed the text before
-    /// it, the keys the engine acts on taken; the CONTROL is the same endpoint without a config.
-    /// A key upstream's link acts on and this engine's links do not refuses the open by its name,
-    /// whichever endpoint states it. Turned red by the config handed to the engine, whose reader
-    /// refuses it, or a key the links would drop let through.
+    /// it with the stream buffers its own reader reads, the keys the open acts on taken; the
+    /// CONTROL is the same endpoint without a config. A key upstream's link acts on and this
+    /// engine's links do not refuses the open by its name, whichever endpoint states it. Turned red
+    /// by a key the open reads handed to the engine, whose reader refuses it, a buffer kept from
+    /// it, or a key the links would drop let through.
     #[test]
     fn an_endpoints_config_is_read_by_the_open_and_a_key_its_links_drop_refuses_it() {
         let client = r#"{ mode: "client" }"#;
@@ -930,7 +926,10 @@ mod tests {
             Some("client"),
             &["tcp/127.0.0.1:7447#so_rcvbuf=65536;retry_period_init_ms=250"],
         );
-        assert_eq!(tailed.config.endpoints, ["tcp/127.0.0.1:7447"]);
+        assert_eq!(
+            tailed.config.endpoints,
+            ["tcp/127.0.0.1:7447#so_rcvbuf=65536"]
+        );
         let refused = |connect: &[&str]| {
             let plan = plan(client, Some("client"), connect).expect("a document this engine reads");
             PlannedOpen::of(plan, choices()).err()
@@ -946,9 +945,9 @@ mod tests {
     }
 
     /// A listen endpoint's `#` config is read as a dialled one's: the engine listens on the text
-    /// before it (the CONTROL is a config of keys the engine acts on), and a key its links drop
-    /// refuses the open. Turned red by the config handed to the engine, or a listen endpoint's
-    /// keys left unread.
+    /// before it with the buffers its reader reads (the CONTROL is a config of keys the engine acts
+    /// on), and a key its links drop refuses the open. Turned red by a key the open reads handed to
+    /// the engine, or a listen endpoint's keys left unread.
     #[cfg(feature = "listen")]
     #[test]
     fn a_listen_endpoints_config_is_read_as_a_dialled_ones() {
@@ -966,8 +965,8 @@ mod tests {
             PlannedOpen::of(plan, choices()).map(|open| open.config.listen)
         };
         assert_eq!(
-            listened("tcp/127.0.0.1:0#so_sndbuf=4096"),
-            Ok(vec![String::from("tcp/127.0.0.1:0")]),
+            listened("tcp/127.0.0.1:0#so_sndbuf=4096;retry_period_init_ms=250"),
+            Ok(vec![String::from("tcp/127.0.0.1:0#so_sndbuf=4096")]),
             "CONTROL"
         );
         assert_eq!(
