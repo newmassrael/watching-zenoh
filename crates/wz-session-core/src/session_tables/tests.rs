@@ -303,13 +303,13 @@ impl PeerDeclarations for Peers {
         }
     }
 
-    fn declares_aggregated(&self, plane: Plane, key: &str) -> bool {
-        match self.aggregated.get() {
-            Some(answer) => {
+    fn declares_asked(&self, plane: Plane, key: &str, aggregate: bool) -> bool {
+        match (aggregate, self.aggregated.get()) {
+            (true, Some(answer)) => {
                 self.asked.set(self.asked.get() + 1);
                 answer
             }
-            None => self.declares(plane, key),
+            _ => self.declares(plane, key),
         }
     }
 
@@ -11342,7 +11342,7 @@ fn an_aggregate_filter_holds_the_shared_interest_and_counts_none_of_the_sessions
 }
 
 /// A write filter whose Interest asked its peers for an aggregated answer is read by their answer
-/// for such a filter (`PeerDeclarations::declares_aggregated`), and one that asked for answers one
+/// for such a filter (`PeerDeclarations::declares_asked`), and one that asked for answers one
 /// by one, or asked nothing, by their answer for any filter. The CONTROL is the filter on the same
 /// key that asked for answers one by one, which the peers' declaration opens throughout. Turned red
 /// by a verdict that reads every filter alike (`SessionTables::write_filter_row_open`).

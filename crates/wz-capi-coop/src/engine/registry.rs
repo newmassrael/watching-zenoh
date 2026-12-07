@@ -1275,7 +1275,7 @@ pub(super) struct Peers<'a> {
     includes: bool,
     /// How a write filter that asked for an aggregated answer counts a peer's declaration
     /// ([`Self::aggregating`]): held in no byte where the build fixes the policy, whose one value
-    /// then decides [`PeerDeclarations::declares_aggregated`] when the build is compiled.
+    /// then decides [`PeerDeclarations::declares_asked`] when the build is compiled.
     aggregate: Bound<AggregateFilterMatch, { <AggregateFilterMatch as PolicyValue>::HELD }>,
     /// Where the tests count each search.
     #[cfg(test)]
@@ -1394,10 +1394,10 @@ impl PeerDeclarations for Peers<'_> {
         false
     }
 
-    fn declares_aggregated(&self, plane: Plane, key: &str) -> bool {
-        let rule = match self.aggregate.get() {
-            AggregateFilterMatch::Equals => KeyRule::Equals,
-            AggregateFilterMatch::Intersects => KeyRule::Meets,
+    fn declares_asked(&self, plane: Plane, key: &str, aggregate: bool) -> bool {
+        let rule = match (aggregate, self.aggregate.get()) {
+            (true, AggregateFilterMatch::Equals) => KeyRule::Equals,
+            _ => KeyRule::Meets,
         };
         self.declares_by(plane, key, rule)
     }

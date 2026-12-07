@@ -1045,7 +1045,7 @@ fn a_put_no_face_decides_is_answered_by_its_filter_under_one_take() {
 /// on a wider key, then one on the filter's key. The CONTROL is the filter on the same key that
 /// asks nothing, which the wider key opens under either value, so the closed filter is read after
 /// the declaration arrived. Turned red by a verdict that reads every filter by intersection
-/// (`Peers::declares_aggregated`), or a session whose filters do not read its policy
+/// (`Peers::declares_asked`), or a session whose filters do not read its policy
 /// (`Core::peers`).
 #[test]
 fn an_aggregated_filter_is_opened_by_a_declaration_on_its_own_key_alone_under_equals() {
