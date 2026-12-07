@@ -1865,6 +1865,9 @@ def validate_switches(data: dict) -> list[str]:
 # are listed widest first, and a limit held at several scopes lists them in this order.
 SCOPES = ("runtime", "session", "link", "entity", "message")
 BINDINGS = ("build", "open", "live")
+# The binding of a policy only the build decides: no profile or document states it, and nothing
+# after the build selects it, so its domain is the build's value alone unless the build widens it.
+BUILD_BINDING = "build"
 MUTABILITIES = ("fixed", "quiescent", "hot")
 WIRES = ("none", "timing", "visible", "negotiated")
 LIMIT_STORAGES = ("capacity", "quota", "both")
@@ -2847,7 +2850,9 @@ def policy_domain(pol: dict, env: dict[str, str], no_os: bool = False,
     order: one whose `WZ_POLICY_<NAME>_ALLOWS_<VALUE>` is `on` is allowed and `off` leaves it out.
     One it does not state is allowed, except where `policy_defaults_only` holds (a target with no
     operating system, `no_os`, a build where nothing selects a policy, `not selects`, or
-    `WZ_POLICY_DOMAINS=defaults`): then only the default is. A policy that turns on what a
+    `WZ_POLICY_DOMAINS=defaults`): then only the default is. A policy only the build decides
+    (`binding = "build"`) is one nothing selects after the build in any build, so its unstated
+    allowances keep its default alone unless `WZ_POLICY_DOMAINS=full`. A policy that turns on what a
     capability carries (`capability`) allows its first value, upstream's, alone in a build that
     does not carry it (`not carried`), and an allowance `on` of another value is refused, as
     `Domain::from_stated_carried` refuses it. The own value of each original of `originals`
@@ -2857,7 +2862,7 @@ def policy_domain(pol: dict, env: dict[str, str], no_os: bool = False,
     build's default (its `WZ_POLICY_<NAME>`, else upstream's) must be one of them; a domain
     without it is refused here, as the generated module's constant refuses it in the build."""
     default = env.get(pol["kconfig"], pol["default"])
-    defaults_only = policy_defaults_only(env, no_os, selects)
+    defaults_only = policy_defaults_only(env, no_os, selects and pol.get("binding") != BUILD_BINDING)
     allowed: list[str] = []
     for value in policy_values(pol):
         name = policy_allows_symbol(pol, value)
@@ -5575,23 +5580,31 @@ def policy_domain_kconfig(pol: dict, carrier: str | None = None) -> list[str]:
     policy's chosen default, so the default is always allowed: the strict merge refuses an
     assignment the symbol does not take, as it refuses any other. Of a policy that turns on what a
     capability carries, every value but upstream's `depends on` the capability's symbol
-    (`carrier`): a build without the code allows upstream's value alone."""
+    (`carrier`): a build without the code allows upstream's value alone. Of a policy only the build
+    decides (`BUILD_BINDING`), each allowance defaults to whether its value is the chosen one, as
+    `policy_domain` keeps that policy's default alone: nothing after the build selects another."""
     out: list[str] = []
     upstream = policy_values(pol)[0]
+    build_only = pol.get("binding") == BUILD_BINDING
     for value in policy_values(pol):
         if pol["kind"] == "bool":
-            other = pol["kconfig"] if value == "off" else f"!{pol['kconfig']}"
+            chosen = f"!{pol['kconfig']}" if value == "off" else pol["kconfig"]
         else:
-            other = f"!{pol['kconfig']}_{snake(value).upper()}"
+            chosen = f"{pol['kconfig']}_{snake(value).upper()}"
+        other = chosen[1:] if chosen.startswith("!") else f"!{chosen}"
         depends = [f"\tdepends on {carrier}"] if carrier is not None and value != upstream else []
+        if build_only:
+            default = f"\tdefault y if {chosen}"
+            told = [f"\t  Whether `{value}` is allowed beside the chosen value. Nothing after the build",
+                    "\t  selects this policy, so only the chosen value is allowed unless this is set here."]
+        else:
+            default = "\tdefault y"
+            told = [f"\t  Whether `{value}` stays selectable after the build; the chosen default always does.",
+                    "\t  A target with no operating system, or a build where nothing selects a policy after it,",
+                    "\t  keeps only the default unless this is set here."]
         out += [f"config {policy_allows_symbol(pol, value)}",
                 f'\tbool "{pol["id"]} allows {value}" if {other}',
-                "\tdefault y"] + depends + [
-                "\thelp",
-                f"\t  Whether `{value}` stays selectable after the build; the chosen default always does.",
-                "\t  A target with no operating system, or a build where nothing selects a policy after it,",
-                "\t  keeps only the default unless this is set here.",
-                ""]
+                default] + depends + ["\thelp"] + told + [""]
     return out
 
 
@@ -5719,7 +5732,9 @@ def emit_rust_policies(decl: dict) -> str:
             "//! is one value.",
         ]
     out.append("")
-    helpers = ((["policy_bool"] if bools else []) + (["policy_choice"] if choices else [])
+    build_only = any(p["binding"] == BUILD_BINDING for p in pols)
+    helpers = ((["build_policy_defaults_only"] if build_only else [])
+               + (["policy_bool"] if bools else []) + (["policy_choice"] if choices else [])
                + (["policy_defaults_only"] if pols else []))
     if len(helpers) == 1:
         out += [f"use super::{helpers[0]};", ""]
@@ -5757,6 +5772,12 @@ def emit_rust_policies(decl: dict) -> str:
                 "    None => false,",
                 "};",
                 ""]
+        if build_only:
+            out += ["/// [`DEFAULTS_ONLY`] of a policy only the build decides, which nothing after the build",
+                    f"/// selects: the build default alone, unless `{POLICY_DOMAINS_ENV}` states `full`.",
+                    "const BUILD_DEFAULTS_ONLY: bool = "
+                    f'build_policy_defaults_only(option_env!("{POLICY_DOMAINS_ENV}"));',
+                    ""]
         out += rust_refusal("STATED_DOMAINS.is_some()",
                             f"{POLICY_DOMAINS_ENV} is neither `full` nor `defaults`") + [""]
     for pol in choices:
@@ -6311,12 +6332,13 @@ def policy_value_rust(pol: dict) -> list[str]:
     out += rust_policy_names(pol["id"], values)
     carrier = carrier_feature(pol)
     constructor = "from_stated" if carrier is None else "from_stated_carried"
+    defaults_only = "BUILD_DEFAULTS_ONLY" if pol["binding"] == BUILD_BINDING else "DEFAULTS_ONLY"
     out += [f"    const DOMAIN: Domain<Self> = Domain::{constructor}(", "        &["]
     for value in values:
         out += rust_domain_entry(rust_word(policy_allows_symbol(pol, value)))
     out += ["        ],",
             f"        {default_index},",
-            "        DEFAULTS_ONLY,"]
+            f"        {defaults_only},"]
     if carrier is not None:
         out.append(f"        cfg!(feature = {rust_word(carrier)}),")
     out.append("    )")
@@ -6348,7 +6370,7 @@ def policy_value_rust(pol: dict) -> list[str]:
             out += rust_domain_entry(rust_word(policy_allows_symbol(pol, value)))
         out += ["        ],",
                 f"        {default_index},",
-                "        DEFAULTS_ONLY,",
+                f"        {defaults_only},",
                 "    );",
                 "}",
                 ""]
@@ -7245,8 +7267,12 @@ def policy_env(decl: dict, kconf, carries: Callable[[dict], bool],
                 allows[symbol] = "off"
             elif v != value and kconf.syms[symbol].user_value == 2:
                 allows[symbol] = "on"
+        # What the build runs unstated is asked only of upstream's value: another is stated whatever
+        # it would be, and its allowances may leave upstream's out, where a build that stated no
+        # value would be refused.
+        unstated_value = unstated(pol, allows) if value == pol["default"] else value
         try:
-            stated = policy_env_value(pol, value, unstated(pol, allows))
+            stated = policy_env_value(pol, value, unstated_value)
         except ValueError as exc:
             raise PresetError(str(exc)) from exc
         env = {} if stated is None else {pol["kconfig"]: stated}
@@ -7526,7 +7552,8 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
         decl, abi, features,
         {lim["id"]: int(env.get(lim["kconfig"], zenoh.get(lim["id"], lim["default"])))
          for lim in decl["limits"]},
-        {pol["id"]: env.get(pol["kconfig"], unstated_policy_value(pol, abi, features, env))
+        {pol["id"]: (env[pol["kconfig"]] if pol["kconfig"] in env
+                     else unstated_policy_value(pol, abi, features, env))
          for pol in decl["policies"]},
         derived_from)
 
@@ -10055,6 +10082,37 @@ Close early.
                                     "WZ_POLICY_EAGER_FLUSH_ALLOWS_ON": "off"})
            and policy_domain(weager, {"WZ_POLICY_EAGER_FLUSH": "on",
                                       "WZ_POLICY_EAGER_FLUSH_ALLOWS_OFF": "off"}) == ["on"])
+    # A policy only the build decides: nothing after the build selects it, in any build.
+    bmode = dict(wmode, binding=BUILD_BINDING)
+    expect("a policy only the build decides keeps its default alone unless the build widens it",
+           policy_domain(bmode, {}) == ["os-default"]
+           and policy_domain(bmode, {"WZ_POLICY_WIRE_MODE": "off"}) == ["off"]
+           and policy_domain(bmode, {"WZ_POLICY_WIRE_MODE_ALLOWS_OFF": "on"}) == ["os-default", "off"]
+           and policy_domain(bmode, {POLICY_DOMAINS_ENV: "full"}) == ["os-default", "on", "off"]
+           and policy_domain(dict(bmode, **{ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off"}}), {},
+                             originals=("zenoh-pico",)) == ["os-default", "off"]
+           and policy_domain(wmode, {}) == ["os-default", "on", "off"])
+    kbuild = "\n".join(policy_domain_kconfig(bmode) + policy_domain_kconfig(
+        dict(weager, binding=BUILD_BINDING)))
+    expect("a policy only the build decides allows only its chosen value unless one is set",
+           "config WZ_POLICY_WIRE_MODE_ALLOWS_ON\n\tbool \"wire-mode allows on\" if "
+           "!WZ_POLICY_WIRE_MODE_ON\n\tdefault y if WZ_POLICY_WIRE_MODE_ON\n" in kbuild
+           and "config WZ_POLICY_EAGER_FLUSH_ALLOWS_OFF\n\tbool \"eager-flush allows off\" if "
+               "WZ_POLICY_EAGER_FLUSH\n\tdefault y if !WZ_POLICY_EAGER_FLUSH\n" in kbuild
+           and "config WZ_POLICY_EAGER_FLUSH_ALLOWS_ON\n\tbool \"eager-flush allows on\" if "
+               "!WZ_POLICY_EAGER_FLUSH\n\tdefault y if WZ_POLICY_EAGER_FLUSH\n" in kbuild
+           and kbuild.count("only the chosen value is allowed unless this is set here.") == 5
+           and "\tdefault y\n" not in kbuild)
+    rbuild = emit_rust_policies(
+        {**pdecl, "policies": [bmode if q["id"] == "wire-mode" else q for q in pdecl["policies"]]})
+    expect("a policy only the build decides reads the build's rule of its unstated allowances",
+           "use super::{build_policy_defaults_only, policy_bool, policy_choice, policy_defaults_only};"
+           in rbuild
+           and 'const BUILD_DEFAULTS_ONLY: bool = build_policy_defaults_only(option_env!("'
+               f'{POLICY_DOMAINS_ENV}"));\n' in rbuild
+           and rbuild.count("        BUILD_DEFAULTS_ONLY,\n") == 1
+           and "BUILD_DEFAULTS_ONLY" not in rpolicies
+           and "build_policy_defaults_only" not in rpolicies)
     expect("an allowance that is neither on nor off is refused",
            _refuses_domain(weager, {"WZ_POLICY_EAGER_FLUSH_ALLOWS_ON": "y"}))
     expect("a target with no operating system keeps the default alone where nothing is stated",
@@ -10094,6 +10152,9 @@ Close early.
            'cfg!(target_os = "none")' in policy_rs
            and f'cfg!(feature = "{POLICY_SELECTION_FEATURE}")' in policy_rs
            and "    no_os || !selects\n" in policy_rs)
+    expect("the build keeps a policy only it decides at its default unless `full` is stated",
+           "pub const fn build_policy_defaults_only(stated: Option<&str>) -> bool {\n" in policy_rs
+           and '        Some(text) => !same(text, "full"),\n        None => true,\n' in policy_rs)
     expect("the generated rule and the Kconfig help name the build that selects nothing",
            f"(no `{POLICY_SELECTION_FEATURE}`)" in rpolicies
            and "or a build where nothing selects a policy after it," in kpolicies)
@@ -11549,6 +11610,15 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    and decl["caps"][SECURE_LINK_CAPABILITY].get("provided_by")
                    and "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED=on"
                    in resolved_build(decl, "pico", release_kconf)[1])
+            release_env = resolved_build(decl, "pico", release_kconf)[1]
+            built_only = [(q, own_defaults(q)["zenoh-pico"]) for q in decl["policies"]
+                          if q["binding"] == BUILD_BINDING and "zenoh-pico" in own_defaults(q)]
+            expect("the release's build is told each policy only the build decides at zenoh-pico's "
+                   "own value with upstream's left out, so it holds that value alone",
+                   built_only != []
+                   and all(f"{q['kconfig']}={own}" in release_env
+                           and f"{policy_allows_symbol(q, q['default'])}=off" in release_env
+                           for q, own in built_only))
             unrefusing = preset(d, "unrefusing.conf", release.read_text(encoding="utf-8").replace(
                 "CONFIG_WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED=y\n", ""), "")
             expect("a library that carries TLS and takes a dial's empty roots for the public "

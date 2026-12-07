@@ -113,6 +113,15 @@ static ALLOCATOR: Sited = Sited;
 
 /// The variable that asks where each counted allocation is made, as well as how many there are.
 const SITES_VARIABLE: &str = "WZ_NO_HEAP_SITES";
+
+/// The variable that names the one stage to run, by its name as the step lines print it, so a run
+/// that stops in one stage is run again alone; with it set the reading is not printed, as the other
+/// stages' families are not counted.
+const STAGE_VARIABLE: &str = "WZ_NO_HEAP_STAGE";
+
+/// The variable that asks for each stage run to be opened and closed that many times with no round
+/// counted, so an open that fails now and then is run until it does.
+const OPENS_VARIABLE: &str = "WZ_NO_HEAP_OPENS";
 /// The prefix of a line that says where a round's allocations are made; the gate reads none.
 const SITE_PREFIX: &str = "no-heap-site:";
 /// No round's counted rounds are running.
@@ -1618,12 +1627,39 @@ impl Advanced {
             Z_OK,
             "the advanced publisher is declared"
         );
-        let mut advanced = Self {
+        let advanced = Self {
             publisher,
             subscriber: Self::subscriber(pair),
         };
-        advanced.put_and_hear(&pair.counts);
+        advanced.converge(&pair.counts);
         advanced
+    }
+
+    /// Put through the advanced publisher until the advanced subscriber hears one. The publisher's
+    /// write filter sends nothing until the dialler has heard the subscriber's declaration, which
+    /// crosses the pipe after the declaration returns: a put made before then is taken (`Z_OK`)
+    /// and sent nowhere, as pico's is, and the history the subscriber asked for as it was declared
+    /// held nothing yet. Each put is given a moment to cross before the next, so one in flight is
+    /// not followed by another the round would hear later.
+    unsafe fn converge(&self, counts: &pipe_pair::Counts) {
+        use wz_capi_pico::advanced::{ze_advanced_publisher_loan, ze_advanced_publisher_put};
+        const EACH: Duration = Duration::from_millis(50);
+        let heard = counts.heard.load(Ordering::SeqCst);
+        let tries = WAIT_BOUND.as_millis() / EACH.as_millis();
+        let crossed = (0..tries).any(|_| {
+            let mut bytes = payload();
+            assert_eq!(
+                ze_advanced_publisher_put(
+                    ze_advanced_publisher_loan(&self.publisher),
+                    z_bytes_move(&mut bytes),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK,
+                "an advanced put is taken"
+            );
+            wait_for(EACH, || counts.heard.load(Ordering::SeqCst) > heard)
+        });
+        assert!(crossed, "no advanced put crossed within {WAIT_BOUND:?}");
     }
 
     /// An advanced subscriber of the listening session on `ADVANCED_KEY`, its history on, which
@@ -5539,10 +5575,20 @@ fn allocations_after_open_are_counted_per_operation_family() {
     SITES_ON.store(std::env::var_os(SITES_VARIABLE).is_some(), Ordering::SeqCst);
     count_panics();
     mark_calling_thread();
+    let only = std::env::var(STAGE_VARIABLE).ok();
+    let opens: Option<u32> = std::env::var(OPENS_VARIABLE)
+        .ok()
+        .map(|opens| opens.parse().expect("the number of opens is a count"));
     let (seen, balanced, dropped) = unsafe {
         let mut seen: Vec<(Round, Vec<Seen>, u64)> = Vec::new();
         let (mut balanced, mut dropped) = (true, true);
         for stage in Stage::ALL {
+            if only
+                .as_deref()
+                .is_some_and(|name| name != format!("{stage:?}"))
+            {
+                continue;
+            }
             let rounds: Vec<Round> = Round::ALL
                 .into_iter()
                 .filter(|round| round.built() && round.stage() == stage)
@@ -5550,14 +5596,34 @@ fn allocations_after_open_are_counted_per_operation_family() {
             if rounds.is_empty() {
                 continue;
             }
+            if let Some(opens) = opens {
+                for open in 0..opens {
+                    eprintln!("c1nh: {stage:?} open {open} of {opens}");
+                    let Some(stage_open) = stage.open() else {
+                        break;
+                    };
+                    let (closures, transports) = stage_open.close();
+                    balanced &= closures;
+                    dropped &= transports;
+                }
+                continue;
+            }
+            // A line before and after each step, so a run that stops names the step it stopped in;
+            // none of them carries the reading's prefix.
+            eprintln!("c1nh: {stage:?} opening");
             let Some(mut open) = stage.open() else {
+                eprintln!("c1nh: {stage:?} not opened");
                 continue;
             };
             for round in rounds {
+                eprintln!("c1nh: {stage:?} {round:?} counting");
                 let (windows, grown) = measure(&mut open, round);
+                eprintln!("c1nh: {stage:?} {round:?} counted");
                 seen.push((round, windows, grown));
             }
+            eprintln!("c1nh: {stage:?} closing");
             let (closures, transports) = open.close();
+            eprintln!("c1nh: {stage:?} closed");
             balanced &= closures;
             dropped &= transports;
         }
@@ -5566,6 +5632,10 @@ fn allocations_after_open_are_counted_per_operation_family() {
     assert!(balanced, "every closure the library was handed is dropped");
     assert!(dropped, "both transports are let go");
     assert_eq!(PANICS.load(Ordering::SeqCst), 0, "a thread panicked");
+
+    if only.is_some() || opens.is_some() {
+        return;
+    }
 
     // With the sites recorded, a window's count holds the records' own allocations too, so the
     // reading is not printed: what is printed is each round's allocations a round, at each site.

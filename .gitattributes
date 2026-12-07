@@ -118,3 +118,14 @@ docs/zenoh-logic-as-sce-kinds/files.md merge=wz-doc-rows
 # Linux lane passed. Every tracked .rs is LF in the index already, so this
 # declares what is there and moves no byte.
 *.rs text eol=lf
+
+# A file the tree pins by the sha256 of its bytes is bytes, not prose: a checkout that rewrote its
+# line ends (core.autocrlf on a Windows host) fails the pin there and nowhere else, as the size
+# ledger's allocator did on the Windows size host. The allocator is picolibc's malloc family,
+# vendored verbatim and pinned file by file in deploy/size_ledger.json (`allocator.files`); a node
+# declaration is pinned by the DECLARATION_SHA256 its generated source carries
+# (scripts/lib/wz_node.py); a synthetic target manifest pins each file of its directory. Every one
+# of them is LF in the index already, so this declares what is there and moves no byte.
+vendor/picolibc-malloc/** -text
+deploy/nodes/*.toml text eol=lf
+deploy/fixtures/manifests/synthetic/** -text

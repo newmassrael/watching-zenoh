@@ -2638,4 +2638,42 @@ config WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_HELD_REPLIES_AT_DEADLINE
+	prompt "held-replies-at-deadline"
+	default WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DISCARD
+	help
+	  What a get that asked for the latest reply of each key hands its program when
+	  its deadline passes before its last final arrived. `deliver` hands the replies
+	  it held back, then the timeout, as zenoh does. `discard` lets go of them unread
+	  and hands the timeout alone, as zenoh-pico does, so a program hears a held reply
+	  only when every final came. A get ended by its last final hands what it held
+	  under either value, and a get of any other consolidation holds nothing back.
+	  The library is built with one value, which no session or document chooses.
+	  Upstream: Hands a get asked for the latest reply of each key the replies it
+	  held back when its deadline passes before its last final, then the timeout
+	  reply (`zenoh/src/api/session.rs` @
+	  `tracing::debug!("Timeout on query {}! Send error and close.", qid);`).
+
+config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DELIVER
+	bool "deliver"
+
+config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DISCARD
+	bool "discard"
+
+endchoice
+
+config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER
+	bool "held-replies-at-deadline allows deliver" if !WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DELIVER
+	default y if WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DELIVER
+	help
+	  Whether `deliver` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD
+	bool "held-replies-at-deadline allows discard" if !WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DISCARD
+	default y if WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DISCARD
+	help
+	  Whether `discard` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
 endmenu

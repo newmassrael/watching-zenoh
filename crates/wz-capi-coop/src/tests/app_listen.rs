@@ -881,6 +881,47 @@ mod under_way {
         transport.release_drive(word);
     }
 
+    /// A group's session reads the parameters its join's transmit state holds in the group's row,
+    /// one value for the join, as a link's session reads its own where its transmit half lies; a
+    /// join again reads those of the transmit state it placed. Turned red by a join that writes
+    /// its session a value of its own (`Core::join_group`, `GroupRun::params`).
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_groups_session_reads_the_parameters_its_transmit_state_holds() {
+        let group_at = crate::tests::group_stack::GROUP;
+        let sim = Sim::new(SEED);
+        let (transport, asked, word) = bound_transport();
+        let engine = open_joining(&sim, &transport, OpenPersistence::default(), Vec::new());
+        let group = asked.port(group_at);
+        assert_eq!(
+            engine.group_params_held_once(0),
+            Some(true),
+            "the first join's session reads its transmit state's"
+        );
+        transport.event(group, ProgramEvent::Connected).unwrap();
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        transport.event(group, ProgramEvent::Closed).unwrap();
+        for _ in 0..4 {
+            assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+            if asked.opens(group_at) > 1 {
+                break;
+            }
+            sim.advance_ms(1_000);
+        }
+        assert_eq!(
+            asked.opens(group_at),
+            2,
+            "CONTROL: the lost group is joined again"
+        );
+        assert_eq!(
+            engine.group_params_held_once(0),
+            Some(true),
+            "the join again's session reads the transmit state it placed"
+        );
+        drop(engine);
+        transport.release_drive(word);
+    }
+
     /// A group whose first join the program reports failed after the open returned is joined
     /// again at the pace of the open's persistence (`OpenPersistence::listen`), as a port
     /// refused after the open is listened on again: not before the first wait, again after it,

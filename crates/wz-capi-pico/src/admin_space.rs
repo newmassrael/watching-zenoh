@@ -673,22 +673,23 @@ fn push_json_str(out: &mut dyn PieceOut, value: &str) {
     put(out, "\"");
     // The bytes between two escapes are written as one piece.
     let mut plain = 0;
-    for (at, c) in value.char_indices() {
+    // Every byte escaped is ASCII, and in UTF-8 an ASCII byte is a whole character and never a
+    // part of another, so the bytes are read with no character decoded.
+    for (at, &byte) in value.as_bytes().iter().enumerate() {
         let mut code = [b'\\', b'u', b'0', b'0', 0, 0];
-        let escape = match c {
-            '"' => "\\\"",
-            '\\' => "\\\\",
-            '\u{08}' => "\\b",
-            '\u{0c}' => "\\f",
-            '\n' => "\\n",
-            '\r' => "\\r",
-            '\t' => "\\t",
-            c if u32::from(c) < 0x20 => {
+        let escape = match byte {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            b'\x08' => "\\b",
+            b'\x0c' => "\\f",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            byte if byte < 0x20 => {
                 const DIGITS: &[u8; 16] = b"0123456789abcdef";
-                let byte = c as usize;
                 // A control byte is below 0x20, so each nibble names one of the digits.
-                code[4] = DIGITS.get(byte >> 4).copied().unwrap_or(b'0');
-                code[5] = DIGITS.get(byte & 0xf).copied().unwrap_or(b'0');
+                code[4] = DIGITS.get(usize::from(byte >> 4)).copied().unwrap_or(b'0');
+                code[5] = DIGITS.get(usize::from(byte & 0xf)).copied().unwrap_or(b'0');
                 core::str::from_utf8(&code).unwrap_or_default()
             }
             _ => continue,
@@ -697,8 +698,8 @@ fn push_json_str(out: &mut dyn PieceOut, value: &str) {
         // would link the panic of a cut inside a character, whose message `core::fmt` writes.
         put(out, value.get(plain..at).unwrap_or_default());
         put(out, escape);
-        // A char of `value` ends inside it, so the sum is at most its length.
-        plain = at.saturating_add(c.len_utf8());
+        // The escaped byte is one of `value`'s, so the sum is at most its length.
+        plain = at.saturating_add(1);
     }
     put(out, value.get(plain..).unwrap_or_default());
     put(out, "\"");

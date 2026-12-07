@@ -4182,7 +4182,8 @@ mod pooled_text_tests {
 
 /// A query a program keeps past its callback on the cooperative engine, asked by a second session
 /// over the loopback: the copy owns its key and parameters, holds its session weakly, and takes
-/// no memory of the heap.
+/// no memory of the heap past what the session's first keep takes in the build's form
+/// ([`FIRST_KEEP_TAKES`]).
 #[cfg(all(
     test,
     feature = "os-host",
@@ -4208,6 +4209,16 @@ mod kept_query_tests {
     };
 
     use crate::test_heap::allocations;
+
+    /// What the session's first keep of a query takes of the heap where the open laid its tables
+    /// out (the release's form): nothing, the kept answers' rows lent at the open.
+    #[cfg(not(feature = "tables-on-use"))]
+    const FIRST_KEEP_TAKES: usize = 0;
+    /// Where the tables take their memory at their first row (`tables-on-use`, zenoh-pico's own
+    /// form): the rows of the kept answers' column, all of them in one block, which no later keep
+    /// takes again.
+    #[cfg(feature = "tables-on-use")]
+    const FIRST_KEEP_TAKES: usize = 1;
 
     /// The key the queryable answers and the get asks, and the parameters the get carries.
     const KEY: &core::ffi::CStr = c"demo/kept/q";
@@ -4307,11 +4318,12 @@ mod kept_query_tests {
     /// session: the close leaves the copy's reach of its session reaching nothing at once; once
     /// the session is let go of, the test's own hold of the engine is the last, so the engine,
     /// with the arena it lies in, goes with it though the copy is still held; the copy still reads
-    /// its key and its parameters, and a reply on it is refused as on a closed session. Cloning,
-    /// replying and letting the copy go allocate nothing. The CONTROL is the reply that reaches
-    /// the asking session while the listener is open. Turned red by a copy that holds its session
-    /// strongly (a second holder stays), a close that leaves the session reached, or a copy that
-    /// reads its texts where the session kept them.
+    /// its key and its parameters, and a reply on it is refused as on a closed session. Replying
+    /// and letting the copy go allocate nothing, and cloning, the session's first keep, takes what
+    /// the build's form says a first keep takes ([`FIRST_KEEP_TAKES`]). The CONTROL is the reply
+    /// that reaches the asking session while the listener is open. Turned red by a copy that holds
+    /// its session strongly (a second holder stays), a close that leaves the session reached, a
+    /// copy that reads its texts where the session kept them, or a door that allocates past that.
     #[test]
     fn a_kept_query_owns_its_texts_and_holds_none_of_its_session() {
         let seen = Seen::default();
@@ -4370,7 +4382,10 @@ mod kept_query_tests {
             );
 
             // The dialler asks until a query reaches the queryable: the first may leave before
-            // the queryable's declaration reached it.
+            // the queryable's declaration reached it. Its gets ask for no consolidation, so a reply
+            // is handed on as it arrives: the default, latest, holds it to the get's end, which
+            // the kept query's Final holds back past the control. Their deadline lies past the
+            // control's wait, so a reply handed on only when its get ends fails the control.
             let deadline = Instant::now() + Duration::from_secs(10);
             while seen.kept.lock().expect("an unpoisoned lock").is_none() {
                 assert!(Instant::now() < deadline, "no query reached the queryable");
@@ -4381,7 +4396,8 @@ mod kept_query_tests {
                 );
                 let mut get: z_get_options_t = core::mem::zeroed();
                 z_get_options_default(&mut get);
-                get.timeout_ms = 10_000;
+                get.consolidation = crate::get::z_query_consolidation_none();
+                get.timeout_ms = 60_000;
                 let _ = z_get(
                     z_session_loan(&dialler),
                     z_view_keyexpr_loan(&key),
@@ -4467,8 +4483,8 @@ mod kept_query_tests {
             let dropping = allocations(|| z_query_drop(z_query_move(&mut copy)));
             assert_eq!(
                 (cloning, replying, refusing, dropping),
-                (0, 0, 0, 0),
-                "a kept query takes no memory of the heap"
+                (FIRST_KEEP_TAKES, 0, 0, 0),
+                "a kept query takes no memory of the heap past its form's first keep"
             );
 
             assert_eq!(
@@ -4624,6 +4640,196 @@ mod kept_query_tests {
                 within_ten_seconds(|| asking.ended.load(Ordering::SeqCst)),
                 "the last clone let go of, the Final ends the get"
             );
+
+            assert_eq!(
+                z_undeclare_queryable(z_queryable_move(&mut queryable)),
+                Z_OK
+            );
+            for session in [&mut listener, &mut dialler] {
+                assert_eq!(
+                    z_close(z_session_loan_mut(session), core::ptr::null()),
+                    Z_OK
+                );
+                z_session_drop(z_session_move(session));
+            }
+        }
+    }
+
+    /// A get that asked for the latest reply of each key, ended by its deadline while a kept query
+    /// holds its Final, hands what it held as the library's `held-replies-at-deadline` says: its
+    /// reply under `deliver`, and the timeout alone under `discard`, zenoh-pico's own value, which a
+    /// pico library opens at. The CONTROL is a get of the same kind ended by its Final, which hands
+    /// its reply under either value, and the reply of the timed-out get sent while it stood.
+    /// Turned red by an engine that hands what a get held at its deadline whatever the policy
+    /// says (`GetEnd::hands_held`), or by one that keeps no reply of a get its Final ends.
+    #[test]
+    fn a_latest_get_its_deadline_ends_hands_what_it_held_as_the_policy_says() {
+        use wz_session_core::policy::HeldRepliesAtDeadline;
+        let seen = Seen::default();
+        let context = core::ptr::from_ref(&seen).cast_mut().cast::<c_void>();
+        let mut asked: Vec<Box<Asking>> = Vec::new();
+        // SAFETY: every pointer is to a live owned value of this frame, and `seen` and `asked`
+        // outlive both sessions, whose callbacks read them.
+        unsafe {
+            let mut listener = listening_on_loopback();
+            let locator = engine_held(
+                session_handle(z_session_loan(&listener)).expect("an open session has its handle"),
+            )
+            .listening()
+            .into_iter()
+            .next()
+            .expect("the listener is bound");
+            let locator = CString::new(locator).expect("a locator");
+
+            let mut key: z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
+            let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_query(&mut closure, Some(keep_first), None, context),
+                Z_OK
+            );
+            let mut options: z_queryable_options_t = core::mem::zeroed();
+            z_queryable_options_default(&mut options);
+            let mut queryable: z_owned_queryable_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_queryable(
+                    z_session_loan(&listener),
+                    &mut queryable,
+                    z_view_keyexpr_loan(&key),
+                    z_closure_query_move(&mut closure),
+                    &options,
+                ),
+                Z_OK
+            );
+
+            let mut config: z_owned_config_t = core::mem::zeroed();
+            assert_eq!(z_config_default(&mut config), Z_OK);
+            assert_eq!(
+                zp_config_insert(
+                    z_config_loan_mut(&mut config),
+                    Z_CONFIG_CONNECT_KEY,
+                    locator.as_ptr()
+                ),
+                Z_OK
+            );
+            let mut dialler: z_owned_session_t = core::mem::zeroed();
+            assert_eq!(
+                z_open(&mut dialler, z_config_move(&mut config), core::ptr::null()),
+                Z_OK
+            );
+
+            // A latest get under parameters that name it, ended by its Final or by `timeout_ms`.
+            let ask = |asked: &mut Vec<Box<Asking>>, timeout_ms: u64| {
+                let asking = Box::new(Asking::default());
+                let get_context = core::ptr::from_ref(&*asking).cast_mut().cast::<c_void>();
+                let named = CString::new(format!("n={}", asked.len())).expect("parameters");
+                asked.push(asking);
+                let mut reply: z_owned_closure_reply_t = core::mem::zeroed();
+                assert_eq!(
+                    z_closure_reply(
+                        &mut reply,
+                        Some(asking_heard),
+                        Some(asking_ended),
+                        get_context
+                    ),
+                    Z_OK
+                );
+                let mut get: z_get_options_t = core::mem::zeroed();
+                z_get_options_default(&mut get);
+                get.consolidation = crate::get::z_query_consolidation_latest();
+                get.timeout_ms = timeout_ms;
+                let _ = z_get(
+                    z_session_loan(&dialler),
+                    z_view_keyexpr_loan(&key),
+                    named.as_ptr(),
+                    z_closure_reply_move(&mut reply),
+                    &mut get,
+                );
+            };
+            // The query kept, the get whose parameters it reads, after it was replied to.
+            let take_replied = |asked: &[Box<Asking>]| -> (z_owned_query_t, usize) {
+                let copy = seen
+                    .kept
+                    .lock()
+                    .expect("an unpoisoned lock")
+                    .take()
+                    .expect("the copy");
+                let query = z_query_loan(&copy);
+                let mut parameters: z_view_string_t = core::mem::zeroed();
+                z_query_parameters(query, &mut parameters);
+                let named = core::slice::from_raw_parts(parameters._start, parameters._len);
+                let get: usize = core::str::from_utf8(named)
+                    .ok()
+                    .and_then(|named| named.strip_prefix("n="))
+                    .and_then(|index| index.parse().ok())
+                    .expect("the kept query reads its parameters");
+                assert!(
+                    !asked[get].ended.load(Ordering::SeqCst),
+                    "CONTROL: the get stands when its reply is sent"
+                );
+                let mut answer = payload(c"held");
+                assert_eq!(
+                    z_query_reply(
+                        query,
+                        z_query_keyexpr(query),
+                        z_bytes_move(&mut answer),
+                        core::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                (copy, get)
+            };
+
+            // The dialler asks until a query reaches the queryable, with no deadline inside the
+            // test's waits: its Final, sent as the kept query is let go of, ends it.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while seen.kept.lock().expect("an unpoisoned lock").is_none() {
+                assert!(Instant::now() < deadline, "no query reached the queryable");
+                ask(&mut asked, 120_000);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let (mut answered, get) = take_replied(&asked);
+            z_query_drop(z_query_move(&mut answered));
+            assert!(
+                within_ten_seconds(|| asked[get].ended.load(Ordering::SeqCst)),
+                "CONTROL: the Final ends the get"
+            );
+            assert_eq!(
+                asked[get].replies.load(Ordering::SeqCst),
+                1,
+                "CONTROL: a get its Final ends hands what it held"
+            );
+
+            // One get more, whose deadline passes while its query is kept. A query of a get asked
+            // before the first was kept may reach the queryable first: let go of, its Final ends
+            // that get.
+            ask(&mut asked, 2_000);
+            let get = asked.len() - 1;
+            let mut timed = loop {
+                assert!(
+                    within_ten_seconds(|| seen.kept.lock().expect("an unpoisoned lock").is_some()),
+                    "the get's query reaches the queryable"
+                );
+                let (mut copy, of) = take_replied(&asked);
+                if of == get {
+                    break copy;
+                }
+                z_query_drop(z_query_move(&mut copy));
+            };
+            assert!(
+                within_ten_seconds(|| asked[get].ended.load(Ordering::SeqCst)),
+                "the deadline ends the get"
+            );
+            let expected = match crate::session::opening_policy().held_replies_at_deadline() {
+                HeldRepliesAtDeadline::Deliver => 1,
+                HeldRepliesAtDeadline::Discard => 0,
+            };
+            assert_eq!(
+                asked[get].replies.load(Ordering::SeqCst),
+                expected,
+                "what a get its deadline ends hands of what it held"
+            );
+            z_query_drop(z_query_move(&mut timed));
 
             assert_eq!(
                 z_undeclare_queryable(z_queryable_move(&mut queryable)),
