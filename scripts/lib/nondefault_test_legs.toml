@@ -3381,6 +3381,10 @@
 # `secure-stream` joins: a link its owner waits on asks its stream for input of the stream's
 # own (a secure channel's), and a stream port asks its listener whether a handshake is under
 # way, only with it, and so do the test stream that holds some and the test listener.
+#
+# `link-interfaces` joins: a link keeps the NICs its stack names where it was made, and a link
+# with no address the ones its family states, only with it, and so do the tests that read them
+# (`stream_link::tests`, `udp_link::tests`, `serial_link::links::tests`). NOT YET MEASURED.
 "wz-runtime-coop:*:d530eef8" = "wz-runtime-coop|hook||"
 "wz-runtime-coop:*:d530eef8 accept-cookie" = ""
 "wz-runtime-coop:*:d530eef8 alloc" = ""
@@ -3394,6 +3398,7 @@
 "wz-runtime-coop:*:d530eef8 keyexpr-includes" = ""
 "wz-runtime-coop:*:d530eef8 keyexpr-wildcard-double" = ""
 "wz-runtime-coop:*:d530eef8 keyexpr-wildcard-single" = ""
+"wz-runtime-coop:*:d530eef8 link-interfaces" = ""
 "wz-runtime-coop:*:d530eef8 listen" = ""
 "wz-runtime-coop:*:d530eef8 posted-reads" = ""
 "wz-runtime-coop:*:d530eef8 reassembly" = ""

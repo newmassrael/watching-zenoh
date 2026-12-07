@@ -835,10 +835,12 @@ local-queryable = ["query", "queryable", "wz-session-core/carries-local-queryabl
 # The faces the session stands on, as a connectivity plane reads them: a snapshot of each
 # transport and its links, and the events a watcher is told when one comes up or goes down. What
 # `wz-capi-core`'s `connectivity` names on its runtime. It needs nothing of session-core that the
-# engine does not already have.
+# engine does not already have. A link's facts name the NICs it sits on, which each link keeps
+# from its making (`wz-runtime-coop`'s `link-interfaces`).
 connectivity = [
     "engine-rows",
     "wz-runtime-coop/connectivity",
+    "wz-runtime-coop/link-interfaces",
     "wz-session-core/face-departures",
 ]
 # A face's departure tells whether its transport was closed whole rather than lost with its link
@@ -1067,9 +1069,11 @@ transport-multilink = ["wz-runtime-coop/transport-multilink"]
 # the policy engine). A group's member is judged by no rule, as upstream governs no multicast
 # transport. The open plan reads the document's policy into the config, and refuses a kind this
 # build does not run. Off, the config's field holds no value, and a plan that states a policy is
-# refused.
+# refused. A rule narrowed by `interfaces` reads the NICs each link keeps from its making
+# (`wz-runtime-coop`'s `link-interfaces`); a link whose stack cannot name them still matches it.
 interceptors = [
     "dep:wz-router-core",
+    "wz-runtime-coop/link-interfaces",
     "wz-router-core/access-acl",
     "wz-open-plan?/interceptors",
     "wz-open-plan?/access-acl",
