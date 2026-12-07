@@ -4483,13 +4483,28 @@ fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
     );
 }
 
+/// The kinds whose handles keep a place of their own are the advanced entities', so a build keeps
+/// places exactly where it builds those: the tests of places run in the `advanced` build. Turned
+/// red by a kind that keeps a place in a build without `advanced`, which those tests would leave
+/// untried, or by an advanced build that keeps none.
+#[test]
+fn a_build_keeps_places_exactly_where_it_builds_the_advanced_entities() {
+    use crate::arena::{build_keeps, EntityKind};
+
+    let kept = EntityKind::ALL
+        .iter()
+        .any(|kind| kind.keeps_place() && build_keeps(*kind));
+    assert_eq!(kept, cfg!(feature = "advanced"));
+}
+
 /// An open asked for places of an entity kind lends one for each row the session keeps of the kind,
 /// from its own arena: every one is lent once and the one past them is refused, a place given back
 /// is lent again, and another session's places are its own, so one session at its limit refuses
 /// nothing to the other. Turned red by places shared between sessions, or counted by anything but
 /// the session's own limit.
-// A pending get is the kind every build with gets keeps a place of beside its rows.
-#[cfg(feature = "query")]
+// The advanced entities are the kinds whose handles keep a place beside their rows
+// (`a_build_keeps_places_exactly_where_it_builds_the_advanced_entities`).
+#[cfg(feature = "advanced")]
 #[test]
 fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     use crate::arena::{AllocatorMemory, ArenaPlan, EntityKind, HeldPlaces};
@@ -4499,8 +4514,13 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     use wz_session_core::bounded::ARENA_ALIGN;
     use wz_session_core::policy::SessionPolicy;
 
+    let kind = EntityKind::ALL
+        .iter()
+        .copied()
+        .find(|kind| kind.keeps_place() && crate::arena::build_keeps(*kind))
+        .expect("an advanced build keeps a place of some kind");
     let layout = Layout::from_size_align(48, 8).expect("a layout");
-    let held = HeldPlaces::NONE.with_entity(EntityKind::PendingGet, layout);
+    let held = HeldPlaces::NONE.with_entity(kind, layout);
     let open = |router: &Router| {
         Engine::open_made_in(
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
@@ -4521,9 +4541,9 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     let rows = ArenaPlan::of(&config(&router), &config(&router).limits)
         .expect("a plan")
         .entities()
-        .of_kind(EntityKind::PendingGet);
-    assert!(rows > 0, "the session keeps pending gets");
-    assert_eq!(one.place_counts(EntityKind::PendingGet), (0, rows));
+        .of_kind(kind);
+    assert!(rows > 0, "the session keeps rows of the kind");
+    assert_eq!(one.place_counts(kind), (0, rows));
     assert_eq!(
         one.place_counts(EntityKind::Subscriber),
         (0, 0),
@@ -4532,35 +4552,27 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     assert_eq!(one.claim_place(EntityKind::Subscriber), None);
 
     let mut lent: Vec<_> = (0..rows)
-        .map(|_| {
-            one.claim_place(EntityKind::PendingGet)
-                .expect("a place for each row")
-        })
+        .map(|_| one.claim_place(kind).expect("a place for each row"))
         .collect();
     assert!(lent.iter().all(|place| {
-        place.kind() == EntityKind::PendingGet
-            && place.as_ptr().as_ptr() as usize % ARENA_ALIGN == 0
+        place.kind() == kind && place.as_ptr().as_ptr() as usize % ARENA_ALIGN == 0
     }));
-    assert_eq!(
-        one.claim_place(EntityKind::PendingGet),
-        None,
-        "none past them"
-    );
+    assert_eq!(one.claim_place(kind), None, "none past them");
     let theirs = other
-        .claim_place(EntityKind::PendingGet)
+        .claim_place(kind)
         .expect("the other session's places are its own");
-    assert_eq!(other.place_counts(EntityKind::PendingGet), (1, rows));
+    assert_eq!(other.place_counts(kind), (1, rows));
     let theirs = one
         .give_back_place(theirs)
         .expect_err("a session takes back no place another lent");
-    assert_eq!(other.place_counts(EntityKind::PendingGet), (1, rows));
+    assert_eq!(other.place_counts(kind), (1, rows));
 
     let first = lent.pop().expect("a lent place");
     #[cfg(not(wz_on_use))]
     let at = first.as_ptr();
     assert_eq!(one.give_back_place(first), Ok(()));
     let again = one
-        .claim_place(EntityKind::PendingGet)
+        .claim_place(kind)
         .expect("a place given back is lent again");
     // The arena's table lends the place again; on use a place is an allocation of its own, which
     // the allocator need not hand out at the same address.
@@ -4571,15 +4583,15 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
         assert_eq!(one.give_back_place(place), Ok(()));
     }
     assert_eq!(other.give_back_place(theirs), Ok(()));
-    assert_eq!(one.place_counts(EntityKind::PendingGet), (0, rows));
-    assert_eq!(other.place_counts(EntityKind::PendingGet), (0, rows));
+    assert_eq!(one.place_counts(kind), (0, rows));
+    assert_eq!(other.place_counts(kind), (0, rows));
 }
 
 /// A place the ABI gives back on the thread that holds its session's lock (the last count of a
 /// get let go of by a drop made under the lock) would wait on itself: a debug build fails there at
 /// once, so no such path survives a test. Turned red by a hold of the lock the thread does not
 /// mark.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, feature = "advanced"))]
 #[test]
 #[should_panic(expected = "taken again on the thread that holds it")]
 fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
@@ -4594,7 +4606,7 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
         .iter()
         .copied()
         .find(|kind| kind.keeps_place() && crate::arena::build_keeps(*kind))
-        .expect("every build keeps a place of some kind");
+        .expect("an advanced build keeps a place of some kind");
     let layout = Layout::from_size_align(48, 8).expect("a layout");
     let held = HeldPlaces::NONE.with_entity(kind, layout);
     let router = Router::start(CatchAll::None);

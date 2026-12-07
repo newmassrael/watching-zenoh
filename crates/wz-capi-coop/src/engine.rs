@@ -13887,8 +13887,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many places of `kind` the ABI holds now, and how many the session's arena lends at
-    /// most.
-    #[cfg(all(test, feature = "std", feature = "query"))]
+    /// most. Compiled where its reader is: the places are the advanced entities'.
+    #[cfg(all(test, feature = "std", feature = "advanced"))]
     pub(crate) fn place_counts(&self, kind: EntityKind) -> (usize, usize) {
         self.core.lock().0.engine.places.counts(kind)
     }
@@ -13934,7 +13934,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Run `f` while this thread holds the session's lock, as a drop made under it would: what
     /// the test of a take made again on the holding thread runs, which a debug build has alone.
-    #[cfg(all(test, feature = "std", debug_assertions))]
+    #[cfg(all(test, feature = "std", debug_assertions, feature = "advanced"))]
     pub(crate) fn under_the_lock<R>(&self, f: impl FnOnce() -> R) -> R {
         let _held = self.core.lock();
         f()
