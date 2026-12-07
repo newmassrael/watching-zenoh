@@ -9,7 +9,7 @@
 //! two gossips with nobody, or neither dials a node it is told of; the two then hold their face to
 //! the third alone, and what one puts does not reach the other.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{SubscriberSink, WireKey};
@@ -20,6 +20,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
+use super::redial_heap::counted;
 use super::sim::{each_seed, HandedSession, IpEngine, Sim};
 use super::{client_config, config_zid};
 use crate::CoopConfig;
@@ -167,4 +168,52 @@ fn two_peers_stay_apart_where_gossip_introduces_neither() {
             );
         });
     }
+}
+
+/// What the reads of a listening peer that gossips under `gossip` allocate while a client's face
+/// comes up on it, in a world of `seed`. The listener is read on the test's thread, each of its
+/// reads counted; the client dialling it is a stand-in of the world, whose work is left out of the
+/// count.
+fn a_clients_face_counted(seed: u64, gossip: Option<GossipPolicy>) -> u64 {
+    let sim = Sim::new(seed);
+    let at = host(2);
+    let listener = sim.open_ip_on(
+        at,
+        CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            listen: vec![format!("tcp/{at}:0")],
+            gossip,
+            ..client_config()
+        },
+    );
+    let endpoint = listener.listening().pop().expect("one port is bound");
+    let to: SocketAddr = endpoint
+        .trim_start_matches("tcp/")
+        .parse()
+        .expect("a tcp endpoint names an address");
+    let _client = sim.tcp_stand_in_dialling(host(3), to, 0xc1, WhatAmI::Client);
+    counted(|| {
+        sim.reads_until(&listener, "CONTROL: the client's face", || {
+            listener.faces_up() == 1
+        });
+    })
+}
+
+/// A peer that gossips takes a client's face with no more of the heap than a peer that gossips
+/// with nobody: a client's face is not gossip's (`GossipCore::takes_face_of`), so nothing of it
+/// is built or held for gossip. CONTROL: the client's face comes up within the counted reads of
+/// either. Turned red by a face coming up that builds its far end's identity or the session's
+/// locators for gossip, or by a core that holds a client's face.
+#[test]
+fn a_peer_that_gossips_takes_a_clients_face_with_nothing_allocated_for_gossip() {
+    each_seed(|seed| {
+        let without = a_clients_face_counted(seed, None);
+        let with = a_clients_face_counted(seed, shipped());
+        assert_eq!(
+            with, without,
+            "a client's face coming up on a peer that gossips takes nothing of the heap for \
+             gossip ({with} allocations with gossip, {without} without)"
+        );
+    });
 }
