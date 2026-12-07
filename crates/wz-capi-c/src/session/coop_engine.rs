@@ -3965,6 +3965,32 @@ mod tests {
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
     fn two_peers_on_one_group_carry_a_put() {
+        two_peers_on_one_group_stating_carry_a_put(&[]);
+    }
+
+    /// Two peers that listen on one group with `transport/multicast/compression/enabled` on join
+    /// it with its batches compressed, and a put of one reaches the other's subscriber over it.
+    /// The CONTROL is `two_peers_on_one_group_carry_a_put`, the group plain. Turned red by an
+    /// engine that refuses the key (the open), or one whose member writes or reads a compressing
+    /// group's batch bare (the put). A real group, as the CONTROL's is.
+    #[cfg(all(
+        feature = "multicast-transport",
+        feature = "transport_compression",
+        target_os = "linux"
+    ))]
+    #[test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    fn two_peers_on_one_compressing_group_carry_a_put() {
+        two_peers_on_one_group_stating_carry_a_put(&[(
+            "transport/multicast/compression/enabled",
+            "true".to_owned(),
+        )]);
+    }
+
+    /// Two peers that listen on one group, each config stating `stated` besides, and a put of
+    /// the second that reaches the first's subscriber over the group.
+    #[cfg(all(feature = "multicast-transport", target_os = "linux"))]
+    fn two_peers_on_one_group_stating_carry_a_put(stated: &[(&str, String)]) {
         use crate::abi::{
             z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
         };
@@ -3978,11 +4004,12 @@ mod tests {
         let heard: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
-            let first_states = [
+            let mut first_states = vec![
                 ("mode", "\"peer\"".to_owned()),
                 ("scouting/multicast/enabled", "false".to_owned()),
                 ("listen/endpoints", format!("[\"{tcp}\", \"{group}\"]")),
             ];
+            first_states.extend_from_slice(stated);
             let (code, mut first) = open_stating(&first_states);
             assert_eq!(
                 code,
@@ -3990,11 +4017,12 @@ mod tests {
                 "the first peer joins {group} beside {tcp}: {:?}",
                 why_not_opened(&first_states)
             );
-            let second_states = [
+            let mut second_states = vec![
                 ("mode", "\"peer\"".to_owned()),
                 ("scouting/multicast/enabled", "false".to_owned()),
                 ("listen/endpoints", format!("[\"{group}\"]")),
             ];
+            second_states.extend_from_slice(stated);
             let (code, mut second) = open_stating(&second_states);
             assert_eq!(
                 code,
@@ -4053,6 +4081,46 @@ mod tests {
                 (&mut peer as *mut z_owned_session_t).cast::<crate::abi::z_moved_session_t>(),
             );
         }
+    }
+
+    /// A peer of a build that compresses no group (`transport_compression` off) told to listen
+    /// on one with `transport/multicast/compression/enabled` on fails its open by the key,
+    /// `Z_EINVAL`, before any group is joined: a member that dropped the setting would be one the
+    /// group's others cannot read. The CONTROL is the build with it
+    /// (`two_peers_on_one_compressing_group_carry_a_put`).
+    #[cfg(all(feature = "peer", not(feature = "transport_compression")))]
+    #[test]
+    fn a_build_without_compression_refuses_a_compressing_group_by_its_key() {
+        let entries = [
+            ("mode", "\"peer\"".to_owned()),
+            ("scouting/multicast/enabled", "false".to_owned()),
+            ("listen/endpoints", format!("[\"{}\"]", group_endpoint())),
+            ("transport/multicast/compression/enabled", "true".to_owned()),
+        ];
+        // SAFETY: the configs and the session are locals of the test's, handed on or dropped by
+        // move.
+        unsafe {
+            let (code, mut peer) = open_stating(&entries);
+            assert_eq!(code, Z_EINVAL, "the compressing group is refused");
+            z_session_drop(
+                (&mut peer as *mut z_owned_session_t).cast::<crate::abi::z_moved_session_t>(),
+            );
+            let mut cfg = config_stating(&entries);
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            let taken = crate::session::take_config(
+                &mut session,
+                (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
+            )
+            .expect("the config is taken");
+            assert!(
+                matches!(
+                    open_config(taken, NO_SHM_CLIENTS).err(),
+                    Some(NotOpened::Read(OpenRefusal::MulticastCompressionNotInBuild))
+                ),
+                "refused by the key"
+            );
+        }
+        assert!(!CoopBuild::CARRIES.multicast_compression);
     }
 
     #[cfg(feature = "queryable")]

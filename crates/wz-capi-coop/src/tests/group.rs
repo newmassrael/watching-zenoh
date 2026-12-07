@@ -6377,6 +6377,70 @@ fn a_member_of_a_compressing_group_hears_another_leave_before_its_lease() {
     }
 }
 
+/// A put crosses a compressing group whole, and the datagrams its member writes carry the put's
+/// bytes only compressed, each behind the `BatchHeader` the other member inflates, as upstream's
+/// member of a compressing group writes every batch (`io/zenoh-transport/src/multicast/link.rs` @
+/// `let mut batch = WBatch::new(self.inner.config.batch);`). The CONTROL is the plain group, whose
+/// datagram carries the put's bytes as they are. Turned red by a send place that writes a
+/// compressing group's batch bare, or a member that reads one as bare.
+#[cfg(feature = "transport-compression")]
+#[test]
+fn a_put_crosses_a_compressing_group_compressed() {
+    use wz_session_core::compression::decompress_batch;
+    let payload = b"a batch compresses this, ".repeat(24);
+    let holds =
+        |datagram: &[u8], bytes: &[u8]| datagram.windows(bytes.len()).any(|window| window == bytes);
+    for compression in [false, true] {
+        let network = Arc::new(Network::default());
+        let config = |member| {
+            let mut config = member_config(member, GROUP);
+            for group in &mut config.groups {
+                group.profile.compression = compression;
+            }
+            config
+        };
+        let first = open_member(&network, 1, config(1)).expect("the first joins");
+        let second = open_member(&network, 2, config(2)).expect("the second joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+        let heard = subscribe(&second, "demo/group/**");
+        let sent_before = network.datagrams.lock().unwrap().len();
+
+        put(&first, "demo/group/compressed", &payload);
+        eventually("the second member to hear the put", || {
+            heard.lock().unwrap().iter().any(|got| *got == payload)
+        });
+        let written: Vec<Vec<u8>> = network.datagrams.lock().unwrap()[sent_before..]
+            .iter()
+            .filter(|(member, _)| *member == 1)
+            .map(|(_, datagram)| datagram.clone())
+            .collect();
+        if compression {
+            assert!(
+                written
+                    .iter()
+                    .all(|datagram| !holds(datagram, &payload[..64])),
+                "the put's bytes are on the group only compressed"
+            );
+            assert!(
+                written.iter().any(|datagram| {
+                    decompress_batch(datagram, usize::from(u16::MAX))
+                        .is_some_and(|batch| holds(&batch, &payload))
+                }),
+                "a batch the first wrote inflates to one that holds the put"
+            );
+        } else {
+            assert!(
+                written.iter().any(|datagram| holds(datagram, &payload)),
+                "CONTROL: a plain group carries the put's bytes as they are"
+            );
+        }
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+}
+
 /// A group of shared memory: one whose join says the session's transports on it are
 /// (`GroupJoin::is_shm`), in a session that holds shared memory. A put of a buffer of shared memory
 /// on it, and a get whose value is one, reach every member as the buffer's descriptor, with nothing

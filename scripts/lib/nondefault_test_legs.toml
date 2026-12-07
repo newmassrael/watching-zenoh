@@ -301,6 +301,12 @@
 "wz-capi-c:serial:84f5d49a config-verdict" = ""
 "wz-capi-c:serial:84f5d49a os-host" = ""
 "wz-capi-c:serial:84f5d49a transport_serial" = ""
+# The zenoh-c ABI on the cooperative engine built without `transport_compression`: a peer told to
+# join a group whose batches are compressed is refused by the key before it joins.
+"wz-capi-c:session::coop_engine::tests::a_build_without_compression_refuses_a_compressing_group_by_its_key:105a79fa" = "wz-capi-c|hook|session::coop_engine::tests::a_build_without_compression_refuses_a_compressing_group_by_its_key|"
+"wz-capi-c:session::coop_engine::tests::a_build_without_compression_refuses_a_compressing_group_by_its_key:105a79fa -default" = ""
+"wz-capi-c:session::coop_engine::tests::a_build_without_compression_refuses_a_compressing_group_by_its_key:105a79fa os-host" = ""
+"wz-capi-c:session::coop_engine::tests::a_build_without_compression_refuses_a_compressing_group_by_its_key:105a79fa peer" = ""
 "wz-capi-c:session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control:abcec67a" = "wz-capi-c|hook|session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control|"
 "wz-capi-c:session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control:abcec67a -default" = ""
 "wz-capi-c:session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control:abcec67a os-host" = ""
@@ -1202,6 +1208,14 @@
 "wz-capi-coop:tests::get_target:::81d94584 local-queryable" = ""
 "wz-capi-coop:tests::get_target:::81d94584 query" = ""
 "wz-capi-coop:tests::get_target:::81d94584 queryable" = ""
+
+# The multicast groups a session joins with their batches compressed (`transport-compression`):
+# a put crosses a compressing group only compressed, and a member hears another's Close behind
+# the batch header, with the module's other tests on a plain group.
+"wz-capi-coop:tests::group:::273be786" = "wz-capi-coop|hook|tests::group::|"
+"wz-capi-coop:tests::group:::273be786 app-transport" = ""
+"wz-capi-coop:tests::group:::273be786 group" = ""
+"wz-capi-coop:tests::group:::273be786 transport-compression" = ""
 
 # And with the lent-only receive the C library's final build selects (the session core's
 # `rx-lent-only`): a member's datagram is read where it lies and its records lent, its

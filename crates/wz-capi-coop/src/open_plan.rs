@@ -66,9 +66,11 @@ impl EngineBuild for CoopBuild {
         // The shared memory `transport/shared_memory/enabled` asks for becomes the session's
         // (`PlannedOpen::of`), whose open makes its auth segment, as the tokio engine's does.
         shared_memory: cfg!(feature = "transport-shm"),
-        // What follows is the zenoh-c ABI's default the engine does not take from a document yet
-        // (docs/design/tokio-engine-exit.md, T4): each is refused by the key that asks for it.
-        multicast_compression: false,
+        // A group's batches go behind the `BatchHeader` the session core's wrap writes and reads
+        // (`MulticastParams::compression`), through the group's send place and its read alike, where
+        // the build compresses; without it a node that joins a group with the key on is refused by
+        // the key, since every member of a group must run the one setting.
+        multicast_compression: cfg!(feature = "transport-compression"),
     };
 }
 
@@ -1169,6 +1171,37 @@ mod tests {
         );
         assert!(open.config.shared_memory.is_none());
         assert!(!CoopBuild::CARRIES.shared_memory);
+    }
+
+    /// A node that joins a group with `transport/multicast/compression/enabled` joins it with the
+    /// group's batches compressed where the build compresses (`transport-compression`), and is
+    /// refused by the key where it does not; a group the document leaves plain is joined plain
+    /// either way (CONTROL). Turned red by a build that carries the wrap and states it does not, or
+    /// one that states it and drops the group's setting.
+    #[test]
+    fn the_documents_group_compression_is_the_groups() {
+        let document = |enabled: bool| {
+            format!(
+                r#"{{ mode: "client", listen: {{ endpoints: ["udp/224.0.0.224:7446"] }}, transport: {{ multicast: {{ compression: {{ enabled: {enabled} }} }} }} }}"#
+            )
+        };
+        let plain = opened(&document(false), Some("client"), ROUTER);
+        assert_eq!(plain.config.groups.len(), 1, "CONTROL: the group is joined");
+        assert!(!plain.config.groups[0].profile.compression);
+        assert_eq!(
+            CoopBuild::CARRIES.multicast_compression,
+            cfg!(feature = "transport-compression")
+        );
+        #[cfg(feature = "transport-compression")]
+        {
+            let compressing = opened(&document(true), Some("client"), ROUTER);
+            assert!(compressing.config.groups[0].profile.compression);
+        }
+        #[cfg(not(feature = "transport-compression"))]
+        assert_eq!(
+            plan(&document(true), Some("client"), ROUTER).err(),
+            Some(OpenRefusal::MulticastCompressionNotInBuild)
+        );
     }
 
     #[test]
