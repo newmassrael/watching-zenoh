@@ -285,6 +285,13 @@ pub const ZEXT_ERR_LINK_KIND: ZResult = -28;
 /// program hands the same bytes in again after its `drained` call for the link.
 pub const ZEXT_ERR_LINK_FULL: ZResult = -29;
 
+/// `z_open` was to join two groups on one port, or one group on two interfaces, over the
+/// program's own transport, whose table does not say it hands each group datagram's destination
+/// (`ZEXT_DATAGRAM_FACT_DESTINATION`) or, for the interfaces, the interface it arrived on
+/// (`ZEXT_DATAGRAM_FACT_INTERFACE`): the session could not tell the groups' datagrams apart.
+/// Refused at the later group's join, before it is joined.
+pub const ZEXT_ERR_GROUP_DESTINATION_UNKNOWN: ZResult = -31;
+
 // -33 to -40: declarations a closed key set refuses.
 
 /// A declaration the session's closed key set refused: the key is not one of the image's set.

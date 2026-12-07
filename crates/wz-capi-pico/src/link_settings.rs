@@ -757,6 +757,7 @@ mod tests {
                 close: Some(ignore_close),
                 drained: None,
                 drop: None,
+                datagram_facts: 0,
             };
             let mut owned = zext_owned_transport_t {
                 handle: core::ptr::null_mut(),

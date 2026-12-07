@@ -1,0 +1,9 @@
+summary = '''
+Group datagrams told apart by destination over the program's transport (the app-transport
+capability): the door zext_transport_received_meta and its struct zext_datagram_meta_t, the
+optional datagram_facts member of zext_transport_t with the ZEXT_DATAGRAM_FACT_* constants, and
+the code ZEXT_ERR_GROUP_DESTINATION_UNKNOWN (-31), which z_open answers for two groups on one port,
+or one group on two interfaces, whose links cannot tell their datagrams apart, where it answered
+Z_ERR_CONFIG_INVALID_VALUE.
+'''
+change = "addition"

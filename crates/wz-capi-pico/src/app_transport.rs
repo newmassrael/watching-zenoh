@@ -36,7 +36,8 @@ use core::ffi::{c_char, c_void, CStr};
 
 use wz_session_core::app_link_table::AppLinkTable;
 use wz_session_core::app_link_table::{
-    AppLinkKind, InboundRefusal, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
+    AppLinkKind, DatagramFacts, DatagramMeta, InboundRefusal, LinkHandle, ProgramEvent,
+    ProgramOpen, ProgramSend,
 };
 use wz_session_core::app_transport::{AppPort, AppTransport, LockedCall, TableLock};
 
@@ -111,9 +112,20 @@ pub type zext_transport_drained_fn = unsafe extern "C" fn(context: *mut c_void, 
 /// The program's `drop(context)`, run once when the transport is gone.
 pub type zext_transport_drop_fn = unsafe extern "C" fn(context: *mut c_void);
 
+/// The facts the program hands with every group datagram (`zext_transport_t::datagram_facts`).
+pub type zext_datagram_facts_t = u32;
+/// Each group datagram is handed with the address it was sent to
+/// (`zext_datagram_meta_t::destination`).
+pub const ZEXT_DATAGRAM_FACT_DESTINATION: zext_datagram_facts_t = DatagramFacts::DESTINATION.bits();
+/// Each group datagram is handed with the interface it arrived on
+/// (`zext_datagram_meta_t::interface`).
+pub const ZEXT_DATAGRAM_FACT_INTERFACE: zext_datagram_facts_t = DatagramFacts::INTERFACE.bits();
+
 /// The calls the program supplies. `open`, `send` and `close` are required; `drained` and `drop`
 /// may be NULL. `struct_size` is the program's `sizeof` of the struct (`crate::sized`): a call
 /// added later lies past the base, and a program's table that ends before it has it as NULL.
+/// `datagram_facts`, past the base, is what the program hands with every group datagram
+/// (`ZEXT_DATAGRAM_FACT_*`), 0 in a table that ends before it.
 #[repr(C)]
 pub struct zext_transport_t {
     pub struct_size: usize,
@@ -123,13 +135,33 @@ pub struct zext_transport_t {
     pub close: Option<zext_transport_close_fn>,
     pub drained: Option<zext_transport_drained_fn>,
     pub drop: Option<zext_transport_drop_fn>,
+    pub datagram_facts: zext_datagram_facts_t,
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
-// context, a NULL call).
+// context, a NULL call, no fact).
 unsafe impl crate::sized_in::SizedIn for zext_transport_t {
     /// The table up to its last required call, `close`: `drained` and `drop` may be absent.
     const BASE: usize = core::mem::offset_of!(zext_transport_t, drained);
+}
+
+/// What the program hands with one datagram (`zext_transport_received_meta`): the locator it came
+/// from, the address it was sent to and the interface it arrived on, each NUL-terminated or NULL.
+/// `struct_size` is the program's `sizeof` of the struct (`crate::sized`): `destination` and
+/// `interface` lie past the base and read as NULL in a struct that ends before them.
+#[repr(C)]
+pub struct zext_datagram_meta_t {
+    pub struct_size: usize,
+    pub source: *const c_char,
+    pub destination: *const c_char,
+    pub interface: *const c_char,
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a NULL
+// string).
+unsafe impl crate::sized_in::SizedIn for zext_datagram_meta_t {
+    /// The struct up to `source`, which a group's datagram requires.
+    const BASE: usize = core::mem::offset_of!(zext_datagram_meta_t, destination);
 }
 
 /// An owned transport: the handle in its one word, null for the gravestone.
@@ -290,6 +322,8 @@ fn refusal_code(refusal: InboundRefusal) -> ZResult {
         InboundRefusal::Full => crate::result::ZEXT_ERR_LINK_FULL,
         // A group's datagram must name the member it came from.
         InboundRefusal::NoSource => Z_ERR_NULL,
+        // A group's datagram came without a fact the program's table says each one carries.
+        InboundRefusal::FactMissing => Z_EINVAL,
         // No storage of the link could hold it: handed in again it is refused again.
         InboundRefusal::TooLarge => Z_EINVAL,
     }
@@ -312,8 +346,9 @@ pub(crate) unsafe fn transport_of<'a>(
 /// `struct_size` (`crate::sized_in::read_in`). `this_` holds the gravestone on every error.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL `this_` or `transport`, or a NULL `open`, `send` or `close`;
-/// Z_EINVAL for a `struct_size` short of `close`; ZEXT_ERR_UNSUPPORTED for one past this build's
-/// table with a call set this build does not have.
+/// Z_EINVAL for a `struct_size` short of `close`, or a `datagram_facts` bit no
+/// `ZEXT_DATAGRAM_FACT_*` names; ZEXT_ERR_UNSUPPORTED for one past this build's table with a
+/// call set this build does not have.
 ///
 /// # Safety
 /// `this_` is writable; `transport` is null or holds `struct_size` readable bytes.
@@ -334,6 +369,11 @@ pub unsafe extern "C" fn zext_transport_new(
         let (Some(open), Some(send), Some(close)) = (calls.open, calls.send, calls.close) else {
             return Z_ERR_NULL;
         };
+        let Some(facts) = DatagramFacts::from_bits(calls.datagram_facts) else {
+            return Z_EINVAL;
+        };
+        let mut table = AppLinkTable::new();
+        table.state_datagram_facts(facts);
         let port = ProgramPort {
             context: calls.context,
             open,
@@ -343,7 +383,7 @@ pub unsafe extern "C" fn zext_transport_new(
             drop: calls.drop,
         };
         let transport = AppTransport::new(
-            Box::new(PortLock(wz_platform::sync::Lock::new(AppLinkTable::new()))),
+            Box::new(PortLock(wz_platform::sync::Lock::new(table))),
             Box::new(port),
         );
         // A session the application drives binds the transport to its drive thread, which the
@@ -434,6 +474,77 @@ pub unsafe extern "C" fn zext_transport_received(
             Err(refusal) => refusal_code(refusal),
         }
     })
+}
+
+/// `zext_transport_received` with what the program hands with the datagram in `meta` (read no
+/// further than its `struct_size`): the locator it came from, the address it was sent to and the
+/// interface it arrived on. On a group link a datagram with a destination goes to every open group
+/// link of the transport that keeps it (its group's or a `#join=` group's
+/// `udp/<address>:<port>`, in its canonical text), on the interface it arrived on where both name
+/// one, whichever group link it is handed on; one that no open group link keeps is dropped and
+/// the call answers Z_OK. On any other link the destination and interface are not read.
+///
+/// Z_OK; Z_ERR_NULL for a NULL transport or meta, NULL data with a length, or a group datagram
+/// with no source; Z_EINVAL for a `struct_size` short of `source`, a string that is not UTF-8,
+/// a group datagram without a fact the transport's `datagram_facts` states, or more than a link
+/// could ever hold at once; ZEXT_ERR_UNSUPPORTED for a longer struct with a byte set past this
+/// build's; and the codes of `zext_transport_received` for the link it is handed on, or, with a
+/// destination, for a link that keeps it (ZEXT_ERR_LINK_FULL: nothing was taken by any).
+///
+/// # Safety
+/// `transport` is null or a loan of a live transport; `data` is null or `len` readable bytes;
+/// `meta` is null or holds `struct_size` readable bytes, each string of it null or a C string.
+#[no_mangle]
+pub unsafe extern "C" fn zext_transport_received_meta(
+    transport: *const zext_loaned_transport_t,
+    link: zext_link_t,
+    data: *const u8,
+    len: usize,
+    meta: *const zext_datagram_meta_t,
+) -> ZResult {
+    guarded(|| {
+        let Some(transport) = transport_of(transport) else {
+            return Z_ERR_NULL;
+        };
+        let meta = match crate::sized_in::read_in(meta) {
+            Ok(meta) => meta,
+            Err(code) => return code,
+        };
+        let bytes: &[u8] = if len == 0 {
+            &[]
+        } else if data.is_null() {
+            return Z_ERR_NULL;
+        } else {
+            core::slice::from_raw_parts(data, len)
+        };
+        let (Ok(source), Ok(destination), Ok(interface)) = (
+            text_of(meta.source),
+            text_of(meta.destination),
+            text_of(meta.interface),
+        ) else {
+            return Z_EINVAL;
+        };
+        let meta = DatagramMeta {
+            source,
+            destination,
+            interface,
+        };
+        match transport.received_meta(link, bytes, meta) {
+            Ok(()) => Z_OK,
+            Err(refusal) => refusal_code(refusal),
+        }
+    })
+}
+
+/// The text of a C string the program hands, `None` for NULL; refused when it is not UTF-8.
+///
+/// # Safety
+/// `text` is null or a C string, alive for `'a`.
+unsafe fn text_of<'a>(text: *const c_char) -> Result<Option<&'a str>, core::str::Utf8Error> {
+    if text.is_null() {
+        return Ok(None);
+    }
+    CStr::from_ptr(text).to_str().map(Some)
 }
 
 /// The program says `event` happened to `link`.
@@ -730,6 +841,7 @@ mod tests {
             close: Some(ignore_close),
             drained: None,
             drop: Some(count_drop),
+            datagram_facts: 0,
         };
         let mut made = 0;
         crate::sized_in::the_size_rule_holds(&full, Z_OK, |at| {
@@ -782,6 +894,7 @@ mod tests {
             close: Some(ignore_close),
             drained: None,
             drop: None,
+            datagram_facts: 0,
         };
         let mut this = zext_owned_transport_t::null_value();
         // SAFETY: `this` is writable and `calls` a whole table.
@@ -884,6 +997,7 @@ mod tests {
         );
         assert_eq!(refusal_code(InboundRefusal::NoSource), Z_ERR_NULL);
         assert_eq!(refusal_code(InboundRefusal::TooLarge), Z_EINVAL);
+        assert_eq!(refusal_code(InboundRefusal::FactMissing), Z_EINVAL);
         assert_eq!(
             refusal_code(InboundRefusal::NoSuchLink),
             crate::result::ZEXT_ERR_LINK_UNKNOWN
@@ -960,5 +1074,196 @@ mod tests {
             refused_open(Some("udp/192.0.2.8:7447"), Some("udp/192.0.2.9:7447")),
             None
         );
+    }
+    /// A transport whose program accepts every open and states `facts`, and its loan; the
+    /// caller drops it with `zext_transport_drop`.
+    fn transport_stating(facts: zext_datagram_facts_t) -> (ZResult, zext_owned_transport_t) {
+        let calls = zext_transport_t {
+            struct_size: core::mem::size_of::<zext_transport_t>(),
+            context: core::ptr::null_mut(),
+            open: Some(accept_open),
+            send: Some(refuse_send),
+            close: Some(ignore_close),
+            drained: None,
+            drop: None,
+            datagram_facts: facts,
+        };
+        let mut this = zext_owned_transport_t::null_value();
+        // SAFETY: `this` is writable and `calls` a whole table.
+        let code = unsafe { zext_transport_new(&mut this, &calls) };
+        (code, this)
+    }
+
+    /// A group link over `transport` for `locator`, up at once.
+    fn group_over(transport: &AppTransport, locator: &str) -> zext_link_t {
+        use wz_session_core::limit_binding::Quota;
+        transport.begin_open(AppLinkKind::Group, locator, Quota::at_most(1 << 12))
+    }
+
+    /// The next datagram queued on `link`, its bytes alone, or `None` for none.
+    fn next_bytes(transport: &AppTransport, link: zext_link_t) -> Option<alloc::vec::Vec<u8>> {
+        use wz_session_core::app_link_table::DatagramRead;
+        match transport
+            .with(|table| table.read_datagram(link, None, |datagram| datagram.to_received()))
+        {
+            DatagramRead::Datagram(received) => Some(received.bytes),
+            _ => None,
+        }
+    }
+
+    /// The numbers a C program states its facts and reads the code by are the header's.
+    #[test]
+    fn the_fact_and_code_numbers_are_the_headers() {
+        assert_eq!(ZEXT_DATAGRAM_FACT_DESTINATION, 1);
+        assert_eq!(ZEXT_DATAGRAM_FACT_INTERFACE, 2);
+        assert_eq!(crate::result::ZEXT_ERR_GROUP_DESTINATION_UNKNOWN, -31);
+    }
+
+    /// The facts a table states reach its transport, a table that ends before them states none,
+    /// and a bit no fact names is refused, leaving the gravestone. Turned red by facts left on the
+    /// table unread, or an unknown bit taken.
+    #[test]
+    fn the_tables_facts_are_the_transports() {
+        for (facts, stated) in [
+            (0, DatagramFacts::default()),
+            (ZEXT_DATAGRAM_FACT_DESTINATION, DatagramFacts::DESTINATION),
+            (
+                ZEXT_DATAGRAM_FACT_DESTINATION | ZEXT_DATAGRAM_FACT_INTERFACE,
+                DatagramFacts::from_bits(3).expect("both"),
+            ),
+        ] {
+            let (code, mut this) = transport_stating(facts);
+            assert_eq!(code, Z_OK);
+            // SAFETY: `this` is a live transport for the test.
+            let transport = unsafe { transport_of(zext_transport_loan(&this)) }.expect("live");
+            assert_eq!(transport.datagram_facts(), stated);
+            // SAFETY: the test's transport, dropped once.
+            unsafe { zext_transport_drop(zext_transport_move(&mut this)) };
+        }
+        let (code, this) = transport_stating(4);
+        assert_eq!(code, Z_EINVAL, "a fact this build does not read");
+        // SAFETY: `this` is a slot the door wrote.
+        assert!(!unsafe { zext_internal_transport_check(&this) });
+    }
+
+    /// Over a transport that states the destination, a datagram handed on one group's link with
+    /// another group's destination reaches that group's link alone; one with none is refused
+    /// through either door; one for no group, one in a text other than the canonical and one for a
+    /// group whose link is closing are dropped and counted, answered Z_OK. Turned red by a door
+    /// that drops the destination, queues on the link it was handed on, or maps the missing fact
+    /// to another code.
+    #[test]
+    fn a_group_datagram_goes_to_the_link_its_destination_names() {
+        let (code, mut this) = transport_stating(ZEXT_DATAGRAM_FACT_DESTINATION);
+        assert_eq!(code, Z_OK);
+        // SAFETY: `this` is a live transport for the test.
+        let loan = unsafe { zext_transport_loan(&this) };
+        // SAFETY: as above.
+        let transport = unsafe { transport_of(loan) }.expect("live");
+        let g1 = group_over(transport, "udp/239.10.0.1:7452#iface=lo");
+        let g2 = group_over(transport, "udp/239.7.7.2:7452#iface=lo");
+        let v6 = group_over(transport, "udp/[ff02::7:2]:7452#iface=lo");
+        let hand = |link, destination: Option<&core::ffi::CStr>| {
+            let meta = zext_datagram_meta_t {
+                struct_size: core::mem::size_of::<zext_datagram_meta_t>(),
+                source: c"udp/192.0.2.9:7000".as_ptr(),
+                destination: destination.map_or(core::ptr::null(), core::ffi::CStr::as_ptr),
+                interface: core::ptr::null(),
+            };
+            // SAFETY: a live loan, two readable bytes and a whole meta whose strings live.
+            unsafe { zext_transport_received_meta(loan, link, b"hi".as_ptr(), 2, &meta) }
+        };
+        assert_eq!(hand(g1, Some(c"udp/239.7.7.2:7452")), Z_OK);
+        assert_eq!(next_bytes(transport, g2), Some(b"hi".to_vec()));
+        assert_eq!(
+            next_bytes(transport, g1),
+            None,
+            "nothing on the link it was handed on"
+        );
+        assert_eq!(hand(g1, Some(c"udp/[ff02::7:2]:7452")), Z_OK);
+        assert_eq!(
+            next_bytes(transport, v6),
+            Some(b"hi".to_vec()),
+            "CONTROL: IPv6's text"
+        );
+        assert_eq!(
+            transport.take_datagrams_for_no_link(),
+            0,
+            "CONTROL: nothing dropped"
+        );
+
+        assert_eq!(hand(g1, None), Z_EINVAL, "the stated fact is missing");
+        // SAFETY: a live loan, readable bytes and a C string.
+        let plain = unsafe {
+            zext_transport_received(loan, g1, b"hi".as_ptr(), 2, c"udp/192.0.2.9:7000".as_ptr())
+        };
+        assert_eq!(
+            plain, Z_EINVAL,
+            "the door with no destination is refused alike"
+        );
+        for elsewhere in [
+            c"udp/239.10.0.3:7452",
+            c"udp/239.007.7.2:7452",
+            c"udp/[FF02::7:2]:7452",
+        ] {
+            assert_eq!(hand(g1, Some(elsewhere)), Z_OK);
+        }
+        assert_eq!(transport.take_datagrams_for_no_link(), 3);
+        let _ = transport.event(g2, ProgramEvent::Closed);
+        assert_eq!(hand(g1, Some(c"udp/239.7.7.2:7452")), Z_OK);
+        assert_eq!(
+            transport.take_datagrams_for_no_link(),
+            1,
+            "a closing link is no target"
+        );
+        assert_eq!(next_bytes(transport, g1), None);
+        // SAFETY: the test's transport, dropped once.
+        unsafe { zext_transport_drop(zext_transport_move(&mut this)) };
+    }
+
+    /// The meta is read no further than its `struct_size`: a struct that ends after `source` is
+    /// a datagram of the link it is handed on, its destination absent; NULL meta, a size short of
+    /// `source` and a byte set past this build's struct are refused, and a string that is not
+    /// UTF-8 is refused. Turned red by a door that reads the destination past the program's size.
+    #[test]
+    fn the_datagram_meta_is_read_no_further_than_its_size() {
+        let (code, mut this) = transport_stating(0);
+        assert_eq!(code, Z_OK);
+        // SAFETY: `this` is a live transport for the test.
+        let loan = unsafe { zext_transport_loan(&this) };
+        // SAFETY: as above.
+        let transport = unsafe { transport_of(loan) }.expect("live");
+        let own = group_over(transport, "udp/239.10.0.1:7452#iface=lo");
+        let other = group_over(transport, "udp/239.10.0.2:7452#iface=lo");
+        let full = zext_datagram_meta_t {
+            struct_size: core::mem::size_of::<zext_datagram_meta_t>(),
+            source: c"udp/192.0.2.9:7000".as_ptr(),
+            destination: core::ptr::null(),
+            interface: core::ptr::null(),
+        };
+        crate::sized_in::the_size_rule_holds(&full, Z_OK, |at| {
+            // SAFETY: a live loan, readable bytes and `at` holding its `struct_size` bytes.
+            unsafe { zext_transport_received_meta(loan, own, b"x".as_ptr(), 1, at) }
+        });
+        assert_eq!(
+            next_bytes(transport, own),
+            Some(b"x".to_vec()),
+            "its own link's"
+        );
+        assert_eq!(next_bytes(transport, other), None);
+        // SAFETY: a live loan and readable bytes; NULL is the case the door handles itself.
+        let null =
+            unsafe { zext_transport_received_meta(loan, own, b"x".as_ptr(), 1, core::ptr::null()) };
+        assert_eq!(null, Z_ERR_NULL);
+        let not_text = [0xFFu8, 0];
+        let meta = zext_datagram_meta_t {
+            destination: not_text.as_ptr().cast(),
+            ..full
+        };
+        // SAFETY: a live loan, readable bytes and a whole meta whose strings live.
+        let code = unsafe { zext_transport_received_meta(loan, own, b"x".as_ptr(), 1, &meta) };
+        assert_eq!(code, Z_EINVAL);
+        // SAFETY: the test's transport, dropped once.
+        unsafe { zext_transport_drop(zext_transport_move(&mut this)) };
     }
 }

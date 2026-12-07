@@ -285,7 +285,9 @@ program that reads one socket per port need not know which group a datagram is f
 link's datagram in every respect: a member's JOIN in it refreshes the member's lease on that link,
 and nothing of it is counted to the link it was handed on. A datagram for no group link of the
 transport, or for a link that is not open yet or is closing, is dropped and counted, the call
-answering `Z_OK`. A program that does not hand destinations is handed links as today, and must hand
+answering `Z_OK`. The count is the transport's table's
+(`AppLinkTable::take_datagrams_for_no_link`, `AppTransport::take_datagrams_for_no_link`); no door
+of either ABI reads it, as neither has a door of a transport's counts to hold it. A program that does not hand destinations is handed links as today, and must hand
 each link its own group's datagrams alone.
 
 **The destination's form.** `udp/<address>:<port>`, the address in its canonical text (IPv4 dotted
