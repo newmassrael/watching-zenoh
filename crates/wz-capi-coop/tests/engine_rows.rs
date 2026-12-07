@@ -100,6 +100,7 @@ fn config() -> CoopConfig {
         traffic_policy: None,
         shared_memory: None,
         scout_answer: None,
+        sample_judge: None,
     }
 }
 

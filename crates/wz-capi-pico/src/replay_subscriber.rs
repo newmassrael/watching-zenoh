@@ -40,7 +40,7 @@
 //!
 //! Milliseconds in 32 bits that wrap, derived from the program's time base given in the options,
 //! which the subscriber holds while it lives, or the library's monotonic clock from the creation
-//! when it gives none (`crate::additional::Clock`). The deadlines are judged by
+//! when it gives none (`crate::door_reads::Clock`). The deadlines are judged by
 //! `zext_replay_subscriber_poll`, which the program calls on its own cadence; the judge is
 //! handed the same reading as the time a sample arrived.
 //!
@@ -71,7 +71,6 @@ use wz_session_core::replay_subscriber::{
 use wz_session_core::session_zid::ZID_MAX;
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_view_keyexpr_t};
-use crate::additional::{Clock, TimeBaseLoan};
 use crate::closures::{
     zext_closure_replay_sample_call, zext_closure_replay_sample_drop,
     zext_closure_replay_sample_loan, zext_closure_replay_sample_move,
@@ -86,11 +85,13 @@ use crate::decl_watch::{
     zext_undeclare_declaration_listener, ZEXT_DECLARATION_DECLARED, ZEXT_DECLARATION_LOST,
     ZEXT_DECLARATION_UNDECLARED, ZEXT_ENTITY_QUERYABLE,
 };
+use crate::door_reads::{Clock, TimeBaseLoan};
 use crate::e2e::{
     bytes_arg, holds_keys_to_the_gate, keyexpr_text, locked, refused_by_the_key_gate,
     session_facts, utf8_arg, Mutex, ReplayPolicies,
 };
-use crate::e2e_receiver::{take_receiver, to_c, zext_e2e_verdict_t, zext_moved_e2e_receiver_t};
+use crate::e2e_receiver::{take_receiver, zext_moved_e2e_receiver_t};
+use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
 use crate::ext_interface::{zext_interface_bytes_view, zext_interface_run_in_callback};
 use crate::ffi::{catch, guard_val, guarded};
 use crate::get::{

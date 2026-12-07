@@ -829,6 +829,17 @@ config WZ_CAP_CONFIG_DOCUMENT
 	  zext_config_apply_document and, on a host, zext_config_apply_file: a pico config is handed the zenoh JSON5 document the zenoh-c ABI reads, as text or as a file; its mode, endpoints, scouting and timestamping go to pico's config keys and its zext member states the session's profile and policies (wz-own).
 	  Exported by: pico.
 
+config WZ_CAP_CONFIG_E2E
+	bool "config-e2e"
+	default n
+	select WZ_CAP_CONFIG_DOCUMENT
+	select WZ_CAP_MESSAGE_CATALOG
+	select WZ_CAP_E2E_SENDER
+	select WZ_CAP_E2E_RECEIVER
+	help
+	  zext/e2e of a pico config's document: the message catalog and the node, from which each session the config opens protects its puts on the node's protected messages and judges its receptions on them, the verdict read with zext_sample_get_e2e_verdict (wz-own).
+	  Exported by: pico.
+
 config WZ_CAP_DEVICE_REQUIRES
 	bool "device-requires"
 	default n

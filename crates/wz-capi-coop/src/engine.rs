@@ -835,6 +835,13 @@ pub struct CoopConfig<E = Vec<String>> {
     /// (`OpenError::ScoutAnswer`). Always `None` in a build without `scout-answer`, whose
     /// [`ScoutAnswerAsk`] has no value.
     pub scout_answer: Option<ScoutAnswerAsk>,
+    /// The judge of the samples the session receives, `None` for none: each sample is judged once,
+    /// before any subscriber of the session is handed it, and every subscriber its key reaches
+    /// reads that one verdict in the sample's record (`SampleRef::verdict`). The open takes it into
+    /// the engine, which asks it with no lock held, so the config the engine keeps holds `None`.
+    /// Always `None` in a build without `sample-verdict`, whose [`SessionSampleJudge`] has no
+    /// value.
+    pub sample_judge: Option<SessionSampleJudge>,
 }
 
 impl<E> CoopConfig<E> {
@@ -908,6 +915,7 @@ impl CoopConfig {
             traffic_policy,
             shared_memory,
             scout_answer,
+            sample_judge,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -949,6 +957,7 @@ impl CoopConfig {
             traffic_policy,
             shared_memory,
             scout_answer,
+            sample_judge,
         };
         (config, endpoints, listen)
     }
@@ -1313,6 +1322,26 @@ pub use crate::scout_answer::ScoutAnswerAsk;
 #[cfg(not(feature = "scout-answer"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScoutAnswerAsk {}
+
+/// What [`CoopConfig::sample_judge`] holds: the judge a session asks once for each sample it
+/// receives (`sample-verdict`).
+#[cfg(feature = "sample-verdict")]
+#[derive(Clone)]
+pub struct SessionSampleJudge(pub alloc::sync::Arc<dyn wz_session_core::sink::SampleJudge>);
+
+#[cfg(feature = "sample-verdict")]
+impl core::fmt::Debug for SessionSampleJudge {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SessionSampleJudge").finish_non_exhaustive()
+    }
+}
+
+/// What [`CoopConfig::sample_judge`] holds in a build without `sample-verdict`: the session
+/// judges no sample, so the type has no value and the field is `None`, as [`SessionShm`] is
+/// without shared memory.
+#[cfg(not(feature = "sample-verdict"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionSampleJudge {}
 
 /// The session's wake as its ports and dialled links hold it (`LinkSupervisor::wake_links_with`),
 /// behind a count of its own: a QUIC connection keeps its endpoint, and its waker with it,
@@ -2736,6 +2765,11 @@ pub struct CoopEngine<
     /// records are not judged.
     #[cfg(feature = "interceptors")]
     ingress: ingress::IngressRules,
+    /// The session's judge of the samples it receives (`CoopConfig::sample_judge`), asked once for
+    /// each sample before any subscriber is handed it (`Self::call_pinned`): taken by the open and
+    /// read with no take of its lock, as `ingress` is.
+    #[cfg(feature = "sample-verdict")]
+    sample_judge: Option<SessionSampleJudge>,
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
     reply_keys: ReplyKeyDialect,
@@ -12606,7 +12640,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } = input;
         // The authentication goes to the transport, which builds each link's dispatch from it; the
         // config the engine keeps holds no password and no private key.
-        #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+        #[cfg(any(
+            feature = "auth-usrpwd",
+            feature = "auth-pubkey",
+            feature = "sample-verdict"
+        ))]
         let mut config = config;
         #[cfg(feature = "auth-usrpwd")]
         let usrpwd = config.usrpwd.take();
@@ -12614,6 +12652,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let pubkey = config.pubkey.take();
         #[cfg(feature = "interceptors")]
         let ingress_rules = ingress::IngressRules::of(config.traffic_policy.as_ref());
+        // The judge is asked with no lock held, so the engine keeps it apart from the config.
+        #[cfg(feature = "sample-verdict")]
+        let sample_judge = config.sample_judge.take();
         // The width of the pool the session's faces go to, which the process's runtime variable
         // names once for the process.
         #[cfg(wz_owners)]
@@ -13367,6 +13408,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             row,
             #[cfg(feature = "interceptors")]
             ingress_rules,
+            #[cfg(feature = "sample-verdict")]
+            sample_judge,
         ))
     }
 
@@ -13377,8 +13420,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`lend_session`); put in the row `row` the open claimed for it, which reaches it without
     /// holding it (`EngineHandle`, in a build that keeps the table), with the reader's room
     /// (`room`), and the Router of the dial role's link (`router`) or the rows of the faces' read
-    /// slots (`taken`) where they lie inline in the engine, and the session's ingress rules
-    /// (`ingress_rules`). Out of line, so the open's measure shows it apart.
+    /// slots (`taken`) where they lie inline in the engine, the session's ingress rules
+    /// (`ingress_rules`) and its judge of received samples (`sample_judge`). Out of line, so the open's measure shows it apart.
     #[inline(never)]
     fn engine_of(
         claim: SharedClaim<Self>,
@@ -13393,6 +13436,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "group"))] taken: direct::FaceSlots<L, C, Abi>,
         #[cfg(any(feature = "engine-rows", test))] row: RowClaim,
         #[cfg(feature = "interceptors")] ingress_rules: ingress::IngressRules,
+        #[cfg(feature = "sample-verdict")] sample_judge: Option<SessionSampleJudge>,
     ) -> EngineHold<Self> {
         let this = claim.value();
         let at = this.as_ptr();
@@ -13549,6 +13593,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).answers_link_interests).write(answers_link_interests);
             #[cfg(feature = "interceptors")]
             addr_of_mut!((*at).ingress).write(ingress_rules);
+            #[cfg(feature = "sample-verdict")]
+            addr_of_mut!((*at).sample_judge).write(sample_judge);
             #[cfg(any(feature = "query", feature = "queryable"))]
             addr_of_mut!((*at).reply_keys).write(reply_keys);
             #[cfg(feature = "query")]
@@ -13673,6 +13719,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     answers_link_interests: _,
                 #[cfg(feature = "interceptors")]
                     ingress: _,
+                #[cfg(feature = "sample-verdict")]
+                    sample_judge: _,
                 #[cfg(any(feature = "query", feature = "queryable"))]
                     reply_keys: _,
                 #[cfg(feature = "query")]
@@ -21212,6 +21260,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let declared = DeclaredRow::from_bits(row.bits())?;
         let guard = self.live()?;
         tables(&guard.0.session.app).entity_key_loan(declared)
+    }
+
+    /// The judge the session was opened with ([`CoopConfig::sample_judge`]), which protects what
+    /// the session puts as it judges what the session hands out; `None` for a session opened with
+    /// none.
+    #[cfg(feature = "sample-verdict")]
+    pub fn sample_judge(&self) -> Option<&SessionSampleJudge> {
+        self.sample_judge.as_ref()
     }
 
     /// The session's [`SessionApi::has_transport`].

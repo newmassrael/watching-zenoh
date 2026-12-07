@@ -122,6 +122,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("conformance-digest", &["core", "pico"]),
     ("capability-query", &["core", "pico"]),
     ("config-document", &["core", "pico"]),
+    ("config-e2e", &["core", "pico"]),
     ("device-requires", &["core", "pico"]),
     ("tx-expiry-run", &["core", "pico"]),
     ("tx-fragment-credit", &["core", "pico"]),

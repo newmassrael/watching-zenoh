@@ -618,6 +618,36 @@ ZEXT_API bool ZEXT_CALL
 zext_internal_e2e_receiver_check(const zext_owned_e2e_receiver_t *this_);
 #endif /* ZEXT_FEATURE_E2E_RECEIVER */
 
+/* ================================================ a session's protection
+ *
+ * A session opened from a config whose document states zext/e2e (see
+ * zext_config_apply_document) protects each put on a key of a protected
+ * message its node publishes and judges each sample of one it subscribes to,
+ * once, before any subscriber is handed it. Since revision @abi-revision. */
+
+/* The verdict the session's judge gave sample, written to out. Z_OK;
+ * ZEXT_ERR_NOT_FOUND for a sample of a key no protected message of the node
+ * names, a delete, a frame of no stream of its message, a sample of a
+ * session whose config states no zext/e2e and a clone of a sample, out
+ * zeroed; Z_EINVAL for a struct_size short of the struct, nothing written
+ * then; ZEXT_ERR_NULL for a NULL sample or out. Requires: config-e2e. */
+#if defined(ZEXT_FEATURE_CONFIG_E2E) && ZEXT_FEATURE_CONFIG_E2E == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_sample_get_e2e_verdict(const z_loaned_sample_t *sample,
+                            zext_e2e_verdict_t *out);
+
+/* The reception supervisor the session was opened with, over the streams
+ * the catalog of its config's zext/e2e supervises for the node; the program
+ * sets its callback, its condition and the senders present, and polls it,
+ * with the doors above, as it would one it made, and never drops it: the
+ * session holds it until z_close. NULL for a NULL session and one whose node
+ * receives no supervised stream. Requires: config-e2e and e2e-supervision. */
+#if defined(ZEXT_FEATURE_E2E_SUPERVISION) && ZEXT_FEATURE_E2E_SUPERVISION == 1
+ZEXT_API zext_loaned_stream_supervisor_t *ZEXT_CALL
+zext_session_get_stream_supervisor(const z_loaned_session_t *session);
+#endif
+#endif /* ZEXT_FEATURE_CONFIG_E2E */
+
 /* ================================================ pointer types of the doors (rule D1) */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_stream_supervisor_new_t)(
@@ -732,6 +762,12 @@ typedef void (ZEXT_CALL *zext_pfn_internal_e2e_receiver_null_t)(
     zext_owned_e2e_receiver_t *this_);
 typedef bool (ZEXT_CALL *zext_pfn_internal_e2e_receiver_check_t)(
     const zext_owned_e2e_receiver_t *this_);
+/* Since revision @abi-revision. */
+typedef z_result_t (ZEXT_CALL *zext_pfn_sample_get_e2e_verdict_t)(
+    const z_loaned_sample_t *sample, zext_e2e_verdict_t *out);
+typedef zext_loaned_stream_supervisor_t *(
+    ZEXT_CALL *zext_pfn_session_get_stream_supervisor_t)(
+    const z_loaned_session_t *session);
 
 #ifdef __cplusplus
 }
