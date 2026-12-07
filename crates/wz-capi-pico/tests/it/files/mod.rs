@@ -50,6 +50,7 @@ mod open_refuses_a_refused_clock;
 mod open_scouts_for_a_locator;
 mod outbound_key_policy_faces;
 mod payload_release;
+mod ping_pong_examples;
 mod placed_channel_doors;
 mod publisher_declared_options_roundtrip;
 mod pubsub_roundtrip;
