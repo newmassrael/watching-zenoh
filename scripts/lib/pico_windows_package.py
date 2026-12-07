@@ -159,7 +159,11 @@ ratchet that only refuses growth (`CASE_TARGETS`). It refuses
 a reading whose zenoh-pico is not the same build of a library it builds (a feature that turns a
 switch of zenoh-pico's on), a reading of the single-threaded library, whose twin is not built here
 (`features_arm_refusal`), and the release's features that are not `LIKE_PROFILE`'s and exactly
-`HELD_APART` are a finding.
+`HELD_APART` are a finding. The DLL and the PDB of each library a failed row reads are kept in
+`READING-DIR/libraries` (`SIZE_LIBRARIES`), which the job uploads, and each failed row of a feature
+prints the two `size_ledger_gate.py --explain --dll` runs that read, from those files, where the bytes
+it adds are (`explain_lines`): a red row is read function by function from the run that found it, as
+the release DLL's is from its symbols, and no build is made again to find its bytes.
 
 `--verify` re-hashes a package (a directory, or a zip it extracts first) against its manifest: a
 file that differs, one the manifest names that is missing, and one it does not name are each a
@@ -533,6 +537,11 @@ SIZE_PLAN = "plan.json"
 SIZE_READING = "reading.json"
 REFERENCE_DLL = "zenohpico.dll"
 REFERENCE_HEADER = "config.h"
+# Where `--size-features` keeps, in the reading directory, the DLL and the PDB of each library a row
+# it failed reads, a directory each (`kept_library_dir`). Every library is built into one target
+# directory, so the next build writes over the one before: without these copies the bytes of a red
+# row could be found only by building its libraries again.
+SIZE_LIBRARIES = "libraries"
 # zenoh-pico built as the same build, besides its switches: its own Release build (its CMake gives
 # an MSVC build of another type `/Od`), shared, without examples and tests, and linked as rustc links
 # every optimized DLL, unreferenced code and data removed and identical functions folded. Neither
@@ -2279,6 +2288,25 @@ def library_name(library: tuple[str, ...]) -> str:
     return f"{LIKE_PROFILE} with {', '.join(library)}" if library else LIKE_PROFILE
 
 
+def kept_library_dir(library: tuple[str, ...]) -> str:
+    """The directory under `SIZE_LIBRARIES` that `--size-features` keeps `library`'s DLL and PDB in:
+    the like-for-like profile and each feature held apart over it, joined by `+`, a name every file
+    system the lane runs on takes and one per library (`held_closure` orders its features)."""
+    return "+".join((LIKE_PROFILE, *library))
+
+
+def explain_lines(case: str, base: tuple[str, ...], over: tuple[str, ...]) -> list[str]:
+    """The runs that read where the bytes of the row `case` are, from the libraries `--size-features`
+    kept (`SIZE_LIBRARIES`, relative to the reading directory): `size_ledger_gate.py --explain
+    --dll` of the base `base`, then of the library `over` it read the feature in, both under the
+    case's id, so the second report is printed against the first and both are kept as JSON. The
+    twin's row, read over no base, is one run."""
+    libraries = (base,) if base == over else (base, over)
+    return [f"python3 scripts/lib/size_ledger_gate.py --explain --dll "
+            f"{SIZE_LIBRARIES}/{kept_library_dir(library)}/{LIBRARY}.dll {case}"
+            for library in libraries]
+
+
 def feature_builds(bases: dict[str, list[tuple[str, ...]]]) -> list[tuple[str, ...]]:
     """The libraries `--size-features` builds for a width, each named by the features held apart
     over the like-for-like library (`held_closure`): the like-for-like library and, for each feature
@@ -3509,6 +3537,10 @@ def size_features(reading_dir: pathlib.Path) -> int:
     texts: dict[tuple[str, ...], int] = {}
     remeasure = f"`pico_windows_package.py --size-features` on a reading of {arch}"
     failed = False
+    kept = reading_dir / SIZE_LIBRARIES
+    shutil.rmtree(kept, ignore_errors=True)
+    # The libraries a failed row reads: their DLLs and PDBs stay kept, every other library's go.
+    red: set[tuple[str, ...]] = set()
     like_limits = statement_limits(like_plan["statement"], f"{LIKE_PROFILE}'s build statement")
     for library in feature_builds(bases):
         features = like + list(library)
@@ -3533,12 +3565,15 @@ def size_features(reading_dir: pathlib.Path) -> int:
             say(f"{said}: FAIL: {err}")
             failed = True
             continue
-        dll = pick(artifact_files(report, LIBRARY), ".dll")
-        if dll is None:
-            say(f"{said}: FAIL: cargo reported no single DLL of {LIBRARY}")
+        try:
+            linked = reported_link(report, LIBRARY, library_name(library))
+            for path, suffix in ((linked.dll, ".dll"), (linked.pdb, ".pdb")):
+                copy(path, kept / kept_library_dir(library) / f"{LIBRARY}{suffix}")
+        except Refusal as err:
+            say(f"{said}: FAIL: {err}")
             failed = True
             continue
-        image = dll.read_bytes()
+        image = linked.dll.read_bytes()
         found, notes = size_findings(facts, image, pico_image, header, cache)
         wz_text = pe_sizes(image)["text"]
         say(f"{said}: {size_line(image)}")
@@ -3548,6 +3583,7 @@ def size_features(reading_dir: pathlib.Path) -> int:
         for finding in found:
             say(f"{said}: FAIL: {finding}")
         if found:
+            red.add(library)
             failed = True
             continue
         texts[library] = wz_text
@@ -3583,7 +3619,17 @@ def size_features(reading_dir: pathlib.Path) -> int:
             say(f"{said}: {note}")
         for finding in graded:
             say(f"{said}: FAIL: {finding}")
+        if graded:
+            over = base if feature is None else with_feature(base, feature)
+            red.update((base, over))
+            for line in explain_lines(case, base, over):
+                say(f"{said}: where its bytes are, read from the libraries this run kept: {line}")
         failed = failed or bool(graded)
+    for library in feature_builds(bases):
+        if library not in red:
+            shutil.rmtree(kept / kept_library_dir(library), ignore_errors=True)
+    if not red:
+        shutil.rmtree(kept, ignore_errors=True)
     say(f"{where}: the like-for-like library and the features over it: {'FAIL' if failed else 'PASS'}")
     return 1 if failed else 0
 
@@ -5820,6 +5866,22 @@ def selftest() -> int:
                    for feature, feature_bases in bases.items() for base in feature_bases)
            and with_feature(("switch-doors",), "keyexpr-on-links") in libraries
            and with_feature(("instance-key",), "proto-text") in libraries)
+    expect("each library is kept under a directory of its own, the like-for-like profile and the "
+           "features over it",
+           len({kept_library_dir(library) for library in libraries}) == len(libraries)
+           and kept_library_dir(()) == LIKE_PROFILE
+           and kept_library_dir(("switch-doors", "keyexpr-on-links"))
+           == f"{LIKE_PROFILE}+switch-doors+keyexpr-on-links")
+    expect("a red row of a feature is read from its base's kept DLL and then its own library's, both "
+           "under the row's id, and the twin's from its one library",
+           explain_lines("c", (), ("x",)) == [
+               f"python3 scripts/lib/size_ledger_gate.py --explain --dll {SIZE_LIBRARIES}/"
+               f"{LIKE_PROFILE}/{LIBRARY}.dll c",
+               f"python3 scripts/lib/size_ledger_gate.py --explain --dll {SIZE_LIBRARIES}/"
+               f"{LIKE_PROFILE}+x/{LIBRARY}.dll c"]
+           and explain_lines("t", (), ()) == [
+               f"python3 scripts/lib/size_ledger_gate.py --explain --dll {SIZE_LIBRARIES}/"
+               f"{LIKE_PROFILE}/{LIBRARY}.dll t"])
     looped = {**caps, "switch-doors": {"implies": ["keyexpr-on-links"]}}
     expect("a feature that what it implies implies again is a finding, as is a host not held apart",
            len(base_findings(case_bases(looped, {}))) == 2
