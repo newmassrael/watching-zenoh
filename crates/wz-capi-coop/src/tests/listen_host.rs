@@ -2681,6 +2681,11 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
     let inside = Arc::new(AtomicUsize::new(0));
     let (most, heard) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let (calls, highest, count, open) = (inside.clone(), most.clone(), heard.clone(), gate.clone());
+    // When and on which thread each callback began, for a run that steps the faces in turn to
+    // say whether one thread held both or the second came past the bound.
+    let since = Instant::now();
+    let entered = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let enters = entered.clone();
     listener
         .declare_entity_on_wire(
             QUIET,
@@ -2690,6 +2695,10 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
                 allowed_origin: Locality::Any,
                 sink: {
                     SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        enters
+                            .lock()
+                            .unwrap()
+                            .push((since.elapsed(), std::thread::current().id()));
                         let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
                         highest.fetch_max(now, Ordering::SeqCst);
                         open.store(true, Ordering::SeqCst);
@@ -2748,7 +2757,10 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
         assert_eq!(
             most.load(Ordering::SeqCst),
             2,
-            "the two peers' callbacks ran at once though the second thread came late"
+            "the two peers' callbacks ran at once though the second thread came late \
+             (callbacks began at {:?}; {})",
+            entered.lock().unwrap(),
+            read_state(&listener)
         );
     }
     #[cfg(not(feature = "read-team"))]
@@ -2757,7 +2769,8 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
         assert_eq!(
             most.load(Ordering::SeqCst),
             1,
-            "CONTROL: one read thread steps the two faces in turn"
+            "CONTROL: one read thread steps the two faces in turn (callbacks began at {:?})",
+            entered.lock().unwrap()
         );
     }
     assert_eq!(
