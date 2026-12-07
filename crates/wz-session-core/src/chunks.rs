@@ -74,7 +74,7 @@ impl Laid {
     /// A class of no chunk.
     const NONE: Self = Self {
         start: 0,
-        size: LINK_BYTES,
+        size: 0,
         first: 0,
         count: 0,
         fresh: 0,
@@ -116,7 +116,7 @@ impl<const N: usize> ChunkTable<N> {
         let mut chunks: usize = 0;
         let mut rest: &[ChunkClass] = classes;
         while let [class, tail @ ..] = rest {
-            if class.size < LINK_BYTES || class.size % LINK_BYTES != 0 {
+            if class.count != 0 && (class.size < LINK_BYTES || class.size % LINK_BYTES != 0) {
                 return None;
             }
             let Some(bytes) = class.size.checked_mul(class.count) else {
@@ -224,6 +224,11 @@ impl<const N: usize> ChunkTable<N> {
     /// The first byte of chunk `id`, of [`Self::chunk_size`] bytes.
     pub fn place(&self, id: ChunkId) -> Option<NonNull<u8>> {
         place(self.base, &self.classes, id).map(|(at, _)| at)
+    }
+
+    /// The class chunk `id` is of; `None` for an index of no chunk.
+    pub fn class_of(&self, id: ChunkId) -> Option<usize> {
+        locate(&self.classes, id).map(|(class, _)| class)
     }
 
     /// The bytes of chunk `id`; `None` for an index of no chunk.
@@ -455,6 +460,11 @@ mod tests {
             Some(3 * 16 + 2 * 32)
         );
         assert_eq!(ChunkTable::<1>::span(&[class(16, 0)]), Some(0));
+        assert_eq!(
+            ChunkTable::<2>::span(&[class(0, 0), class(16, 1)]),
+            Some(16),
+            "a class of no chunk has no size to check"
+        );
         assert_eq!(ChunkTable::<1>::span(&[class(0, 1)]), None);
         assert_eq!(ChunkTable::<1>::span(&[class(6, 1)]), None);
         assert_eq!(ChunkTable::<1>::span(&[class(usize::MAX - 3, 2)]), None);
@@ -515,6 +525,11 @@ mod tests {
         assert_eq!(table.free_in(1), 2, "the other class is untouched");
         let large = table.take_in(1).expect("a chunk of the second class");
         assert_eq!(large.index(), 3);
+        assert_eq!(
+            (table.class_of(large), table.class_of(first)),
+            (Some(1), Some(0))
+        );
+        assert_eq!(table.class_of(ChunkId(5)), None);
         assert_eq!(table.chunk_size(large), Some(32));
         assert_eq!(table.take_in(2), None, "no third class");
         for id in [first, second, ChunkId(2), large] {
