@@ -3,8 +3,8 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
  * zext/node.h -- the node's services: a clock the program registers, the event
- * log, the supervisor, the resource snapshot and a time base the program
- * supplies.
+ * log, the library's own log handed to the program, the supervisor, the
+ * resource snapshot and a time base the program supplies.
  *
  * Part of zext.h, whose opening comment states the rules every declaration
  * here follows; a program includes zext.h after zenoh-pico.h.
@@ -92,6 +92,18 @@ typedef uint8_t zext_event_kind_t;
 #define ZEXT_EVENT_INSTANCE_KEY_NOT_LISTED ((uint64_t)2)  /* a key value is in
                                                              no list */
 
+/* How serious a record of the library's log is (zext_log_record_t's level),
+ * and the least serious one zext_log_set_level hands on. Since revision
+ * @abi-revision. */
+typedef uint8_t zext_log_level_t;
+#define ZEXT_LOG_LEVEL_OFF ((zext_log_level_t)0) /* no record */
+#define ZEXT_LOG_LEVEL_ERROR ((zext_log_level_t)1)
+#define ZEXT_LOG_LEVEL_WARN ((zext_log_level_t)2) /* a link's end and an endpoint
+                                                     that came to no link */
+#define ZEXT_LOG_LEVEL_INFO ((zext_log_level_t)3)
+#define ZEXT_LOG_LEVEL_DEBUG ((zext_log_level_t)4)
+#define ZEXT_LOG_LEVEL_TRACE ((zext_log_level_t)5)
+
 /* The state of a supervised checkpoint (zext_supervision_get_state). Since
  * revision 11. */
 typedef uint8_t zext_supervision_state_t;
@@ -146,6 +158,40 @@ typedef struct zext_event_t {
   uint64_t timestamp; /* an NTP64 word, 0 where the clock did not know the
                          date */
 } zext_event_t;
+
+/* One record of the library's log, lent to the sink's write for the call
+ * only: its texts are the library's and valid until write returns. 32 bytes
+ * on a 64-bit target, 20 on a 32-bit one. struct_size is the bytes the
+ * library filled: a later revision appends members at the end, so a sink
+ * reads a member only when it ends at or under struct_size. Since revision
+ * @abi-revision. */
+typedef struct zext_log_record_t {
+  size_t struct_size;     /* the bytes the library filled */
+  zext_log_level_t level; /* ZEXT_LOG_LEVEL_ERROR to _TRACE */
+  bool truncated;         /* the message was cut at the build's
+                             LOG_MESSAGE_BYTES, at its last whole
+                             character */
+  uint16_t reserved;      /* zero */
+  uint32_t dropped;       /* how many records a full ring dropped before this
+                             one: set on the record a delivery hands on first
+                             when it dropped any, 0 on every other */
+  const char *module;     /* the module that wrote it, NUL-terminated:
+                             "wz::link" for a link's end and an endpoint that
+                             came to no link, "wz::log" for the dropped
+                             records */
+  const char *message;    /* NUL-terminated */
+} zext_log_record_t;
+
+/* The program's sink (zext_log_set_callback). write is required; drop may be
+ * NULL. struct_size is sizeof(zext_log_sink_t) as the program's header
+ * declares it (THE SIZE OF A TABLE, at zext_transport_new). A vtable: its
+ * context comes first, as the receiver. Since revision @abi-revision. */
+typedef struct zext_log_sink_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  void *context;
+  void (ZEXT_CALL *write)(void *context, const zext_log_record_t *record);
+  void (ZEXT_CALL *drop)(void *context);
+} zext_log_sink_t;
 
 /* A supervised checkpoint that missed its deadline, lent to the hook
  * (zext_owned_closure_supervision_t) for the call only. 16 bytes on a 64-bit
@@ -269,6 +315,57 @@ ZEXT_API z_result_t ZEXT_CALL zext_event_advance(uint64_t upto);
 /* How many events a full log refused under drop-newest. Since revision 11. */
 ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
 #endif /* ZEXT_FEATURE_EVENT_RING */
+
+/* ================================================ the library's log
+ *
+ * The records the library writes about itself, handed to a sink the program
+ * sets: a link that ended and why (its kind in words and the stack's number),
+ * an endpoint that came to no link. Requires: the log-sink capability. A build
+ * without it formats no record.
+ *
+ * A record at the level or a more serious one is formatted where it is
+ * written into a ring of the process (LOG_RECORDS_HELD records of
+ * LOG_MESSAGE_BYTES, build limits), with no heap; a record below the level
+ * costs one comparison and is not formatted, and with no sink set none is.
+ * The level starts at ZEXT_LOG_LEVEL_WARN. A full ring drops the newest
+ * record and counts it: the next delivery hands on first one record of module
+ * "wz::log" that says how many, its dropped set to the count. A message
+ * longer than LOG_MESSAGE_BYTES is cut and marked truncated.
+ *
+ * THE THREAD WRITE IS CALLED ON. The records are handed on later, by a thread
+ * that holds no lock of the library, one thread at a time:
+ *   - in a session the library drives, on the thread of its read task, at the
+ *     end of each pass: write runs on a thread of the library, and while it
+ *     runs that session reads nothing, so a write that blocks stops the
+ *     session's reading;
+ *   - in a session the application drives (zext_config_set_drive), at the end
+ *     of each step (zext_session_step, and zp_read and zp_spin_once in the
+ *     single-threaded arm), on its drive thread, and never inside a call into
+ *     the program's transport;
+ *   - at the return of z_open, z_close and z_scout, on the calling thread.
+ * A delivery hands on the records the ring held when it began; a record
+ * written from inside write is handed on by the next. write may call any door
+ * but the two below, which answer ZEXT_ERR_LOG_REENTERED there; a step of the
+ * session it is delivering for answers ZEXT_ERR_STEP_REENTERED. */
+#if defined(ZEXT_FEATURE_LOG_SINK) && ZEXT_FEATURE_LOG_SINK == 1
+/* Set the sink, or none with NULL; its members are copied. The sink it
+ * replaces is handed nothing more, and its drop runs once before this
+ * returns; records the ring holds go to the new sink. A call made while
+ * another thread is in the sink's write waits for that write to return, so
+ * a write must not wait for a thread that sets the sink. Z_OK; ZEXT_ERR_NULL
+ * for a NULL write; Z_EINVAL for a struct_size short of the end of write;
+ * ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table whose bytes
+ * past it are not all zero; ZEXT_ERR_LOG_REENTERED from inside the sink's
+ * write or drop. Nothing changed on an error. Since revision @abi-revision. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_log_set_callback(const zext_log_sink_t *sink);
+
+/* Hand on records at level and more serious ones; ZEXT_LOG_LEVEL_OFF hands
+ * on none. Z_OK; Z_EINVAL for a level past ZEXT_LOG_LEVEL_TRACE;
+ * ZEXT_ERR_LOG_REENTERED from inside the sink's write or drop. Nothing changed
+ * on an error. Since revision @abi-revision. */
+ZEXT_API z_result_t ZEXT_CALL zext_log_set_level(zext_log_level_t level);
+#endif /* ZEXT_FEATURE_LOG_SINK */
 
 /* ================================================ the supervisor
  *
@@ -465,6 +562,10 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_event_read_t)(uint64_t *cursor,
                                                       size_t args_capacity);
 typedef z_result_t (ZEXT_CALL *zext_pfn_event_advance_t)(uint64_t upto);
 typedef uint32_t (ZEXT_CALL *zext_pfn_event_get_dropped_t)(void);
+typedef z_result_t (ZEXT_CALL *zext_pfn_log_set_callback_t)(
+    const zext_log_sink_t *sink);
+typedef z_result_t (ZEXT_CALL *zext_pfn_log_set_level_t)(
+    zext_log_level_t level);
 typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_set_hook_t)(
     zext_moved_closure_supervision_t *hook);
 typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_start_t)(

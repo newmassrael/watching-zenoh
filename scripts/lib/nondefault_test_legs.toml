@@ -2297,6 +2297,15 @@
 "wz-capi-pico:--test=local_delivery:b32d534d local-queryable" = ""
 "wz-capi-pico:--test=local_delivery:b32d534d local-subscriber" = ""
 "wz-capi-pico:--test=local_delivery:b32d534d object-pool" = ""
+
+# The library's own log handed to a sink through its doors (`tests/log_sink.rs`): the level, the
+# sink replaced and refused from inside its write, a message cut at the bound, an open refused by
+# its endpoint, and the records of sessions the application drives handed on their drive threads.
+"wz-capi-pico:--test=log_sink:16d8302e" = "wz-capi-pico|hook|--test=log_sink|"
+"wz-capi-pico:--test=log_sink:16d8302e config-drive" = ""
+"wz-capi-pico:--test=log_sink:16d8302e log-sink" = ""
+"wz-capi-pico:--test=log_sink:16d8302e session-step" = ""
+
 "wz-capi-pico:--test=message_catalog_doors:04381534" = "wz-capi-pico|hook|--test=message_catalog_doors|"
 "wz-capi-pico:--test=message_catalog_doors:04381534 e2e-sender" = ""
 "wz-capi-pico:--test=message_catalog_doors:04381534 e2e-sender-demux" = ""
@@ -2966,6 +2975,12 @@
 "wz-capi-pico:link_table:::24185845 link-set-reads" = ""
 "wz-capi-pico:locality:::988f9d12" = "wz-capi-pico|hook|locality::|"
 "wz-capi-pico:locality:::988f9d12 locality-check" = ""
+
+# The ring the library's log is written into and the doors of its sink (`log_sink::`, behind
+# `log-sink`): a full ring's drops told first, a message cut and marked, the doors refused from
+# inside the sink.
+"wz-capi-pico:log_sink:::9fe83a74" = "wz-capi-pico|hook|log_sink::|"
+"wz-capi-pico:log_sink:::9fe83a74 log-sink" = ""
 
 # The matching listeners of the cooperative engine under a session whose document states their
 # limit (`matching::tests::`, its test of two listeners on one filter behind `config-document`).

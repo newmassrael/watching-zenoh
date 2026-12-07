@@ -185,7 +185,12 @@ impl DriveThread {
         }
         self.stepping.store(true, Ordering::Release);
         let _stepping = Stepping(&self.stepping);
-        step()
+        let stepped = step();
+        // The step is over and the drive thread holds nothing of the session: what it told the
+        // library's log is handed on here, inside the step's mark, so a sink that steps the
+        // session from its `write` is refused as a step inside a step.
+        wz_session_core::diag::flush();
+        stepped
     }
 }
 

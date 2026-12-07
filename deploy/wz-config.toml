@@ -1432,6 +1432,23 @@ abis = ["core", "pico"]
 implies = ["connectivity"]
 help = "A link events listener whose events tell why a link left, kind and number (zext_declare_link_events_listener, zext_link_event_*, wz-own doors)."
 
+# The library's own log handed to the program: the records the library writes about itself (a link
+# that ended and why, an endpoint that came to no link), each formatted where it is written into a
+# ring of the process and handed to the sink the program set where no thread holds a lock of the
+# library. Off by default: zenoh-pico chooses its log level when it is built and prints to its
+# output, and has no door for a program to take the records. wz's own doors, part of the unstable
+# surface. The ring's size is `LOG_RECORDS_HELD` records of `LOG_MESSAGE_BYTES`; the tokio engine
+# carries the name alone (docs/design/tokio-engine-exit.md, 3.8).
+[[capability]]
+id = "log-sink"
+kconfig = "WZ_CAP_LOG_SINK"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "Hand the library's own log to a sink the program sets, at a level it sets, with no heap (zext_log_set_callback, zext_log_set_level, wz-own doors)."
+
 # wz's facts of each link of a session: which end opened it (dialled, accepted, a group's member),
 # whether both ends told each other their declarations, and the frames the session handed it that it
 # did not write, for one link a program was handed and counted over the session's links. Off by default: zenoh-pico's link has no room for either. The
@@ -5971,6 +5988,50 @@ first of them. At most 255.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the event ring is a wz capability."
+
+[[limit]]
+id = "LOG_RECORDS_HELD"
+kconfig = "WZ_LIMIT_LOG_RECORDS_HELD"
+kind = "parameter"
+range = [1, 65535]
+default = 32
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "none"
+wire = "none"
+help = '''
+How many records of the library's log the process holds between the points
+they are handed to the program's sink (log-sink). A record is formatted where
+it is written, into a place of its own of LOG_MESSAGE_BYTES, so this times
+that is the ring's memory. A record written while every place holds one is
+dropped and counted, and the next delivery tells how many first.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: the library's log handed to the program is a wz capability."
+
+[[limit]]
+id = "LOG_MESSAGE_BYTES"
+kconfig = "WZ_LIMIT_LOG_MESSAGE_BYTES"
+kind = "parameter"
+range = [16, 4096]
+default = 256
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "none"
+wire = "none"
+help = '''
+The most bytes of one message of the library's log (log-sink), before the
+NUL that ends it. A longer message is cut at the last whole character that
+fits and handed on marked truncated.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: the library's log handed to the program is a wz capability."
 
 [[limit]]
 id = "CLOCK_SOURCES"

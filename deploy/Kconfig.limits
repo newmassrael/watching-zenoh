@@ -1089,6 +1089,26 @@ config WZ_LIMIT_EVENT_RECORD_ARGS
 	  and the arguments fill it. An event with more arguments than this keeps the
 	  first of them. At most 255.
 
+config WZ_LIMIT_LOG_RECORDS_HELD
+	int "LOG_RECORDS_HELD"
+	range 1 65535
+	default 32
+	help
+	  How many records of the library's log the process holds between the points
+	  they are handed to the program's sink (log-sink). A record is formatted where
+	  it is written, into a place of its own of LOG_MESSAGE_BYTES, so this times
+	  that is the ring's memory. A record written while every place holds one is
+	  dropped and counted, and the next delivery tells how many first.
+
+config WZ_LIMIT_LOG_MESSAGE_BYTES
+	int "LOG_MESSAGE_BYTES"
+	range 16 4096
+	default 256
+	help
+	  The most bytes of one message of the library's log (log-sink), before the
+	  NUL that ends it. A longer message is cut at the last whole character that
+	  fits and handed on marked truncated.
+
 config WZ_LIMIT_CLOCK_SOURCES
 	int "CLOCK_SOURCES"
 	default 1
