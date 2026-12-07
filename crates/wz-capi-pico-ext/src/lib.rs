@@ -22,7 +22,15 @@
 //! are opaque, each library frees what it allocated, no object of a language runtime crosses, and
 //! the interface's version is asked, at load time by the function named by its major version and at
 //! run time by `zext_additional_interface`.
+//!
+//! The library is without `std` in every build that does not unwind, which is every profile it
+//! ships with, as the core's library is (`wz-capi-pico-lib`): so it imports what the core imports
+//! of the system and no more, and the reading that holds the core to no heap after the open can
+//! stand in front of its allocator too. Under a profile that unwinds (the workspace's own build
+//! and lint of this crate) it links `std`, whose allocator, panic handler and personality routine
+//! stand in for the macro's, since a stable toolchain builds no unwinding library without it.
 
+#![cfg_attr(panic = "abort", no_std)]
 // pico's and wz's C type names are snake_case; the doors keep them verbatim, as the core does.
 #![allow(non_camel_case_types)]
 // Every export has the pico C ABI's one safety contract, as the core's crate root states.
@@ -31,6 +39,13 @@
 // The doors name the heap's types where they live (`alloc`), which a library built without `std`
 // has as one built with it does.
 extern crate alloc;
+
+// What a library without `std` takes from its last crate, which is this one: its own global
+// allocator over the host's heap and its own panic handler, apart from the core's. A block is
+// released by the library that took it and no panic crosses the boundary, so neither is shared.
+// `std`'s runtime is linked where the library unwinds, and two panic handlers are refused.
+#[cfg(panic = "abort")]
+wz_cdylib_runtime::c_library_runtime!();
 
 // The core's result codes: its file, constants only, so both libraries answer the same numbers.
 #[path = "../../wz-capi-pico/src/result.rs"]

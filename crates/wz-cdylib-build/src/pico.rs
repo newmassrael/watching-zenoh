@@ -110,15 +110,20 @@ pub fn pico_core_imports(core: &str) -> Option<String> {
 /// [`PICO_EXT_NAME_ENV`] names, `lib_name` (its cdylib target) when it names none
 /// ([`crate::emit_soname`]), and, in `OUT_DIR/core_imports.rs`, the macro [`pico_core_imports`]
 /// writes for the core [`PICO_CORE_NAME_ENV`] names, [`PICO_DEFAULT_CORE`] when it names none.
+/// On an MSVC target linked by the toolchain's own linker it emits the link without the SDK the
+/// core's library has ([`crate::emit_link_without_sdk`] of [`PICO_NAMED_SYSTEM_LIBRARIES`]): the
+/// additional library is without `std` in the builds that ship, its graph names the same system
+/// libraries by `#[link]`, and it defines the C runtime the compiler's code calls for itself.
 /// Returns that core's name, which a build for a target other than Windows links by.
 ///
 /// # Panics
 ///
-/// As [`crate::emit_soname`] does, when the core's name is no C identifier, and when the file
-/// cannot be written into `OUT_DIR`.
+/// As [`crate::emit_soname`] and [`crate::emit_link_without_sdk`] do, when the core's name is no
+/// C identifier, and when the file cannot be written into `OUT_DIR`.
 pub fn emit_pico_ext_library(lib_name: &str) -> String {
     println!("cargo:rerun-if-env-changed={PICO_EXT_NAME_ENV}");
     println!("cargo:rerun-if-env-changed={PICO_CORE_NAME_ENV}");
+    crate::emit_link_without_sdk(PICO_NAMED_SYSTEM_LIBRARIES);
     let named = |env: &str, default: &str| {
         std::env::var(env)
             .ok()
