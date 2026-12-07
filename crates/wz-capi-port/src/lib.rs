@@ -2595,7 +2595,7 @@ impl WireKey {
 ///
 /// The rest is the end of the key the link was asked about, so the key made names it by its
 /// length and is read against that key ([`WireKey::names_in`]): naming it copies nothing.
-#[cfg(feature = "shared-key-ids")]
+#[cfg(feature = "key-wire-forms")]
 pub fn wire_on_link(link: wz_session_core::shared_key_ids::KeyWire<'_>) -> Option<WireKey> {
     use wz_session_core::shared_key_ids::KeyWire;
     match link {
@@ -2616,7 +2616,7 @@ pub fn wire_on_link(link: wz_session_core::shared_key_ids::KeyWire<'_>) -> Optio
 /// An Interest names its key as a put, a query and a declaration on the same link do, so a peer
 /// that reads keys only whole or by the dictionary reads the Interest too: a declaration of this
 /// session's own, which such a peer never resolves, is not named under any form but `declared`.
-#[cfg(feature = "shared-key-ids")]
+#[cfg(feature = "key-wire-forms")]
 pub fn interest_on_link(
     link: wz_session_core::shared_key_ids::KeyWire<'_>,
     keyexpr: &str,
@@ -2632,8 +2632,8 @@ pub fn interest_on_link(
     })
 }
 
-/// How an Interest names its key on a link of each key-wire form (`shared-key-ids`).
-#[cfg(all(test, feature = "shared-key-ids"))]
+/// How an Interest names its key on a link of each key-wire form (`key-wire-forms`).
+#[cfg(all(test, feature = "key-wire-forms"))]
 mod link_form_tests {
     use super::*;
     use alloc::string::String;

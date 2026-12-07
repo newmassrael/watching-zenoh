@@ -30,7 +30,7 @@ use wz_session_core::session_actions::{LinkState, SessionCore, SessionLinkAction
 use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::session_zid::SessionZid;
-#[cfg(feature = "shared-key-ids")]
+#[cfg(feature = "key-wire-forms")]
 use wz_session_core::shared_key_ids::LinkKeyForms;
 #[cfg(any(
     feature = "transport-qos",
@@ -337,8 +337,8 @@ pub struct TransportState<T: TransportFaces> {
     #[cfg(feature = "link-admission")]
     pub admission: PlacedRef<dyn LinkAdmission>,
     /// The key-wire form of each link the session opens: the session's, and the one stated for an
-    /// endpoint apart from it (`shared-key-ids`).
-    #[cfg(feature = "shared-key-ids")]
+    /// endpoint apart from it (`key-wire-forms`).
+    #[cfg(feature = "key-wire-forms")]
     pub key_forms: LinkKeyForms,
     /// What a link the session opens states apart from the session's, by the endpoint it was
     /// dialled to, taken on or joined on: its width and its first sequence number
@@ -800,8 +800,8 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// The key-wire form of a link dialled to or taken on `endpoint`: the one stated for the
-    /// endpoint apart from the session's, or the session's (`shared-key-ids`).
-    #[cfg(feature = "shared-key-ids")]
+    /// endpoint apart from the session's, or the session's (`key-wire-forms`).
+    #[cfg(feature = "key-wire-forms")]
     pub fn key_form_of(
         &self,
         endpoint: Option<&DialEndpoint>,
@@ -996,10 +996,10 @@ impl<T: TransportFaces> TransportState<T> {
             |why| TransportRefusal::Listen(EndpointRefusal::new(EndpointAt::Listen(row), why));
         let at = parse_listen_locator(endpoint).map_err(|why| refused(Refusal::Locator(why)))?;
         // The key-wire form and the settings of a link taken on the port are the ones stated for
-        // its endpoint (`shared-key-ids`, `link-settings`), which the port names by its row.
-        #[cfg(any(feature = "shared-key-ids", feature = "link-settings"))]
+        // its endpoint (`key-wire-forms`, `link-settings`), which the port names by its row.
+        #[cfg(any(feature = "key-wire-forms", feature = "link-settings"))]
         let named = Some(row);
-        #[cfg(not(any(feature = "shared-key-ids", feature = "link-settings")))]
+        #[cfg(not(any(feature = "key-wire-forms", feature = "link-settings")))]
         let named = None;
         // Over the stack its endpoint states, where the links hold more than one.
         #[cfg(feature = "link-settings")]
@@ -1132,7 +1132,7 @@ impl<T: TransportFaces> TransportState<T> {
         } = opened_as;
         #[cfg(not(any(
             feature = "link-settings",
-            feature = "shared-key-ids",
+            feature = "key-wire-forms",
             feature = "session-extqos"
         )))]
         let _ = endpoint;
@@ -1266,9 +1266,9 @@ impl<T: TransportFaces> TransportState<T> {
         // One reference on the link, which its gates hold (`SharedPump::share`), read as the type
         // the stack's links are.
         let pump = <PumpOf<T> as SharedPump<CountOf<T>>>::share(pump);
-        #[cfg(feature = "shared-key-ids")]
+        #[cfg(feature = "key-wire-forms")]
         let key_form = Some(self.key_form_of(endpoint));
-        #[cfg(not(feature = "shared-key-ids"))]
+        #[cfg(not(feature = "key-wire-forms"))]
         let key_form = None;
         calls.link_made(face, &actions, key_form);
 

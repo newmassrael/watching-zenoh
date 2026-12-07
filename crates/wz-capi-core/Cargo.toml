@@ -782,6 +782,10 @@ open-declared = []
 link-peer = []
 # The id of the REQUEST a query came in, which every query of the pico ABI carries.
 query-request-id = []
+# The key-wire forms apart from the dictionary (`wz-capi-pico/key-wire-forms`): only the name here.
+# This engine names a link's keys in a form other than `declared` through the dictionary's
+# plan alone (`faces::KeyIdPlan`), which `shared-key-ids` brings.
+key-wire-forms = []
 # The key ids every node of a deployment shares (`deploy/wz-config.toml`, off by default: a stock
 # peer cannot read a key named by an id it was never declared). The dictionary and the rule are
 # `wz-session-core`'s; the registry hands each face session the dictionary and the key-wire form
@@ -789,7 +793,7 @@ query-request-id = []
 shared-key-ids = [
     "wz-session-core/shared-key-ids",
     "wz-runtime-tokio/shared-key-ids",
-    "wz-capi-port/shared-key-ids",
+    "wz-capi-port/key-wire-forms",
     "wz-open-plan/shared-key-ids",
 ]
 # What one link is opened with apart from the session's (`deploy/wz-config.toml`, off by default:

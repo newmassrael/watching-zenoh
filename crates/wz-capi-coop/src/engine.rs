@@ -225,7 +225,9 @@ use wz_session_core::session_init_params::{
 };
 use wz_session_core::session_timeouts::SessionTimeouts;
 #[cfg(feature = "shared-key-ids")]
-use wz_session_core::shared_key_ids::{KeyIdsAtOpen, KeyIdsRefused, LinkKeyForms, SharedKeyIds};
+use wz_session_core::shared_key_ids::SharedKeyIds;
+#[cfg(feature = "key-wire-forms")]
+use wz_session_core::shared_key_ids::{KeyIdsAtOpen, KeyIdsRefused, LinkKeyForms};
 // The liveliness and queryable rows' deliveries read a row through it.
 #[cfg(any(feature = "liveliness", feature = "queryable"))]
 use wz_session_core::sink::RowAccess;
@@ -1970,8 +1972,8 @@ pub enum OpenError {
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyWireFormRefused {
-    /// The form is not `declared`, and the build has no key ids every node shares to name a key
-    /// by (the `shared-key-ids` feature).
+    /// The form is not `declared`, and the build names every key as upstream does (no
+    /// `key-wire-forms` feature).
     NotInBuild,
     /// The form is `shared`, for the session or for a link, and the open was given no
     /// dictionary.
@@ -2031,11 +2033,12 @@ pub(crate) fn heap_refused(bytes: usize) -> ArenaRefused {
 
 /// The key ids every node of a deployment shares that an open hands the session, and the
 /// endpoints whose key-wire form is stated apart from the session's
-/// (`Session::open_with_key_ids`). A build without `shared-key-ids` hands none, and an ABI
-/// that opens in either build says so with [`Self::none`].
+/// (`Session::open_with_key_ids`). A build without `key-wire-forms` hands none, one without
+/// `shared-key-ids` hands no dictionary, and an ABI that opens in either build says so with
+/// [`Self::none`].
 #[derive(Clone, Default)]
 pub struct OpenKeyIds {
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "key-wire-forms")]
     at_open: KeyIdsAtOpen,
 }
 
@@ -2056,7 +2059,7 @@ impl OpenKeyIds {
     }
 
     /// What `at_open` states: the dictionary, when there is one, and the endpoints' own forms.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "key-wire-forms")]
     pub fn new(at_open: KeyIdsAtOpen) -> Self {
         Self { at_open }
     }
@@ -2064,7 +2067,7 @@ impl OpenKeyIds {
     /// The forms of the session's links under `policy`'s key-wire form: `shared`, for the
     /// session or an endpoint, needs a dictionary, and an endpoint is stated once. The dictionary
     /// is then held to the session's `MAX_SHARED_KEY_IDS` in `limits`.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "key-wire-forms")]
     fn admit(
         &self,
         policy: &SessionPolicy,
@@ -2077,9 +2080,12 @@ impl OpenKeyIds {
                 _ => KeyWireFormRefused::NoDictionary,
             })
         })?;
+        #[cfg(feature = "shared-key-ids")]
         if let Err(KeyIdsRefused::TooMany { stated, limit }) = self.at_open.check_limits(limits) {
             return Err(OpenError::KeyIdsOverLimit { stated, limit });
         }
+        #[cfg(not(feature = "shared-key-ids"))]
+        let _ = limits;
         Ok(forms)
     }
 
@@ -2094,7 +2100,7 @@ impl OpenKeyIds {
     /// key as upstream does, in a build that has no other, and so only with the key expressions a
     /// liveliness interest asks for (`liveliness-interest-keyexprs` = `ask`). Comparisons the open
     /// makes in line, and nothing at all where the build's domain of each policy is that one value.
-    #[cfg(not(feature = "shared-key-ids"))]
+    #[cfg(not(feature = "key-wire-forms"))]
     #[inline(always)]
     fn admit(&self, policy: &SessionPolicy) -> Result<(), OpenError> {
         if policy.key_wire_form() != KeyWireForm::Declared {
@@ -8705,7 +8711,7 @@ fn abi_names<'a>(wire: &'a WireKey, keyexpr: &'a str) -> (ExprId, Option<&'a str
 
 /// `f` on the key `keyexpr` of a get as the link of `actions` names it: by the link's key-wire
 /// form, and as the ABI made it, `abi` ([`abi_names`]), for a link of the declared form.
-#[cfg(all(feature = "shared-key-ids", feature = "query"))]
+#[cfg(all(feature = "key-wire-forms", feature = "query"))]
 fn get_key_on_link<C: ClockSource + 'static, D: ?Sized + DynSink, U>(
     actions: &LinkActions<C, D>,
     keyexpr: &str,
@@ -8719,7 +8725,7 @@ fn get_key_on_link<C: ClockSource + 'static, D: ?Sized + DynSink, U>(
 /// The id and the rest a get's key `keyexpr` goes by on the link of `actions`, `abi` for a link
 /// of the declared form. Out of line, as each key-wire choice is: the gets that name a key on a
 /// link call this one body, not each a copy of the choice.
-#[cfg(all(feature = "shared-key-ids", feature = "query"))]
+#[cfg(all(feature = "key-wire-forms", feature = "query"))]
 #[inline(never)]
 fn get_names_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
@@ -8738,7 +8744,7 @@ fn get_names_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// A build without the shared key ids names a get's key on every link as the ABI made it.
-#[cfg(all(not(feature = "shared-key-ids"), feature = "query"))]
+#[cfg(all(not(feature = "key-wire-forms"), feature = "query"))]
 #[inline(always)]
 fn get_key_on_link<C: ClockSource + 'static, D: ?Sized + DynSink, U>(
     _actions: &LinkActions<C, D>,
@@ -8785,7 +8791,7 @@ fn lends_no_link<C: ClockSource + 'static, D: ?Sized + DynSink>(tx: LinkTx<'_, C
 /// sending on it. Through the held face's wire in `tx` where the caller holds that face's place,
 /// else by a try of the place (`lend_on`). `None` while the face's place holds no wire or
 /// another holds it: the question goes unanswered, and nothing may be decided on it.
-#[cfg(feature = "shared-key-ids")]
+#[cfg(feature = "key-wire-forms")]
 fn ask_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     wire: &direct::DirectWire<'_, L, C, Abi>,
     tx: LinkTxOf<'_, C, L>,
@@ -8817,10 +8823,10 @@ fn lend_actions<C: ClockSource + 'static, D: ?Sized + DynSink, U: Send>(
 }
 
 /// `wire` as the link of `actions` names the key `keyexpr`: the link's key-wire form decides,
-/// and the declared form keeps `wire` as the ABI made it (`shared-key-ids`). Only a liveliness
+/// and the declared form keeps `wire` as the ABI made it (`key-wire-forms`). Only a liveliness
 /// subscriber's Interest names its key by the ABI's form still, beside a get
 /// (`get_key_on_link`).
-#[cfg(all(feature = "shared-key-ids", feature = "liveliness"))]
+#[cfg(all(feature = "key-wire-forms", feature = "liveliness"))]
 #[inline(never)]
 fn on_link<'w, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
@@ -8834,8 +8840,8 @@ fn on_link<'w, C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// `key` as the link of `actions` names it: the link's key-wire form decides, and the declared
-/// form keeps `key` as the session names it (`shared-key-ids`).
-#[cfg(feature = "shared-key-ids")]
+/// form keeps `key` as the session names it (`key-wire-forms`).
+#[cfg(feature = "key-wire-forms")]
 #[inline(never)]
 fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
@@ -8845,7 +8851,7 @@ fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// A build without the shared key ids names every key on every link as the session names it.
-#[cfg(not(feature = "shared-key-ids"))]
+#[cfg(not(feature = "key-wire-forms"))]
 #[inline(always)]
 fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     _actions: &LinkActions<C, D>,
@@ -8855,7 +8861,7 @@ fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// A build without the shared key ids names every key on every link as the ABI made it.
-#[cfg(all(not(feature = "shared-key-ids"), feature = "liveliness"))]
+#[cfg(all(not(feature = "key-wire-forms"), feature = "liveliness"))]
 #[inline(always)]
 fn on_link<'w, C: ClockSource + 'static, D: ?Sized + DynSink>(
     _actions: &LinkActions<C, D>,
@@ -8868,8 +8874,8 @@ fn on_link<'w, C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// How the link of `actions` names the key `keyexpr` of an Interest that asks aggregated as
 /// `aggregate` says: by the link's key-wire form, as `on_link` names the key of a put or a
 /// declaration; `None` for a link of the declared form, which names it as the Interest's row does
-/// (`shared-key-ids`).
-#[cfg(feature = "shared-key-ids")]
+/// (`key-wire-forms`).
+#[cfg(feature = "key-wire-forms")]
 #[inline(never)]
 fn interest_on_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
@@ -8886,7 +8892,7 @@ fn interest_on_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// A build without the shared key ids names the key of every Interest as its row does.
-#[cfg(not(feature = "shared-key-ids"))]
+#[cfg(not(feature = "key-wire-forms"))]
 #[inline(always)]
 fn interest_on_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
     _actions: &LinkActions<C, D>,
@@ -10173,7 +10179,12 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
             ));
             self.reads_key_ids = self.key_ids.is_some();
         }
-        #[cfg(not(feature = "shared-key-ids"))]
+        // A build of the forms alone holds no dictionary: the link takes its form and nothing more.
+        #[cfg(all(feature = "key-wire-forms", not(feature = "shared-key-ids")))]
+        if let Some(key_form) = key_form {
+            actions.install_link_keys(wz_session_core::shared_key_ids::LinkKeys::of_form(key_form));
+        }
+        #[cfg(not(feature = "key-wire-forms"))]
         let _ = key_form;
     }
 
@@ -11570,7 +11581,7 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
         all(test, feature = "std"),
         not(wz_face_places),
         feature = "lease-beside-read",
-        feature = "shared-key-ids",
+        feature = "key-wire-forms",
         feature = "transport-stats",
     ))]
     fn up_wires_at(&self) -> impl Iterator<Item = (usize, FaceLink<'_, C, L, Abi>)>;
@@ -11668,7 +11679,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         all(test, feature = "std"),
         not(wz_face_places),
         feature = "lease-beside-read",
-        feature = "shared-key-ids",
+        feature = "key-wire-forms",
         feature = "transport-stats",
     ))]
     fn up_wires_at(&self) -> impl Iterator<Item = (usize, FaceLink<'_, C, L, Abi>)> {
@@ -14401,9 +14412,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         admit_carrier(&config)?;
-        #[cfg(feature = "shared-key-ids")]
+        #[cfg(feature = "key-wire-forms")]
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
-        #[cfg(not(feature = "shared-key-ids"))]
+        #[cfg(not(feature = "key-wire-forms"))]
         key_ids.admit(&policy)?;
         // The session's multilink key, made after every refusal that costs nothing, as it costs a
         // key's generation.
@@ -14837,7 +14848,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-admission")]
             addr_of_mut!((*transport).admission).write(link_admission);
             addr_of_mut!((*transport).wire_zid).write(wire);
-            #[cfg(feature = "shared-key-ids")]
+            #[cfg(feature = "key-wire-forms")]
             addr_of_mut!((*transport).key_forms).write(key_forms);
             #[cfg(feature = "link-settings")]
             addr_of_mut!((*transport).link_settings).write(link_settings);
@@ -14998,7 +15009,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 #[cfg(feature = "link-admission")]
                                     admission: _,
                                 wire_zid: _,
-                                #[cfg(feature = "shared-key-ids")]
+                                #[cfg(feature = "key-wire-forms")]
                                     key_forms: _,
                                 #[cfg(feature = "link-settings")]
                                     link_settings: _,
@@ -19216,11 +19227,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         // Where a link names a key its own way, each link up is asked how it names this one, and
-        // the way is planned only when every one names it as the session does. Without the shared
-        // key ids every link names every key as the session does (`key_on_link`), so what is left
+        // the way is planned only when every one names it as the session does. Without the key-wire
+        // forms every link names every key as the session does (`key_on_link`), so what is left
         // to check is the row's own: no link is asked. A link whose face's place another put's leg
         // holds goes unasked (`ask_through`), and the way is left for a later put to plan.
-        #[cfg(feature = "shared-key-ids")]
+        #[cfg(feature = "key-wire-forms")]
         if !core.up_wires_at().all(|(_, wire)| {
             #[cfg(all(test, feature = "std"))]
             core.engine.plan_links.set(core.engine.plan_links.get() + 1);
@@ -19230,7 +19241,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }) {
             return;
         }
-        #[cfg(not(feature = "shared-key-ids"))]
+        #[cfg(not(feature = "key-wire-forms"))]
         let _ = tx;
         row.keep_plan(named);
     }
@@ -25392,10 +25403,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::names_keys_by_link`].
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "key-wire-forms")]
     pub(crate) fn names_keys_by_link(&self) -> bool {
         self.live().is_some_and(|core| {
-            core.0.key_ids.is_some() || core.0.engine.transport.key_forms.departs_from_declared()
+            #[cfg(feature = "shared-key-ids")]
+            if core.0.key_ids.is_some() {
+                return true;
+            }
+            core.0.engine.transport.key_forms.departs_from_declared()
         })
     }
 
@@ -26229,7 +26244,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Session::declare_decl_watch(self, plane, key, sink)
     }
 
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(feature = "key-wire-forms")]
     #[inline(always)]
     fn names_keys_by_link(&self) -> bool {
         Session::names_keys_by_link(self)

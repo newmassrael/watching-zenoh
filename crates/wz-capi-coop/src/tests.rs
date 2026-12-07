@@ -5946,12 +5946,12 @@ fn a_drawn_zid_is_trimmed_and_a_draw_of_zero_bytes_is_the_entropy_refusal() {
     );
 }
 
-/// A build without the shared key ids names a key as upstream does and no other way: a session
+/// A build without the key-wire forms names a key as upstream does and no other way: a session
 /// opened under any other key-wire form is refused before it dials, and `declared` opens on as
 /// before (and fails here for the endpoint the config does not name).
-#[cfg(not(feature = "shared-key-ids"))]
+#[cfg(not(feature = "key-wire-forms"))]
 #[test]
-fn a_key_wire_form_but_declared_is_refused_in_a_build_without_shared_key_ids() {
+fn a_key_wire_form_but_declared_is_refused_in_a_build_without_the_forms() {
     use crate::{KeyWireFormRefused, OpenError};
     use wz_session_core::policy::{KeyWireForm, SessionPolicy};
 

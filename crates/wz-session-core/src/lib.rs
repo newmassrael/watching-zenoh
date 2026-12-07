@@ -395,9 +395,9 @@ pub mod key_allowance;
 #[cfg_attr(not(feature = "key-set-closed"), path = "key_gate_open.rs")]
 pub mod key_gate;
 
-// The key ids every node of a deployment shares (`shared-key-ids`), documented from inside for the
-// reason the closed key set's modules are.
-#[cfg(feature = "shared-key-ids")]
+// How each link names its keys (`key-wire-forms`) and the key ids every node of a deployment shares
+// (`shared-key-ids`), documented from inside for the reason the closed key set's modules are.
+#[cfg(feature = "key-wire-forms")]
 pub mod shared_key_ids;
 
 // What one link of a session is opened with apart from the session's (`link-settings`).

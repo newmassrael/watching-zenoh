@@ -51,10 +51,11 @@
 //!
 //! `zext/key-ids` states the key ids every node of a deployment shares: `dictionary`, a list of
 //! `{ id, key }`, and `links`, a list of `{ locator, form }` that states the key-wire form of one
-//! endpoint apart from the session's. A build with the `shared-key-ids` capability reads it into
+//! endpoint apart from the session's. A build with the `key-wire-forms` capability reads it into
 //! the statements' `key_ids` (`crate::shared_key_ids::KeyIdsAtOpen`), and its refusals
 //! ([`KeyIdsReason`]) are found by the same reader, so they refuse the document as a refused
-//! policy does. A build without the capability refuses the member by name.
+//! policy does. A build without the capability refuses the member by name, and one without the
+//! `shared-key-ids` capability, which holds the dictionary, refuses `dictionary` by name.
 //!
 //! `zext/owned-address` states the node's own IPv4 address, which heads the zid
 //! `zid-derivation = address-ports` derives in place of a listener's, so a node that only dials
@@ -914,8 +915,11 @@ pub enum Reason<'a> {
 /// counted from 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyIdsReason<'a> {
-    /// The build was made without the `shared-key-ids` capability, which reads the member.
+    /// The build was made without the `key-wire-forms` capability, which reads the member.
     NotInBuild,
+    /// `zext/key-ids/dictionary` is stated to a build that carries the key-wire forms and not the
+    /// dictionary (`shared-key-ids`).
+    DictionaryNotInBuild,
     /// `zext/key-ids` holds a member other than `dictionary` and `links`.
     UnknownMember {
         /// The member's key.
@@ -1042,8 +1046,13 @@ impl fmt::Display for KeyIdsReason<'_> {
         match *self {
             Self::NotInBuild => write!(
                 f,
-                "states `{KEY_IDS}`, which a build without the `shared-key-ids` capability does \
+                "states `{KEY_IDS}`, which a build without the `key-wire-forms` capability does \
                  not read"
+            ),
+            Self::DictionaryNotInBuild => write!(
+                f,
+                "states `{DICTIONARY}`, which a build without the `shared-key-ids` capability \
+                 does not read"
             ),
             Self::UnknownMember { member } => write!(
                 f,
@@ -1995,7 +2004,7 @@ pub use from_json5::{
 mod from_json5 {
     use alloc::vec::Vec;
 
-    #[cfg(not(feature = "shared-key-ids"))]
+    #[cfg(not(feature = "key-wire-forms"))]
     use super::KeyIdsReason;
     use super::{
         compose_document, Base, DocumentLayers, DocumentTransport, LimitStatement, Origin,
@@ -2020,7 +2029,7 @@ mod from_json5 {
         pub limits: Vec<LimitStatement<'a>>,
         /// The dictionary and the endpoints' key-wire forms `zext/key-ids` states; nothing when
         /// the document states no such member.
-        #[cfg(feature = "shared-key-ids")]
+        #[cfg(feature = "key-wire-forms")]
         pub key_ids: crate::shared_key_ids::KeyIdsAtOpen,
         /// The version of the document's format `zext/version` states, if it states one; a
         /// version this build does not read is refused.
@@ -2256,7 +2265,7 @@ mod from_json5 {
                         );
                     }
                     seen.key_ids = true;
-                    #[cfg(feature = "shared-key-ids")]
+                    #[cfg(feature = "key-wire-forms")]
                     {
                         read.key_ids = crate::shared_key_ids::read_document_member(
                             value,
@@ -2264,7 +2273,7 @@ mod from_json5 {
                             refusals,
                         );
                     }
-                    #[cfg(not(feature = "shared-key-ids"))]
+                    #[cfg(not(feature = "key-wire-forms"))]
                     refuse(refusals, Reason::KeyIds(KeyIdsReason::NotInBuild));
                 }
                 "limits" => {
@@ -4595,7 +4604,7 @@ mod tests {
 
         /// A build without the capability refuses `zext/key-ids` by name, whatever it holds, and
         /// with it the whole document.
-        #[cfg(not(feature = "shared-key-ids"))]
+        #[cfg(not(feature = "key-wire-forms"))]
         #[test]
         fn key_ids_are_refused_by_name_in_a_build_without_the_capability() {
             let tree =
@@ -4606,7 +4615,7 @@ mod tests {
             assert_eq!(refusal.reason, Reason::KeyIds(KeyIdsReason::NotInBuild));
             assert_eq!(
                 format!("{refusal}"),
-                "the document states `zext/key-ids`, which a build without the `shared-key-ids` \
+                "the document states `zext/key-ids`, which a build without the `key-wire-forms` \
                  capability does not read"
             );
             assert_eq!(

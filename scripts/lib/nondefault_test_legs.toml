@@ -3148,6 +3148,13 @@
 "wz-capi-pico:config_policy::tests:::a6e132d1" = "wz-capi-pico|hook|config_policy::tests::|"
 "wz-capi-pico:config_policy::tests:::a6e132d1 config-document" = ""
 "wz-capi-pico:config_policy::tests:::a6e132d1 shared-key-ids" = ""
+
+# The same module in a build of the key-wire forms without the dictionary (`key-wire-forms`): a
+# document's `zext/key-ids/links` is read and its dictionary refused by name, which no row above
+# builds. NOT YET MEASURED.
+"wz-capi-pico:config_policy::tests:::f1238f00" = "wz-capi-pico|hook|config_policy::tests::|"
+"wz-capi-pico:config_policy::tests:::f1238f00 config-document" = ""
+"wz-capi-pico:config_policy::tests:::f1238f00 key-wire-forms" = ""
 "wz-capi-pico:config_policy::tests:::f5c1be69" = "wz-capi-pico|hook|config_policy::tests::|"
 "wz-capi-pico:config_policy::tests:::f5c1be69 config-document" = ""
 
@@ -3697,6 +3704,12 @@
 "wz-capi-pico:key_ids:::821ad718" = "wz-capi-pico|hook|key_ids::|"
 "wz-capi-pico:key_ids:::821ad718 shared-key-ids" = ""
 
+# The door of an endpoint's key-wire form and the open's judgement of it in a build of the forms
+# without the dictionary (`key_ids::forms_tests`), which refuses `shared` alone. NOT YET
+# MEASURED.
+"wz-capi-pico:key_ids::forms_tests:::a6e87b48" = "wz-capi-pico|hook|key_ids::forms_tests::|"
+"wz-capi-pico:key_ids::forms_tests:::a6e87b48 key-wire-forms" = ""
+
 # The same document through the pico ABI's document door, over which its key-id doors go
 # (`key_ids::tests`, built with `shared-key-ids` and `config-document`); and the twin of a
 # build with the document door and without the capability, which refuses the member.
@@ -4037,9 +4050,9 @@
 "wz-capi-port:declare_request::tests:::b328d40d liveliness" = ""
 
 # How an Interest names its key on a link of each key-wire form, the rule both engines take
-# from the port (`interest_on_link`): its unit tests compile only with `shared-key-ids`.
+# from the port (`interest_on_link`): its unit tests compile only with `key-wire-forms`.
 "wz-capi-port:link_form_tests:::821ad718" = "wz-capi-port|hook|link_form_tests::|"
-"wz-capi-port:link_form_tests:::821ad718 shared-key-ids" = ""
+"wz-capi-port:link_form_tests:::821ad718 key-wire-forms" = ""
 
 # A Rust program's own closure as a subscriber's or a matching listener's callback, which an
 # engine with a Rust API hands the port and a C library never does (`shared-sinks`): the call
@@ -6854,6 +6867,12 @@
 "wz-session-core:shared_key_ids:::42d6c4ac codec-response" = ""
 "wz-session-core:shared_key_ids:::42d6c4ac pubsub-put" = ""
 "wz-session-core:shared_key_ids:::42d6c4ac shared-key-ids" = ""
+
+# The key-wire forms without the dictionary (`shared_key_ids::forms_tests`, `key-wire-forms`
+# alone): a link names a key by its form, and a document's dictionary is refused by name. NOT YET
+# MEASURED.
+"wz-session-core:shared_key_ids::forms_tests:::a6e87b48" = "wz-session-core|hook|shared_key_ids::forms_tests::|"
+"wz-session-core:shared_key_ids::forms_tests:::a6e87b48 key-wire-forms" = ""
 
 # The cookie MAC's SHA-256 compiled small (`sha256-compact`: `sha2`'s rolled compression in
 # place of its unrolled one and of the SHA-NI form it picks at run time), which the pico ABI's
