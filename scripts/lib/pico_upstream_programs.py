@@ -2169,6 +2169,17 @@ MAKEFILE = PICO / "GNUmakefile"
 # default, which the library's config.h states (`library_group_batch`).
 MAKE_SWITCHES = ("BATCH_MULTICAST_SIZE", "BATCH_UNICAST_SIZE", "FRAG_MAX_SIZE")
 MAKE_VALUE_RE = re.compile(r"^(?P<name>[A-Z_]+)\?=(?P<value>\d+)[ \t]*$", re.M)
+# The counts past the build's defaults, which are an MCU's, that zenoh-pico's own tests hold a host
+# session to: its client test's ten thousand gets waiting at once, and its multi publisher test's
+# eight hundred samples held at once, each in a small block beside the build's 256 for what else a
+# program holds (configs/profiles/host-peer-ext-admin.conf gives the source of each count).
+HOST_PROGRAM_LIMITS = {"MAX_PENDING_QUERIES": 10000, "HELD_SAMPLES": 800, "HELD_SMALL_PAYLOAD_BLOCKS": 1056}
+# The profiles whose libraries zenoh-pico's programs run on: the release's two arms, every night,
+# and host-peer-all's two, which ci.yml's `pico-dll-windows` builds on every push
+# (`push_program_profiles`).
+PROGRAM_PROFILES = (*pwp.RELEASE_PROFILES, "host-peer-all", "host-peer-all-st")
+CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+PUSH_PROGRAMS_JOB = "pico-dll-windows"
 
 
 def make_values(text: str) -> dict[str, int]:
@@ -2193,6 +2204,27 @@ def profile_values_findings(decl: dict, profile: str, text: str, values: dict[st
         elif re.search(rf"^CONFIG_{symbol}={value}[ \t]*$", text, re.M) is None:
             out.append(f"{profile} does not state CONFIG_{symbol}={value}, zenoh-pico's `make` {name}")
     return out
+
+
+def host_limit_findings(profile: str, text: str) -> list[str]:
+    """What keeps the profile `profile` (its text `text`) from stating each count of
+    `HOST_PROGRAM_LIMITS` at that number or more."""
+    out = []
+    for name, least in HOST_PROGRAM_LIMITS.items():
+        stated = re.search(rf"^CONFIG_WZ_LIMIT_{name}=(\d+)[ \t]*$", text, re.M)
+        if stated is None or int(stated[1]) < least:
+            out.append(f"{profile} does not state CONFIG_WZ_LIMIT_{name} at {least} or more, the count "
+                       "zenoh-pico's own tests hold a host session to")
+    return out
+
+
+def push_program_profiles(text: str) -> list[str]:
+    """The profiles of the packages ci.yml's `PUSH_PROGRAMS_JOB` builds (`text`, the workflow),
+    whose libraries it runs zenoh-pico's programs on; refused when the workflow has no such job."""
+    job = re.search(rf"^  {re.escape(PUSH_PROGRAMS_JOB)}:\n(?P<body>(?:(?:    .*)?\n)*)", text, re.M)
+    if job is None:
+        raise Refusal(f"the workflow has no job {PUSH_PROGRAMS_JOB}")
+    return re.findall(r"^ +profile: ([\w.-]+)[ \t]*$", job["body"], re.M)
 
 
 def cmake_value(decl: dict, switch: str) -> int:
@@ -3624,12 +3656,29 @@ def selftest() -> int:
     expect("a GNUmakefile that states a value switch no value is refused",
            refused(lambda: make_values("FRAG_MAX_SIZE?=300000\nBATCH_UNICAST_SIZE?=65535\n")))
     decl = wz_config.load_decl()
-    for profile in (pwp.LIKE_PROFILE, wz_config.PACKAGE_PICO_PROFILE.stem):
-        found = profile_values_findings(decl, profile, (wz_config.PROFILES / f"{profile}.conf")
-                                        .read_text(encoding="utf-8"), made)
+    for profile in (pwp.LIKE_PROFILE, *PROGRAM_PROFILES):
+        text = (wz_config.PROFILES / f"{profile}.conf").read_text(encoding="utf-8")
+        found = profile_values_findings(decl, profile, text, made)
         expect(f"{profile} states each of zenoh-pico's make values through the limit its switch is "
                "anchored to, so a script that sends past zenoh-pico's CMake defaults plays on it", found == [],
                found)
+        found = host_limit_findings(profile, text)
+        expect(f"{profile} states each count zenoh-pico's own tests hold a host session to", found == [], found)
+    pushed = push_program_profiles(CI_WORKFLOW.read_text(encoding="utf-8"))
+    expect(f"every profile ci.yml's {PUSH_PROGRAMS_JOB} runs zenoh-pico's programs on is held as one they run on",
+           pushed != [] and set(pushed) <= set(PROGRAM_PROFILES), pushed)
+    job_text = ("jobs:\n  other:\n    with:\n      profile: x\n  pico-dll-windows:\n    steps:\n"
+                "      - with:\n          profile: a\n\n      - with:\n          profile: a-st\n  next:\n"
+                "      profile: y\n")
+    expect("the push's profiles are read from its job alone, and a workflow without the job is refused",
+           push_program_profiles(job_text) == ["a", "a-st"]
+           and refused(lambda: push_program_profiles("jobs:\n  other:\n      profile: x\n")))
+    expect("a profile silent on a host count or below it is named, and one at it or past it is not",
+           len(host_limit_findings("p", "")) == len(HOST_PROGRAM_LIMITS)
+           and len(host_limit_findings("p", "CONFIG_WZ_LIMIT_HELD_SAMPLES=18\n")) == len(HOST_PROGRAM_LIMITS)
+           and host_limit_findings("p", "CONFIG_WZ_LIMIT_MAX_PENDING_QUERIES=10000\n"
+                                   "CONFIG_WZ_LIMIT_HELD_SAMPLES=900\n"
+                                   "CONFIG_WZ_LIMIT_HELD_SMALL_PAYLOAD_BLOCKS=1056\n") == [])
     expect("zenoh-pico's CMake default of a value switch is its anchored limit's default, and a switch "
            "anchored to no limit has none",
            cmake_value(decl, "BATCH_MULTICAST_SIZE") == 2048 and refused(lambda: cmake_value(decl, "Z_NONE")))
