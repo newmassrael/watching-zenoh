@@ -1067,6 +1067,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/chain_loss.rs` | S1 | |
 | `crates/wz-session-core/src/chain_staging.rs` | S1 | |
 | `crates/wz-session-core/src/chunk_log.rs` | S3 | |
+| `crates/wz-session-core/src/chunks.rs` | S3 | |
 | `crates/wz-session-core/src/clock_standing.rs` | S1 | |
 | `crates/wz-session-core/src/close_reason.rs` | S1 | |
 | `crates/wz-session-core/src/codec_owned.rs` | S3 | |
