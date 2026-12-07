@@ -72,6 +72,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-frame/src/e2e_crc.rs` | S10 | |
 | `crates/wz-app-frame/src/e2e_frame.rs` | S10 | |
 | `crates/wz-app-frame/src/e2e_judge.rs` | S10, S11 | |
+| `crates/wz-app-frame/src/e2e_optional_rules_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-frame/src/e2e_receiver.rs` | S11 | |
 | `crates/wz-app-frame/src/e2e_rules_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-frame/src/e2e_stream_sender.rs` | S11 | |
