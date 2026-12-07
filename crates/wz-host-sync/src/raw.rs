@@ -78,9 +78,9 @@ impl Flag {
         }
     }
 
-    /// Hold the flag. A take that finds it clear is a load and a store in line; one that finds it
-    /// held is out of line.
-    #[inline]
+    /// Hold the flag: one body, a call at each take, as a take of the host's lock is; one that
+    /// finds it held is out of line beyond it.
+    #[inline(never)]
     pub fn lock(&self) {
         if !self.try_lock() {
             self.lock_held();

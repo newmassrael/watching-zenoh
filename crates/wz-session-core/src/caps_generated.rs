@@ -136,6 +136,8 @@ pub(super) const MAX_RAWETH_ENDPOINT_LEN: usize =
 pub(super) const MAX_GROUP_MEMBERS: usize = limit(option_env!("WZ_LIMIT_MAX_GROUP_MEMBERS"), 32);
 pub(super) const MAX_MEMBER_KEYEXPRS: usize =
     limit(option_env!("WZ_LIMIT_MAX_MEMBER_KEYEXPRS"), 16);
+pub(super) const MAX_GOSSIP_NODES: usize = limit(option_env!("WZ_LIMIT_MAX_GOSSIP_NODES"), 16);
+pub(super) const MAX_GOSSIP_LOCATORS: usize = limit(option_env!("WZ_LIMIT_MAX_GOSSIP_LOCATORS"), 4);
 pub(super) const MAX_SCOUT_INTERFACES: usize =
     limit(option_env!("WZ_LIMIT_MAX_SCOUT_INTERFACES"), 10);
 pub(super) const MAX_STATIC_CONNECT: usize = limit(option_env!("WZ_LIMIT_MAX_STATIC_CONNECT"), 8);

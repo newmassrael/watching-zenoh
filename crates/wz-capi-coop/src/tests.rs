@@ -2386,10 +2386,11 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
     );
 }
 
-/// The session's step ends a chain of its one reassembly Router once the chain is past its
-/// deadline, though no link's receive sweeps it, and not before: a step at once leaves a chain
-/// staged now on the Router's epoch open, as one measured on another epoch would not be. The
-/// CONTROL is the chain, open when it is begun.
+/// The session's step ends a best-effort chain of its one reassembly Router once the chain is
+/// past its deadline (a reliable one has none: `ReassemblyConfig::untimed_reliable`), though no
+/// link's receive sweeps it, and not before: a step at once leaves a chain staged now on the
+/// Router's epoch open, as one measured on another epoch would not be. The CONTROL is the chain,
+/// open when it is begun.
 #[cfg(feature = "reassembly-router")]
 #[test]
 fn the_sessions_step_ends_a_chain_past_its_deadline() {
@@ -2403,7 +2404,7 @@ fn the_sessions_step_ends_a_chain_past_its_deadline() {
         reassembly.ingest(
             Fragment {
                 peer_key: &[0x5a; 16],
-                reliable: true,
+                reliable: false,
                 sn: 1,
                 more: 1,
                 payload: b"part",
@@ -5751,6 +5752,9 @@ mod multilink_join;
 // link sends.
 #[cfg(feature = "interceptors")]
 mod access_rules;
+// The same rules narrowed by the NICs the host's stack names, over loopback.
+#[cfg(all(feature = "interceptors", feature = "listen", feature = "threads"))]
+mod access_rules_host;
 // The rate and size limits and the QoS overwrite of the session's traffic policy, on each face
 // and each link.
 #[cfg(any(

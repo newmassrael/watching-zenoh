@@ -2666,19 +2666,24 @@ help = "A unicast udp/ endpoint a peer listens on: one socket whose peers are to
 [[capability]]
 id = "link-admission"
 kconfig = "WZ_CAP_LINK_ADMISSION"
-default = "off"
-# Off in a build that names nothing, as in the zenoh-pico preset: each link zenoh-pico's peer
+# Off in a pico build that names nothing, as in the zenoh-pico preset: each link zenoh-pico's peer
 # accepts or dials is a peer of its own (`vendor/zenoh-pico/src/transport/peer.c` @
 # `z_result_t _z_transport_peer_unicast_add(`), so two of its peers that dial each other hold two
 # links. It changes which links a peer of the session keeps and is off in that preset all the same,
-# the preset's contract being zenoh-pico's. A behaviour of the cooperative engine (wz-capi-coop's
-# feature of the same name, over wz-runtime-coop's), decided in each link's handshake and never on a
-# message: the tokio engine's runtime admits its links whatever is named.
+# the preset's contract being zenoh-pico's. zenoh holds one transport to a node and refuses an
+# inbound link past it (`io/zenoh-transport/src/unicast/manager.rs` @
+# `self.init_existing_transport_unicast(`), and zenoh-c's session is zenoh's. A behaviour of the
+# cooperative engine (wz-capi-coop's feature of the same name, over wz-runtime-coop's), decided in
+# each link's handshake and never on a message: the tokio engine's runtime admits its links
+# whatever is named. On in a core and a c build that names nothing, as zenoh's and zenoh-c's
+# sessions hold one transport to a node.
 os_needs = []
 upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
 implies = ["peer"]
-help = "One link to a remote node when both dial, or one dials twice: each link is asked about in its handshake, and a second link to a node the session holds is refused with MAX_LINKS, the one the node with the lower zid dialled being kept at both ends (wz-own). Off, every link that ends its handshake is a face of its own, as each link zenoh-pico's peer accepts or dials is a peer of its own, so two nodes that dial each other hold two faces."
+help = "One link to a remote node when both dial, or one dials twice, as zenoh's and zenoh-c's sessions hold one transport to a node: each link is asked about in its handshake, and a second link to a node the session holds is refused with MAX_LINKS, of two that went the same way the first up being kept, and of two nodes that dialled each other the one the node with the lower zid dialled, at both ends. Off, every link that ends its handshake is a face of its own, as each link zenoh-pico's peer accepts or dials is a peer of its own, so two nodes that dial each other hold two faces."
 
 [[capability]]
 id = "accept-cookie"
@@ -5189,6 +5194,57 @@ MAX_PEER_KEYEXPR_ALIASES, one peer's.
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh holds the key ids a peer declared in a map of its face that grows with each declaration, and zenoh-pico keeps the resources each member of a group declared in a list of that peer with no count, dropped with the peer (`vendor/zenoh-pico/src/transport/peer.c` @ `_z_resource_slist_free(&src->_remote_resources);`)."
 cite = ["`zenoh/src/net/routing/dispatcher/face.rs` @ `pub(crate) remote_mappings: IntHashMap<ExprId, Arc<Resource>>,`"]
+
+[[limit]]
+id = "MAX_GOSSIP_NODES"
+kconfig = "WZ_LIMIT_MAX_GOSSIP_NODES"
+kind = "bound"
+driven = "remote"
+default = 16
+storage = "capacity"
+scope = "session"
+binding_heap = "build"
+binding_fixed = "build"
+# `wire` is none: within the limit no byte a peer sees changes; past it, a node is not kept and
+# is counted, and the next list that names it tells of it again.
+wire = "none"
+help = '''
+The nodes a session's gossip holds beside its own, each the row of a node a
+face reached or a list told of: its zid, role, sequence number, locators and
+links. A node told of when every row is held is not kept, not dialled and
+counted, and is told of again by the next list that names it. A face whose
+far end finds no row is held and told nothing. Read only by a build with
+gossip, and reserved only by a session that gossips.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds the nodes a peer's gossip holds: zenoh keeps each in a graph on the heap that grows with every node a list names, and zenoh-pico runs no gossip. 16 is a mesh of peers that each hold a face to every other, as many as the default MAX_FACES holds and as many again told of beyond them."
+
+[[limit]]
+id = "MAX_GOSSIP_LOCATORS"
+kconfig = "WZ_LIMIT_MAX_GOSSIP_LOCATORS"
+kind = "bound"
+driven = "remote"
+default = 4
+storage = "capacity"
+scope = "session"
+binding_heap = "build"
+binding_fixed = "build"
+# `wire` is none: past the limit a locator is skipped whole and counted; the node is dialled
+# at the first of the locators kept.
+wire = "none"
+help = '''
+The locators a session's gossip keeps of one node, each a row of
+MAX_LOCATOR_LEN bytes, in the order the node advertised them. A locator past
+them, or longer than a row, is skipped whole and counted, never cut short;
+the node is dialled at the first of the kept locators a dial begins to. Read
+only by a build with gossip, and reserved only by a session that gossips.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds the locators a peer keeps of a node it was told of: zenoh keeps each node's locators in a vector on the heap, as many as the node advertised. 4 is a node that listens on a port of each of tcp, udp, quic and ws."
 
 [[limit]]
 id = "MAX_SCOUT_INTERFACES"
@@ -8100,11 +8156,22 @@ since = 2
 help = '''
 How many links a session keeps to one remote node. Off, as zenoh-pico's peer,
 every link that ends its handshake is a face of its own, so two nodes that dial
-each other hold two faces. On, each link is asked about in its handshake, and a
-second link to a node the session holds is refused with MAX_LINKS, one link
-being kept at both ends as the link-tie-order policy decides. A build without
+each other hold two faces. On, as zenoh's and zenoh-c's sessions hold one
+transport to a node, each link is asked about in its handshake, and a second
+link to a node the session holds is refused with MAX_LINKS: of two links that
+went the same way the first up is kept, and of two nodes that dialled each other
+the link the link-tie-order policy names is kept at both ends. A build without
 the link-admission capability has only off.
 '''
+
+[policy.original_default]
+# zenoh hands a link to a node it holds a transport to to that transport
+# (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`), which
+# refuses an inbound link past its one with MAX_LINKS where no multilink runs
+# (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `close::reason::MAX_LINKS`), and
+# zenoh-c's session is zenoh's.
+zenoh = "on"
+zenoh-c = "on"
 
 [[policy]]
 id = "handshake-regions"

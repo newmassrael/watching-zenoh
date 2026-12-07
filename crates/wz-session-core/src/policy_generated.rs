@@ -1197,6 +1197,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("listen-in-background", Original::Zenoh, "on"),
     ("accept-pending-close", Original::ZenohC, "on"),
     ("accept-pending-close", Original::Zenoh, "on"),
+    ("link-admission", Original::ZenohC, "on"),
+    ("link-admission", Original::Zenoh, "on"),
     ("declare-qos-ext", Original::ZenohPico, "implied"),
 ];
 
@@ -1575,6 +1577,7 @@ impl SessionPolicy {
             interest_answer: Bound::inside(InterestAnswer::of_original(original)),
             listen_in_background: Bound::inside(ListenInBackground::of_original(original)),
             accept_pending_close: Bound::inside(AcceptPendingClose::of_original(original)),
+            link_admission: Bound::inside(LinkAdmission::of_original(original)),
             declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
             ..Self::from_build()
         }
@@ -8178,6 +8181,20 @@ impl PolicyValue for LinkAdmission {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-link-admission"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LINK_ADMISSION_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-link-admission"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LINK_ADMISSION_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-link-admission"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -8206,6 +8223,39 @@ impl LinkAdmission {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl LinkAdmission {
+    /// Whether the build's environment states `link-admission` (`WZ_POLICY_LINK_ADMISSION`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LINK_ADMISSION").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_LINK_ADMISSION_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_LINK_ADMISSION_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
+    }
 }
 
 const _: () = assert!(

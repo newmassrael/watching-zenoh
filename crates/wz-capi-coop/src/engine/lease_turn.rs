@@ -123,11 +123,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OnPaced<'_>
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     CoopEngine<L, C, Abi>
 {
-    /// Judge the keep-alive of every face that is up, beside the read: a KeepAlive on each whose
-    /// tick ended silent, as the read's step would send it, through the face's send place. What a
-    /// thread of the ABI's calls for a session whose config sends its keep-alives beside the read,
-    /// again after [`LeaseTurn::next_in_ms`]. Refused for a session whose config leaves them to the
-    /// read, and once the session is closed.
+    /// Judge the keep-alive of every link that is established, beside the read, each link of a
+    /// face its own: a KeepAlive on each whose tick ended silent, as the read's step would send it,
+    /// through the link's send place. What a thread of the ABI's calls for a session whose config
+    /// sends its keep-alives beside the read, again after [`LeaseTurn::next_in_ms`]. Refused for a
+    /// session whose config leaves them to the read, and once the session is closed.
     pub fn lease_turn(&self) -> Result<LeaseTurn, LeaseTurnRefused> {
         let lease = OnLease {
             now_ms: Cell::new(0),
@@ -146,7 +146,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let now_ms = core.engine.session_time.ms_at(core.now_us());
                 lease.now_ms.set(now_ms);
                 let mut entry = None;
-                for (at, wire) in core.up_wires_at() {
+                for (at, wire) in core.established_wires_at() {
                     let _ = legs.own(at, &wire, &mut entry);
                 }
                 Ok((now_ms, tick_ms))
