@@ -6107,6 +6107,16 @@
 "zenoh:api::session::coop_engine::links:::17453042 transport_udp" = ""
 "zenoh:api::session::coop_engine::links:::17453042 unstable" = ""
 
+# The cooperative engine's `unixsock-stream/` links (`transport_unixsock-stream`): a put crosses
+# one each way between a peer and a client; the same module's refusal of a `vsock/` endpoint
+# runs here too on Linux. The `vsock/` link needs the kernel's loopback transport and runs in
+# `bx vsock-loopback`. NOT YET MEASURED.
+"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f" = "zenoh|hook|api::session::coop_engine::links::family_tests::|"
+"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f -default" = ""
+"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f engine-coop" = ""
+"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f transport_tcp" = ""
+"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f transport_unixsock-stream" = ""
+
 # A watch of the faces on the cooperative engine, a door of `unstable`.
 "zenoh:api::session::coop_engine::tests::a_face_:be04c196" = "zenoh|hook|api::session::coop_engine::tests::a_face_|"
 "zenoh:api::session::coop_engine::tests::a_face_:be04c196 -default" = ""

@@ -464,12 +464,13 @@ capabilities = ["multicast-loopback"]
 # artifact root and are read back with wz-analyze. The lane builds wz-analyze and provisions zenohd itself.
 # The vsock links over the kernel's loopback transport (`vsock_loopback`): the host's vsock sockets
 # (`wz-runtime-posix`'s `vsock::`) and a session of the cooperative engine that reaches a peer over
-# one (`wz-capi-c`'s `a_client_reaches_a_peer_over_vsock`). A machine without the module refuses
+# one (`wz-capi-c`'s `a_client_reaches_a_peer_over_vsock`, and the zenoh crate's
+# `a_put_crosses_a_vsock_link_each_way`). A machine without the module refuses
 # every vsock socket and fails these by name, so they run only where it is loaded, and are no leg of
 # the gate the other machines run. A command table states no kernel module, so the run names it:
 # `bx --require module:vsock_loopback --command vsock-loopback`.
 [commands.vsock-loopback]
-run = "cargo test --manifest-path crates/Cargo.toml -p wz-runtime-posix --features vsock vsock:: && cargo test --manifest-path crates/Cargo.toml -p wz-capi-c --no-default-features --features os-host,transport_vsock a_client_reaches_a_peer_over_vsock"
+run = "cargo test --manifest-path crates/Cargo.toml -p wz-runtime-posix --features vsock vsock:: && cargo test --manifest-path crates/Cargo.toml -p wz-capi-c --no-default-features --features os-host,transport_vsock a_client_reaches_a_peer_over_vsock && cargo test --manifest-path crates/Cargo.toml -p zenoh --no-default-features --features engine-coop,transport_tcp,transport_vsock a_put_crosses_a_vsock_link_each_way"
 
 [commands.upstream-traces]
 run = "python3 scripts/formal/upstream_traces.py"

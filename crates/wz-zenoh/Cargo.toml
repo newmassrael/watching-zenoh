@@ -165,6 +165,14 @@ transport_udp = ["wz-capi-core?/link-udp", "wz-capi-coop?/udp-listen"]
 # made of that one block, as zenoh feeds it to both links.
 transport_tls = ["wz-capi-core?/transport_tls", "wz-capi-coop?/tls-rustls", "wz-open-plan?/transport-link-tls"]
 transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic", "wz-open-plan?/transport-link-quic"]
+# The links over the host's sockets of the families beside IP's: `unixsock-stream/`, which
+# upstream's default build carries, and `vsock/`. The cooperative engine composes them beside the
+# host's links, Unix-domain stream sockets on a POSIX host and vsock sockets on Linux, and a build
+# without one refuses its endpoint by the scheme. The tokio engine carries `unixsock-stream/` in
+# its own default features whatever this build names, and no `vsock/` link: no feature of this
+# crate reaches that engine anew (docs/design/tokio-engine-exit.md, A6).
+transport_unixsock-stream = ["wz-runtime-posix?/unixsock-stream"]
+transport_vsock = ["wz-runtime-posix?/vsock"]
 internal =["zenoh-config/internal", "zenoh-keyexpr/internal", "zenoh-protocol/internal"]
 # Upstream's marker for the plugin interface: with it the configuration's notifier can be
 # subscribed to (`Notifier::subscribe`).
