@@ -436,6 +436,17 @@
 "wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff os-host" = ""
 "wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff router-node" = ""
 "wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff switch-doors" = ""
+
+# The keep-alives beside the read on the cooperative engine (`os-host`, with the listener
+# `peer` builds): a callback that blocks past the lease leaves the peers hearing the session,
+# and the control whose keep-alives are the read's falls silent. The tests are compiled only on
+# that engine, which the default build does not select, and no other leg ran them: a change of
+# the read team that turned the control red landed with it red. Scope `lane`: each test blocks
+# its callbacks for 13 s; 2 passed in 26 s through bx (2026-12-07).
+"wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa" = "wz-capi-c|lane|session::coop_engine::tests::blocked_callback::|"
+"wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa -default" = ""
+"wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa os-host" = ""
+"wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa peer" = ""
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b" = "wz-capi-c|hook|session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open|"
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b -default" = ""
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b config-verdict" = ""
@@ -514,6 +525,7 @@
 "wz-capi-coop:*:7ceb4a1c liveliness-to-self" = ""
 "wz-capi-coop:*:7ceb4a1c local-queryable" = ""
 "wz-capi-coop:*:7ceb4a1c local-subscriber" = ""
+"wz-capi-coop:*:7ceb4a1c pubsub-ts-stack" = ""
 "wz-capi-coop:*:7ceb4a1c query" = ""
 "wz-capi-coop:*:7ceb4a1c queryable" = ""
 "wz-capi-coop:*:7ceb4a1c scout" = ""
@@ -5220,8 +5232,10 @@
 # (`SessionLinkActions::set_egress_gate`, under the same `reply-egress-gate`): each kind of
 # send it refuses is not written and the same send it admits is, a key named by an id the link
 # declared is read as its literal, and a link with no gate of its own judges nothing but its
-# replies. The codecs and declarations are the sends the tests make.
+# replies. The codecs and declarations are the sends the tests make, the link-state codec the
+# list a link sends from its bytes.
 "wz-session-core:session_actions::bundle_tests::egress_gate:::c0c7b478" = "wz-session-core|hook|session_actions::bundle_tests::egress_gate::|"
+"wz-session-core:session_actions::bundle_tests::egress_gate:::c0c7b478 codec-linkstate" = ""
 "wz-session-core:session_actions::bundle_tests::egress_gate:::c0c7b478 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::egress_gate:::c0c7b478 codec-request" = ""
 "wz-session-core:session_actions::bundle_tests::egress_gate:::c0c7b478 codec-response" = ""
@@ -6248,6 +6262,18 @@
 "zenoh:_opened_in_a_span_:95a1ff24" = "zenoh|hook|_opened_in_a_span_|"
 "zenoh:_opened_in_a_span_:95a1ff24 tracing-instrument" = ""
 
+# The configuration's tests on the cooperative engine, in the build of the session's tests on it
+# (`api::session::tests:::393d45d5`): the four the engine compiles (`wz_engine`) resolve the
+# document as a session of that engine reads it. 12 tests, under a second.
+"zenoh:api::config::tests:::393d45d5" = "zenoh|hook|api::config::tests::|"
+"zenoh:api::config::tests:::393d45d5 -default" = ""
+"zenoh:api::config::tests:::393d45d5 engine-coop" = ""
+"zenoh:api::config::tests:::393d45d5 internal" = ""
+"zenoh:api::config::tests:::393d45d5 shared-key-ids" = ""
+"zenoh:api::config::tests:::393d45d5 transport_tcp" = ""
+"zenoh:api::config::tests:::393d45d5 transport_udp" = ""
+"zenoh:api::config::tests:::393d45d5 unstable" = ""
+
 # The configuration's `zext/key-ids`, which an open hands its session (`shared-key-ids`, no item
 # of the surface): the one test of the reader behind it.
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718" = "zenoh|hook|api::config::tests::the_members_key_ids_are_read_as_a_documents|"
@@ -6271,6 +6297,18 @@
 "zenoh:api::plugins:::93a970d0 internal" = ""
 "zenoh:api::plugins:::93a970d0 plugins" = ""
 "zenoh:api::plugins:::93a970d0 unstable" = ""
+
+# The scouting tests on the cooperative engine, in the build of the session's tests on it
+# (`api::session::tests:::393d45d5`): who answers a scout and where it listens, its windows,
+# its end, which the default build runs on the tokio engine. 7 tests, 3 s.
+"zenoh:api::scouting::tests:::393d45d5" = "zenoh|hook|api::scouting::tests::|"
+"zenoh:api::scouting::tests:::393d45d5 -default" = ""
+"zenoh:api::scouting::tests:::393d45d5 engine-coop" = ""
+"zenoh:api::scouting::tests:::393d45d5 internal" = ""
+"zenoh:api::scouting::tests:::393d45d5 shared-key-ids" = ""
+"zenoh:api::scouting::tests:::393d45d5 transport_tcp" = ""
+"zenoh:api::scouting::tests:::393d45d5 transport_udp" = ""
+"zenoh:api::scouting::tests:::393d45d5 unstable" = ""
 
 # The crate's sessions on the cooperative engine (`engine-coop`), which a build that also names
 # `engine-tokio` does not run, so the leg builds without the default features: the open, the
@@ -6390,18 +6428,6 @@
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 unstable" = ""
 
-# Shared memory on the cooperative engine's session (`engine-coop`), which a build that also
-# names `engine-tokio` does not compile, so the leg builds without the default features: a
-# value and a reply in shared memory each way, a large one copied from the threshold, a link
-# whose document turns it off, and what the session copies stated by its key. The filter is the
-# module, so a test added there is run. MEASURED: 4 passed.
-"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202" = "zenoh|hook|api::session::coop_engine::tests::shared_memory::|"
-"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202 -default" = ""
-"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202 engine-coop" = ""
-"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202 shared-memory" = ""
-"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202 transport_tcp" = ""
-"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202 unstable" = ""
-
 # The span an open and a close are called in, carried onto the engine's threads and the
 # facade's close exactly when `tracing-instrument` is on (`span_witness::`): on the cooperative
 # engine without the feature, the control, in the build of the `a_face_` and `a_port_` legs, and
@@ -6419,6 +6445,20 @@
 "zenoh:api::session::span_witness:::e90a09c9 tracing-instrument" = ""
 "zenoh:api::session::span_witness:::e90a09c9 transport_tcp" = ""
 "zenoh:api::session::span_witness:::e90a09c9 unstable" = ""
+
+# The session's tests module on the cooperative engine (`engine-coop`), which a build that also
+# names `engine-tokio` does not run, so the leg builds without the default features; the tokens
+# are the tests' own build: the group's `udp/` links, the configuration's key ids and the
+# `unstable` and `internal` surfaces they read. The default build runs the module on the tokio
+# engine; the filter is the module, so a test added there runs on both. 173 tests, 5 s of tests.
+"zenoh:api::session::tests:::393d45d5" = "zenoh|hook|api::session::tests::|"
+"zenoh:api::session::tests:::393d45d5 -default" = ""
+"zenoh:api::session::tests:::393d45d5 engine-coop" = ""
+"zenoh:api::session::tests:::393d45d5 internal" = ""
+"zenoh:api::session::tests:::393d45d5 shared-key-ids" = ""
+"zenoh:api::session::tests:::393d45d5 transport_tcp" = ""
+"zenoh:api::session::tests:::393d45d5 transport_udp" = ""
+"zenoh:api::session::tests:::393d45d5 unstable" = ""
 
 # The tests of the tokio engine's session the configuration's `zext/key-ids` is handed to
 # (`shared-key-ids`): a shared link, its literal control, a node's refusal, whose names all begin
