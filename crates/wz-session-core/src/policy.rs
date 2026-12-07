@@ -609,6 +609,20 @@ mod tests {
             original_default("tx-expiry-keeps-session", Original::Zenoh),
             None
         );
+        // zenoh reads each link of a transport on a task of its own, and zenoh-pico runs one read
+        // task a session.
+        assert_eq!(
+            original_default("concurrent-reads", Original::ZenohC),
+            Some("on")
+        );
+        assert_eq!(
+            original_default("concurrent-reads", Original::Zenoh),
+            Some("on")
+        );
+        assert_eq!(
+            original_default("concurrent-reads", Original::ZenohPico),
+            None
+        );
         assert_eq!(
             original_default("tls-material-at-link", Original::Zenoh),
             Some("on")
@@ -715,6 +729,9 @@ mod tests {
                 .select_link_admission(own_or_build(original, LinkAdmission::STATED))
                 .expect("inside the domain");
             build
+                .select_concurrent_reads(own_or_build(original, ConcurrentReads::STATED))
+                .expect("inside the domain");
+            build
                 .select_querier_matching_includes(own_or_build(
                     original,
                     QuerierMatchingIncludes::STATED,
@@ -747,6 +764,7 @@ mod tests {
                     "tls-material-at-link",
                     "tls-empty-roots-refused",
                     "link-admission",
+                    "concurrent-reads",
                     "querier-matching-includes",
                     "declare-qos-ext",
                 ]
@@ -799,6 +817,24 @@ mod tests {
             (Original::ZenohC, cfg!(feature = "original-zenoh-c")),
             (Original::Zenoh, cfg!(feature = "original-zenoh")),
         ] {
+            // zenoh reads each link on a task of its own, so its presets read a session's faces
+            // from several threads at once.
+            if serves
+                && cfg!(feature = "carries-concurrent-reads")
+                && !ConcurrentReads::STATED
+                && !ConcurrentReads::own_allowance_stated(original)
+            {
+                assert!(
+                    ConcurrentReads::DOMAIN.contains(ConcurrentReads::On),
+                    "{}",
+                    original.id()
+                );
+                assert!(
+                    SessionPolicy::of_original(original).concurrent_reads(),
+                    "{}",
+                    original.id()
+                );
+            }
             if serves
                 && cfg!(feature = "carries-local-subscriber")
                 && !LocalSubscriber::STATED

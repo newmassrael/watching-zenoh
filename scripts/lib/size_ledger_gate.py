@@ -349,10 +349,13 @@ Usage:
                                read each case (or the named ones), grade every area against its row
     size_ledger_gate.py --measure [--shards N --shard K | --part P] [ID...]
                                read the same and print each table and the rows to commit
-    size_ledger_gate.py --explain [--shards N --shard K | --part P] [--bodies RE] [ID...]
+    size_ledger_gate.py --explain [--shards N --shard K | --part P] [--bodies RE] [--lines RE]
+                               [ID...]
                                --measure, then what holds each area's bytes, kept as JSON; with
                                --bodies, every body an owner or the demangled name of matches,
-                               whole: its bytes, its owners' and its name uncut
+                               whole: its bytes, its owners' and its name uncut; with --lines,
+                               each body the demangled name of matches, its bytes by the file and
+                               line each owner is read from (the case's lines read for this run)
     size_ledger_gate.py --landing ID...
                                --explain of the named cases, each job graded against its ceiling
                                and the reading printed on one line
@@ -1396,6 +1399,11 @@ class Span:
     source: str | None
     inlined: str | None = None
     framed: bool = False
+    # The line of `source` the bytes are read from, in a reading that asked for lines
+    # (`dwarf_reading`, `--lines`): the row's line, or for runtime code `inlined` the line of
+    # the call that gave it to `source` (`caller_line`); None in every other reading, for
+    # `framed` bytes, and where no call states one.
+    line: int | None = None
 
 
 LiveRow = tuple[int, int, LineRow]
@@ -1769,6 +1777,19 @@ def caller_file(homes: Iterable[str | None]) -> str | None:
     return None
 
 
+def caller_line(chain: Chain) -> int | None:
+    """The line of `caller_file`'s file that runtime code held by `chain` (innermost first) is
+    called at: the call line of the innermost inlined call written outside the language runtime;
+    None when that file is a function's own (no call states a line in it) or none is found."""
+    for frame in chain:
+        home = frame.call if frame.depth else frame.origin
+        if home is None:
+            return None
+        if not language_runtime_file(home):
+            return frame.call_line if frame.depth else None
+    return None
+
+
 def frame_file(chain: Chain) -> str | None:
     """The file of a byte the line table names no source for, held by `chain` (innermost first):
     the file the innermost frame's function is declared in, the compiler's code in a function
@@ -1788,10 +1809,13 @@ def _framed(start: int, stop: int, span: Span | None, chain: Chain | None) -> Sp
     (`caller_file`), and bytes of no source go to their frame's (`frame_file`)."""
     if span is not None and span.source is not None:
         if chain is None or not language_runtime_file(span.source):
-            return Span(start, stop, span.source)
+            return Span(start, stop, span.source, line=span.line)
         caller = caller_file(frame_homes(chain))
-        return (Span(start, stop, caller, span.source) if caller is not None
-                else Span(start, stop, span.source))
+        if caller is None:
+            return Span(start, stop, span.source, line=span.line)
+        # A reading that asked for no lines carries none, so its spans join as they did.
+        return Span(start, stop, caller, span.source,
+                    line=None if span.line is None else caller_line(chain))
     home = frame_file(chain) if chain is not None else None
     if home is not None:
         return Span(start, stop, home, framed=True)
@@ -1826,8 +1850,10 @@ def to_frames(spans: list[Span], frames: Iterable[Frame]) -> list[Span]:
             continue
         last = out[-1] if out else None
         if (last is not None and last.end == piece.start and last.source == piece.source
-                and last.inlined == piece.inlined and last.framed == piece.framed):
-            out[-1] = Span(last.start, piece.end, last.source, last.inlined, last.framed)
+                and last.inlined == piece.inlined and last.framed == piece.framed
+                and last.line == piece.line):
+            out[-1] = Span(last.start, piece.end, last.source, last.inlined, last.framed,
+                           last.line)
         else:
             out.append(piece)
     return out
@@ -1894,16 +1920,21 @@ def placed_frames(frames: list[Frame], rows: list[LiveRow]) -> list[Frame]:
 
 
 def dwarf_reading(dwarf: Mapping[str, bytes], little: bool, code: list[tuple[int, int]],
-                  names: build_normalization.ShipNames | None = None) -> tuple[list[Span], list[Frame]]:
+                  names: build_normalization.ShipNames | None = None,
+                  lines: bool = False) -> tuple[list[Span], list[Frame]]:
     """The line spans of a library's code (`live_spans`) read with the frames of its functions
     (`to_frames`): inlined language runtime code goes to its caller's file and code of no source
     line to its frame's, on either side by the same rule; and the frames themselves, each placed
     in its source (`placed_frames`), which the inline copies gate reads (`frames_bytes`), so a
     library's `.debug_info` and line tables are read once. A library built by the ship rule is
-    read through its inverse (`names`), so its paths are the ones a build by the gate's rule holds."""
+    read through its inverse (`names`), so its paths are the ones a build by the gate's rule holds.
+    With `lines` each span also carries its line (`Span.line`), so a span holds one line and the
+    reading takes more spans for the same bytes: only `--lines` asks for it."""
     tables = line_tables(dwarf, little, names)
     rows = live_rows([sequence for found, _ in tables.values() for sequence in found], code)
-    spans = [Span(start, stop, row.source) for start, stop, row in rows]
+    spans = [Span(start, stop, row.source,
+                  line=row.line if lines and row.source is not None else None)
+             for start, stop, row in rows]
     files = {at: names for at, (_, names) in tables.items()}
     frames = placed_frames(code_frames(dwarf, little, code, files), rows)
     return to_frames(spans, frames), frames
@@ -1950,11 +1981,12 @@ def library_dwarf(lib: pathlib.Path) -> tuple[dict[str, bytes], bool, list[tuple
     return dwarf, data[5] == 1, code_ranges(sections)
 
 
-def read_library(lib: pathlib.Path, names: build_normalization.ShipNames | None = None
-                 ) -> tuple[list[Span], list[Frame]]:
+def read_library(lib: pathlib.Path, names: build_normalization.ShipNames | None = None,
+                 lines: bool = False) -> tuple[list[Span], list[Frame]]:
     """The line spans and the frames of a library's code (`dwarf_reading`, under `names` for a
-    library built by the ship rule), or a DwarfError saying why none."""
-    return dwarf_reading(*library_dwarf(lib), names)
+    library built by the ship rule, each with its line when `lines`), or a DwarfError saying why
+    none."""
+    return dwarf_reading(*library_dwarf(lib), names, lines)
 
 
 def library_digest(lib: pathlib.Path) -> str:
@@ -4315,13 +4347,15 @@ def object_symbols(objects_dir: pathlib.Path) -> dict[str, set[str]]:
 def read_case(case: cost.Case, env: Mapping[str, str],
               prefixes: build_normalization.Prefixes,
               target_dir: pathlib.Path | None = None,
-              allocator: Mapping[str, object] | None = None) -> tuple[CaseRead | None, list[str]]:
+              allocator: Mapping[str, object] | None = None,
+              lines: bool = False) -> tuple[CaseRead | None, list[str]]:
     """Build the case and its zenoh-pico reference as Layer C1cs does (both are the cost gate's
     builds, so a run after it builds nothing again) and read the symbols and the line spans of
     each build, whose file without debug information is the one the cost gate measured; or say
     why a figure read from them would be none. The case is built in `target_dir`, its own
     directory (`capability_cost_gate.case_target`) when not given. `allocator` is the ledger's
-    allocator, read beside the reference as the code its image links (`read_allocator`)."""
+    allocator, read beside the reference as the code its image links (`read_allocator`).
+    `lines` reads each library's spans with their lines (`dwarf_reading`)."""
     got = cost.build(case, env, prefixes, target_dir=target_dir)
     asked = wz_config.pico_reference(wz_config.load_decl(), cost.case_features(case))
     link, cflags = cost.reference_build(got.link_args)
@@ -4343,7 +4377,7 @@ def read_case(case: cost.Case, env: Mapping[str, str],
     for side, subject, lib, names in (("wz", case.id, wz_lib, wz_plan.names),
                                       ("pico", reference, work / PICO_LIBRARY, None)):
         try:
-            spans[side], frames[side] = read_library(lib, names)
+            spans[side], frames[side] = read_library(lib, names, lines)
         except (DwarfError, elf_facts.ElfError) as e:
             findings.append(f"{subject}: the line tables of {lib} could not be read: {e}")
     held: AllocatorRead | None = None
@@ -4423,11 +4457,19 @@ def count_case(read: CaseRead, table: dict, prefixes: build_normalization.Prefix
                    wz_source_origins(sources["wz"], reader))
 
 
+@dataclass(frozen=True)
+class Listings:
+    """What --explain lists whole beside its tables: each body an owner or the name of matches
+    `bodies` (`--bodies`, `matching_bodies`), and the bytes of each body whose name matches
+    `lines` by the file and line they are read from (`--lines`, `body_line_bytes`)."""
+    bodies: re.Pattern[str] | None = None
+    lines: re.Pattern[str] | None = None
+
+
 def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str] = (),
-            bodies: re.Pattern[str] | None = None) -> int:
+            listed: Listings | None = None) -> int:
     """`mode` is check, measure or explain; only check grades the rows. `only` names the cases
-    of the ledger to read, every case when it names none; `bodies` the bodies explain lists
-    whole (`matching_bodies`)."""
+    of the ledger to read, every case when it names none; `listed` what explain lists whole."""
     measure_only = mode != "check"
     table = load_ledger()
     blocking = rule_findings(table, pico_case_ids())
@@ -4483,13 +4525,13 @@ def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str] = (),
     for case_id in chosen:
         rows = cases[case_id] if isinstance(cases[case_id], dict) else {}
         rc = max(rc, run_case(mode, by_id[case_id], rows, table, env, prefixes, linker, today,
-                              bodies))
+                              listed))
     return rc
 
 
 def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict,
              env: Mapping[str, str], prefixes: build_normalization.Prefixes, linker: str,
-             today: str, bodies: re.Pattern[str] | None = None) -> int:
+             today: str, listed: Listings | None = None) -> int:
     """Read one case of the ledger and print its areas and the rows it reads; in check mode grade
     each area against its row of `rows` and each job against its ceiling, in landing mode each job
     alone, printing the reading on one line (`LANDING_LINE`), and in explain and landing mode say
@@ -4497,7 +4539,8 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
     measure_only = mode != "check"
     grading = mode in ("check", "landing")
     try:
-        read, refused = read_case(case, env, prefixes, allocator=table.get("allocator"))
+        read, refused = read_case(case, env, prefixes, allocator=table.get("allocator"),
+                                  lines=listed is not None and listed.lines is not None)
     except READ_ERRORS as e:
         print(f"  size-ledger FAIL: {case.id}: the case or its reference could not be read: {e}",
               file=sys.stderr)
@@ -4604,7 +4647,7 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
               f"within {unlined} bytes on each side")
     if mode in ("explain", "landing"):
         rc = max(rc, explain_case(case.id, read, areas, counted.pieces, counted.by_symbol,
-                                  counted.sources, counted.origins, today, bodies))
+                                  counted.sources, counted.origins, today, listed))
     return rc
 
 
@@ -4648,10 +4691,9 @@ def cmd_ceilings(base: str, head: str) -> int:
 def explain_case(case_id: str, read: CaseRead, areas: list[str],
                  pieces: Mapping[str, list[Piece]], by_symbol: Mapping[str, Tally],
                  sources: Mapping[str, Mapping[str, tuple[str | None, str | None]]],
-                 origins: Mapping[str, str], date: str,
-                 bodies: re.Pattern[str] | None = None) -> int:
+                 origins: Mapping[str, str], date: str, listed: Listings | None = None) -> int:
     """Print what holds each area's bytes and keep the whole report as JSON (`--explain`), and
-    with `bodies` every body it matches, whole (`--bodies`)."""
+    what `listed` asks for, whole (`--bodies`, `--lines`)."""
     demangled, notes = demangle_names(p.body.lead.name for p in pieces["wz"])
     for note in notes:
         print(f"  size-ledger: note: {note}")
@@ -4669,9 +4711,15 @@ def explain_case(case_id: str, read: CaseRead, areas: list[str],
     kept = (f", the one it replaced at {path.with_suffix('.previous.json')}"
             if previous is not None else "")
     print(f"  size-ledger: every row of these lists is at {path}{kept}")
-    if bodies is not None:
+    if listed is not None and listed.bodies is not None:
         for side in SIDES:
-            for line in body_lines(side, bodies, matching_bodies(pieces[side], demangled, bodies)):
+            for line in body_lines(side, listed.bodies,
+                                   matching_bodies(pieces[side], demangled, listed.bodies)):
+                print(line)
+    if listed is not None and listed.lines is not None:
+        for side in SIDES:
+            for line in line_lines(side, listed.lines, pieces[side], read.spans[side],
+                                   sources[side], demangled):
                 print(line)
     return 0
 
@@ -4695,6 +4743,59 @@ def matching_bodies(pieces: Iterable[Piece], demangled: Mapping[str, str],
                          "owners": sorted(by_owner.items(), key=lambda kv: (-kv[1], kv[0]))})
     rows.sort(key=lambda row: (-row["bytes"], row["name"]))
     return rows
+
+
+def body_line_bytes(body: Body, spans: list[Span],
+                    starts: list[int]) -> dict[tuple[str | None, int | None], int]:
+    """The bytes of `body` by the file and line the spans of a reading with lines give them
+    (`dwarf_reading`), walked as `attribute` walks them, so each file's lines add up to the
+    bytes `attribute` gives that file: a file with no line holds bytes of no source line its
+    frame's file holds, or runtime code inlined at a call no line states; (None, None) the bytes
+    no span gives a source, which `attribute` places by the body's symbols."""
+    low, high = body.address, body.address + body.size
+    out: dict[tuple[str | None, int | None], int] = {}
+    covered = 0
+    at = max(bisect.bisect_right(starts, low) - 1, 0)
+    while at < len(spans) and spans[at].start < high:
+        span = spans[at]
+        at += 1
+        count = min(span.end, high) - max(span.start, low)
+        if count <= 0:
+            continue
+        covered += count
+        key = (span.source, span.line) if span.source is not None else (None, None)
+        out[key] = out.get(key, 0) + count
+    if body.size > covered:
+        out[(None, None)] = out.get((None, None), 0) + body.size - covered
+    return out
+
+
+def line_lines(side: str, pattern: re.Pattern[str], pieces: Iterable[Piece], spans: list[Span],
+               sources: Mapping[str, tuple[str | None, str | None]],
+               demangled: Mapping[str, str]) -> list[str]:
+    """Each body of a side whose demangled name `pattern` matches, largest first, and its bytes
+    by file and line (`body_line_bytes`), largest first, each with the owner of its file: one
+    line a row, nothing cut."""
+    found: dict[int, Body] = {}
+    for piece in pieces:
+        if pattern.search(demangled.get(piece.body.lead.name, piece.body.lead.name)):
+            found.setdefault(piece.body.address, piece.body)
+    starts = [span.start for span in spans]
+    held = sorted(((body, demangled.get(body.lead.name, body.lead.name))
+                   for body in found.values()), key=lambda pair: (-pair[0].size, pair[1]))
+    lines = [f"  size-ledger lines: {side}: {len(held)} bodies whose name matches "
+             f"{pattern.pattern!r}, each byte by the file and line its owner is read from"]
+    for body, name in held:
+        lines.append(f"    {body.size:>8} B  {name}")
+        rows = sorted(body_line_bytes(body, spans, starts).items(),
+                      key=lambda kv: (-kv[1], kv[0][0] or "", kv[0][1] or 0))
+        for (source, line), size in rows:
+            if source is None:
+                lines.append(f"      {size:>8}  (no source line or frame: by the body's symbols)")
+                continue
+            owner = sources.get(source, (None, None))[0] or NO_OWNER
+            lines.append(f"      {size:>8}  {owner}  {source}:{'-' if line is None else line}")
+    return lines
 
 
 def body_lines(side: str, pattern: re.Pattern[str], rows: list[dict]) -> list[str]:
@@ -6874,6 +6975,23 @@ def cmd_selftest() -> int:
            == [(0x1000, 0x1010, wz_rs, None, False), (0x1010, 0x1018, wz_rs, ptr_rs, False),
                (0x1018, 0x1020, wz_rs, None, False), (0x1020, 0x1028, wz_rs, None, True),
                (0x1030, 0x1038, wz_rs, None, True)])
+    lined_ = dwarf_reading(read_tree, True, [(0x1000, 0x1200)], None, True)[0]
+    plain_ = dwarf_spans(read_tree, True, [(0x1000, 0x1200)])
+
+    def by_source_(spans_: list[Span]) -> dict[str | None, int]:
+        out_: dict[str | None, int] = {}
+        for s in spans_:
+            out_[s.source] = out_.get(s.source, 0) + s.end - s.start
+        return out_
+
+    expect("a reading with lines gives each span its row names a source for its line and a framed "
+           "one none, and holds each file's bytes as the reading without, whose spans carry no "
+           "line",
+           all(s.line is not None for s in lined_
+               if s.source is not None and s.inlined is None and not s.framed)
+           and all(s.line is None for s in lined_ if s.framed)
+           and by_source_(lined_) == by_source_(plain_)
+           and all(s.line is None for s in plain_))
     # A unit whose entries after its first the frame reader refuses (an unknown abbreviation).
     broken = {**dwarf, ".debug_info": struct.pack("<I", len(unit4) + 1) + unit4 + b"\x7f"
               + struct.pack("<I", len(unit5)) + unit5}
@@ -7505,6 +7623,42 @@ def cmd_selftest() -> int:
            main(["g", "--check", "--bodies", "a"]) == 2
            and main(["g", "--explain", "--bodies", "("]) == 2
            and main(["g", "--explain", "--dll", "x.dll", "--bodies", "a", "c"]) == 2)
+    expect("--lines goes with --explain of a case's library alone, and as a regular expression",
+           main(["g", "--measure", "--lines", "a"]) == 2
+           and main(["g", "--explain", "--lines", "["]) == 2
+           and main(["g", "--explain", "--dll", "x.dll", "--lines", "a", "c"]) == 2)
+
+    # --lines: a body's bytes by file and line, read as the owners are. The body holds its own
+    # lines, runtime code inlined at line 8, bytes of no line its frame holds, and bytes past
+    # every span and frame.
+    lrules_ = Rules((), {"wz_x": "x"}, "::")
+    lbodies_, _ = place_bodies([Symbol(0x10, 0x34, "_Rl", ("wz_x::lib",))], lrules_, ["x"])
+    lspans_ = to_frames(
+        [Span(0x10, 0x18, wz_rs, line=5), Span(0x18, 0x20, wz_rs, line=7),
+         Span(0x20, 0x28, ptr_rs, line=900), Span(0x28, 0x2C, None),
+         Span(0x2C, 0x30, wz_rs, line=5)],
+        [Frame(0x10, 0x40, 0, None, wz_rs), Frame(0x20, 0x28, 1, wz_rs, ptr_rs, call_line=8)])
+    lsources_ = {wz_rs: ("wz_x::lib", BY_PATH)}
+    lpieces_, _ = attribute(lbodies_, lspans_, lsources_, lrules_, ["x"])
+    by_line_ = body_line_bytes(lbodies_[0], lspans_, [s.start for s in lspans_])
+    by_file_: dict[str | None, int] = {}
+    for (source_, _), size_ in by_line_.items():
+        by_file_[source_] = by_file_.get(source_, 0) + size_
+    by_piece_: dict[str | None, int] = {}
+    for piece_ in lpieces_:
+        by_piece_[piece_.source] = by_piece_.get(piece_.source, 0) + piece_.size
+    shown_lines_ = line_lines("wz", re.compile("lib"), lpieces_, lspans_, lsources_,
+                              {"_Rl": "wz_x::lib::run"})
+    expect("--lines gives a body's bytes by file and line, runtime code inlined at its call's "
+           "line, bytes of no line its frame holds the file alone, and each file's lines add up "
+           "to the bytes its owner is given",
+           by_line_ == {(wz_rs, 5): 12, (wz_rs, 7): 8, (wz_rs, 8): 8, (wz_rs, None): 20,
+                        (None, None): 4}
+           and by_file_ == by_piece_ == {wz_rs: 48, None: 4}
+           and shown_lines_[1] == "          52 B  wz_x::lib::run"
+           and shown_lines_[2] == f"            20  wz_x::lib  {wz_rs}:-"
+           and shown_lines_[-1]
+           == "             4  (no source line or frame: by the body's symbols)")
 
     by_job_ = job_bytes([job_piece("a::cells", "c", 4), job_piece("a::b", "z_bytes_len", 5),
                          job_piece("a::b", "z_put", 6), job_piece("b::c", "y", 7)],
@@ -7761,22 +7915,26 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--pdb")
     parser.add_argument("--twin")
     parser.add_argument("--bodies")
+    parser.add_argument("--lines")
     parser.add_argument("ids", nargs="*")
     try:
         args = parser.parse_intermixed_args(argv[2:])
     except SystemExit:
         return 2
-    bodies = None
-    if args.bodies is not None:
+    patterns: dict[str, re.Pattern[str]] = {}
+    for flag, given in (("--bodies", args.bodies), ("--lines", args.lines)):
+        if given is None:
+            continue
         if argv[1] != "--explain" or args.dll is not None:
-            print("  size-ledger: --bodies is read by --explain of a case's library",
+            print(f"  size-ledger: {flag} is read by --explain of a case's library",
                   file=sys.stderr)
             return 2
         try:
-            bodies = re.compile(args.bodies)
+            patterns[flag] = re.compile(given)
         except re.error as e:
-            print(f"  size-ledger: --bodies is no regular expression ({e})", file=sys.stderr)
+            print(f"  size-ledger: {flag} is no regular expression ({e})", file=sys.stderr)
             return 2
+    listed = Listings(patterns.get("--bodies"), patterns.get("--lines"))
     if args.dll is None and (args.pdb is not None or args.twin is not None):
         print("  size-ledger: --pdb and --twin go with --dll", file=sys.stderr)
         return 2
@@ -7816,7 +7974,7 @@ def main(argv: list[str]) -> int:
     sys.stdout.reconfigure(line_buffering=True)
     if argv[1] == "--per-feature":
         return cmd_per_feature(args.ids)
-    return cmd_run(mode=argv[1][2:], shard=shard, only=args.ids, bodies=bodies)
+    return cmd_run(mode=argv[1][2:], shard=shard, only=args.ids, listed=listed)
 
 
 if __name__ == "__main__":
