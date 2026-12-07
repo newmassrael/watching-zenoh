@@ -6591,18 +6591,19 @@ pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) {
 /// count `name_read_team` named, else the count the `ZENOH_RUNTIME` variable names for the
 /// workers of upstream's receive runtime, read at the process's first open, else the CPUs the
 /// process may run on); where the team's reads lead and follow each other on the seat, its two
-/// threads; one where every read is made under the session's one lock.
-#[cfg(feature = "read-team")]
+/// threads; one where the read task is one thread, a build without `read-team` among them, or
+/// every read is made under the session's one lock. Asked of every build, so a program reads the
+/// width without knowing the features it was built with.
 pub fn read_team_width() -> usize {
     #[cfg(wz_owners)]
     {
         owners::PROCESS.width()
     }
-    #[cfg(all(wz_leaders, not(wz_owners)))]
+    #[cfg(all(feature = "read-team", wz_leaders, not(wz_owners)))]
     {
         READ_TEAM
     }
-    #[cfg(not(wz_leaders))]
+    #[cfg(not(all(feature = "read-team", wz_leaders)))]
     {
         1
     }

@@ -408,7 +408,6 @@ pub mod time_base;
 #[cfg(wz_owners)]
 pub use engine::name_read_team;
 /// How many threads step the faces of the process's sessions at once.
-#[cfg(feature = "read-team")]
 pub use engine::read_team_width;
 /// Why the share of the rows kept for history caches a session states was refused.
 #[cfg(feature = "queryable")]
