@@ -189,7 +189,7 @@ impl<'t> Reader<'t> {
     fn eat(&mut self, c: char) -> bool {
         let found = self.rest().starts_with(c);
         if found {
-            self.at += c.len_utf8();
+            self.at = self.at.saturating_add(c.len_utf8());
         }
         found
     }
@@ -206,10 +206,13 @@ impl<'t> Reader<'t> {
     fn skip_blank(&mut self) -> Result<(), RuntimeVariableRefused> {
         loop {
             let rest = self.rest();
-            self.at += rest.find(|c| !blank(c)).unwrap_or(rest.len());
+            self.at = self
+                .at
+                .saturating_add(rest.find(|c| !blank(c)).unwrap_or(rest.len()));
             let rest = self.rest();
             if let Some(line) = rest.strip_prefix("//") {
-                self.at += 2 + line.find('\n').unwrap_or(line.len());
+                let line_len = line.find('\n').unwrap_or(line.len());
+                self.at = self.at.saturating_add(2).saturating_add(line_len);
             } else if rest.starts_with("/*") {
                 self.block_comment()?;
             } else {
@@ -221,23 +224,23 @@ impl<'t> Reader<'t> {
     /// Past a block comment, which nests as RON's do.
     fn block_comment(&mut self) -> Result<(), RuntimeVariableRefused> {
         let start = self.at;
-        self.at += 2;
+        self.at = self.at.saturating_add(2);
         let mut depth = 1usize;
         while depth > 0 {
             let rest = self.rest();
             let Some(next) = rest.find(['/', '*']) else {
                 return Err(RuntimeVariableRefused::Syntax { at: start });
             };
-            self.at += next;
+            self.at = self.at.saturating_add(next);
             let rest = self.rest();
             if rest.starts_with("/*") {
-                depth += 1;
-                self.at += 2;
+                depth = depth.saturating_add(1);
+                self.at = self.at.saturating_add(2);
             } else if rest.starts_with("*/") {
-                depth -= 1;
-                self.at += 2;
+                depth = depth.saturating_sub(1);
+                self.at = self.at.saturating_add(2);
             } else {
-                self.at += 1;
+                self.at = self.at.saturating_add(1);
             }
         }
         Ok(())
@@ -260,7 +263,10 @@ impl<'t> Reader<'t> {
             0
         };
         let text = body.get(..len).filter(|text| !text.is_empty())?;
-        self.at += len + if raw { 2 } else { 0 };
+        self.at = self
+            .at
+            .saturating_add(len)
+            .saturating_add(if raw { 2 } else { 0 });
         Some(Name { text, at, raw })
     }
 
@@ -399,7 +405,7 @@ impl<'t> Reader<'t> {
             _ => 10,
         };
         if base != 10 {
-            self.at += 2;
+            self.at = self.at.saturating_add(2);
         }
         let rest = self.rest();
         let len = rest
@@ -415,14 +421,14 @@ impl<'t> Reader<'t> {
                 continue;
             }
             let digit = c.to_digit(base).ok_or(RuntimeVariableRefused::Syntax {
-                at: self.at + offset,
+                at: self.at.saturating_add(offset),
             })?;
             value = value
                 .checked_mul(base as usize)
                 .and_then(|value| value.checked_add(digit as usize))
                 .ok_or(RuntimeVariableRefused::OutOfRange { at })?;
         }
-        self.at += len;
+        self.at = self.at.saturating_add(len);
         if below_zero && value != 0 {
             return Err(RuntimeVariableRefused::OutOfRange { at });
         }

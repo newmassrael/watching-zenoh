@@ -73,9 +73,12 @@ impl Drop for Stepped {
     }
 }
 
-/// What a subscriber of `engine` on `pattern` hears, each sample's key and payload.
-fn hear(engine: &Engine, pattern: &str) -> Arc<Mutex<Vec<(String, Vec<u8>)>>> {
-    let heard: Arc<Mutex<Vec<(String, Vec<u8>)>>> = Arc::default();
+/// Each sample a subscriber heard, its key and payload.
+type Heard = Mutex<Vec<(String, Vec<u8>)>>;
+
+/// What a subscriber of `engine` on `pattern` hears.
+fn hear(engine: &Engine, pattern: &str) -> Arc<Heard> {
+    let heard: Arc<Heard> = Arc::default();
     let into = heard.clone();
     engine
         .declare_entity_on_wire(
@@ -96,12 +99,7 @@ fn hear(engine: &Engine, pattern: &str) -> Arc<Mutex<Vec<(String, Vec<u8>)>>> {
 }
 
 /// Put `payload` on `key` from `from` until `heard` holds it, each put a while after the last.
-fn put_until_heard(
-    from: &Engine,
-    key: &str,
-    payload: &[u8],
-    heard: &Mutex<Vec<(String, Vec<u8>)>>,
-) {
+fn put_until_heard(from: &Engine, key: &str, payload: &[u8], heard: &Heard) {
     let remote = PublishOptions::put().with_locality(Locality::Remote);
     let stalled = Instant::now() + STALL;
     while !heard

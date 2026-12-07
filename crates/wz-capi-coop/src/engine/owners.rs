@@ -381,6 +381,16 @@ impl Slot {
     }
 }
 
+/// A session as the pool reaches it: the word it names itself by (`session`), what holds it for
+/// the pool while the pool owes it a turn (`reach`), and what makes the set of an owner made for
+/// it (`made`).
+#[derive(Clone, Copy)]
+pub(crate) struct SessionReach<'a> {
+    pub(crate) session: usize,
+    pub(crate) reach: &'a dyn Fn() -> Option<Arc<dyn PooledSession>>,
+    pub(crate) made: &'a dyn Fn() -> Option<Box<dyn ReadySet>>,
+}
+
 /// A session whose seat left calls owed for an owner to make (`OwnerPool::owe`), held until one
 /// has made them.
 struct Owed {
@@ -836,34 +846,30 @@ impl OwnerPool {
         })
     }
 
-    /// Have an owner make the calls `session`'s seat left noted in its record (`Owners::owe`),
+    /// Have an owner make the calls the seat of `of`'s session left noted in its record
+    /// (`Owners::owe`),
     /// in a turn of that session, as upstream's network runtime makes a get's end on a worker of
     /// its own, beside the acceptor
     /// (`zenoh/src/api/session.rs` @ `tracing::debug!("Timeout on query {}! Send error and close.", qid);`):
     /// an owner not in a turn is woken to make them; where every owner running is in one and the
-    /// width allows, one is made (its set by `made`); else every owner is woken and the first
-    /// whose turn ends makes them. A session owed already and not yet taken is owed once.
-    /// `reach` holds the session until they are made. `false` where no owner runs nor can be
+    /// width allows, one is made (its set by `of`'s `made`); else every owner is woken and the
+    /// first whose turn ends makes them. A session owed already and not yet taken is owed once.
+    /// `of`'s `reach` holds the session until they are made. `false` where no owner runs nor can be
     /// made: the seat makes them.
-    pub(crate) fn owe(
-        &'static self,
-        session: usize,
-        reach: &dyn Fn() -> Option<Arc<dyn PooledSession>>,
-        made: &dyn Fn() -> Option<Box<dyn ReadySet>>,
-    ) -> bool {
-        let owed = self.owe_held(session, reach, made);
+    pub(crate) fn owe(&'static self, of: SessionReach<'_>) -> bool {
+        let owed = self.owe_held(of);
         #[cfg(feature = "driven-reader")]
         self.start_made();
         owed
     }
 
     /// [`Self::owe`] under the pool's lock: an owner made for a driver is handed to it after.
-    fn owe_held(
-        &'static self,
-        session: usize,
-        reach: &dyn Fn() -> Option<Arc<dyn PooledSession>>,
-        made: &dyn Fn() -> Option<Box<dyn ReadySet>>,
-    ) -> bool {
+    fn owe_held(&'static self, of: SessionReach<'_>) -> bool {
+        let SessionReach {
+            session,
+            reach,
+            made,
+        } = of;
         let mut state = self.state.get().lock();
         let free = (0..MOST_OWNERS)
             .find(|&member| self.alive(member) && !self.blocked(member) && !self.in_turn(member));
@@ -960,23 +966,22 @@ impl OwnerPool {
         })
     }
 
-    /// Give row `at` of the run `run` of the session at `session`, whose link's own entry of a
+    /// Give row `at` of the run `run` of `of`'s session, whose link's own entry of a
     /// wait is `on` and whose rows' owners are `owners`, to the owner holding the fewest faces,
-    /// making one where every owner holds a face and the width allows (its set made by `made`):
+    /// making one where every owner holds a face and the width allows (its set made by `of`'s
+    /// `made`):
     /// that owner's set holds the link from here on, and the owner is woken to take the face.
-    /// `reach` holds the session for the pool while one of its faces is owned. `false` where no
+    /// `of`'s `reach` holds the session for the pool while one of its faces is owned. `false` where no
     /// owner can be had or its set refused the link: the face stays with the seat.
     pub(crate) fn give(
         &'static self,
-        session: usize,
+        of: SessionReach<'_>,
         run: usize,
         at: usize,
         on: WaitOn,
         owners: &Owners,
-        reach: &dyn Fn() -> Option<Arc<dyn PooledSession>>,
-        made: &dyn Fn() -> Option<Box<dyn ReadySet>>,
     ) -> bool {
-        let given = self.give_held(session, run, at, on, owners, reach, made);
+        let given = self.give_held(of, run, at, on, owners);
         #[cfg(feature = "driven-reader")]
         self.start_made();
         given
@@ -985,16 +990,19 @@ impl OwnerPool {
     /// [`Self::give`] under the pool's lock: an owner made for a driver is handed to it after.
     fn give_held(
         &'static self,
-        session: usize,
+        of: SessionReach<'_>,
         run: usize,
         at: usize,
         on: WaitOn,
         owners: &Owners,
-        reach: &dyn Fn() -> Option<Arc<dyn PooledSession>>,
-        made: &dyn Fn() -> Option<Box<dyn ReadySet>>,
     ) -> bool {
+        let SessionReach {
+            session,
+            reach,
+            made,
+        } = of;
         let mut state = self.state.get().lock();
-        let Some(member) = self.choose(&mut *state, made) else {
+        let Some(member) = self.choose(&mut state, made) else {
             return false;
         };
         let Some(set) = self.set(member) else {
@@ -1512,7 +1520,7 @@ impl OwnerPool {
                     if !register
                         .get(face.place)
                         .and_then(Option::as_ref)
-                        .is_some_and(|reg| of(reg))
+                        .is_some_and(&of)
                     {
                         return true;
                     }
@@ -1614,7 +1622,7 @@ mod tests {
 
     use super::{
         LentSet, OwnedRun, OwnerPool, Owners, Pass, PooledSession, RuntimeVariableRefused, Seen,
-        MOST_OWNERS, STUCK_NS,
+        SessionReach, MOST_OWNERS, STUCK_NS,
     };
     use crate::arena::MAX_FACE_SETS;
 
@@ -1728,11 +1736,11 @@ mod tests {
         /// Owe `pool` a call of its seat's (`OwnerPool::owe`).
         fn owe(self: &Arc<Self>, pool: &'static OwnerPool) -> bool {
             let reach = self.clone();
-            pool.owe(
-                self.at(),
-                &move || Some(reach.clone() as Arc<dyn PooledSession>),
-                &|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>),
-            )
+            pool.owe(SessionReach {
+                session: self.at(),
+                reach: &move || Some(reach.clone() as Arc<dyn PooledSession>),
+                made: &|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>),
+            })
         }
 
         /// Where the session lies, as it names itself to the pool.
@@ -1752,13 +1760,15 @@ mod tests {
         fn give(self: &Arc<Self>, pool: &'static OwnerPool, at: usize, run: usize) -> bool {
             let reach = self.clone();
             pool.give(
-                self.at(),
+                SessionReach {
+                    session: self.at(),
+                    reach: &move || Some(reach.clone() as Arc<dyn PooledSession>),
+                    made: &|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>),
+                },
                 run,
                 at,
                 WaitOn::Socket(at),
                 &self.owners,
-                &move || Some(reach.clone() as Arc<dyn PooledSession>),
-                &|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>),
             )
         }
     }
