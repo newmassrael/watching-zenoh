@@ -37,9 +37,9 @@ zenoh = { path = "../wz-zenoh", default-features = false }
 # The keyexpr canonicaliser (path -> validated keyexpr, the 400-on-invalid gate), the selector
 # parameter reader and the JSON escaper the admin space shares.
 wz-session-core = { path = "../wz-session-core" }
-# The plugin record the bridge advertises on the admin space (`src/admin.rs`), whose types are the
-# admin crate's; pulled by `adminspace-plugins-handlers` alone.
-wz-admin = { path = "../wz-admin", default-features = false, optional = true }
+# The bridge's leaves of the admin space, which upstream's plugin trait takes as JSON values
+# (`src/admin.rs`); pulled by `adminspace-plugins-handlers` alone.
+serde_json = { version = "1.0.145", optional = true }
 # The async runtime: net + io-util for the TcpListener/stream, rt for the per-connection task, time
 # for the per-connection read timeout, macros for the SSE loop's select.
 tokio = { version = "1", features = ["net", "io-util", "rt", "time", "macros"] }
@@ -48,14 +48,16 @@ tokio = { version = "1", features = ["net", "io-util", "rt", "time", "macros"] }
 # The SSE half (Accept: text/event-stream GET -> declare_subscriber, streaming each sample as an SSE
 # event). Gated so a build can carry the request/response bridge WITHOUT the streaming subscriber.
 rest-sse-subscribe = []
-# The bridge's OWN entry on the adminspace (`src/admin.rs`): the `rest` plugin record + its
-# `status/plugins/rest/{version,port}` sub-tree, the wz analogue of `zenoh-plugin-rest`'s
-# `adminspace_getter`. Gated because a build can want the bridge without an adminspace to advertise
-# it on, and because `AdminPlugin` lives in `wz_admin::adminspace`, a module the admin crate
-# compiles only under its adminspace features, which its `adminspace-plugins-handlers` composes.
+# The bridge as a plugin of its session's node while it accepts (`src/admin.rs`): the node's admin
+# space lists it as `rest` and answers `status/plugins/rest/{version,port}` with what it answers,
+# as upstream's node answers `zenoh-plugin-rest`'s `adminspace_getter`. The plugin door is the API's
+# `plugins`, which upstream turns on with `unstable` and `internal`. Gated because a build can want
+# the bridge without an admin space to report it on.
 adminspace-plugins-handlers = [
-    "dep:wz-admin",
-    "wz-admin/adminspace-plugins-handlers",
+    "zenoh/plugins",
+    "zenoh/internal",
+    "zenoh/unstable",
+    "dep:serde_json",
 ]
 
 [build-dependencies]
@@ -68,10 +70,5 @@ wz-codegen-build = { path = "../wz-codegen-build" }
 tokio = { version = "1", features = ["full"] }
 # The sessions a test opens run on the cooperative engine and reach each other over tcp.
 zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-coop", "transport_tcp"] }
-# The admin-space test alone: the tokio engine's admin space is the one host that folds a plugin
-# record into what it answers, and the bridge's record is read back through it. The Rust API's
-# admin space folds no plugin yet; the test moves onto it when it does, and these two go
-# (docs/design/tokio-engine-exit.md, T9). `rest-http-bridge` is the marker that has its registry
-# report the bridge compiled in.
-wz-runtime-tokio = { path = "../wz-runtime-tokio", features = ["rest-http-bridge", "adminspace-plugins-handlers"] }
-wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support" }
+# The admin-space test reads the bridge's JSON reply array by key.
+serde_json = "1.0.145"

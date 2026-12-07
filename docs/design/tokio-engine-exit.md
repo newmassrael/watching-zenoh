@@ -401,7 +401,7 @@ The size columns are estimates unless a cell is 0 by construction; section 3.1 g
 | **T6** | `wz-capi-c`'s client and peer builds onto the cooperative engine: every capic case without `router-node` built there, C1cc graded there (A3); its default follows with the router's swap (T5, or T8 if a router cell is not won), and C1cc's router legs with it | at T6, `wz-capi-c`'s tokio arm for every build without `router-node`, the tokio multicast form's remaining rows (section 4) and `rx-callback-offload`'s tokio body; at the router's swap, the rest of the arm and its dependencies at `Cargo.toml:451` and `:502`, and `TOKIO_ENGINE` leaves `capic-client`'s require list (`capability_cost_gate.py:1671`) for every capic case's forbid list | C1cc whole (24 programs and the drop-in legs); every `wz-capi-c` test; the Windows legs (A7); the zenoh-c performance cells (A5) | T3, T4; not the router (decision 5) | 0 at T6 (it holds `router-node`); -10% to -30% at the router's swap | 0 at T6; at its swap | 0 |
 | **T7** | `wz-zenoh` onto the cooperative engine with driver C (2.3); its `engine-tokio` feature and the 13 others that reach the tokio crates move to the cooperative engine | `wz-zenoh`'s tokio arm; **`wz-capi-core`, whole**, since this was its last consumer (pico left at T2, zenoh-c with the router's swap) | E18 `zenoh_api_session` (25) and the router-ordering legs; Z8 tests and examples (A3); the D4 rule's test (a blocking get inside a callback); the fan-in lane (A5) | T4 (namespace, shared memory, QoS); the router's swap (T5, or T8), since `wz-zenoh`'s default holds `router-node`; D3-8 helps but does not block | 0 | 0 | 0 |
 | **T8** | the router on the pool of owners (decision 6): the routed differential with a wz router (3.9, row 1), the A5 reading of the router cells on both engines (`bx --command ap-router-engines`), and, for each cell that reading loses, a design of its cause | the intermediate's single engine as the router default | the router's performance cells; the routing layers again | T5; U1 S1 to S3 | 0 to +2% | +1% to +5% | 0 |
-| **T9** | the rest of `wz-runtime-tokio`'s consumers onto the cooperative engine: storage, plugins, the REST bridge and configuration hot reload over the router preset (`wz-ap-demo`, `wz-rest`, `wz`), the switchboard (`wz-ap-demo-app`), `wz-mesh-client`; then the crate itself. Residual with an end: `wz-rest`'s dev edge to `wz-runtime-tokio` and its test support, for the admin-space test alone, until the Rust API's admin space folds plugin records (section 3.7) | **`wz-runtime-tokio`**, all but the driver of 2.5; `wz-runtime-tokio-multicast-tests`; the test support's tokio harness | `wz-integration-tests`' storage and REST targets; the demo's E-layer legs | T5, T1d | 0 | 0 | 0 |
+| **T9** | the rest of `wz-runtime-tokio`'s consumers onto the cooperative engine: storage, plugins, the REST bridge and configuration hot reload over the router preset (`wz-ap-demo`, `wz-rest`, `wz`), the switchboard (`wz-ap-demo-app`), `wz-mesh-client`; then the crate itself. | **`wz-runtime-tokio`**, all but the driver of 2.5; `wz-runtime-tokio-multicast-tests`; the test support's tokio harness | `wz-integration-tests`' storage and REST targets; the demo's E-layer legs | T5, T1d | 0 | 0 | 0 |
 
 T2e is in: `wz-capi-pico` names no `engine-tokio` and has no `wz-capi-core` dependency, `fixed-by-engine-tokio` is gone from `wz-session-core`, `wz_config.py` states the cooperative engine for every pico build, and the pico lanes of `scripts/run-ci.sh` build the cooperative library without `std` alone.
 
@@ -1059,13 +1059,17 @@ Where (a) stands: `wz-rest` serves a `wz-zenoh` session (`serve(session, addr)`)
 delete and event stream are the API's, and its manifest names no engine: the program that opens
 the session chooses it, and the crate's own tests open theirs on the cooperative engine; the
 `wz` facade's `rest-http-bridge` carries the marker that has the tokio engine's plugin registry
-report `rest` while a build carries that engine. One residual, with the condition that ends it:
-`wz-rest` keeps a dev-dependency on `wz-runtime-tokio` and its test support for
-`rest_admin_plugin_e2e` alone, whose node is a tokio session because the bridge is no plugin of
-the Rust API's node yet. That API's admin space lists the plugins an application started on the
-node (`Session::start_plugin`) and answers each one's part of the space with what the plugin
-answers (`crates/wz-zenoh/src/api/plugins.rs` @ `pub(crate) fn records(`). When the bridge starts
-as such a plugin, the test moves onto the bridge's own session and the dev edge goes; that is (b).
+report `rest` while a build carries that engine.
+
+Where (b) stands: under `adminspace-plugins-handlers` the bridge is the started plugin `rest` of
+its session's node while its accept loop runs (`crates/wz-rest/src/admin.rs`,
+`Session::start_plugin` before the first accept, `stop_plugin` when the loop returns or is
+dropped), so the API's admin space lists it and answers `status/plugins/rest/{version,port}` with
+what it answers (`crates/wz-zenoh/src/api/plugins.rs` @ `pub(crate) fn records(`), as upstream's
+node answers the REST plugin's `adminspace_getter`. The host-held record that a tokio node folded
+(`RestAdmin`, `serve_with_admin`, `serve_on_with_admin`) is gone with that host, and
+`rest_admin_plugin_e2e` asks the bridge's own node, so `wz-rest` names `wz-runtime-tokio` and its
+test support nowhere.
 
 Where the hot reload of (c) stands: upstream reloads a plugin through its configuration alone. A
 write below `plugins/<name>`, by the admin space's `config/**` or by the application, is put to
@@ -1436,8 +1440,7 @@ uses. Every other row starts now.
 | demo-legs-coop | the demo's E-layer legs of the single-session run and of `--sessions` in a `--coop-engine` form, the condition that deletes each tokio run | the rows above that a leg's flags need | no |
 | demo-peer-modes | `--peer` and `--client-node` on the cooperative engine | T5 (R9: a peer or a client that keeps its south apart opens as a node) | no |
 | demo-storage-host | `--storage-host` on the cooperative engine over `wz-storage-host`, the hot reload with it | 3.7 item 3 | no |
-| rest-plugin-record | the bridge as a plugin of the Rust API's node; `wz-rest`'s dev edge to `wz-runtime-tokio` goes | 3.7 (b); this lane's | no |
-| integration-storage-rest | `wz-integration-tests`' storage and REST targets on the cooperative engine | demo-storage-host, rest-plugin-record | no |
+| integration-storage-rest | `wz-integration-tests`' storage and REST targets on the cooperative engine | demo-storage-host | no |
 | test-support-split | the test support's engine-free fixtures (`tls-fixtures` and the like) apart from its tokio harness, so a consumer that reads only fixtures names no `wz-runtime-tokio` | nothing | no |
 | demo-router-modes | `--router` and `--router-hat` on the cooperative router, beside the tokio ones; the tokio router run goes with the router's swap | T5 to stand twice; the swap (decision 5) to delete | the deletion |
 | facade-runtime-tokio | the facade's `runtime-tokio` and its forwards, once the demo names none of them | every demo row, demo-router-modes among them | yes |

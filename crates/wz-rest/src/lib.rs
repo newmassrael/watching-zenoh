@@ -24,15 +24,13 @@
 //!
 //! Upstream's plugin is introspectable through the node it runs in: the
 //! adminspace hands it its own status key and replies whatever it returns
-//! (`RunningPluginTrait::adminspace_getter`). wz keeps that, with the
-//! subsystem still owning its rendering — see [`admin`]. A host passes a
-//! [`RestAdmin`] to [`serve_with_admin`] / [`serve_on_with_admin`] and folds
-//! [`RestAdmin::plugin_record`] into the slice its admin queryable rebuilds per
-//! GET, and the node then answers `@/<zid>/<whatami>/plugins/rest` and
+//! (`RunningPluginTrait::adminspace_getter`). Under
+//! `adminspace-plugins-handlers`, the bridge is a started plugin of its
+//! session's node while it accepts (see [`admin`]), so a node whose
+//! configuration enables the admin space answers
+//! `@/<zid>/<whatami>/plugins/rest` and
 //! `.../status/plugins/rest/{version,port}` as a zenohd with the plugin loaded
-//! does. A host whose registry reports compiled-in subsystems (the tokio
-//! engine's `compiled_plugins`, under the `wz` facade's `rest-http-bridge`)
-//! reports the bridge as `Loaded` when it does nothing more.
+//! does, and stops answering them once the bridge stops.
 //!
 //! ## SECURITY — read before deploying
 //!
@@ -86,8 +84,6 @@ mod json;
 #[cfg(feature = "rest-sse-subscribe")]
 mod sse;
 
-pub use admin::RestAdmin;
-
 /// Default GET query timeout (ms). A `GET` whose queryable never answers is
 /// bounded to this so the HTTP connection cannot hang forever; the HTTP-side
 /// wait is a little longer so the query's own end wins the race.
@@ -110,45 +106,21 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 /// SECURITY: see the crate-level docs. Prefer a `127.0.0.1` `addr`; binding a
 /// routable interface exposes an unauthenticated keyspace gateway.
 pub async fn serve(session: Session, addr: SocketAddr) -> io::Result<()> {
-    serve_with_admin(session, addr, RestAdmin::new()).await
-}
-
-/// Like [`serve`], but reports the bridge's live serving state through `admin`
-/// so a host can put it on the adminspace as the `rest` plugin
-/// ([`RestAdmin::plugin_record`]). `addr` may carry port 0 — the record then
-/// reports the address the OS actually assigned.
-pub async fn serve_with_admin(
-    session: Session,
-    addr: SocketAddr,
-    admin: RestAdmin,
-) -> io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
-    serve_on_with_admin(listener, session, admin).await
+    serve_on(listener, session).await
 }
 
 /// Like [`serve`], but drives an already-bound listener. Useful when the caller
 /// needs the concrete bound address first (e.g. a test binding `127.0.0.1:0`
 /// and reading [`TcpListener::local_addr`] before serving).
-pub async fn serve_on(listener: TcpListener, session: Session) -> io::Result<()> {
-    serve_on_with_admin(listener, session, RestAdmin::new()).await
-}
-
-/// Like [`serve_on`], but reports the bridge's live serving state through
-/// `admin` so a host can put it on the adminspace as the `rest` plugin
-/// ([`RestAdmin::plugin_record`]).
 ///
-/// The handle is filled with the listener's own `local_addr` before the first
-/// accept and cleared when this function returns, so what the adminspace
-/// reports is read off the accept loop rather than off a flag the host keeps in
-/// step by hand.
-pub async fn serve_on_with_admin(
-    listener: TcpListener,
-    session: Session,
-    admin: RestAdmin,
-) -> io::Result<()> {
-    // Bound BEFORE the first accept and released on every exit path (including
-    // the listener error below) — see `admin::ServingGuard`.
-    let _serving = admin.serving(listener.local_addr()?);
+/// Under `adminspace-plugins-handlers` the bridge is the plugin
+/// [`admin::PLUGIN_ID`] of the session's node from before the first accept
+/// until this returns or is dropped, reporting the listener's own address, so
+/// a listener bound to port 0 is reported on the port it was given.
+pub async fn serve_on(listener: TcpListener, session: Session) -> io::Result<()> {
+    #[cfg(feature = "adminspace-plugins-handlers")]
+    let _started = admin::Started::on(&session, listener.local_addr()?);
 
     loop {
         let (stream, _peer) = listener.accept().await?;

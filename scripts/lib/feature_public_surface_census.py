@@ -575,9 +575,10 @@ FACADE = "wz"
 #: package -> the features of its `OFF_AXIS` row reached only through the facade
 FACADE_ONLY: dict[str, frozenset[str]] = {
     # R2680 — `wz-rest` gained its first feature to gate a public item
-    # (`RestAdmin::plugin_record` / `status_leaves`, behind
-    # `adminspace-plugins-handlers`), which is what put it in this file's
-    # population at all. MEASURED against `cargo metadata`, not asserted: the
+    # (then `RestAdmin::plugin_record` / `status_leaves`, behind
+    # `adminspace-plugins-handlers`; the bridge now reports itself as a started
+    # plugin of its session's node under the same feature), which is what put it
+    # in this file's population at all. MEASURED against `cargo metadata`, not asserted: the
     # workspace holds exactly ONE edge into the crate, `wz` -> `wz-rest`
     # (normal, optional), and `wz`'s own `OFF_AXIS` row names
     # `rest-http-bridge`, whose definition opens with `dep:wz-rest`. The facade
