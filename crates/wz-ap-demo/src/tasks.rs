@@ -506,33 +506,17 @@ pub(crate) async fn advanced_publisher_task<T>(
             return;
         }
     };
-    log::info!(
-        "wz-ap-demo: DECLARED ADVANCED PUBLISHER keyexpr='{}' cache_max={:?} count={} \
-         heartbeat_ms={:?}",
-        spec.keyexpr,
-        spec.cache_max,
-        spec.count,
-        spec.heartbeat_ms,
-    );
+    log::info!("{}", crate::advanced_lines::publisher_declared(&spec));
 
     for idx in 0..spec.count {
-        // The `[{idx:4}] {value}` shape mirrors upstream's own `z_advanced_pub`
-        // so a mixed-direction fixture reads the two publishers the same way.
-        let payload = format!("[{idx:4}] {}", spec.value);
+        let payload = crate::advanced_lines::burst_payload(&spec, idx);
         match publisher.put(payload.as_bytes()) {
-            Ok(_) => log::info!(
-                "wz-ap-demo: ADVANCED PUT keyexpr='{}' payload='{payload}'",
-                spec.keyexpr
-            ),
+            Ok(_) => log::info!("{}", crate::advanced_lines::put(&spec, &payload)),
             Err(e) => log::warn!("wz-ap-demo: ADVANCED PUT failed: {e:?}"),
         }
         clock.sleep(spec.interval_ms).await;
     }
-    log::info!(
-        "wz-ap-demo: ADVANCED BURST COMPLETE keyexpr='{}' count={}; cache now serving",
-        spec.keyexpr,
-        spec.count,
-    );
+    log::info!("{}", crate::advanced_lines::burst_complete(&spec));
 
     // Hold the publisher (and with it the cache queryable + the `@adv` liveliness
     // token) alive. Dropping it here would undeclare the very cache a late

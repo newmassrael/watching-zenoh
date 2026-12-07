@@ -163,7 +163,8 @@ fn listening_on(ready: &str) -> String {
 
 /// A listener publishes five samples into a cache three deep as soon as a client
 /// is accepted; the client declares its advanced subscriber long after, asking
-/// for three samples of history, and prints exactly the three the cache kept.
+/// for three samples of history, and prints exactly the three the cache kept. It
+/// also finds the publisher's token, which the publisher declares unasked.
 #[test]
 fn a_late_subscriber_is_given_the_cached_history() {
     late_subscriber_case("history", &[], ["ad01", "ad02"]);
@@ -218,6 +219,8 @@ fn late_subscriber_case(case: &str, engine: &[&str], zids: [&str; 2]) {
                   driver: [
                     {{ role: "advanced_subscribe", key: "demo/adv/tick", history: 3,
                        after_ms: 1500 }},
+                    {{ role: "liveliness_get", key: "demo/adv/tick/@adv/pub/**",
+                       after_ms: 1500 }},
                   ] }} ] }}"#
         ),
     );
@@ -240,6 +243,8 @@ fn late_subscriber_case(case: &str, engine: &[&str], zids: [&str; 2]) {
     );
     let sample = "DRIVER advanced_subscribe sample key=demo/adv/tick kind=Put bytes=2";
     client.expect_lines(sample, 3);
+    // The publisher's token, which a subscriber that detects publishers finds it by.
+    client.expect_line("DRIVER liveliness_get reply key=demo/adv/tick/@adv/pub/");
     client.settle();
     assert_eq!(
         client.count(sample),

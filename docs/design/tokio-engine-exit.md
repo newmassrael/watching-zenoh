@@ -357,7 +357,7 @@ What the cooperative run refuses by its flag, each a debt of T9 until the run ca
 | transport tuning other than the lease and the batch size, `--connect-retry`, `--connect-timeout` | the same |
 | `--scout` with `--reconnect`, `--scout-listen`, `--gateway-south` | discovery and region options of the tokio run |
 | `--liveliness-get`, `--declare-token`, `--liveliness-subscribe`, `--query-attachment` | entities and options the run does not declare yet |
-| `--advanced-subscribe`, `--advanced-publish`, `--group-join`, `--aggregation-subscribers`/`--aggregation-publishers` | the extensions and the aggregation of the tokio session |
+| `--group-join`, `--aggregation-subscribers`/`--aggregation-publishers` | the group and the aggregation of the tokio session |
 | `--on-remote-subscriber-log`, `--on-remote-queryable-log`, `--on-remote-liveliness-log` | observers of a remote declaration, which the run does not install yet |
 | `--config-queryable` | the admin space the tokio run hosts |
 

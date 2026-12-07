@@ -9,6 +9,7 @@ mod check_topology_binary;
 mod client_connect_phase_binary;
 mod client_node_binary;
 mod config_listen_endpoints_binary;
+mod coop_single_session_advanced_binary;
 mod exclusive_transport_modes_binary;
 mod mesh_offer_multilink_binary;
 mod node_clock_bound_binary;

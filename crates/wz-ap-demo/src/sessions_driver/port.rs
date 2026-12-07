@@ -775,9 +775,12 @@ impl DriverSession for CoopSession {
     ) -> Result<Self::AdvancedPublisher, String> {
         use wz::zenoh_family::{zenoh::Wait, zenoh_ext::AdvancedPublisherBuilderExt};
         let (cache, detection) = coop_publisher_configs(ask);
+        // The token a subscriber finds the publisher by, which the tokio engine's publisher
+        // declares unasked (`AdvancedPublisherOptions::default`) and zenoh-ext only when asked.
         self.declare_publisher(key.to_owned())
             .cache(cache)
             .sample_miss_detection(detection)
+            .publisher_detection()
             .wait()
             .map_err(|e| e.to_string())
     }

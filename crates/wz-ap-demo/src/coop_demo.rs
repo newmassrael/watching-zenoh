@@ -6,7 +6,8 @@
 //! `engine-coop`.
 //!
 //! It opens one session from the arguments, declares on it what they ask (a subscriber, a queryable,
-//! the application machine's subscribers), publishes and queries through it, and runs until the
+//! the application machine's subscribers, zenoh-ext's advanced subscriber and publisher with the
+//! `advanced` feature), publishes and queries through it, and runs until the
 //! shutdown signal or, for a run that does not reconnect, until the session has lost the node it
 //! reached. A run that reconnects keeps its session open across the loss: the engine dials its
 //! endpoints again, as upstream's client does when its session closes
@@ -23,6 +24,9 @@ use wz::zenoh_family::zenoh;
 use zenoh::session::ZenohId;
 use zenoh::{Config, Session, Wait};
 
+use crate::advanced_lines::{self, SubscriberAsked};
+#[cfg(feature = "advanced")]
+use crate::args::AdvancedPublishSpec;
 use crate::args::{
     DeclareEmitSpec, NodeTimestamping, PublisherSpec, PushOperation, QueryEmitSpec, QueryRoleSpec,
     QueryableReply, QueryableSpec, RemoteLogSpec, ReplyConsumerSpec, Role, TransportTuning,
@@ -168,11 +172,6 @@ impl CoopRun {
             declare.querier_matching_log_keyexpr.is_some(),
             "--querier-matching-log",
         );
-        refuse(
-            declare.advanced_subscriber_keyexpr.is_some(),
-            "--advanced-subscribe",
-        );
-        refuse(declare.advanced_publish.is_some(), "--advanced-publish");
         refuse(declare.group_join.is_some(), "--group-join");
         refuse(
             self.remote_log.on_remote_subscriber,
@@ -320,10 +319,36 @@ fn config_of(
     Ok(config)
 }
 
-/// Whether `session` reaches a node: a router of a client, or a peer.
+/// Whether `session` holds a transport to some node, whatever the node is: the tokio run's
+/// session is Established once its handshake is done, and a client that dialled a listening
+/// peer is a node as much as a router is.
 fn reaches_a_node(session: &Session) -> bool {
-    session.info().routers_zid().wait().next().is_some()
-        || session.info().peers_zid().wait().next().is_some()
+    session.info().transports().wait().next().is_some()
+}
+
+/// The lines a listening session names where it is reached, the tokio run's
+/// (`wz accept: listening on <address> (<transport>)`): one for each locator its ports got,
+/// a port named 0 being the one the host chose, or the endpoint as written when it lists none,
+/// as a port bound to every address does on a host whose only addresses are loopback ones.
+fn listening_lines(locators: &[String], listen: &str) -> Vec<String> {
+    let named = if locators.is_empty() {
+        vec![locator_of(listen)]
+    } else {
+        locators.to_vec()
+    };
+    named
+        .iter()
+        .map(|locator| {
+            // A locator's metadata and configuration are no part of where it is reached.
+            let reached = locator.split(['?', '#']).next().unwrap_or(locator);
+            match reached.split_once('/') {
+                Some((transport, address)) => {
+                    format!("wz accept: listening on {address} ({transport})")
+                }
+                None => format!("wz accept: listening on {reached}"),
+            }
+        })
+        .collect()
 }
 
 /// Wait until `session` reaches a node, or [`REACH_TIMEOUT`] passes.
@@ -355,6 +380,7 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         key,
         publisher,
         query_role,
+        declare,
         reply_log,
         zid,
         tuning,
@@ -373,6 +399,18 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         "wz-ap-demo: OPENED SESSION zid={} on the cooperative engine ({endpoints:?})",
         session.zid()
     );
+    if let Endpoints::Listen(listen) = endpoints {
+        let locators: Vec<String> = session
+            .info()
+            .locators()
+            .wait()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        for line in listening_lines(&locators, listen) {
+            log::info!("{line}");
+        }
+    }
 
     #[cfg(feature = "switchboard")]
     let machine = {
@@ -398,8 +436,51 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         Some(spec) => Some(declare_queryable(&session, spec)?),
         None => None,
     };
+    let advanced_asked = SubscriberAsked {
+        history_max: declare.advanced_history_max,
+        history_max_age: declare.advanced_history_max_age,
+        recovery: declare.advanced_recovery,
+        recovery_heartbeat: declare.advanced_recovery_heartbeat,
+        recovery_periodic_ms: declare.advanced_recovery_periodic_ms,
+    };
+    // Declared before anything is published, as the tokio run declares it before its session is
+    // driven: the history it asks for goes out with the declaration.
+    #[cfg(feature = "advanced")]
+    let _advanced_subscriber = declare
+        .advanced_subscriber_keyexpr
+        .as_deref()
+        .and_then(
+            |filter| match declare_advanced_subscriber(&session, filter, &advanced_asked) {
+                Ok(held) => Some(held),
+                Err(e) => {
+                    log::warn!(
+                        "wz-ap-demo: ADVANCED SUBSCRIBER declare rejected for \
+                         keyexpr='{filter}': {e}"
+                    );
+                    None
+                }
+            },
+        );
+    #[cfg(not(feature = "advanced"))]
+    if let Some(filter) = declare.advanced_subscriber_keyexpr.as_deref() {
+        log::warn!(
+            "{}",
+            advanced_lines::subscriber_inert(filter, &advanced_asked)
+        );
+    }
     let publishing = publisher.map(|spec| tokio::spawn(publish(session.clone(), spec, reconnect)));
     let asking = query.map(|spec| tokio::spawn(ask(session.clone(), spec, reply_log)));
+    #[cfg(feature = "advanced")]
+    let advanced_publishing = declare
+        .advanced_publish
+        .map(|spec| tokio::spawn(advanced_publish(session.clone(), spec)));
+    #[cfg(not(feature = "advanced"))]
+    let advanced_publishing: Option<tokio::task::JoinHandle<()>> = {
+        if let Some(spec) = &declare.advanced_publish {
+            log::warn!("{}", advanced_lines::publisher_inert(spec));
+        }
+        None
+    };
 
     let shutdown = crate::shutdown::shutdown_signal();
     tokio::pin!(shutdown);
@@ -447,7 +528,11 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
             }
         }
     }
-    for task in [publishing, asking].into_iter().flatten() {
+    // The advanced publisher goes with its task, before the session it is declared on closes.
+    for task in [publishing, asking, advanced_publishing]
+        .into_iter()
+        .flatten()
+    {
         task.abort();
     }
     #[cfg(feature = "switchboard")]
@@ -575,6 +660,154 @@ async fn publish(session: Arc<Session>, spec: PublisherSpec, long_lived: bool) {
         idx += 1;
         tokio::time::sleep(BURST_INTERVAL).await;
     }
+}
+
+/// The advanced subscriber `--advanced-subscribe` asks, by zenoh-ext over the session, with the
+/// history the tokio run always asks for and the recovery trigger `asked` names, and the
+/// listener of its misses; the listener is let go before the subscriber.
+#[cfg(feature = "advanced")]
+fn declare_advanced_subscriber(
+    session: &Session,
+    filter: &str,
+    asked: &SubscriberAsked,
+) -> Result<
+    (
+        wz::zenoh_family::zenoh_ext::SampleMissListener<()>,
+        wz::zenoh_family::zenoh_ext::AdvancedSubscriber<()>,
+    ),
+    String,
+> {
+    use wz::zenoh_family::zenoh_ext::{AdvancedSubscriberBuilderExt, Miss};
+    let mut builder = session
+        .declare_subscriber(filter.to_owned())
+        .advanced()
+        .history(coop_history(asked));
+    if let Some(recovery) = coop_recovery(asked) {
+        builder = builder.recovery(recovery);
+    }
+    let on_sample = filter.to_owned();
+    let subscriber = builder
+        .callback(move |sample: zenoh::sample::Sample| {
+            let payload = sample.payload().to_bytes();
+            log::info!(
+                "{}",
+                advanced_lines::sample(&on_sample, sample.key_expr(), &payload)
+            );
+        })
+        .wait()
+        .map_err(|e| e.to_string())?;
+    let on_miss = filter.to_owned();
+    let misses = subscriber
+        .sample_miss_listener()
+        .callback(move |miss: Miss| log::info!("{}", advanced_lines::miss(&on_miss, miss.nb())))
+        .wait()
+        .map_err(|e| e.to_string())?;
+    // zenoh-ext refuses a subscriber whose heartbeat it could not subscribe, so one that stands
+    // has the channel its recovery asked for.
+    log::info!(
+        "{}",
+        advanced_lines::subscriber_declared(
+            filter,
+            asked,
+            asked.recovery && asked.recovery_heartbeat
+        )
+    );
+    Ok((misses, subscriber))
+}
+
+/// The history the tokio run asks for: always, bounded by what `asked` names.
+#[cfg(feature = "advanced")]
+fn coop_history(asked: &SubscriberAsked) -> wz::zenoh_family::zenoh_ext::HistoryConfig {
+    let mut history = wz::zenoh_family::zenoh_ext::HistoryConfig::default();
+    if let Some(max) = asked.history_max {
+        history = history.max_samples(max);
+    }
+    if let Some(age) = asked.history_max_age {
+        history = history.max_age(age);
+    }
+    history
+}
+
+/// The recovery `asked` arms, its trigger the one it names: the gap a sample shows, a
+/// publisher's beacon, or a period.
+#[cfg(feature = "advanced")]
+fn coop_recovery(asked: &SubscriberAsked) -> Option<wz::zenoh_family::zenoh_ext::RecoveryConfig> {
+    use wz::zenoh_family::zenoh_ext::RecoveryConfig;
+    if !asked.recovery {
+        return None;
+    }
+    Some(if asked.recovery_heartbeat {
+        RecoveryConfig::<false>::default().heartbeat()
+    } else if let Some(ms) = asked.recovery_periodic_ms {
+        RecoveryConfig::<false>::default().periodic_queries(Duration::from_millis(ms))
+    } else {
+        RecoveryConfig::<true>::default()
+    })
+}
+
+/// The advanced publisher `spec` asks, as the tokio run declares it: its cache `--cache-max`
+/// deep or the default one, its samples numbered, with the beacon when one is asked for, and the
+/// token that lets a subscriber find it.
+#[cfg(feature = "advanced")]
+fn declare_advanced_publisher(
+    session: &Session,
+    spec: &AdvancedPublishSpec,
+) -> Result<wz::zenoh_family::zenoh_ext::AdvancedPublisher<'static>, String> {
+    use wz::zenoh_family::zenoh_ext::{
+        AdvancedPublisherBuilderExt, CacheConfig, MissDetectionConfig,
+    };
+    let cache = match spec.cache_max {
+        Some(max) => CacheConfig::default().max_samples(max),
+        None => CacheConfig::default(),
+    };
+    let detection = match spec.heartbeat_ms {
+        Some(ms) => MissDetectionConfig::default().heartbeat(Duration::from_millis(ms)),
+        None => MissDetectionConfig::default(),
+    };
+    session
+        .declare_publisher(spec.keyexpr.clone())
+        .cache(cache)
+        .sample_miss_detection(detection)
+        .publisher_detection()
+        .wait()
+        .map_err(|e| e.to_string())
+}
+
+/// Declare the advanced publisher of `spec` once the session reaches a node, put its burst into
+/// the cache, and hold it until the run ends: the cache is what a subscriber that joins after the
+/// burst asks.
+#[cfg(feature = "advanced")]
+async fn advanced_publish(session: Arc<Session>, spec: AdvancedPublishSpec) {
+    if !reached(&session).await {
+        log::warn!(
+            "wz-ap-demo: advanced_publisher_task gave up waiting for the session to reach a node \
+             after {}ms",
+            REACH_TIMEOUT.as_millis()
+        );
+        return;
+    }
+    let publisher = match declare_advanced_publisher(&session, &spec) {
+        Ok(publisher) => publisher,
+        Err(e) => {
+            log::warn!(
+                "wz-ap-demo: ADVANCED PUBLISHER declare rejected for keyexpr='{}': {e}",
+                spec.keyexpr
+            );
+            return;
+        }
+    };
+    log::info!("{}", advanced_lines::publisher_declared(&spec));
+    for idx in 0..spec.count {
+        let payload = advanced_lines::burst_payload(&spec, idx);
+        match publisher.put(payload.as_bytes()).wait() {
+            Ok(()) => log::info!("{}", advanced_lines::put(&spec, &payload)),
+            Err(e) => log::warn!("wz-ap-demo: ADVANCED PUT failed: {e}"),
+        }
+        tokio::time::sleep(Duration::from_millis(spec.interval_ms)).await;
+    }
+    log::info!("{}", advanced_lines::burst_complete(&spec));
+    std::future::pending::<()>().await;
+    drop(publisher);
 }
 
 /// Logs the end of a get's replies when the session lets its callback go, which it does once the
@@ -804,6 +1037,28 @@ mod tests {
         assert_eq!(read(&config, "transport/link/tx/batch_size"), "2048");
         assert_eq!(read(&config, "timestamping/enabled"), "true");
         assert!(tuning_is_carried(&tuning));
+    }
+
+    /// A listener names each locator its ports got as the tokio run names its address, without
+    /// a locator's metadata, and the endpoint as written when it lists none. Turned red by the
+    /// endpoint printed while locators are listed, which would name port 0 where one was chosen.
+    #[test]
+    fn a_listener_names_where_it_is_reached_as_the_tokio_run_does() {
+        let got = [
+            "tcp/127.0.0.1:41234".to_owned(),
+            "udp/192.0.2.7:41235?iface=lo".to_owned(),
+        ];
+        assert_eq!(
+            listening_lines(&got, "127.0.0.1:0"),
+            [
+                "wz accept: listening on 127.0.0.1:41234 (tcp)",
+                "wz accept: listening on 192.0.2.7:41235 (udp)",
+            ]
+        );
+        assert_eq!(
+            listening_lines(&[], "0.0.0.0:7447"),
+            ["wz accept: listening on 0.0.0.0:7447 (tcp)"]
+        );
     }
 
     /// A node id that is no zenoh id is refused, not replaced.

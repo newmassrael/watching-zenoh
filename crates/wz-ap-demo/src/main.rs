@@ -89,6 +89,7 @@ use std::process::ExitCode;
 
 use wz::runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe;
 
+mod advanced_lines;
 mod args;
 #[cfg(feature = "engine-coop")]
 mod coop_demo;

@@ -1759,6 +1759,14 @@ fn install_session_handles(
     let advanced_recovery = declare_spec.advanced_recovery;
     let advanced_recovery_heartbeat = declare_spec.advanced_recovery_heartbeat;
     let advanced_recovery_periodic_ms = declare_spec.advanced_recovery_periodic_ms;
+    // One reading of the five for the lines either engine prints (`advanced_lines`).
+    let advanced_asked = crate::advanced_lines::SubscriberAsked {
+        history_max: advanced_history_max,
+        history_max_age: advanced_history_max_age,
+        recovery: advanced_recovery,
+        recovery_heartbeat: advanced_recovery_heartbeat,
+        recovery_periodic_ms: advanced_recovery_periodic_ms,
+    };
     let subscriber = key.and_then(|filter| {
         let key_for_callback = filter.clone();
         // R311ou — `--key` now declares a ROUTED subscriber: register the local
@@ -2264,17 +2272,16 @@ fn install_session_handles(
                 // assertion is a BYTE-EXACTNESS claim about what a foreign
                 // zenoh-ext cache replayed, and a length alone cannot carry it.
                 log::info!(
-                    "wz-ap-demo: ADVANCED SAMPLE filter='{}' keyexpr='{}' payload='{}'",
-                    key_for_sample,
-                    sample.keyexpr,
-                    String::from_utf8_lossy(&sample.payload),
+                    "{}",
+                    crate::advanced_lines::sample(
+                        &key_for_sample,
+                        &sample.keyexpr,
+                        &sample.payload
+                    )
                 );
             },
             move |miss| {
-                log::info!(
-                    "wz-ap-demo: ADVANCED MISS filter='{key_for_miss}' missed={}",
-                    miss.nb(),
-                );
+                log::info!("{}", crate::advanced_lines::miss(&key_for_miss, miss.nb()));
             },
         );
         match declared {
@@ -2288,14 +2295,12 @@ fn install_session_handles(
                 // existing substring assertion moves
                 // (`feedback_extend_a_log_line_at_the_end`).
                 log::info!(
-                    "wz-ap-demo: DECLARED ADVANCED SUBSCRIBER keyexpr='{filter}' \
-                     history_max={advanced_history_max:?} \
-                     history_max_age={advanced_history_max_age:?} \
-                     recovery={advanced_recovery} \
-                     recovery_heartbeat={advanced_recovery_heartbeat} \
-                     recovery_periodic_ms={advanced_recovery_periodic_ms:?} \
-                     heartbeat_channel_live={}",
-                    sub.heartbeat_channel_is_live(),
+                    "{}",
+                    crate::advanced_lines::subscriber_declared(
+                        filter,
+                        &advanced_asked,
+                        sub.heartbeat_channel_is_live()
+                    )
                 );
                 Some(sub)
             }
@@ -2315,13 +2320,8 @@ fn install_session_handles(
     #[cfg(not(feature = "advanced"))]
     if let Some(filter) = advanced_subscriber_keyexpr {
         log::warn!(
-            "wz-ap-demo: --advanced-subscribe='{filter}' is INERT (built without \
-             the `advanced` feature); no history GET will be issued \
-             (ignored: history_max={advanced_history_max:?} \
-             history_max_age={advanced_history_max_age:?} \
-             recovery={advanced_recovery} \
-             recovery_heartbeat={advanced_recovery_heartbeat} \
-             recovery_periodic_ms={advanced_recovery_periodic_ms:?})"
+            "{}",
+            crate::advanced_lines::subscriber_inert(filter, &advanced_asked)
         );
     }
 
@@ -2457,17 +2457,7 @@ fn spawn_background_tasks(
     // The `advanced`-OFF arm, loud for the same reason as the subscriber twin.
     #[cfg(not(feature = "advanced"))]
     if let Some(spec) = advanced_publish_spec {
-        log::warn!(
-            "wz-ap-demo: --advanced-publish='{}' is INERT (built without the \
-             `advanced` feature); no cache will be declared. Also ignored: \
-             value='{}' count={} cache_max={:?} interval_ms={} heartbeat_ms={:?}",
-            spec.keyexpr,
-            spec.value,
-            spec.count,
-            spec.cache_max,
-            spec.interval_ms,
-            spec.heartbeat_ms,
-        );
+        log::warn!("{}", crate::advanced_lines::publisher_inert(&spec));
     }
 
     // R311ot — no declare_task: all outbound declares (subscriber / queryable /
