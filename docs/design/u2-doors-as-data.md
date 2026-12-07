@@ -111,7 +111,7 @@ by every thread with no lock).
 |---|---|---|---|---|---:|
 | **R1** | retire: undeclare and drop of every entity handle | `z_undeclare_subscriber`, `_publisher`, `_querier`, `_queryable`, `_matching_listener`, `_transport_events_listener`, `_link_events_listener`, `z_liveliness_undeclare_token`, `ze_undeclare_advanced_publisher`, `_subscriber`, and the drops of the token, the matching listener and the two event listeners | `TypeFacts` (the type's own release in `drop`) | nothing: the proof on the current tree | -300 to -600 |
 | **D1** | declare: the entity kinds as data | `z_declare_subscriber`, `z_declare_background_subscriber`, `z_declare_queryable`, `z_declare_background_queryable`, `z_liveliness_declare_subscriber`, its background door, `z_liveliness_declare_token` | `EntityFacts`: the closure's kind, the place's `object_slot::Kind`, `OwnPrefix`, whether it is announced on the caller's key, the retraction rule, the order builder (options to `EntityOrder`) | E5's `DeclareRequest` (in int-1130a) | -2,500 to -4,000 |
-| **D2** | declare: filtered entities | `z_declare_publisher`, `z_declare_querier`, the matching listener doors | `FilteredFacts` (the filter's plane, the interest rule, the place) | D1; U1 K1 for the place to be the row's handle | -1,500 to -2,500 |
+| **D2** | declare: filtered entities | `z_declare_publisher`, `z_declare_querier`, the matching listener doors | `FilteredFacts` (the filter's plane, the interest rule, the place); none of the three is a kind's fact on main, and the form that is left is 4.6 | D1; U1 K1 for the place to be the row's handle | -1,500 to -2,500 (the place's, taken by the handle model: 4.6) |
 | **W1** | write and reply | `z_put`, `z_delete`, `z_publisher_put`, `z_publisher_delete`, `z_query_reply`, `_del`, `_err` | `SendFacts`: the options struct's field table (encoding, attachment, timestamp, source info, QoS, each `offset_of!` or absent) and its moved fields | U1 P1 (the core's inherent put and reply); the option-field reader gate taught the table form (section 6) | -2,500 to -3,500 |
 | **G1** | get | `z_get`, `z_get_with_parameters_substr`, `zext_get`, `z_querier_get`, `_with_parameters_substr`, `z_liveliness_get` | `GetFacts` (the options' field table and moved fields, from-session or from-querier) | U1 P1, U6 (the get a row with its legs) | -6,000 to -8,000 |
 | **A1** | accessors | `z_sample_*`, `z_query_*`, `z_reply_*` fields, `z_*_keyexpr`, `z_*_id` | closed by measurement (4.3): each is already a load or a jump | none | 0 |
@@ -139,7 +139,7 @@ open when none are, withdrawn when it was closed without being built. Paths are 
 |---|---|---|---|---|
 | R1 | done | `d9284a62cf` | `abi.rs` @ `macro_rules! retire_doors`; every retire door a row of it (4.1) | nothing |
 | D1 | done | `a83e69f8f7` | `door.rs` @ `pub(crate) struct EntityFacts`, `unsafe fn declare_entity`, `declare_by`; no `DeclareKind` (4.2) | nothing |
-| D2 | partly | `d80751470a`, `a0f689cb88` | the publisher's and the querier's doors are rows of the declaration body (`pubsub.rs` @ `static PUBLISHER: crate::door::DeclareRow`), each kind a function that writes its own handle (`Declare::Written`); the key's loan and the id are written by the one body of both (`write_filter::declare_filtered`); every matching listener door calls one body | the kinds as facts: what a publisher's and a querier's `Declare::Written` function does apart from the other's, as data of one body. D2's own; D1 and U1 K1 are done, so it can start |
+| D2 | partly | `d80751470a`, `a0f689cb88` | the publisher's and the querier's doors are rows of the declaration body (`pubsub.rs` @ `static PUBLISHER: crate::door::DeclareRow`), each kind a function that writes its own handle (`Declare::Written`); the key's loan and the id are written by the one body of both (`write_filter::declare_filtered`); every matching listener door calls one body | read to the line in 4.6: the kinds stay functions of their rows, and no `FilteredFacts` is written. Left are D2a (the publisher's `zext` door a row of the body, where `pubsub.rs` @ `pub(crate) unsafe fn declare_publisher_ext(` copies it) and D2b (the matching status one body). D2's own; D1 and U1 K1 are done, so both can start |
 | W1 | done | `21d607ee28`, `640a2769e0` | `pubsub.rs` @ `pub(crate) struct SendFacts`, one reader `SendParts::of`; a row for each of the four write and three reply doors (4.5) | nothing |
 | G1 | done | `cd25909bbc`, `cdac12a031`, `2f24c4e479` | `get.rs` @ `pub(crate) struct GetFacts`, one take `GetMoved::of`, one shape reader `GetShape::of`, one body for every get door (4.5) | nothing |
 | A1 | withdrawn | none | closed by measurement (4.3): no accessor is larger than the row that would replace it | nothing |
@@ -357,6 +357,97 @@ names in `field_at!` or `offset_of!` is read (`scripts/lib/pico_option_field_rea
 What was not recorded when they landed: the doors' bytes each moved, against the estimates of
 section 4. They are read by `nm` on the twin and the client by the main session.
 
+### 4.6 D2, read to the line
+
+Read on main at `7d6093fac6` (2026-12-07). Section 4's row names `FilteredFacts` (the filter's
+plane, the interest rule, the place). None of the three is a fact of a kind on this tree:
+
+- **The place** is gone. A publisher's block is its engine and its filter's row (`pubsub.rs` @
+  `pub(crate) struct PublisherHandle`, `42b837ad9e`), a querier's its engine, its filter and what
+  its gets inherit (`querier.rs` @ `pub(crate) struct QuerierHandle`, `3c959b6f6c`). Neither takes
+  a place of the arena, and no file of the crate names `PublisherState`.
+- **The interest rule** is the session's, not the kind's: one function of the session's role
+  (`write_filter.rs` @ `fn interest_rule(mode: WhatAmI)`), read inside the one body that declares
+  the filter of both kinds (`write_filter.rs` @ `pub(crate) fn declare_filtered(`, `a0f689cb88`).
+- **The plane** is a constant for a publisher and is read from the options for a querier
+  (`querier.rs` @ `complete_required: shape.target`), so it is a value of the request, not of a
+  `static`.
+
+What the two kinds' functions do (`pubsub.rs` @ `unsafe fn declare_publisher_with(`, `querier.rs`
+@ `unsafe fn declare_querier_into(`), in the order they do it:
+
+| move | publisher | querier | written |
+|---|---|---|---|
+| take what the options move in, before any refusal | the encoding, read with the QoS (`PublisherQos::declared_by`) | the encoding (`querier_encoding`) | per kind: two options structs |
+| admit the door's set | `links.admitted()` | the same | once (`door_links.rs` @ `pub(crate) const fn admitted(self) -> Result<LinkRestriction, ZResult>`) |
+| admit the door's node and address the QoS to it | `node.admitted()`, `PublisherQos::addressed` | none: no door of a querier states a node | the publisher's |
+| the session and the key, a closed session met by the declaration | `declaration_prologue(.., OnClosed::Declare)` | the same | once |
+| the set the session's config gives the key | `entity_set` | the same | once |
+| read the rest of the options | done in the first move (`QosLevels::stated`, the one body a put's and a delete's options are read by too) | `GetShape::of(options, &QUERIER_SHAPE)`, G1's field table | once each, the querier's as data |
+| the request | the subscribers' plane, the session's own counted by the destination, the encoding's schema kept in the row, the node; an encoding id its bits cannot hold refused | the queryables' plane, complete ones alone by the target, the session's own by the destination, no schema, no node | per kind |
+| the filter, the key's loan, the id | `declare_filtered` | the same | once |
+| after the filter stands | the plain way kept in the row (`keep_plain`), the retry its session admits | none | the publisher's |
+| the handle | engine, filter, bits, loan | engine, filter, loan, shape, encoding, links | per kind |
+
+Every move the two share is one call of a body that is one already. What differs is typed on both
+sides of the engine's call: before it, what the options state, in two structs and two value types;
+after it, two handles of different members. The publisher's value is `PublisherQos`, which an
+advanced publisher declares its two publishers with through no door (`advanced_block.rs` @
+`PlainPublisher::declare(session, keyexpr, declared, options.links)`), so the publisher's
+declaration is a body below its door (`PlainPublisher::declare_on`) and stays one. A facts type for
+the two kinds would hold one function for the moves before the call, one for the moves after, and
+a value of either kind's type carried between them with its type erased: more than the two
+functions it replaces, and less typed. Section 3 keeps a function pointer where a typed move has no
+data form (a kind's request builder), and the row holds that pointer: `Declare::Written(kind)`. So
+the kinds stay functions of their rows and no `FilteredFacts` is written. This is a reading of the
+bodies, not a measurement.
+
+What D2 has left, both small:
+
+- **D2a: one filtered door is not a row.** `zext_declare_publisher` (`publication.rs`) states a
+  node beside its set, and the declaration body has no word for a node, so the door comes through
+  `pubsub.rs` @ `pub(crate) unsafe fn declare_publisher_ext(`: a second copy of the body's refusal
+  of a null block, its nulling and its answer. The form: what a declaring door states beside its
+  upstream options is one value, `door::Stated { links, node }`, which the body hands the row's
+  kind where it hands the set now (`door.rs` @ `pub(crate) type DeclareInto`). The door is then
+  `door::declare_stated(&PUBLISHER, ..)`, as `zext_declare_querier` is
+  `door::declare_on(&QUERIER, ..)` (`link_sets.rs` @ `&crate::querier::QUERIER,`);
+  `declare_publisher_ext` is deleted and `declare_publisher_with`, left with one caller, is the
+  row's kind. A kind no door hands a node reads none, as a listener's kind reads no set. A build
+  with neither `switch-doors` nor `publication-options` keeps no byte of the value: `DoorLinks`
+  and `DoorNode` hold nothing there.
+- **D2b: the matching status is written three times** (`matching.rs` @
+  `fn z_publisher_get_matching_status(`, `querier.rs` @ `fn z_querier_get_matching_status(`,
+  `advanced.rs` @ `fn ze_advanced_publisher_get_matching_status(`), each the same two refusals
+  and the same read of its filter. One body beside the listeners' (`matching.rs` @
+  `pub(crate) unsafe fn declare_on_filter(`), each door its kind's filter and one call.
+
+What is not written, and why:
+
+- **A head both handles share.** Both blocks lead with the engine and then the filter, so one map
+  from a block to its filter could serve `publisher_filter` and `querier_filter`. It would read a
+  publisher's block through a type that is not the publisher's to save a body of three lines, and
+  the publisher's filter lies in `PlainPublisher`, which an advanced publisher's block holds with
+  no engine before it. Each kind keeps its own map.
+- **A generator for the matching doors.** Nine exports of three shapes, each its kind's filter and
+  one call after D2b; rows would state the same three names for each kind.
+
+Estimate: the row's -1,500 to -2,500 priced a place and its fill for each kind, which the handle
+model took before this reading (`42b837ad9e`, `3c959b6f6c`, `a0f689cb88`). D2a and D2b are about 0
+on the images: D2a's door is in a build only with `switch-doors` or `publication-options`, both off
+in the pico preset, and D2b moves two refusals and a read into one body. Neither may grow an image.
+Nothing here was built or measured by this lane.
+
+Tests, each with the change that turns it red:
+- D2a: `door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node`: a body that hands its
+  kind no node for a door that stated one, a node for an upstream door, or a handle for a refused
+  node. `publication::tests::a_publisher_refused_for_its_statement_takes_its_encoding_and_leaves_its_block_null`:
+  a door that answers its statement's refusal before its kind took what the options moved in, or
+  that leaves the block as it was. The standing `a_publisher_declared_into_nothing_is_refused` and
+  the `sessions` tests of a publisher for one node hold the door's answers as they were.
+- D2b: `matching::tests::a_status_asked_of_no_filter_or_into_nothing_is_refused`: a body that
+  writes a status for no entity or through a null pointer.
+
 ## 5. What stays hand-written, and why
 
 - **The header** (`include/wz_capi_pico.h`) and the layout pins (`csrc/pico_layout_pins.c`, the
@@ -399,7 +490,8 @@ Each step deletes the bodies it replaces in its own commit and adds the tests na
 | K1a | `refactor(capi-pico)`: the owned key is its six words | `keyexpr::tests`: a declared key, its clone and a join each read back their text, name the declaration on the wire and give the declaration back with the last of them (a word read from the wrong place, a hold not taken or given back twice reds it); a key copied after its declaration went goes whole; `process_pool::tests` with no pool of kind 13; the doors' round trips |
 | K1b | `refactor(session-core)`: a declaration found by its text's block | `session_tables::tests`: a key declared twice holds one row, one declared on another set holds its own, and one whose row was retracted is declared apart (a find by text that no longer compares the block reds it) |
 | W1, G1 | landed: 4.5 | 4.5 |
-| D2, O1 | partly: 4.0 | written with each step |
+| D2 | partly: 4.0; its form on this tree and its two steps left, D2a and D2b: 4.6 | 4.6 |
+| O1 | partly: 4.0 | written with the step |
 
 What to measure for R1: the twin's doors area and the client's (the client has the subscriber, publisher
 and their undeclares), the exports named in 4.1 and `obj_drop`, the image's `.rodata`.
