@@ -3927,7 +3927,9 @@ mod tests {
 #[cfg(test)]
 mod build_default_tests {
     use super::PolicyStatements;
-    use wz_session_core::policy::{HandshakeCookie, Original, SessionPolicy, TxExpiryKeepsSession};
+    use wz_session_core::policy::{
+        ConcurrentReads, HandshakeCookie, Original, SessionPolicy, TxExpiryKeepsSession,
+    };
     use wz_session_core::policy_binding::PolicyValue;
 
     /// A config that states nothing opens under the policies and the limits a session of this ABI
@@ -3959,6 +3961,11 @@ mod build_default_tests {
                 opened.tx_expiry_keeps_session(),
                 "zenoh-pico keeps its session through an expiry"
             );
+        }
+        // zenoh-pico runs one read task a session, so its preset keeps one reader in a build that
+        // carries the reads that lead and follow each other.
+        if !ConcurrentReads::STATED {
+            assert!(!opened.concurrent_reads(), "zenoh-pico has one reader");
         }
     }
 

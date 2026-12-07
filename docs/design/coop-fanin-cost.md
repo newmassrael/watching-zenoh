@@ -568,7 +568,12 @@ are of samples, not times.
   `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`), so the preset's contract is concurrent
   reads; the zenoh-c ABI's open selects `concurrent-reads` `on`, as the profile `extended` does,
   the pico C ABI's keeps zenoh-pico's one reader. Moves the 4p cells: from one core to as many as
-  the faces and the pool's width (4 here), at 0.8 of arm P's CPU per message.
+  the faces and the pool's width (4 here), at 0.8 of arm P's CPU per message. Made so in the
+  preset's definition alone: zenoh's and zenoh-c's own value of the policy is `on`
+  (`[policy.original_default]` of `concurrent-reads`, `deploy/wz-config.toml`, citing the
+  line above), so `SessionPolicy::of_original` opens a session of either at it; the capability is
+  the zenoh-c ABI's, in its default build (`wz-capi-c`'s `concurrent-reads`, which carries the
+  read team `os-host` named before), and zenoh-pico's value stays the default `off`.
 - **R2, the paced window keeps the writer's rule whole.** A sender past the floor writes the window
   only where the link heard something since the last write or the batching time limit passed, as
   the tokio writer's `a_sender_may_write`; otherwise the keep-alive thread writes it at the limit

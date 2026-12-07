@@ -1006,8 +1006,8 @@ config WZ_CAP_CONCURRENT_READS
 	default n
 	select WZ_CAP_MULTI_THREAD
 	help
-	  Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once.
-	  Exported by: pico.
+	  Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time, for a session whose policy of the same name is on, as zenoh reads each link of a transport on a task of its own. Off, or with the policy off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once.
+	  Exported by: pico, c.
 
 config WZ_CAP_REASSEMBLY_ROUTER
 	bool "reassembly-router"

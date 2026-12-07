@@ -91,6 +91,9 @@ default = [
     # `interest-answer`, `interest-future`), which the zenoh-c ABI has by default.
     "interest-answer",
     "interest-future",
+    # Reads of one session from several threads at once (`concurrent-reads`), which the zenoh-c
+    # ABI has by default and this engine's runtime does whatever is named.
+    "concurrent-reads",
     "transport_compression",
     "auth_usrpwd",
     "interceptors",

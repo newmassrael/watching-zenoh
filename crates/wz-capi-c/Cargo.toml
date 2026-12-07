@@ -138,6 +138,9 @@ default = [
     # One transport to a node, a second link to a node the session holds refused in its
     # handshake, as zenoh-c's session holds one (`deploy/wz-config.toml`, `link-admission`).
     "link-admission",
+    # The session's faces read by several threads at once, as zenoh-c reads each link on a task of
+    # its own (`deploy/wz-config.toml`, `concurrent-reads`).
+    "concurrent-reads",
 ]
 # The engine a session runs on (docs/design/tokio-engine-exit.md, T3), one a build, as the pico
 # C ABI's are (docs/capi-pico-on-coop-engine.md, D4). `engine-tokio`: the session on its own
@@ -181,9 +184,6 @@ os-host = [
     # zenoh-pico preset's bounds of the build (`PICO_FRAG_MAX_BYTES`, `MAX_GROUP_MEMBERS`) are
     # not this preset's.
     "wz-capi-coop/grow-with-peers",
-    # The session's read task is a team of threads whose reads lead and follow each other, so the
-    # callbacks of two peers run at once, as zenoh-c's receive tasks run on its runtime's two.
-    "wz-capi-coop/read-team",
     # A `tcp/` and a `tls/` link's socket buffers, from the endpoint's `#config` laid over the
     # document's `transport/link/{tcp,tls}/so_{sndbuf,rcvbuf}`, as zenoh-c's links size theirs.
     "wz-capi-coop/stream-socket-buffers",
@@ -252,6 +252,17 @@ local-queryable = [
     "wz-capi-core?/local-queryable",
     "wz-capi-coop?/local-queryable",
     "wz-session-core/carries-local-queryable",
+]
+# Reads of one session from several threads at once: the cooperative engine's read task is a team
+# of threads whose reads lead and follow each other (`wz-capi-coop`'s `read-team`), so the
+# callbacks of two peers run at once, as zenoh-c's receive tasks run on its runtime's threads. The
+# session's `concurrent-reads` policy turns it on, and the zenoh-c original's own value is on
+# (`deploy/wz-config.toml`). The tokio engine reads its links on tasks of its own whatever is
+# named, so the core carries only the capability's name and nothing is forwarded to it.
+concurrent-reads = [
+    "wz-capi-coop?/concurrent-reads",
+    "wz-capi-coop?/read-team",
+    "wz-session-core/carries-concurrent-reads",
 ]
 # A listen locator the open does not require tried once and the open going on, one the network
 # refuses listened on again behind it, and a connection that arrives past `accept_pending`
