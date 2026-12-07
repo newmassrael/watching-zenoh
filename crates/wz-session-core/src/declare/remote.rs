@@ -305,33 +305,31 @@ where
     let complete = |candidate: &V| candidate.complete() || !complete_required;
     #[cfg(not(feature = "keyexpr-includes"))]
     let complete = |_: &V| !complete_required;
-    let includes = match rule {
-        KeyRule::Equals => {
-            return IdRead::into_entries(*declared)
-                .any(|(_, candidate)| complete(candidate) && candidate.keyexpr() == keyexpr);
-        }
-        KeyRule::Includes => true,
-        KeyRule::Meets => complete_required,
+    // A complete row is found by inclusion, so a target that requires one meets by including.
+    let rule = match rule {
+        KeyRule::Meets if complete_required => KeyRule::Includes,
+        rule => rule,
     };
+    // One walk of the rows for every rule: each walk is its own body for each policy's rows.
     // On the fixed backing a keyexpr deeper than the chunk bound matches nothing; the matcher
     // applies that bound itself, on both arms.
-    if includes {
-        #[cfg(feature = "keyexpr-includes")]
-        {
-            IdRead::into_entries(*declared).any(|(_, candidate)| {
-                complete(candidate)
-                    && crate::keyexpr_match::keyexpr_includes(candidate.keyexpr(), keyexpr)
-            })
-        }
-        #[cfg(not(feature = "keyexpr-includes"))]
-        {
-            false
-        }
-    } else {
-        IdRead::into_entries(*declared).any(|(_, candidate)| {
-            crate::keyexpr_match::keyexpr_intersects(candidate.keyexpr(), keyexpr)
-        })
-    }
+    IdRead::into_entries(*declared).any(|(_, candidate)| {
+        complete(candidate)
+            && match rule {
+                KeyRule::Equals => candidate.keyexpr() == keyexpr,
+                #[cfg(feature = "keyexpr-includes")]
+                KeyRule::Includes => {
+                    crate::keyexpr_match::keyexpr_includes(candidate.keyexpr(), keyexpr)
+                }
+                // The inclusion is asked only by a querier's criterion or a caller that names it,
+                // so this arm answers a build that can ask nothing of it.
+                #[cfg(not(feature = "keyexpr-includes"))]
+                KeyRule::Includes => false,
+                KeyRule::Meets => {
+                    crate::keyexpr_match::keyexpr_intersects(candidate.keyexpr(), keyexpr)
+                }
+            }
+    })
 }
 
 /// Whether the rows reach the entity `criterion` describes: a publisher by [`reach_of`]'s first

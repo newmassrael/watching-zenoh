@@ -1348,17 +1348,24 @@ impl<'a> Peers<'a> {
             ..self
         }
     }
-}
 
-impl PeerDeclarations for Peers<'_> {
-    fn declares(&self, plane: Plane, key: &str) -> bool {
+    /// [`PeerDeclarations::declares`] with each face's declarations read by `rule`: the one body
+    /// both an ordinary filter and an aggregated one are read by. The router's own tables answer
+    /// once it speaks for the session, by its rule for any filter.
+    fn declares_by(&self, plane: Plane, key: &str, rule: KeyRule) -> bool {
         #[cfg(test)]
         self.looks.set(self.looks.get() + 1);
         #[cfg(feature = "router")]
         if let Some(routed) = self.routed {
             return routed.declares(plane, key);
         }
-        faces_declare(self.faces, plane, key, KeyRule::Meets)
+        faces_declare(self.faces, plane, key, rule)
+    }
+}
+
+impl PeerDeclarations for Peers<'_> {
+    fn declares(&self, plane: Plane, key: &str) -> bool {
+        self.declares_by(plane, key, KeyRule::Meets)
     }
 
     fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool {
@@ -1388,17 +1395,11 @@ impl PeerDeclarations for Peers<'_> {
     }
 
     fn declares_aggregated(&self, plane: Plane, key: &str) -> bool {
-        // The router's own tables answer once it speaks for the session, as for any filter.
-        #[cfg(feature = "router")]
-        if self.routed.is_some() {
-            return self.declares(plane, key);
-        }
-        if self.aggregate.get() != AggregateFilterMatch::Equals {
-            return self.declares(plane, key);
-        }
-        #[cfg(test)]
-        self.looks.set(self.looks.get() + 1);
-        faces_declare(self.faces, plane, key, KeyRule::Equals)
+        let rule = match self.aggregate.get() {
+            AggregateFilterMatch::Equals => KeyRule::Equals,
+            AggregateFilterMatch::Intersects => KeyRule::Meets,
+        };
+        self.declares_by(plane, key, rule)
     }
 
     #[cfg(feature = "key-matching-listener")]
