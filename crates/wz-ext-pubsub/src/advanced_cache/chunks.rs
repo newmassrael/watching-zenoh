@@ -131,6 +131,9 @@ pub(crate) const fn chunks_of_sample(sample_bytes: usize) -> Option<usize> {
 /// The table of the cache memory `span`, laid over the chunks after its head the first time it is
 /// asked, which the span's zero bytes say; `None` for a span not on a head's alignment or too
 /// short for one chunk, and for one whose head names a table laid over other memory.
+// Out of line: every keep, answer, withdraw and retract of a cache finds its table through this one
+// body.
+#[inline(never)]
 pub(crate) fn table_in(span: &mut [u8]) -> Option<&mut CacheTable> {
     let base = NonNull::new(span.as_mut_ptr())?;
     let chunks = span.len().checked_sub(HEAD_BYTES)? / CHUNK_BYTES;
