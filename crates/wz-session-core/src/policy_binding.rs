@@ -366,6 +366,20 @@ impl<T: PolicyValue> Domain<T> {
         Self::with_bits(domain.bits & 1)
     }
 
+    /// This domain with the value at `index` added where `kept` and the build leaves its allowance
+    /// unstated (`stated`, its `WZ_POLICY_<NAME>_ALLOWS_<VALUE>`): the own value of an original
+    /// whose ABI the build serves (the session core's `original-<original>` feature), which a build
+    /// that keeps only its defaults keeps beside them, so the sessions that ABI opens run it
+    /// ([`SessionPolicy::of_original`](crate::policy::SessionPolicy::of_original)). An allowance the
+    /// build states is its own word, `on` or `off`, and holds.
+    pub const fn keeping(self, stated: Option<&str>, index: usize, kept: bool) -> Self {
+        if kept && stated.is_none() && index < MAX_VALUES {
+            Self::with_bits(self.bits | (1u32 << index))
+        } else {
+            self
+        }
+    }
+
     const fn with_bits(bits: u32) -> Self {
         Self {
             bits,
@@ -1137,6 +1151,30 @@ mod tests {
         assert!(
             Domain::<Mode>::from_stated_carried(&[Some("off"), None, None], 0, false, false)
                 .is_empty()
+        );
+    }
+
+    /// A build that keeps only its defaults keeps the own value of an original whose ABI it serves
+    /// beside them, where its allowance is unstated; an allowance the build states holds, and a
+    /// build that does not serve the original keeps nothing more. Turned red by a `keeping` that
+    /// adds the value whatever the allowance says, or adds nothing.
+    #[test]
+    fn a_defaults_only_domain_keeps_an_originals_own_value_beside_the_default() {
+        let unstated = [None, None, None];
+        let defaults = Domain::<Mode>::from_stated(&unstated, 0, true);
+        assert_eq!(defaults.only(), Some(Mode::Low));
+        let kept = defaults.keeping(None, 2, true);
+        assert_eq!(kept, Domain::from_allowed(&[true, false, true]));
+        assert_eq!(kept.held(), 1);
+        assert_eq!(defaults.keeping(None, 2, false), defaults);
+        assert_eq!(defaults.keeping(Some("off"), 2, true), defaults);
+        let on = Domain::<Mode>::from_stated(&[None, None, Some("on")], 0, true);
+        assert_eq!(on.keeping(Some("on"), 2, true), on);
+        assert_eq!(defaults.keeping(None, MAX_VALUES, true), defaults);
+        // A build whose domain already holds the value is unchanged by keeping it.
+        assert_eq!(
+            Domain::<Mode>::from_stated(&unstated, 0, false).keeping(None, 2, true),
+            Domain::full()
         );
     }
 

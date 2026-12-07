@@ -4844,7 +4844,18 @@ static TABLE_ROWS: TableRows = TableRows([wz_capi_pico::link_table::zext_entity_
 }]);
 
 /// State `policy` `value` on a config.
-#[cfg(feature = "config-policy")]
+#[cfg(all(
+    feature = "config-policy",
+    any(
+        feature = "switch-doors",
+        feature = "publish-retry",
+        feature = "publication-options",
+        feature = "get-to-peer",
+        feature = "keyexpr-on-links",
+        feature = "entity-link-table",
+        feature = "key-set-closed"
+    )
+))]
 unsafe fn state_policy(config: &mut wz_capi_pico::z_owned_config_t, policy: &CStr, value: &CStr) {
     assert_eq!(
         wz_capi_pico::config_policy::zext_config_set_policy(

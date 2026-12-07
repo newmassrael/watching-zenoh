@@ -199,6 +199,17 @@
 "wz-auth:pubkey:::711afbe4" = "wz-auth|hook|pubkey::|"
 "wz-auth:pubkey:::711afbe4 pubkey" = ""
 
+# The crate's whole test run with the doors and behaviours zenoh-c's own default build has off and
+# a build of this library names (the advanced plane and its periodic gets at declaration, the
+# config verdict, the end-to-end sender and the group): the default build runs zenoh-c's own form,
+# and this leg the form with all of them.
+"wz-capi-c:*:262a6fb0" = "wz-capi-c|hook||"
+"wz-capi-c:*:262a6fb0 advanced" = ""
+"wz-capi-c:*:262a6fb0 advanced-periodic-at-declare" = ""
+"wz-capi-c:*:262a6fb0 config-verdict" = ""
+"wz-capi-c:*:262a6fb0 e2e-sender" = ""
+"wz-capi-c:*:262a6fb0 group" = ""
+
 # The same four as the zenoh-c ABI's doors (`wz_capi_c_*`): the unit tests of each module, which
 # a build made as the reference is compiles none of.
 "wz-capi-c:*:ad9df26f" = "wz-capi-c|hook||"
@@ -1856,6 +1867,15 @@
 "wz-capi-core:*:1119f98e access-extauth-usrpwd" = ""
 "wz-capi-core:*:1119f98e interceptors" = ""
 
+# The model under the zenoh-c ABI with what that ABI's default build has off and a build names (the
+# leg of the same list in `wz-capi-c`): its tests of the advanced plane, the group and the rest.
+"wz-capi-core:*:262a6fb0" = "wz-capi-core|hook||"
+"wz-capi-core:*:262a6fb0 advanced" = ""
+"wz-capi-core:*:262a6fb0 advanced-periodic-at-declare" = ""
+"wz-capi-core:*:262a6fb0 config-verdict" = ""
+"wz-capi-core:*:262a6fb0 e2e-sender" = ""
+"wz-capi-core:*:262a6fb0 group" = ""
+
 # The router node's own face (`drive::router_node::local_face`): what a program is told of the
 # liveliness tokens of the faces a router node holds, and where its own are counted. The module
 # is built only with `router-node`, which no leg named, so its six tests were compiled by
@@ -1905,12 +1925,6 @@
 "wz-capi-core:open_plan:::e5734ccf router-node" = ""
 "wz-capi-core:open_plan:::e5734ccf scout" = ""
 "wz-capi-core:open_plan:::e5734ccf shared-key-ids" = ""
-
-# The copy a session promotes a large payload into (`session_defaults`, whose copy test is
-# built with `transport-shm`). No leg named the feature, so the census named its test unclaimed;
-# the filter is the module path.
-"wz-capi-core:session_defaults:::9834b8ee" = "wz-capi-core|hook|session_defaults::|"
-"wz-capi-core:session_defaults:::9834b8ee transport-shm" = ""
 
 # The replay cache driven from C (`zext_replay_publisher_*`, `zext_replay_subscriber_*`):
 # the unit tests of the two modules and the file that answers a late subscriber's asking over
@@ -1981,6 +1995,56 @@
 "wz-capi-pico:*:13415961" = "wz-capi-pico|hook||"
 "wz-capi-pico:*:13415961 event-ring" = ""
 
+# The crate's whole test run with the wz extensions of the pico ABI on together: the doors and
+# behaviours deploy/wz-config.toml declares off in a build that names nothing, as zenoh-pico's own
+# default build has none of them (`unstable-api`, the advanced plane, the policy, config and
+# session doors, the send, dial, handshake and scouting behaviours). Each test of an extension
+# runs where its extension is on, the default build runs zenoh-pico's own form, and this leg
+# the form with all of them, beside the merged executable's leg of the same list.
+"wz-capi-pico:*:24b1f6a5" = "wz-capi-pico|hook||"
+"wz-capi-pico:*:24b1f6a5 accept-cookie" = ""
+"wz-capi-pico:*:24b1f6a5 advanced" = ""
+"wz-capi-pico:*:24b1f6a5 advanced-miss-self-retract" = ""
+"wz-capi-pico:*:24b1f6a5 advanced-node-clock" = ""
+"wz-capi-pico:*:24b1f6a5 advanced-number-after-time" = ""
+"wz-capi-pico:*:24b1f6a5 advanced-periodic-at-declare" = ""
+"wz-capi-pico:*:24b1f6a5 advanced-source-retention" = ""
+"wz-capi-pico:*:24b1f6a5 advanced-time-grammar" = ""
+"wz-capi-pico:*:24b1f6a5 callbacks-refused" = ""
+"wz-capi-pico:*:24b1f6a5 concurrent-reads" = ""
+"wz-capi-pico:*:24b1f6a5 config-drive" = ""
+"wz-capi-pico:*:24b1f6a5 config-limits" = ""
+"wz-capi-pico:*:24b1f6a5 config-policy" = ""
+"wz-capi-pico:*:24b1f6a5 conformance-digest" = ""
+"wz-capi-pico:*:24b1f6a5 connectivity" = ""
+"wz-capi-pico:*:24b1f6a5 declaration-refusal-excludes" = ""
+"wz-capi-pico:*:24b1f6a5 device-requires" = ""
+"wz-capi-pico:*:24b1f6a5 dial-address-reader" = ""
+"wz-capi-pico:*:24b1f6a5 dial-in-flight" = ""
+"wz-capi-pico:*:24b1f6a5 ext-body-rules" = ""
+"wz-capi-pico:*:24b1f6a5 face-send-places" = ""
+"wz-capi-pico:*:24b1f6a5 get-to-peer" = ""
+"wz-capi-pico:*:24b1f6a5 handshake-regions" = ""
+"wz-capi-pico:*:24b1f6a5 interest-answer" = ""
+"wz-capi-pico:*:24b1f6a5 interest-future" = ""
+"wz-capi-pico:*:24b1f6a5 link-admission" = ""
+"wz-capi-pico:*:24b1f6a5 multicast-beside-unicast" = ""
+"wz-capi-pico:*:24b1f6a5 multicast-locator-keys" = ""
+"wz-capi-pico:*:24b1f6a5 multicast-send-hold" = ""
+"wz-capi-pico:*:24b1f6a5 outbound-key-canon" = ""
+"wz-capi-pico:*:24b1f6a5 query-replies-with-final" = ""
+"wz-capi-pico:*:24b1f6a5 reassembly-router" = ""
+"wz-capi-pico:*:24b1f6a5 redeclare" = ""
+"wz-capi-pico:*:24b1f6a5 scout-group-socket" = ""
+"wz-capi-pico:*:24b1f6a5 scout-rx-verdicts" = ""
+"wz-capi-pico:*:24b1f6a5 scouting-ext-read-past" = ""
+"wz-capi-pico:*:24b1f6a5 session-step" = ""
+"wz-capi-pico:*:24b1f6a5 tx-expiry-run" = ""
+"wz-capi-pico:*:24b1f6a5 tx-fragment-credit" = ""
+"wz-capi-pico:*:24b1f6a5 tx-held-wait" = ""
+"wz-capi-pico:*:24b1f6a5 udp-listen" = ""
+"wz-capi-pico:*:24b1f6a5 unstable-api" = ""
+
 # Reception supervision per stream driven from C (`zext_stream_supervisor_*`): the unit
 # tests of the module and the file that drives the doors on a model clock, its task half with
 # the default `multi-thread` (`stream_supervision_doors`, whose module is behind the feature).
@@ -2045,6 +2109,53 @@
 # (`supervision_doors`, which `Cargo.toml` requires the feature for).
 "wz-capi-pico:*:eaea6203" = "wz-capi-pico|hook||"
 "wz-capi-pico:*:eaea6203 supervision" = ""
+
+# The merged test executable `it` with the pools' door and the extension list of the whole-crate
+# leg above (`wz-capi-pico:*:24b1f6a5`), so its files run in that form as well.
+"wz-capi-pico:--test-target=it:80ccec16" = "wz-capi-pico|hook|--test-target=it|"
+"wz-capi-pico:--test-target=it:80ccec16 accept-cookie" = ""
+"wz-capi-pico:--test-target=it:80ccec16 advanced" = ""
+"wz-capi-pico:--test-target=it:80ccec16 advanced-miss-self-retract" = ""
+"wz-capi-pico:--test-target=it:80ccec16 advanced-node-clock" = ""
+"wz-capi-pico:--test-target=it:80ccec16 advanced-number-after-time" = ""
+"wz-capi-pico:--test-target=it:80ccec16 advanced-periodic-at-declare" = ""
+"wz-capi-pico:--test-target=it:80ccec16 advanced-source-retention" = ""
+"wz-capi-pico:--test-target=it:80ccec16 advanced-time-grammar" = ""
+"wz-capi-pico:--test-target=it:80ccec16 callbacks-refused" = ""
+"wz-capi-pico:--test-target=it:80ccec16 concurrent-reads" = ""
+"wz-capi-pico:--test-target=it:80ccec16 config-drive" = ""
+"wz-capi-pico:--test-target=it:80ccec16 config-limits" = ""
+"wz-capi-pico:--test-target=it:80ccec16 config-policy" = ""
+"wz-capi-pico:--test-target=it:80ccec16 conformance-digest" = ""
+"wz-capi-pico:--test-target=it:80ccec16 connectivity" = ""
+"wz-capi-pico:--test-target=it:80ccec16 declaration-refusal-excludes" = ""
+"wz-capi-pico:--test-target=it:80ccec16 device-requires" = ""
+"wz-capi-pico:--test-target=it:80ccec16 dial-address-reader" = ""
+"wz-capi-pico:--test-target=it:80ccec16 dial-in-flight" = ""
+"wz-capi-pico:--test-target=it:80ccec16 ext-body-rules" = ""
+"wz-capi-pico:--test-target=it:80ccec16 face-send-places" = ""
+"wz-capi-pico:--test-target=it:80ccec16 get-to-peer" = ""
+"wz-capi-pico:--test-target=it:80ccec16 handshake-regions" = ""
+"wz-capi-pico:--test-target=it:80ccec16 interest-answer" = ""
+"wz-capi-pico:--test-target=it:80ccec16 interest-future" = ""
+"wz-capi-pico:--test-target=it:80ccec16 link-admission" = ""
+"wz-capi-pico:--test-target=it:80ccec16 multicast-beside-unicast" = ""
+"wz-capi-pico:--test-target=it:80ccec16 multicast-locator-keys" = ""
+"wz-capi-pico:--test-target=it:80ccec16 multicast-send-hold" = ""
+"wz-capi-pico:--test-target=it:80ccec16 object-pool" = ""
+"wz-capi-pico:--test-target=it:80ccec16 outbound-key-canon" = ""
+"wz-capi-pico:--test-target=it:80ccec16 query-replies-with-final" = ""
+"wz-capi-pico:--test-target=it:80ccec16 reassembly-router" = ""
+"wz-capi-pico:--test-target=it:80ccec16 redeclare" = ""
+"wz-capi-pico:--test-target=it:80ccec16 scout-group-socket" = ""
+"wz-capi-pico:--test-target=it:80ccec16 scout-rx-verdicts" = ""
+"wz-capi-pico:--test-target=it:80ccec16 scouting-ext-read-past" = ""
+"wz-capi-pico:--test-target=it:80ccec16 session-step" = ""
+"wz-capi-pico:--test-target=it:80ccec16 tx-expiry-run" = ""
+"wz-capi-pico:--test-target=it:80ccec16 tx-fragment-credit" = ""
+"wz-capi-pico:--test-target=it:80ccec16 tx-held-wait" = ""
+"wz-capi-pico:--test-target=it:80ccec16 udp-listen" = ""
+"wz-capi-pico:--test-target=it:80ccec16 unstable-api" = ""
 
 # The merged test executable `it` requires the pools' door (`object-pool`), its harness
 # reserving through it the share of the programs it runs in one process (the crate's
@@ -2404,6 +2515,9 @@
 # open over the program's transport and are stepped from the test's thread.
 "wz-capi-pico:connectivity::history_tests:::50997a15" = "wz-capi-pico|hook|connectivity::history_tests::|"
 "wz-capi-pico:connectivity::history_tests:::50997a15 app-transport" = ""
+"wz-capi-pico:connectivity::history_tests:::50997a15 config-drive" = ""
+"wz-capi-pico:connectivity::history_tests:::50997a15 connectivity" = ""
+"wz-capi-pico:connectivity::history_tests:::50997a15 session-step" = ""
 "wz-capi-pico:device_requires:::ee3ced12" = "wz-capi-pico|lane|device_requires::|"
 "wz-capi-pico:device_requires:::ee3ced12 -default" = ""
 "wz-capi-pico:device_requires:::ee3ced12 advanced" = ""
@@ -2794,13 +2908,6 @@
 "wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 unstable-api" = ""
 "wz-capi-pico:key_set:::86cab9f8" = "wz-capi-pico|hook|key_set::|"
 "wz-capi-pico:key_set:::86cab9f8 key-set-closed" = ""
-
-# A key whose tables take their memory on use (`tables-on-use`, the engine's, which the library
-# forwards): a share or a copy of a declared key is a text of its own rather than the arena's
-# block, and its places are taken of the allocator (`keyexpr::arena_key_tests`), which only that
-# feature compiles. The module path.
-"wz-capi-pico:keyexpr:::e2cf5b5a" = "wz-capi-pico|hook|keyexpr::|"
-"wz-capi-pico:keyexpr:::e2cf5b5a tables-on-use" = ""
 
 # The cause's own module in the same build (`link_cause::tests::`, compiled with
 # `link-event-cause`): the kinds' numbers are the table's and the struct is laid out as the
@@ -4867,6 +4974,16 @@
 "wz-session-core:observer::tests::cross_talk:::31b95dd4 liveliness-token" = ""
 "wz-session-core:observer::tests::cross_talk:::31b95dd4 session-multicast" = ""
 "wz-session-core:observer::tests::cross_talk:::31b95dd4 transport-stats" = ""
+
+# A build that serves each original holds its own values in a domain that keeps only the defaults
+# (`WZ_POLICY_DOMAINS=defaults`), which the session core's default and its dev-dependency on
+# itself would otherwise widen: the one build in which only `Domain::keeping` holds the value.
+"wz-session-core:policy::tests::a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults:5ac04784" = "wz-session-core|hook|policy::tests::a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults|"
+"wz-session-core:policy::tests::a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults:5ac04784 @env:WZ_POLICY_DOMAINS=defaults" = ""
+"wz-session-core:policy::tests::a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults:5ac04784 carries-local-subscriber" = ""
+"wz-session-core:policy::tests::a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults:5ac04784 original-zenoh" = ""
+"wz-session-core:policy::tests::a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults:5ac04784 original-zenoh-c" = ""
+"wz-session-core:policy::tests::a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults:5ac04784 original-zenoh-pico" = ""
 
 # Every capability's policy admits `on` exactly where the build carries its code: the build
 # that carries them all, beside the default build, whose capability policies admit `off` alone.
