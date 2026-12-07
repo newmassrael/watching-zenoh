@@ -1180,3 +1180,267 @@ fn join(scope: &str, name: &str) -> String {
         format!("{scope}.{name}")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const P3: &str = "syntax = \"proto3\";\n";
+
+    fn files<'a>(texts: &[(&'a str, &'a str)]) -> Vec<ProtoFile<'a>> {
+        texts
+            .iter()
+            .map(|&(name, text)| ProtoFile {
+                name,
+                text: text.as_bytes(),
+            })
+            .collect()
+    }
+
+    /// The linker over `texts`, the first of which is the root file, or a panic that prints why.
+    fn linked<'f, 'a>(files: &'f [ProtoFile<'a>]) -> Linker<'f, 'a> {
+        match Linker::read(files, 0) {
+            Ok(linker) => linker,
+            Err(d) => panic!("{d}"),
+        }
+    }
+
+    /// The reason the files are refused for when they are read and linked.
+    fn refused(texts: &[(&str, &str)]) -> String {
+        match Linker::read(&files(texts), 0) {
+            Ok(_) => panic!("the schema must be refused"),
+            Err(d) => d.reason,
+        }
+    }
+
+    /// Every path and name the expansion hands its sink.
+    #[derive(Default)]
+    struct Names(Vec<(String, String)>);
+
+    impl NameSink for Names {
+        fn name(&mut self, path: &str, name: &str) -> Result<(), ProtoDiagnostic> {
+            self.0.push((String::from(path), String::from(name)));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_refusals_of_the_files_and_their_imports_are_worded_byte_for_byte() {
+        let one = files(&[("a.proto", P3)]);
+        match Linker::read(&one, 3) {
+            Ok(_) => panic!("a root outside the files must be refused"),
+            Err(d) => assert_eq!(
+                d.reason,
+                "the root file index 3 is outside the 1 file(s) given"
+            ),
+        }
+        assert_eq!(
+            refused(&[("a.proto", P3), ("a.proto", P3)]),
+            "two files are named `a.proto`: imports are resolved by name, so each name can stand \
+             for one file"
+        );
+        assert_eq!(
+            refused(&[("a.proto", "import \"b.proto\";")]),
+            "import \"b.proto\" is not among the files given: imports are matched by name against \
+             that list"
+        );
+        assert_eq!(
+            refused(&[
+                ("a.proto", "import \"b.proto\"; import \"b.proto\";"),
+                ("b.proto", P3),
+            ]),
+            "import \"b.proto\" is listed twice"
+        );
+        assert_eq!(
+            refused(&[
+                ("a.proto", "import \"b.proto\";"),
+                ("b.proto", "import \"a.proto\";"),
+            ]),
+            "file recursively imports itself: a.proto -> b.proto -> a.proto"
+        );
+    }
+
+    #[test]
+    fn the_refusals_of_the_names_are_worded_byte_for_byte() {
+        assert_eq!(
+            refused(&[("a.proto", "message M {} message M {}")]),
+            "\"M\" is already defined"
+        );
+        assert_eq!(
+            refused(&[("a.proto", "message M { message A {} message A {} }")]),
+            "\"A\" is already defined in \"M\""
+        );
+        assert_eq!(
+            refused(&[
+                ("a.proto", "import \"b.proto\"; message B {}"),
+                ("b.proto", "message B {}"),
+            ]),
+            "\"B\" is already defined in file \"b.proto\""
+        );
+        assert_eq!(
+            refused(&[("a.proto", "enum E { A = 0; } enum F { A = 0; }")]),
+            "\"A\" is already defined (enum values are siblings of their enum, not children of \
+             it, so a value name must be unique in the enclosing scope)"
+        );
+        assert_eq!(
+            refused(&[("a.proto", "syntax = \"proto3\"; message M { N n = 1; }")]),
+            "\"N\" is not defined"
+        );
+        assert_eq!(
+            refused(&[
+                (
+                    "a.proto",
+                    "syntax = \"proto3\"; import \"c.proto\"; message A { B b = 1; }"
+                ),
+                ("c.proto", "import \"b.proto\";"),
+                ("b.proto", "syntax = \"proto3\"; message B {}"),
+            ]),
+            "\"B\" seems to be defined in \"b.proto\", which is not imported by \"a.proto\"; to \
+             use it here, add the import"
+        );
+        assert_eq!(
+            refused(&[(
+                "a.proto",
+                "syntax = \"proto2\"; message M { extensions 1 to 9; } extend N { optional int32 \
+                 x = 1; }"
+            )]),
+            "\"N\" is not defined"
+        );
+        assert_eq!(
+            refused(&[(
+                "a.proto",
+                "syntax = \"proto2\"; enum E { Z = 0; } extend E { optional int32 x = 1; }"
+            )]),
+            "\"E\" is not a message type"
+        );
+        // A dotted name is looked for inside the message its first part names.
+        let ok = files(&[(
+            "a.proto",
+            "syntax = \"proto3\"; message M { message A {} } message N { M.A a = 1; }",
+        )]);
+        linked(&ok);
+    }
+
+    #[test]
+    fn the_refusals_of_the_fields_are_worded_byte_for_byte() {
+        let cases = [
+            (
+                "message M { int32 a = 1; int32 b = 1; }",
+                "field number 1 is already used in \"M\" by field `a`",
+            ),
+            (
+                "message M { reserved 2; int32 a = 2; }",
+                "field `a` uses the reserved number 2",
+            ),
+            (
+                "message M { reserved \"a\"; int32 a = 1; }",
+                "the field name `a` is reserved",
+            ),
+            (
+                "message M { int32 a = 536870912; }",
+                "field numbers cannot be greater than 536870911",
+            ),
+            (
+                "message M { map<float, int32> a = 1; }",
+                "`float` cannot be a map key: a key must be an integral type or `string`",
+            ),
+        ];
+        for (body, reason) in cases {
+            let text = String::from(P3) + body;
+            assert_eq!(refused(&[("a.proto", &text)]), reason, "{body}");
+        }
+    }
+
+    #[test]
+    fn the_refusals_of_the_root_are_worded_byte_for_byte() {
+        let schema = files(&[(
+            "a.proto",
+            "syntax = \"proto2\"; package p; enum E { Z = 0; }\n\
+             message Base { extensions 100 to 200; }\n\
+             extend Base { optional int32 x = 100; }\n\
+             message Holder { optional Base b = 1; }\n\
+             message Grouped { optional group G = 1 { optional int32 y = 2; } }",
+        )]);
+        let linker = linked(&schema);
+        let reason = |name: &str| match linker.root_message(name, 0) {
+            Ok(_) => panic!("{name} must not be a root message"),
+            Err(d) => d.reason,
+        };
+        assert_eq!(
+            reason("N"),
+            "the message `N` is not defined in this file or in the files it imports (the name is \
+             the full name, package included)"
+        );
+        assert_eq!(reason("p.E"), "`p.E` is an enum, not a message");
+        assert_eq!(reason("p"), "`p` is a package, not a message");
+
+        let blocked = |name: &str| {
+            let root = match linker.root_message(name, 0) {
+                Ok(root) => root,
+                Err(d) => panic!("{d}"),
+            };
+            match linker.refuse_what_the_root_reaches(root) {
+                Ok(()) => panic!("{name} reaches what the reader refuses"),
+                Err(d) => d.reason,
+            }
+        };
+        assert_eq!(
+            blocked("p.Holder"),
+            "`extend` is not supported: it extends `p.Base`, which the root message \
+             `p.Holder` reaches; an extension's fields are declared outside the message they \
+             extend, so this reader could not attach their names to it"
+        );
+        assert_eq!(
+            blocked("p.Base"),
+            "`extend` is not supported: it extends `p.Base`, which is the root message; an \
+             extension's fields are declared outside the message they extend, so this reader \
+             could not attach their names to it"
+        );
+        assert_eq!(
+            blocked("p.Grouped"),
+            "group fields are not supported: the group `G` is a field of `p.Grouped`, which is \
+             the root message; a group is written on the wire with the deprecated start-group / \
+             end-group markers, which the payload reader does not decode"
+        );
+    }
+
+    #[test]
+    fn the_paths_and_the_refusals_of_the_expansion_are_worded_byte_for_byte() {
+        let schema = files(&[(
+            "a.proto",
+            "syntax = \"proto3\"; message N { int32 v = 1; }\n\
+             message M { int32 a = 1; N n = 2; map<string, N> m = 3; }\n\
+             message R { R again = 4; }",
+        )]);
+        let linker = linked(&schema);
+        let root = |name: &str| match linker.root_message(name, 0) {
+            Ok(root) => root,
+            Err(d) => panic!("{d}"),
+        };
+        let mut names = Names::default();
+        if let Err(d) = linker.expand_names(root("M"), &mut names) {
+            panic!("{d}");
+        }
+        let expected = [
+            ("1", "a"),
+            ("2", "n"),
+            ("2.1", "v"),
+            ("3", "m"),
+            ("3.1", "key"),
+            ("3.2", "value"),
+            ("3.2.1", "v"),
+        ];
+        assert_eq!(
+            names.0,
+            expected.map(|(p, n)| (String::from(p), String::from(n)))
+        );
+        match linker.expand_names(root("R"), &mut Names::default()) {
+            Ok(()) => panic!("a message that holds itself must be refused"),
+            Err(d) => assert_eq!(
+                d.reason,
+                "the message `R` contains itself (R -> R): its fields would need a declaration \
+                 at every depth, so a recursive message cannot be declared"
+            ),
+        }
+    }
+}

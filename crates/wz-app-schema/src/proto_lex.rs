@@ -976,4 +976,30 @@ mod tests {
         assert_eq!(lex.next_token().expect("first").tok, Tok::Ident("ok"));
         assert!(lex.next_token().is_err());
     }
+    #[test]
+    fn the_refusals_of_the_text_are_worded_byte_for_byte() {
+        assert_eq!(
+            err("message M {}\n  /* never closed").reason,
+            "end of file inside a block comment that began at line 2, column 3"
+        );
+        let outside = [
+            ("\u{e9}", "U+00E9"),
+            ("\u{20ac}", "U+20AC"),
+            ("\u{1f600}", "U+1F600"),
+        ];
+        for (text, point) in outside {
+            assert_eq!(
+                err(text).reason,
+                String::from("the character ")
+                    + point
+                    + " is not allowed outside a string or a comment"
+            );
+        }
+        for (text, byte) in [("\u{1}", "0x01"), ("\u{1b}", "0x1B"), ("\u{7f}", "0x7F")] {
+            assert_eq!(
+                err(text).reason,
+                String::from("the control byte ") + byte + " is not allowed in a .proto file"
+            );
+        }
+    }
 }

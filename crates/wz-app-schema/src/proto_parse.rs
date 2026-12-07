@@ -1813,4 +1813,121 @@ mod tests {
         assert!(e.reason.contains("nested more than"), "{}", e.reason);
         assert_eq!(e.pos.line as usize, MAX_MESSAGE_NESTING + 2);
     }
+    #[test]
+    fn the_refusals_of_the_grammar_are_worded_byte_for_byte() {
+        let cases = [
+            (
+                "package a b;",
+                "expected `;` after the package name, found `b`",
+            ),
+            (
+                "package a 5;",
+                "expected `;` after the package name, found the number 5",
+            ),
+            (
+                "package a {",
+                "expected `;` after the package name, found `{`",
+            ),
+            (
+                "package a \"s\";",
+                "expected `;` after the package name, found a string",
+            ),
+            (
+                "package a 1.5;",
+                "expected `;` after the package name, found a floating-point number",
+            ),
+            (
+                "package a",
+                "expected `;` after the package name, found the end of the file",
+            ),
+            ("package 7;", "expected a package name, found the number 7"),
+            (
+                "syntax = \"proto4\";",
+                "unrecognised syntax \"proto4\": this reader knows \"proto2\" and \"proto3\"",
+            ),
+            ("syntax = 3;", "expected a string, found the number 3"),
+            (
+                "5",
+                "expected a top-level statement (`message`, `enum`, `import`, ...), found the \
+                 number 5",
+            ),
+            ("service S {", "end of file inside a service (missing `}`)"),
+            ("service S ;", "expected `{` to open a service, found `;`"),
+            (
+                "option (a.b = 1;",
+                "expected `)` to close the extension name in an option, found `=`",
+            ),
+            ("option = 1;", "expected an option name, found `=`"),
+            (
+                "option a = -\"x\";",
+                "expected a number after `-`, found a string",
+            ),
+            ("option a = ;", "expected an option value, found `;`"),
+            (
+                "option a = { b: 1",
+                "end of file inside an option value (missing `}`)",
+            ),
+            (
+                "syntax = \"proto3\"; message M { int32 a = 1 [deprecated = true; }",
+                "expected `,` or `]` in the options, found `;`",
+            ),
+            (
+                "enum E { A = B; }",
+                "expected the enum value's number, found `B`",
+            ),
+            ("enum E { 5 }", "expected an enum value, found the number 5"),
+            (
+                "message M { reserved ; }",
+                "expected a field number range or a quoted field name after `reserved`, found `;`",
+            ),
+            (
+                "message M { extensions x; }",
+                "expected a field number, found `x`",
+            ),
+            (
+                "message M { reserved 1 to y; }",
+                "expected a field number or `max` after `to`, found `y`",
+            ),
+            (
+                "syntax = \"proto3\"; message M { int32 a = b; }",
+                "expected the field number, found `b`",
+            ),
+            (
+                "syntax = \"proto2\"; message M { optional group G = 1; }",
+                "missing group body: expected `{` after the group's number, found `;`",
+            ),
+            (
+                "syntax = \"proto2\"; extend int32 { }",
+                "expected a message type to extend, found the scalar type `int32`",
+            ),
+        ];
+        for (text, reason) in cases {
+            assert_eq!(fail(text).reason, reason, "{text}");
+        }
+
+        let deep = "message M {\n".repeat(MAX_MESSAGE_NESTING + 1);
+        assert_eq!(
+            fail(&deep).reason,
+            "messages are nested more than 31 levels deep"
+        );
+
+        let ast = parse("syntax = \"proto3\"; message M { map<float, int32> a = 1; }");
+        let FieldType::Map(map) = &ast.messages[0].fields[0].ty else {
+            panic!("a map field");
+        };
+        assert_eq!(
+            map.key_error.as_deref(),
+            Some("`float` cannot be a map key: a key must be an integral type or `string`")
+        );
+
+        let ast = parse("option a = -inf; option b = -1.5;");
+        assert_eq!(
+            ast.options[0].value,
+            OptionValue::Ident(String::from("-inf"))
+        );
+        assert_eq!(
+            ast.options[1].value,
+            OptionValue::Float(String::from("-1.5"))
+        );
+    }
 }
