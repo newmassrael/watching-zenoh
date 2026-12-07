@@ -4682,6 +4682,23 @@ impl<W: LinkWaits> LinkRooms<W> {
         line.map_or(place.line.waited(), |line| line.behind_at(at, &place))
     }
 
+    /// The places of the faces a send waits on for its room now (`FaceLine::waited`), read under
+    /// one hold of the table, as of its mark: what an operation of the one-lock form stands behind
+    /// before it takes the session's lock (`CoopEngine::behind_waiting_sends`).
+    #[cfg(all(wz_one_lock, wz_behind_waiters))]
+    pub(crate) fn waited(&self) -> DroppedOn {
+        let mut rooms = lock(&self.rooms);
+        let mut every = DroppedOn::none(rooms.mark);
+        every.insert(usize::MAX);
+        let mut waited = DroppedOn::none(rooms.mark);
+        for (at, place) in rooms.held_of(&every) {
+            if place.line.waited() {
+                waited.insert(at);
+            }
+        }
+        waited
+    }
+
     /// The line of the face at place `at`, as a test reads it: the counts of its first and second
     /// generations and whether the second is served; zeros where no face holds the place.
     #[cfg(all(test, wz_behind_waiters))]
@@ -14513,7 +14530,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `decide` on the session's state, telling the faces through `legs`, where no plan is written
     /// (`wz_plans` off): each send made now, through the hold an operation takes
     /// (`Self::live_on_link`), as one thread, or the one-lock form under the session's lock, has
-    /// nothing to keep waiting behind a face's write. `None` once the session is closed.
+    /// nothing to keep waiting behind a face's write. The one-lock form first stands behind the
+    /// sends that wait for their room with nothing held (`Self::behind_waiting_sends`), whose room
+    /// a send under the lock would take. `None` once the session is closed.
     #[cfg(not(wz_plans))]
     #[inline(always)]
     fn planned<U>(
@@ -14532,6 +14551,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
         decide: impl FnOnce(&mut Core<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
     ) -> Option<U> {
+        #[cfg(all(wz_one_lock, wz_behind_waiters))]
+        self.behind_waiting_sends();
         self.live_on_link(|core, tx| decide(core, &mut Legs::now(tx, own)))
     }
 
@@ -20489,6 +20510,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn redeclare(&self) -> Result<usize, wz_capi_port::RedeclareRefusal> {
         #[cfg(wz_plans)]
         let told = self.redeclare_faces();
+        #[cfg(all(wz_one_lock, wz_behind_waiters))]
+        self.behind_waiting_sends();
         #[cfg(not(wz_plans))]
         let told = self.live_on_link(|core, tx| core.redeclare(&mut Legs::now(tx, None)));
         told.ok_or(wz_capi_port::RedeclareRefusal::Closed)
