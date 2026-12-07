@@ -20,6 +20,7 @@ width of Windows: x64 and x86.
     pico_windows_package.py --size-plan ZIP PLAN
     pico_windows_package.py --size-judge ZIP READING-DIR
     pico_windows_package.py --size-features READING-DIR
+    pico_windows_package.py --pinned-toolchain
     pico_windows_package.py --verify DIR|ZIP
     pico_windows_package.py --test ZIP [--sanitizer address]
     pico_windows_package.py --release DIR TAG
@@ -188,6 +189,12 @@ switch of zenoh-pico's on), a reading of the single-threaded library, whose twin
 prints the two `size_ledger_gate.py --explain --dll` runs that read, from those files, where the bytes
 it adds are (`explain_lines`): a red row is read function by function from the run that found it, as
 the release DLL's is from its symbols, and no build is made again to find its bytes.
+
+`--pinned-toolchain` holds a Windows host to the MSVC toolset and the CMake every build this lane
+grades is made with (`MSVC_TOOLSET`, `CMAKE_VERSION`): the installation's default toolset and the
+cmake a crate's build script runs, each a finding when it is another (`toolchain_findings`); exit 1
+on a finding. The package action runs it before it builds, `--size-features` refuses a host it
+finds, and the plan states both, which `size_ceiling.ps1` holds its reference build to.
 
 `--verify` re-hashes a package (a directory, or a zip it extracts first) against its manifest: a
 file that differs, one the manifest names that is missing, and one it does not name are each a
@@ -566,7 +573,7 @@ MACHINES = {"x64": 0x8664, "x86": 0x014C}
 CMAKE_PLATFORMS = {"x64": "x64", "x86": "Win32"}
 # What `--size-plan` writes, what scripts/host-bench/windows/size_ceiling.ps1 leaves beside a copy
 # of it, and the names of the files of that reading directory.
-SIZE_PLAN_SCHEMA = "wz-pico-size-windows-plan/1"
+SIZE_PLAN_SCHEMA = "wz-pico-size-windows-plan/2"
 SIZE_READING_SCHEMA = "wz-pico-size-windows-reading/2"
 # The linker a reading's reference is linked with, as its `--version` names itself: the release DLL is
 # linked by the Rust toolchain's `rust-lld` with no library of Visual Studio (`NOSTD_CONFIG`), so the
@@ -590,6 +597,20 @@ REFERENCE_CMAKE = ("-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON", "-DBU
                    "-DBUILD_TESTING=OFF",
                    "-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /OPT:REF /OPT:ICF")
 REFERENCE_CONFIG = "Release"
+# The MSVC toolset and the CMake every Windows build this lane grades is made with, on a hosted runner
+# and on a host given a plan by hand alike: a ratio is graded only against a row read on the toolchain
+# it was read with (`pico_host_ceiling.grade_ceiling`), so a runner image that moved to the next
+# compiler or CMake would leave every row unread. The toolset is the one `vcvarsall.bat` sets up
+# (`-vcvars_ver`), and it must be the installation's default as well, since the C a crate's build
+# script compiles (Mbed TLS, through the cc and cmake crates) is compiled with the default toolset;
+# CMake is the one `CMAKE_REQUIREMENTS` pins by version and hash, first on PATH. Moving either moves
+# the toolchain every row states, so the rows are read again on the new one in the same change.
+MSVC_TOOLSET = "14.52"
+CMAKE_VERSION = "4.5.1"
+CMAKE_REQUIREMENTS = "scripts/requirements-cmake-windows.txt"
+# Where a Visual Studio installation states its default MSVC toolset, the one a build that sets up no
+# toolset of its own compiles with.
+MSVC_DEFAULT_TOOLSET = ("VC", "Auxiliary", "Build", "Microsoft.VCToolsVersion.default.txt")
 # The files the reference's switches are derived from besides the package's feature list: a package
 # built from a commit where one of them differs from this tree would be paired with another build of
 # pico than its own.
@@ -1200,12 +1221,18 @@ def arch_of_target(target: str) -> str:
     raise Refusal(f"`{target}` is the target of no Windows package ({', '.join(t for t, _ in ARCHES.values())})")
 
 
+def vcvars_line(vs: pathlib.Path, vcvars: str) -> str:
+    """The batch line that sets up MSVC's compiler, linker and libraries of the width `vcvars` from the
+    pinned toolset (`MSVC_TOOLSET`) of the installation `vs`."""
+    return f'call "{vs}\\VC\\Auxiliary\\Build\\vcvarsall.bat" {vcvars} -vcvars_ver={MSVC_TOOLSET} > nul\r\n'
+
+
 def cl_script(vs: pathlib.Path, vcvars: str, work: pathlib.Path, args: str) -> str:
     """A batch file that runs MSVC's `cl` with `args` in `work`, in the environment
-    `vcvarsall.bat <vcvars>` sets up: the compiler, linker and libraries of that width. zenoh-pico's
+    `vcvars_line` sets up: the compiler, linker and libraries of that width. zenoh-pico's
     Windows build is C11 with `ZENOH_WINDOWS`, and so is every program compiled here."""
     return ("@echo off\r\n"
-            f'call "{vs}\\VC\\Auxiliary\\Build\\vcvarsall.bat" {vcvars} > nul\r\n'
+            + vcvars_line(vs, vcvars) +
             f'cd /d "{work}"\r\n'
             f"cl /nologo /std:c11 /DZENOH_WINDOWS {args}\r\n")
 
@@ -2282,7 +2309,8 @@ def reference_facts(arch: str, features: list[str], table: dict, decl: dict, lim
             "features": sorted(features),
             "reference_switches": {**wz_config.pico_reference(decl, enabled, ARCHES[arch][0]),
                                    **wz_config.pico_reference_values(decl, limits)},
-            "reference_cmake": list(REFERENCE_CMAKE), "reference_config": REFERENCE_CONFIG}
+            "reference_cmake": list(REFERENCE_CMAKE), "reference_config": REFERENCE_CONFIG,
+            "msvc_toolset": MSVC_TOOLSET, "cmake_version": CMAKE_VERSION}
 
 
 def features_arm_refusal(plan: dict) -> str | None:
@@ -2307,7 +2335,7 @@ def plan_mismatch(plan: dict, facts: dict) -> list[str]:
 # features of the DLL it was made for. A DLL is judged against a reading made for another only when
 # these are the same for it.
 REFERENCE_KEYS = ("arch", "vcvars", "cmake_platform", "reference_switches", "reference_cmake",
-                  "reference_config")
+                  "reference_config", "msvc_toolset", "cmake_version")
 
 
 def reference_mismatch(plan: dict, facts: dict) -> list[str]:
@@ -3789,6 +3817,11 @@ def size_features(reading_dir: pathlib.Path) -> int:
         raise Refusal(f"the environment states {', '.join(stated)}; the libraries are built with their "
                       "profile's limits and policies alone, so unset them")
     plan, reading = read_reading(reading_dir)
+    # The libraries built here carry C a build script compiles, which the reading's toolchain does not
+    # state, so the host is held to the pin the reading's own build was held to.
+    pinned = toolchain_findings(*host_toolchain())
+    if pinned:
+        raise Refusal("; ".join(pinned))
     toolchain, date, cache = reading["toolchain"], reading["date"], reading["reference_cache"]
     arch, release = plan.get("arch"), plan.get("features")
     if arch not in ARCHES:
@@ -3952,6 +3985,53 @@ def vs_root() -> pathlib.Path:
     return pathlib.Path(found)
 
 
+def toolchain_findings(default_toolset: str | None, cmake_said: str | None) -> list[str]:
+    """What of a host's MSVC and CMake is not the pin (`MSVC_TOOLSET`, `CMAKE_VERSION`), given the text
+    its installation states its default toolset in (`MSVC_DEFAULT_TOOLSET`; None where it states none)
+    and what its cmake printed for `--version` (None where it has no cmake)."""
+    findings = []
+    stated = (default_toolset or "").strip()
+    if not stated.startswith(MSVC_TOOLSET + "."):
+        findings.append(f"the installation's default MSVC toolset is {stated or 'not stated'}, not "
+                        f"{MSVC_TOOLSET} (MSVC_TOOLSET): the C a crate's build script compiles is compiled "
+                        f"with the default toolset, so build on an installation whose default it is, or move "
+                        f"the pin and read the ceiling rows again on the toolset it names")
+    lines = (cmake_said or "").strip().splitlines()
+    said = lines[0].strip() if lines else ""
+    if said != f"cmake version {CMAKE_VERSION}":
+        found = "no cmake is found" if cmake_said is None else f"the cmake found says {said!r}"
+        findings.append(f"{found}, not 'cmake version {CMAKE_VERSION}' (CMAKE_VERSION): put the pinned one "
+                        f"first on PATH with python -m pip install --require-hashes -r {CMAKE_REQUIREMENTS}")
+    return findings
+
+
+def host_toolchain() -> tuple[str | None, str | None]:
+    """This host's default MSVC toolset, as its installation states it (`MSVC_DEFAULT_TOOLSET` of the
+    one `vs_root` names), and what the cmake a crate's build script runs printed for `--version`: the
+    one the `CMAKE` variable names, as the cmake crate reads it, else the one on PATH; each None where
+    there is none."""
+    default = vs_root().joinpath(*MSVC_DEFAULT_TOOLSET)
+    stated = default.read_text(encoding="utf-8-sig") if default.is_file() else None
+    cmake = os.environ.get("CMAKE") or shutil.which("cmake")
+    if not cmake:
+        return stated, None
+    said = subprocess.run([cmake, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          encoding="utf-8", errors="replace").stdout
+    return stated, said
+
+
+def pinned_toolchain() -> int:
+    """`--pinned-toolchain`: 0 when this Windows host builds with the pinned MSVC toolset and CMake
+    (`toolchain_findings`), 1 with each finding printed."""
+    if sys.platform != "win32":
+        raise Refusal("the toolchain is held on a Windows host: its compiler is MSVC's")
+    findings = toolchain_findings(*host_toolchain())
+    for finding in findings:
+        say(f"pico-package toolchain: {finding}")
+    say(f"pico-package toolchain: MSVC {MSVC_TOOLSET} and CMake {CMAKE_VERSION}: {'FAIL' if findings else 'OK'}")
+    return 1 if findings else 0
+
+
 # A line a program's source states its run prints: ` * expect-line: <line>` in its comment, as
 # `scripts/pico-c-program.sh` reads it (crates/wz-capi-pico/examples/c/example_common.h).
 EXPECT_LINE_RE = re.compile(r"^[ \t]*\*[ \t]*expect-line: (.*\S)\s*$", re.M)
@@ -4057,8 +4137,7 @@ def sanitizer_runtime(vs: pathlib.Path, vcvars: str, work: pathlib.Path, arch: s
     """The directory of the AddressSanitizer runtime DLL of the toolset `vcvars` sets up, where that
     toolset's own path holds it, or None where it holds none."""
     bat = work / "asan-runtime.bat"
-    bat.write_text("@echo off\r\n"
-                   f'call "{vs}\\VC\\Auxiliary\\Build\\vcvarsall.bat" {vcvars} > nul\r\n'
+    bat.write_text("@echo off\r\n" + vcvars_line(vs, vcvars) +
                    f"where {ASAN_RUNTIME[arch]}\r\n", encoding="ascii")
     found = subprocess.run(["cmd.exe", "/c", str(bat)], stdout=subprocess.PIPE, encoding="utf-8",
                            errors="replace").stdout
@@ -4440,9 +4519,37 @@ def selftest() -> int:
     except Refusal:
         pass
     script = cl_script(pathlib.Path("C:/VS"), "x86", pathlib.Path("C:/w"), "/c a.c")
-    expect("the compiler of the x86 width is set up by vcvarsall with its argument",
-           '\\VC\\Auxiliary\\Build\\vcvarsall.bat" x86 > nul\r\n' in script
+    expect("the compiler of the x86 width is set up by vcvarsall with its argument, of the pinned toolset",
+           f'\\VC\\Auxiliary\\Build\\vcvarsall.bat" x86 -vcvars_ver={MSVC_TOOLSET} > nul\r\n' in script
            and script.endswith("cl /nologo /std:c11 /DZENOH_WINDOWS /c a.c\r\n"))
+    pinned_cmake = f"cmake version {CMAKE_VERSION}\n\nCMake suite maintained and supported by Kitware.\n"
+    expect("a host whose default toolset is of the pin and whose cmake is the pinned one is held to nothing",
+           toolchain_findings(f"{MSVC_TOOLSET}.37029\r\n", pinned_cmake) == [])
+    other_toolset = toolchain_findings("14.44.35207\r\n", pinned_cmake)
+    expect("a default toolset of another version is a finding naming it and the pin",
+           len(other_toolset) == 1 and "14.44.35207" in other_toolset[0] and MSVC_TOOLSET in other_toolset[0])
+    expect("a toolset whose version only begins with the pin's digits is not the pin",
+           len(toolchain_findings(f"{MSVC_TOOLSET}0.1", pinned_cmake)) == 1)
+    expect("an installation that states no default toolset is a finding",
+           len(toolchain_findings(None, pinned_cmake)) == 1)
+    other_cmake = toolchain_findings(f"{MSVC_TOOLSET}.37029", "cmake version 4.5.0\n")
+    expect("a cmake of another version is a finding naming it and how the pinned one is installed",
+           len(other_cmake) == 1 and "'cmake version 4.5.0'" in other_cmake[0]
+           and CMAKE_REQUIREMENTS in other_cmake[0])
+    expect("no cmake at all is a finding",
+           len(toolchain_findings(f"{MSVC_TOOLSET}.37029", None)) == 1
+           and "no cmake is found" in toolchain_findings(f"{MSVC_TOOLSET}.37029", None)[0])
+    requirements = [line for line in (ROOT / CMAKE_REQUIREMENTS).read_text(encoding="utf-8").splitlines()
+                    if line.strip() and not line.startswith("#")]
+    expect(f"{CMAKE_REQUIREMENTS} pins cmake at CMAKE_VERSION and every line of it carries a hash",
+           requirements[0].startswith(f"cmake=={CMAKE_VERSION} ")
+           and all("--hash=sha256:" in line for line in requirements[1:]) and len(requirements) >= 2)
+    ps1 = (ROOT / "scripts/host-bench/windows/size_ceiling.ps1").read_text(encoding="utf-8")
+    expect("size_ceiling.ps1 reads plans of this schema and holds its build to the toolset and the CMake "
+           "the plan states, the toolset's default and vcvarsall's alike",
+           f"$PlanSchema = '{SIZE_PLAN_SCHEMA}'" in ps1 and "$planDoc.msvc_toolset" in ps1
+           and "$planDoc.cmake_version" in ps1 and "-vcvars_ver=" in ps1
+           and "Microsoft.VCToolsVersion.default.txt" in ps1)
     plain = program_args(pathlib.Path("C:/p"), "release", pathlib.Path("C:/w/a.c"),
                          pathlib.Path("C:/w/release-a.exe"), ("lib_a", "lib_b"))
     expect("a program is compiled against the package's headers and every import library of its form",
@@ -6005,7 +6112,8 @@ def selftest() -> int:
            facts == {"case": "pico-release-windows-x64", "arch": "x64", "vcvars": "x64",
                      "cmake_platform": "x64", "features": ["multi-thread", "os-host", "query"],
                      "reference_switches": asked, "reference_cmake": list(REFERENCE_CMAKE),
-                     "reference_config": "Release"})
+                     "reference_config": "Release", "msvc_toolset": MSVC_TOOLSET,
+                     "cmake_version": CMAKE_VERSION})
     # The single-threaded library is read as the multi-threaded one is, by the arm its statement
     # states and not by its profile's name, beside zenoh-pico built in that arm.
     single = {**shipped, "profile": RELEASE_PROFILES[1], "features": ["query", "os-host"]}
@@ -6850,6 +6958,8 @@ def main(argv: list[str]) -> int:
             return size_judge(pathlib.Path(argv[2]), pathlib.Path(argv[3]))
         if len(argv) == 3 and argv[1] == "--size-features":
             return size_features(pathlib.Path(argv[2]))
+        if len(argv) == 2 and argv[1] == "--pinned-toolchain":
+            return pinned_toolchain()
         if len(argv) == 3 and argv[1] == "--verify":
             target = pathlib.Path(argv[2])
             with tempfile.TemporaryDirectory() as tmp:

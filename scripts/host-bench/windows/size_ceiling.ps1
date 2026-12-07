@@ -18,6 +18,14 @@ configured, since pico's configure writes into its source tree. The generator is
 generator of the newest Visual Studio vswhere names, the one whose compiler vcvarsall.bat sets up,
 configured on that installation; -Generator names another, and then CMake picks its installation.
 
+The plan also names the MSVC toolset and the CMake version every build the size lane grades is made
+with (pico_windows_package.py MSVC_TOOLSET and CMAKE_VERSION): vcvarsall.bat sets up that toolset
+(-vcvars_ver), the installation's default toolset must be it as well, since the C a crate's build
+script compiles for the libraries the judge reads is compiled with the default one, and the CMake
+used must state that version; any other is refused before anything is built. A host given a plan by
+hand installs that CMake first on PATH with
+python -m pip install --require-hashes --no-deps -r scripts/requirements-cmake-windows.txt.
+
 -Linker is the lld-link.exe of the Rust toolchain the package was built with (the pin of
 rust-toolchain.toml; under its sysroot, lib\rustlib\<host>\bin\gcc-ld\lld-link.exe). The release DLL
 is linked by that linker and no library of Visual Studio (crates/.cargo/capi-nostd.toml), so the
@@ -75,7 +83,7 @@ Remove-TypeData System.Array -ErrorAction SilentlyContinue
 $Utf8 = New-Object System.Text.UTF8Encoding $false
 $CRLF = [string][char]13 + [string][char]10
 $Q = '"'
-$PlanSchema = 'wz-pico-size-windows-plan/1'
+$PlanSchema = 'wz-pico-size-windows-plan/2'
 $ReadingSchema = 'wz-pico-size-windows-reading/2'
 
 function Fail([string]$why) {
@@ -169,7 +177,7 @@ function Find-CMake {
 function Invoke-InVs([string]$name, [string]$arch, [string[]]$lines, [string]$log) {
     $bat = Join-Path $script:WorkDir "$name.bat"
     $text = '@echo off' + $CRLF + 'set VSCMD_SKIP_SENDTELEMETRY=1' + $CRLF +
-            'call ' + $Q + $script:VcVars + $Q + ' ' + $arch + ' > ' + $Q + $log + '.vcvars' + $Q + ' 2>&1' + $CRLF +
+            'call ' + $Q + $script:VcVars + $Q + ' ' + $arch + ' -vcvars_ver=' + $script:Toolset + ' > ' + $Q + $log + '.vcvars' + $Q + ' 2>&1' + $CRLF +
             'where cl >> ' + $Q + $log + $Q + ' 2>&1' + $CRLF + 'if errorlevel 1 exit /b 1' + $CRLF
     foreach ($line in $lines) {
         $text += $line + ' >> ' + $Q + $log + $Q + ' 2>&1' + $CRLF + 'if errorlevel 1 exit /b 1' + $CRLF
@@ -213,6 +221,10 @@ if (-not $config) { Fail 'the plan names no build configuration' }
 if ($null -eq $planDoc.reference_switches -or $null -eq $planDoc.reference_cmake) {
     Fail 'the plan names no switches or CMake arguments of the reference'
 }
+$script:Toolset = "$($planDoc.msvc_toolset)"
+$cmakePin = "$($planDoc.cmake_version)"
+if ($script:Toolset -notmatch '^[0-9]+\.[0-9]+$') { Fail "the plan names no MSVC toolset ('$script:Toolset')" }
+if ($cmakePin -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { Fail "the plan names no CMake version ('$cmakePin')" }
 
 if (-not (Test-Path -LiteralPath $Work)) { [void](New-Item -ItemType Directory -Path $Work) }
 $script:WorkDir = (Resolve-Path -LiteralPath $Work).Path
@@ -220,7 +232,20 @@ $vswhere = Find-VsWhere
 $vsRoot = Find-VsRoot $vswhere
 $script:VcVars = Join-Path $vsRoot 'VC\Auxiliary\Build\vcvarsall.bat'
 if (-not (Test-Path -LiteralPath $script:VcVars)) { Fail "no vcvarsall.bat at $script:VcVars" }
+# The libraries the judge reads beside this reading carry C a crate's build script compiles with the
+# installation's default toolset, which no line of this reading states, so the default is held to the
+# toolset the plan names, as the reference's own compiler is.
+$defaultToolset = (Read-Text (Join-Path $vsRoot 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt')).Trim()
+if (-not $defaultToolset.StartsWith($script:Toolset + '.')) {
+    Fail ("the default MSVC toolset of $vsRoot is '$defaultToolset', not the plan's $script:Toolset: build on an " +
+          'installation whose default it is')
+}
 $cmakeExe = Find-CMake
+$cmakeSaid = "$(@(& $cmakeExe --version) | Select-Object -First 1)".Trim()
+if ($cmakeSaid -ne "cmake version $cmakePin") {
+    Fail ("$cmakeExe says '$cmakeSaid', not 'cmake version $cmakePin', the plan's: put that CMake first on PATH " +
+          '(python -m pip install --require-hashes --no-deps -r scripts/requirements-cmake-windows.txt) or name it with -CMake')
+}
 $linkerPath = (Resolve-Path -LiteralPath $Linker).Path
 # MSBuild links with the tool these name in place of its own link.exe, for every project CMake writes.
 $linkGlobals = '-DCMAKE_VS_GLOBALS=LinkToolExe=' + (Split-Path -Leaf $linkerPath) + ';LinkToolPath=' +
