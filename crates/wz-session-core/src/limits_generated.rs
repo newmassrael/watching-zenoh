@@ -884,6 +884,69 @@ const _: LimitDomain = MaxAcceptPending::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxAcceptPendingHeld = Limited<MaxAcceptPending, { MaxAcceptPending::HELD }>;
 
+/// `ROUTER_MAX_SUBSCRIBERS`: The subscribers a node that routes holds for all its faces at
+/// once, those its clients declared and those its mesh neighbours sourced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouterMaxSubscribers;
+
+impl LimitSpec for RouterMaxSubscribers {
+    type Value = Quota;
+    const LIMIT: &'static str = "ROUTER_MAX_SUBSCRIBERS";
+    const DRIVEN: Option<Driven> = Some(Driven::Remote);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = fixed_capacity(caps::ROUTER_MAX_SUBSCRIBERS);
+    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
+}
+
+const _: LimitDomain = RouterMaxSubscribers::DOMAIN;
+
+/// How `ROUTER_MAX_SUBSCRIBERS` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type RouterMaxSubscribersHeld = Limited<RouterMaxSubscribers, { RouterMaxSubscribers::HELD }>;
+
+/// `ROUTER_MAX_QUERYABLES`: The queryables a node that routes holds for all its faces at
+/// once, those its clients declared and those its mesh neighbours sourced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouterMaxQueryables;
+
+impl LimitSpec for RouterMaxQueryables {
+    type Value = Quota;
+    const LIMIT: &'static str = "ROUTER_MAX_QUERYABLES";
+    const DRIVEN: Option<Driven> = Some(Driven::Remote);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = fixed_capacity(caps::ROUTER_MAX_QUERYABLES);
+    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
+}
+
+const _: LimitDomain = RouterMaxQueryables::DOMAIN;
+
+/// How `ROUTER_MAX_QUERYABLES` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type RouterMaxQueryablesHeld = Limited<RouterMaxQueryables, { RouterMaxQueryables::HELD }>;
+
+/// `ROUTER_MAX_TOKENS`: The liveliness tokens a node that routes holds for all its faces at
+/// once, those its clients declared and those its mesh neighbours sourced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouterMaxTokens;
+
+impl LimitSpec for RouterMaxTokens {
+    type Value = Quota;
+    const LIMIT: &'static str = "ROUTER_MAX_TOKENS";
+    const DRIVEN: Option<Driven> = Some(Driven::Remote);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = fixed_capacity(caps::ROUTER_MAX_TOKENS);
+    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
+}
+
+const _: LimitDomain = RouterMaxTokens::DOMAIN;
+
+/// How `ROUTER_MAX_TOKENS` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type RouterMaxTokensHeld = Limited<RouterMaxTokens, { RouterMaxTokens::HELD }>;
+
 /// `RX_POOL_BUFFERS`: How many receive buffers, each of the batch a session advertises, the
 /// links of a session share when its engine lends their buffers from the session's memory
 /// at open.
@@ -1887,6 +1950,9 @@ impl SessionLimits {
         limits.keep(&MaxSessionGroupsHeld::build_default());
         limits.keep(&MaxFacesHeld::build_default());
         limits.keep(&MaxAcceptPendingHeld::build_default());
+        limits.keep(&RouterMaxSubscribersHeld::build_default());
+        limits.keep(&RouterMaxQueryablesHeld::build_default());
+        limits.keep(&RouterMaxTokensHeld::build_default());
         limits.keep(&RxPoolBuffersHeld::build_default());
         limits.keep(&ReassemblyChainsHeld::build_default());
         limits.keep(&SessionMaxPeerKeyexprAliasesHeld::build_default());
@@ -2606,6 +2672,60 @@ impl SessionLimits {
     /// Selects `MAX_ACCEPT_PENDING`, when the build's domain holds `value`.
     pub fn select_max_accept_pending(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
         self.keep(&MaxAcceptPendingHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `ROUTER_MAX_SUBSCRIBERS` as this snapshot holds it.
+    pub const fn router_max_subscribers(&self) -> Quota {
+        self.router_max_subscribers_held().get()
+    }
+
+    /// `ROUTER_MAX_SUBSCRIBERS` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn router_max_subscribers_held(&self) -> RouterMaxSubscribersHeld {
+        self.limit()
+    }
+
+    /// Selects `ROUTER_MAX_SUBSCRIBERS`, when the build's domain holds `value`.
+    pub fn select_router_max_subscribers(
+        &mut self,
+        value: Quota,
+    ) -> Result<(), OutsideLimitDomain> {
+        self.keep(&RouterMaxSubscribersHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `ROUTER_MAX_QUERYABLES` as this snapshot holds it.
+    pub const fn router_max_queryables(&self) -> Quota {
+        self.router_max_queryables_held().get()
+    }
+
+    /// `ROUTER_MAX_QUERYABLES` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn router_max_queryables_held(&self) -> RouterMaxQueryablesHeld {
+        self.limit()
+    }
+
+    /// Selects `ROUTER_MAX_QUERYABLES`, when the build's domain holds `value`.
+    pub fn select_router_max_queryables(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&RouterMaxQueryablesHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `ROUTER_MAX_TOKENS` as this snapshot holds it.
+    pub const fn router_max_tokens(&self) -> Quota {
+        self.router_max_tokens_held().get()
+    }
+
+    /// `ROUTER_MAX_TOKENS` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn router_max_tokens_held(&self) -> RouterMaxTokensHeld {
+        self.limit()
+    }
+
+    /// Selects `ROUTER_MAX_TOKENS`, when the build's domain holds `value`.
+    pub fn select_router_max_tokens(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&RouterMaxTokensHeld::select(value)?);
         Ok(())
     }
 
@@ -3498,8 +3618,26 @@ unsafe impl LimitField<SessionLimits> for MaxAcceptPending {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for RxPoolBuffers {
+unsafe impl LimitField<SessionLimits> for RouterMaxSubscribers {
     const WORD: usize = word_after::<MaxAcceptPending, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for RouterMaxQueryables {
+    const WORD: usize = word_after::<RouterMaxSubscribers, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for RouterMaxTokens {
+    const WORD: usize = word_after::<RouterMaxQueryables, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for RxPoolBuffers {
+    const WORD: usize = word_after::<RouterMaxTokens, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -3701,7 +3839,7 @@ unsafe impl LimitField<SessionLimits> for PicoKeepalivesPerLease {
 }
 
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
-pub const SESSION_LIMIT_COUNT: usize = 71;
+pub const SESSION_LIMIT_COUNT: usize = 74;
 
 /// The id of every limit of [`SessionLimits`], in the order of [`SESSION_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -3744,6 +3882,9 @@ pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
     "MAX_SESSION_GROUPS",
     "MAX_FACES",
     "MAX_ACCEPT_PENDING",
+    "ROUTER_MAX_SUBSCRIBERS",
+    "ROUTER_MAX_QUERYABLES",
+    "ROUTER_MAX_TOKENS",
     "RX_POOL_BUFFERS",
     "REASSEMBLY_CHAINS",
     "SESSION_MAX_PEER_KEYEXPR_ALIASES",
@@ -3820,6 +3961,9 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<MaxSessionGroups>(),
     LimitEntry::of::<MaxFaces>(),
     LimitEntry::of::<MaxAcceptPending>(),
+    LimitEntry::of::<RouterMaxSubscribers>(),
+    LimitEntry::of::<RouterMaxQueryables>(),
+    LimitEntry::of::<RouterMaxTokens>(),
     LimitEntry::of::<RxPoolBuffers>(),
     LimitEntry::of::<ReassemblyChains>(),
     LimitEntry::of::<SessionMaxPeerKeyexprAliases>(),

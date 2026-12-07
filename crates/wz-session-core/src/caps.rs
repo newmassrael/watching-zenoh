@@ -674,6 +674,20 @@ pub const MAX_FACES: usize = generated::MAX_FACES;
 /// a link past either bound is taken off its port and closed rather than left waiting there.
 pub const MAX_ACCEPT_PENDING: usize = generated::MAX_ACCEPT_PENDING;
 
+/// Maximum number of subscribers a node that routes holds for all its faces at once, those its
+/// clients declared and those its mesh neighbours sourced. The heap profile holds no bound unless
+/// a session's limits state one, as zenoh's router holds none; the fixed profile holds this many.
+/// A declaration that would add one more is refused and counted, and is not passed on.
+pub const ROUTER_MAX_SUBSCRIBERS: usize = generated::ROUTER_MAX_SUBSCRIBERS;
+
+/// Maximum number of queryables a node that routes holds for all its faces at once, held as
+/// [`ROUTER_MAX_SUBSCRIBERS`] is.
+pub const ROUTER_MAX_QUERYABLES: usize = generated::ROUTER_MAX_QUERYABLES;
+
+/// Maximum number of liveliness tokens a node that routes holds for all its faces at once, held
+/// as [`ROUTER_MAX_SUBSCRIBERS`] is.
+pub const ROUTER_MAX_TOKENS: usize = generated::ROUTER_MAX_TOKENS;
+
 /// How many receive buffers the links of a session whose engine lends them from its arena share
 /// at most: a link holds one only while it holds part of a batch or something it was asked to
 /// keep, and reads into a free one otherwise, as zenoh-pico reads every peer into its transport's
