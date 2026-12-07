@@ -6586,15 +6586,18 @@ pub struct BlockedOwner {
 }
 
 impl BlockedOwner {
-    /// Whether the mark holds an owner blocked.
-    #[cfg(test)]
+    /// Whether the mark holds an owner blocked: read only by the owners' tests of a listening
+    /// host, so built only with them.
+    #[cfg(all(
+        test,
+        wz_owners,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
     pub(crate) fn holds(&self) -> bool {
-        #[cfg(wz_owners)]
-        {
-            self._held.is_some()
-        }
-        #[cfg(not(wz_owners))]
-        false
+        self._held.is_some()
     }
 }
 
