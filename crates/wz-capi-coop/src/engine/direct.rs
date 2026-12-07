@@ -105,15 +105,9 @@ use wz_session_core::session_timers::RowTimers;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::session_timers::{SessionTimers, NEVER};
 
-#[cfg(any(
-    wz_leaders,
-    all(feature = "threads", any(feature = "listen", feature = "group"))
-))]
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 use wz_session_core::bounded::BoundedVec;
-#[cfg(any(
-    wz_leaders,
-    all(feature = "threads", any(feature = "listen", feature = "group"))
-))]
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 use wz_session_core::bounded::Static;
 
 #[cfg(wz_leaders)]
@@ -2818,12 +2812,176 @@ impl Drop for ReaderInside<'_> {
     }
 }
 
+/// A place for the claim of each row of the face table (`Claim`), reserved by the open as the
+/// buffer of the reader's waits is and held by the engine for its life. The claim of a face lies in
+/// that face's place from the claim to the give-back, reached only by the read that holds the
+/// face's read slot, which the claim itself holds: two reads that lead passes one after another
+/// claim different faces, so they write different places. A pass writes the claims it makes and
+/// no others, where a list with a row for every face of the table, made in the read's frame at
+/// each pass, was written whole and then copied whole into the give-back.
+#[cfg(wz_leaders)]
+pub(super) struct ClaimRoom<L, C, Abi> {
+    /// The first place, `rows` of them in a row.
+    places: NonNull<u8>,
+    /// How many places there are, the rows of the face table the open laid out.
+    rows: usize,
+    /// The places' layout, which their allocation is given back with.
+    layout: core::alloc::Layout,
+    _claims: PhantomData<fn() -> (L, C, Abi)>,
+}
+
+// SAFETY: a place is reached only by the thread that holds the read slot of its face, through the
+// claim that holds it (`Claims`), and is empty while no read holds a claim; the room itself is an
+// allocation of the engine's, written by nobody past the open.
+#[cfg(wz_leaders)]
+unsafe impl<L, C, Abi> Send for ClaimRoom<L, C, Abi> {}
+
+// SAFETY: as for `Send`: the threads that reach the room at once reach different places, each
+// under the read slot of its own face.
+#[cfg(wz_leaders)]
+unsafe impl<L, C, Abi> Sync for ClaimRoom<L, C, Abi> {}
+
+#[cfg(wz_leaders)]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> ClaimRoom<L, C, Abi> {
+    /// A place for the claim of each of `rows` rows, at most the build's
+    /// (`crate::arena::MAX_FACE_SETS`), taken of the allocator now; `None` where it refuses
+    /// them.
+    pub(super) fn reserved(rows: usize) -> Option<Self> {
+        let rows = rows.min(crate::arena::MAX_FACE_SETS);
+        let layout = core::alloc::Layout::array::<Claim<'_, L, C, Abi>>(rows).ok()?;
+        let places = if layout.size() == 0 {
+            NonNull::<Claim<'_, L, C, Abi>>::dangling().cast::<u8>()
+        } else {
+            // SAFETY: the layout is of a size other than zero.
+            NonNull::new(unsafe { alloc::alloc::alloc(layout) })?
+        };
+        Some(Self {
+            places,
+            rows,
+            layout,
+            _claims: PhantomData,
+        })
+    }
+
+    /// The bytes [`Self::reserved`] takes for `rows` rows, which an open that is refused them
+    /// names.
+    pub(super) fn bytes(rows: usize) -> usize {
+        core::mem::size_of::<Claim<'_, L, C, Abi>>()
+            .saturating_mul(rows.min(crate::arena::MAX_FACE_SETS))
+    }
+
+    /// The place of the claim of the row `at`, `None` past the rows the room holds.
+    fn place<'s>(&'s self, at: usize) -> Option<NonNull<Claim<'s, L, C, Abi>>> {
+        if at >= self.rows {
+            return None;
+        }
+        // SAFETY: `at` is one of the room's `rows` places, laid out as an array of claims.
+        Some(unsafe { self.places.cast::<Claim<'s, L, C, Abi>>().add(at) })
+    }
+}
+
+#[cfg(wz_leaders)]
+impl<L, C, Abi> Drop for ClaimRoom<L, C, Abi> {
+    // Every place is empty: a claim lives within the read that made it, which borrows the engine.
+    fn drop(&mut self) {
+        if self.layout.size() != 0 {
+            // SAFETY: the allocation `Self::reserved` took with this layout, given back once.
+            unsafe { alloc::alloc::dealloc(self.places.as_ptr(), self.layout) };
+        }
+    }
+}
+
 /// The faces a read that led a pass claimed for its turns (`CoopEngine::lead`), made in the
 /// reader's seat and given back once the read stood up and turned them (`CoopEngine::give_back`):
-/// each row of the face table once at most.
+/// each in its row's place of the engine's room (`ClaimRoom`), the rows it holds noted, each row
+/// once at most. Its claims are let go of, each face's read slot with it, as it is cleared or
+/// dropped.
 #[cfg(wz_leaders)]
-type Claims<'s, L, C, Abi> =
-    BoundedVec<Claim<'s, L, C, Abi>, { crate::arena::MAX_FACE_SETS }, Static>;
+struct Claims<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
+    room: &'s ClaimRoom<L, C, Abi>,
+    /// The rows whose places hold a claim of this read's.
+    rows: LentSet,
+    /// How many they are.
+    held: usize,
+}
+
+#[cfg(wz_leaders)]
+impl<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
+    Claims<'s, L, C, Abi>
+{
+    /// No claim, in `room`.
+    fn new(room: &'s ClaimRoom<L, C, Abi>) -> Self {
+        Self {
+            room,
+            rows: LentSet::new(),
+            held: 0,
+        }
+    }
+
+    /// Hold `claim` in its face's place; handed back where the room has no place for the face's
+    /// row or this read holds a claim of it already.
+    fn push(&mut self, claim: Claim<'s, L, C, Abi>) -> Result<(), Claim<'s, L, C, Abi>> {
+        let at = claim.face.at();
+        let Some(place) = self.room.place(at).filter(|_| !self.rows.holds(at)) else {
+            return Err(claim);
+        };
+        // SAFETY: the place is empty: a claim of the row holds the face's read slot, which this
+        // claim holds now, and this read holds none of it; no other thread reaches the place
+        // while the slot is held.
+        unsafe { place.as_ptr().write(claim) };
+        self.rows.lend(at);
+        self.held = self.held.saturating_add(1);
+        Ok(())
+    }
+
+    /// Whether it holds no claim.
+    fn is_empty(&self) -> bool {
+        self.held == 0
+    }
+
+    /// Its claims, in the order of their rows.
+    fn iter(&self) -> impl Iterator<Item = &Claim<'s, L, C, Abi>> + '_ {
+        let room = self.room;
+        self.rows.iter().filter_map(move |at| {
+            // SAFETY: the place of a row this read holds a claim of, written by `Self::push` and
+            // reached by this read alone until it is cleared.
+            room.place(at).map(|place| unsafe { &*place.as_ptr() })
+        })
+    }
+
+    /// Its claims, in the order of their rows, each to change.
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut Claim<'s, L, C, Abi>> + '_ {
+        let room = self.room;
+        self.rows.iter().filter_map(move |at| {
+            // SAFETY: as for `Self::iter`; each row is yielded once, so no two references reach
+            // one place.
+            room.place(at).map(|place| unsafe { &mut *place.as_ptr() })
+        })
+    }
+
+    /// Let go of every claim, each face's read slot with it, in the order of their rows.
+    fn clear(&mut self) {
+        let room = self.room;
+        for at in self.rows.iter() {
+            if let Some(place) = room.place(at) {
+                // SAFETY: the place holds this read's claim, dropped here once: its row is
+                // taken out of the read's rows below.
+                unsafe { place.as_ptr().drop_in_place() };
+            }
+        }
+        self.rows = LentSet::new();
+        self.held = 0;
+    }
+}
+
+#[cfg(wz_leaders)]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Drop
+    for Claims<'_, L, C, Abi>
+{
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
 
 /// A face a read claimed in the pass it led (`CoopEngine::lead`), its read slot held from the
 /// claim to the give-back.
@@ -5864,9 +6022,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The kept set is resumed by the read's first pass, as a pump resumes it once
         // (`Self::resume_kept`): a pass after it waits from the last pass's reading.
         let mut resumes = true;
+        // What each pass's wait finds ready, written in place by the pass and lent to its turns,
+        // and its claims, each in its face's place of the engine's room: made once for the read,
+        // each pass clearing them.
+        let mut ready = ReadyRun::new_static();
+        let mut claims = Claims::new(&self.claim_room);
         loop {
-            let mut ready = ReadyRun::new_static();
-            let mut claims = Claims::new_static();
             let led = {
                 let Some(mut seat) = self.sit_to_read(most_ms) else {
                     return self.read_nothing();
@@ -5888,7 +6049,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let (read, again) = match led {
                 ControlFlow::Continue((reading, led, again)) => {
                     let read = self.step_lent(&mut claims, reading.with(&ready));
-                    let back = self.give_back(claims, led);
+                    let back = self.give_back(&mut claims, led);
                     (read, again || back)
                 }
                 ControlFlow::Break(read) => (read, false),
@@ -6345,7 +6506,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         most_ms: u32,
         #[cfg(feature = "read-team")] run: Option<usize>,
     ) -> Result<(), SessionClosed> {
-        let mut claims = Claims::new_static();
+        let mut claims = Claims::new(&self.claim_room);
         let led = {
             let Some(mut seat) = self.sit_to_read(most_ms) else {
                 return self.read_nothing();
@@ -6362,7 +6523,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ControlFlow::Continue(()) => self.step_lent(&mut claims),
             ControlFlow::Break(read) => read,
         };
-        self.give_back(claims);
+        self.give_back(&mut claims);
         self.read_ends(None, read)
     }
 
@@ -6417,7 +6578,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
     #[inline(never)]
     fn step_lent(&self, claims: &mut Claims<'_, L, C, Abi>) -> Result<(), SessionClosed> {
-        let Some(claim) = claims.first_mut() else {
+        let Some(claim) = claims.iter_mut().next() else {
             return Ok(());
         };
         let face: &DirectFace<L, C, Abi> = claim.face;
@@ -6450,7 +6611,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_leaders)]
     fn give_back(
         &self,
-        claims: Claims<'_, L, C, Abi>,
+        claims: &mut Claims<'_, L, C, Abi>,
         #[cfg(any(feature = "listen", feature = "group"))] led: LedPass,
     ) -> bool {
         if claims.is_empty() {
@@ -6474,7 +6635,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of the face's own, input it holds, a write it owes), the earliest of their dues, and whether
     /// every turn left the kept set naming its face as it did.
     #[cfg(wz_leaders)]
-    fn returning(&self, claims: Claims<'_, L, C, Abi>) -> Returning {
+    fn returning(&self, claims: &mut Claims<'_, L, C, Abi>) -> Returning {
         let mut back = Returning {
             rows: LentSet::new(),
             brings: false,
@@ -6508,7 +6669,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 back.quiet &= claim.quiet;
             }
         }
+        // Each face's slot is let go of before its row is given back.
+        claims.clear();
         back
+    }
+
+    /// What a claim of the dial role's face does in the engine's room, for a test whose session
+    /// reads nothing meanwhile: whether it was claimed, whether it lies in its row's place of the
+    /// room, whether the face's read slot was held while it was, whether a clear let the slot go,
+    /// and whether a drop of the claims did; `None` where the slot was held as the test began.
+    #[cfg(all(
+        test,
+        wz_leaders,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(crate) fn claim_in_room(&self) -> Option<[bool; 5]> {
+        let face = self.direct.dial();
+        let at = face.at();
+        let claim = |held| Claim {
+            face,
+            held,
+            entry: None,
+            quiet: false,
+            #[cfg(wz_owners)]
+            was_ownable: false,
+        };
+        let mut claims = Claims::new(&self.claim_room);
+        let claimed = claims.push(claim(face.try_slot()?)).is_ok();
+        let in_room = claims.iter().map(core::ptr::from_ref).eq(self
+            .claim_room
+            .place(at)
+            .map(|place| place.as_ptr().cast_const()));
+        let held = face.try_slot().is_none();
+        claims.clear();
+        let cleared = face.try_slot().is_some();
+        let again = claims.push(claim(face.try_slot()?)).is_ok();
+        drop(claims);
+        let dropped = again && face.try_slot().is_some();
+        Some([claimed, in_room, held, cleared, dropped])
     }
 
     /// The rows of `back` given back by a read that sits in the seat, `own` what the seat holds:
@@ -6778,7 +6978,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut stepped = false;
         // Each face is turned under a claim of its own, its slot let go of before the next face's
         // is taken: a callback that blocks in one face's turn holds that face alone, and an owner
-        // not in a turn takes the others (`owners`).
+        // not in a turn takes the others (`owners`). The run of what the wait found and the claim
+        // are made once for the turn and cleared at each face.
+        let mut ready = ReadyRun::new_static();
+        let mut claims = Claims::new(&self.claim_room);
         for owned in mine.faces.iter_mut() {
             let Some(face) = self.direct.get(owned.at) else {
                 continue;
@@ -6812,9 +7015,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 now_us = due.clock.now_us();
             }
             stepped = true;
-            let mut ready = ReadyRun::new_static();
+            ready.clear();
             let every = came && ready.push(owned.on).is_err();
-            let mut claims = Claims::new_static();
             let claim = Claim {
                 face,
                 held,
@@ -6849,7 +7051,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             // The slot is let go of before a row goes back, so the seat finds it free.
-            drop(claims);
+            claims.clear();
             if read.is_err() {
                 return super::owners::Pass {
                     gone,
@@ -12787,6 +12989,37 @@ fn router_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         .router
         .as_mut()
         .expect("the session's policy rejoins its links' fragments in Routers")
+}
+
+#[cfg(all(
+    test,
+    feature = "std",
+    wz_leaders,
+    any(feature = "listen", feature = "group")
+))]
+mod claim_room {
+    use super::{Claim, Claims, LentSet};
+
+    type Links = crate::tests::HostLinks;
+    type Clock = wz_runtime_posix::host::Clock;
+    type Abi = wz_capi_port::PortCallbacks;
+
+    /// A read's claims are the rows it holds and its reach of the engine's room, so its frame
+    /// holds no claim and a pass writes only the claims it makes. CONTROL: a claim is larger than
+    /// a word. Turned red by claims held in the read's own value, a row for each face of the
+    /// table, which a pass wrote whole and copied whole into its give-back (48 KB with the zenoh-c
+    /// preset's thousand faces).
+    #[test]
+    fn a_reads_claims_hold_no_claim_in_its_frame() {
+        let claim = core::mem::size_of::<Claim<'static, Links, Clock, Abi>>();
+        let claims = core::mem::size_of::<Claims<'static, Links, Clock, Abi>>();
+        let word = core::mem::size_of::<usize>();
+        assert!(claim > word, "CONTROL: a claim takes {claim} B");
+        assert!(
+            claims <= core::mem::size_of::<LentSet>() + 2 * word,
+            "a read's claims take {claims} B in its frame, a claim {claim} B"
+        );
+    }
 }
 
 #[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
