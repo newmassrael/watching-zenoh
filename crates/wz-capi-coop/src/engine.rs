@@ -20832,6 +20832,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         order: wz_capi_port::EntityOrder<Abi>,
     ) -> Result<Declared<EntityRow>, DeclareRefusal> {
         use wz_capi_port::EntityOrder as Order;
+        // A liveliness subscriber's `history`: whether it is handed the tokens the session knows
+        // first, once its row stands (`Self::liveliness_subscriber_declared`).
+        #[cfg(feature = "liveliness")]
+        let mut subscribed = None;
         let retract = match order {
             Order::Subscriber { .. } => RetractAs::Named,
             #[cfg(feature = "queryable")]
@@ -20842,10 +20846,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // key.
             #[cfg(feature = "liveliness")]
             Order::Token => RetractAs::AsAnnounced,
+            // Its Interest names no key when it ends: its id alone does.
             #[cfg(feature = "liveliness")]
             Order::LivelinessSubscriber { history, .. } => {
-                return self
-                    .declare_liveliness_subscriber(keyexpr, wire, naming, history, links, order);
+                subscribed = Some(history);
+                RetractAs::ById
             }
             // A kind this build keeps no row of, which another crate of the build turned on in the
             // port: what the order handed goes with the refusal, nothing declared. Without that
@@ -20862,38 +20867,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )?
             .declared;
         #[cfg(feature = "liveliness")]
-        if matches!(retract, RetractAs::AsAnnounced) {
-            return Ok(Declared {
-                id: declared.id,
-                key: KeyView::ABSENT,
-            });
+        match (retract, subscribed) {
+            (RetractAs::AsAnnounced, _) => {
+                return Ok(Declared {
+                    id: declared.id,
+                    key: KeyView::ABSENT,
+                })
+            }
+            (_, Some(history)) => return self.liveliness_subscriber_declared(declared, history),
+            _ => {}
         }
         Ok(declared)
     }
 
-    /// Declare a liveliness subscriber on `keyexpr`, named as `naming` says, asking for the tokens
-    /// on the links of `links`: the port's declaration of the kind ([`Self::declare_on`]), which
-    /// hands it the tokens the session knows first with `history`, as `order` states.
+    /// A liveliness subscriber the port's declaration of the kind made (`declared`,
+    /// [`Self::declare_on`]), handed the tokens the session knows first with `history`, and lent
+    /// its key while it stands.
     #[cfg(feature = "liveliness")]
-    fn declare_liveliness_subscriber<'k>(
+    fn liveliness_subscriber_declared(
         &self,
-        keyexpr: &'k str,
-        wire: WireKey,
-        naming: Naming<'k>,
+        declared: Declared<EntityRow>,
         history: bool,
-        links: LinkRestriction,
-        order: wz_capi_port::EntityOrder<Abi>,
     ) -> Result<Declared<EntityRow>, DeclareRefusal> {
-        // Its Interest names no key when it ends: its id alone does.
-        let declared = self
-            .declare_row(
-                keyexpr,
-                naming,
-                RetractAs::ById,
-                links,
-                Some(RowOrder::Entity { wire, order }),
-            )?
-            .declared;
         let gone = DeclareRefusal::Entity(Declined::Closed);
         // The row is a liveliness subscriber's, named by its handle's bits.
         let handle: LivelinessSubscriberHandle = row_of(row_id_of(declared.id)).ok_or(gone)?;
