@@ -14,8 +14,7 @@ use std::time::{Duration, Instant};
 
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_platform::tls_material::CapiTlsConfig;
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_posix::host;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
@@ -26,11 +25,11 @@ use crate::tls::HostTls;
 use crate::{ComposedLinks, CoopConfig, CoopEngine, EngineHold};
 
 /// The host's links with their `tls/` links over the secure channel of the build.
-type Links = <<wz_runtime_posix::links::PosixLinks<crate::LinkCount> as ComposedLinks>::WithTls<
-    HostTls<PosixTcpDial, PosixClock>,
+type Links = <<wz_runtime_posix::host::Links<crate::LinkCount> as ComposedLinks>::WithTls<
+    HostTls<host::TcpDial, host::Clock>,
 > as ComposedLinks>::Closed;
 
-type Engine = CoopEngine<Links, PosixClock>;
+type Engine = CoopEngine<Links, host::Clock>;
 
 /// How long a wait for an event of the sessions may take before the test calls the run stalled: a
 /// guard against a hang, never a verdict.
@@ -43,15 +42,14 @@ const BOUND_MS: u32 = 2_000;
 /// TLS of `material`.
 fn open_on(config: CoopConfig, material: &CapiTlsConfig) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
-    let tls = HostTls::from_config(PosixTcpDial::DEFAULT, material, 10_000, &PosixClock)
+    let tls = HostTls::from_config(host::TcpDial::DEFAULT, material, 10_000, &host::Clock)
         .unwrap_or_else(|_| panic!("the config's TLS"));
-    let links =
-        wz_runtime_posix::links::PosixLinks::new(Ipv4Addr::LOCALHOST, PosixTcpDial::DEFAULT)
-            .counted_by::<crate::LinkCount>()
-            .with_tls(tls)
-            .closed()
-            .waited_by_owner();
-    Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
+    let links = wz_runtime_posix::host::Links::new(Ipv4Addr::LOCALHOST, host::TcpDial::DEFAULT)
+        .counted_by::<crate::LinkCount>()
+        .with_tls(tls)
+        .closed()
+        .waited_by_owner();
+    Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
         .expect("the session opens")
 }
 

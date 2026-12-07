@@ -52,18 +52,6 @@ use crate::os;
 use crate::platform::z_clock_t;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 
-/// pico `_Z_ERR_SYSTEM_GENERIC` (`utils/result.h:84`) — what
-/// `_Z_CHECK_SYS_ERR` returns for any non-zero `pthread_*` result. Reproduced
-/// exactly rather than collapsed onto [`crate::result::Z_ERR_GENERIC`]: a
-/// caller distinguishing "the system refused" from "zenoh refused" reads this
-/// code, and pico's own value is the only one that answers correctly.
-pub const Z_ERR_SYSTEM_GENERIC: ZResult = -80;
-
-/// pico `Z_ETIMEDOUT` (`utils/result.h:96`) — the ONE non-generic outcome
-/// `z_condvar_wait_until` reports, and the reason it exists as a distinct
-/// export from `z_condvar_wait`.
-pub const Z_ETIMEDOUT: ZResult = -71;
-
 // ---------------------------------------------------------------------------
 // Mutex
 // ---------------------------------------------------------------------------
@@ -274,8 +262,8 @@ pub unsafe extern "C" fn z_condvar_wait(
 
 /// Wait until an ABSOLUTE monotonic deadline (pico `z_condvar_wait_until`).
 ///
-/// A timeout is [`Z_ETIMEDOUT`] and NOT the generic system error, because that
-/// distinction is the whole point of the call: pico special-cases the timeout
+/// A timeout is [`Z_ETIMEDOUT`](crate::result::Z_ETIMEDOUT) and NOT the generic system error,
+/// because that distinction is the whole point of the call: pico special-cases the timeout
 /// ahead of its generic system-error check (`system.c:199-203` on a Unix,
 /// `system.c:223-229` on Windows), and a caller that cannot tell "deadline
 /// reached" from "the system refused" has no way to decide whether to retry.
@@ -488,6 +476,7 @@ pub unsafe extern "C" fn z_internal_condvar_null(cv: *mut z_owned_condvar_t) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::result::Z_ETIMEDOUT;
 
     // The ABI claim this module rests on, that the owned structs a C program
     // stack-allocates through pico's header are the sizes of the host's own objects,

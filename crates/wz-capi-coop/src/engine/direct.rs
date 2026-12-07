@@ -3510,6 +3510,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Sen
     }
 }
 
+/// Whether the dial role's life settled with no link of its own
+/// (`UnicastLink::open_settled`): past its open's first walk, where the session goes on without
+/// it, or standing by because another face holds its node, which a link the open's port took from
+/// that node makes so before the dial's handshake ends. What an open that listens returns at,
+/// whether the open's own look or a read's came to it; a link up is returned at once it stands
+/// (`CoopEngine::carry_look`).
+#[cfg(feature = "listen")]
+fn settled_without_link(life: &wz_session_core::link_life::UnicastLink) -> bool {
+    life.open_settled() && life.phase() != LinkPhase::Up
+}
+
 /// What each step of the pump of the row `read` reads is handed: `None` while no pump is written.
 #[inline(always)]
 fn records_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
@@ -4616,8 +4627,8 @@ pub(super) type DirectRows<L, C, Abi> = PumpRows<FaceSlots<L, C, Abi>>;
 fn print_the_fields_of_a_face_row() {
     use core::mem::{offset_of, size_of};
     type Row = DirectFace<
-        crate::tests::PosixLinks,
-        wz_runtime_posix::PosixClock,
+        crate::tests::HostLinks,
+        wz_runtime_posix::host::Clock,
         wz_capi_port::PortCallbacks,
     >;
     let mut fields = std::vec![
@@ -5621,6 +5632,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .then_some(now_us);
             self.after_look(face, looked, between)
                 .map_err(|why| dial_refusal(why, partial))?;
+            // A walk the open's own look ended, every endpoint refused at its dial, is looked at
+            // again by no read: the face is due no more and has no link to bring input.
+            #[cfg(feature = "listen")]
+            if session
+                .faces
+                .get(face.at())
+                .is_some_and(|place| settled_without_link(&place.row.life))
+            {
+                self.dial_opened.store(true, Ordering::Release);
+            }
             // A placing the open's look owed is made by the read's next look, at once.
             #[cfg(feature = "threads")]
             if face.places_first.load(Ordering::Relaxed) {
@@ -9183,17 +9204,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "router")]
             up: core::cell::Cell::new(Self::link_up(core, face)),
         };
-        // Whether the dial role's life settled with no link of its own
-        // (`UnicastLink::open_settled`): past its open's first walk, where the session goes on
-        // without it, or standing by because another face holds its node, which a link the open's
-        // port took from that node makes so before the dial's handshake ends. What an open that
-        // listens returns at; a link up is returned at once it stands (`Self::carry_look`).
         #[cfg(feature = "listen")]
         let settled = dials
-            && core.session.faces.get(face.at()).is_some_and(|place| {
-                let life = &place.row.life;
-                life.open_settled() && life.phase() != LinkPhase::Up
-            });
+            && core
+                .session
+                .faces
+                .get(face.at())
+                .is_some_and(|place| settled_without_link(&place.row.life));
         // A placing this look owed is made by the next, at once, after the life's own time the look
         // armed (`Self::owe_placing`).
         #[cfg(feature = "threads")]
@@ -12808,9 +12825,9 @@ mod parts_size_tests {
     /// past the bound (a wire, an actions hold or a link cell that grew).
     #[test]
     fn a_links_parts_stay_within_their_bound() {
-        type Links = <crate::tests::PosixLinks as crate::ComposedLinks>::Closed;
+        type Links = <crate::tests::HostLinks as crate::ComposedLinks>::Closed;
         let bytes = core::mem::size_of::<
-            super::DirectParts<Links, wz_runtime_posix::PosixClock, wz_capi_port::PortCallbacks>,
+            super::DirectParts<Links, wz_runtime_posix::host::Clock, wz_capi_port::PortCallbacks>,
         >();
         std::println!("a link's parts, closed host links: {bytes} B");
         assert!(
@@ -12827,8 +12844,8 @@ mod parts_size_tests {
     #[cfg(feature = "group")]
     #[test]
     fn a_group_rows_send_part_is_a_handle_on_its_transmit_state() {
-        type Links = <crate::tests::PosixLinks as crate::ComposedLinks>::Closed;
-        type Clock = wz_runtime_posix::PosixClock;
+        type Links = <crate::tests::HostLinks as crate::ComposedLinks>::Closed;
+        type Clock = wz_runtime_posix::host::Clock;
         type Sink = super::super::SinkOf<Links>;
         type Group = super::super::GroupOf<Links>;
         let handle = core::mem::size_of::<super::super::group::GroupTx<Sink, Clock, Group>>();
@@ -12849,8 +12866,8 @@ mod parts_size_tests {
     #[cfg(feature = "group")]
     #[test]
     fn a_rows_read_column_holds_a_link_or_a_group_in_one_place() {
-        type Links = <crate::tests::PosixLinks as crate::ComposedLinks>::Closed;
-        type Clock = wz_runtime_posix::PosixClock;
+        type Links = <crate::tests::HostLinks as crate::ComposedLinks>::Closed;
+        type Clock = wz_runtime_posix::host::Clock;
         type Sink = super::super::SinkOf<Links>;
         type Group = super::super::GroupOf<Links>;
         let column =
@@ -12886,8 +12903,8 @@ mod hold_tests {
     /// an answer that does not read the held wire.
     #[test]
     fn a_hold_of_the_dial_place_that_holds_no_wire_lends_no_link() {
-        type Sink = crate::engine::SinkOf<crate::tests::PosixLinks>;
-        let hold = super::FaceTx::<wz_runtime_posix::PosixClock, Sink> { wire: None };
+        type Sink = crate::engine::SinkOf<crate::tests::HostLinks>;
+        let hold = super::FaceTx::<wz_runtime_posix::host::Clock, Sink> { wire: None };
         assert!(hold.lends_no_link(), "a place with no wire lends no link");
     }
 }

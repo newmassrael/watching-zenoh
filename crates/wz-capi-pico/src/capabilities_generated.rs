@@ -120,6 +120,7 @@ capabilities! {
     114 "log-sink"
     115 "locality-options-sub"
     116 "locality-options-query"
+    117 "config-e2e"
 }
 
 retired_capabilities! {

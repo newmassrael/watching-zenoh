@@ -2443,6 +2443,22 @@ implies = ["config-policy"]
 help = "zext_config_apply_document and, on a host, zext_config_apply_file: a pico config is handed the zenoh JSON5 document the zenoh-c ABI reads, as text or as a file; its mode, endpoints, scouting and timestamping go to pico's config keys and its zext member states the session's profile and policies (wz-own)."
 
 [[capability]]
+id = "config-e2e"
+kconfig = "WZ_CAP_CONFIG_E2E"
+# Off by default: zenoh-pico's config states no protection. A pico config's document states the
+# deployment's message catalog and the node the program runs as (zext/e2e), and every session the
+# config opens protects its puts on the node's protected messages and judges what it receives on
+# them, with the sender and the judge the e2e doors make from the same catalog, so it implies
+# config-document, message-catalog, e2e-sender and e2e-receiver. Without it a document that
+# states zext/e2e is refused by name.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["config-document", "message-catalog", "e2e-sender", "e2e-receiver"]
+help = "zext/e2e of a pico config's document: the message catalog and the node, from which each session the config opens protects its puts on the node's protected messages and judges its receptions on them, the verdict read with zext_sample_get_e2e_verdict (wz-own)."
+
+[[capability]]
 id = "device-requires"
 kconfig = "WZ_CAP_DEVICE_REQUIRES"
 default = "off"
@@ -5515,16 +5531,21 @@ read = "snapshot"
 # whole, so a peer reads the same frames, sent earlier.
 wire = "none"
 help = '''
-How many outbound slots, each of the batch a session advertises, the links of a
-session share when its engine lends their buffers from the session's memory at
-open. A link holds one from the moment it encodes a frame until the frame is
-written; a frame the stream took in part keeps it until the link's later steps
-have written the rest. A batch frame left open for later messages keeps one only
-while the pool keeps another free, and is sent with the messages it holds
-otherwise. A link that finds every slot held is congested, as one whose stream
-takes nothing is: a droppable message is dropped. A pool as large as the links a
-session may hold keeps every link's slot its own, and is held to them. At least
-1; a session may lower it and never raise it.
+How many spare outbound slots, each of the batch a session advertises, the links
+of a session share beyond the place each link holds of its own, when its engine
+lends their buffers from the session's memory at open: the pool is the links and
+the fewer of this and the links, as a spare slot no link can borrow is memory
+nothing uses. A link claims its place as it opens, and a session with no place
+left refuses the link. A link borrows a spare slot from the moment it encodes a
+frame until the frame is written; the rest of a frame the stream took in part
+moves into the link's place and the spare slot is given back, and the link
+borrows none until its later steps have written the rest, so a peer that reads
+slowly holds no slot the other links send from. A batch frame left open for
+later messages keeps one only while the pool keeps another free, and is sent
+with the messages it holds otherwise. A link that finds every spare slot held,
+or still owes the rest of a frame, is congested, as one whose stream takes
+nothing is: a droppable message is dropped. At least 1; a session may lower it
+and never raise it.
 '''
 
 [limit.upstream]
@@ -5533,7 +5554,7 @@ reason = "No key of upstream's configuration states it: a zenoh transport builds
 
 [limit.pico_preset]
 value = 2
-reason = "zenoh-pico encodes every message of a unicast transport into the transport's one write buffer and writes it to its peers before it takes the next (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._wbuf = _z_wbuf_make(wbuf_size, false);`, `vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`): one slot written into and one held by a frame a stream took in part."
+reason = "zenoh-pico encodes every message of a unicast transport into the transport's one write buffer and writes it to its peers before it takes the next (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._wbuf = _z_wbuf_make(wbuf_size, false);`, `vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`): one slot written into, and one a batch frame left open for later messages keeps, which a link keeps only while another is free, so the one written into is never waited on. The rest of a frame a stream took in part waits in its link's own place, which this count leaves out."
 
 [[limit]]
 id = "REASSEMBLY_CHAINS"

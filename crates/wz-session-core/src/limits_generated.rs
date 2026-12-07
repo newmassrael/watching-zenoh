@@ -884,9 +884,11 @@ const _: LimitDomain = RxPoolBuffers::DOMAIN;
 /// How `RX_POOL_BUFFERS` is held: in no byte when its domain is one value.
 pub type RxPoolBuffersHeld = Limited<RxPoolBuffers, { RxPoolBuffers::HELD }>;
 
-/// `TX_POOL_SLOTS`: How many outbound slots, each of the batch a session advertises, the
-/// links of a session share when its engine lends their buffers from the session's memory
-/// at open.
+/// `TX_POOL_SLOTS`: How many spare outbound slots, each of the batch a session advertises,
+/// the links of a session share beyond the place each link holds of its own, when its
+/// engine lends their buffers from the session's memory at open: the pool is the links and
+/// the fewer of this and the links, as a spare slot no link can borrow is memory nothing
+/// uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TxPoolSlots;
 
