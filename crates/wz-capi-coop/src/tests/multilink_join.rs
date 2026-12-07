@@ -923,6 +923,11 @@ fn a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks() {
         sim.turns_to_rest();
         hold(&listener, &client, (1, 1));
         put_until_heard(&sim, &client, "lab/rig", &heard, b"declared");
+        let port: SocketAddr = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("the listener's address");
+        sim.tap_streams_at(port);
         let plain = client.publish_on_wire_all("lab/rig", &WireKey::literal(), b"plain", &remote());
         assert!(plain.is_ok(), "CONTROL: a plain publish: {plain:?}");
         sim.turns_until("the plain publish to be heard", || {
@@ -955,6 +960,13 @@ fn a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks() {
         }
         sim.turns_to_rest();
         hold(&listener, &client, (1, 1));
+        let towards = sim.tapped().towards;
+        let crossed = |payload: &[u8]| {
+            towards
+                .windows(payload.len())
+                .filter(|window| *window == payload)
+                .count()
+        };
         let times = |payload: &[u8]| {
             heard
                 .lock()
@@ -963,15 +975,16 @@ fn a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks() {
                 .filter(|(_, got)| got.as_slice() == payload)
                 .count()
         };
+        let payloads = [
+            b"plain".as_slice(),
+            b"all-or-none".as_slice(),
+            b"retried".as_slice(),
+        ];
         assert_eq!(
-            [
-                b"plain".as_slice(),
-                b"all-or-none".as_slice(),
-                b"retried".as_slice(),
-            ]
-            .map(times),
-            [1, 1, 1],
-            "the peer heard each publish once, the plain one (the CONTROL) and each stated one"
+            (payloads.map(crossed), payloads.map(times)),
+            ([1, 1, 1], [1, 1, 1]),
+            "each publish crossed to the peer on one link of the two once and was heard once, \
+             the plain one (the CONTROL) and each stated one"
         );
     });
 }
