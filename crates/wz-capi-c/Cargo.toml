@@ -492,7 +492,8 @@ shared-key-ids = [
 # liveliness capabilities, whose doors it extends.
 # The cooperative engine carries out a stated set of links (`link-sets`), a retry
 # (`admission-retry`), a target node of a publish (`publish-target`) and of a get
-# (`get-to-peer`); the all-or-none form it refuses by name until it carries it.
+# (`get-to-peer`), and the all-or-none form (`atomic-tx`) on a session that listens; a build of
+# it that does not listen refuses a retry and that form by name.
 switch-doors = [
     "query",
     "queryable",
@@ -503,6 +504,7 @@ switch-doors = [
     "wz-capi-coop?/admission-retry",
     "wz-capi-coop?/publish-target",
     "wz-capi-coop?/get-to-peer",
+    "wz-capi-coop?/atomic-tx",
 ]
 # The `quic/` link, over the same certificate material as `tls/`. On either engine: the tokio
 # one's runtime link, and on the cooperative one (`os-host`) the host's QUIC connections over its
