@@ -15,7 +15,9 @@ use core::ffi::{c_char, c_void};
 
 use wz_app_frame::e2e_frame::Values;
 use wz_app_frame::e2e_profile::Profile;
-use wz_app_frame::e2e_stream_sender::{describe, Rollover, SenderOptions, StreamSender};
+use wz_app_frame::e2e_stream_sender::{
+    describe, CellValues, Rollover, SenderOptions, StreamSender,
+};
 
 use crate::abi::z_owned_string_t;
 use crate::e2e::{
@@ -106,6 +108,86 @@ impl Default for zext_e2e_sender_options_t {
 // refusing rollover, no cache), which the door refuses or reads as it reads a program's.
 unsafe impl crate::sized_in::SizedIn for zext_e2e_sender_options_t {
     const BASE: usize = core::mem::size_of::<Self>();
+}
+
+/// The parts of the profile's message cell one frame states for itself, read from a struct the
+/// program sized (`crate::sized_in`): each value is taken when its `states_*` flag is set, and the
+/// value the sender was made with is kept when it is not.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_e2e_cell_t {
+    /// The bytes of the struct the program was compiled with (`crate::sized_in`).
+    pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
+    /// on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The value of the cell's kind part.
+    pub kind: u64,
+    /// The value of the cell's result part.
+    pub result: u64,
+    /// The value of the cell's sender identity part.
+    pub sender: u64,
+    /// Whether the frame states `kind`.
+    pub states_kind: bool,
+    /// Whether the frame states `result`.
+    pub states_result: bool,
+    /// Whether the frame states `sender`.
+    pub states_sender: bool,
+    /// Zero.
+    pub reserved: [u8; 5],
+}
+
+// The C header's layout, with no padding, on every target.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_e2e_cell_t, kind) == 8);
+    assert!(offset_of!(zext_e2e_cell_t, result) == 16);
+    assert!(offset_of!(zext_e2e_cell_t, sender) == 24);
+    assert!(offset_of!(zext_e2e_cell_t, states_kind) == 32);
+    assert!(offset_of!(zext_e2e_cell_t, states_result) == 33);
+    assert!(offset_of!(zext_e2e_cell_t, states_sender) == 34);
+    assert!(offset_of!(zext_e2e_cell_t, reserved) == 35);
+    assert!(size_of::<zext_e2e_cell_t>() == 40);
+};
+
+impl Default for zext_e2e_cell_t {
+    /// A cell that states no part, in a struct of this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            kind: 0,
+            result: 0,
+            sender: 0,
+            states_kind: false,
+            states_result: false,
+            states_sender: false,
+            reserved: [0; 5],
+        }
+    }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct: a cell that
+// states no part.
+unsafe impl crate::sized_in::SizedIn for zext_e2e_cell_t {
+    const BASE: usize = core::mem::size_of::<Self>();
+}
+
+/// The cell values a program's struct states; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set.
+fn cell_values(cell: &zext_e2e_cell_t) -> Result<CellValues, ZResult> {
+    if cell
+        .reserved_size
+        .iter()
+        .chain(&cell.reserved)
+        .any(|byte| *byte != 0)
+    {
+        return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
+    Ok(CellValues {
+        kind: cell.states_kind.then_some(cell.kind),
+        result: cell.states_result.then_some(cell.result),
+        sender: cell.states_sender.then_some(cell.sender),
+    })
 }
 
 /// The handle word of a loaned sender.
@@ -287,7 +369,8 @@ pub unsafe extern "C" fn zext_e2e_sender_get_frame_size(
 /// Returns `Z_OK`; `Z_ERR_OVERFLOW` when `capacity` is less than the frame
 /// (`zext_e2e_sender_get_frame_size`); `Z_EINVAL` when the frame is refused (a stream the sender does
 /// not have, a stream that sent its largest value and does not wrap, a payload longer than the
-/// length field describes), `refusal` saying why; `Z_ERR_NULL` for a null sender, `out` or
+/// length field describes, a payload shorter than the bytes the profile places before the header,
+/// a frame outside the profile's `frame` size bounds), `refusal` saying why; `Z_ERR_NULL` for a null sender, `out` or
 /// `written`, the gravestone, or a null payload with a length. A call that does not return `Z_OK`
 /// writes nothing to `out` and consumes no counter value.
 ///
@@ -309,36 +392,109 @@ pub unsafe extern "C" fn zext_e2e_sender_protect(
     refusal: *mut z_owned_string_t,
 ) -> ZResult {
     guarded(|| {
-        clear_refusal(refusal);
-        if !written.is_null() {
-            *written = 0;
-        }
-        let Some(sender) = behind::<StreamSender>(word(this_)) else {
-            return Z_ERR_NULL;
-        };
-        if out.is_null() || written.is_null() || (payload.is_null() && len != 0) {
-            return Z_ERR_NULL;
-        }
-        let mut sender = locked(sender);
-        if capacity < sender.frame_bytes(len) {
-            return Z_ERR_OVERFLOW;
-        }
-        // The frame is written into the caller's buffer where it lies, and nothing is allocated.
-        let frame = core::slice::from_raw_parts_mut(out, capacity);
-        match sender.protect_into(stream, bytes_arg(payload, len), frame) {
-            Ok(frame) => {
-                *written = frame.len;
-                if !counter.is_null() {
-                    *counter = frame.counter;
-                }
-                Z_OK
-            }
-            Err(why) => {
-                write_refusal(refusal, &why.to_string());
-                Z_EINVAL
-            }
-        }
+        protect_door(
+            this_, stream, None, payload, len, out, capacity, written, counter, refusal,
+        )
     })
+}
+
+/// [`zext_e2e_sender_protect`] of a frame that states the parts of the profile's message cell
+/// `cell` gives, in place of the values the sender was made with, on the stream's one counter:
+/// the frame takes the stream's next value whichever cell it carries.
+///
+/// Returns what `zext_e2e_sender_protect` returns, and also `Z_ERR_NULL` for a null `cell`;
+/// `Z_EINVAL` for a `struct_size` of `cell` short of its struct, and for a cell part the frame
+/// cannot state (a part the profile's cell does not name, a part derived from the node's address, a
+/// value that does not fit its part), `refusal` saying why; `ZEXT_ERR_UNSUPPORTED` for a reserved
+/// byte of `cell` set. A call that does not return `Z_OK` writes nothing to `out` and consumes no
+/// counter value.
+///
+/// # Safety
+/// As [`zext_e2e_sender_protect`]; `cell` is null or a struct of `struct_size` readable bytes.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn zext_e2e_sender_protect_cell(
+    this_: *const zext_loaned_e2e_sender_t,
+    stream: usize,
+    cell: *const zext_e2e_cell_t,
+    payload: *const u8,
+    len: usize,
+    out: *mut u8,
+    capacity: usize,
+    written: *mut usize,
+    counter: *mut u64,
+    refusal: *mut z_owned_string_t,
+) -> ZResult {
+    guarded(|| {
+        protect_door(
+            this_,
+            stream,
+            Some(cell),
+            payload,
+            len,
+            out,
+            capacity,
+            written,
+            counter,
+            refusal,
+        )
+    })
+}
+
+/// The one body of the two protecting doors: `cell` is `None` for the door that states no cell,
+/// and the program's pointer for the one that does.
+///
+/// # Safety
+/// As [`zext_e2e_sender_protect_cell`].
+#[allow(clippy::too_many_arguments)]
+unsafe fn protect_door(
+    this_: *const zext_loaned_e2e_sender_t,
+    stream: usize,
+    cell: Option<*const zext_e2e_cell_t>,
+    payload: *const u8,
+    len: usize,
+    out: *mut u8,
+    capacity: usize,
+    written: *mut usize,
+    counter: *mut u64,
+    refusal: *mut z_owned_string_t,
+) -> ZResult {
+    clear_refusal(refusal);
+    if !written.is_null() {
+        *written = 0;
+    }
+    let Some(sender) = behind::<StreamSender>(word(this_)) else {
+        return Z_ERR_NULL;
+    };
+    if out.is_null() || written.is_null() || (payload.is_null() && len != 0) {
+        return Z_ERR_NULL;
+    }
+    let cell = match cell {
+        None => CellValues::default(),
+        Some(at) => match crate::sized_in::read_in(at).and_then(|c| cell_values(&c)) {
+            Ok(values) => values,
+            Err(code) => return code,
+        },
+    };
+    let mut sender = locked(sender);
+    if capacity < sender.frame_bytes(len) {
+        return Z_ERR_OVERFLOW;
+    }
+    // The frame is written into the caller's buffer where it lies, and nothing is allocated.
+    let frame = core::slice::from_raw_parts_mut(out, capacity);
+    match sender.protect_cell_into(stream, &cell, bytes_arg(payload, len), frame) {
+        Ok(frame) => {
+            *written = frame.len;
+            if !counter.is_null() {
+                *counter = frame.counter;
+            }
+            Z_OK
+        }
+        Err(why) => {
+            write_refusal(refusal, &why.to_string());
+            Z_EINVAL
+        }
+    }
 }
 
 /// The counter the stream's next frame carries. Returns `false`, and writes nothing, when the
@@ -490,6 +646,49 @@ mod sized_tests {
             // SAFETY: as above; the door every sender's options are read by.
             unsafe { sender_options(at) }.map_or_else(|code| code, |_| Z_OK)
         });
+    }
+
+    /// A frame's cell is read as the options are: no further than its size, a reserved byte set
+    /// refused, a flag that is clear stating nothing. Turned red by a door that reads the cell
+    /// whole, leaves a reserved byte unread, or takes a value whose flag is clear.
+    #[test]
+    fn a_cell_is_read_no_further_than_its_size_and_only_where_it_states_a_part() {
+        crate::sized_in::the_size_rule_holds(&zext_e2e_cell_t::default(), Z_OK, |at| {
+            // SAFETY: the rule's buffers hold their `struct_size` bytes.
+            unsafe { crate::sized_in::read_in(at) }
+                .and_then(|cell| cell_values(&cell))
+                .map_or_else(|code| code, |_| Z_OK)
+        });
+        let defaults = zext_e2e_cell_t::default();
+        for at in 0..defaults.reserved_size.len() + defaults.reserved.len() {
+            let mut set = defaults;
+            if let Some(byte) = set.reserved_size.get_mut(at) {
+                *byte = 1;
+            } else {
+                set.reserved[at - defaults.reserved_size.len()] = 1;
+            }
+            assert_eq!(
+                cell_values(&set),
+                Err(crate::result::ZEXT_ERR_UNSUPPORTED),
+                "byte {at}"
+            );
+        }
+        let cell = zext_e2e_cell_t {
+            kind: 3,
+            result: 9,
+            sender: 0x77,
+            states_kind: true,
+            states_sender: true,
+            ..defaults
+        };
+        assert_eq!(
+            cell_values(&cell),
+            Ok(CellValues {
+                kind: Some(3),
+                result: None,
+                sender: Some(0x77),
+            })
+        );
     }
 
     /// Every reserved byte this target has is refused set, and the defaults are taken. Turned red

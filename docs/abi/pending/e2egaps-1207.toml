@@ -1,0 +1,17 @@
+summary = '''
+The end-to-end protection doors took what a profile with a counter and a CRC header needs beyond
+what they had, each off unless a program asks for it: `zext_e2e_sender_protect_cell` and its
+`zext_e2e_cell_t`, a frame that states the kind, the result and the sender identity of the
+profile's message cell for itself and takes the stream's one counter, so a node that answers
+several peers keeps one counter for all its answers; `zext_e2e_receiver_preset_counter`, the
+counter a stream holds as accepted before its first frame, so that frame is judged as a step from
+it, as a profile's `counter.baseline` does for every stream; `zext_e2e_receiver_judge_no_data` and
+`ZEXT_E2E_NO_NEW_DATA`, the verdict on a cycle with no frame, which moves nothing;
+`ZEXT_E2E_FAILED_FIELD`, the integrity bit of a header field or part a profile's `judge.expect`
+lists that is not the receiver's expected value; `ZEXT_E2E_FAILED_SIZE`, the integrity bit of a
+frame outside a profile's `frame` size bounds, which a sender refuses to build. A profile's
+`frame.header_offset` places the header after the payload's first bytes, which the doors build
+and judge with no new symbol: a verdict's payload is then the bytes after the header. No door or
+type a program built against the revision before calls changes.
+'''
+change = "addition"

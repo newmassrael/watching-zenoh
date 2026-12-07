@@ -164,11 +164,12 @@ pub enum Outcome {
         /// Why, as a sentence.
         why: &'static str,
     },
-    /// The payload is shorter than the profile's header: there is no frame.
+    /// The payload ends before the profile's header does: there is no frame.
     TooShort {
         /// How many bytes the payload has.
         payload_bytes: usize,
-        /// How many bytes the header needs.
+        /// How many bytes the header needs: the header's own, and the bytes of
+        /// body the profile places before it.
         header_bytes: usize,
     },
     /// The frame was read and judged as far as its slot allowed.
@@ -345,7 +346,7 @@ fn read(reception: &Reception<'_>) -> Result<(OpenedFrame, Slot), Outcome> {
     let Ok(frame) = e2e_frame::open(profile, reception.payload) else {
         return Err(Outcome::TooShort {
             payload_bytes: reception.payload.len(),
-            header_bytes: profile.header_bytes(),
+            header_bytes: profile.body_offset(),
         });
     };
     let spec = profile.slot();

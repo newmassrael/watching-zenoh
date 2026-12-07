@@ -67,7 +67,7 @@ use wz_session_core::transport_compose::{
     vle_range, vle_width, Framing, SN_RES_FRAME_MASK, SN_RES_REQUEST_ID_MASK,
 };
 
-use crate::e2e_profile::{Cover, Profile, PAYLOAD};
+use crate::e2e_profile::{Cover, Profile, LEAD, PAYLOAD};
 use crate::payload_decode::{payload_slot, SlotSpan};
 
 /// What a field IS to someone who wants to change it.
@@ -870,8 +870,9 @@ pub fn layout_under(
 ///
 /// A message is read when its payload slot is the body's `payload` leaf (not
 /// the slices or the descriptor of shared memory) and holds at least the
-/// profile's header. For the message at index `i` of the Frame's `payload`
-/// group, which is the index of its entry in the field document's `carried`:
+/// profile's header and the bytes it places before the header. For the
+/// message at index `i` of the Frame's `payload` group, which is the index of
+/// its entry in the field document's `carried`:
 ///
 /// * `carried[i].e2e`, the frame, `within` the transport `payload` row;
 /// * one row per header field of the profile, `carried[i].e2e.<field>`,
@@ -881,6 +882,8 @@ pub fn layout_under(
 ///   the frame, the counter a `sequence_number`, every other field `other`.
 ///   A split field is one row: its parts are bits of the integer, and the
 ///   profile, not the report, names them;
+/// * `carried[i].e2e.@lead`, before the header rows, the bytes before the
+///   header when the profile places it after an offset ([`LEAD`]);
 /// * `carried[i].e2e.@payload`, the bytes after the header, named by the word
 ///   the profile's own `cover` list names them by ([`PAYLOAD`]); a field's name
 ///   is letters, digits, `_`, `-` and `.`, so no field row can take it.
@@ -909,7 +912,7 @@ pub fn e2e_frame_rows(rows: &mut Vec<Row>, children: &[Field], body: &[u8], prof
         };
         if slot.span_of != SlotSpan::Payload
             || slot.end > body.len()
-            || slot.end.saturating_sub(slot.start) < profile.header_bytes()
+            || slot.end.saturating_sub(slot.start) < profile.body_offset()
         {
             continue;
         }
@@ -941,6 +944,13 @@ pub fn e2e_frame_rows(rows: &mut Vec<Row>, children: &[Field], body: &[u8], prof
             slot.end - slot.start,
             "payload",
         ));
+        let lead = profile.header_offset();
+        if lead > 0 {
+            rows.push(Row {
+                covered_by: covered(Cover::Lead),
+                ..bare(format!("{frame}.{LEAD}"), slot.start, lead, &frame)
+            });
+        }
         for (index, field) in fields.iter().enumerate() {
             let at = slot.start + field.offset;
             let written = body[at..at + field.bytes]
@@ -966,13 +976,13 @@ pub fn e2e_frame_rows(rows: &mut Vec<Row>, children: &[Field], body: &[u8], prof
                 ..bare(format!("{frame}.{}", field.name), at, field.bytes, &frame)
             });
         }
-        let header = profile.header_bytes();
+        let body = profile.body_offset();
         rows.push(Row {
             covered_by: covered(Cover::Payload),
             ..bare(
                 format!("{frame}.{PAYLOAD}"),
-                slot.start + header,
-                slot.end - slot.start - header,
+                slot.start + body,
+                slot.end - slot.start - body,
                 &frame,
             )
         });

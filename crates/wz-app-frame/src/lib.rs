@@ -103,6 +103,9 @@ mod sending_counter {
 // synthetic profiles.
 #[cfg(all(test, feature = "alloc"))]
 mod e2e_rules_tests;
+// The model tests of the rules a profile or a caller turns on, each off by default.
+#[cfg(all(test, feature = "alloc"))]
+mod e2e_optional_rules_tests;
 #[cfg(feature = "instance-key")]
 pub mod instance_key;
 // The model tests of the instance keys, on a synthetic schema read from text and profile.

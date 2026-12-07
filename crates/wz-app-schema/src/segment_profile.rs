@@ -112,8 +112,8 @@ use wz_session_core::json5::Json5Value;
 
 use crate::crc_table::{width_mask, Crc};
 use crate::e2e_profile::{
-    field_called, optional, read_crc_object, read_field_head, read_json, read_name, CrcFields,
-    DocError, Pointer, MAX_FIELDS,
+    field_called, optional, read_crc_object, read_field_head, read_json, read_name, Covered,
+    CrcFields, DocError, Pointer, MAX_FIELDS,
 };
 use crate::json_doc::Entries;
 
@@ -655,13 +655,24 @@ impl CrcFields for &[Field] {
 
 fn read_crc(value: &Json5Value, path: &Pointer<'_>, fields: &[Field]) -> Result<CrcSpec, DocError> {
     let crc = read_crc_object(value, path, &fields)?;
+    let mut cover = Vec::with_capacity(crc.cover.len());
+    for (i, entry) in crc.cover.into_iter().enumerate() {
+        cover.push(match entry {
+            Covered::Field(index) => Cover::Field(index),
+            Covered::Body => Cover::Chunk,
+            // A segment's header starts it, so this kind names no lead
+            // (`CrcFields::lead`) and the reader gives none.
+            Covered::Lead => {
+                return Err(path
+                    .key("cover")
+                    .index(i)
+                    .refuse("a segment has no bytes before its header"))
+            }
+        });
+    }
     Ok(CrcSpec {
         field: crc.field,
         engine: crc.engine,
-        cover: crc
-            .cover
-            .into_iter()
-            .map(|c| c.map_or(Cover::Chunk, Cover::Field))
-            .collect(),
+        cover,
     })
 }

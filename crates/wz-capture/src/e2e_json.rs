@@ -25,7 +25,7 @@
 //! cut from (`raw` with the `xor` undone). `crc_fed` lists, in feeding order,
 //! exactly what went into the CRC, with the bytes of every header field so a
 //! caller can check the arithmetic one step at a time; the body is counted and
-//! not repeated.
+//! not repeated, the bytes before the header (`@lead`) as the ones after it.
 //!
 //! The body is the caller's bytes or, when the values text has an `@body` member
 //! ([`crate::e2e_body`]), the bytes the protobuf writer builds from the schema
@@ -103,9 +103,9 @@ use wz_session_core::json5::Json5Value;
 
 use crate::doc_revision::{envelope, E2E_OPEN, E2E_WRAP};
 use crate::e2e_body::{self, Description, Scan, SchemaRef, BODY_KEY, BODY_VALUES_PATH};
-use crate::e2e_frame::{self, BuildError, FieldReport, OpenError, Values};
-use crate::e2e_profile::{read_json, Cover, DocError, Profile, PAYLOAD};
-use crate::proto_decode::LinkedSchema;
+use crate::e2e_frame::{self, BuildError, FieldReport, Values};
+use crate::e2e_profile::{read_json, Cover, DocError, Profile, LEAD, PAYLOAD};
+use crate::proto_decode::{DecodedField, LinkedSchema, Value};
 use crate::proto_decode_json;
 use crate::proto_encode::EncodeError;
 use crate::proto_encode_json::push_refusal;
@@ -282,6 +282,14 @@ fn write_fed<W: DocOut>(profile: &Profile, frame: &[u8], payload_bytes: usize, o
                 out.uint(payload_bytes as u64);
                 out.close_map();
             }
+            Cover::Lead => {
+                out.open_map();
+                out.key("item");
+                out.text(LEAD);
+                out.key("bytes");
+                out.uint(profile.header_offset() as u64);
+                out.close_map();
+            }
         }
     }
     out.close_array();
@@ -452,9 +460,7 @@ fn wrap_frame(
     let built = match e2e_frame::build(profile, values, payload) {
         Ok(b) => b,
         Err(BuildError::Values(e)) => return Err(refuse_text(head, Source::Values, &e)),
-        Err(e @ BuildError::PayloadTooLong { .. }) => {
-            return Err(refuse_plain(head, &alloc::format!("{e}")))
-        }
+        Err(e) => return Err(refuse_plain(head, &alloc::format!("{e}"))),
     };
 
     let mut out = alloc::format!("{{{head},\"ok\":true,\"profile\":");
@@ -490,9 +496,7 @@ pub fn open_document(profile_text: &str, frame: &[u8]) -> String {
     };
     let opened = match e2e_frame::open(&profile, frame) {
         Ok(o) => o,
-        Err(e @ OpenError::ShortFrame { .. }) => {
-            return refuse_plain(&head, &alloc::format!("{e}"))
-        }
+        Err(e) => return refuse_plain(&head, &alloc::format!("{e}")),
     };
     let mut out = opened_head(&head, &profile, frame, &opened, None);
     out.push('}');
@@ -542,20 +546,21 @@ pub fn open_body_document(profile_text: &str, body_text: &str, frame: &[u8]) -> 
     };
     let opened = match e2e_frame::open(&profile, frame) {
         Ok(o) => o,
-        Err(e @ OpenError::ShortFrame { .. }) => {
-            return refuse_plain(&head, &alloc::format!("{e}"))
-        }
+        Err(e) => return refuse_plain(&head, &alloc::format!("{e}")),
     };
     let mut out = opened_head(&head, &profile, frame, &opened, Some(schema.message()));
     out.push_str(",\"body\":");
-    let base = opened.payload_offset;
-    match schema.decode(&frame[base..]) {
-        Ok(fields) => {
+    // `open` refused a frame that ends before its header does, so the body is there.
+    let body = e2e_frame::body(&profile, frame).unwrap_or_default();
+    match schema.decode(&body) {
+        Ok(mut fields) => {
+            place_in_frame(&profile, &mut fields);
             out.push_str("{\"decoded\":true,\"fields\":");
-            proto_decode_json::push_fields(&fields, base, &mut out);
+            proto_decode_json::push_fields(&fields, 0, &mut out);
         }
         Err(e) => {
-            let _ = write!(out, "{{\"decoded\":false,\"offset\":{}", base + e.offset);
+            let at = profile.frame_offset_of(e.offset);
+            let _ = write!(out, "{{\"decoded\":false,\"offset\":{at}");
             if let Some(field) = &e.field {
                 out.push_str(",\"field\":");
                 escape_into(field, &mut out);
@@ -566,6 +571,18 @@ pub fn open_body_document(profile_text: &str, body_text: &str, frame: &[u8]) -> 
     }
     out.push_str("}}");
     out
+}
+
+/// Move fields decoded from a frame's body, and the fields of the messages
+/// they hold, to where their bytes lie in the frame: past the header, or
+/// before it for a profile that places the header after an offset.
+fn place_in_frame(profile: &Profile, fields: &mut [DecodedField]) {
+    for field in fields {
+        (field.start, field.end) = profile.frame_span_of(field.start, field.end);
+        if let Value::Message(inner) = &mut field.value {
+            place_in_frame(profile, inner);
+        }
+    }
 }
 
 /// The `e2e_open` document for reading `frame` under `profile_text`, with the
@@ -602,9 +619,7 @@ pub fn open_expecting_document(profile_text: &str, expected_text: &str, frame: &
     };
     let opened = match e2e_frame::open(&profile, frame) {
         Ok(o) => o,
-        Err(e @ OpenError::ShortFrame { .. }) => {
-            return refuse_plain(&head, &alloc::format!("{e}"))
-        }
+        Err(e) => return refuse_plain(&head, &alloc::format!("{e}")),
     };
     let found = match e2e_frame::expect(&profile, &expected, &opened) {
         Ok(found) => found,

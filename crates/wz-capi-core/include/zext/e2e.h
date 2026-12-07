@@ -75,6 +75,9 @@ typedef uint8_t zext_e2e_status_t;
 #define ZEXT_E2E_INTEGRITY ((zext_e2e_status_t)5)
 /* of a sender no slot holds */
 #define ZEXT_E2E_UNSLOTTED ((zext_e2e_status_t)6)
+/* no frame in the cycle (zext_e2e_receiver_judge_no_data). Since revision
+ * @abi-revision. */
+#define ZEXT_E2E_NO_NEW_DATA ((zext_e2e_status_t)7)
 
 /* The bits of a verdict's failed. */
 typedef uint8_t zext_e2e_failed_t;
@@ -83,8 +86,14 @@ typedef uint8_t zext_e2e_failed_t;
 #define ZEXT_E2E_FAILED_IDENT ((zext_e2e_failed_t)2)
 /* the length field disagrees with the frame */
 #define ZEXT_E2E_FAILED_LENGTH ((zext_e2e_failed_t)4)
-/* shorter than the header */
+/* ends before the header does */
 #define ZEXT_E2E_FAILED_SHORT ((zext_e2e_failed_t)8)
+/* a field or part the profile's judge.expect lists is not the expected one.
+ * Since revision @abi-revision. */
+#define ZEXT_E2E_FAILED_FIELD ((zext_e2e_failed_t)16)
+/* the frame's size lies outside the profile's frame bounds. Since revision
+ * @abi-revision. */
+#define ZEXT_E2E_FAILED_SIZE ((zext_e2e_failed_t)32)
 
 /* The values of a verdict's unslotted. */
 typedef uint8_t zext_e2e_unslotted_t;
@@ -359,6 +368,25 @@ typedef struct zext_e2e_sender_options_t {
   uint8_t reserved[sizeof(size_t) - 2]; /* zero */
 } zext_e2e_sender_options_t;
 
+/* The parts of the profile's message cell one frame states for itself, in
+ * place of the values the sender was made with: each value is taken when its
+ * states_ flag is set. A node that answers several peers on one message states
+ * each answer's peer, kind and result here, and every answer takes the
+ * stream's one counter. Since revision @abi-revision. */
+typedef struct zext_e2e_cell_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  uint64_t kind;      /* the cell's kind part */
+  uint64_t result;    /* the cell's result part */
+  uint64_t sender;    /* the cell's sender identity part */
+  bool states_kind;   /* the frame states kind */
+  bool states_result; /* the frame states result */
+  bool states_sender; /* the frame states sender */
+  uint8_t reserved[5]; /* zero */
+} zext_e2e_cell_t;
+
 /* One stream, a first counter of 0, refuse after the largest, no cache. */
 #if defined(ZEXT_FEATURE_E2E_SENDER) && ZEXT_FEATURE_E2E_SENDER == 1
 ZEXT_API void ZEXT_CALL
@@ -390,7 +418,9 @@ zext_e2e_sender_get_frame_size(const zext_loaned_e2e_sender_t *this_,
  * NULL). Z_OK; ZEXT_ERR_OVERFLOW (-74) when capacity is less than the frame;
  * Z_EINVAL (-75) when the frame is refused (no such stream, the stream sent its
  * largest value and does not wrap, a payload longer than the length field
- * describes), refusal saying why; ZEXT_ERR_NULL for a NULL sender, out or
+ * describes, a payload shorter than the bytes the profile places before the
+ * header, a frame outside the profile's frame size bounds), refusal saying
+ * why; ZEXT_ERR_NULL for a NULL sender, out or
  * written, or a NULL payload with a length. Anything but Z_OK writes nothing
  * to out and consumes no counter value. The frame is written into out where
  * it lies, so out must not overlap payload. */
@@ -399,6 +429,21 @@ zext_e2e_sender_protect(const zext_loaned_e2e_sender_t *this_, size_t stream,
                         const uint8_t *payload, size_t len, uint8_t *out,
                         size_t capacity, size_t *written, uint64_t *counter,
                         z_owned_string_t *refusal);
+
+/* zext_e2e_sender_protect of a frame that states the parts of the message
+ * cell cell gives, on the stream's one counter: the frame takes the stream's
+ * next value whichever cell it carries. As zext_e2e_sender_protect, and also
+ * ZEXT_ERR_NULL for a NULL cell; Z_EINVAL for a cell whose struct_size is
+ * short of the struct, or a part the frame cannot state (one the profile's
+ * cell does not name, one derived from the node's address, a value that does
+ * not fit its part), refusal saying why; ZEXT_ERR_UNSUPPORTED for a reserved
+ * byte of cell set. Anything but Z_OK writes nothing to out and consumes no
+ * counter value. Since revision @abi-revision. */
+ZEXT_API z_result_t ZEXT_CALL zext_e2e_sender_protect_cell(
+    const zext_loaned_e2e_sender_t *this_, size_t stream,
+    const zext_e2e_cell_t *cell, const uint8_t *payload, size_t len,
+    uint8_t *out, size_t capacity, size_t *written, uint64_t *counter,
+    z_owned_string_t *refusal);
 
 /* The counter the stream's next frame carries; false when the stream is spent,
  * for no such stream, or a NULL argument. */
@@ -456,13 +501,15 @@ zext_e2e_receiver_options_default(zext_e2e_receiver_options_t *this_);
 #endif
 
 /* The verdict on one frame. The payload is frame + payload_offset, for
- * payload_len bytes, whatever the status. */
+ * payload_len bytes, whatever the status; under a profile that places the
+ * header after an offset (frame.header_offset), the payload's first bytes are
+ * the frame's first ones, before the header, and these are the rest. */
 typedef struct zext_e2e_verdict_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
-  zext_e2e_status_t status;       /* ZEXT_E2E_OK ... _UNSLOTTED */
+  zext_e2e_status_t status;       /* ZEXT_E2E_OK ... _NO_NEW_DATA */
   zext_e2e_failed_t failed;       /* ZEXT_E2E_FAILED_* bits */
   zext_e2e_has_t has;             /* ZEXT_E2E_HAS_* bits */
   bool timeout;                   /* the silence before it exceeded the
@@ -498,8 +545,9 @@ typedef struct zext_e2e_receiver_counts_t {
 
 /* A receiver of profile_json's frames, made as options says (NULL: the
  * defaults). expected_json gives the identifier the profile's judge.ident
- * names, in the shape of a sender's values text (other fields it states are
- * not read); it may be NULL when the profile judges no identifier. this_ holds
+ * names and the fields or parts its judge.expect lists, in the shape of a
+ * sender's values text (other fields it states are not read); it may be NULL
+ * when the profile judges none of them. this_ holds
  * the null state on every error; refusal may be NULL.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL this_ or profile_json; Z_EINVAL (-75) for text
@@ -524,6 +572,26 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_e2e_receiver_judge(const zext_loaned_e2e_receiver_t *this_, size_t stream,
                         const uint8_t *frame, size_t len, uint64_t now_ms,
                         zext_e2e_verdict_t *out);
+
+/* The verdict on a cycle in which stream received no frame, at now_ms:
+ * ZEXT_E2E_NO_NEW_DATA, with the stream's timeout and silence then; it moves
+ * nothing. Under sender keying stream is a slot. Z_OK; Z_EINVAL for no such
+ * stream (out zeroed); ZEXT_ERR_NULL for a NULL receiver or out. Since
+ * revision @abi-revision. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_e2e_receiver_judge_no_data(const zext_loaned_e2e_receiver_t *this_,
+                                size_t stream, uint64_t now_ms,
+                                zext_e2e_verdict_t *out);
+
+/* Hold counter as the last counter stream accepted, so its next intact frame
+ * is judged as a step from it rather than becoming the baseline: a stream that
+ * starts from a known counter. Under sender keying stream is a slot. Z_OK;
+ * Z_EINVAL for no such stream or a counter the counter field cannot hold
+ * (nothing changed); ZEXT_ERR_NULL for a NULL receiver. Since revision
+ * @abi-revision. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_e2e_receiver_preset_counter(const zext_loaned_e2e_receiver_t *this_,
+                                 size_t stream, uint64_t counter);
 
 /* With e2e-sender-demux: how many frames were judged in no slot, by reason,
  * written to out (Z_OK; ZEXT_ERR_NULL for a NULL receiver or out; Z_EINVAL
@@ -614,6 +682,11 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_sender_protect_t)(
     const zext_loaned_e2e_sender_t *this_, size_t stream,
     const uint8_t *payload, size_t len, uint8_t *out, size_t capacity,
     size_t *written, uint64_t *counter, z_owned_string_t *refusal);
+typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_sender_protect_cell_t)(
+    const zext_loaned_e2e_sender_t *this_, size_t stream,
+    const zext_e2e_cell_t *cell, const uint8_t *payload, size_t len,
+    uint8_t *out, size_t capacity, size_t *written, uint64_t *counter,
+    z_owned_string_t *refusal);
 typedef bool (ZEXT_CALL *zext_pfn_e2e_sender_get_next_t)(
     const zext_loaned_e2e_sender_t *this_, size_t stream, uint64_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_sender_set_next_t)(
@@ -639,6 +712,11 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_new_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_judge_t)(
     const zext_loaned_e2e_receiver_t *this_, size_t stream,
     const uint8_t *frame, size_t len, uint64_t now_ms, zext_e2e_verdict_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_judge_no_data_t)(
+    const zext_loaned_e2e_receiver_t *this_, size_t stream, uint64_t now_ms,
+    zext_e2e_verdict_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_preset_counter_t)(
+    const zext_loaned_e2e_receiver_t *this_, size_t stream, uint64_t counter);
 typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_get_counts_t)(
     const zext_loaned_e2e_receiver_t *this_, zext_e2e_receiver_counts_t *out);
 typedef bool (ZEXT_CALL *zext_pfn_e2e_receiver_get_slot_sender_t)(

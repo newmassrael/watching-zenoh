@@ -1046,10 +1046,10 @@ pub fn judge<S: AsRef<[u8]> + AsMut<[u8]>>(
             });
         }
     }
-    let Some(payload) = frame.get(receiver.profile().header_bytes()..) else {
+    let Some(payload) = crate::e2e_frame::body(receiver.profile(), frame) else {
         return Ok(Judged::Dropped(keyer.refuse(Refusal::Undecodable, now_ms)));
     };
-    let instance = match keyer.index(payload, now_ms) {
+    let instance = match keyer.index(&payload, now_ms) {
         Ok(instance) => instance,
         Err(dropped) => return Ok(Judged::Dropped(dropped)),
     };
@@ -1059,7 +1059,7 @@ pub fn judge<S: AsRef<[u8]> + AsMut<[u8]>>(
     let last = match last {
         None => LastOutcome::NotKept,
         Some(_) if verdict.status == Status::Integrity => LastOutcome::NotIntact,
-        Some(store) => match store.record(instance, payload) {
+        Some(store) => match store.record(instance, &payload) {
             Ok(()) => LastOutcome::Recorded,
             Err(RecordError::TooLong { len, capacity }) => LastOutcome::TooLong { len, capacity },
             Err(RecordError::NoSuchInstance { .. }) => LastOutcome::NotKept,
