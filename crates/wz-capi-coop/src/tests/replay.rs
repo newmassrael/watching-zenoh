@@ -635,51 +635,68 @@ fn a_paced_replay_sends_the_initial_final_after_its_last_turn() {
 }
 
 /// No Final goes to a face the peer hat does not push to, nor from a session whose config does not
-/// end a push so: a client meeting a peer, a peer meeting a router, and a peer meeting a peer with
-/// the switch off are each told the subscriber alone. The CONTROL is the peer meeting a peer with
-/// the switch on, told the Final beside it. Turned red by a Final sent without reading the switch
-/// (`config.initial_interest` in `owe_link_initial_final`) or the roles
-/// (`meets_remote_as_peer_hat`).
+/// end a push so, nor over a zenoh-pico peer's first transport, which zenoh-pico opens with no
+/// push: a client meeting a peer, a peer meeting a router, a peer meeting a peer with the switch
+/// off and a pico peer over the link it dialled with no port listening are each told the
+/// subscriber alone. The CONTROL is the peer meeting a peer with the switch on, told the Final
+/// beside it. Turned red by a Final sent without reading the switch (`config.initial_interest` in
+/// `owe_link_initial_final`), the roles (`meets_remote_as_peer_hat`) or the dialect.
 #[cfg(wz_initial_final)]
 #[test]
 fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off() {
+    use wz_session_core::wire_dialect::WireDialect;
     let cases = [
         (
             "a client meeting a peer",
             WhatAmI::Client,
             WhatAmI::Peer,
             true,
+            WireDialect::Zenoh,
         ),
         (
             "a peer meeting a router",
             WhatAmI::Peer,
             WhatAmI::Router,
             true,
+            WireDialect::Zenoh,
         ),
         (
             "a peer with the switch off",
             WhatAmI::Peer,
             WhatAmI::Peer,
             false,
+            WireDialect::Zenoh,
+        ),
+        (
+            "a pico peer over its first transport",
+            WhatAmI::Peer,
+            WhatAmI::Peer,
+            true,
+            WireDialect::Pico,
         ),
         (
             "CONTROL: a peer meeting a peer",
             WhatAmI::Peer,
             WhatAmI::Peer,
             true,
+            WireDialect::Zenoh,
         ),
     ];
-    for (what, role, remote, initial_interest) in cases {
+    for (what, role, remote, initial_interest, dialect) in cases {
         let router = Router::start_announcing(router_port(), ROUTER_ZID, remote, CatchAll::None);
         let engine = open_with(CoopConfig {
             whatami: role,
             initial_interest,
+            wire_dialect: dialect,
             ..config(&router)
         });
         subscribe(&engine, "i/1");
         until(&engine, "the subscriber", || told(&router) >= 1);
         step_for(&engine, Duration::from_millis(100));
-        let owed = role == WhatAmI::Peer && remote == WhatAmI::Peer && initial_interest;
+        let owed = role == WhatAmI::Peer
+            && remote == WhatAmI::Peer
+            && initial_interest
+            && dialect == WireDialect::Zenoh;
         assert_eq!(
             initial_finals(&router).len(),
             usize::from(owed),
@@ -727,13 +744,16 @@ fn a_build_that_answers_no_interest_sends_no_initial_final() {
 /// and no Final. The CONTROL is the peer. The dialler is a stand-in that dials the listener over a
 /// stream of the simulated world, and the listener is handed to the world, so each wait is for
 /// the turn that brings what it waits for and each absence is read once the world rests, under
-/// each seed. Turned red by an accepted face whose replay is not ended with the Final
-/// (`owe_link_initial_final` not reached from `bring_up_with` for a link taken off a port, or its
-/// peer's role not read off that link), or ended with it twice.
+/// each seed. A zenoh-pico peer's face taken off its port is told the Final as zenoh's is, as
+/// zenoh-pico pushes to each peer it accepts. Turned red by an accepted face whose replay is not
+/// ended with the Final (`owe_link_initial_final` not reached from `bring_up_with` for a link
+/// taken off a port, or its peer's role not read off that link, or the face read as the first
+/// transport), or ended with it twice.
 #[cfg(feature = "listen")]
 #[test]
 fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_session_core::wire_dialect::WireDialect;
 
     use super::sim::{each_seed, Sim, SESSION_HOST};
     use super::{client_config, config_zid};
@@ -744,11 +764,24 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
     const DIALLER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 
     let cases = [
-        ("a client that dials the listener", WhatAmI::Client),
-        ("CONTROL: a peer that dials the listener", WhatAmI::Peer),
+        (
+            "a client that dials the listener",
+            WhatAmI::Client,
+            WireDialect::Zenoh,
+        ),
+        (
+            "a peer that dials a pico listener",
+            WhatAmI::Peer,
+            WireDialect::Pico,
+        ),
+        (
+            "CONTROL: a peer that dials the listener",
+            WhatAmI::Peer,
+            WireDialect::Zenoh,
+        ),
     ];
     each_seed(|seed| {
-        for (what, remote) in cases {
+        for (what, remote, dialect) in cases {
             let sim = Sim::new(seed);
             let listener = sim.open_handed(
                 SESSION_HOST,
@@ -758,6 +791,7 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
                     listen: vec![format!("tcp/{LISTENER_AT}")],
                     initial_interest: true,
                     reply_keys: Default::default(),
+                    wire_dialect: dialect,
                     ..client_config()
                 },
             );

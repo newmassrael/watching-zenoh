@@ -11,7 +11,9 @@
 //! `_z_declared_keyexpr_intmap_insert(&_Z_RC_IN_VAL(zn)->_local_tokens, id, ke_on_heap) == NULL) {`).
 //!
 //! A liveliness subscriber is a row of the session's tables ([`LivelinessRow`]), its id the one its
-//! Interest carries, and its Interest is sent again over each new link. What reaches its row
+//! Interest carries, and its Interest is sent again over each new link where the session's dialect
+//! asks a new link again (`WireDialect::asks_each_new_link`): always in zenoh's, and in zenoh-pico's
+//! only from a client. What reaches its row
 //! does so under the session's lock, and a C callback never runs there (decision D8), so the read
 //! hands each token it reaches to the subscribers' rows itself, one row at a time with the session
 //! let go of (`TakenAhead::tokens`): a token declared, retracted or gone with a lost link. The

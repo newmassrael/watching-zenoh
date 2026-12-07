@@ -96,12 +96,14 @@ cp "$lib_dir/libwz_capi_pico.so" "$out/single/" || fail "the one library is not 
 # cfg is the ABI crate's, which `cargo rustc` would give only to the library's own crate, so it is
 # given to every crate of the target through a configuration whose array cargo joins with the one
 # the form without `std` names.
+apart_args=(--config "target.'cfg(unix)'.rustflags = ['--cfg', 'wz_additional_apart']")
 (cd crates && cargo build -p wz-capi-pico-lib ${core_features[@]+"${core_features[@]}"} \
-    "${nostd_args[@]}" --config "target.'cfg(unix)'.rustflags = ['--cfg', 'wz_additional_apart']" \
-    --target-dir "$build") || fail "the core alone did not build"
+    "${nostd_args[@]}" "${apart_args[@]}" --target-dir "$build") || fail "the core alone did not build"
 cp "$lib_dir/libwz_capi_pico.so" "$out/split/" || fail "the core alone is not where cargo builds it"
 
-# The doors' library, linked to the core just built: the features of the list it declares.
+# The doors' library, linked to the core just built: the features of the list it declares, built as
+# the core is, without `std`, by the same profile and configuration, and with the core's flags, so
+# the crates both link are compiled once.
 ext_features="$( (cd crates && cargo metadata --format-version 1 --no-deps) | "$py" -c '
 import json, sys
 features = [f for f in sys.argv[1].split(",") if f]
@@ -115,8 +117,9 @@ if [ -n "$ext_features" ]; then
     ext_args=(--features "$ext_features")
 fi
 (cd crates && WZ_CAPI_PICO_CORE_DIR="$lib_dir" cargo build -p wz-capi-pico-ext \
-    ${ext_args[@]+"${ext_args[@]}"} --target-dir "$build") || fail "the doors' library did not build"
-cp "$build/debug/libzext_pico.so" "$out/split/" || fail "the doors' library is not where cargo builds it"
+    ${ext_args[@]+"${ext_args[@]}"} "${nostd_args[@]}" "${apart_args[@]}" --target-dir "$build") \
+    || fail "the doors' library did not build"
+cp "$lib_dir/libzext_pico.so" "$out/split/" || fail "the doors' library is not where cargo builds it"
 
 # One header set for both forms: the installed tree with the config.h of this list's arm.
 cp -R "$inc"/. "$out/include"/ || fail "the pico headers could not be copied"

@@ -568,6 +568,7 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_limit_zenoh_presets(data)
     out += validate_limit_crates(data)
     out += validate_limit_derivations(data)
+    out += validate_limit_openings(data)
     out += validate_open_counts(data)
     out += validate_limit_readers(data)
     symbols = [c["kconfig"] for c in data["capability"]] + [l["kconfig"] for l in data["limit"]]
@@ -1628,9 +1629,16 @@ def pico_reference_values(decl: dict, limits: dict[str, int]) -> dict[str, int]:
     build's number: what a zenoh-pico built as the same build is configured with beside the on/off
     switches of `pico_reference`. A limit's default is zenoh-pico's own number
     (`pico_limit_values`), so a build at the defaults asks for none."""
-    defaults = {lim["id"]: lim["default"] for lim in decl.get("limits", [])}
-    return {switch: limits[lid] for switch, lid in limit_rows(decl)
-            if lid in defaults and limits.get(lid, defaults[lid]) != defaults[lid]}
+    by_id = {lim["id"]: lim for lim in decl.get("limits", [])}
+    out: dict[str, int] = {}
+    for switch, lid in limit_rows(decl):
+        lim = by_id.get(lid)
+        if lim is None:
+            continue
+        value = limit_opening(lim, limits.get(lid, lim["default"]))
+        if value != lim["default"]:
+            out[switch] = value
+    return out
 
 
 def pico_unstated_values(values: dict[str, int], header: str, macros: dict[str, str]) -> list[str]:
@@ -1792,7 +1800,7 @@ LIMIT_KEYS = {"id", "kconfig", "default", "help",
               "storage", "scope", "binding_heap", "binding_fixed", "read", "read_by", "wire",
               "kind", "driven", "range", "most", "on_heap", "zero_unbounded", "upstream",
               "pico_preset", "zenoh_preset", "crate", "open_count", "process_open_count",
-              "derived"}
+              "derived", "opening"}
 # Where the machines of a limit's scope read it (deploy/wz-config.toml, "Limits"): from the
 # snapshot their creator hands them, or still from the build's value. A statement of a limit read
 # from the build would be taken and never read, so a reader of a document refuses it by name.
@@ -1849,10 +1857,19 @@ LIMIT_ZENOH_PRESET_KEYS = {"value", "reason"}
 # (`rust_floor_asserts`). A pico preset of such a limit is its floor at the presets of `max_of`
 # (`derived = true` in place of a `value`), so no preset number is written by hand either.
 LIMIT_DERIVED_KEYS = {"max_of", "plus", "reason"}
+# A parameter whose session value is a term every peer states alike rather than a bound of what a
+# session holds (`[limit.opening]`): `value`, the number a session opens at where its config states
+# none, and `reason`. The build's value is then the capacity: what the build sizes the storage the
+# value reaches by and the most a config may state, so a config raises the session's value up to it
+# as well as lowers it. A build whose value is under `value` opens at its own (`limit_opening`), and
+# a zenoh-pico `config.h` states the number a session opens at, which is what zenoh-pico's macro
+# means on the wire (`pico_config_values`, `pico_reference_values`).
+LIMIT_OPENING_KEYS = {"value", "reason"}
 # A session of the pico ABI whose config states no value of a limit opens at the build's bound, its
 # Kconfig value (`SessionLimits::BUILD`), and no session default lowers it: no preset table lives in
 # code, a build that needs fewer (an MCU image) states fewer in its own Kconfig, and a config only
-# lowers what a session opens with (`ZEXT_CONFIG_LIMITS_KEY`).
+# lowers what a session opens with (`ZEXT_CONFIG_LIMITS_KEY`). A limit with an opening (above) is
+# the one exception: a session opens at the opening, and a config states up to the build's value.
 # `open_count = true` marks a bound that counts what a session's open reserves memory for (an
 # entity table, the faces, the pending gets): its domain is every count up to the build's value in
 # every build, a build that keeps only its defaults included, so a config lowers it in any build
@@ -1899,6 +1916,45 @@ def limit_presets(limits: list[dict]) -> dict[str, int]:
             continue
         out[lim["id"]] = derived_floor(lim, pico_value) if preset.get("derived") is True \
             else preset["value"]
+    return out
+
+
+def limit_opening(lim: dict, build: int) -> int:
+    """The value a session of a build whose value of `lim` is `build` opens at where its config
+    states none: the opening's `value` (`[limit.opening]`), or `build` where that is less, and
+    `build` for a limit with no opening."""
+    opening = lim.get("opening")
+    if not isinstance(opening, dict) or not isinstance(opening.get("value"), int):
+        return build
+    return min(opening["value"], build)
+
+
+def validate_limit_openings(data: dict) -> list[str]:
+    """A limit's opening (`[limit.opening]`) is a table of `value` and `reason`, on a parameter
+    read from the snapshot that sizes no storage of the session core (`quota`): its value a number
+    of the parameter's range, which a session opens at under a build's larger value."""
+    out: list[str] = []
+    for lim in data["limit"]:
+        if "opening" not in lim:
+            continue
+        where = f"limit `{lim.get('id', '?')}`"
+        opening = lim["opening"]
+        if not isinstance(opening, dict):
+            out.append(f"{where}: `opening` is a table of `value` and `reason`")
+            continue
+        for key in sorted(set(opening) - LIMIT_OPENING_KEYS):
+            out.append(f"{where}: `opening.{key}` is not a key an opening has")
+        if lim.get("kind") != "parameter" or lim.get("storage") != "quota" \
+                or lim.get("read") != LIMIT_READ_SNAPSHOT:
+            out.append(f"{where}: an opening is a parameter's read from the snapshot whose storage is "
+                       "'quota'; a bound's value is what a session holds, which a config only lowers")
+        value = opening.get("value")
+        least, most = (lim.get("range") or [1, LIMIT_RANGE_MOST])[:2]
+        if not isinstance(value, int) or isinstance(value, bool) or not least <= value <= most:
+            out.append(f"{where}: `opening.value` is not a number of its range {least}..={most}")
+        reason = opening.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            out.append(f"{where}: its opening states no reason")
     return out
 
 
@@ -3796,10 +3852,20 @@ def pico_config_values(decl: dict, enabled: set[str], defaults: dict[str, str],
     values = dict(defaults)
     values.update({switch: str(on) for switch, on in pico_switch_values(decl, enabled, platform).items()})
     values.update({switch: "0" for switch in header_unstated_switches(decl)})
+    by_id = {lim["id"]: lim for lim in decl.get("limits", [])}
     for switch, lid in limit_rows(decl):
         stated = env.get(f"WZ_LIMIT_{lid}")
-        if stated is not None:
-            values[switch] = stated
+        if stated is None:
+            continue
+        lim = by_id.get(lid)
+        if lim is not None and "opening" in lim:
+            # Stated at the number a session opens at, which is what zenoh-pico's macro is on the
+            # wire; the build's value is the capacity behind it.
+            try:
+                stated = str(limit_opening(lim, int(stated, 0)))
+            except ValueError:
+                pass
+        values[switch] = stated
     return values
 
 
@@ -4272,6 +4338,8 @@ def limit_capacity_rust(lim: dict) -> str:
     engine refuses past it by its storage, and only the domain keeps a document, or a preset laid
     out when the build is compiled, from stating more than the arena lends."""
     value = f"caps::{lim['id']}"
+    if "opening" in lim:
+        return f"Some({value})"
     if lim["storage"] == "quota":
         return "None"
     if lim["on_heap"] == "capacity":
@@ -4290,6 +4358,8 @@ def limit_default_rust(lim: dict) -> str:
     read as no bound where the limit says so, and no bound where the heap's growable table
     refuses nothing (`on_heap = "advisory"`)."""
     value = f"caps::{lim['id']}"
+    if "opening" in lim:
+        return f"crate::limit_binding::opening_value({lim['opening']['value']}, {value})"
     if lim["kind"] == "parameter":
         return value
     if lim["storage"] == "quota":
@@ -8521,6 +8591,36 @@ def cmd_selftest() -> int:
            and any("no `value`" in p for p in validate_limit_presets({"limit": [
                {**queue, "pico_preset": {"derived": True, "value": 12, "reason": pico_bound}}],
                "upstream_switch": []})))
+    group = {"id": "GROUP", "kind": "parameter", "storage": "quota", "read": LIMIT_READ_SNAPSHOT,
+             "range": [1, 65535], "default": 2048, "opening": {"value": 2048, "reason": "every member states it"}}
+    expect("an opening is the lesser of its value and the build's, and a limit with none opens at the "
+           "build's", limit_opening(group, 8192) == 2048 and limit_opening(group, 1024) == 1024
+           and limit_opening(batch_a, 8192) == 8192)
+    expect("an opening on a snapshot parameter of a quota, in its range and with a reason, is held",
+           validate_limit_openings({"limit": [group, batch_a]}) == [])
+    for words, lim in (("is a table", {**group, "opening": 2048}),
+                       ("not a key an opening has", {**group, "opening": {**group["opening"], "most": 1}}),
+                       ("a parameter's read from the snapshot", {**group, "kind": "bound"}),
+                       ("a parameter's read from the snapshot", {**group, "storage": "arena"}),
+                       ("not a number of its range", {**group, "opening": {**group["opening"], "value": 70000}}),
+                       ("not a number of its range", {**group, "opening": {**group["opening"], "value": True}}),
+                       ("states no reason", {**group, "opening": {**group["opening"], "reason": " "}})):
+        expect(f"an opening that {words} is refused", any(words in p for p in validate_limit_openings(
+            {"limit": [lim]})))
+    expect("a limit with an opening has the build's value as its capacity and opens at the lesser of it "
+           "and the opening", limit_capacity_rust(group) == "Some(caps::GROUP)"
+           and limit_default_rust(group) == "crate::limit_binding::opening_value(2048, caps::GROUP)")
+    group_decl = {"limits": [group], "switches": [{"original": "zenoh-pico", "switch": "BATCH_MULTICAST_SIZE",
+                                                   "class": "maps", "anchor": "limit:GROUP"}]}
+    expect("zenoh-pico is asked for a limit's opening, not the capacity under it, and for a build's value "
+           "under the opening", pico_reference_values(group_decl, {"GROUP": 8192}) == {}
+           and pico_reference_values(group_decl, {"GROUP": 1024}) == {"BATCH_MULTICAST_SIZE": 1024})
+    expect("a header states a limit's opening under a larger build value, the build's under a smaller, and "
+           "a statement that is not a number as written",
+           pico_config_values(group_decl, set(), {}, {"WZ_LIMIT_GROUP": "8192"})["BATCH_MULTICAST_SIZE"] == "2048"
+           and pico_config_values(group_decl, set(), {}, {"WZ_LIMIT_GROUP": "0x400"})["BATCH_MULTICAST_SIZE"]
+           == "1024"
+           and pico_config_values(group_decl, set(), {}, {"WZ_LIMIT_GROUP": "N"})["BATCH_MULTICAST_SIZE"] == "N")
     long_name = "MAX_" + "X" * 80
     expect("a value line past rustfmt's width breaks after `=` as rustfmt does",
            rust_const(long_name, "limit(1)") == [f"pub(super) const {long_name}: usize =", "    limit(1);"])
