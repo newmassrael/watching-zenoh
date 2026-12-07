@@ -8866,9 +8866,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // over, whatever the clock reads: a dial under way is asked at a look, paced on the
             // session's clock, and a clock the program moves does not move while the program waits
             // in its open, so a pass that looked only at the life's time would ask it never again.
-            let mut looked = !self.dial_opened.load(Ordering::Acquire)
-                || pass.now_us >= face.read.due.life_us()
-                || face.end.over();
+            // Read last and relaxed: a pass that reads the wait as still on looks once more, and
+            // the life's time decides every pass after the open.
+            let mut looked = pass.now_us >= face.read.due.life_us()
+                || face.end.over()
+                || !self.dial_opened.load(Ordering::Relaxed);
             if looked {
                 self.face_look(
                     face,
