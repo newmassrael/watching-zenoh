@@ -184,3 +184,21 @@ fn a_listener_takes_a_peers_face_and_its_puts_as_a_clients() {
         );
     });
 }
+
+/// A listening peer takes the face of a node that dials it after its open with nothing of the
+/// heap, the first face and the one after it alike: the link the port hands over, its buffers and
+/// the face lie in the memory the open reserved. CONTROL: [`faces_in_turn_counted`]'s, each face
+/// comes up within its counted reads. Turned red by an accept, a link or a face made of the heap,
+/// which the message names by phase.
+#[test]
+fn a_face_accepted_after_the_open_takes_nothing_of_the_heap() {
+    each_seed(|seed| {
+        let counts = faces_in_turn_counted(seed, WhatAmI::Client);
+        assert_eq!(
+            [counts[0], counts[3]],
+            [0, 0],
+            "a face accepted after the open allocates (seed {seed:#x}; {})",
+            named(counts)
+        );
+    });
+}
