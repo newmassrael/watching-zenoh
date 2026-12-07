@@ -734,15 +734,6 @@ pub struct CoopConfig<E = Vec<String>> {
     /// its peers alone, and always in a build without `liveliness-to-self`, whose
     /// [`LivelinessToSelf`] has no value, so neither the telling nor the leg is in the text.
     pub liveliness_to_self: Option<LivelinessToSelf>,
-    /// Whether a querier's matching status, and a listener declared on a key of queryables, count
-    /// a queryable a peer declared only where its key includes the querier's, as zenoh's routing
-    /// tables count a remote queryable for it (`zenoh/src/net/routing/hat/broker/queries.rs` @
-    /// `ke.includes(key_expr)`); `None` counts one whose key meets the querier's, as
-    /// zenoh-pico's write filter does. A get is let through by the meet either way. The ABI states
-    /// it, the dialect of the API the session is opened through. Only a listener declared on a key
-    /// reads it (`key-matching-listener`): in a build without one [`RemoteQueryablesByInclusion`]
-    /// has no value, so the field is `None` and neither the rule nor its word is in the text.
-    pub remote_queryables_by_inclusion: Option<RemoteQueryablesByInclusion>,
     /// The routing namespace of the session (zenoh's `namespace`), which each of its links
     /// carries from its making, and on a node its router's face for the session in their stead
     /// (`CoopConfig::link_namespace`): what the session originates goes out under it and what a
@@ -899,7 +890,6 @@ impl CoopConfig {
             reply_keys,
             wire_dialect,
             liveliness_to_self,
-            remote_queryables_by_inclusion,
             namespace,
             gossip,
             node,
@@ -941,7 +931,6 @@ impl CoopConfig {
             reply_keys,
             wire_dialect,
             liveliness_to_self,
-            remote_queryables_by_inclusion,
             namespace,
             gossip,
             node,
@@ -1130,19 +1119,6 @@ pub struct LivelinessToSelf;
 #[cfg(not(feature = "liveliness-to-self"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LivelinessToSelf {}
-
-/// What [`CoopConfig::remote_queryables_by_inclusion`] holds: a matching status counts a peer's
-/// queryable only where its key includes the querier's (`key-matching-listener`).
-#[cfg(feature = "key-matching-listener")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RemoteQueryablesByInclusion;
-
-/// What [`CoopConfig::remote_queryables_by_inclusion`] holds in a build without
-/// `key-matching-listener`: no listener reads the peers by a rule of its own, so the type has no
-/// value and the field is `None`, as [`LivelinessToSelf`] is without `liveliness-to-self`.
-#[cfg(not(feature = "key-matching-listener"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RemoteQueryablesByInclusion {}
 
 /// What [`CoopConfig::gossip`] holds: the policy the session gossips under (`gossip`).
 #[cfg(feature = "gossip")]
@@ -9336,13 +9312,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
         if let Some(routed) = self.engine.routed_matches.as_deref() {
             return peers.routed(routed);
         }
-        let peers = Peers::of(&self.session);
-        #[cfg(all(
-            feature = "key-matching-listener",
-            any(feature = "query", feature = "queryable")
-        ))]
-        let peers =
-            peers.counting_inclusion(self.engine.config.remote_queryables_by_inclusion.is_some());
         #[cfg(feature = "publish-target")]
         {
             peers.naming(&self.session.faces)

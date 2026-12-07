@@ -93,9 +93,6 @@ pub struct CoopChoices {
     /// Whether the session's own tokens answer its own liveliness gets
     /// ([`CoopConfig::liveliness_to_self`]).
     pub liveliness_to_self: Option<crate::LivelinessToSelf>,
-    /// Whether a querier's matching status counts a peer's queryable only where its key includes
-    /// the querier's ([`CoopConfig::remote_queryables_by_inclusion`]).
-    pub remote_queryables_by_inclusion: Option<crate::RemoteQueryablesByInclusion>,
     /// The program's word that a clock it moves has moved on ([`CoopConfig::clock_moves`]).
     pub clock_moves: Option<ClockMovesWord>,
     /// Whether the session's keep-alives are sent beside the read
@@ -282,7 +279,6 @@ impl PlannedOpen {
             reply_keys: choices.reply_keys,
             wire_dialect: choices.wire_dialect,
             liveliness_to_self: choices.liveliness_to_self,
-            remote_queryables_by_inclusion: choices.remote_queryables_by_inclusion,
             namespace,
             #[cfg(feature = "gossip")]
             gossip: plan.gossip,
@@ -582,10 +578,6 @@ mod tests {
             liveliness_to_self: Some(crate::LivelinessToSelf),
             #[cfg(not(feature = "liveliness-to-self"))]
             liveliness_to_self: None,
-            #[cfg(feature = "key-matching-listener")]
-            remote_queryables_by_inclusion: Some(crate::RemoteQueryablesByInclusion),
-            #[cfg(not(feature = "key-matching-listener"))]
-            remote_queryables_by_inclusion: None,
             clock_moves: None,
             lease_beside_read: None,
         }
@@ -823,29 +815,6 @@ mod tests {
             choices().liveliness_to_self,
             "the ABI's choice"
         );
-    }
-
-    /// The rule of a querier's matching status the ABI chose reaches the config as it chose it.
-    /// Turned red by a config that keeps one rule whatever the ABI chose.
-    #[test]
-    fn the_abis_rule_of_a_queriers_matching_status_reaches_the_config() {
-        #[cfg(feature = "key-matching-listener")]
-        let rules = [Some(crate::RemoteQueryablesByInclusion), None];
-        #[cfg(not(feature = "key-matching-listener"))]
-        let rules = [None];
-        for inclusion in rules {
-            let plan = plan(r#"{ mode: "client" }"#, Some("client"), ROUTER)
-                .expect("a document this engine reads");
-            let opened = PlannedOpen::of(
-                plan,
-                CoopChoices {
-                    remote_queryables_by_inclusion: inclusion,
-                    ..choices()
-                },
-            )
-            .expect("a plan this engine opens");
-            assert_eq!(opened.config.remote_queryables_by_inclusion, inclusion);
-        }
     }
 
     /// The ABI's choice of where the keep-alives go reaches the config as it was made, and no

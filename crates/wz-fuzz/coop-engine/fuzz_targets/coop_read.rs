@@ -196,7 +196,6 @@ fn config() -> CoopConfig {
         reply_keys: Default::default(),
         wire_dialect: Default::default(),
         liveliness_to_self: None,
-        remote_queryables_by_inclusion: None,
         namespace: None,
         gossip: None,
         node: None,

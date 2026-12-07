@@ -271,11 +271,6 @@ const ENVELOPE_ENTRIES: usize = if cfg!(feature = "pubsub-ts-stack") {
     2
 };
 
-/// The entries the envelope's extension chain holds at most: the QoS, the responder and the
-/// timestamp stack.
-#[cfg(feature = "pubsub-ts-stack")]
-const ENVELOPE_ENTRIES: usize = 3;
-
 /// The entries a Put's or a Del's extension chain holds at most: the source info and the
 /// attachment.
 const BODY_ENTRIES: usize = 2;
@@ -733,63 +728,6 @@ mod tests {
             }
         }
         assert_eq!(compared, 3 * 2 * 3 * 3 * 2 * 2 * 2, "the matrix ran whole");
-    }
-
-    /// An instrumented reply leaves with its timestamp stack, the last extension of its envelope,
-    /// as the owned path writes it: beside the QoS and the responder, and on an Err as on a reply.
-    #[cfg(feature = "pubsub-ts-stack")]
-    #[test]
-    fn an_instrumented_reply_is_written_with_its_stack_as_the_owned_path_writes_it() {
-        use crate::ts_stack::{point, TsStack};
-        let mut stack = TsStack::new(point::SEND | point::RECEIVE);
-        assert!(stack.record(point::SEND, alloc::vec![1, 2, 3], false));
-        assert!(stack.record(point::RECEIVE, alloc::vec![4, 5], false));
-        let reply = PartsKind::Reply {
-            body: PartsBody::Put(b"v"),
-            encoding: None,
-            timestamp: None,
-            attachment: None,
-            source_info: None,
-        };
-        #[cfg(feature = "query-reply-err")]
-        let kinds = [
-            reply,
-            PartsKind::Err {
-                encoding: None,
-                payload: b"e",
-            },
-        ];
-        #[cfg(not(feature = "query-reply-err"))]
-        let kinds = [reply];
-        let responders: [Option<(&[u8], u32)>; 2] = [None, Some((&[1, 2, 3, 4], 5))];
-        let mut compared = 0usize;
-        for kind in kinds {
-            for qos in [QosLevel::DEFAULT, QOS_DECLARE] {
-                for responder in responders {
-                    let parts = ReplyParts {
-                        rid: 7,
-                        keyexpr: "demo/a",
-                        responder,
-                        qos,
-                        ts_stack: Some(&stack),
-                        kind,
-                    };
-                    let lent = lent_bytes(parts);
-                    assert_eq!(
-                        lent,
-                        owned_bytes(&parts),
-                        "qos {qos:?}, responder {responder:?}"
-                    );
-                    let bare = ReplyParts {
-                        ts_stack: None,
-                        ..parts
-                    };
-                    assert_ne!(lent, lent_bytes(bare), "CONTROL: the stack is written");
-                    compared += 1;
-                }
-            }
-        }
-        assert_eq!(compared, kinds.len() * 2 * 2, "the matrix ran whole");
     }
 
     /// The direct path writes the bytes the codec's own encoder writes, for payloads either side of

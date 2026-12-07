@@ -64,7 +64,6 @@ use windows_host as host;
 #[cfg(not(windows))]
 mod posix_host {
     use wz_capi_coop::ComposedLinks;
-    use wz_session_core::policy::SessionPolicy;
 
     #[cfg(feature = "transport_udp")]
     type Made = wz_runtime_posix::links::PosixLinks;
@@ -108,7 +107,6 @@ mod posix_host {
 #[cfg(windows)]
 mod windows_host {
     use wz_capi_coop::ComposedLinks;
-    use wz_session_core::policy::SessionPolicy;
 
     #[cfg(feature = "transport_udp")]
     type Made = wz_runtime_posix::windows::links::WindowsLinks;
@@ -326,9 +324,6 @@ impl CoopSession {
             // Upstream's session tells its own tokens to its own liveliness subscribers and answers
             // its own liveliness gets with them, as the tokio engine's does.
             liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
-            // Upstream's status of a querier counts a peer's queryable whose key includes its
-            // own, as its routing tables count a remote queryable.
-            remote_queryables_by_inclusion: Some(wz_capi_coop::RemoteQueryablesByInclusion),
             clock_moves: None,
             // Upstream sends the keep-alives from each link's transmit task, apart from the task
             // that calls the callbacks, so a callback that blocks does not starve the lease.
@@ -378,8 +373,6 @@ impl CoopSession {
         };
         // The arena in the system's fresh pages: reserved whole here and resident only as the
         // session writes it (docs/design/coop-open-memory.md).
-        // The endpoints to listen on, by the rows a refusal of one names.
-        let listened = config.listen.clone();
         let engine = CoopEngine::open_in(
             session_links,
             host::clock(),

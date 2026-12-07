@@ -2674,24 +2674,6 @@ mod open_document {
         })
     }
 
-    /// The words upstream's link says when it cannot bind the listener of `endpoint`, for the
-    /// links whose words were read off the pinned source (`io/zenoh-links/`): they differ per
-    /// protocol in what they call the protocol and in saying `bound to` or `on`. `None` for a
-    /// protocol this does not know, which keeps the generic words and does not guess.
-    pub(super) fn listener_failure(endpoint: &str) -> Option<String> {
-        let (scheme, rest) = endpoint.split_once('/')?;
-        let address = rest.split('#').next().unwrap_or(rest);
-        match scheme {
-            "tcp" => Some(format!(
-                "Can not create a new TCP listener bound to {address}: the address cannot be bound"
-            )),
-            "quic" => Some(format!(
-                "Can not create a new QUIC listener on {address}: the address cannot be bound"
-            )),
-            _ => None,
-        }
-    }
-
     /// The endpoints the configuration says to connect to as `mode`, as upstream writes them when it
     /// says which it could not connect to.
     pub(super) fn peers_text(config: &ExpandedConfig, mode: WhatAmI) -> String {
