@@ -69,6 +69,10 @@ pub struct CapiTlsConfig {
     /// verifies the server against the library's public authorities alone, as one with no roots
     /// does. A listener under mutual TLS refuses such roots either way.
     pub refuse_empty_roots: bool,
+    /// Whether a `tls/` or `quic/` link is closed when the certificate chain its peer presented
+    /// expires (zenoh's `transport/link/tls/close_link_on_expiration`, off unless stated). Read
+    /// only by an engine that closes such a link; zenoh-pico states no such key.
+    pub close_link_on_expiration: bool,
 }
 
 /// A PEM field as `None` or `Some(<n> bytes)`: the size says whether material arrived, the
@@ -95,6 +99,7 @@ impl core::fmt::Debug for CapiTlsConfig {
             .field("listen_key_pem", &PemSize(&self.listen_key_pem))
             .field("require_client_auth", &self.require_client_auth)
             .field("refuse_empty_roots", &self.refuse_empty_roots)
+            .field("close_link_on_expiration", &self.close_link_on_expiration)
             .finish()
     }
 }

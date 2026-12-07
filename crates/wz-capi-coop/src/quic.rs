@@ -47,7 +47,7 @@ pub fn quic_tls(
 ) -> Result<QuicTls, HostTlsError<RustlsError, MaterialError>> {
     let dial = dial_trust(config)?;
     let listen = listen_trust(config)?;
-    Ok(QuicTls::of_roles(dial, listen)?)
+    Ok(closing_at_expiry(QuicTls::of_roles(dial, listen)?, config))
 }
 
 /// [`quic_tls`] for links that read their material where each is made, as
@@ -61,7 +61,24 @@ pub fn quic_tls_at_link(
 ) -> Result<QuicTls, HostTlsError<RustlsError, MaterialError>> {
     let listen = listen_trust(config)?;
     let dial = if dials { dial_trust(config).ok() } else { None };
-    Ok(QuicTls::of_listener_and_dial(dial, listen)?)
+    Ok(closing_at_expiry(
+        QuicTls::of_listener_and_dial(dial, listen)?,
+        config,
+    ))
+}
+
+/// `tls`, whose connections close when the certificate chain their peer presented expires on the
+/// host's wall clock, for a `config` that closes its links at it
+/// (`CapiTlsConfig::close_link_on_expiration`), as a `tls/` link of it does.
+#[cfg(feature = "link-expiry")]
+fn closing_at_expiry(tls: QuicTls, config: &CapiTlsConfig) -> QuicTls {
+    tls.closing_at_expiry(config.close_link_on_expiration.then_some(WALL_CLOCK))
+}
+
+/// `tls` as it is: a build that closes no link at its peer's expiry keeps no date of it.
+#[cfg(not(feature = "link-expiry"))]
+fn closing_at_expiry(tls: QuicTls, _config: &CapiTlsConfig) -> QuicTls {
+    tls
 }
 
 /// The trust of the dial's half of `config` ([`quic_tls`]).

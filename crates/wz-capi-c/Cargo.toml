@@ -275,6 +275,12 @@ accept-pending-close = [
     "wz-capi-coop?/accept-pending-close",
     "wz-session-core/carries-accept-pending-close",
 ]
+# The session's policies of the same names over the certificate material of the `tls/` and
+# `quic/` links, which `transport_tls` and `transport_quic` provide (`deploy/wz-config.toml`):
+# each puts `on` in its policy's domain, and the plan reads both on the cooperative engine. The
+# tokio engine reads neither, so they forward to no engine.
+tls-material-at-link = ["wz-session-core/carries-tls-material-at-link"]
+tls-empty-roots-refused = ["wz-session-core/carries-tls-empty-roots-refused"]
 # One transport to a remote node when both dial, or one dials twice, as zenoh-c's session holds
 # one for each zid: a second link to a node the session holds is refused with MAX_LINKS in its
 # handshake (`wz-capi-coop`'s `link-admission`), of two that went the same way the first up being
@@ -457,9 +463,14 @@ transport_tls = [
     # The reader of the `transport/link/tls` keys, which the plan reads the material by on
     # either engine; without it a document that states them is refused by those keys.
     "wz-open-plan/transport-link-tls",
+    "tls-material-at-link",
+    "tls-empty-roots-refused",
     "wz-capi-core?/transport_tls",
     "wz-runtime-tokio?/transport-link-tls",
     "wz-capi-coop?/tls-rustls",
+    # `transport/link/tls/close_link_on_expiration` on the cooperative engine: a link closes when
+    # its peer's certificate chain expires.
+    "wz-capi-coop?/link-expiry",
 ]
 # `wz_capi_c_identity_make` (`src/identity.rs`): the identity a client presents over TLS, made on
 # the computer it runs on by the contract of a declared node's `--make-identity`, answering the
@@ -534,9 +545,13 @@ transport_quic = [
     # either engine; without it or `transport_tls` a document that states them is refused by
     # those keys.
     "wz-open-plan/transport-link-quic",
+    "tls-material-at-link",
+    "tls-empty-roots-refused",
     "wz-capi-core?/transport_quic",
     "wz-runtime-tokio?/transport-link-quic",
     "wz-capi-coop?/quic",
+    # As `transport_tls` names it: the one key closes a `quic/` link at its peer's expiry too.
+    "wz-capi-coop?/link-expiry",
 ]
 # The link of QUIC datagrams alone (`quic/...?rel=0`, `quic-datagram/`), on the `quic/` link's
 # connections and material; on the cooperative engine `wz-capi-coop`'s `quic-datagram`. Without
