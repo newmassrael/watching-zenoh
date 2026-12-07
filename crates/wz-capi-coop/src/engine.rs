@@ -403,6 +403,9 @@ type KeyStore = wz_session_core::on_use::BudgetKeys;
 
 mod replay;
 use replay::{Delta, Legs, Replay, SendTo, TurnEnd};
+// The session's declarations under the aggregates of its plan's `aggregation/*`.
+#[cfg(feature = "open-plan")]
+mod aggregation;
 use wz_session_core::session_init_params::OutboundKeyGate;
 
 #[cfg(feature = "listen")]
@@ -720,8 +723,9 @@ pub struct CoopConfig<E = Vec<String>> {
     /// [`LivelinessToSelf`] has no value, so neither the telling nor the leg is in the text.
     pub liveliness_to_self: Option<LivelinessToSelf>,
     /// The routing namespace of the session (zenoh's `namespace`), which each of its links
-    /// carries from its making: what the session originates goes out under it and what a peer
-    /// sends outside it is dropped, the keys the program reads and writes left bare, as
+    /// carries from its making, and on a node its router's face for the session in their stead
+    /// (`CoopConfig::link_namespace`): what the session originates goes out under it and what a
+    /// peer sends outside it is dropped, the keys the program reads and writes left bare, as
     /// upstream's `Namespace` and `ENamespace` decorate the session's face. `None` for a
     /// session with none. A session that joins a group is refused one
     /// ([`OpenError::GroupNamespace`]): a group's sends are not decorated. So is a session
@@ -827,6 +831,19 @@ impl<E> CoopConfig<E> {
             return None;
         }
         self.traffic_policy.as_ref()
+    }
+
+    /// The namespace a link of the session decorates its keys with (`LinkMaking::tell_made`):
+    /// none on a node, whose router decorates the keys of the session's own face alone
+    /// (`FaceRouter::with_local_namespace`), so that what it forwards for the other nodes goes
+    /// out under the keys they named.
+    #[cfg(feature = "routing-namespace")]
+    pub(crate) fn link_namespace(&self) -> Option<&SessionNamespace> {
+        #[cfg(feature = "router")]
+        if self.node.is_some() {
+            return None;
+        }
+        self.namespace.as_ref()
     }
 }
 
@@ -6210,6 +6227,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// ([`CoopEngine::hold_key_set`]); written once, so a gate that borrows it never sees it move.
     #[cfg(feature = "key-set-closed")]
     key_set: Option<KeyCatalogue<'static>>,
+    /// The aggregates the session declares its subscribers and publishers under, which the ABI
+    /// hands after the open ([`CoopEngine::set_declaration_aggregation`]), and those whose
+    /// declaration stands.
+    #[cfg(feature = "open-plan")]
+    aggregation: aggregation::Aggregation,
     /// Whether the close let go of what the session holds: its row, its links, its tables' rows.
     /// Apart from the session's being closed, which a step that loses the dial role's link says
     /// too, so the close that follows such a step still lets them go, and once.
@@ -8715,8 +8737,8 @@ struct LinkMaking<'a, Rec: 'static, Abi: EngineCallbacks> {
     /// is read gates nothing, so only its shared key ids read them.
     #[cfg(feature = "shared-key-ids")]
     limits: &'a SessionLimits,
-    /// The session's routing namespace, which each link's actions carry from its making
-    /// ([`CoopConfig::namespace`]).
+    /// The session's routing namespace, which each link's actions carry from its making, none
+    /// on a node ([`CoopConfig::link_namespace`]).
     #[cfg(feature = "routing-namespace")]
     namespace: Option<&'a SessionNamespace>,
     /// The session's traffic policy, whose egress rules each link is given as its gate when it is
@@ -9739,6 +9761,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the links are told the tables read off the rows as they went: the entity's links,
         // and the place and links of each declaration it held last.
         let undeclared = tables_mut(&mut self.session.app).undeclare_entity(row)?;
+        // A subscriber under an aggregate was told to no peer: the aggregate's declaration is
+        // retracted with the last of them, after its own row went.
+        #[cfg(feature = "open-plan")]
+        let left = self.engine.aggregation.leave(row);
+        #[cfg(feature = "open-plan")]
+        let tell = tell && left == aggregation::Left::Alone;
         // The rows went before the links and the groups are told: a send never finds the tables
         // borrowed. The retraction names the key as the row named it, from the facts the row
         // handed as it went, which hold its key past the row.
@@ -9748,7 +9776,88 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.retract(place, gone, undeclared.links, legs);
         self.retract_keyexpr(undeclared.keyexpr, legs);
         self.retract_keyexpr(undeclared.named, legs);
+        #[cfg(feature = "open-plan")]
+        if let aggregation::Left::Last(aggregate) = left {
+            // Its row calls nothing, so nothing of it is handed back.
+            let _ = self.remove_row(aggregate, true, legs);
+        }
         Some(undeclared.taken)
+    }
+
+    /// Stand the entity of `holder`, just declared and told to no peer, on the declaration of
+    /// `aggregate` of `side`: joined where that stands, else made now as a row of its own and
+    /// told as any declaration is (`Core::announce_whole`), a subscriber aggregate's as a
+    /// subscriber on the aggregate, a publisher aggregate's as the Interest about its
+    /// subscribers, under the id it takes as it is made. Refused as the tables refuse the row, or
+    /// as a client's one link refuses its announcement, the declaration then taken back whole.
+    /// The row of the declaration made now, `None` where the holder joined one that stood.
+    #[cfg(feature = "open-plan")]
+    fn stand_on_aggregate(
+        &mut self,
+        side: aggregation::Side,
+        aggregate: &str,
+        holder: DeclaredRow,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> Result<Option<DeclaredRow>, Declined> {
+        if self.engine.aggregation.join(side, aggregate, holder) {
+            return Ok(None);
+        }
+        let declared = match side {
+            aggregation::Side::Subscribers => {
+                let form = tables(&self.session.app).key_form(0, Retraction::ById);
+                match tables_mut(&mut self.session.app).declare_entity_on(
+                    aggregate,
+                    form,
+                    EntityAsk::Aggregate,
+                    RowLinks::ANY,
+                ) {
+                    Ok(declared) => declared,
+                    Err(why) => {
+                        let (prefix, named) = why.kept;
+                        for kept in [prefix, named].into_iter().flatten() {
+                            self.let_go_of_keyexpr(kept, legs);
+                        }
+                        return Err(Declined::from(why.why));
+                    }
+                }
+            }
+            // Named as the tokio engine's C ABI names it (`wz-capi-core`'s `filter_ask`): the
+            // aggregate's text, on no declaration of a key.
+            aggregation::Side::Publishers => tables_mut(&mut self.session.app)
+                .declare_aggregate_filter(
+                    aggregate,
+                    InterestName {
+                        mapping_id: 0,
+                        suffix: Some(aggregate),
+                        aggregate: false,
+                    },
+                )
+                .map_err(Declined::from)?,
+        };
+        if self.announce_whole(declared.row, None, legs) {
+            let _ = self.take_back_row(declared.row, legs);
+            return Err(Declined::ExceedsCapacity);
+        }
+        self.engine
+            .aggregation
+            .hold(side, aggregate, declared.row, holder);
+        Ok(Some(declared.row))
+    }
+
+    /// Take back the row `row` names, a declaration that failed whole: an entity's as
+    /// [`Self::remove_row`] takes it, nothing told, a write filter's by its undeclaration, which
+    /// tells the end of an Interest only to a link that was told the Interest.
+    #[cfg(feature = "open-plan")]
+    fn take_back_row(
+        &mut self,
+        row: DeclaredRow,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> Option<Option<wz_session_core::session_tables::TakenRow<CoopRows<Abi>>>> {
+        if row.table == DeclaredTable::Interests {
+            let _ = self.unwatch_filter(WriteFilterHandle::from_bits(row.row)?, legs);
+            return Some(None);
+        }
+        self.remove_row(row, false, legs)
     }
 
     /// Undeclare the entity `row` names, under either hold of the session ([`CoopEngine::undeclare_row`]):
@@ -9818,6 +9927,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // place of theirs.
         if let Some(held) = gone.held {
             self.let_go_of_keyexpr(held, legs);
+        }
+        // A publisher's filter under an aggregate asked nothing of its own: the aggregate's
+        // Interest ends with the last of them.
+        #[cfg(feature = "open-plan")]
+        if let aggregation::Left::Last(aggregate) =
+            self.engine.aggregation.leave(DeclaredRow::of(filter))
+        {
+            if let Some(handle) = WriteFilterHandle::from_bits(aggregate.row) {
+                let _ = self.unwatch_filter(handle, legs);
+            }
         }
         Some(None)
     }
@@ -12233,6 +12352,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.policy).write(policy);
             #[cfg(feature = "key-set-closed")]
             addr_of_mut!((*at).engine.key_set).write(None);
+            #[cfg(feature = "open-plan")]
+            addr_of_mut!((*at).engine.aggregation).write(aggregation::Aggregation::default());
             addr_of_mut!((*at).engine.released).write(false);
             addr_of_mut!((*at).engine.seat).write(seat::SeatMark::new());
             #[cfg(all(feature = "resource-snapshot", feature = "group"))]
@@ -12371,6 +12492,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         policy: _,
                         #[cfg(feature = "key-set-closed")]
                             key_set: _,
+                        #[cfg(feature = "open-plan")]
+                            aggregation: _,
                         released: _,
                         verdicts_at: _,
                         #[cfg(feature = "listen")]
@@ -14576,7 +14699,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // sent (`Self::put_on_faces`).
         #[cfg(feature = "router")]
         if let (true, Answer::Through(keyexpr), PutBy::Options(opts)) = (remote, answer, put.by) {
-            if let Err(error) = self.route_own_put(keyexpr, put.payload, put.shm, opts) {
+            // A node the put's options name is the one it goes to; otherwise its publisher's.
+            #[cfg(feature = "publish-target")]
+            let node = opts.target_peer.or_else(|| self.row_node(put.filter()));
+            if let Err(error) = self.route_own_put(
+                keyexpr,
+                put.payload,
+                put.shm,
+                opts,
+                #[cfg(feature = "publish-target")]
+                node,
+            ) {
                 return FilteredPut::Sent(Err(error));
             }
         }
@@ -14879,6 +15012,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             links: row.links(),
             node: row.node(),
         }
+    }
+
+    /// The one node write filter `filter`'s row is addressed to
+    /// (`wz_capi_port::SessionApi::address_write_filter`), read under a take of its own: `None` for
+    /// a put no publisher made, a filter the tables hold no more, and a row addressed to every
+    /// node. What the router sends a put of that publisher by, which the take that decided the put
+    /// does not hand on.
+    #[cfg(all(feature = "router", feature = "publish-target"))]
+    fn row_node(&self, filter: Option<FilterId>) -> Option<SessionZid> {
+        filter?;
+        let held = self.live()?;
+        Self::filter_row(&held.0, filter).and_then(|row| row.node())
     }
 
     /// The row of write filter `filter`: `None` for a put no publisher made, or a filter the
@@ -16500,11 +16645,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )),
             _ => None,
         };
+        // Whether the entity is a subscriber standing on an aggregate, which the router does not
+        // host, and the aggregate's row made with it, which it does.
+        #[cfg(all(feature = "router", feature = "open-plan"))]
+        let mut untold_holder = false;
+        #[cfg(all(feature = "router", not(feature = "open-plan")))]
+        let untold_holder = false;
+        #[cfg(all(feature = "router", feature = "open-plan"))]
+        let mut host_aggregate: Option<(DeclaredRow, String)> = None;
         let declared = self.planned_whole(|core, legs| {
             // Taken once: the declaration runs once.
             let Some(order) = unmade.take() else {
                 return Err(Declined::NoEntityId);
             };
+            // The aggregate the entity stands on, whose declaration is told for it.
+            #[cfg(feature = "open-plan")]
+            let mut stands_on: Option<(aggregation::Side, String)> = None;
             let wire = order.wire();
             let form = core
                 .session
@@ -16522,14 +16678,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The declaration states no choice about the timestamp, so a subscriber takes the
                 // session's `entity-timestamp-opt-in`, as the policy the session was opened under
                 // resolves it.
-                RowOrder::Subscriber { wire, origin, sink } => EntityAsk::subscriber(
-                    origin,
-                    SubscriberRow::<Abi>::new(
-                        wire.into_anchor(),
-                        sink,
-                        exposed_by(&core.engine.policy),
-                    ),
-                ),
+                RowOrder::Subscriber { wire, origin, sink } => {
+                    let ask = EntityAsk::subscriber(
+                        origin,
+                        SubscriberRow::<Abi>::new(
+                            wire.into_anchor(),
+                            sink,
+                            exposed_by(&core.engine.policy),
+                        ),
+                    );
+                    // One an aggregate includes is told to no peer: the aggregate's row is.
+                    #[cfg(feature = "open-plan")]
+                    let ask = match core
+                        .engine
+                        .aggregation
+                        .subscriber_aggregate(origin, keyexpr)
+                    {
+                        Some(aggregate) => {
+                            stands_on =
+                                Some((aggregation::Side::Subscribers, String::from(aggregate)));
+                            ask.untold()
+                        }
+                        None => ask,
+                    };
+                    ask
+                }
                 #[cfg(feature = "queryable")]
                 RowOrder::Queryable {
                     wire,
@@ -16582,10 +16755,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     #[cfg(not(feature = "group"))]
                     let _ = wire;
+                    let ask = ask.filter(|_| asks);
+                    // A publisher's filter an aggregate includes asks nothing of its own: the
+                    // aggregate's filter asks for it, once for every publisher under it.
+                    #[cfg(feature = "open-plan")]
+                    let ask = match (ask, plane) {
+                        (Some(form), FilterPlane::Subscribers) => {
+                            match core.engine.aggregation.publisher_aggregate(keyexpr) {
+                                Some(aggregate) => {
+                                    stands_on = Some((
+                                        aggregation::Side::Publishers,
+                                        String::from(aggregate),
+                                    ));
+                                    None
+                                }
+                                None => Some(form),
+                            }
+                        }
+                        (ask, _) => ask,
+                    };
                     EntityAsk::WriteFilter {
                         plane: plane_of(plane),
                         count_local: counts_own(plane, count_local, &core.engine.policy),
-                        ask: ask.filter(|_| asks).map(|form| InterestName {
+                        ask: ask.map(|form| InterestName {
                             mapping_id: form.mapping_id,
                             suffix: form.suffix,
                             aggregate: form.aggregate,
@@ -16647,6 +16839,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 return Err(Declined::ExceedsCapacity);
             }
+            // The aggregate's declaration is made with the first entity under it; one that cannot
+            // be made takes the entity back whole, as a declaration a link refused is.
+            #[cfg(feature = "open-plan")]
+            if let Some((side, aggregate)) = stands_on.take() {
+                match core.stand_on_aggregate(side, &aggregate, row, legs) {
+                    // A node's router hosts the aggregate's row and not the subscriber on it.
+                    #[cfg(feature = "router")]
+                    Ok(made_now) if side == aggregation::Side::Subscribers => {
+                        untold_holder = true;
+                        host_aggregate = made_now.map(|made_now| (made_now, aggregate));
+                    }
+                    Ok(_) => {}
+                    Err(why) => {
+                        if let Some(taken) = core.take_back_row(row, legs) {
+                            refused = taken;
+                        }
+                        return Err(why);
+                    }
+                }
+            }
             made = Some(row);
             #[cfg(feature = "liveliness-to-self")]
             if row.table == DeclaredTable::Tokens && core.engine.config.liveliness_to_self.is_some()
@@ -16682,8 +16894,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(Declined::ExceedsCapacity);
         }
         #[cfg(feature = "router")]
-        if let (Some((origin, kind)), Some(row)) = (hosted, made) {
+        if let (Some((origin, kind)), Some(row), false) = (hosted, made, untold_holder) {
             self.host_in_router(row, keyexpr, origin, kind);
+        }
+        // Hosted for every subscriber on it, each of which hears what its key reaches of what the
+        // router hands it (`Self::hand_routed_sample`).
+        #[cfg(all(feature = "router", feature = "open-plan"))]
+        if let Some((row, aggregate)) = host_aggregate {
+            self.host_in_router(
+                row,
+                &aggregate,
+                Locality::Any,
+                router_role::HostAs::Subscriber,
+            );
         }
         #[cfg(feature = "liveliness-to-self")]
         if let Some(token_id) = own_token {
@@ -16779,6 +17002,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "liveliness-to-self")]
         let mut own_key =
             wz_session_core::bounded::PlacedText::<{ caps::MAX_KEYEXPR_BYTES }>::new();
+        // The aggregates the row's going retired, which the router hosted for it.
+        #[cfg(all(feature = "router", feature = "open-plan"))]
+        let mut retired: Vec<DeclaredRow> = Vec::new();
         // What the tables found of the row, `None` for no row: on an open session, or on one a
         // step ended, which the program's close has not let go of yet. `None` whole once it has.
         let found = match self.planned(|core, legs| {
@@ -16795,6 +17021,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             let removed = core.take_entity(row, joins, legs);
+            #[cfg(all(feature = "router", feature = "open-plan"))]
+            retired.extend(core.engine.aggregation.take_retired());
             // A row that stood in no slot changed nothing more; a listener that counted one that
             // did may now match no more.
             if removed.is_some() && self.counted_locally(row.table) {
@@ -16806,10 +17034,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // On a session a step ended the row goes all the same, through the same body, through
             // legs that tell no one.
             None => self.unreleased().map(|mut core| {
-                core.0
-                    .take_entity(row, joins, &mut Legs::untold(self.unheld_tx()))
+                let taken = core
+                    .0
+                    .take_entity(row, joins, &mut Legs::untold(self.unheld_tx()));
+                #[cfg(all(feature = "router", feature = "open-plan"))]
+                retired.extend(core.0.engine.aggregation.take_retired());
+                taken
             }),
         };
+        // The aggregate the row stood on last, which the router hosted for it, is let go of with
+        // it.
+        #[cfg(all(feature = "router", feature = "open-plan"))]
+        for aggregate in retired {
+            self.unhost_in_router(aggregate);
+        }
         let retraction = match found {
             Some(Some((Some(taken), _))) => {
                 drop(taken);
@@ -21463,6 +21701,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         core.0.engine.key_set = Some(catalogue);
         true
+    }
+
+    /// Declare the session's subscribers and publishers under `aggregation` from now on, as a
+    /// session of upstream opened with `aggregation/subscribers` and `aggregation/publishers`
+    /// declares them (`zenoh/src/api/session.rs` @ `.aggregated_subscribers`), and as the tokio
+    /// engine's session is handed them (`wz_runtime_tokio::session::Session::set_declaration_aggregation`).
+    /// Handed by the ABI after the open, before the program declares anything. A node's router
+    /// hosts each subscriber aggregate as one subscriber of its local face, which hands what it
+    /// is handed to the subscribers on it (`Self::host_in_router`). `false` for a session that is
+    /// closed, or holds an aggregate's declaration already, which keeps the one it holds.
+    #[cfg(feature = "open-plan")]
+    pub fn set_declaration_aggregation(
+        &self,
+        aggregation: wz_open_plan::declaration_aggregation::DeclarationAggregation,
+    ) -> bool {
+        let Some(mut core) = self.live() else {
+            return false;
+        };
+        core.0.engine.aggregation.set(aggregation)
     }
 
     /// The session `engine` holds as the C handle's drive: one of the engine's holders, so the

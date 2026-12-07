@@ -57,8 +57,8 @@ of `bx.toml` into its clone as `merge.bx-land-ratchet-table` and its
   <=72 bytes per line, no multi-line bullet wraps, no
   Co-Authored-By / "Generated with Claude Code" / emoji).
 - **pre-push** -- by default only the publication gates (0q, 0, 0b, 0b2, 0c),
-  main's one writer (0p), the schema pin (1), no pending ABI record on main (1b)
-  and the SSOT (2) (owner, 2026-12-05: local verification and a landing each
+  main's one writer (0p), the schema pin (1), no pending ABI record on main (1b),
+  no gate header waiting for its landing's round on main (1d) and the SSOT (2) (owner, 2026-12-05: local verification and a landing each
   within five minutes, every other check on hosted CI on each push to main; the
   opt-in extended sweep that ran the rest locally was deleted). The owner's
   2026-09-23 instruction supersedes the accumulated local-sweep requirements:
@@ -142,8 +142,8 @@ of `bx.toml` into its clone as `merge.bx-land-ratchet-table` and its
 
   The hook's gates are the one writer of main (0p), the queue's refs (0q),
   confidential vocabulary, home paths and identities (0/0b/0b2/0c), the schema
-  and tool pins (1), no pending ABI record on main (1b) and workspace SSOT
-  validation (2). Every other check runs on hosted CI on each push to main
+  and tool pins (1), no pending ABI record on main (1b), no gate header citing
+  `R<landing>` on main (1d) and workspace SSOT validation (2). Every other check runs on hosted CI on each push to main
   (owner, 2026-12-05); the opt-in extended sweep that ran them below a policy
   boundary was deleted as a second copy of hosted CI.
   `scripts/lib/hook_default_region_gate.py` holds the list: the checks every

@@ -871,7 +871,9 @@ fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
         ends(&listener.takes.quiet_ends_at_deadline),
     );
     #[cfg(feature = "udp-listen")]
-    let (bound_ends, dialled) = (ends(&listener.takes.bound_ends), Instant::now());
+    let bound_ends = ends(&listener.takes.bound_ends);
+    #[cfg(feature = "udp-listen")]
+    let dialled = Instant::now();
     let second = client(&endpoint, 0xc2);
     until("the second client's face", || listener.faces_up() == 2);
     let arrival = Arrival {
