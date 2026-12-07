@@ -285,6 +285,25 @@ impl LinkDefaults {
         Ok(())
     }
 
+    /// The layer of the two stream kinds' buffers alone: `tcp` under every `tcp/` link and `tls`
+    /// under every `tls/` link, as a document's `transport/link/tcp` and `transport/link/tls`
+    /// state them, each buffer one an endpoint's own replaces.
+    pub fn of_stream_buffers(
+        tcp: wz_session_core::locator_grammar::StreamBuffers,
+        tls: wz_session_core::locator_grammar::StreamBuffers,
+    ) -> Self {
+        let layer = |buffers: wz_session_core::locator_grammar::StreamBuffers| LinkSocketOptions {
+            so_sndbuf: buffers.send,
+            so_rcvbuf: buffers.receive,
+            ..LinkSocketOptions::NONE
+        };
+        Self {
+            tcp: layer(tcp),
+            tls: layer(tls),
+            ..Self::default()
+        }
+    }
+
     /// The `close_link_on_expiration` the layer of `proto`'s kind names, `None`
     /// when it names none or the kind has no such key.
     pub fn close_link_on_expiration(&self, proto: Proto) -> Option<bool> {
@@ -794,6 +813,37 @@ mod tests {
         side: LinkSide,
     ) -> io::Result<LinkSocket<'_>> {
         LinkSocket::resolve(options, &LinkSocketOptions::NONE, proto, side).await
+    }
+
+    /// The layer of a document's two stream kinds is the layer their spans give, each pair under
+    /// its own kind and nothing under another: the typed door and the span door cannot set a
+    /// buffer apart. Turned red by a pair laid under the other kind, or by a send buffer read as a
+    /// receive one.
+    #[test]
+    fn the_stream_kinds_buffers_are_the_layer_their_spans_give() {
+        use wz_session_core::locator_grammar::StreamBuffers;
+
+        let typed = LinkDefaults::of_stream_buffers(
+            StreamBuffers {
+                send: Some(8192),
+                receive: Some(4096),
+            },
+            StreamBuffers {
+                send: None,
+                receive: Some(16384),
+            },
+        );
+        let mut spans = LinkDefaults::default();
+        spans
+            .set(LinkKind::Tcp, "so_rcvbuf=4096;so_sndbuf=8192")
+            .unwrap();
+        spans.set(LinkKind::Tls, "so_rcvbuf=16384").unwrap();
+        assert_eq!(typed, spans);
+        assert_eq!(typed.for_proto(Proto::Udp), &LinkSocketOptions::NONE);
+        assert_eq!(
+            LinkDefaults::of_stream_buffers(StreamBuffers::NONE, StreamBuffers::NONE),
+            LinkDefaults::default()
+        );
     }
 
     /// R2592 — the defaults layer: a key only the defaults name applies, a key
