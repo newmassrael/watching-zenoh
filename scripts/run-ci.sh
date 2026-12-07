@@ -2569,11 +2569,7 @@ layer_c0_test_discipline() {
     # docs/deterministic-tests/python-system-layer.tsv declares it with a reason.
     _runci_leg python_selftest_layer_gate.selftest -- python3 scripts/lib/python_selftest_layer_gate.py --selftest
     _runci_leg python_selftest_layer_gate --after python_selftest_layer_gate.selftest -- python3 scripts/lib/python_selftest_layer_gate.py --check
-    # Every Python selftest run twice, the hash seed and the temporary directory changed between
-    # the runs (section 9): two runs that differ are a finding unless a row of
-    # docs/deterministic-tests/python-nondeterministic.tsv names the selftest. About six minutes.
-    _runci_leg python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --selftest
-    _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --check
+    # Every Python selftest run twice (section 9) is Layer C0det, judged once a night.
     # The completeness scoreboard (docs/completeness-scoreboard.md): four criteria by which wz is
     # held to be more complete than zenoh-pico, each a figure read from the gate or the lane that
     # computes it and held to its row of deploy/completeness_ratchet.json. A figure worse than its
@@ -5045,6 +5041,25 @@ layer_c0s_test_lane_discipline() {
     _runci_legs_close
 }
 
+# ─── Layer C0det — every Python selftest, run twice ─────────────────
+#
+# Each selftest under scripts/ runs twice, the hash seed and the temporary directory changed
+# between the runs (docs/deterministic-tests.md section 9); two runs that differ are a finding
+# unless a row of docs/deterministic-tests/python-nondeterministic.tsv names the selftest.
+#
+# A lane of its own, judged once a night (nightly.yml, `python-determinism`): as two legs of C0
+# it took about 480 s of the 30 minutes of `gate-provenance` (hosted run 47750295603), the job
+# a push cannot let run past 60 minutes with five others beside it. What a push still judges of
+# the class: each selftest runs once, its gate's own leg in C0, and what a selftest may reach
+# (a clock, a process, unseeded randomness) is read from its code by python_selftest_layer_gate,
+# also in C0. Two runs that differ wait for the night.
+layer_c0det_python_selftest_determinism() {
+    _runci_legs_open C0det || return 1
+    _runci_leg python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --selftest
+    _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --check
+    _runci_legs_close
+}
+
 # ─── Layer C0mut — every leg of the verdict is LOAD-BEARING ─────────
 #
 # R311y726 (N14) — the behavioural half of the `VerdictReason` discipline, and
@@ -5612,7 +5627,7 @@ layer_c0b_job_budget_margin() {
 # Sixteen test files each carried a private copy of a bind-read-DROP probe whose
 # port was handed to something that bound it later. That gap is a TOCTOU race and
 # it redded Layer C1cc on run 32198505957; the fix is a ledger in
-# `wz-runtime-tokio-test-support`, and a fix applied in one place is only a fix
+# `wz-host-test-support`, and a fix applied in one place is only a fix
 # while nothing writes the seventeenth copy. The next person to need a port will
 # copy what they find, so what they find has to be the import.
 #
@@ -5621,13 +5636,13 @@ layer_c0b_job_budget_margin() {
 _runci_free_port_gate() {
     local local_defs
     local_defs="$(git grep -n 'fn free_port' -- 'crates/**/*.rs' \
-        ':!crates/wz-runtime-tokio-test-support/*' || true)"
+        ':!crates/wz-host-test-support/*' || true)"
     if [[ -n "${local_defs}" ]]; then
         echo "  Layer C0g FAIL: a private \`fn free_port\` outside the support crate:" >&2
         echo "${local_defs}" >&2
         echo "  A bind-read-drop probe hands out a port it has stopped holding, which" \
             "is the TOCTOU that redded Layer C1cc on run 32198505957. Use" \
-            "\`wz_runtime_tokio_test_support::free_port\`." >&2
+            "\`wz_host_test_support::free_port\`." >&2
         return 1
     fi
 
@@ -5635,7 +5650,7 @@ _runci_free_port_gate() {
     # none at all. If the support crate's own definition ever disappears, this
     # gate would otherwise pass while nothing implements the thing it protects.
     if ! git grep -q 'pub fn free_port' -- \
-        'crates/wz-runtime-tokio-test-support/src/lib.rs'; then
+        'crates/wz-host-test-support/src/lib.rs'; then
         echo "  Layer C0g FAIL: the shared \`free_port\` is gone, so the arm above" \
             "passes over an empty population -- the green this workspace has been" \
             "burned by" >&2
@@ -5643,7 +5658,8 @@ _runci_free_port_gate() {
     fi
 
     local users
-    users="$(git grep -l 'wz_runtime_tokio_test_support::free_port' -- 'crates/**/*.rs' \
+    # The tokio test-support crate re-exports it, so an import through either name counts.
+    users="$(git grep -l -E 'wz_(host|runtime_tokio)_test_support::free_port' -- 'crates/**/*.rs' \
         | wc -l)"
     echo "  free_port gate: OK (1 definition, ${users} file(s) import it, 0 private copies)"
     return 0
@@ -24908,8 +24924,21 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     # Raises 2 -> 3 for the differential leg: the same dictionary file handed to a zenohd
     # listener first (it must admit the right password and refuse the wrong one) and then to
     # the C listener, held to the same two answers.
+    # 3 -> 6: the legs that judged the C ABI by a peer of wz's own runtime moved here, with a zenohd
+    # on the other end: the differential leg adds a dialer with no authentication, a C client
+    # presents the credential its config states to a zenohd listener, and with `auth_pubkey` a C
+    # listener with an identity admits no zenohd as a zenohd listener with one admits none, and a
+    # C client presents the identity its config states (zenohd logs the key it refused).
+    # Run on each engine: the default build's tokio one, then the default's features on the
+    # cooperative one (`wz_config.py --default-on-engine c coop`). 6 each.
     wz_test_args wz-capi-c listener_auth_zenohd_interop
-    _runci_guarded_test Z 3 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c \
+    _runci_guarded_test Z 6 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        || return 1
+    local z_capi_coop
+    z_capi_coop="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
+    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+    _runci_guarded_test Z 6 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c $z_capi_coop \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
     # The READ direction, which is the one that bears on replacement: an operator
@@ -29333,6 +29362,35 @@ layer_c1ce_api_compat_c_unstable_oracle() {
     return "$rc"
 }
 
+# ─── Layer C1cq — the zenoh-c drop-in's own tests on the cooperative engine ──
+#
+# The drop-in's default library runs its sessions on the tokio engine, and Layer C1cc runs the
+# crate's tests in that build. The same ABI on the cooperative engine (`os-host`) is a build of its
+# own (`wz_config.py --default-on-engine c coop`), whose tests nothing ran: this runs every test of
+# the crate in it. Its ignored legs that need zenohd are Layer Z's, which runs them on both engines.
+#
+# Then the build without `peer`: it cannot listen, so the node it dials is the `hold_a_listener`
+# example of the cooperative build, run as a process
+# (`crates/wz-capi-c/tests/it/files/client_only_dials_a_listener.rs`). A feature set is one per
+# build, so the example and the test are two invocations. That count is exact, so a test the
+# client-only build stops compiling is a failure and not a smaller pass.
+layer_c1cq_capi_c_on_the_coop_engine() {
+    local coop
+    coop="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
+    echo "  Layer C1cq: wz-capi-c on the cooperative engine ($coop)"
+    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+    _runci_guarded_test "C1cq wz-capi-c on the coop engine" + \
+        cargo test -p wz-capi-c $coop --quiet || return 1
+    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+    (cd crates && cargo build -p wz-capi-c $coop --example hold_a_listener) || return 1
+    local listener="$WZ_ARTIFACTS/crates/target/debug/examples/hold_a_listener"
+    wz_test_args wz-capi-c client_only_dials_a_listener
+    _runci_guarded_test "C1cq client-only build on a listener" 2 \
+        env WZ_CAPI_C_LISTENER_BIN="$listener" \
+        cargo test -p wz-capi-c --no-default-features --features os-host \
+        "${WZ_TEST_ARGS[@]}" || return 1
+}
+
 # ─── Layer C1cd — §5.27 api-compat-c ATTACHMENT, pico + zenohd ──────
 #
 # R311y500. A SEPARATE lane from C1cc, and the split is about PROVISIONING, not
@@ -30984,6 +31042,7 @@ run_layer B layer_b_verify_codegen || overall=1
 run_layer B2 layer_b2_regen_diff || overall=1
 run_layer Bc layer_bc_c11_freestanding || overall=1
 run_layer C0 layer_c0_test_discipline || overall=1
+run_layer C0det layer_c0det_python_selftest_determinism || overall=1
 run_layer C0mut layer_c0mut_verdict_legs || overall=1
 run_layer Cmut layer_cmut_code_mutation || overall=1
 run_layer C0i layer_c0i_impact_ref_gate || overall=1
@@ -31107,6 +31166,7 @@ run_layer C1bv layer_c1bv_dynamic_volume_loading || overall=1
 run_layer C1cc layer_c1cc_api_compat_c || overall=1
 run_layer C1ce layer_c1ce_api_compat_c_unstable_oracle || overall=1
 run_layer C1cd layer_c1cd_api_compat_c_attachment || overall=1
+run_layer C1cq layer_c1cq_capi_c_on_the_coop_engine || overall=1
 run_layer C1by layer_c1by_replay_engine || overall=1
 run_layer Epico layer_epico_library_oracles || overall=1
 run_layer Ewire layer_ewire_pico_wire_dissection || overall=1

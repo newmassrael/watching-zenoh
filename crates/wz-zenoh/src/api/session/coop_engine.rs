@@ -1,5 +1,22 @@
-// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+//
+// Copyright (c) 2023 ZettaScale Technology
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
+// which is available at https://www.apache.org/licenses/LICENSE-2.0.
+//
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Contributors:
+//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+//
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+// Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
+// src/api/session.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial
+// derivative and a modified one, a module of this crate's `session.rs`: the session's opening,
+// close and peers over the cooperative engine, where upstream's session opens over a runtime of
+// its own.
 
 //! The cooperative engine's session (`engine-coop`, docs/design/tokio-engine-exit.md, T7): opened
 //! from the configuration through the engine's factory of the open plan, as the tokio engine's is
@@ -13,6 +30,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
+use wz_capi_coop::scout::scouted::{Scouted, ScoutedPlan};
 #[cfg(not(unix))]
 use wz_capi_coop::LeaseTask;
 use wz_capi_coop::{
@@ -77,7 +95,7 @@ mod posix_host {
     pub(super) type Counted = wz_runtime_posix::links::PosixStreamLinks<wz_capi_coop::LinkCount>;
     pub(super) type Links = <super::group::Joined as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::PosixClock;
-    /// The host's datagram socket a scout asks and listens on.
+    /// The host's datagram socket a scout asks and listens on, and a group is joined on.
     pub(super) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
 
     /// Links bound on every IPv4 interface of the host, joining the session's groups under
@@ -121,7 +139,7 @@ mod windows_host {
         wz_runtime_posix::windows::links::WindowsStreamLinks<wz_capi_coop::LinkCount>;
     pub(super) type Links = <super::group::Joined as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::windows::WindowsClock;
-    /// The host's datagram socket a scout asks and listens on.
+    /// The host's datagram socket a scout asks and listens on, and a group is joined on.
     pub(super) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
 
     /// See the POSIX host's.
@@ -239,8 +257,11 @@ const SESSION_REACH: SessionReach = SessionReach {
 /// A session on the cooperative engine: the drive that closes it when it is dropped, and the
 /// turns that send its keep-alives beside its read.
 pub(super) struct CoopSession {
-    /// Declared first, so it is dropped first: the keep-alives stop before the drive closes the
+    /// What the session finds over the host's sockets for its life: declared first, so its
+    /// thread, which holds the engine, ends before the keep-alives stop and the drive closes the
     /// session.
+    _scouted: Scouted,
+    /// Dropped before the drive: the keep-alives stop before the drive closes the session.
     lease: LeaseTurns,
     drive: CoopDrive<links::Links, host::Clock>,
     /// The policies the session runs under, as its open resolved them and the engine holds them.
@@ -302,6 +323,10 @@ impl CoopSession {
         let dialled =
             (!plan.connect.is_empty() && plan.listen.is_empty() && plan.groups.is_empty())
                 .then(|| open_document::peers_text(&expanded, mode));
+        // What the session's scouting reads of the plan once the session is open: the nodes it
+        // autoconnects to and the window its open waits for them, as upstream's runtime starts
+        // its scouting beside the open.
+        let scouting = ScoutedPlan::of(&plan);
         let choices = CoopChoices {
             tx_queue: TxQueueConf::of_snapshot(&plan.session_policy, &plan.session_limits),
             idle_wait_ms: READ_WAIT_MS,
@@ -385,6 +410,13 @@ impl CoopSession {
             return Err(zerror!("the session closed before it took its aggregates").into());
         }
         let lease = start_turns(&drive)?;
+        let scouted = wz_capi_coop::scout::scouted::start::<host::Multicast, _, _, _, _>(
+            host::clock(),
+            scouting,
+            &policy,
+            drive.engine_hold(),
+        )
+        .map_err(|error| zerror!("the session's scouting did not start: {error}"))?;
         let zid = ZenohId::try_from(drive.engine_ref().session_zid().as_slice())
             .map_err(|error| zerror!("the engine's zid is not one zenoh holds: {error}"))?;
         let admin_space = admin_space.map(|statement| {
@@ -399,6 +431,7 @@ impl CoopSession {
         });
         Ok((
             Self {
+                _scouted: scouted,
                 lease,
                 drive,
                 policy,
@@ -528,6 +561,28 @@ impl CoopSession {
                 Err(zerror!("the engine refused a key expression declaration: {refused}").into())
             }
         }
+    }
+
+    /// The key expression declarations the session holds, `(id, key)` in declaration order.
+    #[cfg(test)]
+    pub(super) fn keyexpr_declarations(&self) -> Vec<(zenoh_protocol::core::ExprId, String)> {
+        self.drive.engine_ref().keyexpr_declarations()
+    }
+
+    /// Whether the engine holds the write filter `id`, through the port.
+    #[cfg(test)]
+    pub(super) fn write_filter_active(&self, id: Id) -> bool {
+        SessionApi::write_filter_active(self.drive.engine_ref(), id)
+    }
+
+    /// Ask `ask` of the engine through the port, with `callback` for its replies.
+    #[cfg(test)]
+    pub(super) fn port_get(
+        &self,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        callback: wz_capi_port::ReplyCallback,
+    ) -> Result<usize, wz_capi_port::Refusal> {
+        SessionApi::get(self.drive.engine_ref(), ask, None, callback)
     }
 
     /// Let go of `hold` by its row, which the engine counts a declaration's holders in.
@@ -1168,6 +1223,9 @@ fn open_error(
         (OpenError::Unreachable(_), Some(peers)) => {
             zerror!("Unable to connect to any of {}! ", peers).into()
         }
+        // The clock's own reason names the variable and the value it was told, as the tokio
+        // engine's open says it.
+        (OpenError::ClockRefused(refused), _) => zerror!("{refused}").into(),
         (error, _) => zerror!("the session could not be opened: {:?}", error).into(),
     }
 }

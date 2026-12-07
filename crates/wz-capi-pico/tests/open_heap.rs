@@ -31,7 +31,7 @@ use wz_capi_pico::{
     z_owned_session_t, z_session_drop, z_session_loan_mut, z_session_move, zp_config_insert,
     zp_start_read_task, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// How many allocations the record keeps; one past them is counted and not recorded.
 const RECORDS: usize = 16_384;

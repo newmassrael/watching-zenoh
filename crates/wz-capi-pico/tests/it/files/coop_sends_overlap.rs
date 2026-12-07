@@ -59,7 +59,7 @@ use wz_capi_pico::{
     z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// The peers that dial the listener: with the listener, the sessions one program holds at once in
 /// the build's default (`HELD_SESSIONS`), since the run is one program of the executable and holds

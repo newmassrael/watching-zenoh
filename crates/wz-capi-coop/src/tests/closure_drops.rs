@@ -1048,6 +1048,74 @@ fn an_undeclaration_after_the_close_waits_for_the_rows_call_and_answers_closed()
     );
 }
 
+/// An undeclaration that does not wait returns while a call of its row runs on another thread,
+/// the callback still held, and that call lets the callback go as it returns, once: a subscriber's
+/// callback holds the read task until it is released, and this thread undeclares the subscriber
+/// meanwhile. CONTROL: the callback is held while its call runs. Turned red by a detached
+/// undeclaration that joins the row's calls (`undeclare_entity_as` not `DETACHED`),
+/// which returns only once the call timed out of its wait, or by a callback never let go of.
+#[cfg(feature = "threads")]
+#[test]
+fn a_detached_undeclaration_returns_while_the_rows_call_runs_and_the_call_lets_go() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let counts = Counts::default();
+    let returned = Arc::new(AtomicBool::new(false));
+    let (entered_tx, entered) = mpsc::channel::<()>();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let sink = {
+        let guard = Dropped(counts.callbacks_dropped.clone());
+        let returned = Arc::clone(&returned);
+        let entered_tx = Mutex::new(entered_tx);
+        let release_rx = Mutex::new(release_rx);
+        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+            let _held = &guard;
+            let _ = entered_tx.lock().unwrap().send(());
+            let _ = release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5));
+            returned.store(true, Ordering::SeqCst);
+        })
+    };
+    let id = declare(&engine, "demo/detached/**", sink).expect("declared");
+    SessionDrive::start_read_task(&*engine).expect("the read task starts");
+    router.send(super::Command::Push("demo/detached/a", b"p"));
+    entered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the callback is called on the read task");
+    engine.undeclare_entity_detached(id);
+    assert!(
+        !returned.load(Ordering::SeqCst),
+        "the undeclaration returned while the row's call still runs"
+    );
+    assert_eq!(
+        counts.callbacks_dropped(),
+        0,
+        "CONTROL: the callback is held while its call runs"
+    );
+    release.send(()).expect("the call waits");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while counts.callbacks_dropped() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the call that ended last let the callback go"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    engine.undeclare_entity_detached(id);
+    assert_eq!(
+        counts.callbacks_dropped(),
+        1,
+        "let go of once, and a second undeclaration lets go of nothing"
+    );
+}
+
 /// From inside a callback an end does not wait, whichever row it ends: a subscriber's callback
 /// running on this thread undeclares another subscriber whose callback runs on another thread, and
 /// the undeclaration returns at once, the other's callback still held; that callback is let go of
