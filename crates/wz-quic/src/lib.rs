@@ -11,9 +11,6 @@
 //! - [`tls13`]: what of TLS 1.3 (RFC 8446) the connection carries.
 //! - [`keys`]: the secrets and keys of packet protection (RFC 9001, 5.1, 5.2 and 6).
 //! - [`protect`]: packet protection itself (RFC 9001, 5.3, 5.4 and 5.8).
-//!
-//! With the `conformance` feature, `conformance` holds a library that fills the trait to the
-//! vectors of RFC 9001, for the tests of the crate that fills it.
 
 #![no_std]
 
@@ -21,8 +18,8 @@
 #[cfg(test)]
 extern crate std;
 
-#[cfg(any(test, feature = "conformance"))]
-pub mod conformance;
+#[cfg(test)]
+mod conformance;
 pub mod crypto;
 pub mod keys;
 pub mod protect;

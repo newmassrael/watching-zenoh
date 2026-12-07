@@ -122,6 +122,164 @@ fn open_member_with(
         .expect("the member joins the group on the host's sockets")
 }
 
+/// A peer on the loopback's all-hosts group on port 0, pinned to the loopback by its name, as the
+/// Rust API's session tests name one, opens under zenoh-pico's group terms and under each of
+/// zenoh's but its cap of sessions: zenoh's rule of the JOIN, its QoS lanes, its group batch and
+/// the subscribers it announces on the group. zenoh's cap of 1000 members opens only where the
+/// member table grows past its fixed rows (`grow-with-peers`); a build that holds a group to them
+/// refuses a cap above them by its name before the group is joined. The CONTROL is zenoh-pico's
+/// terms. Turned red by a group whose first step ends its session under any of the terms, by a
+/// cap above the rows held to them where the table grows, or by a refusal of the cap that names
+/// another reason (the link that did not open, as a session the table never brought up reads).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
+    let open = |profile: GroupProfile, declarations| {
+        let config = CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(1),
+            groups: vec![GroupJoin {
+                endpoint: "udp/224.0.0.1:0#iface=lo".to_owned(),
+                profile,
+                is_shm: false,
+                declarations,
+            }],
+            ..client_config()
+        };
+        let policy = SessionPolicy::defaults();
+        let links = host_links([0, 0, 0, 0], PosixTcpDial)
+            .waited_by_owner()
+            .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
+            .closed();
+        Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
+            .map(|member| wz_capi_port::SessionDrive::close(&*member))
+    };
+    let pico = profile();
+    let terms = [
+        ("CONTROL: zenoh-pico's", pico, GroupDeclarations::Entities),
+        (
+            "zenoh's JOIN",
+            GroupProfile {
+                join_rule: GroupJoinRule::Zenoh,
+                ..pico
+            },
+            GroupDeclarations::Entities,
+        ),
+        (
+            "QoS lanes",
+            GroupProfile {
+                is_qos: true,
+                ..pico
+            },
+            GroupDeclarations::Entities,
+        ),
+        (
+            "zenoh's batch",
+            GroupProfile {
+                batch_size: 8_192,
+                ..pico
+            },
+            GroupDeclarations::Entities,
+        ),
+        (
+            "subscribers announced",
+            pico,
+            GroupDeclarations::Subscribers,
+        ),
+    ];
+    let refused: Vec<_> = terms
+        .into_iter()
+        .filter_map(|(named, profile, declarations)| {
+            open(profile, declarations)
+                .err()
+                .map(|why| format!("{named}: {why:?}"))
+        })
+        .collect();
+    assert!(refused.is_empty(), "refused under {refused:?}");
+    let capped = GroupProfile {
+        max_sessions: Some(1_000),
+        ..pico
+    };
+    let refused = crate::OpenError::Group(crate::EndpointRefusal::new(
+        crate::EndpointAt::Group(0),
+        crate::Refusal::GroupCapBeyondTable,
+    ));
+    assert_eq!(
+        open(capped, GroupDeclarations::Entities),
+        if cfg!(feature = "grow-with-peers") {
+            Ok(())
+        } else {
+            Err(refused)
+        },
+        "zenoh's cap of sessions opens where the member table grows, and is refused by its name \
+         where it does not"
+    );
+}
+
+/// A peer on the loopback's all-hosts group on port 0 lists the group among its locators by the
+/// group's address and the port the host gave its socket, with none of the endpoint's keys, as
+/// upstream lists a multicast transport's locator beside its ports; a peer that listens and joins
+/// no group lists no group. Turned red by a list that leaves the joined groups out, or names one
+/// by its endpoint as written (port 0, `#iface=`).
+#[cfg(all(
+    target_os = "linux",
+    any(
+        feature = "host-locators",
+        all(feature = "admin-space", feature = "listen")
+    )
+))]
+#[test]
+fn a_peer_lists_the_group_it_joined_by_the_port_its_socket_was_given() {
+    use wz_capi_port::SessionApi;
+
+    let policy = SessionPolicy::defaults();
+    let open = |tune: &dyn Fn(&mut CoopConfig)| {
+        let mut config = CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(1),
+            ..client_config()
+        };
+        tune(&mut config);
+        let links = host_links([0, 0, 0, 0], PosixTcpDial)
+            .waited_by_owner()
+            .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
+            .closed();
+        Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
+            .expect("the peer opens")
+    };
+    let groups_of = |engine: &Engine| -> Vec<String> {
+        engine
+            .listen_locators()
+            .into_iter()
+            .filter(|locator| locator.starts_with("udp/"))
+            .collect()
+    };
+
+    let member = open(&|config| {
+        config.groups = vec![GroupJoin {
+            endpoint: "udp/224.0.0.1:0#iface=lo".to_owned(),
+            profile: profile(),
+            is_shm: false,
+            declarations: GroupDeclarations::Entities,
+        }];
+    });
+    let listed = groups_of(&member);
+    wz_capi_port::SessionDrive::close(&*member);
+    let [group] = listed.as_slice() else {
+        panic!("one group listed: {listed:?}");
+    };
+    let port: u16 = group
+        .strip_prefix("udp/224.0.0.1:")
+        .and_then(|port| port.parse().ok())
+        .unwrap_or_else(|| panic!("the group's address and a port alone: {group}"));
+    assert_ne!(port, 0, "the port the host gave the group's socket");
+
+    let listener = open(&|config| config.listen = vec!["tcp/127.0.0.1:0".to_owned()]);
+    let listed = groups_of(&listener);
+    wz_capi_port::SessionDrive::close(&*listener);
+    assert!(listed.is_empty(), "a peer in no group lists {listed:?}");
+}
+
 /// How long a wait for an event of the host may run before the test names it stalled: a guard
 /// against a hang, never a verdict.
 const STALL: Duration = Duration::from_secs(5);
