@@ -428,10 +428,12 @@ LAYOUT_ARMS = {
 RELEASE_PROFILES = (wz_config.PACKAGE_PICO_PROFILE.stem, "host-peer-ext-admin-st")
 # The single-threaded arm of a profile of the release: the multi-threaded profile it is, with
 # `THREAD_SWITCH` off and what implies it left out, and nothing else (the selftest holds each pair
-# to that difference): the second release library and its like-for-like twin.
+# to that difference): the second release library, its like-for-like twin, and the single-threaded
+# arm of the build with every extension on (configs/profiles/host-peer-all.conf).
 THREAD_ARMS = {
     "host-peer-ext-admin-st": "host-peer-ext-admin",
     "host-peer-admin-st": "host-peer-admin",
+    "host-peer-all-st": "host-peer-all",
 }
 # zenoh-pico's threading switch, the capability that is it, and the one door of each arm the library
 # exports and the other arm's library does not (`zp_start_read_task` of the multi-threaded arm,
