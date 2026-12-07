@@ -8,6 +8,10 @@
 //! (the receiver's space), as a zenoh router does, and answers a put only once it heard it, so a
 //! put that is answered as sent and never reaches the router ends the rounds.
 //!
+//! And a client's pong: a subscriber whose callback, on the read task, answers each ping with one
+//! put, as the pong of that pair of programs does, the router sending the next ping in the turn
+//! it read the answer in.
+//!
 //! The router is the host's stand-in on a real socket: the read task waits on it as the read task
 //! of a program does, and the two threads meet as they do in one.
 
@@ -16,8 +20,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{
-    DeclareRequest, EntityOrder, FanoutError, FilterPlane, FilteredPut, FilteredRequest,
-    InterestRule, OwnPrefix, SessionApi, SessionDrive, SubscriberSink, WireKey,
+    DeclareRequest, EngineHolder, EntityOrder, FanoutError, FilterPlane, FilteredPut,
+    FilteredRequest, InterestRule, OwnPrefix, SessionApi, SessionDrive, SubscriberSink, WireKey,
 };
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
@@ -26,6 +30,7 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
 
 use super::{bare, open, CatchAll, Command, Engine, Router};
+use crate::EngineHold;
 
 /// The key the client puts on.
 const PING: &str = "test/ping";
@@ -283,4 +288,132 @@ fn a_client_puts_thousands_of_rounds_each_answered_at_once() {
         0,
         "no put found a send in flight: the read task sends nothing in these rounds"
     );
+}
+
+/// The client's side of a pong on an engine: the id it declared its subscriber's key by, and
+/// what its callback counted.
+struct Pong {
+    filter: wz_capi_port::FilterId,
+    ping: ExprId,
+    /// The pings the callback was handed.
+    heard: Arc<AtomicUsize>,
+    /// The answers the callback's put was answered as sent for.
+    answered: Arc<AtomicUsize>,
+    /// The answers the callback's put was answered anything else for.
+    refused: Arc<AtomicUsize>,
+}
+
+/// Declare the client's publisher on [`PONG`] and its subscriber on [`PING`], whose callback
+/// answers each of the first `count` pings with one put through the publisher, made once, as
+/// the program's is.
+fn declare_pong(engine: &EngineHold<Engine>, count: usize) -> Pong {
+    let declared = engine
+        .declare_filtered(FilteredRequest {
+            keyexpr: PONG,
+            held: None,
+            plane: FilterPlane::Subscribers,
+            interest: InterestRule::Aggregated,
+            count_local: false,
+            schema: None,
+            links: LinkRestriction::Any,
+            node: None,
+        })
+        .expect("the publisher is declared");
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a put with no options of its own is plain");
+    engine.keep_write_filter_plain(declared.filter, Some((params, declared.wire.declared())));
+    let filter = declared.filter;
+    let heard = Arc::new(AtomicUsize::new(0));
+    let answered = Arc::new(AtomicUsize::new(0));
+    let refused = Arc::new(AtomicUsize::new(0));
+    let (counted, took, failed) = (heard.clone(), answered.clone(), refused.clone());
+    let session = EngineHold::<Engine>::downgrade(engine);
+    engine
+        .declare_entity(DeclareRequest {
+            keyexpr: PING,
+            own: OwnPrefix::NonWild,
+            held: None,
+            announced_on: Some(WireKey::literal()),
+            retracts_naming_key: false,
+            links: LinkRestriction::Any,
+            order: EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    if counted.fetch_add(1, Ordering::SeqCst) >= count {
+                        return;
+                    }
+                    let Some(engine) = EngineHold::<Engine>::upgrade(&session) else {
+                        return;
+                    };
+                    match engine.publish_filtered(filter, b"pong", bare()) {
+                        FilteredPut::Sent(Ok(_)) => took.fetch_add(1, Ordering::SeqCst),
+                        _ => failed.fetch_add(1, Ordering::SeqCst),
+                    };
+                }),
+            },
+        })
+        .expect("the subscriber is declared");
+    let ping = engine
+        .keyexpr_declarations()
+        .into_iter()
+        .find_map(|(id, text)| (text == PING).then_some(id))
+        .expect("the subscriber's key is declared");
+    Pong {
+        filter,
+        ping,
+        heard,
+        answered,
+        refused,
+    }
+}
+
+/// A client's pong for thousands of pings: its read task hands each ping to the callback, which
+/// answers it with one put from inside the call, and the router sends the next ping in the turn
+/// it read the answer in, so the next ping can lie in the socket before the read task is back
+/// from the step that answered the last. Turned red by a ping the read task read and did not
+/// hand to the callback, by a callback's put answered as sent and written nowhere, and by one
+/// refused where nothing else of the session sends.
+#[test]
+fn a_client_answers_thousands_of_pings_each_from_its_callback() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let client = declare_pong(&engine, LONG);
+    SessionDrive::start_read_task(&*engine).expect("the session's read task starts");
+    within("the router to hear the Interest and the subscriber", || {
+        router.seen(|s| s.interests > 0 && !s.subscribers.is_empty())
+    });
+    router.send(Command::DeclareSubscriber(7, PONG));
+    within("the publisher's write filter to open", || {
+        !engine.write_filter_active(client.filter)
+    });
+    // Each answer the router hears is answered with the next ping; the first is sent here.
+    router.send(Command::AnswerPushes(client.ping));
+    router.send(Command::PushReceiverAlias(client.ping, b"ping"));
+    let counts = || {
+        (
+            client.heard.load(Ordering::SeqCst),
+            client.answered.load(Ordering::SeqCst),
+            client.refused.load(Ordering::SeqCst),
+            router.seen(|s| s.pushes),
+        )
+    };
+    // The last answer brings one ping more, which the callback counts and leaves unanswered.
+    let done = (LONG + 1, LONG, 0, LONG);
+    let mut last = counts();
+    let mut moved = Instant::now();
+    while last != done && moved.elapsed() < WITHIN {
+        std::thread::sleep(Duration::from_millis(1));
+        let now = counts();
+        if now != last {
+            last = now;
+            moved = Instant::now();
+        }
+    }
+    assert_eq!(
+        last, done,
+        "the pings the callback heard, the answers its put took and was refused, and the \
+         answers the router heard"
+    );
+    SessionDrive::close(&*engine);
 }
