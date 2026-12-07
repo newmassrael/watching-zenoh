@@ -224,7 +224,7 @@ impl SnapshotService {
     pub fn latest_json(&self) -> Option<String> {
         let sampler = self.sampler.lock().unwrap_or_else(PoisonError::into_inner);
         let mut text = String::new();
-        sampler.latest()?.write_json(&mut text).ok()?;
+        sampler.latest()?.write_json(&mut text);
         Some(text)
     }
 

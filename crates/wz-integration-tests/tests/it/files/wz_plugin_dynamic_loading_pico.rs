@@ -19,14 +19,14 @@
 //!
 //! ## The discriminator, which the admin space already had a field for
 //!
-//! `AdminPlugin::path` carries `WZ_STATIC_PLUGIN_PATH` (`"__static__"`) for a
-//! compiled-in subsystem, and its doc says why: *"wz subsystems are STATICALLY
-//! linked … so there is no dylib path"*. A dynamically loaded plugin reports the
+//! `AdminPlugin::path` carries `WZ_STATIC_PLUGIN_PATH` (`"__static_lib__"`) for a
+//! compiled-in subsystem, the path upstream's plugins manager reports of a statically
+//! linked plugin, which has no library file. A dynamically loaded plugin reports the
 //! FILE IT WAS LOADED FROM. That is not a marker this test invents — it is the
 //! field zenoh uses for exactly this (`PluginStatus::path`), and pico has been
 //! decoding it since R311y237.
 //!
-//! So the witness is: one GET, two records, one carrying `"__static__"` and the
+//! So the witness is: one GET, two records, one carrying `"__static_lib__"` and the
 //! other carrying a path this test computed at runtime. A build that faked
 //! dynamic loading would have to fabricate a filesystem path it was never given,
 //! and a build that ignored `--plugin` entirely reports only the static one —
@@ -282,6 +282,12 @@ fn wz_plugin_dlopened_is_read_by_a_real_pico_beside_the_static_one() {
         "the plugin's own version string and its Started state come back through \
          the vtable getters\n  got: {dynamic}"
     );
+    // The long version, from the plugin's optional symbol: `v` before the example's git
+    // description or its crate version, where a null would say the host found no symbol.
+    assert!(
+        dynamic.contains(r#""long_version":"v"#),
+        "the plugin's long version comes back through its optional symbol\n  got: {dynamic}"
+    );
 
     // ── the STATIC record, in the SAME reply set — the contrast that makes the
     //    path field a discriminator rather than a string ──
@@ -292,7 +298,7 @@ fn wz_plugin_dlopened_is_read_by_a_real_pico_beside_the_static_one() {
             panic!("pico decoded no record for the statically composed storage_manager\n--- z_get ---\n{out}")
         });
     assert!(
-        static_rec.contains(r#""path":"__static__""#),
+        static_rec.contains(r#""path":"__static_lib__""#),
         "the compiled-in subsystem still reports the static marker — if BOTH \
          carried a path, the field would distinguish nothing\n  got: {static_rec}"
     );

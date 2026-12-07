@@ -103,7 +103,9 @@ wz_runtime_coop::with_heap_link_seams! {
     /// (`vendor/zenoh-pico/src/system/windows/network.c` @ `fd_set read_fds;`). A wait over more
     /// is the bounded look the runtime gives a wait it cannot name to the system
     /// (`LinkWaits::wait`): it ends within a millisecond, and the step after it
-    /// reads every link.
+    /// reads every link. A POSIX host's alone: a Windows wait is a dequeue of the session's
+    /// completion port, which names no set.
+    #[cfg(unix)]
     pub(crate) const WAIT_SET_SOCKETS: usize = 64;
 
     /// Move the entries of `on` that `ready` answers for to its front, and answer how many they
