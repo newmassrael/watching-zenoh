@@ -3193,6 +3193,23 @@ RELEASE_PICO_PROFILES = ("host-peer-ext-admin", "host-peer-ext-admin-st", "host-
                          "host-peer-admin-st")
 
 
+def release_policy_findings(decl: dict, kconf, features: list[str]) -> list[str]:
+    """Each policy a release library of the pico ABI, configured as `kconf` and built with
+    `features`, carries at another value than zenoh-pico's own (`own_build_policy_value`): a
+    session of the release behaves as zenoh-pico's does until the program states otherwise (owner,
+    2026-12-03), so its build runs, and its statement names, zenoh-pico's own value of each, a
+    policy whose code the build lacks at its default."""
+    have = set(features)
+    out: list[str] = []
+    for pol in decl["policies"]:
+        own = own_build_policy_value(pol, "zenoh-pico", have)
+        value = resolved_policy(kconf, pol)
+        if value != own:
+            out.append(f"policy {pol['id']} is {value} in a release library and {own} in "
+                       "zenoh-pico's own build")
+    return out
+
+
 def release_test_door_findings(decl: dict, profiles: dict[str, str]) -> list[str]:
     """What would put a test door into a release: `TEST_DOORS` not declared, a capability that
     reaches it (it among them) on in a build that names nothing or in an original's default build,
@@ -7583,6 +7600,9 @@ def cmd_check_presets() -> int:
             continue
         if abi == "pico" and profile.stem in RELEASE_PICO_PROFILES:
             released[profile.stem] = feats
+            for finding in release_policy_findings(decl, kconf, feats):
+                print(f"  wz-config presets FAIL: {profile.name}: {finding}", file=sys.stderr)
+                bad += 1
         routes = statement_route_findings(decl, abi, feats, kconf,
                                           env_of_lines(resolved_build(decl, abi, kconf)[1]))
         for finding in routes:
@@ -11428,6 +11448,24 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                     for lid, value in limit_presets(decl["limits"]).items()
                     if value != declared[lid]["default"]}
                    <= set(resolved_limit_env(decl, resolve([], original="zenoh-pico"))))
+            release = PROFILES / "host-peer-ext-admin.conf"
+            release_kconf = resolve([release])
+            release_feats = resolved_features(decl, "pico", release_kconf)
+            expect("a release library runs every policy it carries at zenoh-pico's own value, and its "
+                   "build is told the TLS one, which its defconfig leaves off",
+                   all(release_policy_findings(decl, kconf, resolved_features(decl, "pico", kconf)) == []
+                       for kconf in [resolve([PROFILES / f"{name}.conf"])
+                                     for name in RELEASE_PICO_PROFILES])
+                   and "tls-empty-roots-refused" in release_feats
+                   and "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED=on"
+                   in resolved_build(decl, "pico", release_kconf)[1])
+            unrefusing = preset(d, "unrefusing.conf", release.read_text(encoding="utf-8").replace(
+                "CONFIG_WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED=y\n", ""), "")
+            expect("a release library that takes a dial's empty roots for the public authorities is "
+                   "found",
+                   release_policy_findings(decl, resolve([unrefusing]), release_feats)
+                   == ["policy tls-empty-roots-refused is off in a release library and on in "
+                       "zenoh-pico's own build"])
             shipped_args, shipped_env = build_of(decl, "pico", [])
             expect("a build of the pico ABI that names no preset is its defconfig's: the "
                    "arguments --resolve-features gives it and every pico preset limit",
