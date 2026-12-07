@@ -288,23 +288,43 @@ pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
             })
         })?
     };
-    // Every link of the session is the one type the host's links are, a line, a FIFO pair or a
-    // QUIC connection placed as its variant where the build opens them.
+    // Every link of the session is the one type the host's links are, a line, a FIFO pair, a
+    // socket of another family or a QUIC connection placed as its variant where the build opens
+    // them.
     #[cfg(any(
         feature = "transport_serial",
         all(
             feature = "transport_unixpipe",
             any(target_os = "linux", target_os = "android", target_os = "macos")
         ),
+        any(
+            all(feature = "transport_unixsock-stream", not(windows)),
+            all(feature = "transport_vsock", target_os = "linux")
+        ),
         feature = "transport_quic"
     ))]
-    let links: Placed = links.placed_in();
+    let links: Placed = links.placed_in::<Place>();
     #[cfg(feature = "transport_ws")]
     let links: Net = HostWs::<()>::new((), HostWsOpen, handshakes(plan)?)
         .counted_by::<wz_capi_coop::LinkCount, Placed>(links)
         .waited_by_owner();
     #[cfg(feature = "transport_serial")]
     let links: Tty = wz_capi_coop::host_serial::with_serial(links).waited_by_owner();
+    // A Unix-domain stream listener holds its path by a lock file, as zenoh's holds it.
+    #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
+    let links: Unixsock = wz_runtime_posix::unixsock::PosixUnixsockLinks::<()>::new(
+        (),
+        wz_runtime_posix::unixsock::PosixUnixsockOpen,
+    )
+    .counted_by::<wz_capi_coop::LinkCount, Tty>(links)
+    .waited_by_owner();
+    #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+    let links: Families = wz_runtime_posix::vsock::PosixVsockLinks::<()>::new(
+        (),
+        wz_runtime_posix::vsock::PosixVsockOpen,
+    )
+    .counted_by::<wz_capi_coop::LinkCount, Unixsock>(links)
+    .waited_by_owner();
     #[cfg(all(
         feature = "transport_unixpipe",
         any(target_os = "linux", target_os = "android", target_os = "macos")
