@@ -333,8 +333,9 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
     );
 }
 
-/// A listener's read task reads its one quiet client face with no look while a chain stands
-/// staged in the face's Router, as it does between two fragments of one message: a run of puts,
+/// A listener's read task reads its one quiet client face with no look while a best-effort chain
+/// stands staged in the face's Router, as it does between two fragments of one message (a
+/// reliable chain has no deadline: `ReassemblyConfig::untimed_reliable`): a run of puts,
 /// each its own batch, costs the face a few turns, not one a batch. The chain's deadline is the
 /// face's pump's due, served by the step that comes then, not a look at every pass. CONTROL: a
 /// chain is open in the face's Router before each put, and the takes are one a put at least.
@@ -379,7 +380,7 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
     let row = (0..listener.direct_faces().0)
         .find(|row| listener.face_rx_paths(*row).is_some())
         .expect("CONTROL: a row holds the client's face");
-    // One fragment of the reliable channel's chain at `sn`, more to come: it begins a chain, or
+    // One fragment of the best-effort channel's chain at `sn`, more to come: it begins a chain, or
     // goes on with the one open, in the client face's Router; the chains open after it.
     let stage = |sn: u64| {
         listener
@@ -387,7 +388,7 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
                 let _ = router.ingest(
                     Fragment {
                         peer_key: &[0x5c; 16],
-                        reliable: true,
+                        reliable: false,
                         sn,
                         more: 1,
                         payload: b"part",
@@ -424,8 +425,9 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
     );
 }
 
-/// A chain staged in a quiet face's Router ends at its deadline though nothing more comes on the
-/// face: the step that comes when the face's pump is due ends the chains past theirs, the
+/// A best-effort chain staged in a quiet face's Router ends at its deadline though nothing more
+/// comes on the face (a reliable one has none: `ReassemblyConfig::untimed_reliable`): the
+/// step that comes when the face's pump is due ends the chains past theirs, the
 /// chain's deadline being part of that due. CONTROL: the chain is open once staged. Turned red by
 /// a step that neither ends the chains past their deadline nor counts their deadline in the
 /// pump's due (`CoopEngine::walk`), whose chain would then stand for the face's life.
@@ -472,7 +474,7 @@ fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
             router.ingest(
                 Fragment {
                     peer_key: &[0x5d; 16],
-                    reliable: true,
+                    reliable: false,
                     sn: 1,
                     more: 1,
                     payload: b"part",
