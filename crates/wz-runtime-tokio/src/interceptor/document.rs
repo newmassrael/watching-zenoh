@@ -99,14 +99,4 @@ mod tests {
         .expect_err("a policy naming a rule that does not exist is refused");
         assert!(matches!(refused, InterceptorCompileError::AccessControl(_)));
     }
-
-    #[cfg(feature = "access-acl-multicast")]
-    #[test]
-    fn a_statement_governs_no_multicast_group() {
-        let config = config_of(&node(
-            r#"{ access_control: { enabled: true, default_permission: "deny" } }"#,
-        ))
-        .unwrap();
-        assert!(!config.govern_multicast);
-    }
 }

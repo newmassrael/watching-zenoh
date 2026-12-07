@@ -308,10 +308,20 @@ where
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, _event: &IterationEvent<'_, '_>) {}
 
-    // Upstream installs no access control on a multicast transport.
+    // Upstream installs no access control on a multicast transport, and neither does a session
+    // that does not govern its groups; one that does judges each member as the group.
     #[cfg(feature = "interceptors")]
     fn ingress_peer(&self) -> Option<&dyn super::ingress::FacePeer> {
-        None
+        #[cfg(feature = "access-acl-multicast")]
+        {
+            self.queue()
+                .governed()
+                .map(|peer| peer as &dyn super::ingress::FacePeer)
+        }
+        #[cfg(not(feature = "access-acl-multicast"))]
+        {
+            None
+        }
     }
 
     // A group negotiates nothing with its members, so no handshake stamps its tables.
@@ -1310,11 +1320,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     // A record is judged where the session states ingress rules; a group's step hands its
-    // members' records unjudged, as upstream governs no multicast transport.
+    // members' records unjudged, as upstream governs no multicast transport, unless the session
+    // governs its groups (`govern-multicast`).
     #[cfg(feature = "interceptors")]
     fn judges(&self) -> bool {
         #[cfg(feature = "group")]
-        if self.group.is_some() {
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|group| !group.notes.governed())
+        {
             return false;
         }
         !self.engine.ingress.is_empty()
@@ -8671,6 +8686,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the open.
     #[cfg(feature = "group")]
     fn open_groups(&self) -> Result<(), OpenError> {
+        #[cfg(feature = "interceptors")]
+        {
+            let core = self.core.lock_called();
+            if let Some(notice) =
+                crate::engine::group_policy_notice(&core.0.engine.config, &core.0.engine.policy)
+            {
+                wz_session_core::diag_warn!("{notice}");
+            }
+        }
         let count = self.core.lock_called().0.group_count();
         for at in 0..count {
             let at_place = {

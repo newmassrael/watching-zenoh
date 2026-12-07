@@ -1442,6 +1442,23 @@ pub(crate) fn resolve_policy<E>(_config: &CoopConfig<E>) -> SessionPolicy {
     SessionPolicy::defaults()
 }
 
+/// What the open says of the traffic policy `config` states beside the groups it lists, by the
+/// decision the tokio engine prints (`group_policy_notice`): a line where the session joins a group
+/// its `govern-multicast` policy leaves outside the rules, which upstream does without a word.
+#[cfg(all(feature = "interceptors", feature = "group"))]
+pub(crate) fn group_policy_notice<E>(
+    config: &CoopConfig<E>,
+    policy: &SessionPolicy,
+) -> Option<&'static str> {
+    wz_router_core::interceptor::group_policy_notice(
+        !config.groups.is_empty(),
+        config
+            .link_traffic_policy()
+            .is_some_and(|stated| !stated.is_inert()),
+        policy.govern_multicast(),
+    )
+}
+
 /// Whether a session may run the widths of sequence numbers `config` states, its own and each
 /// group's: each is held to the build's `sn-resolution` domain
 /// (`wz_session_core::sn::sn_resolution_admitted`), the first one refused is the open's refusal.
