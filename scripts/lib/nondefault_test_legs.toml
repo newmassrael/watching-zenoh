@@ -860,8 +860,10 @@
 
 # The process's pool of the threads that own faces, and each session's record of which owner
 # holds its faces (`engine::owners`), in the form the team ships in: `read-team` on a listening
-# session that answers queries.
+# session that answers queries, with the owners a driver of the program's executor turns
+# (`driven-reader`).
 "wz-capi-coop:engine::owners:::0eda59a7" = "wz-capi-coop|hook|engine::owners::|"
+"wz-capi-coop:engine::owners:::0eda59a7 driven-reader" = ""
 "wz-capi-coop:engine::owners:::0eda59a7 listen" = ""
 "wz-capi-coop:engine::owners:::0eda59a7 query" = ""
 "wz-capi-coop:engine::owners:::0eda59a7 queryable" = ""
@@ -1241,10 +1243,13 @@
 # A listening session read turn by turn by a driver of the program's executor (`driven-reader`,
 # `CoopEngine::arm_driven_reader`), whose module only that feature and `listen` compile
 # (`tests::driven_host::`): the arm, the turn and the end and their refusals, a put heard through
-# the turns, and the closes that wait for the driver or, from a callback of a turn, for nothing.
+# the turns, and the closes that wait for the driver or, from a callback of a turn, for nothing;
+# with the read team (`read-team`), a driven read whose faces go to owners a driver turns, and
+# one of the program's driver that gives none.
 "wz-capi-coop:tests::driven_host:::969ec4c0" = "wz-capi-coop|hook|tests::driven_host::|"
 "wz-capi-coop:tests::driven_host:::969ec4c0 driven-reader" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 listen" = ""
+"wz-capi-coop:tests::driven_host:::969ec4c0 read-team" = ""
 
 # The default build less `key-matching-listener`, as the pico C ABI builds the engine: a matching
 # listener declared on a key is refused as not built, its sink let go of, while one on an

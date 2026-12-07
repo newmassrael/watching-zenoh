@@ -6557,9 +6557,16 @@ enum ReadTask {
     /// Made by a driver of the program's executor, turn by turn ([`CoopEngine::arm_driven_reader`]),
     /// in the run current when it was armed: a stop waits until the driver ends it. `on` is the
     /// thread a turn runs on while one runs, so a stop or a close from a callback of the turn is
-    /// told it was made from the read task, as one from the library's thread is.
+    /// told it was made from the read task, as one from the library's thread is. `pooled`: its
+    /// faces go to the process's owners as the library's read task's do
+    /// ([`CoopEngine::arm_driven_team`]); a driver of the program's reads them alone.
     #[cfg(feature = "driven-reader")]
-    Driven { run: usize, on: Option<ThreadId> },
+    Driven {
+        run: usize,
+        on: Option<ThreadId>,
+        #[cfg(wz_owners)]
+        pooled: bool,
+    },
 }
 
 #[cfg(feature = "threads")]
@@ -6583,6 +6590,21 @@ impl ReadTask {
             Self::Armed { .. } | Self::Running { .. } => false,
             #[cfg(feature = "driven-reader")]
             Self::Driven { .. } => false,
+        }
+    }
+
+    /// Whether the seat gives the faces it reads to the pool's owners in the run `now`: the
+    /// library's read task, and a driven read the library's driver makes in the run current; a read
+    /// on the program's thread, or one its own driver makes, reads its faces alone.
+    #[cfg(wz_owners)]
+    fn gives_faces(&self, now: usize) -> bool {
+        #[cfg(not(feature = "driven-reader"))]
+        let _ = now;
+        match self {
+            Self::Own { .. } => true,
+            Self::Armed { .. } | Self::Running { .. } => false,
+            #[cfg(feature = "driven-reader")]
+            Self::Driven { run, pooled, .. } => *pooled && *run == now,
         }
     }
 
@@ -6723,16 +6745,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// the variable's count and else to the CPUs the process may run on. The owners are the
 /// process's, shared by every session (`owners`), so the count is the process's and not a
 /// session's; owners made already past a narrower count are given no face more.
-#[cfg(wz_owners)]
+/// A build whose read has no owners names nothing.
+#[cfg(feature = "read-team")]
 pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) {
+    #[cfg(wz_owners)]
     owners::PROCESS.name(owners);
+    #[cfg(not(wz_owners))]
+    let _ = owners;
+}
+
+/// Have the process's owners of faces turned by a driver of the program's executor from here on,
+/// each owner handed to `start` as it is made ([`wz_capi_port::DrivenOwner`]): a program whose
+/// executor runs the receive work, as upstream's receive runtime runs every link's receive task on
+/// its workers (`io/zenoh-transport/src/unicast/universal/link.rs` @
+/// `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`). Unless the program names a width
+/// (`name_read_team`), each face is then an owner of its own up to the pool's most, the
+/// executor's workers bounding how many turn at once. The first driver is kept for the process;
+/// `false` where one was installed already, or where this build's read has no owners, which leaves
+/// `start` unused.
+#[cfg(feature = "driven-reader")]
+pub fn drive_read_team(
+    start: impl Fn(alloc::boxed::Box<dyn wz_capi_port::DrivenOwner>) + Send + Sync + 'static,
+) -> bool {
+    #[cfg(wz_owners)]
+    {
+        owners::PROCESS.drive_owners(alloc::boxed::Box::new(start))
+    }
+    #[cfg(not(wz_owners))]
+    {
+        let _ = start;
+        false
+    }
 }
 
 /// How many threads step the faces of the process's sessions at once, so how many faces'
 /// callbacks run at once (`read-team`): where the faces go to owners, the pool's width (the
-/// count `name_read_team` named, else the count the `ZENOH_RUNTIME` variable names for the
-/// workers of upstream's receive runtime, read at the process's first open, else the CPUs the
-/// process may run on); where the team's reads lead and follow each other on the seat, its two
+/// count `name_read_team` named, else the most where a driver turns the owners
+/// (`drive_read_team`), else the count the `ZENOH_RUNTIME` variable names for the workers of
+/// upstream's receive runtime, read at the process's first open, else the CPUs the process may run
+/// on and never fewer than two); where the team's reads lead and follow each other on the seat, its two
 /// threads; one where the read task is one thread, a build without `read-team` among them, or
 /// every read is made under the session's one lock. Asked of every build, so a program reads the
 /// width without knowing the features it was built with.
@@ -6766,7 +6817,14 @@ pub struct BlockedOwner {
 
 impl BlockedOwner {
     /// Whether the mark holds an owner blocked.
-    #[cfg(all(test, wz_owners))]
+    // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
+    #[cfg(all(
+        test,
+        wz_owners,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
     pub(crate) fn holds(&self) -> bool {
         self._held.is_some()
     }
@@ -20177,6 +20235,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             (Some(thread), stopped)
                         }
                         program => {
+                            // A driven read of the library's gives no face past its run.
+                            #[cfg(wz_owners)]
+                            self.owners.set_width(0);
                             *reader = program;
                             (None, stopped)
                         }
@@ -21634,7 +21695,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How many threads the session's read task holds of its own: its first and the rest of its
     /// team; none where no task of the library's runs.
-    #[cfg(all(test, wz_owners))]
+    // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
+    #[cfg(all(
+        test,
+        wz_owners,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
     pub(crate) fn read_task_threads(&self) -> usize {
         match lock(&self.reader).as_ref() {
             Some(ReadTask::Own { team, .. }) => 1 + team.iter().flatten().count(),
