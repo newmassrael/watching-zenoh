@@ -3272,6 +3272,10 @@ pub(crate) struct Takes {
     /// own no face and lead and follow each other.
     #[cfg(wz_owners)]
     pub(crate) no_owner_sets: core::sync::atomic::AtomicBool,
+    /// Whether every group's row stays with the seat, as one whose session ended does: an owner
+    /// that holds one gives it back at its next turn (`CoopEngine::group_entry`).
+    #[cfg(all(wz_owners, feature = "group"))]
+    pub(crate) groups_kept: core::sync::atomic::AtomicBool,
     /// The links taken on a port and placed in a face (`direct`'s `take_link`).
     #[cfg(all(wz_owners, feature = "listen"))]
     pub(crate) links_taken: core::sync::atomic::AtomicUsize,
@@ -11807,7 +11811,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             due_ms,
             #[cfg(feature = "group")]
             group_took,
-        } = self.dues(faces_due_us);
+        } = self.dues(
+            faces_due_us,
+            #[cfg(feature = "group")]
+            lent,
+        );
         // The clock is read when something is due, and that reading serves every bound after it:
         // a wait with nothing due reads it not at all.
         let mut clock_now: Option<u64> = None;
@@ -11836,7 +11844,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// steps the session sleeps for ([`CoopEngine::step_reported`]). `faces_due_us` as
     /// [`Self::idle_wait`] takes it.
     fn left_ms(&mut self, faces_due_us: u64) -> u32 {
-        let due = self.dues(faces_due_us).due_ms;
+        let due = self
+            .dues(
+                faces_due_us,
+                #[cfg(feature = "group")]
+                wz_runtime_coop::faces::NoRowsLent,
+            )
+            .due_ms;
         match due {
             Some(due_ms) => Self::wait_until(u32::MAX, due_ms, self.now_us()),
             None => u32::MAX,
@@ -11844,9 +11858,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What is due other than input, the earliest of it in milliseconds of the session's clock,
-    /// and whether a group's socket may hold a datagram not yet read. `faces_due_us` as
+    /// and whether a group's socket may hold a datagram not yet read, a group whose row is `lent`
+    /// passed over: its mark is the thread's that holds it. `faces_due_us` as
     /// [`Self::idle_wait`] takes it.
-    fn dues(&mut self, faces_due_us: u64) -> Dues {
+    fn dues(&mut self, faces_due_us: u64, #[cfg(feature = "group")] lent: impl RowsLent) -> Dues {
         // What is due other than input, the earliest of it in milliseconds of the session's clock:
         // a get whose deadline comes first is swept when it is due, not up to a whole wait late
         // (read from the gets' due time with no walk; a get that ended may leave it early, and the
@@ -11857,7 +11872,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (its task took one, or the read's step of it read to its bound), so its own time is
         // not asked.
         #[cfg(feature = "group")]
-        let group_took = TransportState::<L, C, Abi>::group_took_input(self.engine.groups.joins());
+        let group_took = TransportState::<L, C, Abi>::group_took_input(
+            self.engine
+                .groups
+                .joins()
+                .filter(move |group| !lent.holds(group.at())),
+        );
         // Where every hold leaves the session's own due, its timers (a periodic job, a port
         // refused after the open) are read with it, once, and not again here.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -11931,12 +11951,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// task's receive; a clock the program moves, with no wake to carry its word, at a
     /// millisecond, as it bounds a wait over links (`wake_beside`).
     #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-    fn group_receive_ms(&mut self, faces_due_us: u64, most_ms: u32) -> Option<u32> {
+    fn group_receive_ms(
+        &mut self,
+        faces_due_us: u64,
+        most_ms: u32,
+        lent: impl RowsLent,
+    ) -> Option<u32> {
         if !self
             .engine
             .groups
             .joins()
-            .any(|group| group.awaits_receive())
+            .any(|group| !lent.holds(group.at()) && group.awaits_receive())
         {
             return None;
         }
@@ -11958,7 +11983,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             u32::MAX
         };
-        let Dues { due_ms, group_took } = self.dues(faces_due_us);
+        let Dues { due_ms, group_took } = self.dues(faces_due_us, lent);
         if group_took {
             return Some(0);
         }
@@ -12029,8 +12054,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wake_beside(most, moves, self.engine.wake.as_ref().map(SessionWake::on));
         #[cfg(not(any(feature = "time-base", feature = "threads")))]
         let beside = None;
+        // A group's row a thread of the read team holds is waited on in that thread's set.
         #[cfg(feature = "group")]
-        let groups = TransportState::<L, C, Abi>::group_inputs(self.engine.groups.joins());
+        let groups = TransportState::<L, C, Abi>::group_inputs(
+            self.engine
+                .groups
+                .joins()
+                .filter(move |group| !lent.holds(group.at())),
+        );
         #[cfg(not(feature = "group"))]
         let groups = core::iter::empty();
         // The scouting group the session answers on, after its links and groups.
@@ -12085,8 +12116,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// what each face's read told its row (`CoopEngine::faces_hold_input`), which makes a read's
     /// wait none ([`Self::idle_wait`]).
     #[cfg(feature = "group")]
-    fn groups_hold_input(&self) -> bool {
-        TransportState::<L, C, Abi>::group_took_input(self.engine.groups.joins())
+    fn groups_hold_input(&self, lent: impl RowsLent) -> bool {
+        TransportState::<L, C, Abi>::group_took_input(
+            self.engine
+                .groups
+                .joins()
+                .filter(move |group| !lent.holds(group.at())),
+        )
     }
 
     /// Let go of every group the session joined (`group`): what the close does once each group's

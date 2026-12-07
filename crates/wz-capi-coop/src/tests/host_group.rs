@@ -760,3 +760,64 @@ fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
         SessionDrive::close(&**engine);
     }
 }
+
+/// A lone member's group's row, joined on the loopback, goes to a thread of the read team once its
+/// session runs, as an up face does, so the seat turns it no more and hands out nothing the group
+/// brings. Kept with the seat (the test's word, as a row whose session ended is), its owner gives
+/// it back at its next turn and the seat turns it; let go, the seat gives it again. CONTROL: a
+/// session with one reader gives no row, and turns its group's row itself. Turned red by a group's
+/// row the seat turns where it lies (`CoopEngine::lead_group_row`), an owner that keeps a row
+/// that may not go to it (the group arm of `CoopEngine::own_pass`), or a seat that turns a row
+/// an owner holds.
+#[cfg(all(wz_owners, target_os = "linux"))]
+#[test]
+fn a_joined_groups_row_goes_to_an_owner_and_back_to_the_seat() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use wz_session_core::policy::ConcurrentReads;
+
+    let endpoint = "udp/224.0.0.1:0#iface=lo";
+    let tune = |config: &mut CoopConfig| config.lease_ms = 60_000;
+    let alone = open_member_with(1, endpoint, SessionPolicy::defaults(), tune);
+    SessionDrive::start_read_task(&*alone).expect("the read task starts");
+    eventually("CONTROL: the lone reader turns its group's row", || {
+        alone.takes.group_row_turns.load(SeqCst) > 2
+    });
+    assert_eq!(
+        alone.takes.faces_owned.load(SeqCst),
+        0,
+        "CONTROL: a session with one reader gives no row"
+    );
+    SessionDrive::close(&*alone);
+
+    let mut policy = SessionPolicy::defaults();
+    policy
+        .select_concurrent_reads(ConcurrentReads::On)
+        .expect("a build carrying concurrent-reads admits it on");
+    let team = open_member_with(2, endpoint, policy, tune);
+    SessionDrive::start_read_task(&*team).expect("the read task starts");
+    eventually("the group's row given to an owner", || {
+        team.takes.faces_owned.load(SeqCst) >= 1
+    });
+    let passes = team.takes.owner_passes.load(SeqCst);
+    eventually("the owner to turn the row", || {
+        team.takes.owner_passes.load(SeqCst) > passes + 1
+    });
+    team.takes.groups_kept.store(true, SeqCst);
+    eventually("the owner to give the row back", || {
+        team.takes.owned_given_back.load(SeqCst) >= 1
+    });
+    let turns = team.takes.group_row_turns.load(SeqCst);
+    eventually("the seat to turn the row", || {
+        team.takes.group_row_turns.load(SeqCst) > turns + 1
+    });
+    assert_eq!(
+        team.takes.faces_owned.load(SeqCst),
+        1,
+        "the seat keeps the row it is told to keep"
+    );
+    team.takes.groups_kept.store(false, SeqCst);
+    eventually("the seat to give the row again", || {
+        team.takes.faces_owned.load(SeqCst) >= 2
+    });
+    SessionDrive::close(&*team);
+}

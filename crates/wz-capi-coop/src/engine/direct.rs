@@ -6249,8 +6249,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let marks = &face.read.marks;
                 #[cfg(feature = "group")]
                 if marks.kind() == RowKind::Group {
+                    // A group's row an owner holds is that owner's to turn.
+                    #[cfg(wz_owners)]
+                    if own.lent.holds(face.at()) {
+                        continue;
+                    }
                     own.kept.whole();
                     let mut held = self.seat_slot(face);
+                    #[cfg(wz_owners)]
+                    let Some(given) = self.lead_group_row(face, &mut held.0, &mut walk) else {
+                        break;
+                    };
+                    #[cfg(wz_owners)]
+                    if given {
+                        own.lent.lend(face.at());
+                    }
+                    #[cfg(not(wz_owners))]
                     if self.group_row_turn(face, &mut held.0, &mut walk).is_none() {
                         break;
                     }
@@ -7137,6 +7151,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A face whose slot was held elsewhere is looked at again soon.
         let mut pending = false;
+        // A group whose step read to its bound may hold more: its owner waits for nothing.
+        #[cfg(feature = "group")]
+        let mut unread = false;
         let due = &self.core.due;
         let mut now_us = due.clock.now_us();
         let mut stepped = false;
@@ -7151,11 +7168,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             };
             let marks = &face.read.marks;
+            let came = owned.fresh || came_in.contains(&base.wrapping_add(owned.at));
+            #[cfg(feature = "group")]
+            if marks.kind() == RowKind::Group {
+                if !(came || now_us >= self.row_due_us(face)) {
+                    continue;
+                }
+                let Some(mut held) = face.try_slot() else {
+                    pending = true;
+                    continue;
+                };
+                if !self.owners.owns(owned.at, member, run) {
+                    continue;
+                }
+                owned.fresh = false;
+                if stepped {
+                    now_us = due.clock.now_us();
+                }
+                stepped = true;
+                let mut walk = RowWalk::new(None, None);
+                walk.read_us = Some(now_us);
+                let turned = self.group_row_turn(face, &mut held.0, &mut walk);
+                if self.owners.owns(owned.at, member, run) {
+                    if self.group_entry(face, &held.0) != Some(owned.on) {
+                        gone.lend(owned.at);
+                    } else if held
+                        .0
+                        .rx()
+                        .column
+                        .group()
+                        .is_some_and(super::group::GroupPump::read_to_bound)
+                    {
+                        unread = true;
+                    }
+                }
+                drop(held);
+                if turned.is_none() {
+                    return super::owners::Pass {
+                        gone,
+                        wait_ms: None,
+                    };
+                }
+                continue;
+            }
             if marks.kind() != RowKind::Face || marks.rests() {
                 gone.lend(owned.at);
                 continue;
             }
-            let came = owned.fresh || came_in.contains(&base.wrapping_add(owned.at));
             let facts = face.site.facts();
             if !(came
                 || facts.read().holds_input
@@ -7224,6 +7283,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         let wait_ms = self.owned_wait_ms(&mine.faces, pending);
+        #[cfg(feature = "group")]
+        let wait_ms = if unread { 0 } else { wait_ms };
         #[cfg(test)]
         {
             self.takes.owner_waits.fetch_add(1, Ordering::Release);
@@ -9360,6 +9421,73 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(FaceStep::Looked)
     }
 
+    /// The turn of the group's row `face` by the read in the seat, its read slot held as `slot`
+    /// (`Self::group_row_turn`), with the row given to a thread of the read team where it may go
+    /// (`Self::gives_group`): before the turn where its session runs already, else once the turn's
+    /// first look built it, before the step reads what the group sent, so the seat hands out none
+    /// of it. Whether the row was given; `None` once the session closed.
+    #[cfg(all(wz_owners, feature = "group"))]
+    fn lead_group_row(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        slot: &mut RowRead<L, C, Abi>,
+        walk: &mut RowWalk<'_>,
+    ) -> Option<bool> {
+        if self.gives_group(face, slot) {
+            return Some(true);
+        }
+        #[cfg(test)]
+        self.takes.group_row_turns.fetch_add(1, Ordering::Relaxed);
+        self.group_look(face, slot, walk, None)?;
+        if self.gives_group(face, slot) {
+            return Some(true);
+        }
+        if let Some(ended) = self.group_step(face, slot, walk) {
+            self.group_look(face, slot, walk, Some(ended))?;
+        }
+        Some(false)
+    }
+
+    /// The entry a thread of the read team holds the group's row `face` by, read under its slot
+    /// `slot` (`GroupPump::input_on`): `None` where the row may not go to one. A row the engine's
+    /// router holds back stays with the seat, as a face's does (`Self::ownable`); so does one
+    /// whose input a read that waited in the group's receive has not named to a wait again
+    /// (`Self::rest_groups_on_their_input`).
+    #[cfg(all(wz_owners, feature = "group"))]
+    fn group_entry(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        slot: &RowRead<L, C, Abi>,
+    ) -> Option<wz_runtime_coop::session_drive::WaitOn> {
+        if face.read.marks.kind() != RowKind::Group {
+            return None;
+        }
+        #[cfg(test)]
+        if self.takes.groups_kept.load(Ordering::Acquire) {
+            return None;
+        }
+        #[cfg(feature = "router")]
+        if face.gated.load(Ordering::Acquire) {
+            return None;
+        }
+        if self.groups_rest_owed.load(Ordering::Acquire) {
+            return None;
+        }
+        slot.rx()
+            .column
+            .group()
+            .and_then(super::group::GroupPump::input_on)
+    }
+
+    /// Give the group's row `face`, whose read slot the read in the seat holds as `slot`, to a
+    /// thread of the read team (`Self::give_owner`) where it has an entry to be held by
+    /// (`Self::group_entry`).
+    #[cfg(all(wz_owners, feature = "group"))]
+    fn gives_group(&self, face: &DirectFace<L, C, Abi>, slot: &RowRead<L, C, Abi>) -> bool {
+        self.group_entry(face, slot)
+            .is_some_and(|on| self.give_owner(face.at(), on))
+    }
+
     /// One turn of the group's row `face`, its read slot held as `slot`: a look at the group, its
     /// upkeep and seat (`Self::group_look`), the step of its session where one runs
     /// (`Self::group_step`), and a look again after the step, which reads an end the step came to.
@@ -9975,7 +10103,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // read for a wait that would be none. What falls due meanwhile is served by the look at
         // the life that follows, which reads the clock whether or not the read waited.
         #[cfg(feature = "group")]
-        if held.0.groups_hold_input() {
+        if held.0.groups_hold_input(lent) {
             #[cfg(test)]
             self.takes.held_input_reads.fetch_add(1, Ordering::Relaxed);
             return Some(IdleWait::None);
@@ -10014,7 +10142,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // gathered: the reactor with one handle (`Core::group_receive_ms`).
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         if self.joins_groups {
-            if let Some(ms) = held.0.group_receive_ms(due_us, most_ms) {
+            if let Some(ms) = held.0.group_receive_ms(due_us, most_ms, lent) {
                 *awaits = (ms > 0).then(|| u64::from(ms) * 1000);
                 return Some(IdleWait::None);
             }
@@ -10137,7 +10265,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn groups_hold_input(&self) -> bool {
         #[cfg(feature = "group")]
         {
-            self.live().is_some_and(|held| held.0.groups_hold_input())
+            self.live()
+                .is_some_and(|held| held.0.groups_hold_input(NONE_LENT))
         }
         #[cfg(not(feature = "group"))]
         {

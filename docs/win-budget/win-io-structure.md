@@ -450,10 +450,11 @@ Read on main at the commit that adds this part (`crates/wz-capi-coop/src/engine/
   input is read off the receive half as the join's session is built (`group.rs`,
   `let input = receive.input_wait();`), kept in the group's face (`GroupFace::input`), and the
   seat's wait names it beside the links (`engine.rs`,
-  `group_inputs(self.engine.groups.joins())`). W11d writes the row's `input_on` where the row's
-  session is built (`build_answered_join`, under the row's slot) and clears it where a look lets
-  the session go (`group_look` after an end). The seat's wait leaves a lent group's input out, as
-  `WaitedFaces::beside` leaves out a lent face's.
+  `group_inputs(self.engine.groups.joins())`). W11d reads the row's entry off its pump column
+  under the row's slot (`GroupPump::input_on`: the receive half's entry while the slot holds a
+  session past its join), so nothing is written for it. The seat's wait, its dues and its look
+  for input a group took leave a lent group out, as `WaitedFaces::beside` leaves out a lent
+  face's.
 - **When a group's row may go.** Its session runs, and its join is not under way
   (`GroupPump::waiting` is `None`). No rest of its input is owed (`groups_rest_owed`: a read that
   waited in the group's receive names the input again first). With the router, the row is not
