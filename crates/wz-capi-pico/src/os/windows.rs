@@ -435,8 +435,8 @@ mod threads {
     };
 
     use super::{arith, clock_now, frequency, Clock};
+    use crate::result::Z_ETIMEDOUT;
     use crate::result::{ZResult, Z_ERR_GENERIC, Z_OK};
-    use crate::sync::Z_ETIMEDOUT;
 
     /// pico `_Z_ERR_SYSTEM_TASK_FAILED` (`utils/result.h:87`): what pico's Windows
     /// `_z_task_init` reports when `CreateThread` returns no handle.

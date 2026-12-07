@@ -31,10 +31,7 @@ use wz_runtime_coop::sync::Shared;
 #[cfg(feature = "threads")]
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
-#[cfg(feature = "threads")]
-use wz_runtime_posix::net::{PosixNetError, PosixUdpSocket, PosixWaits};
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_posix::host;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
@@ -63,16 +60,12 @@ use crate::{CoopConfig, CoopEngine};
 /// form holds a link, and read as the one type the engine composes of them
 /// (`ComposedLinks::Closed`).
 pub(crate) type HostLinks =
-    <wz_runtime_posix::links::PosixLinks<crate::LinkCount> as crate::ComposedLinks>::Closed;
-
-/// The host's links an engine opens over: [`HostLinks`], which [`host_links`] makes waited for
-/// by their owner (`waited_by_owner`).
-pub(crate) type PosixLinks = HostLinks;
+    <wz_runtime_posix::host::Links<crate::LinkCount> as crate::ComposedLinks>::Closed;
 
 /// The host's links bound on `local`, whose `tcp/` dial is `dial`, counted as the engine's
 /// sessions count a link's parts and held as its form holds them.
-pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: PosixTcpDial) -> HostLinks {
-    wz_runtime_posix::links::PosixLinks::new(local, dial)
+pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: host::TcpDial) -> HostLinks {
+    wz_runtime_posix::host::Links::new(local, dial)
         .counted_by::<crate::LinkCount>()
         .closed()
 }
@@ -148,7 +141,7 @@ const ADVANCED_PUBLISHER_EID: u32 = 7;
 ))]
 const ADVANCED_PUBLISHER_KEY: &str = "demo/data/@adv/pub/2/7/_";
 
-type Engine = CoopEngine<PosixLinks, PosixClock>;
+type Engine = CoopEngine<HostLinks, host::Clock>;
 
 /// A queryable's callback that answers each query it is handed with what `answer` writes into a
 /// responder of it, through the engine `engine` holds, reached without holding it, by the query's
@@ -562,9 +555,10 @@ struct Router {
 }
 
 impl Router {
-    /// A stand-in that accepts on a free port. Its acceptor arms its accept window
-    /// (`SessionTimeouts::accepting_inactivity_ms`, one second) when it starts and closes silently
-    /// once the window passes with no handshake, so a test dials it as soon as it starts it.
+    /// A stand-in that accepts on a free port. Its acceptor starts at the first datagram that
+    /// reaches the port (`run_router`) and arms its accept window
+    /// (`SessionTimeouts::accepting_inactivity_ms`, one second) then, closing silently once the
+    /// window passes with no handshake.
     fn start(catch_all: CatchAll) -> Self {
         Self::start_as(ROUTER_ZID, catch_all)
     }
@@ -661,6 +655,19 @@ fn router_port() -> u16 {
     panic!("no free port below the host's ephemeral ports");
 }
 
+/// A router dialled once its accept window has passed since it started answers all the same: the
+/// window counts from the datagram that opens its link (`first_datagram`), so a session whose dial
+/// reaches the router late, after another endpoint's refusal the host took seconds to give, opens.
+/// Turned red by a stand-in whose acceptor starts, and arms its window, as it binds its port.
+#[test]
+fn a_router_dialled_past_its_accept_window_from_its_start_answers() {
+    let router = Router::start(CatchAll::None);
+    let window_ms = SessionTimeouts::spec_defaults().accepting_inactivity_ms;
+    std::thread::sleep(Duration::from_millis(window_ms + 500));
+    let engine = open(&router);
+    assert_eq!(engine.faces_up(), 1, "the router answers the late dial");
+}
+
 /// A stand-in's port lies below the ports the host gives a bind of port 0 and is handed once in
 /// the process. Turned red by a port the host could give another socket, or one handed twice.
 #[test]
@@ -681,13 +688,13 @@ const ROUTER_TX_SLOTS: usize = 2;
 /// The host's links of the router stand-in, counted for one task: the stand-in's session runs on
 /// a runtime of its own on its own thread, whichever form the engine under test takes, so its
 /// link's parts are counted as that runtime's are and not as the engine's.
-type RouterLinks = wz_runtime_posix::links::PosixLinks<wz_runtime_coop::link_cells::OneTask>;
+type RouterLinks = wz_runtime_posix::host::Links<wz_runtime_coop::link_cells::OneTask>;
 
 /// The host's links the router stand-in accepts on: each lends its session [`ROUTER_TX_SLOTS`]
 /// slots of the stand-in's batch, `batch_size` bytes, in every build of the crate, and is held
 /// by the session's sink, its one owner.
 fn router_links(batch_size: u16) -> RouterLinks {
-    RouterLinks::new(LOOPBACK, PosixTcpDial::DEFAULT)
+    RouterLinks::new(LOOPBACK, host::TcpDial::DEFAULT)
         .with_tx_buffers(ROUTER_TX_SLOTS, usize::from(batch_size))
 }
 
@@ -729,10 +736,16 @@ fn run_router(
     ready: std::sync::mpsc::Sender<()>,
 ) {
     let links = router_links(params(whatami, zid).batch_size);
-    let opened = links.open_acceptor(port).expect("bind the router's end");
+    let opened = wz_runtime_coop::ip_link::opened_behind_tables(
+        links.open_acceptor(port).expect("bind the router's end"),
+    );
     let _ = ready.send(());
+    let mut early = Vec::new();
+    if !first_datagram(opened.pump(), &inbox, &mut early) {
+        return;
+    }
     let stand_in = StandInSession::start(
-        wz_runtime_coop::ip_link::opened_behind_tables(opened),
+        opened,
         StandInNode {
             zid,
             whatami,
@@ -740,9 +753,14 @@ fn run_router(
             catch_all,
         },
         seen,
-        PosixEntropy,
-        PosixClock,
+        host::Entropy,
+        host::Clock,
     );
+    for command in early {
+        if !stand_in.apply(command) {
+            return;
+        }
+    }
     loop {
         stand_in.run_until_idle();
         match inbox.try_recv() {
@@ -753,6 +771,33 @@ fn run_router(
             }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => return,
+        }
+    }
+}
+
+/// Wait until a datagram reaches the router's port, kept for its session's first receive, taking
+/// what the test sends meanwhile into `early`: `false` once the test let the router go first.
+/// An acceptor's accept window counts from the datagram that opens its link, as upstream's UDP
+/// listener makes a link of a source's first datagram
+/// (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `A new peers has sent data to this socket`),
+/// so a session that reaches the router only after another endpoint's dial refused (a host that
+/// retries a refused connect refuses it seconds later) finds the router answering.
+fn first_datagram(
+    link: &impl SessionDatagramLink,
+    inbox: &Receiver<Command>,
+    early: &mut Vec<Command>,
+) -> bool {
+    loop {
+        link.service();
+        if link.recv_with(&mut |_| link.keep()) {
+            return true;
+        }
+        loop {
+            match inbox.try_recv() {
+                Ok(command) => early.push(command),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return false,
+            }
         }
     }
 }
@@ -1724,6 +1769,7 @@ fn client_config() -> CoopConfig {
         traffic_policy: None,
         shared_memory: None,
         scout_answer: None,
+        sample_judge: None,
     }
 }
 
@@ -1755,9 +1801,9 @@ fn open_with_policy(
     policy: wz_session_core::policy::SessionPolicy,
 ) -> EngineHold<Engine> {
     Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         config,
         policy,
     )
@@ -1816,9 +1862,9 @@ fn open_delivering(router: &Router) -> EngineHold<Engine> {
 fn open_delivering_with(config: CoopConfig) -> EngineHold<Engine> {
     let policy = delivering_locally(&config);
     Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         config,
         policy,
     )
@@ -1843,6 +1889,91 @@ fn until(engine: &Engine, what: &str, mut done: impl FnMut() -> bool) {
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         let _ = SessionDrive::read(engine, false);
+    }
+}
+
+// Told by the stages of the tests whose runs have stopped on a host: a listening peer's dials
+// (`tests::dial_set`) and a client's rounds (`tests::routed_ping`).
+#[cfg(any(feature = "listen", feature = "threads"))]
+/// The stages of a long test, told on stderr as each ends and, while one runs, every
+/// [`Stages::EVERY`] with how far it got: a run that outlives its bound on a host with no debugger
+/// names the stage it stopped in (seen with `--nocapture`). The last stage is told as the value
+/// goes, a panic's unwinding among the ways it goes.
+pub(crate) struct Stages {
+    test: &'static str,
+    /// The stage running and when it began.
+    now: Arc<Mutex<(&'static str, Instant)>>,
+    /// How far the stage running got, in its own count.
+    progress: Arc<AtomicUsize>,
+    /// Dropped to end the watch.
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    watch: Option<JoinHandle<()>>,
+}
+
+#[cfg(any(feature = "listen", feature = "threads"))]
+impl Stages {
+    /// How often the stage running is told.
+    const EVERY: Duration = Duration::from_secs(10);
+
+    /// The stages of `test`, its first `first`.
+    pub(crate) fn begin(test: &'static str, first: &'static str) -> Self {
+        let now = Arc::new(Mutex::new((first, Instant::now())));
+        let progress = Arc::new(AtomicUsize::new(0));
+        let (stop, stopped) = channel::<()>();
+        let (seen, count) = (Arc::clone(&now), Arc::clone(&progress));
+        let watch = std::thread::spawn(move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                stopped.recv_timeout(Self::EVERY)
+            {
+                let (stage, since) = *seen.lock().unwrap_or_else(|held| held.into_inner());
+                eprintln!(
+                    "{test}: in `{stage}` for {:?}, at {}",
+                    since.elapsed(),
+                    count.load(Ordering::SeqCst)
+                );
+            }
+        });
+        Self {
+            test,
+            now,
+            progress,
+            stop: Some(stop),
+            watch: Some(watch),
+        }
+    }
+
+    /// End the stage running and begin `stage`.
+    pub(crate) fn enter(&self, stage: &'static str) {
+        let mut now = self.now.lock().unwrap_or_else(|held| held.into_inner());
+        self.told(*now);
+        *now = (stage, Instant::now());
+        self.progress.store(0, Ordering::SeqCst);
+    }
+
+    /// How far the stage running got.
+    pub(crate) fn at(&self, progress: usize) {
+        self.progress.store(progress, Ordering::SeqCst);
+    }
+
+    fn told(&self, (stage, since): (&'static str, Instant)) {
+        eprintln!(
+            "{}: `{stage}` took {:?}, at {}",
+            self.test,
+            since.elapsed(),
+            self.progress.load(Ordering::SeqCst)
+        );
+    }
+}
+
+#[cfg(any(feature = "listen", feature = "threads"))]
+impl Drop for Stages {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(watch) = self.watch.take() {
+            let _ = watch.join();
+        }
+        let now = *self.now.lock().unwrap_or_else(|held| held.into_inner());
+        self.told(now);
     }
 }
 
@@ -1872,8 +2003,7 @@ fn sessions_open_past_the_builds_rows_on_the_heap_policy_and_closed_ones_are_rea
     let held: Vec<crate::RowClaim> = (0..wz_session_core::caps::ENGINE_ROWS)
         .map(|_| crate::RowClaim::take().expect("the heap gives a row"))
         .collect();
-    // Each stand-in is dialled right after it starts: one started ahead of the opens before its
-    // own would be past its accept window (`Router::start`) by the time it is dialled.
+    // A stand-in answers one session: each open dials a router of its own.
     let (routers, engines): (Vec<Router>, Vec<EngineHold<Engine>>) = (0..11)
         .map(|_| {
             let router = Router::start(CatchAll::None);
@@ -1932,12 +2062,12 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
     #[cfg(not(wz_on_use))]
     assert!(
         matches!(
-            host_links(LOOPBACK, PosixTcpDial::DEFAULT).open_acceptor(0),
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).open_acceptor(0),
             Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted)
         ),
         "an engine's link bound outside an open has no tables and is refused"
     );
-    let plain = RouterLinks::new(LOOPBACK, PosixTcpDial::DEFAULT)
+    let plain = RouterLinks::new(LOOPBACK, host::TcpDial::DEFAULT)
         .open_acceptor(0)
         .expect("bind a plain end")
         .into_sink();
@@ -2043,9 +2173,9 @@ fn open_answering(config: CoopConfig) -> EngineHold<Engine> {
         .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
         .expect("a build carrying interest-answer admits it on");
     Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         config,
         policy,
     )
@@ -2260,9 +2390,9 @@ fn an_open_whose_clock_bound_is_refused_opens_nothing() {
         .expect("a value the build's domain refuses");
     let other = Router::start(CatchAll::None);
     let refused = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         CoopConfig {
             node_clock: ask(refused_ms),
             ..config(&other)
@@ -3760,76 +3890,77 @@ fn reads_in(engine: &Engine, span: Duration) -> u32 {
 /// input ended from one its bound ended. One test opens a session over these, so the counts are
 /// that session's alone; the router stand-in's links are the host's own.
 #[cfg(feature = "threads")]
-struct WatchedUdp(PosixUdpSocket);
+struct WatchedUdp(host::UdpSocket);
 
 #[cfg(feature = "threads")]
 impl DatagramSocket for WatchedUdp {
-    type Error = PosixNetError;
+    type Error = host::NetError;
 
     type Net = ();
 
-    fn bind(_net: &(), at: std::net::SocketAddr) -> Result<Self, PosixNetError> {
-        PosixUdpSocket::bind(at).map(Self)
+    fn bind(_net: &(), at: std::net::SocketAddr) -> Result<Self, host::NetError> {
+        host::UdpSocket::bind(at).map(Self)
     }
 
     fn local(&self) -> std::net::SocketAddr {
-        <PosixUdpSocket as DatagramSocket>::local(&self.0)
+        <host::UdpSocket as DatagramSocket>::local(&self.0)
     }
 
-    fn send_to(&self, to: std::net::SocketAddr, bytes: &[u8]) -> Result<(), PosixNetError> {
-        <PosixUdpSocket as DatagramSocket>::send_to(&self.0, to, bytes)
+    fn send_to(&self, to: std::net::SocketAddr, bytes: &[u8]) -> Result<(), host::NetError> {
+        <host::UdpSocket as DatagramSocket>::send_to(&self.0, to, bytes)
     }
 
     fn wait_readable(&self, timeout_ms: core::ffi::c_int) {
-        <PosixUdpSocket as DatagramSocket>::wait_readable(&self.0, timeout_ms)
+        <host::UdpSocket as DatagramSocket>::wait_readable(&self.0, timeout_ms)
     }
 
     fn times_out(&self) -> bool {
-        <PosixUdpSocket as DatagramSocket>::times_out(&self.0)
+        <host::UdpSocket as DatagramSocket>::times_out(&self.0)
     }
 
     const CAN_SET_RECEIVE_TIMEOUT: bool =
-        <PosixUdpSocket as DatagramSocket>::CAN_SET_RECEIVE_TIMEOUT;
+        <host::UdpSocket as DatagramSocket>::CAN_SET_RECEIVE_TIMEOUT;
 
     fn set_receive_timeout(&self, ms: core::ffi::c_int) -> bool {
-        <PosixUdpSocket as DatagramSocket>::set_receive_timeout(&self.0, ms)
+        <host::UdpSocket as DatagramSocket>::set_receive_timeout(&self.0, ms)
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
-        <PosixUdpSocket as DatagramSocket>::recv_waiting(&self.0, buf)
+    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, host::NetError> {
+        <host::UdpSocket as DatagramSocket>::recv_waiting(&self.0, buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
-        <PosixUdpSocket as DatagramSocket>::try_recv(&self.0, buf)
+    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, host::NetError> {
+        <host::UdpSocket as DatagramSocket>::try_recv(&self.0, buf)
     }
 
     fn lost_datagram(
-        error: &PosixNetError,
+        error: &host::NetError,
     ) -> Option<wz_runtime_coop::datagram_loss::DatagramLoss> {
-        <PosixUdpSocket as DatagramSocket>::lost_datagram(error)
+        <host::UdpSocket as DatagramSocket>::lost_datagram(error)
     }
 
-    fn refuses_address(error: &PosixNetError) -> bool {
-        <PosixUdpSocket as DatagramSocket>::refuses_address(error)
+    fn refuses_address(error: &host::NetError) -> bool {
+        <host::UdpSocket as DatagramSocket>::refuses_address(error)
     }
 
-    fn address_in_use(error: &PosixNetError) -> bool {
-        <PosixUdpSocket as DatagramSocket>::address_in_use(error)
+    fn address_in_use(error: &host::NetError) -> bool {
+        <host::UdpSocket as DatagramSocket>::address_in_use(error)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = WatchedWaits;
 
         fn input_wait(&self) -> Option<WaitOn> {
-            <PosixUdpSocket as DatagramSocket>::input_wait(&self.0)
+            <host::UdpSocket as DatagramSocket>::input_wait(&self.0)
         }
     }
 }
 
-/// The host's waits ([`PosixWaits`]), each counted in [`WATCHED`] by what ended it.
+/// The host's waits ([`host::Waits`]), each counted in [`WATCHED`] by what ended it. The host's
+/// own are held, not made at each call: a Windows host's are the session's completion port.
 #[cfg(feature = "threads")]
-#[derive(Clone, Copy, Default)]
-struct WatchedWaits;
+#[derive(Clone, Default)]
+struct WatchedWaits(host::Waits);
 
 /// The most entries a plain wait of [`WatchedWaits`] is counted for: a client's one link and its
 /// session's wake fit with room to spare.
@@ -3838,7 +3969,7 @@ const WATCHED_ROOM: usize = 8;
 
 #[cfg(feature = "threads")]
 impl LinkWaits for WatchedWaits {
-    type Wake = <PosixWaits as LinkWaits>::Wake;
+    type Wake = <host::Waits as LinkWaits>::Wake;
 
     // The host's plain wait tells nothing of what it found, so the same entries are waited on
     // through the form that does, which makes the same poll.
@@ -3849,7 +3980,7 @@ impl LinkWaits for WatchedWaits {
                 entries.copy_from_slice(on);
                 self.wait_ready(entries, timeout_ms);
             }
-            None => PosixWaits.wait(on, timeout_ms),
+            None => self.0.wait(on, timeout_ms),
         }
     }
 
@@ -3858,23 +3989,24 @@ impl LinkWaits for WatchedWaits {
             return 0;
         }
         WATCHED.begin(on, timeout_ms);
-        let ready = PosixWaits.wait_ready(on, timeout_ms);
+        let ready = self.0.wait_ready(on, timeout_ms);
         WATCHED.end(&on[..ready.min(on.len())]);
         ready
     }
 
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
-        PosixWaits.wait_room(on, timeout_us)
+        self.0.wait_room(on, timeout_us)
     }
 
     fn wake(&self) -> Option<Self::Wake> {
-        PosixWaits.wake()
+        self.0.wake()
     }
 
     fn attach(&self, on: WaitOn) {
         if matches!(on, WaitOn::Socket(_)) {
             WATCHED.attached.fetch_add(1, Ordering::Relaxed);
         }
+        self.0.attach(on);
     }
 }
 
@@ -4004,7 +4136,7 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
     /// The host's links over the watched datagram socket, as the engine reads them.
     type WatchedLinks = <IpLinks<
         WatchedUdp,
-        PosixTcpDial,
+        host::TcpDial,
         wz_runtime_coop::stream_link::NoDial,
         wz_runtime_coop::group_transport::NoGroups,
         crate::LinkCount,
@@ -4012,12 +4144,12 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
 
     let router = Router::start(CatchAll::None);
     let engine = CoopEngine::<WatchedLinks, _>::open(
-        IpLinks::<WatchedUdp, PosixTcpDial>::new(LOOPBACK, PosixTcpDial::DEFAULT)
+        IpLinks::<WatchedUdp, host::TcpDial>::new(LOOPBACK, host::TcpDial::DEFAULT)
             .counted_by::<crate::LinkCount>()
             .waited_by_owner()
             .closed(),
         StoppedClock,
-        PosixEntropy,
+        host::Entropy,
         CoopConfig {
             idle_wait_ms: u32::MAX,
             lease_ms: 60_000,
@@ -4281,9 +4413,9 @@ fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
     let layout = Layout::new::<Handle>();
     let router = Router::start(CatchAll::None);
     let holding = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         || config(&router),
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
@@ -4351,13 +4483,28 @@ fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
     );
 }
 
+/// The kinds whose handles keep a place of their own are the advanced entities', so a build keeps
+/// places exactly where it builds those: the tests of places run in the `advanced` build. Turned
+/// red by a kind that keeps a place in a build without `advanced`, which those tests would leave
+/// untried, or by an advanced build that keeps none.
+#[test]
+fn a_build_keeps_places_exactly_where_it_builds_the_advanced_entities() {
+    use crate::arena::{build_keeps, EntityKind};
+
+    let kept = EntityKind::ALL
+        .iter()
+        .any(|kind| kind.keeps_place() && build_keeps(*kind));
+    assert_eq!(kept, cfg!(feature = "advanced"));
+}
+
 /// An open asked for places of an entity kind lends one for each row the session keeps of the kind,
 /// from its own arena: every one is lent once and the one past them is refused, a place given back
 /// is lent again, and another session's places are its own, so one session at its limit refuses
 /// nothing to the other. Turned red by places shared between sessions, or counted by anything but
 /// the session's own limit.
-// A pending get is the kind every build with gets keeps a place of beside its rows.
-#[cfg(feature = "query")]
+// The advanced entities are the kinds whose handles keep a place beside their rows
+// (`a_build_keeps_places_exactly_where_it_builds_the_advanced_entities`).
+#[cfg(feature = "advanced")]
 #[test]
 fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     use crate::arena::{AllocatorMemory, ArenaPlan, EntityKind, HeldPlaces};
@@ -4367,13 +4514,18 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     use wz_session_core::bounded::ARENA_ALIGN;
     use wz_session_core::policy::SessionPolicy;
 
+    let kind = EntityKind::ALL
+        .iter()
+        .copied()
+        .find(|kind| kind.keeps_place() && crate::arena::build_keeps(*kind))
+        .expect("an advanced build keeps a place of some kind");
     let layout = Layout::from_size_align(48, 8).expect("a layout");
-    let held = HeldPlaces::NONE.with_entity(EntityKind::PendingGet, layout);
+    let held = HeldPlaces::NONE.with_entity(kind, layout);
     let open = |router: &Router| {
         Engine::open_made_in(
-            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
             || config(router),
             SessionPolicy::defaults(),
             OpenKeyIds::none(),
@@ -4389,9 +4541,9 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     let rows = ArenaPlan::of(&config(&router), &config(&router).limits)
         .expect("a plan")
         .entities()
-        .of_kind(EntityKind::PendingGet);
-    assert!(rows > 0, "the session keeps pending gets");
-    assert_eq!(one.place_counts(EntityKind::PendingGet), (0, rows));
+        .of_kind(kind);
+    assert!(rows > 0, "the session keeps rows of the kind");
+    assert_eq!(one.place_counts(kind), (0, rows));
     assert_eq!(
         one.place_counts(EntityKind::Subscriber),
         (0, 0),
@@ -4400,35 +4552,27 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     assert_eq!(one.claim_place(EntityKind::Subscriber), None);
 
     let mut lent: Vec<_> = (0..rows)
-        .map(|_| {
-            one.claim_place(EntityKind::PendingGet)
-                .expect("a place for each row")
-        })
+        .map(|_| one.claim_place(kind).expect("a place for each row"))
         .collect();
     assert!(lent.iter().all(|place| {
-        place.kind() == EntityKind::PendingGet
-            && place.as_ptr().as_ptr() as usize % ARENA_ALIGN == 0
+        place.kind() == kind && place.as_ptr().as_ptr() as usize % ARENA_ALIGN == 0
     }));
-    assert_eq!(
-        one.claim_place(EntityKind::PendingGet),
-        None,
-        "none past them"
-    );
+    assert_eq!(one.claim_place(kind), None, "none past them");
     let theirs = other
-        .claim_place(EntityKind::PendingGet)
+        .claim_place(kind)
         .expect("the other session's places are its own");
-    assert_eq!(other.place_counts(EntityKind::PendingGet), (1, rows));
+    assert_eq!(other.place_counts(kind), (1, rows));
     let theirs = one
         .give_back_place(theirs)
         .expect_err("a session takes back no place another lent");
-    assert_eq!(other.place_counts(EntityKind::PendingGet), (1, rows));
+    assert_eq!(other.place_counts(kind), (1, rows));
 
     let first = lent.pop().expect("a lent place");
     #[cfg(not(wz_on_use))]
     let at = first.as_ptr();
     assert_eq!(one.give_back_place(first), Ok(()));
     let again = one
-        .claim_place(EntityKind::PendingGet)
+        .claim_place(kind)
         .expect("a place given back is lent again");
     // The arena's table lends the place again; on use a place is an allocation of its own, which
     // the allocator need not hand out at the same address.
@@ -4439,15 +4583,15 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
         assert_eq!(one.give_back_place(place), Ok(()));
     }
     assert_eq!(other.give_back_place(theirs), Ok(()));
-    assert_eq!(one.place_counts(EntityKind::PendingGet), (0, rows));
-    assert_eq!(other.place_counts(EntityKind::PendingGet), (0, rows));
+    assert_eq!(one.place_counts(kind), (0, rows));
+    assert_eq!(other.place_counts(kind), (0, rows));
 }
 
 /// A place the ABI gives back on the thread that holds its session's lock (the last count of a
 /// get let go of by a drop made under the lock) would wait on itself: a debug build fails there at
 /// once, so no such path survives a test. Turned red by a hold of the lock the thread does not
 /// mark.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, feature = "advanced"))]
 #[test]
 #[should_panic(expected = "taken again on the thread that holds it")]
 fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
@@ -4462,14 +4606,14 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
         .iter()
         .copied()
         .find(|kind| kind.keeps_place() && crate::arena::build_keeps(*kind))
-        .expect("every build keeps a place of some kind");
+        .expect("an advanced build keeps a place of some kind");
     let layout = Layout::from_size_align(48, 8).expect("a layout");
     let held = HeldPlaces::NONE.with_entity(kind, layout);
     let router = Router::start(CatchAll::None);
     let engine = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         || config(&router),
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
@@ -4581,9 +4725,9 @@ fn a_sessions_listener_rows_are_reentrant_only_under_its_policy() {
             continue;
         }
         let engine = Engine::open_with_policy(
-            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
             config,
             policy,
         )
@@ -4607,7 +4751,7 @@ fn a_sessions_listener_rows_are_reentrant_only_under_its_policy() {
 fn a_drive_is_the_engines_own_allocation_and_its_drop_closes_the_session() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
-    let drive: crate::CoopDrive<PosixLinks, PosixClock> = Engine::into_drive(engine.clone());
+    let drive: crate::CoopDrive<HostLinks, host::Clock> = Engine::into_drive(engine.clone());
     assert!(
         core::ptr::addr_eq(
             EngineHold::as_ptr(&drive.engine()),
@@ -4896,9 +5040,9 @@ fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
     }
     let open = |config: CoopConfig| {
         Engine::open_made_in(
-            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
             move || config,
             policy,
             OpenKeyIds::none(),
@@ -4952,8 +5096,8 @@ fn an_open_whose_source_gives_no_cookie_key_is_refused_with_the_entropy_refusal(
 
     let router = Router::start(CatchAll::None);
     let refused = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-        PosixClock,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
         Dry,
         config(&router),
     )
@@ -4981,8 +5125,8 @@ fn an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn() {
 
     let router = Router::start(CatchAll::None);
     let opened = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-        PosixClock,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
         Dry,
         config(&router),
     );
@@ -5141,9 +5285,9 @@ fn a_key_wire_form_but_declared_is_refused_in_a_build_without_shared_key_ids() {
             .select_key_wire_form(form)
             .expect("a host build allows every value of the key-wire form");
         Engine::open_with_policy(
-            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
             client_config(),
             policy,
         )
@@ -5170,9 +5314,9 @@ fn a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() {
         let mut config = client_config();
         config.sn_resolution = width;
         let refused = Engine::open(
-            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
             config,
         )
         .err();
@@ -5197,9 +5341,9 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
 
     for width in SnResolution::WIDTHS {
         let refused = Engine::open(
-            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
             CoopConfig {
                 groups: vec![GroupJoin {
                     endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
@@ -5267,9 +5411,9 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
         ..client_config()
     };
     let refused = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         joining(),
     )
     .err();
@@ -5531,9 +5675,9 @@ fn read_through(config: &CoopConfig, refused: Option<&crate::OpenError>) -> Stri
 /// What the open of `config` was refused with, `None` when it opened.
 fn open_with_result(config: CoopConfig) -> Option<crate::OpenError> {
     Engine::open(
-        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         config,
     )
     .err()
@@ -5552,9 +5696,9 @@ fn a_config_made_inside_the_open_is_refused_as_the_config_handed_in() {
 
     let made = Cell::new(0u32);
     let refused = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         || {
             made.set(made.get() + 1);
             client_config()
@@ -5570,9 +5714,9 @@ fn a_config_made_inside_the_open_is_refused_as_the_config_handed_in() {
     assert_eq!(refused, Some(OpenError::NoEndpoint));
     assert_eq!(made.get(), 1, "the maker runs once, inside the open");
     let handed_in = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         client_config(),
     )
     .err();
@@ -5599,9 +5743,9 @@ fn a_config_made_inside_the_open_opens_the_session_the_config_opens() {
         ..client_config()
     };
     let made = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         listener,
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
@@ -5826,6 +5970,15 @@ mod get_target;
     feature = "threads"
 ))]
 mod link_peer;
+// A session's judge of the samples it receives, in the simulated world of the listener's tests.
+#[cfg(all(
+    feature = "sample-verdict",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod sample_verdict;
 // Each member is stepped by its read task.
 #[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
 mod group;
@@ -5915,7 +6068,8 @@ mod listen_locators;
 ))]
 mod listen_host;
 // A listening session read by a driver of the program's executor, turn by turn, on the wall clock.
-#[cfg(all(feature = "driven-reader", feature = "listen"))]
+// The driver polls the host's descriptors itself (`poll(2)`), as a POSIX program's executor does.
+#[cfg(all(unix, feature = "driven-reader", feature = "listen"))]
 mod driven_host;
 #[cfg(feature = "liveliness")]
 mod liveliness;
@@ -6007,8 +6161,8 @@ mod ticker;
 mod timestamps;
 // The program's hold of its links' transmit admission, and its refusal by a build that keeps none.
 mod transmit_hold;
-// A short pool's blocking publish probes the faces first and waits for its slot with nothing of
-// the session held.
+// A short pool's slow link holds no spare slot, and a blocking publish waits for its room with
+// nothing of the session held.
 #[cfg(feature = "listen")]
 mod tx_pool;
 // A stream link that owes its stream what it did not take: the stall the tests make.

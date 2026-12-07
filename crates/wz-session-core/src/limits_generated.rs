@@ -884,9 +884,11 @@ const _: LimitDomain = RxPoolBuffers::DOMAIN;
 /// How `RX_POOL_BUFFERS` is held: in no byte when its domain is one value.
 pub type RxPoolBuffersHeld = Limited<RxPoolBuffers, { RxPoolBuffers::HELD }>;
 
-/// `TX_POOL_SLOTS`: How many outbound slots, each of the batch a session advertises, the
-/// links of a session share when its engine lends their buffers from the session's memory
-/// at open.
+/// `TX_POOL_SLOTS`: How many spare outbound slots, each of the batch a session advertises,
+/// the links of a session share beyond the place each link holds of its own, when its
+/// engine lends their buffers from the session's memory at open: the pool is the links and
+/// the fewer of this and the links, as a spare slot no link can borrow is memory nothing
+/// uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TxPoolSlots;
 
@@ -4211,7 +4213,7 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
 /// snapshot holds it and a document that states it is refused by name. The build's value is
 /// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the
 /// most the process reserves.
-pub static CAPACITY_LIMITS: [&str; 48] = [
+pub static CAPACITY_LIMITS: [&str; 50] = [
     "MATCH_MEMO_FIXED_SLOTS",
     "MATCH_MEMO_KEY_BYTES",
     "HELD_SESSIONS",
@@ -4256,6 +4258,8 @@ pub static CAPACITY_LIMITS: [&str; 48] = [
     "MAX_PEER_NODES",
     "HANDSHAKE_COOKIE_BYTES",
     "EVENT_RECORD_ARGS",
+    "LOG_RECORDS_HELD",
+    "LOG_MESSAGE_BYTES",
     "QUIC_SENT_ROWS",
     "QUIC_RANGE_ROWS",
     "QUIC_SEND_RING_BYTES",

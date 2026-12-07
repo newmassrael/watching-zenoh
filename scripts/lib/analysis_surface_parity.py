@@ -1128,6 +1128,17 @@ ONLY_CAPI = {
         "no container and has nothing to release.",
         (),
     ),
+    # (ABI 71) -- the instant before which a handle hands out no further
+    # record. Filed in the round that added the symbol.
+    "the instant before which an OPEN handle hands out no further record": (
+        "wz_dissect_live_settled_ns",
+        "DELIBERATE: the answer exists for a caller that LINKS this library, drains "
+        "a feed that is still arriving and numbers what it drained in time order, "
+        "so it must know when no earlier record can still come. The command line "
+        "reads a capture to its end, where every record is out and the question "
+        "has one answer.",
+        (),
+    ),
     # An open handle letting go of the containers its capture tool deleted.
     # Filed in the round that added the symbol.
     "an OPEN handle letting go of the containers its capture tool deleted": (

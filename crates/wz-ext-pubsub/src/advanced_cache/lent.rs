@@ -22,9 +22,7 @@ use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sample::{SourceInfo, TimestampHint};
 
 use super::ring::{self, RecordRing, Room, Stamps};
-use super::{
-    answer_from_ring, CacheConfig, HeldSamples, OwnedRecords, RepliesConfig, SampleBody, TimeFilter,
-};
+use super::{CacheConfig, CacheRows, HeldSamples, OwnedRecords, SampleBody, TimeFilter};
 use crate::sync::{lock_or_panic, Mutex};
 
 /// What the lock of a lent cache panics with when a panic of its holder poisoned it.
@@ -54,8 +52,6 @@ pub fn lent_span_bytes(samples: usize, sample_bytes: usize) -> Option<usize> {
 struct Lent {
     /// Whether the bytes are still lent: false once [`LentCache::let_go`] gave them back.
     held: bool,
-    /// The id the cache's records carry in its ring.
-    owner: u32,
     /// The puts admitted and not yet kept or withdrawn, and the bytes of their records: under
     /// [`Overflow::RefuseNew`] a put is admitted only when its record and every one admitted before
     /// it fit beside what the cache keeps.
@@ -63,13 +59,14 @@ struct Lent {
     admitted_bytes: usize,
 }
 
-/// A cache of one publisher in bytes a program lent it; see the module doc.
+/// A cache of one publisher in bytes a program lent it; see the module doc. The cache is the one a
+/// session's ring holds ([`CacheRows`]), its keep and its answer the same bodies, over bytes of its
+/// own under a lock of its own.
 pub struct LentCache {
     span: NonNull<[u8]>,
     lent: Mutex<Lent>,
-    max_samples: usize,
+    rows: CacheRows,
     overflow: Overflow,
-    replies_config: RepliesConfig,
 }
 
 // SAFETY: the span is read and written only under the lock, and its lender promised it to the
@@ -97,18 +94,16 @@ impl LentCache {
         // SAFETY: the caller's: the span is the cache's to write.
         unsafe { span.cast::<u8>().as_ptr().write_bytes(0, span.len()) };
         // SAFETY: as above; the zeroed span is an empty ring.
-        let owner = unsafe { RecordRing::over_raw(span) }?.register();
+        let rows = CacheRows::registered_in(config, &mut unsafe { RecordRing::over_raw(span) }?);
         Some(Self {
             span,
             lent: Mutex::new(Lent {
                 held: true,
-                owner,
                 admitted: 0,
                 admitted_bytes: 0,
             }),
-            max_samples: config.max_samples.max(1),
+            rows,
             overflow,
-            replies_config: config.replies_config,
         })
     }
 
@@ -137,13 +132,14 @@ impl LentCache {
     /// ([`Self::withdraw`]) once. A cache whose bytes were let go of keeps nothing.
     pub fn check_room(&self, body: &SampleBody<'_>) -> Result<(), PublishError> {
         let need = ring::record_bytes(body)
-            .filter(|need| *need <= ring::capacity(self.span.len()))
+            .filter(|need| *need <= self.rows.ring_bytes)
             .ok_or(PublishError::ExceedsCacheRoom)?;
-        let (overflow, max_samples) = (self.overflow, self.max_samples);
+        let (overflow, owner, max_samples) =
+            (self.overflow, self.rows.owner, self.rows.max_samples);
         self.with_ring(|lent, ring| match overflow {
             Overflow::EvictOldest => Ok(()),
             Overflow::RefuseNew => {
-                let kept = ring.live(lent.owner);
+                let kept = ring.live(owner);
                 let bytes = lent.admitted_bytes.saturating_add(need);
                 if kept.saturating_add(lent.admitted) >= max_samples || bytes > ring.room_ahead() {
                     return Err(PublishError::ExceedsCacheRoom);
@@ -177,15 +173,18 @@ impl LentCache {
         timestamp: &TimestampHint,
     ) {
         let need = ring::record_bytes(&body).unwrap_or(0);
-        let (overflow, max_samples) = (self.overflow, self.max_samples);
+        let (overflow, rows) = (self.overflow, &self.rows);
         let sent = Stamps::sent(source_info, timestamp);
-        let kept = self.with_ring(|lent, ring| match overflow {
-            Overflow::EvictOldest => ring.keep(lent.owner, Room::Bounded(max_samples), body, &sent),
-            Overflow::RefuseNew => {
-                lent.admitted = lent.admitted.saturating_sub(1);
-                lent.admitted_bytes = lent.admitted_bytes.saturating_sub(need);
-                ring.keep(lent.owner, Room::Within(max_samples), body, &sent)
-            }
+        let kept = self.with_ring(|lent, ring| {
+            let room = match overflow {
+                Overflow::EvictOldest => Room::Bounded(rows.max_samples),
+                Overflow::RefuseNew => {
+                    lent.admitted = lent.admitted.saturating_sub(1);
+                    lent.admitted_bytes = lent.admitted_bytes.saturating_sub(need);
+                    Room::Within(rows.max_samples)
+                }
+            };
+            rows.keep_in(ring, room, body, &sent)
         });
         if kept == Some(false) {
             wz_session_core::diag_warn!(
@@ -197,10 +196,11 @@ impl LentCache {
     /// Call `with` with the samples held, under one take of the lock, so an answer's walks read
     /// one set of samples; nothing once the bytes were let go of.
     pub(super) fn with_held(&self, with: &mut dyn FnMut(&dyn HeldSamples)) {
-        self.with_ring(|lent, ring| {
+        let owner = self.rows.owner;
+        self.with_ring(|_, ring| {
             with(&OwnedRecords {
                 ring: &*ring,
-                owner: lent.owner,
+                owner,
             });
         });
     }
@@ -216,16 +216,14 @@ impl LentCache {
         now_ntp64: u64,
         filter: &F,
     ) {
-        let replies_config = self.replies_config;
-        self.with_held(&mut |held| {
-            answer_from_ring(held, view, &mut *out, now_ntp64, replies_config, filter);
-        });
+        let rows = &self.rows;
+        self.with_ring(|_, ring| rows.answer_in(ring, view, out, now_ntp64, filter));
     }
 
     /// How many samples the cache holds.
     pub fn len(&self) -> usize {
-        self.with_ring(|lent, ring| ring.live(lent.owner))
-            .unwrap_or(0)
+        let owner = self.rows.owner;
+        self.with_ring(|_, ring| ring.live(owner)).unwrap_or(0)
     }
 
     /// True when the cache holds no samples.
@@ -243,7 +241,7 @@ impl LentCache {
         }
         // SAFETY: as `Self::with_ring`'s: the bytes are still held, under the lock.
         if let Some(mut ring) = unsafe { RecordRing::over_raw(self.span) } {
-            ring.forget(lent.owner);
+            ring.forget(self.rows.owner);
         }
         lent.held = false;
     }

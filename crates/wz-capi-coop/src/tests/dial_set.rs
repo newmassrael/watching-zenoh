@@ -13,7 +13,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 
 use super::sim::{each_seed, Sim, STAND_IN_AT};
-use super::{config, open_with, open_with_result, CatchAll, Router, LOOPBACK};
+use super::{config, open_with, open_with_result, CatchAll, Router, Stages, LOOPBACK};
 use crate::{
     CoopConfig, DialSet, EndpointAt, EndpointRefusal, OpenError, OpenPersistence, OpenRetry,
     Refusal,
@@ -185,9 +185,14 @@ fn listening_peer(router: &Router, endpoint: String, persistence: OpenPersistenc
 /// (`dial_refusal`).
 #[test]
 fn a_listening_peer_whose_endpoints_all_refuse_opens_unless_told_to_fail() {
+    let stages = Stages::begin(
+        "a_listening_peer_whose_endpoints_all_refuse_opens_unless_told_to_fail",
+        "the router and the refusing port",
+    );
     let router = Router::start(CatchAll::None);
     let held = refused_port();
     let refused = format!("tcp/127.0.0.1:{}", held.port);
+    stages.enter("the listening peer's open");
     let engine = open_with(listening_peer(
         &router,
         refused.clone(),
@@ -195,7 +200,9 @@ fn a_listening_peer_whose_endpoints_all_refuse_opens_unless_told_to_fail() {
     ));
     assert_eq!(engine.faces_up(), 0);
     assert_eq!(engine.listening().len(), 1, "the peer listens");
+    stages.enter("the listening peer's close");
     drop(engine);
+    stages.enter("the open of the listening peer told to fail");
     let required = OpenPersistence {
         connect_required: true,
         ..OpenPersistence::default()
@@ -208,7 +215,17 @@ fn a_listening_peer_whose_endpoints_all_refuse_opens_unless_told_to_fail() {
         listen: Vec::new(),
         ..listening_peer(&router, refused.clone(), persistence)
     };
-    for persistence in [OpenPersistence::default(), required] {
+    for (persistence, stage) in [
+        (
+            OpenPersistence::default(),
+            "the open of the peer that only dials",
+        ),
+        (
+            required,
+            "the open of the peer that only dials, told to fail",
+        ),
+    ] {
+        stages.enter(stage);
         assert!(
             matches!(
                 open_with_result(dialling_only(persistence)),

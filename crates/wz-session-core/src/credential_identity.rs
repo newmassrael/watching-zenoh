@@ -93,10 +93,9 @@ pub fn zid_from_wire(wire_zid: &[u8]) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
 ///   anything `u128::from_str_radix` rejects (non-hex, more than 32 digits) are refused.
 /// * A leading `+` IS accepted, as upstream accepts it: `from_str_radix` takes it.
 ///
-/// The digits are read here, one byte at a time, and not by `from_str_radix`, whose reader of
-/// any radix and either case is a body of its own in the image: the same answers (the corpus of
-/// `zid_hex`'s tests holds the two to one answer), in a loop that takes `0-9` and `a-f` alone,
-/// which is also how an uppercase digit is refused. Out of line: the lifecycle's readers and the
+/// The digits are read by [`lowercase_hex`], not by `from_str_radix`, whose reader of any radix
+/// and either case is a body of its own in the image: the same answers (the corpus of
+/// `zid_hex`'s tests holds the two to one answer). Out of line: the lifecycle's readers and the
 /// advanced subscriber's reading of a publisher's token all call it.
 #[inline(never)]
 pub fn zid_from_key_text(hex: &str) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
@@ -104,7 +103,16 @@ pub fn zid_from_key_text(hex: &str) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
         return None;
     }
     // `from_str_radix` takes one `+` before the digits, and needs a digit after it.
-    let digits = hex.strip_prefix('+').unwrap_or(hex);
+    lowercase_hex(hex.strip_prefix('+').unwrap_or(hex)).map(u128::to_le_bytes)
+}
+
+/// The number `digits` spell in hexadecimal of `0-9` and `a-f` alone, or `None` for no digit,
+/// any other byte (an uppercase digit, a sign) or a digit past the 128 bits, where
+/// `from_str_radix`'s checked product refuses it; zeros before the first nonzero digit are no
+/// digit past them. The image's one reader of a zid's digits, whichever spelling reads them
+/// (`zid_hex::zid_from_wide_text` and [`zid_from_key_text`]). Out of line, for that reason.
+#[inline(never)]
+pub fn lowercase_hex(digits: &str) -> Option<u128> {
     if digits.is_empty() {
         return None;
     }
@@ -115,14 +123,12 @@ pub fn zid_from_key_text(hex: &str) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
             b'a'..=b'f' => byte.wrapping_sub(b'a').wrapping_add(10),
             _ => return None,
         };
-        // A digit past the 128 bits is refused, as `from_str_radix`'s checked product refuses it;
-        // zeros before the first nonzero digit (after a `+`) are no digit past them.
         if id.leading_zeros() < 4 {
             return None;
         }
         id = id.wrapping_shl(4) | u128::from(digit);
     }
-    Some(id.to_le_bytes())
+    Some(id)
 }
 
 /// Whether the zid a peer claimed on the wire is the zid `credential_zid` names,
@@ -188,6 +194,25 @@ mod tests {
         assert!(zid_is_bound(&zid[..14], &zid));
         let full = [0x11u8; CREDENTIAL_ZID_BYTES];
         assert!(!zid_is_bound(&full[..14], &full));
+    }
+
+    /// The reader of a zid's digits takes `0-9` and `a-f` alone, as many zeros before the first
+    /// nonzero digit as are written and no digit past the 128 bits, and refuses no digit at all.
+    /// Turned red by a reader that takes an uppercase digit or a sign, wraps past the 128 bits,
+    /// or reads an empty text as zero.
+    #[test]
+    fn the_hex_reader_takes_lowercase_digits_within_128_bits() {
+        assert_eq!(lowercase_hex(""), None);
+        assert_eq!(lowercase_hex("0"), Some(0));
+        assert_eq!(lowercase_hex("09af"), Some(0x09af));
+        assert_eq!(lowercase_hex(&"f".repeat(32)), Some(u128::MAX));
+        let zeros_first = alloc::format!("{}1", "0".repeat(40));
+        assert_eq!(lowercase_hex(&zeros_first), Some(1));
+        let past = alloc::format!("1{}", "0".repeat(32));
+        assert_eq!(lowercase_hex(&past), None);
+        for refused in ["A", "0F", "+1", "-1", " 1", "g", "1 "] {
+            assert_eq!(lowercase_hex(refused), None, "{refused:?}");
+        }
     }
 
     /// The key text's reader answers as `from_str_radix` answers behind zenoh's refusals of an

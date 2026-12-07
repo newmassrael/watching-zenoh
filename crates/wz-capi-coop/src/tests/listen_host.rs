@@ -875,6 +875,7 @@ fn a_udp_source_arriving_during_a_quiet_read_is_taken_at_once() {
 /// What a listener's quiet reads did while a second client dialled it
 /// ([`connection_arriving_during_a_quiet_read`]): the waits that ended with nothing found and
 /// with something, those that spent the read's bound, and the time the second face took to stand.
+/// The bound and the time are read by the `udp/` case alone.
 #[cfg(not(wz_owners))]
 struct Arrival {
     at_deadline: usize,

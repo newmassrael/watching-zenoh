@@ -612,6 +612,13 @@ impl core::fmt::Debug for RoomPermit {
     }
 }
 
+/// Whether this build's session keeps a batch its link refuses to begin
+/// ([`BoxedLinkDriver::tx_offer`] answering `None`) in its send place and offers it again
+/// later. Where it does, a link that still owes a frame may answer a message that must not be
+/// dropped with room: the message waits in its place, whole. Where it does not, the link answers
+/// room only while it can keep the message's frame itself, behind the owed one.
+pub const SESSION_KEEPS_REFUSED: bool = cfg!(wz_link_keeps);
+
 /// R2923 — how a sender asks [`BoxedLinkDriver::wait_for_room`] for room: the
 /// wait it may spend, and whether its message may be dropped.
 ///
@@ -1084,6 +1091,17 @@ pub trait BoxedLinkDriver {
         let _ = shape;
     }
 
+    /// The lease the link's established session adopted, in milliseconds: the longest a link that
+    /// waits for its stream to take what it owes may see none of it taken before it ends as lost,
+    /// as upstream's link ends once its lease runs out
+    /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`).
+    /// A driver that never waits for its stream has nothing to bound. A driver that WRAPS another
+    /// must forward this.
+    fn set_lease(&self, lease_ms: u64) {
+        let _ = lease_ms;
+    }
+
     /// Have the link's writer run `hook` whenever it is about to wait with nothing to write,
     /// and answer whether it will: the seam that lets a session stage frames and have the link
     /// pull them when it has room, which is zenoh's transmission pipeline (its writer takes
@@ -1417,6 +1435,10 @@ pub trait BoxedLinkDriver {
     /// of [`Self::tx_slot_send`] or [`Self::tx_slot_abort`]. A driver that
     /// WRAPS another must forward all four slot methods, as it does
     /// `send_prioritized`.
+    ///
+    /// Kept for the tokio engine's drivers, which lend through it and
+    /// [`Self::tx_slot_storage`]; a cooperative driver answers [`Self::tx_lend`] alone. Both go
+    /// with the tokio engine (`docs/design/tokio-engine-exit.md`, T9).
     fn tx_slot_acquire(&self, want: usize, priority: crate::qos::Priority) -> Option<TxSlotGrant> {
         let _ = (want, priority);
         None
@@ -1446,7 +1468,8 @@ pub trait BoxedLinkDriver {
     /// and a grant whose memory is none a frame can be written in handed back
     /// ([`TxLent::of`]), so a driver that implements those two, or forwards them to one it wraps,
     /// lends through this unchanged. A driver that keeps its slots' memory itself answers in one
-    /// step what it lends.
+    /// step what it lends, as every cooperative driver does; the default goes with the tokio
+    /// engine's drivers.
     fn tx_lend(&self, want: usize, priority: crate::qos::Priority) -> Option<TxLent> {
         TxLent::of(self, self.tx_slot_acquire(want, priority)?)
     }
@@ -1469,6 +1492,66 @@ pub trait BoxedLinkDriver {
         let _ = (slot, start, len, reliability, priority);
         LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
     }
+
+    /// [`Self::tx_slot_send`] of a frame its sender can keep: `None` where the link cannot begin a
+    /// frame now, as a stream link still writing the rest of an earlier one cannot, nothing of
+    /// `slot` read and the slot still the sender's, to offer again or give back; otherwise what
+    /// `tx_slot_send` answers, the slot taken. A send place offers its batch through this and
+    /// keeps a batch the link answers `None` for (`crate::send_place::SendPlace::offer_held`).
+    ///
+    /// The default begins every frame: a link that writes each frame whole, or queues it, has
+    /// no frame of its own to finish first.
+    fn tx_offer(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        priority: crate::qos::Priority,
+    ) -> Option<LinkSendOutcome> {
+        Some(self.tx_slot_send(slot, start, len, reliability, priority))
+    }
+
+    /// [`Self::send_prioritized`] of a frame its sender can keep, handed over as bytes: `None`
+    /// where the link has no slot to copy it into or cannot begin it now, nothing of `bytes`
+    /// taken, for the sender to offer again; otherwise what `send_prioritized` answers. A send
+    /// place offers through this a batch it built in a buffer of its own, and keeps one the link
+    /// answers `None` for, as it keeps a lent batch [`Self::tx_offer`] answers `None` for.
+    ///
+    /// The default takes every frame: a link that queues bytes, or writes them whole, has no
+    /// frame of its own to finish first.
+    fn tx_offer_copied(
+        &self,
+        bytes: &[u8],
+        reliability: Reliability,
+        priority: crate::qos::Priority,
+    ) -> Option<LinkSendOutcome> {
+        Some(self.send_prioritized(bytes, reliability, priority))
+    }
+
+    /// Write `close`, a bare Close of this link, as the link's last write: behind every frame the
+    /// link holds and every batch a send place keeps for it ([`Self::tx_kept_none`]), and never
+    /// lost for want of room, as a link has one Close to write. Upstream's Close leaves behind
+    /// every batch staged before it, the more urgent conduits' too: its transmit pipeline pulls the
+    /// most urgent conduit that holds a batch first, and the Close waits in the least urgent
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @ `while let Some(prio) = self.status.get_pending() {`).
+    /// `at_once` marks a link taken down at once.
+    ///
+    /// The default queues it at the lowest priority, or, `at_once`, ahead of what the link has
+    /// queued ([`Self::send_urgent`]): a link that writes each frame whole has nothing of its
+    /// own to finish first.
+    fn tx_last(&self, close: &[u8], reliability: Reliability, at_once: bool) -> LinkSendOutcome {
+        if at_once {
+            self.send_urgent(close, reliability)
+        } else {
+            self.send_prioritized(close, reliability, crate::qos::Priority::Background)
+        }
+    }
+
+    /// No send place keeps a batch for this link now: what the link held back to write last
+    /// ([`Self::tx_last`]) may go. Told by the walk that offers the kept batches again once it
+    /// leaves none kept. The default holds nothing back.
+    fn tx_kept_none(&self) {}
 
     /// Give a granted slot back unsent: the frame did not fit, or the session
     /// is unwinding. The slot returns to the pool as it is.

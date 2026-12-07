@@ -44,6 +44,8 @@ use wz_session_core::bounded::{BoundedVec, KeyBacking};
 use wz_session_core::caps;
 use wz_session_core::declare_ext_qos::DeclareForm;
 use wz_session_core::driver_loop::IterationEvent;
+#[cfg(feature = "reassembly-router")]
+use wz_session_core::group_step::ChosenChains;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{declare_kexpr, interest_exact, interest_final};
 use wz_session_core::link::SessionRuntime;
@@ -3297,15 +3299,15 @@ impl<
             shared: reads.cells(),
         });
         #[cfg(feature = "reassembly-router")]
-        let ended = match reasm {
-            Some(reasm) => place.step(clock, most, now_us, &mut host, reasm, reader),
-            None => {
+        let ended = {
+            let mut chains = match reasm {
+                Some(reasm) => ChosenChains::Router(reasm),
                 // SAFETY: the buffers lie in the group's row, which outlives the step, apart from
                 // the place; the holder of the group's read slot alone reaches them, as it does
                 // the place.
-                let rejoin = unsafe { rejoin.as_mut() };
-                place.step(clock, most, now_us, &mut host, rejoin, reader)
-            }
+                None => ChosenChains::Own(unsafe { rejoin.as_mut() }),
+            };
+            place.step(clock, most, now_us, &mut host, &mut chains, reader)
         };
         #[cfg(not(feature = "reassembly-router"))]
         let ended = {
@@ -3624,14 +3626,14 @@ impl<
         // The end the step answers is not read here: the step left it in the join's cells, where the
         // face takes it (`GroupFace::take_outcome`).
         #[cfg(feature = "reassembly-router")]
-        let _ = match reasm {
-            Some(reasm) => place.step(clock, most, now_us, &mut host, reasm, unread),
-            None => {
+        let _ = {
+            let mut chains = match reasm {
+                Some(reasm) => ChosenChains::Router(reasm),
                 // SAFETY: as `GroupStep::run`'s, the buffers apart from the place in the group's
                 // row.
-                let rejoin = unsafe { rejoin.as_mut() };
-                place.step(clock, most, now_us, &mut host, rejoin, unread)
-            }
+                None => ChosenChains::Own(unsafe { rejoin.as_mut() }),
+            };
+            place.step(clock, most, now_us, &mut host, &mut chains, unread)
         };
         #[cfg(not(feature = "reassembly-router"))]
         let _ = {

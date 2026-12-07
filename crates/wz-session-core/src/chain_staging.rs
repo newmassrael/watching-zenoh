@@ -808,6 +808,16 @@ impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for OwnStagi
         Ok(KeptBytes::own(chain.buf))
     }
 
+    /// The chain's buffer, moved into shared storage with no copy: the reassembled bytes are the
+    /// buffer the fragments were written into, and the chain's place and the table's count are
+    /// free at once, the buffer the application's for as long as it keeps a range of it, as a
+    /// heap arena's buffer is ([`HeapStaging`]'s `lend`).
+    #[cfg(feature = "rx-shared-bytes")]
+    fn lend(&mut self, chain: Self::Chain) -> Result<crate::link::RxBytes, Self::Chain> {
+        self.held = self.held.saturating_sub(1);
+        Ok(crate::link::RxBytes::lend(chain.buf.into_vec()))
+    }
+
     fn bytes<'a>(&'a self, chain: &'a Self::Chain) -> &'a [u8] {
         chain.buf.as_slice()
     }

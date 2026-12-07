@@ -565,15 +565,12 @@ mod tests {
             }
             fn open_blocking(&self) {}
             fn close_blocking(&self) {}
-            fn tx_slot_acquire(
+            fn tx_lend(
                 &self,
                 want: usize,
                 priority: wz_session_core::qos::Priority,
-            ) -> Option<wz_session_core::link::TxSlotGrant> {
-                self.inner.sink().tx_slot_acquire(want, priority)
-            }
-            fn tx_slot_storage(&self, slot: wz_session_core::link::TxSlot) -> (*mut u8, usize) {
-                self.inner.sink().tx_slot_storage(slot)
+            ) -> Option<wz_session_core::link::TxLent> {
+                self.inner.sink().tx_lend(want, priority)
             }
             fn tx_slot_send(
                 &self,
@@ -749,15 +746,12 @@ mod tests {
             }
             fn open_blocking(&self) {}
             fn close_blocking(&self) {}
-            fn tx_slot_acquire(
+            fn tx_lend(
                 &self,
                 want: usize,
                 priority: wz_session_core::qos::Priority,
-            ) -> Option<wz_session_core::link::TxSlotGrant> {
-                self.inner.sink().tx_slot_acquire(want, priority)
-            }
-            fn tx_slot_storage(&self, slot: wz_session_core::link::TxSlot) -> (*mut u8, usize) {
-                self.inner.sink().tx_slot_storage(slot)
+            ) -> Option<wz_session_core::link::TxLent> {
+                self.inner.sink().tx_lend(want, priority)
             }
             fn tx_slot_send(
                 &self,

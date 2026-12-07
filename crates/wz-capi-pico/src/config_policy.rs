@@ -283,6 +283,13 @@ impl PolicyStatements {
         self.document.owned_address
     }
 
+    /// What the `zext/e2e` of the document `zext_config_apply_document` was handed states, which
+    /// its door read and judged, or none when the config was handed no document or one without it.
+    #[cfg(feature = "config-e2e")]
+    pub(crate) fn document_e2e(&self) -> Option<&crate::config_e2e::E2eStatement> {
+        self.document.e2e.as_deref()
+    }
+
     /// See the twin with the document door: a build without it hands no document, so it states
     /// no address.
     #[cfg(not(feature = "config-document"))]
@@ -419,6 +426,10 @@ struct DocumentRows {
     /// What `scouting/gossip` states, which the open resolves for the session's role.
     #[cfg(feature = "gossip")]
     gossip: crate::gossip::DocumentGossip,
+    /// What `zext/e2e` states, read and judged once (`crate::config_e2e`), which the config's
+    /// clones share.
+    #[cfg(feature = "config-e2e")]
+    e2e: Option<alloc::sync::Arc<crate::config_e2e::E2eStatement>>,
 }
 
 /// A document the reader refuses: `Z_ERR_CONFIG_INVALID_VALUE` at the door.
@@ -509,6 +520,7 @@ struct Seen {
     key_ids: bool,
     owned_address: bool,
     entity_links: bool,
+    e2e: bool,
 }
 
 /// The longest text an IPv4 address is written in, `255.255.255.255`.
@@ -1002,6 +1014,10 @@ impl DocumentRows {
     ))]
     const EXT_MEMBER_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 2;
 
+    /// How deep `zext/e2e/catalog` may nest, three levels below the document's object.
+    #[cfg(feature = "config-e2e")]
+    const E2E_CATALOG_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 3;
+
     /// Whether the document states nothing, so a config resolves as one handed none.
     fn states_nothing(&self) -> bool {
         let stated = self.profile.is_some()
@@ -1014,6 +1030,8 @@ impl DocumentRows {
             stated || self.key_ids != wz_session_core::shared_key_ids::KeyIdsAtOpen::default();
         #[cfg(feature = "entity-link-table")]
         let stated = stated || !self.entity_links.is_empty();
+        #[cfg(feature = "config-e2e")]
+        let stated = stated || self.e2e.is_some();
         !stated
     }
 
@@ -1091,6 +1109,10 @@ impl DocumentRows {
         #[cfg(feature = "gossip")]
         {
             self.gossip = Default::default();
+        }
+        #[cfg(feature = "config-e2e")]
+        {
+            self.e2e = None;
         }
         self.read_document(&mut Lexer::new(text), runtime, keys)
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
@@ -1215,6 +1237,18 @@ impl DocumentRows {
                     #[cfg(not(feature = "entity-link-table"))]
                     return Err(Refused);
                 }
+                b"e2e" => {
+                    first(&mut seen.e2e)?;
+                    // A session's statement, which a runtime's document does not make.
+                    if runtime.is_some() {
+                        return Err(Refused);
+                    }
+                    #[cfg(feature = "config-e2e")]
+                    self.read_e2e(lex)?;
+                    // A build without the capability refuses it by name.
+                    #[cfg(not(feature = "config-e2e"))]
+                    return Err(Refused);
+                }
                 _ => return Err(Refused),
             }
             after_member(lex)?;
@@ -1261,6 +1295,43 @@ impl DocumentRows {
             after_element(lex)?;
         }
         self.entity_links = rows;
+        Ok(())
+    }
+
+    /// `zext/e2e`: `node`, the name of the node the program runs as, and `catalog`, the
+    /// deployment's message catalog, each once and nothing else. The catalog is stepped over as a
+    /// value of the document, within its depth, and its text handed whole to the catalog's reader,
+    /// which judges it as `zext_message_catalog_new` does (`crate::config_e2e::E2eStatement`).
+    #[cfg(feature = "config-e2e")]
+    fn read_e2e(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
+        open_object(lex)?;
+        let (mut node, mut catalog) = (None, None);
+        while let Some(field) = next_member(lex)? {
+            if field.eq_str("node") && node.is_none() {
+                if !lex.at_string() {
+                    return Err(Refused);
+                }
+                let mut text = alloc::string::String::new();
+                lex.string()?.decode_into(&mut text)?;
+                node = Some(text);
+            } else if field.eq_str("catalog") && catalog.is_none() {
+                if lex.peek() != Some(b'{') {
+                    return Err(Refused);
+                }
+                let start = lex.pos();
+                lex.skip_value(Self::E2E_CATALOG_DEPTH)?;
+                catalog = Some(lex.since(start));
+            } else {
+                return Err(Refused);
+            }
+            after_member(lex)?;
+        }
+        let (Some(node), Some(catalog)) = (node, catalog) else {
+            return Err(Refused);
+        };
+        let catalog = core::str::from_utf8(catalog).map_err(|_| Refused)?;
+        let statement = crate::config_e2e::E2eStatement::read(&node, catalog).ok_or(Refused)?;
+        self.e2e = Some(alloc::sync::Arc::new(statement));
         Ok(())
     }
 
@@ -1548,6 +1619,15 @@ fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
     if let Err(code) = candidate.document.read(text, None, Some(&mut keys)) {
         return code;
     }
+    // What `zext/e2e` asks of the node, judged by making the session's table of it once: a shape
+    // this form does not take yet is `ZEXT_ERR_UNSUPPORTED`, apart from one that is wrong.
+    #[cfg(feature = "config-e2e")]
+    if let Some(Err(code)) = candidate
+        .document_e2e()
+        .map(crate::config_e2e::E2eStatement::judged)
+    {
+        return code;
+    }
     if let Err(code) = crate::session::resolve_snapshots(&candidate) {
         return code;
     }
@@ -1608,7 +1688,7 @@ pub unsafe extern "C" fn zext_config_apply_file(
     path: *const c_char,
 ) -> ZResult {
     use crate::os::ReadRefused;
-    use crate::sync::Z_ERR_SYSTEM_GENERIC;
+    use crate::result::Z_ERR_SYSTEM_GENERIC;
     guarded(|| {
         if config.is_null() || (*config).handle.is_null() || path.is_null() {
             return Z_ERR_NULL;
@@ -2136,6 +2216,31 @@ mod tests {
         assert_eq!(config.state().policies.api.len(), 1, "only the kept one");
     }
 
+    /// A behaviour's policy is admitted where the build carries the behaviour, whatever layout it
+    /// has, and refused by its key, whatever the value, where it does not. Turned red by a domain
+    /// that follows the option fields' layout rather than the delivery, or by a build that admits
+    /// a policy of a behaviour it has no code of.
+    #[test]
+    fn a_behaviours_policy_is_admitted_on_where_the_build_carries_it() {
+        let mut config = Config::new();
+        for (policy, carried) in [
+            ("local-subscriber", cfg!(feature = "local-subscriber")),
+            ("local-queryable", cfg!(feature = "local-queryable")),
+            (
+                "multicast-declarations",
+                cfg!(feature = "multicast-declarations"),
+            ),
+        ] {
+            let want = if carried {
+                Z_OK
+            } else {
+                Z_ERR_CONFIG_INVALID_VALUE
+            };
+            assert_eq!(config.policy(policy, "on"), want, "{policy} on");
+            assert_eq!(config.policy(policy, "off"), want, "{policy} off");
+        }
+    }
+
     #[test]
     fn a_door_refuses_a_null_config_or_argument() {
         let (entry, value) = one_allowed();
@@ -2523,6 +2628,94 @@ mod tests {
             Some(Z_ERR_CONFIG_INVALID_VALUE),
             "a runtime's document states no row of a session"
         );
+    }
+
+    /// `zext/e2e` states the node and the deployment's catalog, which the door reads and judges
+    /// once and the config keeps: it states no policy. A shape the member does not have, a node the
+    /// catalog does not name and a catalog its reader refuses are `Z_ERR_CONFIG_INVALID_VALUE`; a
+    /// protected message of the node whose profile states no `frame.max_bytes` is
+    /// `ZEXT_ERR_UNSUPPORTED`, a shape this form does not take yet; either keeps the config as it
+    /// was. A runtime's document states no member of a session. Turned red by a walker that drops
+    /// the member (`read_e2e`), takes a second one or a member it does not have, or a door that
+    /// keeps a refused statement or answers the form it does not take as a wrong one.
+    #[cfg(feature = "config-e2e")]
+    #[test]
+    fn the_document_door_reads_e2e_and_answers_each_refusal_by_its_kind() {
+        use crate::config_e2e::SYNTHETIC_CATALOG;
+        use crate::result::ZEXT_ERR_UNSUPPORTED;
+        let document = |member: &str| format!("{{ mode: \"peer\", zext: {{ e2e: {member} }} }}");
+        let of = |node: &str, catalog: &str| {
+            document(&format!("{{ node: '{node}', catalog: {catalog} }}"))
+        };
+        let mut config = Config::new();
+        assert!(config.state().policies.document_e2e().is_none());
+        assert_eq!(config.document(&of("dst", SYNTHETIC_CATALOG)), Z_OK);
+        assert!(config.state().policies.document_e2e().is_some());
+        assert_eq!(
+            config.resolved(),
+            stating_nothing(),
+            "the member states no policy"
+        );
+        for refused in [
+            document(&format!("{{ catalog: {SYNTHETIC_CATALOG} }}")),
+            document("{ node: 'dst' }"),
+            document(&format!("{{ node: 5, catalog: {SYNTHETIC_CATALOG} }}")),
+            document("{ node: 'dst', catalog: [] }"),
+            document(&format!(
+                "{{ node: 'dst', catalog: {SYNTHETIC_CATALOG}, colour: 1 }}"
+            )),
+            document(&format!(
+                "{{ node: 'dst', node: 'src', catalog: {SYNTHETIC_CATALOG} }}"
+            )),
+            document("[]"),
+            of("nowhere", SYNTHETIC_CATALOG),
+            of("dst", "{ nodes: 1 }"),
+            format!(
+                "{{ zext: {{ e2e: {{ node: 'dst', catalog: {SYNTHETIC_CATALOG} }}, \
+                 e2e: {{ node: 'dst', catalog: {SYNTHETIC_CATALOG} }} }} }}"
+            ),
+        ] {
+            assert_eq!(
+                config.document(&refused),
+                Z_ERR_CONFIG_INVALID_VALUE,
+                "{refused}"
+            );
+            assert!(
+                config.state().policies.document_e2e().is_some(),
+                "a refused document keeps the statement the config held: {refused}"
+            );
+        }
+        let unbounded =
+            SYNTHETIC_CATALOG.replace("frame: {max_bytes: 16}", "frame: {min_bytes: 3}");
+        assert_ne!(unbounded, SYNTHETIC_CATALOG);
+        assert_eq!(
+            config.document(&of("dst", &unbounded)),
+            ZEXT_ERR_UNSUPPORTED
+        );
+        assert!(config.state().policies.document_e2e().is_some());
+        assert_eq!(config.document("{ mode: \"peer\" }"), Z_OK);
+        assert!(
+            config.state().policies.document_e2e().is_none(),
+            "a document without the member keeps no protection the one before stated"
+        );
+        assert_eq!(
+            runtime_limits_of(&of("dst", SYNTHETIC_CATALOG)).err(),
+            Some(Z_ERR_CONFIG_INVALID_VALUE),
+            "a runtime's document states no member of a session"
+        );
+    }
+
+    /// A build without `config-e2e` refuses a document that states `zext/e2e`, by name, and
+    /// keeps the config as it was.
+    #[cfg(all(feature = "config-document", not(feature = "config-e2e")))]
+    #[test]
+    fn the_document_door_refuses_e2e_without_the_capability() {
+        let mut config = Config::new();
+        assert_eq!(
+            config.document(r#"{ zext: { e2e: { node: "a", catalog: {} } } }"#),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+        assert_eq!(config.resolved(), stating_nothing());
     }
 
     /// A build without the doors that give an entity its set refuses a document that states
@@ -3811,8 +4004,7 @@ mod tests {
     #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
     #[test]
     fn the_file_door_refuses_each_file_it_cannot_take() {
-        use crate::result::Z_EINVAL;
-        use crate::sync::Z_ERR_SYSTEM_GENERIC;
+        use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_GENERIC};
         let mut config = Config::new();
         assert_eq!(config.document("{ mode: \"peer\" }"), Z_OK);
         let keys = config.keys();

@@ -36,6 +36,15 @@ docs/.atomic/ledger/*.json text eol=lf
 # back to git's text merge, and the landing queue installs its own from bx.toml.
 deploy/tokio_exit_ratchet.json merge=wz-ratchet-table
 
+# The size ledger's job ceilings are a ratchet two writers move: the postsubmit sheriff lowers them
+# to each reading of the API twin, and a change raises one by a size trailer. A case's ceilings are
+# one line, so two such changes meet there as a text conflict though their keys differ. The driver
+# merges the rest of the file as git does and the ceilings key by key, a ceiling both sides lowered
+# taking the lower (scripts/lib/size_ledger_gate.py, "The ratchet at every landing"); a clone that
+# has not registered it falls back to git's text merge, and the landing queue installs its own
+# from bx.toml.
+deploy/size_ledger.json merge=wz-size-ledger
+
 # The legs of the non-default tests gate and the census's off-axis rows are row tables, one fact a
 # line under a key, and two branches that each add a leg, a token, a feature or a note meet in them
 # as a text conflict though no row conflicts. The driver merges them key by key, keeps the notes
@@ -62,6 +71,7 @@ configs/zenoh_defconfig merge=wz-derived
 crates/wz-conformance-build/src/items_generated.rs merge=wz-derived
 crates/wz-conformance-build/statement_vectors.json merge=wz-derived
 crates/wz-host-sync/src/limits_generated.rs merge=wz-derived
+crates/wz-quic/src/limits_generated.rs merge=wz-derived
 crates/wz-session-core/src/caps_binding_generated.rs merge=wz-derived
 crates/wz-session-core/src/caps_generated.rs merge=wz-derived
 crates/wz-session-core/src/feature_bits_generated.rs merge=wz-derived

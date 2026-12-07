@@ -239,6 +239,17 @@ impl<C> RejoinPair<C> {
             staging.release(chain);
             return Rejoined::dropped(ReassemblyDropReason::CapacityOverflow);
         }
+        // Lent where the arena can move its buffer into shared storage, so a keeper of what the
+        // message carries takes a range of it; kept where it can only hold its buffer out of its
+        // table for the call; borrowed otherwise.
+        #[cfg(feature = "rx-shared-bytes")]
+        let chain = match staging.lend(chain) {
+            Ok(lent) => {
+                deliver(ChainBytes::Lent(lent));
+                return Rejoined::of(Rejoin::Handed, superseded);
+            }
+            Err(chain) => chain,
+        };
         match staging.keep(chain) {
             Ok(kept) => deliver(ChainBytes::Kept(kept)),
             Err(chain) => {
@@ -577,6 +588,67 @@ mod tests {
         assert_eq!(cells.in_use(), 1, "the delivery holds the buffer");
         drop(kept);
         assert_eq!(cells.in_use(), 0, "and gives it back when it drops it");
+    }
+
+    /// A message rejoined in a buffer of the allocator's table is handed lent, as the very buffer
+    /// its fragments were written into, and the table's count is free at once: the buffer is the
+    /// delivery's and owes the table nothing. CONTROL: the same message rejoined in a buffer of a
+    /// lent table, the form a build without an allocator stages in, is kept as it always was, its
+    /// buffer out of the table until the delivery drops it. Turned red by a face that keeps where
+    /// its arena lends (`staging.lend` not asked in `RejoinPair::fragment`), an own table that
+    /// does not lend (`OwnStaging::lend`), or a lend that copies the bytes (`OwnBuf::into_vec`).
+    #[cfg(feature = "rx-shared-bytes")]
+    #[test]
+    fn a_message_rejoined_in_an_own_buffer_is_lent_as_that_buffer() {
+        use crate::byte_cells::HeapByteCells;
+        use crate::chain_staging::OwnStaging;
+
+        let cells = HeapByteCells::try_new(CAP, 2).expect("the table's count");
+        let mut face = FaceRejoin::<2, CAP, OwnStaging<2, CAP>>::new(OwnStaging::over(&cells, 2));
+        assert_eq!(face.fragment(frag(true, true, b"ab"), CAP, |_| {}), STAGED);
+        assert_eq!(face.fragment(frag(true, true, b"cd"), CAP, |_| {}), STAGED);
+        let staged = face
+            .peer
+            .reliable
+            .chain
+            .as_ref()
+            .map(|chain| face.staging.bytes(chain).as_ptr())
+            .expect("the message's buffer");
+        let mut lent = None;
+        let rejoined = face.fragment(frag(true, false, b"e"), CAP, |bytes| {
+            if let ChainBytes::Lent(bytes) = bytes {
+                lent = Some(bytes);
+            }
+        });
+        assert_eq!(rejoined, HANDED);
+        let lent = lent.expect("an own table's buffer is lent");
+        assert_eq!(lent.as_slice(), b"abcde");
+        assert_eq!(
+            lent.as_slice().as_ptr(),
+            staged,
+            "the buffer the fragments were written into"
+        );
+        assert_eq!(cells.in_use(), 0, "the buffer owes the table nothing");
+
+        let mut table = Table::<3>::new();
+        let lent_cells = table.cells();
+        let mut control = Face::new(LentStaging::over(&lent_cells, 2));
+        assert_eq!(read(&mut control, frag(true, true, b"ab")), (STAGED, None));
+        let mut kept = None;
+        let rejoined = control.fragment(frag(true, false, b"cd"), CAP, |bytes| {
+            if let ChainBytes::Kept(bytes) = bytes {
+                kept = Some(bytes);
+            }
+        });
+        assert_eq!(rejoined, HANDED);
+        let kept = kept.expect("CONTROL: a lent table's buffer is kept, not lent");
+        assert_eq!(
+            lent_cells.in_use(),
+            1,
+            "CONTROL: the delivery holds the buffer"
+        );
+        drop(kept);
+        assert_eq!(lent_cells.in_use(), 0);
     }
 
     /// A fragment its channel's gate did not find the next on the channel drops the partial
