@@ -426,6 +426,12 @@ impl DatagramSocket for WindowsUdpSocket {
         self.local
     }
 
+    // As the stream's (`WindowsTcpSocket`): the adapter table is `host-multicast`'s.
+    #[cfg(feature = "host-multicast")]
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        crate::interfaces::interface_names_of_address(address, each)
+    }
+
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), WindowsNetError> {
         let Ok(len) = i32::try_from(bytes.len()) else {
             return Err(WindowsNetError::Send(ws::SOCKET_ERROR, ws::WSAEMSGSIZE));
@@ -538,6 +544,12 @@ impl DatagramSocket for WindowsUdpSocket {
 
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = super::WindowsWaits;
+
+        // Each socket keeps the cell its standing operation is posted from; a session that lent
+        // its tables keeps those of its links as it opens, so a link made after takes no heap.
+        fn reserve_links(links: usize) -> wz_runtime_coop::udp_link::LinkReserve {
+            super::posted::reserve(links)
+        }
 
         // The socket itself, whose receive completes on the session's port.
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {

@@ -87,6 +87,64 @@ pub const SERVICE_WAIT_MS: c_int = 1;
 /// address and port it came from.
 pub type Received = (usize, SocketAddr);
 
+/// What a platform keeps for the links of one session's tables
+/// ([`DatagramSocket::reserve_links`]), given back as it is dropped: the stack that holds it is
+/// dropped with its session. A platform whose sockets keep nothing of their own beside the link
+/// keeps nothing ([`Self::NONE`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[must_use = "what is kept is given back as soon as this is dropped"]
+pub struct LinkReserve {
+    links: usize,
+    give_back: fn(usize),
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl LinkReserve {
+    /// Nothing kept.
+    pub const NONE: Self = Self {
+        links: 0,
+        give_back: give_back_nothing,
+    };
+
+    /// What `links` links keep, given back by `give_back`, which is handed `links`.
+    pub const fn new(links: usize, give_back: fn(usize)) -> Self {
+        Self { links, give_back }
+    }
+
+    /// How many links it keeps for.
+    pub const fn links(&self) -> usize {
+        self.links
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+fn give_back_nothing(_links: usize) {}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl Default for LinkReserve {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl Drop for LinkReserve {
+    fn drop(&mut self) {
+        if self.links > 0 {
+            (self.give_back)(self.links);
+        }
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl core::fmt::Debug for LinkReserve {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LinkReserve")
+            .field("links", &self.links)
+            .finish()
+    }
+}
+
 /// One UDP socket of a platform's network stack, IPv4 or IPv6 as the address it is bound to is,
 /// bound to an explicit local address (the one the link's locator names). Only the one thread
 /// that drives the link touches it.
@@ -122,6 +180,17 @@ pub trait DatagramSocket: Sized {
     fn local_toward(&self, peer: SocketAddr) -> SocketAddr {
         let _ = peer;
         self.local()
+    }
+
+    /// Name to `each` the NICs that hold `address`, the end a link over this socket is named
+    /// by, as the stack the socket lives in knows them, and answer whether the stack could say:
+    /// asked once, when the link is made, for the subject the link reports (`link-interfaces`).
+    /// A stack that answers `true` and names none says no NIC holds the address; `false` is
+    /// undetermined, which a rule narrowed by `interfaces` reads as matching. A socket over
+    /// another names its own's answer. The provided answer is `false`.
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        let _ = (address, each);
+        false
     }
 
     /// Send one datagram to `to`, an address of the socket's family. A short or refused send is
@@ -242,6 +311,18 @@ pub trait DatagramSocket: Sized {
     /// is asked for it.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     type Waits: LinkWaits + Clone + Default + 'static;
+
+    /// Keep now what `links` links of this platform's take beside their buffers once they open:
+    /// asked when a session lends its stack the tables of that many links
+    /// (`crate::session_drive::SessionLinks::lend_buffers`), so a link it takes off a port or
+    /// dials later finds it kept and takes nothing of the heap. Given back as the answer is
+    /// dropped. The provided form keeps nothing, for a platform whose sockets keep nothing of their
+    /// own.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn reserve_links(links: usize) -> LinkReserve {
+        let _ = links;
+        LinkReserve::NONE
+    }
 
     /// What a thread other than the link's waits on for this socket's input
     /// ([`SessionDatagramLink::input_wait`]); `None` when the platform gives none, and then a
@@ -408,6 +489,12 @@ impl<U: DatagramSocket> DatagramSocket for NoDatagramOf<U> {
 
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     type Waits = U::Waits;
+
+    // The platform's streams keep what its sockets keep, as its waits wait on them.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn reserve_links(links: usize) -> LinkReserve {
+        U::reserve_links(links)
+    }
 
     const CARRIED: bool = false;
 
@@ -587,6 +674,12 @@ pub struct DatagramFlow<P, C: CellFlag = Cell<bool>> {
     /// Whether the link's owner waits on its socket ([`Self::wait_by_owner`]), so its loop does
     /// not.
     owner_waits: bool,
+    /// What the link reports of itself, read once where it was made, so a rule reads a field and
+    /// not the stack (`link-interfaces`): the NICs that hold the address the link answers its
+    /// peer from (`DatagramSocket::local_toward`), or the socket's own for a link with no peer
+    /// yet.
+    #[cfg(feature = "link-interfaces")]
+    subject: wz_session_core::link::LinkSubject,
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -751,7 +844,22 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
                 idle_wait_ms: _,
                 armed_wait_ms: _,
                 owner_waits: _,
+                #[cfg(feature = "link-interfaces")]
+                    subject: _,
             } = driver;
+        };
+        #[cfg(feature = "link-interfaces")]
+        let subject = {
+            let local = match peer {
+                Some(peer) => socket.local_toward(peer),
+                None => socket.local(),
+            };
+            wz_session_core::link::LinkSubject::ip(
+                LinkProto::Udp.kind(),
+                crate::erased_socket::interface_names(|each| {
+                    socket.interfaces_of(local.ip(), each)
+                }),
+            )
         };
         // A socket that lends each datagram where it queued it is read there, so the link keeps no
         // receive memory: a buffer a stack handed it goes back to where it came from here.
@@ -789,6 +897,8 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
             core::ptr::addr_of_mut!((*at).idle_wait_ms).write(SERVICE_WAIT_MS as u32);
             core::ptr::addr_of_mut!((*at).armed_wait_ms).write(Cell::new(SERVICE_WAIT_MS));
             core::ptr::addr_of_mut!((*at).owner_waits).write(false);
+            #[cfg(feature = "link-interfaces")]
+            core::ptr::addr_of_mut!((*at).subject).write(subject);
         }
         // SAFETY: every field of the driver was written above.
         unsafe { place.assume_init_mut() }
@@ -1182,9 +1292,14 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
         Some(LinkEnds::ip(LinkProto::Udp.kind(), self.local(), peer))
     }
 
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", not(feature = "link-interfaces")))]
     pub(crate) fn link_subject(&self) -> Option<&wz_session_core::link::LinkSubject> {
         Some(LinkProto::Udp.subject())
+    }
+
+    #[cfg(feature = "link-interfaces")]
+    pub(crate) fn link_subject(&self) -> Option<&wz_session_core::link::LinkSubject> {
+        Some(&self.subject)
     }
 
     // A driver whose buffers are declared is bounded by them: the frame it sends is at most the
@@ -2108,6 +2223,10 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
 
     type Waits = S::Waits;
 
+    fn reserve_links(links: usize) -> LinkReserve {
+        S::reserve_links(links)
+    }
+
     const CARRIED: bool = S::CARRIED;
 
     const IPV6: bool = S::IPV6;
@@ -2139,6 +2258,10 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
 
     fn local(&self) -> SocketAddr {
         self.port.local()
+    }
+
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        self.port.socket.interfaces_of(address, each)
     }
 
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), Self::Error> {
@@ -2236,6 +2359,10 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
     type Error = PortPeerError<S::Error>;
 
     type Waits = S::Waits;
+
+    fn reserve_links(links: usize) -> LinkReserve {
+        S::reserve_links(links)
+    }
 
     const CARRIED: bool = S::CARRIED;
 
@@ -4538,6 +4665,118 @@ mod tests {
         assert!(driver(arming_socket())
             .with_idle_wait_ms(1000)
             .uses_wake_budget());
+    }
+
+    /// A datagram link keeps the NICs its stack names for the address it answers its peer from
+    /// (`DatagramSocket::local_toward`), or for the socket's own address while it has no peer; a
+    /// stack that names none leaves a definite empty set. CONTROL: a socket whose stack cannot say
+    /// leaves the set unread (`None`). Turned red by a link that reports its kind's static subject
+    /// (`DatagramFlow::link_subject` lending `LinkProto::subject`), or that asks of the socket's
+    /// own address for a link with a peer.
+    #[cfg(all(feature = "link-interfaces", not(feature = "session-slot")))]
+    #[test]
+    fn a_datagram_link_keeps_the_nics_its_stack_names_for_the_end_it_answers_from() {
+        use std::string::String;
+        use wz_session_core::link::LinkKind;
+
+        /// Where the test's stack answers the peer from: apart from the socket's own address.
+        const TOWARD: SocketAddr = v4(10, 0, 0, 3, 4000);
+
+        /// The test's queues, on a stack that names `eth1` the NIC of [`TOWARD`] and no NIC of
+        /// any other address, keeping the address it was asked of. Boxed, so it fits the place of
+        /// the test's sockets.
+        struct OnNic(Box<(Loop, Cell<Option<IpAddr>>)>);
+
+        impl DatagramSocket for OnNic {
+            type Error = Refused;
+            type Waits = crate::session_drive::NoWaits;
+            const CAN_SET_RECEIVE_TIMEOUT: bool = true;
+            type Net = ();
+
+            fn bind(_net: &(), _at: SocketAddr) -> Result<Self, Refused> {
+                Ok(OnNic(Box::new((Loop::default(), Cell::new(None)))))
+            }
+            fn local(&self) -> SocketAddr {
+                self.0 .0.local()
+            }
+            fn local_toward(&self, _peer: SocketAddr) -> SocketAddr {
+                TOWARD
+            }
+            fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+                self.0 .1.set(Some(address));
+                if address == TOWARD.ip() {
+                    each("eth1");
+                }
+                true
+            }
+            fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), Refused> {
+                self.0 .0.send_to(to, bytes)
+            }
+            fn wait_readable(&self, timeout_ms: c_int) {
+                self.0 .0.wait_readable(timeout_ms);
+            }
+            fn times_out(&self) -> bool {
+                self.0 .0.times_out()
+            }
+            fn set_receive_timeout(&self, ms: c_int) -> bool {
+                self.0 .0.set_receive_timeout(ms)
+            }
+            fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+                self.0 .0.recv_waiting(buf)
+            }
+            fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+                self.0 .0.try_recv(buf)
+            }
+        }
+
+        let made = |socket, peer| -> DatagramFlow {
+            DatagramFlow::with_peer(
+                socket,
+                peer,
+                RxRegion::own(vec![0u8; 64]),
+                TxRegion::heap(2, 32),
+            )
+        };
+
+        let dialled = made(
+            OnNic(Box::new((Loop::default(), Cell::new(None)))),
+            Some(PEER),
+        );
+        let subject = dialled
+            .link_subject()
+            .expect("a datagram link reports itself");
+        assert_eq!(subject.kind, Some(LinkKind::Udp));
+        assert_eq!(
+            subject.interfaces.as_deref(),
+            Some(&[String::from("eth1")][..]),
+            "the NIC of the address the link answers its peer from"
+        );
+        assert_eq!(dialled.held::<OnNic>().0 .1.get(), Some(TOWARD.ip()));
+
+        let accepting = made(OnNic(Box::new((Loop::default(), Cell::new(None)))), None);
+        assert_eq!(
+            accepting
+                .link_subject()
+                .and_then(|subject| subject.interfaces.clone()),
+            Some(Vec::new()),
+            "no peer yet: the socket's own address, on no NIC the stack names"
+        );
+        assert_eq!(accepting.held::<OnNic>().0 .1.get(), Some(LOCAL.ip()));
+
+        let control = DatagramFlow::with_peer(
+            Loop::default(),
+            Some(PEER),
+            RxRegion::own(vec![0u8; 64]),
+            TxRegion::heap(2, 32),
+        );
+        let subject = control
+            .link_subject()
+            .expect("a datagram link reports itself");
+        assert_eq!(subject.kind, Some(LinkKind::Udp));
+        assert_eq!(
+            subject.interfaces, None,
+            "CONTROL: a stack that cannot say leaves the set unread"
+        );
     }
 
     /// A link its stack set to be waited on by its owner, over a socket that names its wait,

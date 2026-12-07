@@ -384,19 +384,16 @@ pub use wz_runtime_coop::raweth_group;
 mod tests;
 
 /// Whether this build carries out a publish's admission retry (policy
-/// `publisher-admission-retry`): with `admission-retry`, on the arm whose faces' legs are sent
-/// apart, of a build that takes faces on its ports. Any other build refuses a stated retry by
-/// name, whatever the session's policy.
-pub const CARRIES_ADMISSION_RETRY: bool = cfg!(all(
-    feature = "admission-retry",
-    wz_face_places,
-    feature = "listen"
-));
+/// `publisher-admission-retry`): with `admission-retry`, on a build that takes faces on its
+/// ports, whether its faces' legs are sent apart or under the session's lock. Any other build
+/// refuses a stated retry by name, whatever the session's policy.
+pub const CARRIES_ADMISSION_RETRY: bool =
+    cfg!(all(feature = "admission-retry", feature = "listen"));
 
 /// Whether this build carries out a publish that states the all-or-none form (policy
-/// `multi-route-atomic-tx`): with `atomic-tx`, on the arm whose faces' legs are sent apart, of a
-/// build that takes faces on its ports and judges no send by an egress gate. Any other build
-/// refuses the form by name, whatever the session's policy.
+/// `multi-route-atomic-tx`): with `atomic-tx`, on a build that takes faces on its ports, whether
+/// its faces' legs are sent apart or under the session's lock. Any other build refuses the form by
+/// name, whatever the session's policy.
 pub const CARRIES_ATOMIC_TX: bool = cfg!(wz_atomic_tx);
 
 #[cfg(feature = "time-base")]
@@ -404,9 +401,14 @@ pub use engine::ClockMoves;
 /// A time base the program supplies as a session's clock and the word its reads wait on.
 #[cfg(feature = "time-base")]
 pub mod time_base;
+/// The process's owners of faces turned by a driver of the program's executor.
+#[cfg(feature = "driven-reader")]
+pub use engine::drive_read_team;
 /// How many threads own faces in the process, the pool every session's faces go to.
-#[cfg(wz_owners)]
+#[cfg(feature = "read-team")]
 pub use engine::name_read_team;
+/// How many threads step the faces of the process's sessions at once.
+pub use engine::read_team_width;
 /// Why the share of the rows kept for history caches a session states was refused.
 #[cfg(feature = "queryable")]
 pub use engine::HistoryShareRefused;
@@ -416,6 +418,9 @@ pub use engine::LeaseTask;
 /// Why a door of the read task run on the program's thread refused.
 #[cfg(feature = "threads")]
 pub use engine::ProgramTaskRefused;
+/// Why the process's runtime variable refused an open ([`OpenError::RuntimeVariable`]).
+#[cfg(wz_owners)]
+pub use engine::RuntimeVariableRefused;
 pub use engine::{
     BlockedOwner, ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks,
     DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused,

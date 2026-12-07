@@ -293,6 +293,9 @@ pub struct IpLinks<
     datagrams: core::marker::PhantomData<fn() -> U>,
     /// The kind the composer holds, and the place the links' sockets are held in.
     added: core::marker::PhantomData<fn() -> (X, P)>,
+    /// What the platform's sockets keep for the links of the tables the session lent
+    /// ([`DatagramSocket::reserve_links`]), given back as these links are dropped with it.
+    reserved: crate::udp_link::LinkReserve,
 }
 
 /// What every link of a stack is given besides its socket: the buffers its frames are encoded
@@ -558,6 +561,7 @@ where
             group_rx: Default::default(),
             datagrams: core::marker::PhantomData,
             added: core::marker::PhantomData,
+            reserved: crate::udp_link::LinkReserve::NONE,
         }
     }
 }
@@ -617,6 +621,7 @@ where
             group_rx: Default::default(),
             datagrams: self.datagrams,
             added: core::marker::PhantomData,
+            reserved: self.reserved,
         }
     }
 
@@ -636,6 +641,7 @@ where
             group_rx: self.group_rx,
             datagrams: self.datagrams,
             added: core::marker::PhantomData,
+            reserved: self.reserved,
         }
     }
 
@@ -654,6 +660,7 @@ where
             group_rx: self.group_rx,
             datagrams: self.datagrams,
             added: self.added,
+            reserved: self.reserved,
         }
     }
 
@@ -685,6 +692,7 @@ where
             group_rx: self.group_rx,
             datagrams: self.datagrams,
             added: core::marker::PhantomData,
+            reserved: self.reserved,
         }
     }
 
@@ -712,6 +720,7 @@ where
             group_rx: self.group_rx,
             datagrams: self.datagrams,
             added: core::marker::PhantomData,
+            reserved: self.reserved,
         }
     }
 
@@ -866,6 +875,12 @@ where
     /// Every link these links open from now on, dialled or taken off a port that is listened on
     /// after this, takes its buffers through `tables`.
     fn lend_buffers(&mut self, tables: N::Buffers) {
+        // Kept before a link takes its buffers of the tables, for as many links as they hold, so
+        // a link taken off a port after the open keeps nothing of the heap either.
+        self.reserved = match tables.tables() {
+            Some(lent) => U::reserve_links(lent.links()),
+            None => crate::udp_link::LinkReserve::NONE,
+        };
         self.shape.lent = tables;
     }
 
@@ -989,11 +1004,21 @@ where
         self.begin_initiator_for(to, DialPeer::NONE)
     }
 
+    /// [`Self::open_listener_for`] of a port no endpoint's text names.
+    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
+        self.open_listener_for(at, "")
+    }
+
     /// A `tcp/` listener over the stack's stream dial, a `tls/` one over its secure channel's
     /// (the channel's own listening half, which completes each handshake before the link sees the
-    /// connection), or, with `udp-listen`, a `udp/` one over one datagram socket, whose peers are
-    /// told apart by the address each datagram came from (`UdpPort`).
-    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
+    /// connection), each handed `endpoint` (`StreamDial::listen_for`), or, with `udp-listen`, a
+    /// `udp/` one over one datagram socket, whose peers are told apart by the address each
+    /// datagram came from (`UdpPort`).
+    fn open_listener_for(
+        &self,
+        at: Locator,
+        endpoint: &str,
+    ) -> Result<Self::Listener, LinkOpenError> {
         let Some(ip) = at.as_ip() else {
             return Err(LinkOpenError::Unsupported);
         };
@@ -1014,8 +1039,12 @@ where
                     added: core::marker::PhantomData,
                 }));
             }
-            LinkProto::Tcp if D::CARRIED => PortListener::Tcp(self.dial.listen(ip.at)?),
-            LinkProto::Tls if L::CARRIED => PortListener::Tls(self.tls.listen(ip.at)?),
+            LinkProto::Tcp if D::CARRIED => {
+                PortListener::Tcp(self.dial.listen_for(ip.at, endpoint)?)
+            }
+            LinkProto::Tls if L::CARRIED => {
+                PortListener::Tls(self.tls.listen_for(ip.at, endpoint)?)
+            }
             _ => return Err(LinkOpenError::Unsupported),
         };
         let port = StreamPort {
@@ -4204,6 +4233,99 @@ mod tests {
         assert_eq!(sized.sink().link_rx_capacity(), 512);
     }
 
+    /// A stack whose session lends it tables has its platform keep what that many links take
+    /// beside their buffers, and gives it back as the stack goes; a stack lent no tables asks
+    /// nothing. Turned red by a lend that keeps for another count than the tables' links, one that
+    /// asks with no tables, or links that keep it past their drop.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn lent_tables_keep_what_their_links_take_until_the_links_go() {
+        use crate::udp_link::LinkReserve;
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use wz_session_core::bounded::{Arena, ARENA_ALIGN};
+
+        static KEPT: AtomicUsize = AtomicUsize::new(0);
+
+        fn give_back(links: usize) {
+            KEPT.fetch_sub(links, Ordering::Relaxed);
+        }
+
+        /// A datagram socket of a platform that keeps something for each link, counted in
+        /// `KEPT`.
+        struct Keeping(SocketAddr);
+
+        impl DatagramSocket for Keeping {
+            type Error = ();
+            type Waits = crate::session_drive::NoWaits;
+            type Net = ();
+
+            fn reserve_links(links: usize) -> LinkReserve {
+                KEPT.fetch_add(links, Ordering::Relaxed);
+                LinkReserve::new(links, give_back)
+            }
+            fn bind(_net: &(), at: SocketAddr) -> Result<Self, ()> {
+                Ok(Self(at))
+            }
+            fn local(&self) -> SocketAddr {
+                self.0
+            }
+            fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), ()> {
+                Ok(())
+            }
+            fn wait_readable(&self, _timeout_ms: c_int) {}
+            fn times_out(&self) -> bool {
+                false
+            }
+            fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+                Ok(None)
+            }
+            fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+                Ok(None)
+            }
+        }
+
+        #[derive(Clone, Copy)]
+        #[repr(C, align(16))]
+        struct Block([u8; ARENA_ALIGN]);
+
+        let (rx_len, slot_len, links_lent) = (66, 34, 3);
+        let bytes = Arena::counted_cells_bytes(rx_len, links_lent)
+            .and_then(|rx| Arena::byte_cells_bytes(2 * slot_len, links_lent).map(|tx| rx + tx))
+            .expect("within the address space");
+        let region: &'static mut [Block] =
+            alloc::vec![Block([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
+        // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` bytes, and is
+        // leaked, so nothing else uses it and it outlives every link that claims from it.
+        let mut arena =
+            unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
+        let tables = LinkTables::new(
+            arena
+                .lend_counted_cells_of(rx_len, links_lent)
+                .expect("the receive table"),
+            arena
+                .lend_byte_cells(2 * slot_len, links_lent)
+                .expect("the outbound table"),
+            slot_len,
+        );
+        assert_eq!(
+            tables.links(),
+            links_lent,
+            "CONTROL: the tables hold three links"
+        );
+
+        let mut links = IpLinks::<Keeping, Dial>::new(NODE, Dial);
+        links.lend_buffers(None);
+        assert_eq!(KEPT.load(Ordering::Relaxed), 0, "no tables, nothing kept");
+        links.lend_buffers(Some(tables));
+        assert_eq!(
+            KEPT.load(Ordering::Relaxed),
+            links_lent,
+            "kept for each link of the tables"
+        );
+        drop(links);
+        assert_eq!(KEPT.load(Ordering::Relaxed), 0, "given back with the links");
+    }
+
     /// Links counted as several threads count a link's handles place each link in a cell of a
     /// table of atomic flags, which the link's sink owns and its pump reads: the cell goes back
     /// when the sink goes, and a link past the cells is refused as exhausted.
@@ -5139,6 +5261,35 @@ mod tests {
     /// red by a port that answers the protocol of another (`StreamPort::local`,
     /// `asked_when_ready`), or an accept that claims the buffers before it takes the connection
     /// off the port.
+    /// A stack whose dial sizes no socket refuses to listen on a `tcp/` or `tls/` endpoint that
+    /// states a buffer, handing the text to the dial and the channel it listens over, and listens
+    /// on one that states none. Turned red by a stack that listens with `StreamDial::listen`,
+    /// which drops the endpoint.
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "stream-socket-buffers"
+    ))]
+    #[test]
+    fn a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer() {
+        let links =
+            IpLinks::<Datagrams, QueuedStreams>::new(NODE, QueuedStreams).with_tls(QueuedChannels);
+        assert!(matches!(
+            links.open_listener_for(Locator::tcp(LISTENING), "tcp/127.0.0.1:7447#so_rcvbuf=1"),
+            Err(LinkOpenError::Unsupported)
+        ));
+        assert!(matches!(
+            links.open_listener_for(Locator::tls(LISTENING), "tls/127.0.0.1:7447#so_sndbuf=1"),
+            Err(LinkOpenError::Unsupported)
+        ));
+        assert!(
+            links
+                .open_listener_for(Locator::tcp(LISTENING), "tcp/127.0.0.1:7447")
+                .is_ok(),
+            "CONTROL: a port whose endpoint states no buffer"
+        );
+    }
+
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_stream_port_accepts_the_link_of_the_protocol_its_locator_names() {

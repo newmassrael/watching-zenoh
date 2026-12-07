@@ -1109,6 +1109,50 @@ impl Default for WriteFilterScope {
     }
 }
 
+/// `declare-qos-ext`: How a session's Declares state their QoS. `stamped` is upstream's:
+/// every Declare the session writes carries the QoS extension of a declaration, control
+/// priority and blocking, and a Declare that arrives without one is read at the default
+/// QoS. `implied`, as zenoh-pico, writes no QoS extension on a Declare, so its bytes are
+/// zenoh-pico's, and a Declare that arrives without one is read as a declaration's QoS, as
+/// zenoh-pico sends its own. Either way the session sends its own Declares at control
+/// priority and blocking.
+/// Upstream: Makes each Declare with the QoS of a declaration, control priority and
+/// blocking, which its codec writes as the QoS extension because it is not the default
+/// (`commons/zenoh-codec/src/network/declare.rs` @
+/// `if ext_qos != &declare::ext::QoSType::DEFAULT {`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclareQosExt {
+    /// `stamped`.
+    Stamped,
+    /// `implied`.
+    Implied,
+}
+
+impl DeclareQosExt {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Stamped => "stamped",
+            Self::Implied => "implied",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["stamped", "implied"];
+    const ALL: [Self; 2] = [Self::Stamped, Self::Implied];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_DECLARE_QOS_EXT");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Stamped)
+    }
+}
+
+impl Default for DeclareQosExt {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
 /// that implementation's own behaviour ([`SessionPolicy::of_original`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1153,6 +1197,9 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("listen-in-background", Original::Zenoh, "on"),
     ("accept-pending-close", Original::ZenohC, "on"),
     ("accept-pending-close", Original::Zenoh, "on"),
+    ("link-admission", Original::ZenohC, "on"),
+    ("link-admission", Original::Zenoh, "on"),
+    ("declare-qos-ext", Original::ZenohPico, "implied"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -1400,9 +1447,20 @@ pub struct SessionPolicy {
     /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
     /// `ret = _z_unicast_handshake_listen(&param, ztu->_common._link,`).
     accept_pending_close: AcceptPendingCloseBound,
+    /// `concurrent-reads`. Upstream: zenoh-pico runs one read task a session and reads its
+    /// transport's buffer under no lock (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+    /// `z_result_t _zp_unicast_read(`), so a program's read beside the task is the
+    /// program's to order.
+    concurrent_reads: ConcurrentReadsBound,
     /// `query-replies-with-final`. Upstream: zenoh-pico sends each reply as its queryable's
     /// callback makes it and the Final after the callbacks, each a send of its own.
     query_replies_with_final: QueryRepliesWithFinalBound,
+    /// `reassembly-router`. Upstream: zenoh-pico rejoins a peer's fragmented messages in
+    /// one buffer for each reliability, allocated at a message's first fragment, with no
+    /// quota, no deadline and no wait for a buffer, and drops the peer whose buffer it
+    /// cannot allocate (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+    /// `static z_result_t _z_unicast_handle_fragment_inner(`).
+    reassembly_router: ReassemblyRouterBound,
     /// `multicast-send-hold`. Upstream: zenoh-pico's group send writes each datagram on its
     /// blocking socket and returns once the socket took it
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
@@ -1430,6 +1488,11 @@ pub struct SessionPolicy {
     /// `_z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);`) and
     /// checks canon form only where its view of a key is made.
     outbound_key_canon: OutboundKeyCanonBound,
+    /// `declare-qos-ext`. Upstream: Makes each Declare with the QoS of a declaration,
+    /// control priority and blocking, which its codec writes as the QoS extension because
+    /// it is not the default (`commons/zenoh-codec/src/network/declare.rs` @
+    /// `if ext_qos != &declare::ext::QoSType::DEFAULT {`).
+    declare_qos_ext: DeclareQosExtBound,
 }
 
 impl SessionPolicy {
@@ -1492,12 +1555,15 @@ impl SessionPolicy {
             interest_answer: Bound::build_default(),
             listen_in_background: Bound::build_default(),
             accept_pending_close: Bound::build_default(),
+            concurrent_reads: Bound::build_default(),
             query_replies_with_final: Bound::build_default(),
+            reassembly_router: Bound::build_default(),
             multicast_send_hold: Bound::build_default(),
             link_admission: Bound::build_default(),
             handshake_regions: Bound::build_default(),
             ext_body_rules: Bound::build_default(),
             outbound_key_canon: Bound::build_default(),
+            declare_qos_ext: Bound::build_default(),
         }
     }
 
@@ -1524,6 +1590,8 @@ impl SessionPolicy {
             interest_answer: Bound::inside(InterestAnswer::of_original(original)),
             listen_in_background: Bound::inside(ListenInBackground::of_original(original)),
             accept_pending_close: Bound::inside(AcceptPendingClose::of_original(original)),
+            link_admission: Bound::inside(LinkAdmission::of_original(original)),
+            declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -2295,6 +2363,20 @@ impl SessionPolicy {
         Ok(())
     }
 
+    /// `concurrent-reads` as this snapshot holds it: `true` for `on`.
+    pub const fn concurrent_reads(&self) -> bool {
+        self.concurrent_reads.get().is_on()
+    }
+
+    /// Selects `concurrent-reads`, when the build's domain holds `value`.
+    pub fn select_concurrent_reads(
+        &mut self,
+        value: ConcurrentReads,
+    ) -> Result<(), OutsideDomain<ConcurrentReads>> {
+        self.concurrent_reads = Bound::select(value)?;
+        Ok(())
+    }
+
     /// `query-replies-with-final` as this snapshot holds it: `true` for `on`.
     pub const fn query_replies_with_final(&self) -> bool {
         self.query_replies_with_final.get().is_on()
@@ -2306,6 +2388,20 @@ impl SessionPolicy {
         value: QueryRepliesWithFinal,
     ) -> Result<(), OutsideDomain<QueryRepliesWithFinal>> {
         self.query_replies_with_final = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `reassembly-router` as this snapshot holds it: `true` for `on`.
+    pub const fn reassembly_router(&self) -> bool {
+        self.reassembly_router.get().is_on()
+    }
+
+    /// Selects `reassembly-router`, when the build's domain holds `value`.
+    pub fn select_reassembly_router(
+        &mut self,
+        value: ReassemblyRouter,
+    ) -> Result<(), OutsideDomain<ReassemblyRouter>> {
+        self.reassembly_router = Bound::select(value)?;
         Ok(())
     }
 
@@ -2376,6 +2472,20 @@ impl SessionPolicy {
         value: OutboundKeyCanon,
     ) -> Result<(), OutsideDomain<OutboundKeyCanon>> {
         self.outbound_key_canon = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `declare-qos-ext` as this snapshot holds it.
+    pub const fn declare_qos_ext(&self) -> DeclareQosExt {
+        self.declare_qos_ext.get()
+    }
+
+    /// Selects `declare-qos-ext`, when the build's domain holds `value`.
+    pub fn select_declare_qos_ext(
+        &mut self,
+        value: DeclareQosExt,
+    ) -> Result<(), OutsideDomain<DeclareQosExt>> {
+        self.declare_qos_ext = Bound::select(value)?;
         Ok(())
     }
 }
@@ -7796,6 +7906,128 @@ impl PolicyField for AcceptPendingClose {
     }
 }
 
+/// `concurrent-reads` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConcurrentReads {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl ConcurrentReads {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_CONCURRENT_READS");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for ConcurrentReads {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<ConcurrentReads> for bool {
+    fn from(value: ConcurrentReads) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for ConcurrentReads {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `concurrent-reads` is held: in no byte when its domain is one value.
+type ConcurrentReadsBound = Bound<ConcurrentReads, { ConcurrentReads::HELD }>;
+
+impl PolicyValue for ConcurrentReads {
+    const POLICY: &'static str = "concurrent-reads";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "concurrent-reads\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_CONCURRENT_READS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CONCURRENT_READS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-concurrent-reads"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ConcurrentReads {
+    /// The domain the build states of `concurrent-reads`, read as though it carried
+    /// `carries-concurrent-reads`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_CONCURRENT_READS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CONCURRENT_READS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    ConcurrentReads::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ConcurrentReads>(ConcurrentReads::DEFAULT as usize),
+    "the default of concurrent-reads is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ConcurrentReads {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_concurrent_reads(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.concurrent_reads.get()
+    }
+}
+
 /// `query-replies-with-final` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueryRepliesWithFinal {
@@ -7915,6 +8147,128 @@ impl PolicyField for QueryRepliesWithFinal {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.query_replies_with_final.get()
+    }
+}
+
+/// `reassembly-router` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReassemblyRouter {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl ReassemblyRouter {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_REASSEMBLY_ROUTER");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for ReassemblyRouter {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<ReassemblyRouter> for bool {
+    fn from(value: ReassemblyRouter) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for ReassemblyRouter {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `reassembly-router` is held: in no byte when its domain is one value.
+type ReassemblyRouterBound = Bound<ReassemblyRouter, { ReassemblyRouter::HELD }>;
+
+impl PolicyValue for ReassemblyRouter {
+    const POLICY: &'static str = "reassembly-router";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "reassembly-router\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-reassembly-router"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ReassemblyRouter {
+    /// The domain the build states of `reassembly-router`, read as though it carried
+    /// `carries-reassembly-router`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    ReassemblyRouter::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ReassemblyRouter>(ReassemblyRouter::DEFAULT as usize),
+    "the default of reassembly-router is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ReassemblyRouter {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_reassembly_router(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.reassembly_router.get()
     }
 }
 
@@ -8112,6 +8466,20 @@ impl PolicyValue for LinkAdmission {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-link-admission"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LINK_ADMISSION_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-link-admission"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LINK_ADMISSION_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-link-admission"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -8140,6 +8508,39 @@ impl LinkAdmission {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl LinkAdmission {
+    /// Whether the build's environment states `link-admission` (`WZ_POLICY_LINK_ADMISSION`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LINK_ADMISSION").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_LINK_ADMISSION_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_LINK_ADMISSION_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
+    }
 }
 
 const _: () = assert!(
@@ -8528,9 +8929,96 @@ impl PolicyField for OutboundKeyCanon {
     }
 }
 
+/// How `declare-qos-ext` is held: in no byte when its domain is one value.
+type DeclareQosExtBound = Bound<DeclareQosExt, { DeclareQosExt::HELD }>;
+
+impl PolicyValue for DeclareQosExt {
+    const POLICY: &'static str = "declare-qos-ext";
+    const ALL: &'static [Self] = &[Self::Stamped, Self::Implied];
+    const IDS: &'static [&'static str] = &["stamped", "implied"];
+    const NAMES: &'static str = "declare-qos-ext\0stamped\0implied";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_STAMPED"),
+            option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED"),
+        Self::Implied as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Stamped,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl DeclareQosExt {
+    /// Whether the build's environment states `declare-qos-ext` (`WZ_POLICY_DECLARE_QOS_EXT`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_DECLARE_QOS_EXT").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::Implied,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    DeclareQosExt::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<DeclareQosExt>(DeclareQosExt::DEFAULT as usize),
+    "the default of declare-qos-ext is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for DeclareQosExt {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_declare_qos_ext(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.declare_qos_ext.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 25] = [
+const CARRIED: [bool; 27] = [
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -8550,7 +9038,9 @@ const CARRIED: [bool; 25] = [
     cfg!(feature = "carries-interest-answer"),
     cfg!(feature = "carries-listen-in-background"),
     cfg!(feature = "carries-accept-pending-close"),
+    cfg!(feature = "carries-concurrent-reads"),
     cfg!(feature = "carries-query-replies-with-final"),
+    cfg!(feature = "carries-reassembly-router"),
     cfg!(feature = "carries-multicast-send-hold"),
     cfg!(feature = "carries-link-admission"),
     cfg!(feature = "carries-handshake-regions"),
@@ -8574,7 +9064,7 @@ const fn count_set(flags: &[bool]) -> usize {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 36 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 37 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -8653,8 +9143,12 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<ListenInBackground>(),
     #[cfg(feature = "carries-accept-pending-close")]
     PolicyEntry::of::<AcceptPendingClose>(),
+    #[cfg(feature = "carries-concurrent-reads")]
+    PolicyEntry::of::<ConcurrentReads>(),
     #[cfg(feature = "carries-query-replies-with-final")]
     PolicyEntry::of::<QueryRepliesWithFinal>(),
+    #[cfg(feature = "carries-reassembly-router")]
+    PolicyEntry::of::<ReassemblyRouter>(),
     #[cfg(feature = "carries-multicast-send-hold")]
     PolicyEntry::of::<MulticastSendHold>(),
     #[cfg(feature = "carries-link-admission")]
@@ -8665,6 +9159,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<ExtBodyRules>(),
     #[cfg(feature = "carries-outbound-key-canon")]
     PolicyEntry::of::<OutboundKeyCanon>(),
+    PolicyEntry::of::<DeclareQosExt>(),
 ];
 
 /// The profile `standard`: Every policy at upstream's behaviour, stated explicitly, so a
@@ -8748,8 +9243,12 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("listen-in-background", "off"),
         #[cfg(feature = "carries-accept-pending-close")]
         Statement::new("accept-pending-close", "off"),
+        #[cfg(feature = "carries-concurrent-reads")]
+        Statement::new("concurrent-reads", "off"),
         #[cfg(feature = "carries-query-replies-with-final")]
         Statement::new("query-replies-with-final", "off"),
+        #[cfg(feature = "carries-reassembly-router")]
+        Statement::new("reassembly-router", "off"),
         #[cfg(feature = "carries-multicast-send-hold")]
         Statement::new("multicast-send-hold", "off"),
         #[cfg(feature = "carries-link-admission")]
@@ -8760,11 +9259,12 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("ext-body-rules", "off"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "off"),
+        Statement::new("declare-qos-ext", "stamped"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 36 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 37 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -8850,8 +9350,12 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("listen-in-background", "off"),
         #[cfg(feature = "carries-accept-pending-close")]
         Statement::new("accept-pending-close", "off"),
+        #[cfg(feature = "carries-concurrent-reads")]
+        Statement::new("concurrent-reads", "off"),
         #[cfg(feature = "carries-query-replies-with-final")]
         Statement::new("query-replies-with-final", "off"),
+        #[cfg(feature = "carries-reassembly-router")]
+        Statement::new("reassembly-router", "off"),
         #[cfg(feature = "carries-multicast-send-hold")]
         Statement::new("multicast-send-hold", "off"),
         #[cfg(feature = "carries-link-admission")]
@@ -8862,11 +9366,12 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("ext-body-rules", "off"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "off"),
+        Statement::new("declare-qos-ext", "stamped"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 36 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 37 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -8948,8 +9453,12 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("listen-in-background", "on"),
         #[cfg(feature = "carries-accept-pending-close")]
         Statement::new("accept-pending-close", "on"),
+        #[cfg(feature = "carries-concurrent-reads")]
+        Statement::new("concurrent-reads", "on"),
         #[cfg(feature = "carries-query-replies-with-final")]
         Statement::new("query-replies-with-final", "on"),
+        #[cfg(feature = "carries-reassembly-router")]
+        Statement::new("reassembly-router", "on"),
         #[cfg(feature = "carries-multicast-send-hold")]
         Statement::new("multicast-send-hold", "on"),
         #[cfg(feature = "carries-link-admission")]
@@ -8960,11 +9469,12 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("ext-body-rules", "on"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "on"),
+        Statement::new("declare-qos-ext", "stamped"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 36 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 37 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

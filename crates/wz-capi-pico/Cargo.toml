@@ -1108,9 +1108,14 @@ face-send-places = ["peer", "wz-capi-coop?/face-send-places"]
 # reads its transport's buffer under no lock (`vendor/zenoh-pico/src/transport/unicast/read.c` @
 # `z_result_t _zp_unicast_read(`), the session has one reader, the read task for its whole run or
 # one program read at a time, and a read beside it reads nothing and answers at once; the library
-# links no read that leads others. Only the multi-threaded library has a read task, so it
+# links no read that leads others. On, a session reads so only while its policy of the same name is
+# on, and keeps one reader while it is off. Only the multi-threaded library has a read task, so it
 # implies `multi-thread`.
-concurrent-reads = ["multi-thread", "wz-capi-coop?/concurrent-reads"]
+concurrent-reads = [
+    "multi-thread",
+    "wz-capi-coop?/concurrent-reads",
+    "wz-session-core/carries-concurrent-reads",
+]
 # `reassembly-router`: a link's fragmented messages rejoin in the reassembly Router of its face
 # (`wz-capi-coop`'s `reassembly-router`): a pool of chains the session's faces share, a quota of
 # chains a face, a deadline a chain, and a reliable first fragment left unread while no buffer is
@@ -1118,11 +1123,13 @@ concurrent-reads = ["multi-thread", "wz-capi-coop?/concurrent-reads"]
 # (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
 # `static z_result_t _z_unicast_handle_fragment_inner(`), a link rejoins them in two buffers of its
 # own claimed of the session's chain buffers, with no quota and no deadline, and a first fragment
-# that finds no buffer free closes the session.
-reassembly-router = ["wz-capi-coop?/reassembly-router"]
-# `config-document`: `zext_config_apply_document`, the door that hands a config the zenoh JSON5 document
-# the zenoh-c ABI reads, so one document states both ABIs' policies. Off by default: zenoh-pico's
-# config is a set of numbered keys and reads no document, and the door links a JSON5 reader a
+# that finds no buffer free closes the session. A session takes the Router only where its policy
+# of the same name is on, which a build with the capability admits.
+reassembly-router = ["wz-capi-coop?/reassembly-router", "wz-session-core/carries-reassembly-router"]
+# `config-document`: `zext_config_apply_document` and, on a host, `zext_config_apply_file`, the doors
+# that hand a config the zenoh JSON5 document the zenoh-c ABI reads, as text or as a file, so one
+# document states both ABIs' policies, its other members written to the config's keys. Off by
+# default: zenoh-pico's config is a set of numbered keys and reads no document, and the door links a JSON5 reader a
 # build that states its policies through `zext_config_set_policy` and `zext_config_set_profile` does
 # not need. The open resolves the document's statements as it resolves the doors', so it implies
 # `config-policy`. Its `zext/limits` member states the session's limits, which size its arena, so

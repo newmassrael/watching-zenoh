@@ -687,7 +687,7 @@ type RouterLinks = wz_runtime_posix::links::PosixLinks<wz_runtime_coop::link_cel
 /// slots of the stand-in's batch, `batch_size` bytes, in every build of the crate, and is held
 /// by the session's sink, its one owner.
 fn router_links(batch_size: u16) -> RouterLinks {
-    RouterLinks::new(LOOPBACK, PosixTcpDial)
+    RouterLinks::new(LOOPBACK, PosixTcpDial::DEFAULT)
         .with_tx_buffers(ROUTER_TX_SLOTS, usize::from(batch_size))
 }
 
@@ -1316,7 +1316,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::AnswerSubscriberByAlias(interest, id, key) => {
                 let mut subscriber =
                     wz_session_core::declare_build::build_declare_subscriber_nonlocal(
-                        id, key, None,
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        key,
+                        None,
                     )
                     .expect("a declaration naming an id");
                 // The Interest's id and the envelope's flag that says it is there go together.
@@ -1330,7 +1333,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 );
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(
-                        wz_session_core::declare_build::build_declare_final_reply(interest),
+                        wz_session_core::declare_build::build_declare_final_reply(
+                            wz_session_core::policy::DeclareQosExt::Stamped,
+                            interest,
+                        ),
                     )),
                     true,
                     false,
@@ -1338,8 +1344,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self.actions.batch_stop();
             }
             Command::DeclareKeyexpr(id, key) => {
-                let declare = wz_session_core::declare_build::build_declare_kexpr(id, key)
-                    .expect("a declaration");
+                let declare = wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    key,
+                )
+                .expect("a declaration");
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(declare)),
                     true,
@@ -1359,8 +1369,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             .expect("a Push naming an id"),
                     ))
                 };
-                let declare = wz_session_core::declare_build::build_declare_kexpr(id, key)
-                    .expect("a declaration");
+                let declare = wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    key,
+                )
+                .expect("a declaration");
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(declare)),
@@ -1383,7 +1397,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             .expect("a Push naming an id"),
                     ))
                 };
-                let undeclare = wz_session_core::declare_build::build_undeclare_kexpr(id);
+                let undeclare = wz_session_core::declare_build::build_undeclare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                );
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(aliased(), true, false);
                 let _ = self.actions.send_network_message(
@@ -1719,13 +1736,26 @@ fn open_with(config: CoopConfig) -> EngineHold<Engine> {
     open_with_policy(config, policy)
 }
 
+/// `policy` with its session's links' fragments rejoined in their faces' reassembly Routers
+/// (`reassembly-router` on), which a build carrying the Router admits and upstream leaves off: how
+/// a test of the Routers opens its session.
+#[cfg(feature = "reassembly-router")]
+fn in_routers(
+    mut policy: wz_session_core::policy::SessionPolicy,
+) -> wz_session_core::policy::SessionPolicy {
+    policy
+        .select_reassembly_router(wz_session_core::policy::ReassemblyRouter::On)
+        .expect("a build carrying reassembly-router admits it on");
+    policy
+}
+
 /// [`open_with`] under `policy`, the snapshot of the session's policies a test selected.
 fn open_with_policy(
     config: CoopConfig,
     policy: wz_session_core::policy::SessionPolicy,
 ) -> EngineHold<Engine> {
     Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         config,
@@ -1786,7 +1816,7 @@ fn open_delivering(router: &Router) -> EngineHold<Engine> {
 fn open_delivering_with(config: CoopConfig) -> EngineHold<Engine> {
     let policy = delivering_locally(&config);
     Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         config,
@@ -1902,12 +1932,12 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
     #[cfg(not(wz_on_use))]
     assert!(
         matches!(
-            host_links(LOOPBACK, PosixTcpDial).open_acceptor(0),
+            host_links(LOOPBACK, PosixTcpDial::DEFAULT).open_acceptor(0),
             Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted)
         ),
         "an engine's link bound outside an open has no tables and is refused"
     );
-    let plain = RouterLinks::new(LOOPBACK, PosixTcpDial)
+    let plain = RouterLinks::new(LOOPBACK, PosixTcpDial::DEFAULT)
         .open_acceptor(0)
         .expect("bind a plain end")
         .into_sink();
@@ -2013,7 +2043,7 @@ fn open_answering(config: CoopConfig) -> EngineHold<Engine> {
         .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
         .expect("a build carrying interest-answer admits it on");
     Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         config,
@@ -2230,7 +2260,7 @@ fn an_open_whose_clock_bound_is_refused_opens_nothing() {
         .expect("a value the build's domain refuses");
     let other = Router::start(CatchAll::None);
     let refused = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         CoopConfig {
@@ -2369,10 +2399,11 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
     );
 }
 
-/// The session's step ends a chain of its one reassembly Router once the chain is past its
-/// deadline, though no link's receive sweeps it, and not before: a step at once leaves a chain
-/// staged now on the Router's epoch open, as one measured on another epoch would not be. The
-/// CONTROL is the chain, open when it is begun.
+/// The session's step ends a best-effort chain of its one reassembly Router once the chain is
+/// past its deadline (a reliable one has none: `ReassemblyConfig::untimed_reliable`), though no
+/// link's receive sweeps it, and not before: a step at once leaves a chain staged now on the
+/// Router's epoch open, as one measured on another epoch would not be. The CONTROL is the chain,
+/// open when it is begun.
 #[cfg(feature = "reassembly-router")]
 #[test]
 fn the_sessions_step_ends_a_chain_past_its_deadline() {
@@ -2381,12 +2412,14 @@ fn the_sessions_step_ends_a_chain_past_its_deadline() {
     use wz_session_core::reassembly_dispatch::{Fragment, IngestOutcome};
 
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let config = config(&router);
+    let policy = in_routers(crate::engine::resolve_policy(&config));
+    let engine = open_with_policy(config, policy);
     let begun = engine.with_chain_router(|reassembly, now_ms| {
         reassembly.ingest(
             Fragment {
                 peer_key: &[0x5a; 16],
-                reliable: true,
+                reliable: false,
                 sn: 1,
                 more: 1,
                 payload: b"part",
@@ -2628,7 +2661,7 @@ fn a_retraction_after_a_push_in_one_batch_is_applied_after_the_pushs_callback() 
             "demo/o",
             &WireKey::literal(),
             ask,
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3042,7 +3075,7 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
                 suffix: Some("demo/x"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3102,7 +3135,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
                 suffix: Some("demo/x"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3192,7 +3225,7 @@ fn a_listener_from_a_filter_counts_what_the_filter_counts() {
                 suffix: Some("demo/f"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3245,7 +3278,7 @@ fn a_listener_declared_on_a_matching_filter_is_told_as_it_is_declared() {
                 suffix: Some("demo/f"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3294,7 +3327,7 @@ fn a_matching_verdict_is_called_by_its_reader_with_no_lock() {
                 suffix: Some("demo/v"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3367,7 +3400,7 @@ fn a_build_without_the_queryables_plane_refuses_their_listener_and_filter() {
                 suffix: Some("demo/q"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         ),
         Err(wz_capi_port::Refusal::NotBuilt)
@@ -3431,7 +3464,7 @@ fn a_queryable_matching_listener_counts_what_its_filter_counts() {
             "demo/q",
             &WireKey::literal(),
             ask(),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3442,7 +3475,7 @@ fn a_queryable_matching_listener_counts_what_its_filter_counts() {
             "demo/q",
             &WireKey::literal(),
             ask(),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3523,7 +3556,7 @@ fn a_listener_declared_on_a_match_is_told_once() {
                 suffix: Some("demo/x"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3593,7 +3626,7 @@ fn a_lost_link_is_dialled_again_and_the_session_declares_again() {
                 suffix: Some("demo/x"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3979,7 +4012,7 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
 
     let router = Router::start(CatchAll::None);
     let engine = CoopEngine::<WatchedLinks, _>::open(
-        IpLinks::<WatchedUdp, PosixTcpDial>::new(LOOPBACK, PosixTcpDial)
+        IpLinks::<WatchedUdp, PosixTcpDial>::new(LOOPBACK, PosixTcpDial::DEFAULT)
             .counted_by::<crate::LinkCount>()
             .waited_by_owner()
             .closed(),
@@ -4248,7 +4281,7 @@ fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
     let layout = Layout::new::<Handle>();
     let router = Router::start(CatchAll::None);
     let holding = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         || config(&router),
@@ -4338,7 +4371,7 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     let held = HeldPlaces::NONE.with_entity(EntityKind::PendingGet, layout);
     let open = |router: &Router| {
         Engine::open_made_in(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
             PosixClock,
             PosixEntropy,
             || config(router),
@@ -4434,7 +4467,7 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
     let held = HeldPlaces::NONE.with_entity(kind, layout);
     let router = Router::start(CatchAll::None);
     let engine = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         || config(&router),
@@ -4548,7 +4581,7 @@ fn a_sessions_listener_rows_are_reentrant_only_under_its_policy() {
             continue;
         }
         let engine = Engine::open_with_policy(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
             PosixClock,
             PosixEntropy,
             config,
@@ -4863,7 +4896,7 @@ fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
     }
     let open = |config: CoopConfig| {
         Engine::open_made_in(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
             PosixClock,
             PosixEntropy,
             move || config,
@@ -4919,7 +4952,7 @@ fn an_open_whose_source_gives_no_cookie_key_is_refused_with_the_entropy_refusal(
 
     let router = Router::start(CatchAll::None);
     let refused = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         Dry,
         config(&router),
@@ -4948,7 +4981,7 @@ fn an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn() {
 
     let router = Router::start(CatchAll::None);
     let opened = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         Dry,
         config(&router),
@@ -5108,7 +5141,7 @@ fn a_key_wire_form_but_declared_is_refused_in_a_build_without_shared_key_ids() {
             .select_key_wire_form(form)
             .expect("a host build allows every value of the key-wire form");
         Engine::open_with_policy(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
             PosixClock,
             PosixEntropy,
             client_config(),
@@ -5137,7 +5170,7 @@ fn a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() {
         let mut config = client_config();
         config.sn_resolution = width;
         let refused = Engine::open(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
             PosixClock,
             PosixEntropy,
             config,
@@ -5164,7 +5197,7 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
 
     for width in SnResolution::WIDTHS {
         let refused = Engine::open(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
             PosixClock,
             PosixEntropy,
             CoopConfig {
@@ -5234,7 +5267,7 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
         ..client_config()
     };
     let refused = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         joining(),
@@ -5498,7 +5531,7 @@ fn read_through(config: &CoopConfig, refused: Option<&crate::OpenError>) -> Stri
 /// What the open of `config` was refused with, `None` when it opened.
 fn open_with_result(config: CoopConfig) -> Option<crate::OpenError> {
     Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         config,
@@ -5519,7 +5552,7 @@ fn a_config_made_inside_the_open_is_refused_as_the_config_handed_in() {
 
     let made = Cell::new(0u32);
     let refused = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         || {
@@ -5537,7 +5570,7 @@ fn a_config_made_inside_the_open_is_refused_as_the_config_handed_in() {
     assert_eq!(refused, Some(OpenError::NoEndpoint));
     assert_eq!(made.get(), 1, "the maker runs once, inside the open");
     let handed_in = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         client_config(),
@@ -5566,7 +5599,7 @@ fn a_config_made_inside_the_open_opens_the_session_the_config_opens() {
         ..client_config()
     };
     let made = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         listener,
@@ -5699,8 +5732,9 @@ mod face_order;
 // role's, and a link's fragments rejoin in it.
 #[cfg(all(feature = "listen", feature = "reassembly-router"))]
 mod face_routers;
-// Each link's fragments rejoined in buffers of its own, where no Router rejoins them.
-#[cfg(all(feature = "listen", not(feature = "reassembly-router")))]
+// Each link's fragments rejoined in buffers of its own, where no Router rejoins them: a build
+// without the Router, and a session whose reassembly-router policy is off in a build with it.
+#[cfg(feature = "listen")]
 mod face_rejoin;
 #[cfg(all(
     feature = "listen",
@@ -5711,6 +5745,9 @@ mod face_rejoin;
 mod face_table;
 #[cfg(feature = "connectivity")]
 mod faces;
+// What a listening peer allocates while the faces of the nodes that dial it come and go.
+#[cfg(feature = "listen")]
+mod listener_heap;
 // The transport a session's links offer, and the modes a build refuses.
 mod transport_mode;
 // The compression a session's links offer, and the build that refuses it.
@@ -5734,6 +5771,9 @@ mod multilink_join;
 // link sends.
 #[cfg(feature = "interceptors")]
 mod access_rules;
+// The same rules narrowed by the NICs the host's stack names, over loopback.
+#[cfg(all(feature = "interceptors", feature = "listen", feature = "threads"))]
+mod access_rules_host;
 // The rate and size limits and the QoS overwrite of the session's traffic policy, on each face
 // and each link.
 #[cfg(any(
@@ -6021,4 +6061,13 @@ fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_lock
         cfg!(any(wz_face_places, wz_one_send_place)),
         cfg!(any(feature = "listen", feature = "group"))
     );
+}
+
+/// How many threads step the faces at once is asked of every build: a build whose read task makes
+/// no team that leads and follows or owns faces answers one. Turned red by a width answered for a
+/// team the build does not make.
+#[cfg(not(all(feature = "read-team", wz_leaders)))]
+#[test]
+fn a_build_without_a_read_team_steps_faces_on_one_thread() {
+    assert_eq!(crate::read_team_width(), 1);
 }

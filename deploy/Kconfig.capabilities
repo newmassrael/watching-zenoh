@@ -802,7 +802,7 @@ config WZ_CAP_CONFIG_DOCUMENT
 	default n
 	select WZ_CAP_CONFIG_POLICY
 	help
-	  zext_config_apply_document: a pico config is handed the zenoh JSON5 document the zenoh-c ABI reads, and its zext member states the session's profile and policies (wz-own).
+	  zext_config_apply_document and, on a host, zext_config_apply_file: a pico config is handed the zenoh JSON5 document the zenoh-c ABI reads, as text or as a file; its mode, endpoints, scouting and timestamping go to pico's config keys and its zext member states the session's profile and policies (wz-own).
 	  Exported by: pico.
 
 config WZ_CAP_DEVICE_REQUIRES
@@ -958,8 +958,8 @@ config WZ_CAP_LINK_ADMISSION
 	default n
 	select WZ_CAP_PEER
 	help
-	  One link to a remote node when both dial, or one dials twice: each link is asked about in its handshake, and a second link to a node the session holds is refused with MAX_LINKS, the one the node with the lower zid dialled being kept at both ends (wz-own). Off, every link that ends its handshake is a face of its own, as each link zenoh-pico's peer accepts or dials is a peer of its own, so two nodes that dial each other hold two faces.
-	  Exported by: pico.
+	  One link to a remote node when both dial, or one dials twice, as zenoh's and zenoh-c's sessions hold one transport to a node: each link is asked about in its handshake, and a second link to a node the session holds is refused with MAX_LINKS, of two that went the same way the first up being kept, and of two nodes that dialled each other the one the node with the lower zid dialled, at both ends. Off, every link that ends its handshake is a face of its own, as each link zenoh-pico's peer accepts or dials is a peer of its own, so two nodes that dial each other hold two faces.
+	  Exported by: pico, c.
 
 config WZ_CAP_ACCEPT_COOKIE
 	bool "accept-cookie"
@@ -982,14 +982,14 @@ config WZ_CAP_CONCURRENT_READS
 	default n
 	select WZ_CAP_MULTI_THREAD
 	help
-	  Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time (wz-own). Off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once.
+	  Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once.
 	  Exported by: pico.
 
 config WZ_CAP_REASSEMBLY_ROUTER
 	bool "reassembly-router"
 	default n
 	help
-	  A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back (wz-own). Off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session.
+	  A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session.
 	  Exported by: pico.
 
 config WZ_CAP_HANDSHAKE_REGIONS

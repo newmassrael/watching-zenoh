@@ -244,9 +244,10 @@ pub trait FaceRecord<N: CountKind = OneTask>: 'static {
         })
     }
 
-    /// What the face keeps of its link while it is established: a face whose link the session's
-    /// sends go through.
-    fn up(&self, row: &Self::Row) -> Option<&Self::Placed> {
+    /// What the face keeps of its link while the link is established, whether or not the session's
+    /// sends go through it: what a duty of the link itself, its lease and its keep-alive, is done
+    /// over.
+    fn established(&self, row: &Self::Row) -> Option<&Self::Placed> {
         if self
             .life(row)
             .is_some_and(|life| life.phase() == LinkPhase::Up)
@@ -257,9 +258,22 @@ pub trait FaceRecord<N: CountKind = OneTask>: 'static {
         }
     }
 
+    /// What the face keeps of its link while it is established: a face whose link the session's
+    /// sends go through. A record whose established link the sends do not go through, one that
+    /// carries another record's face, answers `None`; the provided answer is every established
+    /// link's.
+    fn up(&self, row: &Self::Row) -> Option<&Self::Placed> {
+        self.established(row)
+    }
+
     /// The wire of the face's link while it is up ([`Self::up`]).
     fn up_wire(&self, row: &Self::Row) -> Option<<Self::Placed as PlacedWire>::Wire<'_>> {
         self.up(row).map(PlacedWire::wire)
+    }
+
+    /// The wire of the face's link while it is established ([`Self::established`]).
+    fn established_wire(&self, row: &Self::Row) -> Option<<Self::Placed as PlacedWire>::Wire<'_>> {
+        self.established(row).map(PlacedWire::wire)
     }
 }
 
@@ -3377,21 +3391,23 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         }
     }
 
-    /// Listen on `at`, the port in `row` of the list the session listens on, whose links are stated
-    /// for the endpoint in row `endpoint` of the session's texts when the session states one.
+    /// Listen on `at`, read from `text`, the port in `row` of the list the session listens on,
+    /// whose links are stated for the endpoint in row `endpoint` of the session's texts when the
+    /// session states one. The stack is handed the text (`SessionLinks::open_listener_for`).
     /// [`LinkOpenError::Exhausted`], the stack not asked, when every row the ports were counted
     /// ([`Self::count_ports`]) holds one, or the allocator has no room for the rows.
     #[cfg(feature = "listen")]
     pub fn listen(
         &mut self,
         at: Locator,
+        text: &str,
         row: usize,
         endpoint: Option<usize>,
     ) -> Result<(), LinkOpenError> {
         if !self.room_for_port(row) {
             return Err(LinkOpenError::Exhausted);
         }
-        let listener = self.links.open_listener(at)?;
+        let listener = self.links.open_listener_for(at, text)?;
         self.keep_listener(listener, row, endpoint)
     }
 
@@ -3401,6 +3417,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     pub fn listen_on(
         &mut self,
         at: Locator,
+        text: &str,
         row: usize,
         endpoint: Option<usize>,
         carrier: wz_session_core::link_settings::LinkCarrier,
@@ -3408,7 +3425,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         if !self.room_for_port(row) {
             return Err(LinkOpenError::Exhausted);
         }
-        let listener = self.links.open_listener_on(at, carrier)?;
+        let listener = self.links.open_listener_on(at, text, carrier)?;
         self.keep_listener(listener, row, endpoint)
     }
 
@@ -4904,7 +4921,7 @@ mod tests {
 
         #[cfg(feature = "listen")]
         fn listen(&mut self, at: Locator, endpoint: Option<usize>) -> Result<(), LinkOpenError> {
-            self.links.listen(at, 0, endpoint)
+            self.links.listen(at, "", 0, endpoint)
         }
 
         #[cfg(feature = "listen")]
@@ -6578,7 +6595,7 @@ mod tests {
         let at = Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)));
         faces
             .links
-            .listen(at, 0, None)
+            .listen(at, "", 0, None)
             .expect("the first port is bound");
         assert_eq!(handed.get(), 0, "CONTROL: no wake given yet");
         let tally = alloc::sync::Arc::new(WakeTally(core::sync::atomic::AtomicU32::new(0)));
@@ -6593,7 +6610,7 @@ mod tests {
         assert_eq!(dials_handed, 0, "a build without QUIC hands its dials none");
         faces
             .links
-            .listen(at, 1, None)
+            .listen(at, "", 1, None)
             .expect("the second port is bound");
         assert_eq!(handed.get(), 2, "a port listened on after is handed it too");
         assert_eq!(
@@ -10586,18 +10603,18 @@ mod tests {
         let at = || Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)));
         faces.links.count_ports(2);
         assert_eq!(
-            faces.links.listen(at(), 0, None),
+            faces.links.listen(at(), "", 0, None),
             Ok(()),
             "CONTROL: the first port"
         );
         faces.links.count_ports(1);
         assert_eq!(
-            faces.links.listen(at(), 1, None),
+            faces.links.listen(at(), "", 1, None),
             Ok(()),
             "CONTROL: the second port"
         );
         assert_eq!(
-            faces.links.listen(at(), 2, None),
+            faces.links.listen(at(), "", 2, None),
             Err(LinkOpenError::Exhausted),
             "a third port has no row"
         );

@@ -48,7 +48,7 @@ use core::cell::{Cell, RefCell};
 use core::ffi::c_int;
 use core::fmt::Debug;
 use core::mem::MaybeUninit;
-use core::net::SocketAddr;
+use core::net::{IpAddr, SocketAddr};
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::vec;
@@ -114,6 +114,17 @@ pub trait StreamSocket: Sized {
     /// named FIFOs by the two FIFOs. What the link reports of its ends and of itself is read off
     /// them, and whether the rows of the build name them.
     fn ends(&self) -> StreamEnds<'_>;
+
+    /// Name to `each` the NICs that hold `address`, this stream's own end, as the stack the
+    /// stream lives in knows them, and answer whether the stack could say: asked once, when the
+    /// link over the stream is made, for the subject the link reports (`link-interfaces`). A
+    /// stack that answers `true` and names none says no NIC holds the address; `false` is
+    /// undetermined, which a rule narrowed by `interfaces` reads as matching. A stream over
+    /// another names its own's answer. The provided answer is `false`.
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        let _ = (address, each);
+        false
+    }
 
     /// Whether [`Self::write`] returns without waiting for the stream to take its bytes, as a
     /// non-blocking write does. A link over such a stream is not asked for room before every
@@ -372,6 +383,29 @@ impl<'a> DialPeer<'a> {
     }
 }
 
+/// The two buffers `endpoint`'s config span states for its stream (`stream-socket-buffers`): what a
+/// dial that sizes its socket lays over its link kind's, and what one that does not refuses. The
+/// reader of an endpoint's text refused a value the grammar refuses as the text naming no link, so
+/// one met here is refused as a key no dial applies.
+#[cfg(feature = "stream-socket-buffers")]
+pub fn endpoint_buffers(
+    endpoint: &str,
+) -> Result<wz_session_core::locator_grammar::StreamBuffers, LinkOpenError> {
+    let config = wz_session_core::endpoint::read_endpoint(endpoint).config;
+    wz_session_core::locator_grammar::stream_buffers(config).map_err(|_| LinkOpenError::Unsupported)
+}
+
+/// [`LinkOpenError::Unsupported`] for `endpoint` where it states a buffer of its stream
+/// ([`endpoint_buffers`]): the answer of a stack, a dial or a listener that sizes no socket, so none
+/// opens a link and leaves a key the endpoint states unapplied.
+#[cfg(feature = "stream-socket-buffers")]
+pub fn refuse_stated_buffers(endpoint: &str) -> Result<(), LinkOpenError> {
+    match endpoint_buffers(endpoint)? {
+        wz_session_core::locator_grammar::StreamBuffers::NONE => Ok(()),
+        _ => Err(LinkOpenError::Unsupported),
+    }
+}
+
 /// How a stack opens the connected streams its `tcp/` links run over: a value the stack holds,
 /// so whatever a dial needs besides the address (a secure channel's identity, its context
 /// table) is the dial's, and the stack and the link stay written once.
@@ -396,8 +430,12 @@ pub trait StreamDial {
     /// [`Self::dial`] of `to` as one address of `peer`, the endpoint the stack dials: what the
     /// stack calls for every stream it dials. A stream that names no peer of its own (a plain
     /// connection) is the dial of the address; a secure channel checks the server by the host
-    /// `peer` names, and takes the material of that endpoint.
+    /// `peer` names, and takes the material of that endpoint. A dial that sizes no socket refuses
+    /// an endpoint that states a buffer (`stream-socket-buffers`, [`refuse_stated_buffers`]).
     fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
+        #[cfg(feature = "stream-socket-buffers")]
+        refuse_stated_buffers(peer.endpoint())?;
+        #[cfg(not(feature = "stream-socket-buffers"))]
         let _ = peer;
         self.dial(to)
     }
@@ -408,6 +446,9 @@ pub trait StreamDial {
         to: SocketAddr,
         peer: DialPeer<'_>,
     ) -> Result<Self::Stream, LinkOpenError> {
+        #[cfg(feature = "stream-socket-buffers")]
+        refuse_stated_buffers(peer.endpoint())?;
+        #[cfg(not(feature = "stream-socket-buffers"))]
         let _ = peer;
         self.dial_started(to)
     }
@@ -434,6 +475,22 @@ pub trait StreamDial {
     ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
         let _ = at;
         Err(LinkOpenError::Unsupported)
+    }
+
+    /// [`Self::listen`] on `at` for `endpoint`, the text the session listens on: what the stack
+    /// calls for every port it listens on, as [`Self::dial_for`] is for a dial. A listener that
+    /// sizes no socket refuses an endpoint that states a buffer (`stream-socket-buffers`).
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn listen_for(
+        &self,
+        at: SocketAddr,
+        endpoint: &str,
+    ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+        #[cfg(feature = "stream-socket-buffers")]
+        refuse_stated_buffers(endpoint)?;
+        #[cfg(not(feature = "stream-socket-buffers"))]
+        let _ = endpoint;
+        self.listen(at)
     }
 }
 
@@ -607,6 +664,19 @@ impl SockFamily {
             }
         }
     }
+
+    /// The NICs a link of the family states it sits on, which no stack is asked for: none for a
+    /// Unix socket, and upstream's pseudo-interface for a vsock
+    /// (`io/zenoh-links/zenoh-link-vsock/src/unicast.rs` @ `vec!["vsock".to_string()]`).
+    #[cfg(feature = "link-interfaces")]
+    fn interfaces(self) -> alloc::vec::Vec<alloc::string::String> {
+        match self {
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream => alloc::vec::Vec::new(),
+            #[cfg(feature = "vsock")]
+            Self::Vsock => alloc::vec::Vec::from([alloc::string::String::from("vsock")]),
+        }
+    }
 }
 
 /// The two ends of a connected stream, each kind of link in the form its locators take: the
@@ -759,6 +829,29 @@ impl<'a> StreamEnds<'a> {
             socket @ Self::Socket { .. } => socket,
             #[cfg(feature = "quic")]
             quic @ Self::Quic { .. } => quic,
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
+            Self::Never(never, _) => match never {},
+        }
+    }
+
+    /// The NICs a link over the stream sits on: for ends with an address, what `ask` names of
+    /// this end's, `None` when it cannot say; for ends with none, what the family states.
+    #[cfg(feature = "link-interfaces")]
+    fn interfaces(
+        self,
+        ask: impl FnOnce(IpAddr, &mut dyn FnMut(&str)) -> bool,
+    ) -> Option<alloc::vec::Vec<alloc::string::String>> {
+        use crate::erased_socket::interface_names;
+        match self {
+            Self::Ip { local, .. } => interface_names(|each| ask(local.ip(), each)),
+            // Upstream's unixpipe link states no NIC
+            // (`io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs` @ `vec![]`).
+            #[cfg(feature = "unixpipe")]
+            Self::Unixpipe { .. } => Some(alloc::vec::Vec::new()),
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+            Self::Socket { family, .. } => Some(family.interfaces()),
+            #[cfg(feature = "quic")]
+            Self::Quic { local, .. } => interface_names(|each| ask(local.ip(), each)),
             #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
             Self::Never(never, _) => match never {},
         }
@@ -1063,6 +1156,29 @@ impl StreamFraming {
             #[cfg(feature = "serial")]
             Self::Serial(_) => Some(crate::serial_link::SerialFraming::subject()),
         }
+    }
+
+    /// The subject a link over a stream with `ends` keeps from its making: its kind
+    /// ([`Self::subject`]) and the NICs it sits on, which `ask` names of an end with an address
+    /// (`StreamSocket::interfaces_of`) and a link with none states itself.
+    #[cfg(feature = "link-interfaces")]
+    fn made_subject(
+        &self,
+        ends: Option<StreamEnds<'_>>,
+        ask: impl FnOnce(IpAddr, &mut dyn FnMut(&str)) -> bool,
+    ) -> Option<wz_session_core::link::LinkSubject> {
+        let kind = self.subject(ends)?;
+        let interfaces = match self {
+            Self::LengthPrefix => ends.and_then(|ends| ends.interfaces(ask)),
+            #[cfg(feature = "ws")]
+            Self::Ws(_) => ends.and_then(|ends| ends.interfaces(ask)),
+            #[cfg(feature = "serial")]
+            Self::Serial(serial) => Some(serial.interfaces()),
+        };
+        Some(wz_session_core::link::LinkSubject {
+            interfaces,
+            ..kind.clone()
+        })
     }
 
     /// The largest batch a slot of `slot_len` bytes carries.
@@ -1393,6 +1509,10 @@ pub struct StreamFlow<P, C: CellFlag = Cell<bool>> {
     /// read by it and by a send, which may be two threads (`transport-lowlatency`).
     #[cfg(feature = "transport-lowlatency")]
     lean: C,
+    /// What the link reports of itself (`StreamFraming::made_subject`), read once where it was
+    /// made, so a rule reads a field and not the stack (`link-interfaces`).
+    #[cfg(feature = "link-interfaces")]
+    subject: Option<wz_session_core::link::LinkSubject>,
 }
 
 /// The half of a [`StreamFlow`] a receive reaches: the buffer the stream is read into and what
@@ -1763,8 +1883,14 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 owner_waits: _,
                 #[cfg(feature = "transport-lowlatency")]
                     lean: _,
+                #[cfg(feature = "link-interfaces")]
+                    subject: _,
             } = driver;
         };
+        #[cfg(feature = "link-interfaces")]
+        let subject = framing.made_subject(socket.ends(), |address, each| {
+            socket.interfaces_of(address, each)
+        });
         let rx_len = rx_buf.capacity();
         let at = place.as_mut_ptr();
         // SAFETY: `at` is the place, aligned for the driver and this call's alone; each field is
@@ -1794,6 +1920,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             core::ptr::addr_of_mut!((*at).owner_waits).write(false);
             #[cfg(feature = "transport-lowlatency")]
             core::ptr::addr_of_mut!((*at).lean).write(<C as FlagCell>::new(false));
+            #[cfg(feature = "link-interfaces")]
+            core::ptr::addr_of_mut!((*at).subject).write(subject);
             place.assume_init_mut()
         }
     }
@@ -2588,9 +2716,14 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.framing.link_ends(self.socket.ends())
     }
 
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", not(feature = "link-interfaces")))]
     pub(crate) fn link_subject(&self) -> Option<&wz_session_core::link::LinkSubject> {
         self.framing.subject(self.socket.ends())
+    }
+
+    #[cfg(feature = "link-interfaces")]
+    pub(crate) fn link_subject(&self) -> Option<&wz_session_core::link::LinkSubject> {
+        self.subject.as_ref()
     }
 
     pub(crate) fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
@@ -2864,6 +2997,61 @@ mod tests {
     use std::collections::VecDeque;
     use std::vec::Vec;
     use wz_session_core::link::LinkEndpoints;
+
+    /// A dial and a listener that size no socket refuse an endpoint that states a buffer before
+    /// they connect or bind, and dial one that states none, or no endpoint at all. Turned red by a
+    /// provided form that drops the keys and dials anyway.
+    #[cfg(feature = "stream-socket-buffers")]
+    #[test]
+    fn a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer() {
+        use wz_session_core::locator_grammar::StreamBuffers;
+        struct Plain(Cell<u32>);
+        impl StreamDial for Plain {
+            type Stream = NoStream;
+            fn dial(&self, _to: SocketAddr) -> Result<NoStream, LinkOpenError> {
+                self.0.set(self.0.get() + 1);
+                Err(LinkOpenError::Refused)
+            }
+        }
+        let plain = Plain(Cell::new(0));
+        let to = SocketAddr::from(([127, 0, 0, 1], 7447));
+        let sized = DialPeer::of("tcp/127.0.0.1:7447#so_rcvbuf=4096");
+        assert!(matches!(
+            plain.dial_for(to, sized),
+            Err(LinkOpenError::Unsupported)
+        ));
+        assert!(matches!(
+            plain.dial_started_for(to, sized),
+            Err(LinkOpenError::Unsupported)
+        ));
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        assert!(matches!(
+            plain.listen_for(to, "tcp/127.0.0.1:7447#so_sndbuf=1"),
+            Err(LinkOpenError::Unsupported)
+        ));
+        assert_eq!(plain.0.get(), 0, "nothing dialled");
+        assert!(matches!(
+            plain.dial_for(to, DialPeer::of("tcp/127.0.0.1:7447")),
+            Err(LinkOpenError::Refused)
+        ));
+        assert!(matches!(
+            plain.dial_for(to, DialPeer::NONE),
+            Err(LinkOpenError::Refused)
+        ));
+        assert_eq!(
+            plain.0.get(),
+            2,
+            "CONTROL: an endpoint of no buffer is dialled"
+        );
+        assert_eq!(
+            endpoint_buffers("tcp/127.0.0.1:7447#so_sndbuf=1;so_rcvbuf=2"),
+            Ok(StreamBuffers {
+                send: Some(1),
+                receive: Some(2),
+            })
+        );
+        assert_eq!(endpoint_buffers(""), Ok(StreamBuffers::NONE));
+    }
 
     /// The place of the tests' links: each stream they hold one in, as a composer states it.
     #[cfg(feature = "posted-reads")]
@@ -3281,6 +3469,154 @@ mod tests {
             looped.input_wait(),
             None,
             "CONTROL: and names its owner no wait"
+        );
+    }
+
+    /// A stream link keeps the NICs its stack names for the stream's own end, each once, asked
+    /// where the link was made and not again by a reader; a stack that says no NIC holds the end leaves a
+    /// definite empty set. CONTROL: a stream whose stack cannot say leaves the set unread
+    /// (`None`), which a rule narrowed by `interfaces` reads as matching. Turned red by a link that
+    /// reports its kind's static subject (`StreamFlow::link_subject` lending
+    /// `StreamFraming::subject`), by `StreamEnds::interfaces` asking of the peer's address, or by
+    /// `interface_names` keeping a NIC the stack named twice twice.
+    #[cfg(all(feature = "link-interfaces", not(feature = "session-slot")))]
+    #[test]
+    fn a_stream_link_keeps_the_nics_its_stack_names_for_its_own_end() {
+        use std::string::String;
+        use wz_session_core::link::LinkKind;
+
+        /// The test's pipe, on a stack that names `lo` the NIC of 10.0.0.2 and no NIC of any
+        /// other address, counting what it was asked. Boxed, so it fits the place of the pipe.
+        struct OnNic(std::boxed::Box<(Pipe, Cell<u32>)>);
+
+        impl StreamSocket for OnNic {
+            type Error = Broken;
+
+            fn ends(&self) -> StreamEnds<'_> {
+                self.0 .0.ends()
+            }
+
+            fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+                self.0 .1.set(self.0 .1.get() + 1);
+                if address == IpAddr::from([10, 0, 0, 2]) {
+                    // Once for each of the NIC's entries, as a host's list holds one per address.
+                    each("lo");
+                    each("lo");
+                }
+                true
+            }
+
+            fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+                self.0 .0.write(bytes)
+            }
+
+            fn wait_readable(&self, timeout_ms: c_int) {
+                self.0 .0.wait_readable(timeout_ms);
+            }
+
+            fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+                self.0 .0.try_read(buf)
+            }
+
+            fn shutdown(&self) {
+                self.0 .0.shutdown();
+            }
+        }
+
+        let link: StreamFlow = link_over(
+            OnNic(std::boxed::Box::new((Pipe::default(), Cell::new(0)))),
+            buffer(),
+            slots(),
+        );
+        let subject = link.link_subject().expect("a stream link reports itself");
+        assert_eq!(subject.kind, Some(LinkKind::Tcp));
+        assert_eq!(
+            subject.interfaces.as_deref(),
+            Some(&[String::from("lo")][..]),
+            "the NIC of the stream's own end"
+        );
+        assert!(link.link_subject().is_some());
+        assert_eq!(
+            link.held::<OnNic>().0 .1.get(),
+            1,
+            "asked once, where the link was made"
+        );
+
+        let elsewhere = Pipe(std::boxed::Box::new(PipeState {
+            ends_at: Some((
+                SocketAddr::from(([192, 0, 2, 9], 40_000)),
+                SocketAddr::from(([10, 0, 0, 2], 7447)),
+            )),
+            ..PipeState::default()
+        }));
+        let link: StreamFlow = link_over(
+            OnNic(std::boxed::Box::new((elsewhere, Cell::new(0)))),
+            buffer(),
+            slots(),
+        );
+        assert_eq!(
+            link.link_subject()
+                .and_then(|subject| subject.interfaces.clone()),
+            Some(Vec::new()),
+            "a stack that names no NIC of the end, the peer's NIC aside"
+        );
+
+        let control: StreamFlow = link_over(Pipe::<false>::default(), buffer(), slots());
+        let subject = control
+            .link_subject()
+            .expect("a stream link reports itself");
+        assert_eq!(subject.kind, Some(LinkKind::Tcp));
+        assert_eq!(
+            subject.interfaces, None,
+            "CONTROL: a stack that cannot say leaves the set unread"
+        );
+    }
+
+    /// A link with no address states the NICs upstream's link of its family states, and asks no
+    /// stack: a unixpipe and a Unix socket none, a vsock its pseudo-interface. Turned red by
+    /// `StreamEnds::interfaces` answering `None` for ends with no address, or by
+    /// `SockFamily::interfaces` swapping the two families' answers.
+    #[cfg(all(
+        feature = "link-interfaces",
+        any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")
+    ))]
+    #[test]
+    fn a_link_with_no_address_states_its_nics_and_asks_no_stack() {
+        use std::string::String;
+
+        fn stated(ends: StreamEnds<'_>) -> Option<Vec<String>> {
+            StreamFraming::LengthPrefix
+                .made_subject(Some(ends), |_, _| {
+                    panic!("a link with no address asks no stack")
+                })
+                .and_then(|subject| subject.interfaces)
+        }
+
+        #[cfg(feature = "unixpipe")]
+        assert_eq!(
+            stated(StreamEnds::Unixpipe {
+                local: "pipe-in",
+                peer: "pipe-out",
+            }),
+            Some(Vec::new())
+        );
+        #[cfg(feature = "unixsock-stream")]
+        assert_eq!(
+            stated(StreamEnds::Socket {
+                family: SockFamily::UnixsockStream,
+                local: "node.sock",
+                peer: "node.sock",
+            }),
+            Some(Vec::new())
+        );
+        #[cfg(feature = "vsock")]
+        assert_eq!(
+            stated(StreamEnds::Socket {
+                family: SockFamily::Vsock,
+                local: "2:7447",
+                peer: "3:7447",
+            }),
+            Some(Vec::from([String::from("vsock")]))
         );
     }
 

@@ -839,7 +839,7 @@ fn a_plain_put_on_a_group_session_is_one_write() {
             "demo/group/plain",
             &WireKey::literal(),
             None,
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -1521,7 +1521,7 @@ fn a_members_subscriber_is_announced_on_the_group_and_retracted_from_it() {
             "demo/group/x",
             &WireKey::literal(),
             None,
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -2880,7 +2880,7 @@ mod mapped {
                 "demo/mapped/f",
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a session with ids left declares a filter")
@@ -2910,7 +2910,7 @@ mod mapped {
                 "demo/mapped/a",
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a session with ids left declares a filter")
@@ -3987,7 +3987,7 @@ mod woken {
                     "demo/group/plain",
                     &wire,
                     None,
-                    false,
+                    Locality::Remote,
                     None,
                 )
                 .expect("a session with ids left declares")
@@ -4389,7 +4389,7 @@ mod in_place {
                     key,
                     &WireKey::literal(),
                     None,
-                    false,
+                    Locality::Remote,
                     None,
                 )
                 .expect("a session with ids left declares")
@@ -4405,7 +4405,13 @@ mod in_place {
             let mut datagram = beacon(member);
             datagram.extend_from_slice(&encode_frame_with_declare(
                 0,
-                build_declare_subscriber(2, 0, Some(key)).expect("a subscriber"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    2,
+                    0,
+                    Some(key),
+                )
+                .expect("a subscriber"),
                 true,
             ));
             hand_in(&network, 1, member, &datagram);
@@ -5366,7 +5372,8 @@ mod member_keyexprs {
             let mut datagram = beacon(member);
             datagram.extend_from_slice(&encode_frame_with_declare(
                 0,
-                build_declare_kexpr(1, key).expect("a keyexpr"),
+                build_declare_kexpr(wz_session_core::policy::DeclareQosExt::Stamped, 1, key)
+                    .expect("a keyexpr"),
                 true,
             ));
             hand_in(network, 1, member, &datagram);
@@ -5421,7 +5428,7 @@ mod member_keyexprs {
                     key,
                     &WireKey::literal(),
                     None,
-                    false,
+                    Locality::Remote,
                     None,
                 )
                 .expect("a session with ids left declares")
@@ -5434,7 +5441,13 @@ mod member_keyexprs {
         );
         declare_one_id_for_two_keys(&network);
         for (member, _) in MEMBERS {
-            let subscriber = build_declare_subscriber(2, 1, None).expect("a subscriber by the id");
+            let subscriber = build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                2,
+                1,
+                None,
+            )
+            .expect("a subscriber by the id");
             hand_in(
                 &network,
                 1,
@@ -5715,7 +5728,7 @@ mod gap_return {
                 KEY,
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a session with ids left declares a filter");

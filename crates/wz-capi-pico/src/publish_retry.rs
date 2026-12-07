@@ -7,9 +7,10 @@
 //!
 //! The retry is a value of two members, [`zext_retry_t`], whose zero is no retry, which makes
 //! the write its upstream twin's. The engine offers the frame to its links without waiting for
-//! room, and when none took it waits `delay_ms` and offers it again to those that had none, up to
-//! `attempts` further passes; a publish that found no room on its last pass reached no link and
-//! answers `Z_OK`, as a congestion drop does.
+//! room, and when some link had none waits `delay_ms` and offers it again to those that had none
+//! and to no other, up to `attempts` further passes, each link on its own
+//! (`wz_session_core::admission_retry`); a link that found no room on the last pass is not sent
+//! the frame, and the door answers `Z_OK`, as a congestion drop does.
 //!
 //! The order of the refusals is the link-set doors' (`crate::link_sets`): the value first,
 //! whatever the session (`attempts` or `delay_ms` zero or past its range, the other set, is

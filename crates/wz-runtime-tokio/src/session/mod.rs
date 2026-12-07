@@ -758,9 +758,13 @@ impl GroupKeyexprs {
     }
 
     /// Send every owed answer through `producer`, with the lock let go: a push may wait for room.
-    fn answer(&self, producer: &crate::multicast_pipeline::MulticastTxProducer) {
+    fn answer(
+        &self,
+        form: wz_session_core::policy::DeclareQosExt,
+        producer: &crate::multicast_pipeline::MulticastTxProducer,
+    ) {
         let mut answers = Vec::new();
-        self.state().take_answers(|item| answers.push(item));
+        self.state().take_answers(form, |item| answers.push(item));
         for item in answers {
             let _ = producer.push(item);
         }
@@ -3793,6 +3797,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             let declaration_order = declaration_order.clone();
             let keyexprs = keyexprs.clone();
             let producer = tx.downgrade();
+            let declare_form = policy.declare_qos_ext();
             #[cfg(feature = "access-acl-multicast")]
             let reply_gate = reply_gate.clone();
             tx.set_after_join(Arc::new(move || {
@@ -3801,13 +3806,16 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                 };
                 // The keyexprs a member asks for are not judged: no §5.16 rule governs a keyexpr
                 // declaration, which names a key and grants nothing.
-                keyexprs.answer(&producer);
+                keyexprs.answer(declare_form, &producer);
                 #[cfg(feature = "access-acl-multicast")]
                 let backing =
                     crate::multicast_glue::TokioReplyBacking::gated(producer, reply_gate.clone());
                 #[cfg(not(feature = "access-acl-multicast"))]
                 let backing = crate::multicast_glue::TokioReplyBacking::new(producer);
-                let sink = wz_session_core::multicast_reply_sink::MulticastReplySink::new(backing);
+                let sink = wz_session_core::multicast_reply_sink::MulticastReplySink::new(
+                    backing,
+                    declare_form,
+                );
                 // Written by the dispatch that read the member's Interest, sent with the observer let
                 // go: a push onto the group waits for room on its lane
                 // ([`SessionInner::declaration_order`]).
@@ -3821,6 +3829,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             transport: transport::MulticastPayload {
                 #[cfg(feature = "codec-push")]
                 tx,
+                #[cfg(all(
+                    feature = "query-queryable",
+                    feature = "codec-push",
+                    feature = "codec-response-final"
+                ))]
+                declare_form: policy.declare_qos_ext(),
                 #[cfg(feature = "access-acl-multicast")]
                 link: group_link,
                 #[cfg(all(
@@ -3971,7 +3985,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         key: GroupKey<'_>,
     ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
         // The session core's builder, which the cooperative engine's groups announce by too.
-        let declare = wz_session_core::declare_build::build_group_announcement(what, id, key)?;
+        let declare = wz_session_core::declare_build::build_group_announcement(
+            self.policy().declare_qos_ext(),
+            what,
+            id,
+            key,
+        )?;
         self.send_declare_to_group(declare)
     }
 
@@ -3987,7 +4006,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         key: GroupKey<'_>,
     ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
         // The session core's builder, which the cooperative engine's groups retract by too.
-        let declare = wz_session_core::declare_build::build_group_retraction(what, id, key)?;
+        let declare = wz_session_core::declare_build::build_group_retraction(
+            self.policy().declare_qos_ext(),
+            what,
+            id,
+            key,
+        )?;
         self.send_declare_to_group(declare)
     }
 
@@ -4003,9 +4027,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         mapping_id: core::num::NonZeroU16,
         keyexpr: &str,
     ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
-        let declare =
-            wz_session_core::declare_build::build_declare_kexpr(mapping_id.get(), keyexpr)
-                .map_err(wz_session_core::send_wire_error::SendWireError::Codec)?;
+        let declare = wz_session_core::declare_build::build_declare_kexpr(
+            self.policy().declare_qos_ext(),
+            mapping_id.get(),
+            keyexpr,
+        )
+        .map_err(wz_session_core::send_wire_error::SendWireError::Codec)?;
         // Held for the members that ask for the session's keyexprs ([`GroupKeyexprs`]).
         #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
         self.transport.keyexprs.declared(mapping_id.get(), keyexpr);
@@ -4022,6 +4049,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
         self.transport.keyexprs.retracted(mapping_id);
         self.send_declare_to_group(wz_session_core::declare_build::build_undeclare_kexpr(
+            self.policy().declare_qos_ext(),
             mapping_id,
         ))
     }

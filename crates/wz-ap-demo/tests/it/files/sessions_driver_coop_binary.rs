@@ -218,9 +218,62 @@ fn the_roles_of_two_cooperative_sessions_meet_over_a_real_link() {
     assert_eq!(ticks, 3, "{}", listener.seen.join("\n"));
 }
 
+/// A listening peer that holds a liveliness token and a queryable and a dialling peer that
+/// watches and asks for the tokens and asks through a querier, both on the cooperative engine:
+/// each role says what it did in the tokio run's words. The token goes away with its session, and
+/// the watcher says so.
+#[test]
+fn the_liveliness_and_querier_roles_of_two_cooperative_sessions_meet() {
+    let dir = Dir::new("alive");
+    let listener_doc = dir.write(
+        "listener.json5",
+        r#"{ sessions: [
+            { name: "inbound", mode: "peer", transport: "unicast", zid: "dd51",
+              listen: { endpoints: ["tcp/127.0.0.1:0"] },
+              driver: [
+                { role: "liveliness_token", key: "demo/alive/in" },
+                { role: "answer", key: "demo/q", reply: "pong" },
+              ] } ] }"#,
+    );
+    let mut listener = Node::spawn(&["--sessions", &listener_doc, "--coop-engine"]);
+    let endpoint = listening_on(
+        &listener.expect_line("wz-ap-demo session inbound: READY peer unicast listening on "),
+    );
+    let client_doc = dir.write(
+        "client.json5",
+        &format!(
+            r#"{{ sessions: [
+                {{ name: "out", mode: "peer", transport: "unicast", zid: "dd52",
+                  connect: {{ endpoints: ["{endpoint}"] }},
+                  driver: [
+                    {{ role: "liveliness_subscribe", key: "demo/alive/**", history: true }},
+                    {{ role: "liveliness_get", key: "demo/alive/**", timeout_ms: 5000, after_ms: 1000 }},
+                    {{ role: "query", key: "demo/q", think_ms: 0, count: 2, timeout_ms: 5000, after_ms: 1000 }},
+                  ] }} ] }}"#
+        ),
+    );
+    let mut client = Node::spawn(&["--coop-engine", "--sessions", &client_doc]);
+    client.expect_line("wz-ap-demo session out: READY peer unicast connected to");
+    listener.expect_line("DRIVER liveliness_token declared key=demo/alive/in");
+    client.expect_line("DRIVER liveliness_subscribe declared key=demo/alive/** history=true");
+    client.expect_line("DRIVER liveliness_subscribe sample key=demo/alive/in kind=Put");
+    client.expect_line("DRIVER liveliness_get reply key=demo/alive/in");
+    client.expect_line("DRIVER liveliness_get final");
+    client.expect_line("DRIVER query declared key=demo/q");
+    client.expect_line("DRIVER query reply key=demo/q kind=Put bytes=4");
+    client.expect_line("DRIVER query final n=2");
+    client.expect_line("DRIVER query done key=demo/q count=2");
+    listener.expect_line("DRIVER answer replied key=demo/q bytes=4");
+
+    drop(listener);
+    client.expect_line("DRIVER liveliness_subscribe sample key=demo/alive/in kind=Del");
+}
+
 /// `--check-sessions` with the engine word judges the document for the cooperative engine: a
-/// role only the tokio engine plays is refused by key path, exit 2, a listen on port 0 beside it
-/// is not, and the same document without the word is accepted.
+/// link its host links do not carry is refused by key path, exit 2, while a pull and a listen
+/// on port 0 are not, and the same document without the word is accepted. The zenoh crate of
+/// this build carries no `udp` on the cooperative engine (`transport_udp` is off), and the
+/// tokio engine's `transport-link-udp` is on.
 #[test]
 fn the_cooperative_judgement_refuses_by_key_path() {
     let dir = Dir::new("judge");
@@ -229,17 +282,133 @@ fn the_cooperative_judgement_refuses_by_key_path() {
         r#"{ sessions: [
             { name: "inbound", mode: "peer", transport: "unicast",
               listen: { endpoints: ["tcp/127.0.0.1:0"] },
-              driver: [ { role: "pull", key: "d/p", period_ms: 10 } ] } ] }"#,
+              driver: [ { role: "pull", key: "d/p", period_ms: 10 } ] },
+            { name: "datagrams", mode: "peer", transport: "unicast",
+              listen: { endpoints: ["udp/127.0.0.1:0"] } } ] }"#,
     );
     let mut coop = Node::spawn(&["--check-sessions", &doc, "--coop-engine"]);
     let (code, transcript) = coop.finish();
     assert_eq!(code, Some(2), "{transcript}");
     assert!(
-        transcript.contains("sessions[0].driver[0].role: the `pull` role is not carried")
-            && !transcript.contains("sessions[0].listen"),
+        transcript
+            .contains("sessions[1].listen.endpoints[0]: `udp` is not a link this build carries"),
         "{transcript}"
     );
+    assert!(!transcript.contains("sessions[0]"), "{transcript}");
     let mut tokio = Node::spawn(&["--check-sessions", &doc]);
     let (code, transcript) = tokio.finish();
     assert_eq!(code, Some(0), "{transcript}");
+}
+
+/// A listening peer that pulls and a dialling peer that publishes, both on the cooperative
+/// engine: the pull says each sample it drained in the tokio run's words, and every sample sent
+/// is drained.
+#[test]
+fn a_pull_on_the_cooperative_engine_drains_what_was_published() {
+    let dir = Dir::new("pull");
+    let listener_doc = dir.write(
+        "listener.json5",
+        r#"{ sessions: [
+            { name: "inbound", mode: "peer", transport: "unicast", zid: "dd61",
+              listen: { endpoints: ["tcp/127.0.0.1:0"] },
+              driver: [ { role: "pull", key: "demo/p/**", period_ms: 200, capacity: 4 } ] } ] }"#,
+    );
+    let mut listener = Node::spawn(&["--sessions", &listener_doc, "--coop-engine"]);
+    let endpoint = listening_on(
+        &listener.expect_line("wz-ap-demo session inbound: READY peer unicast listening on "),
+    );
+    let client_doc = dir.write(
+        "client.json5",
+        &format!(
+            r#"{{ sessions: [
+                {{ name: "out", mode: "peer", transport: "unicast", zid: "dd62",
+                  connect: {{ endpoints: ["{endpoint}"] }},
+                  driver: [
+                    {{ role: "publish", key: "demo/p/a", payload: "hi", period_ms: 20, count: 3, after_ms: 1000 }},
+                  ] }} ] }}"#
+        ),
+    );
+    let mut client = Node::spawn(&["--coop-engine", "--sessions", &client_doc]);
+    client.expect_line("DRIVER publish done key=demo/p/a count=3");
+    listener.expect_line("DRIVER pull declared key=demo/p/** capacity=4");
+    listener.expect_line("DRIVER pull pulled n=");
+    let sample = "DRIVER pull sample key=demo/p/a kind=Put bytes=2";
+    let until = Instant::now() + DEADLINE;
+    while listener.count(sample) < 3 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+        while let Ok(line) = listener.lines.try_recv() {
+            listener.seen.push(line);
+        }
+    }
+    assert_eq!(listener.count(sample), 3, "{}", listener.seen.join("\n"));
+}
+
+/// The `scout` role of a session on the cooperative engine asks the group of a listening peer on
+/// the same engine and prints it, as the tokio run prints a Hello: its zid, its role and the
+/// locator its `READY` line names, then the count when the window closes. The group is this
+/// test's own, on the loopback interface at both ends.
+#[cfg(feature = "scouting-active")]
+#[test]
+#[ignore = "binary-dep e2e: needs a multicast route; runs via --ignored"]
+fn the_scout_role_of_a_cooperative_session_finds_a_cooperative_peer() {
+    const GROUP: &str = "224.0.0.241:17484";
+    let dir = Dir::new("scout");
+    let listener_doc = dir.write(
+        "listener.json5",
+        &format!(
+            r#"{{ sessions: [
+                {{ name: "found", mode: "peer", transport: "unicast", zid: "7e21",
+                  listen: {{ endpoints: ["tcp/127.0.0.1:0"] }},
+                  scouting: {{ multicast: {{ listen: true, address: "{GROUP}",
+                                           interface: "127.0.0.1" }} }} }} ] }}"#
+        ),
+    );
+    let mut listener = Node::spawn(&["--sessions", &listener_doc, "--coop-engine"]);
+    let ready = listener.expect_line("READY peer unicast listening on");
+    let addr = listening_on(&ready);
+    listener.expect_line("SCOUT RESPONDER answering as peer");
+
+    let asker_doc = dir.write(
+        "asker.json5",
+        &format!(
+            r#"{{ sessions: [
+                {{ name: "asker", mode: "client", transport: "unicast", zid: "7e22",
+                  connect: {{ endpoints: ["{addr}"] }},
+                  driver: [ {{ role: "scout", address: "{GROUP}", interface: "127.0.0.1",
+                              timeout_ms: 2000 }} ] }} ] }}"#
+        ),
+    );
+    let mut asker = Node::spawn(&["--sessions", &asker_doc, "--coop-engine"]);
+    asker.expect_line(&format!(
+        "DRIVER scout started what=router,peer group={GROUP}"
+    ));
+    let done = asker.expect_line("DRIVER scout done hellos=");
+    let Some(hello) = asker
+        .seen
+        .iter()
+        .find(|line| line.contains("DRIVER scout hello zid=7e21 whatami=peer"))
+        .cloned()
+    else {
+        let _ = listener.child.kill();
+        let (_, answered) = listener.finish();
+        panic!(
+            "no Hello of the peer\n--- asker ---\n{}\n--- peer ---\n{answered}",
+            asker.seen.join("\n")
+        );
+    };
+    let locators = hello.rsplit("locators=").next().unwrap_or_default();
+    assert!(
+        locators.split(';').any(|locator| locator == addr),
+        "the Hello names the locator the peer listens on, {addr}: {hello}"
+    );
+    let count: usize = done
+        .rsplit("hellos=")
+        .next()
+        .and_then(|n| n.trim().parse().ok())
+        .expect("done names a count");
+    assert_eq!(
+        count,
+        asker.count("DRIVER scout hello "),
+        "the count is the Hellos said: {done}"
+    );
 }

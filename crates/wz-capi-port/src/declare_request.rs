@@ -263,8 +263,8 @@ impl InterestRule {
 
 /// The write filter [`crate::SessionApi::declare_write_filter_on_link_set`] declares, as
 /// [`crate::SessionApi::declare_write_filter`]'s arguments name it: what it counts, its key, the
-/// declaration the key is named by, its Interest, whether the session's own entities count, and
-/// the schema its record keeps.
+/// declaration the key is named by, its Interest, whose declarations count, and the schema its
+/// record keeps.
 #[derive(Clone, Copy)]
 pub struct FilterOrder<'a> {
     /// What the filter counts.
@@ -275,8 +275,9 @@ pub struct FilterOrder<'a> {
     pub wire: &'a WireKey,
     /// The Interest the filter asks, `None` for one it does not ask.
     pub ask: Option<InterestAsk<'a>>,
-    /// Whether the session's own entities count too.
-    pub count_local: bool,
+    /// Where the filter's entity sends, which says whose declarations count
+    /// ([`crate::SessionApi::declare_write_filter`]).
+    pub destination: Locality,
     /// The schema of the encoding the entity is declared with.
     pub schema: Option<&'a [u8]>,
 }
@@ -293,8 +294,9 @@ pub struct FilteredRequest<'a> {
     pub plane: FilterPlane,
     /// When the filter asks the peers.
     pub interest: InterestRule,
-    /// Whether the session's own entities count too.
-    pub count_local: bool,
+    /// Where the entity sends, which says whose declarations its filter counts
+    /// ([`crate::SessionApi::declare_write_filter`]).
+    pub destination: Locality,
     /// The schema of the encoding the entity is declared with, which the filter's record keeps
     /// ([`crate::SessionApi::filter_schema`]); `None` for none.
     pub schema: Option<&'a [u8]>,
@@ -484,7 +486,7 @@ pub(crate) fn declare_filtered<E: SessionApi + ?Sized>(
         held,
         plane,
         interest,
-        count_local,
+        destination,
         schema,
         links,
         node,
@@ -515,7 +517,7 @@ pub(crate) fn declare_filtered<E: SessionApi + ?Sized>(
                 keyexpr,
                 wire: &owning,
                 ask: interest.ask(|| engine.has_router_peer(), keyexpr, &owning),
-                count_local,
+                destination,
                 schema,
             };
             let declared = if on_set {
@@ -526,7 +528,7 @@ pub(crate) fn declare_filtered<E: SessionApi + ?Sized>(
                     keyexpr,
                     &owning,
                     filter.ask,
-                    count_local,
+                    destination,
                     schema,
                 )
             };

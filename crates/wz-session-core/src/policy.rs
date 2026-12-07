@@ -572,9 +572,11 @@ mod tests {
         carried!(DialAddressReader, "carries-dial-address-reader");
         carried!(ListenInBackground, "carries-listen-in-background");
         carried!(AcceptPendingClose, "carries-accept-pending-close");
+        carried!(ConcurrentReads, "carries-concurrent-reads");
         carried!(InterestFuture, "carries-interest-future");
         carried!(InterestAnswer, "carries-interest-answer");
         carried!(QueryRepliesWithFinal, "carries-query-replies-with-final");
+        carried!(ReassemblyRouter, "carries-reassembly-router");
         carried!(MulticastSendHold, "carries-multicast-send-hold");
         carried!(LinkAdmission, "carries-link-admission");
         carried!(HandshakeRegions, "carries-handshake-regions");
@@ -671,6 +673,18 @@ mod tests {
             build
                 .select_accept_pending_close(own_or_build(original, AcceptPendingClose::STATED))
                 .expect("inside the domain");
+            build
+                .select_link_admission(own_or_build(original, LinkAdmission::STATED))
+                .expect("inside the domain");
+            build
+                .select_querier_matching_includes(own_or_build(
+                    original,
+                    QuerierMatchingIncludes::STATED,
+                ))
+                .expect("inside the domain");
+            build
+                .select_declare_qos_ext(own_or_build(original, DeclareQosExt::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -692,6 +706,9 @@ mod tests {
                     "interest-answer",
                     "listen-in-background",
                     "accept-pending-close",
+                    "link-admission",
+                    "querier-matching-includes",
+                    "declare-qos-ext",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
