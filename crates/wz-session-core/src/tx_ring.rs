@@ -618,9 +618,9 @@ mod tests {
         assert_eq!(write(0), 0, "a wire that takes nothing moves nothing");
         assert_eq!(write(9), 2, "the rest of the first record, not the next");
         assert_eq!(write(9), 2);
-        assert_eq!(wire, b"abcdefgh");
+        assert_eq!(write(9), 0, "nothing is left to take");
         assert!(ring.is_empty());
-        assert_eq!(write(9), 0);
+        assert_eq!(wire, b"abcdefgh");
     }
 
     /// The room a reservation would find is answered as the reservation would be, and asking it
