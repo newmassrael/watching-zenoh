@@ -300,36 +300,41 @@ where
         return false;
     }
     // A row is read as complete only where the build asks inclusion (`session-matching` forwards
-    // `keyexpr-includes`), so a build that cannot ask it has no complete row.
-    #[cfg(feature = "keyexpr-includes")]
-    let complete = |candidate: &V| candidate.complete() || !complete_required;
+    // `keyexpr-includes`), so a build that cannot ask it has no complete row and answers no
+    // inclusion: the inclusion is asked only by a querier's criterion or a caller that names it.
     #[cfg(not(feature = "keyexpr-includes"))]
-    let complete = |_: &V| !complete_required;
-    // A complete row is found by inclusion, so a target that requires one meets by including.
-    let rule = match rule {
-        KeyRule::Meets if complete_required => KeyRule::Includes,
-        rule => rule,
+    if complete_required || rule == KeyRule::Includes {
+        return false;
+    }
+    // The relation is chosen once and called through its pointer, so the rows are walked by one
+    // loop whatever the rule: a branch on the rule inside it is a loop-invariant test the
+    // optimiser answers by a copy of the whole walk for each rule. A complete row is found by
+    // inclusion, so a target that requires one meets by including. On the fixed backing a keyexpr
+    // deeper than the chunk bound matches nothing; the matcher applies that bound itself.
+    let relation: fn(&str, &str) -> bool = match rule {
+        KeyRule::Equals => same_key,
+        #[cfg(feature = "keyexpr-includes")]
+        KeyRule::Includes => crate::keyexpr_match::keyexpr_includes,
+        #[cfg(feature = "keyexpr-includes")]
+        KeyRule::Meets if complete_required => crate::keyexpr_match::keyexpr_includes,
+        _ => crate::keyexpr_match::keyexpr_intersects,
     };
-    // One walk of the rows for every rule: each walk is its own body for each policy's rows.
-    // On the fixed backing a keyexpr deeper than the chunk bound matches nothing; the matcher
-    // applies that bound itself, on both arms.
     IdRead::into_entries(*declared).any(|(_, candidate)| {
-        complete(candidate)
-            && match rule {
-                KeyRule::Equals => candidate.keyexpr() == keyexpr,
-                #[cfg(feature = "keyexpr-includes")]
-                KeyRule::Includes => {
-                    crate::keyexpr_match::keyexpr_includes(candidate.keyexpr(), keyexpr)
-                }
-                // The inclusion is asked only by a querier's criterion or a caller that names it,
-                // so this arm answers a build that can ask nothing of it.
-                #[cfg(not(feature = "keyexpr-includes"))]
-                KeyRule::Includes => false,
-                KeyRule::Meets => {
-                    crate::keyexpr_match::keyexpr_intersects(candidate.keyexpr(), keyexpr)
-                }
-            }
+        // `&`, not `&&`: the requirement is the same for every row, and a short circuit on it
+        // is a loop-invariant branch too.
+        #[cfg(feature = "keyexpr-includes")]
+        if complete_required & !candidate.complete() {
+            return false;
+        }
+        relation(candidate.keyexpr(), keyexpr)
     })
+}
+
+/// Whether a declared row's key is the entity's own: [`KeyRule::Equals`], as [`reach_of`] calls
+/// it.
+#[cfg(feature = "storage-profile")]
+fn same_key(candidate: &str, keyexpr: &str) -> bool {
+    candidate == keyexpr
 }
 
 /// Whether the rows reach the entity `criterion` describes: a publisher by [`reach_of`]'s first
