@@ -80,6 +80,9 @@ Inputs, each read by the plan from the session's limits:
 | 80 | link receive flags + buffers + heads | min(RX_POOL_BUFFERS, links) x stride(batch) | 4 x 65,536 | 262,212 | yes (`cell_spans`) |
 | 262,304 | link transmit flags + slots | min(TX_POOL_SLOTS, links) x batch | 4 x 65,535 | 262,144 | yes (`cell_spans`) |
 | 524,464 | link places + **link reserve slots** | links x batch (`arena.rs:2222`) | 1,100 x 65,535 | **72,089,600** | **yes (`cell_spans`)** |
+
+Since LK2-U (`docs/design/link-tx-ring.md`) the transmit flags and slots row is gone with its limit
+`TX_POOL_SLOTS`, and the places row is each link's transmit ring of one batch (links x batch).
 | 72,614,080 | peer tables | faces x set_peer_bytes | 1,000 x 272 | 272,000 | yes |
 | 72,886,080 | peer alias pool | `pool_rows` (`arena.rs:3194`) | 1 x 512,048 | 512,048 | yes |
 | 73,398,128 | peer declaration pools | `pool_rows`, `SESSION_MAX_REMOTE_DECLS` = 16,016 (`caps_generated.rs:152`) | 1 x 2,688,240 | 2,688,240 | yes |

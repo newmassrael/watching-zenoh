@@ -282,6 +282,11 @@ pub struct ZephyrTcpDial;
 impl StreamDial for ZephyrTcpDial {
     type Stream = ZephyrTcpSocket;
 
+    // The port a node accepts on is the listener the deploy makes, not one this dial opens.
+    wz_runtime_coop::with_heap_link_seams! {
+        type Listener = wz_runtime_coop::stream_link::NoListen<ZephyrTcpSocket>;
+    }
+
     // As the datagram socket's: Zephyr refuses an IPv6 socket on an image without it.
     const IPV6: bool = cfg!(wz_net_ipv6);
 

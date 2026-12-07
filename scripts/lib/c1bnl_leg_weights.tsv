@@ -238,6 +238,7 @@ wz-runtime-coop:raweth_group:::b89b5f57 0  # wz-runtime-coop --features <3> rawe
 wz-runtime-coop:static_tests:::03fce7ab 0  # wz-runtime-coop --features <5> static_tests::
 wz-runtime-coop:stream_link:::54c9dd95 12  # wz-runtime-coop --features <29> stream_link::
 wz-runtime-coop:stream_link:::af7a8897 0  # wz-runtime-coop --features <29> stream_link::
+wz-runtime-coop:stream_link::tests::paced_window:::193715cc 0  # wz-runtime-coop --features <3> stream_link::tests::paced_window::
 wz-runtime-coop:ws_link::slot:::f957ffbd 0  # wz-runtime-coop --features <5> ws_link::slot::
 wz-runtime-core:*:c47c106c 0  # wz-runtime-core --features <1> <whole crate>
 wz-runtime-posix:*:3861fcfd 0  # wz-runtime-posix --features <1> <whole crate>
@@ -320,6 +321,7 @@ wz-session-core:session_actions::bundle_tests::lent_handshake:::41cdb491 1  # wz
 wz-session-core:session_actions::bundle_tests::lent_handshake:::fbc3915e 0  # wz-session-core --features <31> session_actions::bundle_tests::lent_handshake::
 wz-session-core:session_actions::bundle_tests::link_stamps::a_build_without_the_declaration_watch_wakes_for_the_lease_alone:c2f259c3 0  # wz-session-core --features <24> session_actions::bundle_tests::link_stamps::a_build_without_the_declaration_watch_wakes_for_the_lease_alone
 wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_to_a_link_that_writes_inline_marks_its_line:c2f259c3 0  # wz-session-core --features <24> session_actions::bundle_tests::link_stamps::every_frame_handed_to_a_link_that_writes_inline_marks_its_line
+wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 0  # wz-session-core --features <4> session_actions::bundle_tests::paced_window::
 wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 0  # wz-session-core --features <3> session_actions::bundle_tests::reply_egress_gate::
 wz-session-core:session_actions::bundle_tests::the_reply_hold_is_raised_only_with_its_switch:08f80a50 0  # wz-session-core --features <25> session_actions::bundle_tests::the_reply_hold_is_raised_only_with_its_switch
 wz-session-core:session_actions::bundle_tests::unicast_transport:::4bdc3dfd 0  # wz-session-core --features <5> session_actions::bundle_tests::unicast_transport::

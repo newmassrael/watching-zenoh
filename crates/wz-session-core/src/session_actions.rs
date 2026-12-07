@@ -6198,8 +6198,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Hand this link the Close of `reason` as `message` says, its S flag derived
-    /// ([`Self::close_scope_is_session`]). A lend-only build encodes its two bytes on the stack:
-    /// the link keeps them apart as its last write, and no slot is asked for them.
+    /// ([`Self::close_scope_is_session`]). A lend-only build encodes its two bytes on the stack,
+    /// and the link copies them in behind what it holds: the session lends nothing for them.
     #[cfg(feature = "codec-close")]
     // Out of line: the session machine's close and a link taken down at once both reach it, and
     // each inlined the encode and the hand-over whole.
@@ -10274,6 +10274,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline(never)]
     pub(crate) fn stamp_rx_activity(&self) {
         self.link.note_received_at(self.clock.now_monotonic_ms());
+        self.paced_heard();
     }
 
     /// The RX-activity stamp at `now_ms`, a reading of this session's clock its caller already
@@ -10283,6 +10284,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline]
     pub(crate) fn stamp_rx_activity_at(&self, now_ms: u64) {
         self.link.note_received_at(now_ms);
+        self.paced_heard();
+    }
+
+    /// The link received a transport message, which a sender pacing its window reads as a turn
+    /// of a conversation (`Self::pace_link_window`). Nothing in a build with no such window.
+    #[inline]
+    fn paced_heard(&self) {
+        #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+        self.tx.conduits.paced_heard();
     }
 
     /// R2678 (`session-close-ingress`) — ask this session to close.
@@ -10657,7 +10667,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn close_and_take_down(&self, reason: CloseReason) {
         self.stop_keepalives();
         // Every profile tells the peer, the lend-only one included: the Close is the link's last
-        // write, which asks for no slot. Upstream's close pushes a Close on every link of the
+        // write, which the session lends nothing for. Upstream's close pushes a Close on every link of the
         // transport (`io/zenoh-transport/src/unicast/universal/transport.rs:401-420`, `async fn
         // close(&self, reason: u8)`); a transport it takes down as unresponsive gets none
         // (`io/zenoh-transport/src/unicast/universal/tx.rs:106`), as its push could wait for a
@@ -11905,31 +11915,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// with no writer to pull what the session stages (`BoxedLinkDriver::set_idle_flush` answers
     /// `false`): every network message joins its conduit's open frame, and the sender writes what
     /// the window holds when the link was not written within
-    /// [`SENDER_QUIET_FLOOR_US`](crate::link::SENDER_QUIET_FLOOR_US) before it. Otherwise it
+    /// [`SENDER_QUIET_FLOOR_US`](crate::link::SENDER_QUIET_FLOOR_US) before it and the link
+    /// received something since, or the batching time limit has passed since. Otherwise it
     /// leaves it there and, where nothing was owed before, calls `wake`, for the thread it wakes to
-    /// write it by [`Self::flush_paced`] within the batching time limit. A lone message so leaves
-    /// at once and a burst in few frames, as upstream's pipeline batches what its producers stage
-    /// while its writer is busy (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// write it by [`Self::flush_paced`] within the batching time limit. A lone message and the
+    /// turn of a conversation so leave at once, and a burst or a one-way stream in few frames, as
+    /// upstream's pipeline batches what its producers stage while its writer is busy (`io/zenoh-transport/src/common/pipeline.rs` @
     /// `if let Ok(mut g) = self.current.try_lock() {`).
     ///
     /// The first wake given is kept for the session's life, as a sender reads it under no lock.
     /// [`Self::end_paced_window`] closes the window.
-    #[cfg(all(
-        feature = "transport-batching",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
     pub fn pace_link_window(&self, wake: alloc::sync::Arc<dyn Fn() + Send + Sync>) {
         self.tx.conduits.pace(wake);
     }
 
     /// Close the window [`Self::pace_link_window`] opened and write what it holds: each message
     /// is written as it is sent from then on. Nothing where the window is not paced.
-    #[cfg(all(
-        feature = "transport-batching",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
     pub fn end_paced_window(&self) {
         if self.tx.conduits.paced() {
             self.tx.conduits.end_pace(|| self.flush_open_batch());
@@ -11939,11 +11942,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Write what the senders of the paced window ([`Self::pace_link_window`]) left in it: the
     /// turn of the thread its wake woke. Whether anything was owed. A conduit a sender holds now
     /// is left as it is and owed again, which wakes the thread once more.
-    #[cfg(all(
-        feature = "transport-batching",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
     pub fn flush_paced(&self) -> bool {
         if !self.tx.conduits.paced_owed() {
             return false;
@@ -11976,12 +11975,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     ))]
     fn tell_staged(&self, held: bool) {
-        #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+        #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
         if self.tx.conduits.paced() {
             self.pace_staged(held);
             return;
         }
-        #[cfg(not(all(feature = "alloc", target_has_atomic = "ptr")))]
+        #[cfg(not(all(feature = "paced-window", target_has_atomic = "ptr")))]
         let _ = held;
         if let Some(link) = self.link.tx.hold() {
             link.tx_staged();
@@ -11989,12 +11988,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// The pace of a sender that left a frame in the window the session's senders write
-    /// ([`Self::pace_link_window`]): write what the window holds when the link is quiet, else
-    /// owe it to the thread the window's wake wakes. A conduit another sender holds is that
+    /// ([`Self::pace_link_window`]): write what the window holds when the link is quiet and heard
+    /// something since its last write, or quiet for the batching time limit, else owe it to the
+    /// thread the window's wake wakes. A conduit another sender holds is that
     /// sender's to come back to, so what it leaves is owed.
     #[cfg(all(
-        feature = "transport-batching",
-        feature = "alloc",
+        feature = "paced-window",
         target_has_atomic = "ptr",
         any(
             feature = "codec-push",
@@ -12011,7 +12010,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ))]
     fn pace_staged(&self, held: bool) {
         let now_us = self.clock.now_monotonic_us();
-        if !held && self.tx.conduits.paced_quiet(now_us) {
+        let limit_us = self.params.tx_queue.batching_time_limit_us;
+        if !held && self.tx.conduits.paced_may_write(now_us, limit_us) {
             self.tx.conduits.paced_written(now_us);
             if self.try_flush_open_batch() {
                 return;

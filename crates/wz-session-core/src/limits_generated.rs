@@ -906,30 +906,6 @@ const _: LimitDomain = RxPoolBuffers::DOMAIN;
 /// How `RX_POOL_BUFFERS` is held: in no byte when its domain is one value.
 pub type RxPoolBuffersHeld = Limited<RxPoolBuffers, { RxPoolBuffers::HELD }>;
 
-/// `TX_POOL_SLOTS`: How many spare outbound slots, each of the batch a session advertises,
-/// the links of a session share beyond the place each link holds of its own, when its
-/// engine lends their buffers from the session's memory at open: the pool is the links and
-/// the fewer of this and the links, as a spare slot no link can borrow is memory nothing
-/// uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TxPoolSlots;
-
-impl LimitSpec for TxPoolSlots {
-    type Value = usize;
-    const LIMIT: &'static str = "TX_POOL_SLOTS";
-    const DRIVEN: Option<Driven> = None;
-    const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = lent_capacity(caps::TX_POOL_SLOTS);
-    const DOMAIN: LimitDomain =
-        LimitDomain::of_parameter(1, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
-    const DEFAULT: usize = caps::TX_POOL_SLOTS;
-}
-
-const _: LimitDomain = TxPoolSlots::DOMAIN;
-
-/// How `TX_POOL_SLOTS` is held: in no byte when its domain is one value.
-pub type TxPoolSlotsHeld = Limited<TxPoolSlots, { TxPoolSlots::HELD }>;
-
 /// `REASSEMBLY_CHAINS`: How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of
 /// a session share to rejoin fragmented messages in when its engine lends them from the
 /// session's memory at open: one pool for the session, whatever its faces.
@@ -1912,7 +1888,6 @@ impl SessionLimits {
         limits.keep(&MaxFacesHeld::build_default());
         limits.keep(&MaxAcceptPendingHeld::build_default());
         limits.keep(&RxPoolBuffersHeld::build_default());
-        limits.keep(&TxPoolSlotsHeld::build_default());
         limits.keep(&ReassemblyChainsHeld::build_default());
         limits.keep(&SessionMaxPeerKeyexprAliasesHeld::build_default());
         limits.keep(&SessionMaxRemoteDeclsHeld::build_default());
@@ -2648,23 +2623,6 @@ impl SessionLimits {
     /// Selects `RX_POOL_BUFFERS`, when the build's domain holds `value`.
     pub fn select_rx_pool_buffers(&mut self, value: usize) -> Result<(), OutsideLimitDomain> {
         self.keep(&RxPoolBuffersHeld::select(value)?);
-        Ok(())
-    }
-
-    /// `TX_POOL_SLOTS` as this snapshot holds it.
-    pub const fn tx_pool_slots(&self) -> usize {
-        self.tx_pool_slots_held().get()
-    }
-
-    /// `TX_POOL_SLOTS` as the snapshot keeps it, for a machine that keeps the value beside
-    /// its own state: in no byte where the build allows one value.
-    pub const fn tx_pool_slots_held(&self) -> TxPoolSlotsHeld {
-        self.limit()
-    }
-
-    /// Selects `TX_POOL_SLOTS`, when the build's domain holds `value`.
-    pub fn select_tx_pool_slots(&mut self, value: usize) -> Result<(), OutsideLimitDomain> {
-        self.keep(&TxPoolSlotsHeld::select(value)?);
         Ok(())
     }
 
@@ -3546,14 +3504,8 @@ unsafe impl LimitField<SessionLimits> for RxPoolBuffers {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for TxPoolSlots {
-    const WORD: usize = word_after::<RxPoolBuffers, SessionLimits>();
-}
-
-// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
-// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
 unsafe impl LimitField<SessionLimits> for ReassemblyChains {
-    const WORD: usize = word_after::<TxPoolSlots, SessionLimits>();
+    const WORD: usize = word_after::<RxPoolBuffers, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -3749,7 +3701,7 @@ unsafe impl LimitField<SessionLimits> for PicoKeepalivesPerLease {
 }
 
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
-pub const SESSION_LIMIT_COUNT: usize = 72;
+pub const SESSION_LIMIT_COUNT: usize = 71;
 
 /// The id of every limit of [`SessionLimits`], in the order of [`SESSION_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -3793,7 +3745,6 @@ pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
     "MAX_FACES",
     "MAX_ACCEPT_PENDING",
     "RX_POOL_BUFFERS",
-    "TX_POOL_SLOTS",
     "REASSEMBLY_CHAINS",
     "SESSION_MAX_PEER_KEYEXPR_ALIASES",
     "SESSION_MAX_REMOTE_DECLS",
@@ -3870,7 +3821,6 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<MaxFaces>(),
     LimitEntry::of::<MaxAcceptPending>(),
     LimitEntry::of::<RxPoolBuffers>(),
-    LimitEntry::of::<TxPoolSlots>(),
     LimitEntry::of::<ReassemblyChains>(),
     LimitEntry::of::<SessionMaxPeerKeyexprAliases>(),
     LimitEntry::of::<SessionMaxRemoteDecls>(),

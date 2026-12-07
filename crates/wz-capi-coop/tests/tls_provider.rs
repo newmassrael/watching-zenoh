@@ -53,7 +53,7 @@ const WITHIN_2020: i64 = 1_600_000_000;
 
 type Provider = HostTls<host::TcpDial, host::Clock>;
 type Stream = <Provider as StreamDial>::Stream;
-type Listener = Box<dyn StreamListen<Stream = Stream>>;
+type Listener = <Provider as StreamDial>::Listener;
 
 /// Why a client's ping was carried no answer it can read: its dial was refused, or the stream it
 /// was handed refused the ping. Under TLS 1.3 a client's dial completes before the listener has

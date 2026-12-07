@@ -478,6 +478,17 @@
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa os-host" = ""
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa peer" = ""
 
+# A peer's expired lease on the cooperative engine with `lease-expiry-close` named: the session
+# tells the peer with a Close carrying the expiry, as zenoh-pico's lease task does, where the
+# library that names nothing (Layer C1cq) lets the link go with nothing on the wire, as zenoh
+# does; the library's build answers which (`lease_expiry_closes_exactly_where_the_library_names_it`).
+# MEASURED: 2 passed, 1.1 s.
+"wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468" = "wz-capi-c|hook|session::coop_engine::tests::lease_expiry|"
+"wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468 -default" = ""
+"wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468 lease-expiry-close" = ""
+"wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468 os-host" = ""
+"wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468 peer" = ""
+
 # One transport to a node on the cooperative engine under the session's `link-admission`: a peer
 # that dials two ports of one listener holds one transport over one link to it, the second link
 # refused in its handshake as zenoh-c's session refuses it (`tests::one_transport::`, 1).
@@ -735,6 +746,19 @@
 "wz-capi-coop:--test=tls_provider:9e6f03b1" = "wz-capi-coop|hook|--test=tls_provider|"
 "wz-capi-coop:--test=tls_provider:9e6f03b1 event-ring" = ""
 "wz-capi-coop:--test=tls_provider:9e6f03b1 tls-mbedtls" = ""
+
+# The engine's heap counts after the open in the C library's own form (`c-library-form`, the one
+# feature `wz-capi-pico`'s `os-host` and `os-zephyr` name for their sessions, so the form tested
+# is the shipped one), with the release profile's listening (`udp-listen`,
+# `listen-in-background`) and the program's transport (`app-transport`): a port listened on
+# again, over the host's stack or the program's, a face accepted and a link dialled again after
+# the open each take nothing of the heap (`tests::*_heap`). Layer C1nh's concern, read here on
+# the engine's own sessions.
+"wz-capi-coop:_heap:::977d9828" = "wz-capi-coop|hook|_heap::|"
+"wz-capi-coop:_heap:::977d9828 app-transport" = ""
+"wz-capi-coop:_heap:::977d9828 c-library-form" = ""
+"wz-capi-coop:_heap:::977d9828 listen-in-background" = ""
+"wz-capi-coop:_heap:::977d9828 udp-listen" = ""
 
 # The open plan with the runtime admin space carried (`admin-space`): the statement reaches the
 # open, and the space's key, graphs and session rows (`admin_space::tests`).
@@ -1545,8 +1569,11 @@
 
 # Two sessions over the host's `tls/` link (`tests::host_tls`, which `tls-rustls` builds,
 # `quic` taking it): the listener's read waits on its kept set between puts, and on the socket
-# of a handshake under way, not looking again each millisecond.
+# of a handshake under way, not looking again each millisecond. `link-expiry` joins: a dial
+# told to close at its peer's expiry ends its link when the listener's certificate does, which
+# waits out that certificate's five seconds, and a dial not told keeps its link.
 "wz-capi-coop:tests::host_tls:::b127c5cb" = "wz-capi-coop|hook|tests::host_tls::|"
+"wz-capi-coop:tests::host_tls:::b127c5cb link-expiry" = ""
 "wz-capi-coop:tests::host_tls:::b127c5cb listen" = ""
 "wz-capi-coop:tests::host_tls:::b127c5cb quic-datagram" = ""
 
@@ -3732,6 +3759,11 @@
 # `link-interfaces` joins: a link keeps the NICs its stack names where it was made, and a link
 # with no address the ones its family states, only with it, and so do the tests that read them
 # (`stream_link::tests`, `udp_link::tests`, `serial_link::links::tests`). NOT YET MEASURED.
+#
+# `link-expiry` joins: a secure stream told to close at its peer's expiry keeps the date and
+# says how long is left, and the session of the link over it counts that into its deadline and
+# ends the link there, only with it, and so do the tests of each (`tls_stream::tests`,
+# `link_body::tests`, `session_drive::wake_budget_tests`). NOT YET MEASURED.
 "wz-runtime-coop:*:d530eef8" = "wz-runtime-coop|hook||"
 "wz-runtime-coop:*:d530eef8 accept-cookie" = ""
 "wz-runtime-coop:*:d530eef8 alloc" = ""
@@ -3745,6 +3777,7 @@
 "wz-runtime-coop:*:d530eef8 keyexpr-includes" = ""
 "wz-runtime-coop:*:d530eef8 keyexpr-wildcard-double" = ""
 "wz-runtime-coop:*:d530eef8 keyexpr-wildcard-single" = ""
+"wz-runtime-coop:*:d530eef8 link-expiry" = ""
 "wz-runtime-coop:*:d530eef8 link-interfaces" = ""
 "wz-runtime-coop:*:d530eef8 listen" = ""
 "wz-runtime-coop:*:d530eef8 posted-reads" = ""
@@ -4096,6 +4129,14 @@
 "wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1" = "wz-runtime-coop|hook|stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer|"
 "wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1 alloc" = ""
 "wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1 stream-socket-buffers" = ""
+
+# The window a session's own senders write for a link with no writer (`paced-window`): a burst
+# leaves in two writes, a one-way stream's put at the quiet floor is held to the batching time
+# limit, and the window's end writes what it holds.
+"wz-runtime-coop:stream_link::tests::paced_window:::193715cc" = "wz-runtime-coop|hook|stream_link::tests::paced_window::|"
+"wz-runtime-coop:stream_link::tests::paced_window:::193715cc held-sessions" = ""
+"wz-runtime-coop:stream_link::tests::paced_window:::193715cc paced-window" = ""
+"wz-runtime-coop:stream_link::tests::paced_window:::193715cc switchboard" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd" = "wz-runtime-coop|hook|sync::face_place_tests::|"
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd alloc" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd session-unicast" = ""
@@ -5260,6 +5301,8 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-scout-rx-verdicts" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-scout-wildcard-ask" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-scouting-ext-read-past" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-tls-empty-roots-refused" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-tls-material-at-link" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-tx-fragment-credit" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-tx-held-wait" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 policy-selection" = ""
@@ -5705,6 +5748,14 @@
 "wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_to_a_link_that_writes_inline_marks_its_line:c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_to_a_link_that_writes_inline_marks_its_line:c2f259c3 tx-lend-only" = ""
 
+# The window a session's own senders write (`paced-window`): past the quiet floor a sender
+# writes it for a turn of a conversation, or once the batching time limit has passed.
+"wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7" = "wz-session-core|hook|session_actions::bundle_tests::paced_window::|"
+"wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 codec-open-body" = ""
+"wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 paced-window" = ""
+
 # `reply-egress-gate`, the egress admission of the replies a session sends: a Response the
 # installed gate denies never reaches the link, one it admits is written, and with the gate
 # taken away it is written unasked. `codec-response` is the reply's codec, `session-unicast`
@@ -5927,6 +5978,15 @@
 # carries none (`sink::tests::`).
 "wz-session-core:sink::tests:::22f5aa7d" = "wz-session-core|hook|sink::tests::|"
 "wz-session-core:sink::tests:::22f5aa7d sample-verdict" = ""
+
+# A build that refuses the growable policy's tables (`heap-tables-refused`, which the C library on
+# the cooperative engine names): where a column's rows lie is one place, with no chunk flag, and
+# the constant a crate of that policy's tables refuses the selector by reads it. With the default
+# `alloc`, so the policy exists and its chunked column is what the selector takes out; on the
+# fixed backing (`bounded-heapless`), so no table of the build's own policy is of the refused one.
+"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2" = "wz-session-core|hook|slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns|"
+"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2 bounded-heapless" = ""
+"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2 heap-tables-refused" = ""
 
 # The one record view of the receive: the record fan that hands a lent record to the planes its
 # kind names (`slot_observer::tests::the_record_fan_*`), and a Declare read as its view, its two
@@ -6693,7 +6753,8 @@
 # (`coop_engine::links`): two sessions meet over each, and material that cannot make a channel
 # refuses the open. Its own leg, so the module's wide legs do not build rustls and quinn. Built
 # with `unstable`, so the engine's type the doors of that feature name is checked against these
-# links too. MEASURED: 20 passed, two of them the refusals of `links::family_tests`.
+# links too. MEASURED: 18 passed, two of them the refusals of `links::family_tests`; the
+# secure listener's tests went with its material to `wz-capi-coop`'s `secure_material`.
 "zenoh:api::session::coop_engine::links:::17453042" = "zenoh|hook|api::session::coop_engine::links::|"
 "zenoh:api::session::coop_engine::links:::17453042 -default" = ""
 "zenoh:api::session::coop_engine::links:::17453042 engine-coop" = ""

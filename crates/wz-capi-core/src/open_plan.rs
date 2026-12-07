@@ -46,6 +46,17 @@ impl EngineBuild for TokioEngine {
         auth_pubkey: cfg!(feature = "auth_pubkey"),
         interceptors: cfg!(feature = "interceptors"),
         shared_memory: cfg!(feature = "transport-shm"),
+        // The runtime lays a link kind's keys under its locators where its session's config is
+        // given them (`LinkDefaults`), and the arguments of an open give it none.
+        link_expiry: false,
+        unixpipe_mode: false,
+        // Stated as this engine was read before they were named, and not checked against its
+        // open: no plan check runs for this engine, which is leaving
+        // (docs/design/tokio-engine-exit.md).
+        interest_timeout: true,
+        link_weights: true,
+        peer_linkstate: true,
+        plugin_host: true,
         // The open lays the plan's buffers of each stream kind under every endpoint of the kind it
         // dials and binds (`OpenStance::link_defaults`).
         link_socket_buffers: true,

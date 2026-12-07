@@ -49,6 +49,13 @@ The merged tree's own scripts/lib/wz_config.py --write writes every generated fi
 declaration, and the merge of the path is the file it wrote there. A path the merged declaration
 no longer generates is refused: neither side's copy is the merge.
 
+A generated Rust file is then what rustfmt makes of those bytes, with the edition the merged
+tree's `scripts/lib/rust-fmt-scope.sh` resolves for it: the stage every commit of a regenerated
+file passes (the pre-commit hook grades the staged bytes with that edition and refuses any it would
+format). A generator whose layout drifts from rustfmt's on one line would otherwise give a merge no
+commit can carry, and a regeneration that does carry it would differ from the merge. A Rust file in
+no package of a workspace is not graded there, so it is not formatted here either.
+
 ## Where the merged tree comes from
 
 git runs a merge driver on the three copies of one path while the merge is still in memory, so the
@@ -151,6 +158,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 LOCK = "Cargo.lock"
 #: The generator whose files this merge derives, from the root of a tree.
 WZ_CONFIG = "scripts/lib/wz_config.py"
+#: Which Rust sources the commit hook formats and with which edition, from the root of a tree.
+FMT_SCOPE = "scripts/lib/rust-fmt-scope.sh"
 #: The name .gitattributes gives the driver.
 DRIVER = "wz-derived"
 #: The landing queue's declaration of the driver: `[land.merge.<BX_MERGE>]` of bx.toml.
@@ -471,6 +480,8 @@ def merge_path(path: str, base: str, ours: str, theirs: str, host) -> Outcome:
             return Outcome(None, note=f"{path}: git's text merge, not generated: {why}")
         with host.materialize(tree) as root:
             text = host.resolve(root, path, start) if is_lock else host.generate(root, path)
+            if not is_lock and path.endswith(".rs"):
+                text = host.rustfmt(root, tree, path, text)
     except Refused as err:
         return Outcome(None, refused=str(err))
     return Outcome(text)
@@ -485,6 +496,9 @@ class GitHost:
         materialize(tree)                   a context: the tree written out, its root
         resolve(root, path, start) -> str   the lock cargo writes in the merged workspace
         generate(root, path) -> str         the file the merged tree's wz_config.py writes
+        rustfmt(root, tree, path, text) -> str
+                                            a generated Rust file's bytes as the commit hook
+                                            would carry them
         text_merge(base, ours, theirs, label) -> int
                                             git's text merge into ours, its markers
                                             `marker_size` characters long, and its status
@@ -621,6 +635,34 @@ class GitHost:
         if not target.is_file():
             raise Refused(f"the merged declaration generates no {path}, so neither side's copy is the merge")
         return target.read_bytes().decode("utf-8")
+
+    def rustfmt(self, root: pathlib.Path, tree: str, path: str, text: str) -> str:
+        scope = root / FMT_SCOPE
+        if not scope.is_file():
+            raise Refused(f"the merged tree has no {FMT_SCOPE}, so the edition {path} is formatted with is unknown")
+        # The hook's own reading of the tree: the package and workspace of the path, then its
+        # edition, or `-` where the hook grades no file of that place.
+        script = ('. "$1" && wz_fmt_scope_load "$2:" derived_merge || exit 1; '
+                  'place="$(wz_fmt_place "$3")"; [ -n "$place" ] || { printf -; exit 0; }; '
+                  'tab="$(printf \'\\t\')"; pkg="${place%%"$tab"*}"; ws="${place#*"$tab"}"; '
+                  'wz_fmt_edition "$2:" "$pkg" "$ws"')
+        run = subprocess.run(["bash", "-c", script, "derived_merge", str(scope), tree, path], cwd=self.top,
+                             env=self.env, capture_output=True, text=True, check=False)
+        if run.returncode != 0:
+            said = [line for line in run.stderr.splitlines() if line.strip()]
+            raise Refused(f"no edition resolves for {path} in the merged tree: {said[-1] if said else 'no word'}")
+        edition = run.stdout.strip()
+        if edition == "-":
+            return text
+        try:
+            done = subprocess.run(["rustfmt", "--edition", edition], input=text, cwd=root,
+                                  env=self._foreign_env(), capture_output=True, text=True, check=False)
+        except FileNotFoundError:
+            raise Refused(f"rustfmt is not on PATH, so {path} cannot be given as a commit of it carries it") from None
+        if done.returncode != 0:
+            said = [line for line in done.stderr.splitlines() if line.strip()]
+            raise Refused(f"rustfmt refused the merged tree's {path}: {said[-1] if said else 'no word'}")
+        return done.stdout
 
     def text_merge(self, base: pathlib.Path, ours: pathlib.Path, theirs: pathlib.Path, label: str) -> int:
         run = subprocess.run(["git", "merge-file", "-q", f"--marker-size={self.marker_size}",
@@ -782,9 +824,10 @@ class _Host:
     """A host of fixtures for merge_path: what it was asked, and the answers it was given."""
 
     def __init__(self, *, nested: bool = False, theirs: str | None = "c0ffee", unmerged: tuple = (),
-                 resolved: str | Exception = "", generated: str | Exception = "") -> None:
+                 resolved: str | Exception = "", generated: str | Exception = "",
+                 formatted: str | Exception | None = None) -> None:
         self._nested, self._theirs, self._unmerged = nested, theirs, list(unmerged)
-        self._resolved, self._generated = resolved, generated
+        self._resolved, self._generated, self._formatted = resolved, generated, formatted
         self.asked: list[tuple] = []
 
     def nested(self) -> bool:
@@ -813,6 +856,55 @@ class _Host:
         if isinstance(self._generated, Exception):
             raise self._generated
         return self._generated
+
+    def rustfmt(self, root: pathlib.Path, tree: str, path: str, text: str) -> str:
+        self.asked.append(("rustfmt", path, text))
+        if isinstance(self._formatted, Exception):
+            raise self._formatted
+        return text if self._formatted is None else self._formatted
+
+
+def _rustfmt_case(expect) -> bool:
+    """The driver's Rust file held to what a commit of the regenerated file carries, with the real
+    rustfmt and the real scope of the hook, on a workspace of one package whose edition is the
+    workspace's. False where rustfmt is not on PATH, so the case did not run."""
+    if shutil.which("rustfmt") is None:
+        return False
+    with tempfile.TemporaryDirectory(prefix="wz-derived-fmt-") as held:
+        top = pathlib.Path(held)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update({"GIT_DIR": str(top / ".git"), "GIT_WORK_TREE": str(top)})
+        files = {
+            "Cargo.toml": '[workspace]\nmembers = ["a"]\n\n[workspace.package]\nedition = "2021"\n',
+            "a/Cargo.toml": '[package]\nname = "a"\nversion = "0.1.0"\nedition.workspace = true\n',
+            "a/src/lib.rs": "",
+            FMT_SCOPE: (ROOT / FMT_SCOPE).read_text(encoding="utf-8"),
+        }
+        for name, text in files.items():
+            (top / name).parent.mkdir(parents=True, exist_ok=True)
+            (top / name).write_text(text, encoding="utf-8")
+        for args in (["init", "-q"], ["add", "-A"]):
+            subprocess.run(["git", *args], cwd=top, env=env, check=True, capture_output=True)
+        tree = subprocess.run(["git", "write-tree"], cwd=top, env=env, check=True, capture_output=True,
+                              text=True).stdout.strip()
+        host = GitHost.__new__(GitHost)
+        host.env, host.top, host.marker_size, host.missing = env, top, MARKER_SIZE, []
+        field = "querier_matching_includes: Bound::inside(QuerierMatchingIncludes::of_original(original)),"
+        wide = f"impl P {{\n    fn f() -> P {{\n        P {{\n            {field}\n        }}\n    }}\n}}\n"
+        laid = host.rustfmt(top, tree, "a/src/lib.rs", wide)
+        graded = subprocess.run(["rustfmt", "--check", "--edition", "2021"], input=laid, cwd=top,
+                                capture_output=True, text=True, check=False)
+        # Red if the driver gives a generated Rust file bytes the commit hook would format.
+        expect("a generated Rust line wider than rustfmt keeps is merged as a commit carries it",
+               laid != wide and graded.returncode == 0 and not graded.stdout, (laid, graded.stdout))
+        # Red if the driver changes what a regeneration already gives in rustfmt's layout: the
+        # driver's file is the regeneration's then.
+        expect("a generated Rust file in rustfmt's layout is merged as its regeneration writes it",
+               host.rustfmt(top, tree, "a/src/lib.rs", laid) == laid)
+        # Red if a file of no package is formatted, which the hook does not grade.
+        expect("a Rust file of no package is merged as generated",
+               host.rustfmt(top, tree, "loose.rs", wide) == wide)
+    return True
 
 
 def selftest() -> int:
@@ -1000,6 +1092,20 @@ def selftest() -> int:
     gone = Refused("the merged declaration generates no deploy/x, so neither side's copy is the merge")
     out = merge_path("deploy/x", "b", "o", "t", _Host(generated=gone))
     expect("a file the merged declaration no longer generates is refused", out.refused == str(gone), out)
+    rs = "crates/x/src/policy_generated.rs"
+    host = _Host(generated="as generated", formatted="as rustfmt lays it out")
+    out = merge_path(rs, "b", "o", "t", host)
+    # Red if a generated Rust file is merged as the generator wrote it, not as a commit carries it.
+    expect("a generated Rust file is the generated bytes as rustfmt lays them out",
+           out == Outcome("as rustfmt lays it out") and host.asked[-1] == ("rustfmt", rs, "as generated"),
+           (out, host.asked))
+    host = _Host(generated="kconfig")
+    merge_path("deploy/Kconfig.limits", "b", "o", "t", host)
+    expect("a generated file that is not Rust is not formatted", all(a[0] != "rustfmt" for a in host.asked),
+           host.asked)
+    no_fmt = Refused(f"rustfmt is not on PATH, so {rs} cannot be given as a commit of it carries it")
+    out = merge_path(rs, "b", "o", "t", _Host(generated="g", formatted=no_fmt))
+    expect("a generated Rust file rustfmt cannot lay out is refused", out.refused == str(no_fmt), out)
 
     # cargo's words, as an offline resolution gives them.
     missing = ("error: no matching package named `zzz` found\nlocation searched: crates.io index\n"
@@ -1066,6 +1172,8 @@ def selftest() -> int:
             got = sorted({len(run) for run in re.findall(r"^(<+|>+) ", a.read_text(encoding="utf-8"), re.M)})
             expect(f"git's text merge leaves markers of the {size} characters asked for",
                    status == 1 and got == [size], (status, got))
+    if not _rustfmt_case(expect):
+        print("derived_merge selftest: rustfmt is not on PATH: the cases of the real rustfmt did not run")
     print("derived_merge selftest: replay: " + ", ".join(f"{replayed.counts[v]} {v}" for v in VERDICTS))
     print(f"derived_merge selftest: {cases} cases pass")
     return 0

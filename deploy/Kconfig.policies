@@ -1552,6 +1552,48 @@ config WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_AGGREGATE_FILTER_MATCH
+	prompt "aggregate-filter-match"
+	default WZ_POLICY_AGGREGATE_FILTER_MATCH_EQUALS
+	help
+	  Which of its peers' declarations open a write filter that asked them for an
+	  aggregated answer, as the publisher and the querier of a zenoh-pico client ask.
+	  `intersects`: every declaration whose key meets the filter's, as a filter that
+	  asks no aggregated answer counts them, so a peer that declares a wider key and
+	  answers no Interest opens it; an answer a router aggregated for another filter
+	  of the session whose key meets this one's opens it too. `equals`, as
+	  zenoh-pico: only a declaration on the filter's own key, which is the key a
+	  router's aggregated answer names. A filter that asks no aggregated answer is
+	  counted the same under either value.
+	  Upstream: zenoh asks its peers for no aggregated answer: a publisher's and a
+	  querier's Interest are never aggregate (`zenoh/src/api/session.rs` @
+	  `options: InterestOptions::KEYEXPRS + InterestOptions::SUBSCRIBERS,`), so a
+	  declaration counts for an entity wherever its key meets the entity's.
+
+config WZ_POLICY_AGGREGATE_FILTER_MATCH_INTERSECTS
+	bool "intersects"
+
+config WZ_POLICY_AGGREGATE_FILTER_MATCH_EQUALS
+	bool "equals"
+
+endchoice
+
+config WZ_POLICY_AGGREGATE_FILTER_MATCH_ALLOWS_INTERSECTS
+	bool "aggregate-filter-match allows intersects" if !WZ_POLICY_AGGREGATE_FILTER_MATCH_INTERSECTS
+	default y
+	help
+	  Whether `intersects` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_AGGREGATE_FILTER_MATCH_ALLOWS_EQUALS
+	bool "aggregate-filter-match allows equals" if !WZ_POLICY_AGGREGATE_FILTER_MATCH_EQUALS
+	default y
+	help
+	  Whether `equals` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_MULTICAST_DECLARATIONS
 	bool "multicast-declarations"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
@@ -2487,7 +2529,8 @@ config WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_ON
 
 config WZ_POLICY_TLS_MATERIAL_AT_LINK
 	bool "tls-material-at-link"
-	default n
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_TLS_MATERIAL_AT_LINK
 	help
 	  When the certificate files of the tls/ and quic/ links are read. Off, the open
 	  reads every file the config names, and a file it cannot read fails the open,
@@ -2495,7 +2538,8 @@ config WZ_POLICY_TLS_MATERIAL_AT_LINK
 	  is made: a listener's files fail the open where the listener is required to be
 	  added, in zenoh's words, and a dial's files fail that dial alone, so a peer
 	  whose roots cannot be read opens and its tls/ dials are refused. A file that is
-	  read and holds what no channel can be made of fails the open either way.
+	  read and holds what no channel can be made of fails the open either way. A
+	  build without the tls-material-at-link capability has only off.
 	  Upstream: zenoh reads a TLS link's files as it makes the link: a listener's as
 	  it is added, failing the open where the listener must be added
 	  (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
@@ -2514,6 +2558,7 @@ config WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_OFF
 config WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON
 	bool "tls-material-at-link allows on" if !WZ_POLICY_TLS_MATERIAL_AT_LINK
 	default y
+	depends on WZ_CAP_TLS_MATERIAL_AT_LINK
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -2521,14 +2566,16 @@ config WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON
 
 config WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED
 	bool "tls-empty-roots-refused"
-	default y
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
 	help
 	  Whether a dial refuses roots that hold no certificate: a root_ca_certificate
 	  file, or its base64 form, with no PEM certificate in it. Off, as zenoh, such a
 	  dial verifies the server against the public authorities alone, as one whose
 	  config names no roots does. On, as zenoh-pico, each such dial is refused: roots
 	  named and none got are taken for a mistake. A listener under mutual TLS refuses
-	  such roots either way, as it has nothing to verify a client by.
+	  such roots either way, as it has nothing to verify a client by. A build
+	  without the tls-empty-roots-refused capability has only off.
 	  Upstream: zenoh's dial verifies a server against the public authorities and
 	  the certificates its roots hold, so roots that hold none leave it the public
 	  authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @
@@ -2545,6 +2592,7 @@ config WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_OFF
 config WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON
 	bool "tls-empty-roots-refused allows on" if !WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED
 	default y
+	depends on WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,

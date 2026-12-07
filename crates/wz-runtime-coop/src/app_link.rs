@@ -67,7 +67,6 @@
 //! the session's lock, so a thread that takes the session for a call (a get, a declaration) finds
 //! it held nearly always, and the read task, which takes it again at once, keeps it.
 
-use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::sync::Arc;
 use core::ffi::c_int;
@@ -1080,6 +1079,8 @@ pub struct AppStreamDial {
 
 impl StreamDial for AppStreamDial {
     type Stream = AppStreamSocket;
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    type Listener = AppStreamListener;
 
     fn dial(&self, to: SocketAddr) -> Result<AppStreamSocket, LinkOpenError> {
         let text = Locator::tcp(to).text();
@@ -1097,10 +1098,7 @@ impl StreamDial for AppStreamDial {
         })
     }
 
-    fn listen(
-        &self,
-        at: SocketAddr,
-    ) -> Result<Box<dyn StreamListen<Stream = AppStreamSocket>>, LinkOpenError> {
+    fn listen(&self, at: SocketAddr) -> Result<AppStreamListener, LinkOpenError> {
         let text = Locator::tcp(at).text();
         let held = open_link(
             &self.transport,
@@ -1109,10 +1107,10 @@ impl StreamDial for AppStreamDial {
             handed_text(AppLinkKind::StreamListen, &text)?,
             self.open_bound.as_ref(),
         )?;
-        Ok(Box::new(AppStreamListener {
+        Ok(AppStreamListener {
             port: Port::listening(held),
             at,
-        }))
+        })
     }
 }
 
@@ -1957,9 +1955,8 @@ where
     // A group the program joins over its transport, held as this engine's own type.
     type Group = AppGroupTransport;
 
-    // A port the program listens on, behind the listener's table: the program's transport is an
-    // edge it supplies at run time.
-    type Listener = Box<dyn LinkListener<AppPump<N>, N>>;
+    // A port the program listens on, held by value in the row the session keeps it in.
+    type Listener = AppListener<N, P>;
 
     type Waits = AppWaits;
 
@@ -2032,21 +2029,18 @@ where
         })))
     }
 
-    fn open_listener(
-        &self,
-        at: Locator,
-    ) -> Result<Box<dyn LinkListener<Self::Pump, N>>, LinkOpenError> {
+    fn open_listener(&self, at: Locator) -> Result<AppListener<N, P>, LinkOpenError> {
         let Some(ip) = at.as_ip() else {
             return Err(LinkOpenError::Unsupported);
         };
-        match ip.proto {
-            LinkProto::Tcp => Ok(Box::new(AppLinkListener {
+        let port = match ip.proto {
+            LinkProto::Tcp => AppPortListener::Stream(AppLinkListener {
                 listener: self.dial.port(ip.at)?,
                 lent: self.lent,
                 making: self.making,
                 cells: self.cells,
                 place: PhantomData::<fn() -> P>,
-            })),
+            }),
             LinkProto::Udp => {
                 let text = Locator::udp(ip.at).text();
                 let port = open_port(
@@ -2056,7 +2050,7 @@ where
                     handed_text(AppLinkKind::DatagramListen, &text)?,
                     self.open_bound.as_ref(),
                 )?;
-                Ok(Box::new(AppDatagramListener {
+                AppPortListener::Datagram(AppDatagramListener {
                     port,
                     at: ip.at,
                     datagram_rx: self.datagram_rx,
@@ -2064,10 +2058,11 @@ where
                     making: self.making,
                     cells: self.cells,
                     place: PhantomData::<fn() -> P>,
-                }))
+                })
             }
-            LinkProto::Tls => Err(LinkOpenError::Unsupported),
-        }
+            LinkProto::Tls => return Err(LinkOpenError::Unsupported),
+        };
+        Ok(AppListener(port))
     }
 
     /// The group the program joins for `endpoint`: a `udp/` listen locator naming an interface,
@@ -2262,11 +2257,78 @@ where
     }
 }
 
+/// A port [`AppLinks`] listens on, a `tcp/` or a `udp/` one as its locator named: one type for
+/// both, so the session holds it by value in the row it keeps the port in and a port listened on
+/// after the open takes nothing of the heap.
+pub struct AppListener<N: CountKind, P>(AppPortListener<N, P>);
+
+/// The variants of an [`AppListener`].
+enum AppPortListener<N: CountKind, P> {
+    /// A `tcp/` port, whose links are the streams the program accepts.
+    Stream(AppLinkListener<N, P>),
+    /// A `udp/` port, whose links are the sources the program tells apart.
+    Datagram(AppDatagramListener<N, P>),
+}
+
+/// Every call of an [`AppListener`], answered by the variant it is.
+macro_rules! on_app_port {
+    ($self:ident, $port:ident => $body:expr) => {
+        match &$self.0 {
+            AppPortListener::Stream($port) => $body,
+            AppPortListener::Datagram($port) => $body,
+        }
+    };
+}
+
+impl<N: CountKind, P: 'static> LinkListener<AppPump<N>, N> for AppListener<N, P>
+where
+    N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
+{
+    fn local(&self) -> Locator {
+        on_app_port!(self, port => port.local())
+    }
+
+    fn accept(&self) -> Result<Option<OpenedLink<AppPump<N>, N>>, LinkOpenError> {
+        on_app_port!(self, port => port.accept())
+    }
+
+    fn input_wait(&self) -> Option<WaitOn> {
+        on_app_port!(self, port => port.input_wait())
+    }
+
+    fn asked_when_ready(&self) -> bool {
+        on_app_port!(self, port => port.asked_when_ready())
+    }
+
+    fn accept_may_start_work(&self) -> bool {
+        on_app_port!(self, port => port.accept_may_start_work())
+    }
+
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        on_app_port!(self, port => port.waits_for_room())
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        on_app_port!(self, port => port.wake_on_progress(waker));
+    }
+
+    #[cfg(feature = "quic")]
+    fn step_due_ms(&self) -> Option<u64> {
+        on_app_port!(self, port => port.step_due_ms())
+    }
+
+    fn opening(&self) -> PortOpen {
+        on_app_port!(self, port => port.opening())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
 
     use super::*;
+    use alloc::boxed::Box;
     use alloc::vec::Vec;
 
     /// The program is handed a locator's own text, written in place, and one longer than the

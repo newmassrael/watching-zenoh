@@ -2667,6 +2667,14 @@ impl core::ops::DerefMut for InnerGuard<'_> {
     }
 }
 
+// The faces keep their tables on the growable policy, whose rows stay where they were put while a
+// key is lent by its address: a graph that unified the selector refusing that policy is refused
+// here by name, when the crate is checked, before any table of it is made.
+const _: () = assert!(
+    !wz_session_core::slot_map::HEAP_TABLES_REFUSED,
+    "the faces' tables are of the growable policy: `wz-session-core/heap-tables-refused` is off"
+);
+
 #[derive(Default)]
 struct Inner {
     /// What tells when each C subscription's callback, a liveliness one's too, has been let go of,

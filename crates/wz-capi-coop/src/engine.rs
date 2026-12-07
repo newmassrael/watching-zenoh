@@ -1092,6 +1092,9 @@ pub struct NodeClockAsk {
     /// `limits`' (upstream's 500 ms by default), which `UHLC_MAX_DELTA_MS` may move
     /// (`PlacedNodeHlc::for_node_configured_by`).
     pub max_delta_ms: Option<usize>,
+    /// Whether a Put whose timestamp the clock refuses as too far ahead is dropped rather than
+    /// stamped again (`timestamping/drop_future_timestamp`, upstream's `false` when unstated).
+    pub drop_future_timestamp: bool,
 }
 
 /// What [`CoopConfig::node_clock`] holds in a build without `node-clock`: the session has no node
@@ -1113,6 +1116,9 @@ pub struct NodeAsk {
     pub timestamping: wz_node_time::node_clock::TimestampingEnabled,
     /// The runtime limits the router's machines run under.
     pub runtime_limits: wz_session_core::limits::RuntimeLimits,
+    /// Whether the router drops a Put it relays whose timestamp its clock refuses as too far ahead,
+    /// rather than stamping it again (`timestamping/drop_future_timestamp`).
+    pub drop_future_timestamp: bool,
 }
 
 /// What [`CoopConfig::node`] holds in a build without `router`: the session routes between none
@@ -2206,18 +2212,6 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     let transport = plan.transport().counted()?;
     #[cfg(all(feature = "udp-listen", wz_on_use))]
     let ports = plan.transport().ports_sized();
-    // The count of the outbound slots the links share lies in the state, which outlives every
-    // link (`Core::_state`, after the transport and the tasks).
-    #[cfg(all(wz_on_use, feature = "listen"))]
-    let transport = TransportTables {
-        // SAFETY: the state's flags are zero, so free; nothing else reaches them; and the state
-        // stands until after the last link the source bounds is dropped.
-        links: unsafe {
-            plan.transport()
-                .bound_links(transport.links, OwnState::tx_slots(state.as_ptr()))
-        },
-        ..transport
-    };
     #[cfg(not(wz_on_use))]
     let StateTables {
         #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
@@ -2465,8 +2459,6 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
             NonNull::new_unchecked(addr_of_mut!((*engine_at).handed)),
             |table| table.write(handed),
         );
-        #[cfg(feature = "listen")]
-        addr_of_mut!((*transport).tx_pool_short).write(plan.tx_pool_short());
         addr_of_mut!((*session).keys).write(keys);
         #[cfg(not(any(wz_face_spans, wz_on_use)))]
         addr_of_mut!((*session).faces).write(faces);
@@ -2584,7 +2576,8 @@ fn node_clock_of(
         policy,
         ask.limits,
         ask.max_delta_ms,
-    );
+    )
+    .with_drop_future_timestamp(ask.drop_future_timestamp);
     match clock.clock_refused() {
         Some(refused) => Err(OpenError::ClockRefused(refused.clone())),
         None => Ok(clock),
@@ -2834,6 +2827,10 @@ pub struct CoopEngine<
     /// reads last read them, where reads run beside each other (`leader_seat`).
     #[cfg(wz_leaders)]
     returned: leader_seat::ReturnedRows,
+    /// The place of each face's claim, where a read that leads a pass holds the faces it claimed
+    /// until it gives them back (`direct::ClaimRoom`), reserved at the open.
+    #[cfg(wz_leaders)]
+    claim_room: direct::ClaimRoom<L, C, Abi>,
     /// Which owner of the pool owns each face, and in which run of read tasks (`owners`).
     #[cfg(wz_owners)]
     owners: owners::Owners,
@@ -9744,7 +9741,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
     /// so a filter addressed to one node reads that node's face alone (`Peers::declares_at`); in
     /// a build that sends no addressed write no face is any node's.
     fn peers(&self) -> Peers<'_> {
-        let peers = Peers::of(&self.session);
+        // A write filter that asked for an aggregated answer counts the peers' declarations as the
+        // session's policy says.
+        let peers =
+            Peers::of(&self.session).aggregating(self.engine.policy.aggregate_filter_match());
         // A matching status of a querier counts the peers' queryables as the session's policy
         // says, which a listener on a key and a status read by key ask (`Peers::including`).
         #[cfg(feature = "key-matching-listener")]
@@ -12980,6 +12980,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wz_runtime_coop::session_drive::LinkWait,
                 >()))
             })?;
+        // The place of each face's claim, reserved as the room of the waits is: a read that leads
+        // a pass holds what it claims there, and nothing of it in its frame.
+        #[cfg(wz_leaders)]
+        let claim_room = {
+            #[cfg(any(feature = "listen", feature = "group"))]
+            let rows = held.beside().face_rows.max(1);
+            #[cfg(not(any(feature = "listen", feature = "group")))]
+            let rows = 1;
+            direct::ClaimRoom::<L, C, Abi>::reserved(rows)
+                .ok_or_else(|| lend_exhausted(direct::ClaimRoom::<L, C, Abi>::bytes(rows)))?
+        };
         // The task and timer tables and the session's local set, made here once, in the arena or of
         // the allocator: no spawn and no sleep of the session takes memory after its open
         // (`open_links` seals them).
@@ -13283,8 +13294,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             groups: _,
                         transport:
                             TransportState {
-                                #[cfg(feature = "listen")]
-                                    tx_pool_short: _,
                                 links: _,
                                 endpoints: _,
                                 #[cfg(feature = "link-admission")]
@@ -13419,6 +13428,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             claim,
             core_at,
             room,
+            #[cfg(wz_leaders)]
+            claim_room,
             #[cfg(all(
                 not(any(feature = "listen", feature = "group")),
                 feature = "reassembly-router"
@@ -13451,6 +13462,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         claim: SharedClaim<Self>,
         core: NonNull<Core<L, C, Abi>>,
         room: WaitRoom,
+        #[cfg(wz_leaders)] claim_room: direct::ClaimRoom<L, C, Abi>,
         #[cfg(all(
             not(any(feature = "listen", feature = "group")),
             feature = "reassembly-router"
@@ -13639,6 +13651,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).reader_wake).write(reader_wake);
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).returned).write(leader_seat::ReturnedRows::new());
+            #[cfg(wz_leaders)]
+            addr_of_mut!((*at).claim_room).write(claim_room);
             #[cfg(wz_owners)]
             addr_of_mut!((*at).owners).write(owners::Owners::new());
             #[cfg(all(test, wz_owners))]
@@ -13764,6 +13778,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     reader_wake: _,
                 #[cfg(wz_leaders)]
                     returned: _,
+                #[cfg(wz_leaders)]
+                    claim_room: _,
                 #[cfg(wz_owners)]
                     owners: _,
                 #[cfg(all(test, wz_owners))]
@@ -14303,7 +14319,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many of the session's links owe their stack the rest of a frame it took only in part,
-    /// each keeping it in its own place where it has one. Compiled where its readers are (`tests::tx_pool`).
+    /// each keeping it in its own ring. Compiled where its readers are (`tests::tx_pool`).
     #[cfg(all(test, feature = "std", feature = "listen"))]
     pub(crate) fn links_owing(&self) -> usize {
         self.live().map_or(0, |core| {

@@ -32,6 +32,8 @@ use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::session_drive::LinkProto;
+#[cfg(feature = "link-expiry")]
+use crate::stream_link::{ms_until_unix, WallClock};
 use crate::stream_link::{DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket};
 use crate::ClockSource;
 
@@ -133,6 +135,16 @@ pub trait SealedChannel {
     /// The zid of the key the peer's certificate carries, once the handshake is done.
     fn peer_zid(&self) -> Result<Zid, Self::Error>;
 
+    /// The first instant, in seconds since the Unix epoch, at which a certificate of the chain the
+    /// peer presented is no longer valid (the least `notAfter` of the chain), once the handshake
+    /// is done: `None` for a peer that presented no chain, and a chain whose dates cannot be read
+    /// is the channel's failure, as upstream zenoh reads the expiry of a link
+    /// (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `fn get_cert_chain_expiration(`). The
+    /// provided form is a channel that reads no dates, whose streams close at none.
+    fn peer_chain_expiry(&self) -> Result<Option<u64>, Self::Error> {
+        Ok(None)
+    }
+
     /// The negotiated cipher suite, once the handshake is done.
     fn suite(&self) -> Option<&'static str>;
 }
@@ -229,6 +241,15 @@ pub struct TlsStream<S: StreamSocket + 'static, C: SealedChannel> {
     pinned: bool,
     /// How far a stream begun without waiting is in its opening; `Open` for one handed out whole.
     opening: Opening,
+    /// The wall clock the peer's expiry is read against, for a stream told to close at it
+    /// ([`TlsDial::closing_at_expiry`]); `None` for one that closes at no date.
+    #[cfg(feature = "link-expiry")]
+    expiry_clock: Option<WallClock>,
+    /// When the chain the peer presented expires, in seconds since the Unix epoch
+    /// ([`SealedChannel::peer_chain_expiry`]): read once the handshake is done, and only by a
+    /// stream told to close at it.
+    #[cfg(feature = "link-expiry")]
+    expires_at_unix: Option<u64>,
 }
 
 /// Where a [`TlsStream`] is in its opening.
@@ -253,7 +274,20 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
             peer_zid: None,
             pinned,
             opening,
+            #[cfg(feature = "link-expiry")]
+            expiry_clock: None,
+            #[cfg(feature = "link-expiry")]
+            expires_at_unix: None,
         }
+    }
+
+    /// The stream told to close when the chain its peer presents expires on `wall`; `None`
+    /// leaves it closing at no date. Told before the handshake ends, which is when the date is
+    /// read.
+    #[cfg(feature = "link-expiry")]
+    fn closing_at(mut self, wall: Option<WallClock>) -> Self {
+        self.expiry_clock = wall;
+        self
     }
 
     /// The channel `channel` over the connected `socket`, its handshake not begun: it runs one
@@ -395,6 +429,14 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
             // A chain peer was verified by its chain; the key is only named when it presented one.
             self.channel.peer_zid().ok()
         };
+        // Only a stream told to close at its peer's expiry reads the date, and one that cannot
+        // read it is refused, as upstream's accept skips a link whose expiry it cannot read
+        // (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `if tls_close_link_on_expiration {`).
+        // A peer that presented no chain (a client of a listener that asks for none) has no date.
+        #[cfg(feature = "link-expiry")]
+        if self.expiry_clock.is_some() {
+            self.expires_at_unix = self.channel.peer_chain_expiry()?;
+        }
         self.opening = Opening::Open;
         Ok(())
     }
@@ -533,6 +575,12 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
         // is whatever it states.
         self.peer_zid.filter(|_| self.pinned)
     }
+
+    #[cfg(feature = "link-expiry")]
+    fn expiry_left_ms(&self) -> Option<u64> {
+        let wall = self.expiry_clock?;
+        Some(ms_until_unix(self.expires_at_unix?, wall))
+    }
 }
 
 /// How long a dial waits for the peer during the handshake: `waits` waits of `wait_ms` each, for
@@ -646,6 +694,10 @@ pub struct TlsDial<D, P, A = AcceptBudget> {
     policy: P,
     budget: HandshakeBudget,
     accept: Option<A>,
+    /// The wall clock the streams of the dial, and of the listener it makes, read their peers'
+    /// expiry against ([`Self::closing_at_expiry`]); `None` for streams that close at no date.
+    #[cfg(feature = "link-expiry")]
+    expiry_clock: Option<WallClock>,
 }
 
 impl<D, P> TlsDial<D, P> {
@@ -656,6 +708,8 @@ impl<D, P> TlsDial<D, P> {
             policy,
             budget: HandshakeBudget::DEFAULT,
             accept: None,
+            #[cfg(feature = "link-expiry")]
+            expiry_clock: None,
         }
     }
 }
@@ -676,7 +730,21 @@ impl<D, P, A> TlsDial<D, P, A> {
             policy: self.policy,
             budget: self.budget,
             accept: Some(accept),
+            #[cfg(feature = "link-expiry")]
+            expiry_clock: self.expiry_clock,
         }
+    }
+
+    /// The dial whose streams, and those of the listener it makes, close when the certificate
+    /// chain their peer presented expires on `wall`
+    /// (`transport/link/tls/close_link_on_expiration`): each says how long is left
+    /// ([`StreamSocket::expiry_left_ms`]) to the session of the link over it, which ends the
+    /// link there. `None`, as a dial is made, keeps no date and reads no clock.
+    #[cfg(feature = "link-expiry")]
+    #[must_use]
+    pub const fn closing_at_expiry(mut self, wall: Option<WallClock>) -> Self {
+        self.expiry_clock = wall;
+        self
     }
 
     /// The policy the dial and the listener it makes open their sessions under.
@@ -704,6 +772,8 @@ impl<D, P: ChannelPolicy + Clone, A: AcceptTimer> TlsDial<D, P, A> {
             pending: RefCell::new(None),
             dropped: Cell::new(0),
             last_drop: Cell::new(None),
+            #[cfg(feature = "link-expiry")]
+            expiry_clock: self.expiry_clock,
         })
     }
 }
@@ -714,6 +784,10 @@ where
     D::Stream: 'static,
 {
     type Stream = TlsStream<D::Stream, P::Channel>;
+
+    // A secure listener over the listener of the dial it wraps, held by value as that one is.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    type Listener = CountedTlsListener<D::Listener, P, A>;
 
     // The channel connects over the dial it wraps, so it reaches the families that dial does.
     const IPV6: bool = D::IPV6;
@@ -731,12 +805,17 @@ where
             .policy
             .open(Role::Client, Some(DialName::of(to, peer)))
             .map_err(Refused::link_open)?;
-        let mut stream = TlsStream::over(
+        // The stream under the channel is a dial of the same endpoint, so the dial it wraps finds
+        // what that endpoint states of its own.
+        let stream = TlsStream::over(
             self.inner.dial_for(to, peer)?,
             channel,
             self.policy.pinned(),
             Opening::Handshaking,
         );
+        #[cfg(feature = "link-expiry")]
+        let stream = stream.closing_at(self.expiry_clock);
+        let mut stream = stream;
         let wait_us = u64::try_from(self.budget.wait_ms)
             .unwrap_or(0)
             .saturating_mul(1_000);
@@ -786,54 +865,48 @@ where
             .policy
             .open(Role::Client, Some(DialName::of(to, peer)))
             .map_err(Refused::link_open)?;
-        Ok(TlsStream::over(
+        let stream = TlsStream::over(
             self.inner.dial_started_for(to, peer)?,
             channel,
             self.policy.pinned(),
             Opening::Connecting,
-        ))
+        );
+        #[cfg(feature = "link-expiry")]
+        let stream = stream.closing_at(self.expiry_clock);
+        Ok(stream)
     }
 
     // The trait declares the method where the runtime has its heap link layer, and this module's
     // own form of it is the typed `listen_counted`.
     crate::with_heap_link_seams! {
-        fn listen(
-            &self,
-            at: SocketAddr,
-        ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
-            Ok(alloc::boxed::Box::new(self.listen_counted(at)?))
+        fn listen(&self, at: SocketAddr) -> Result<Self::Listener, LinkOpenError> {
+            self.listen_counted(at)
         }
 
         // The port the channel listens over is its dial's, sized by the endpoint as that dial
         // sizes one.
-        fn listen_for(
-            &self,
-            at: SocketAddr,
-            endpoint: &str,
-        ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
-            Ok(alloc::boxed::Box::new(self.listen_counted_for(at, endpoint)?))
+        fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<Self::Listener, LinkOpenError> {
+            self.listen_counted_for(at, endpoint)
         }
     }
 }
 
-/// The listener [`TlsDial::listen_counted`] hands out: a secure listener over the dial's own
-/// listener, kept boxed as the trait's `listen` keeps it, and typed so its counts can be read.
+/// The listener [`TlsDial::listen_counted`] hands out: a secure listener over the listener `L`
+/// of the dial it wraps, typed so its counts can be read.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub type CountedTlsListener<S, P, A> =
-    TlsListener<alloc::boxed::Box<dyn StreamListen<Stream = S>>, P, A>;
+pub type CountedTlsListener<L, P, A> = TlsListener<L, P, A>;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<D: StreamDial, P: ChannelPolicy + Clone + 'static, A: AcceptTimer + 'static> TlsDial<D, P, A>
 where
     D::Stream: 'static,
 {
-    /// [`StreamDial::listen`] with the listener left typed, so its [`TlsListener::dropped`] and
-    /// [`TlsListener::last_drop`] can be read by the program that holds it (the boxed form of
-    /// `listen` hides them).
+    /// [`StreamDial::listen`] of this dial, named apart for a program that reads the listener's
+    /// [`TlsListener::dropped`] and [`TlsListener::last_drop`].
     pub fn listen_counted(
         &self,
         at: SocketAddr,
-    ) -> Result<CountedTlsListener<D::Stream, P, A>, LinkOpenError> {
+    ) -> Result<CountedTlsListener<D::Listener, P, A>, LinkOpenError> {
         self.listen_counted_for(at, "")
     }
 
@@ -843,7 +916,7 @@ where
         &self,
         at: SocketAddr,
         endpoint: &str,
-    ) -> Result<CountedTlsListener<D::Stream, P, A>, LinkOpenError> {
+    ) -> Result<CountedTlsListener<D::Listener, P, A>, LinkOpenError> {
         // Checked before the port is bound, so a dial that cannot accept does not take the port.
         if self.accept.is_none() {
             return Err(LinkOpenError::Unsupported);
@@ -883,6 +956,9 @@ where
     pending: RefCell<Option<Pending<L::Stream, P::Channel>>>,
     dropped: Cell<u32>,
     last_drop: Cell<Option<PolicyError<P>>>,
+    /// The wall clock of the dial the listener was made by ([`TlsDial::closing_at_expiry`]).
+    #[cfg(feature = "link-expiry")]
+    expiry_clock: Option<WallClock>,
 }
 
 impl<L: StreamListen, P: ChannelPolicy, A> TlsListener<L, P, A>
@@ -970,13 +1046,16 @@ where
             };
             match self.policy.open(Role::Server, None) {
                 Ok(channel) => {
+                    let stream = TlsStream::over(
+                        socket,
+                        channel,
+                        self.policy.pinned(),
+                        Opening::Handshaking,
+                    );
+                    #[cfg(feature = "link-expiry")]
+                    let stream = stream.closing_at(self.expiry_clock);
                     *slot = Some(Pending {
-                        stream: TlsStream::over(
-                            socket,
-                            channel,
-                            self.policy.pinned(),
-                            Opening::Handshaking,
-                        ),
+                        stream,
                         since_ms: self.accept.now_ms(),
                         want: Want::Read,
                     });
@@ -1196,6 +1275,82 @@ mod tests {
         fn shutdown(&self) {}
     }
 
+    /// A policy that opens an [`Overlong`] channel for every session.
+    #[derive(Clone)]
+    struct Opens;
+
+    impl ChannelPolicy for Opens {
+        type Channel = Overlong;
+
+        fn open(
+            &self,
+            _role: Role,
+            _name: Option<DialName<'_>>,
+        ) -> Result<Overlong, Refused<Fault>> {
+            Ok(Overlong(0))
+        }
+
+        fn pinned(&self) -> bool {
+            false
+        }
+    }
+
+    /// A dial below the channel that keeps the row of the endpoint it was last asked to dial for,
+    /// and refuses every dial.
+    struct Below(Cell<Option<usize>>);
+
+    impl StreamDial for Below {
+        type Stream = OverlongBelow;
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        type Listener = crate::stream_link::NoListen<OverlongBelow>;
+
+        fn dial(&self, _to: SocketAddr) -> Result<OverlongBelow, LinkOpenError> {
+            Err(LinkOpenError::Exhausted)
+        }
+
+        fn dial_for(
+            &self,
+            to: SocketAddr,
+            peer: DialPeer<'_>,
+        ) -> Result<OverlongBelow, LinkOpenError> {
+            self.0.set(peer.row());
+            self.dial(to)
+        }
+
+        fn dial_started_for(
+            &self,
+            to: SocketAddr,
+            peer: DialPeer<'_>,
+        ) -> Result<OverlongBelow, LinkOpenError> {
+            self.0.set(peer.row());
+            self.dial(to)
+        }
+    }
+
+    /// The stream under a channel is dialled as an address of the endpoint the channel's dial is
+    /// of, waited for or begun, so the dial below finds what that endpoint states of its own; the
+    /// CONTROL is a dial of no endpoint. Turned red by the stream below dialled by its address
+    /// alone.
+    #[test]
+    fn the_stream_under_a_channel_is_dialled_for_its_endpoint() {
+        let to = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447);
+        let dial = TlsDial::new(Below(Cell::new(Some(9))), Opens);
+        assert_eq!(dial.dial(to).err(), Some(LinkOpenError::Exhausted));
+        assert_eq!(dial.inner.0.get(), None, "CONTROL: a dial of no endpoint");
+        assert_eq!(
+            dial.dial_for(to, DialPeer::in_row("tls/127.0.0.1:7447", 3))
+                .err(),
+            Some(LinkOpenError::Exhausted)
+        );
+        assert_eq!(dial.inner.0.get(), Some(3));
+        assert_eq!(
+            dial.dial_started_for(to, DialPeer::in_row("tls/127.0.0.1:7447", 5))
+                .err(),
+            Some(LinkOpenError::Exhausted)
+        );
+        assert_eq!(dial.inner.0.get(), Some(5));
+    }
+
     /// A length the channel or the stream below answers past the buffer it was handed is the
     /// stream's failure (`TlsStreamError::Overlong`), and no byte past the buffer is read: the
     /// sealed bytes a move writes out, and the bytes a read brings in. CONTROL: the same lengths
@@ -1218,5 +1373,272 @@ mod tests {
             Ok(true),
             "CONTROL: a whole buffer the stream below read"
         );
+    }
+
+    /// A wall clock that stands half a second past the tenth second of the epoch.
+    #[cfg(feature = "link-expiry")]
+    fn half_past_ten() -> Option<(u64, u32)> {
+        Some((10, 500_000_000))
+    }
+
+    /// [`half_past_ten`] as a dial is told of it.
+    #[cfg(feature = "link-expiry")]
+    const WALL: Option<WallClock> = Some(half_past_ten);
+
+    /// A channel whose handshake is done at its first step with nothing to send, which answers
+    /// its peer's chain expiring as `expiry` says and counts how often it was asked.
+    #[cfg(feature = "link-expiry")]
+    struct Dated {
+        expiry: Result<Option<u64>, Fault>,
+        asked: Cell<u32>,
+    }
+
+    #[cfg(feature = "link-expiry")]
+    impl SealedChannel for Dated {
+        type Error = Fault;
+        const PUMP_BYTES: usize = 64;
+
+        fn handshake(&self) -> Result<Step<()>, Fault> {
+            Ok(Step::Done(()))
+        }
+
+        fn seal(&self, _bytes: &[u8], _taken: &mut usize) -> Result<bool, Fault> {
+            Ok(false)
+        }
+
+        fn open(&self, _buf: &mut [u8]) -> Result<Step<usize>, Fault> {
+            Ok(Step::Wait(Want::Read))
+        }
+
+        fn holds_unread(&self) -> bool {
+            false
+        }
+
+        fn close_notify(&self) {}
+
+        fn peek_out(&self, _into: &mut [u8]) -> Result<usize, Fault> {
+            Ok(0)
+        }
+
+        fn consume_out(&self, _n: usize) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        fn in_room(&self) -> Result<usize, Fault> {
+            Ok(0)
+        }
+
+        fn push_in(&self, bytes: &[u8]) -> Result<usize, Fault> {
+            Ok(bytes.len())
+        }
+
+        fn end_in(&self) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        fn peer_zid(&self) -> Result<Zid, Fault> {
+            Err(Fault)
+        }
+
+        fn peer_chain_expiry(&self) -> Result<Option<u64>, Fault> {
+            self.asked.set(self.asked.get() + 1);
+            self.expiry
+        }
+
+        fn suite(&self) -> Option<&'static str> {
+            None
+        }
+    }
+
+    /// A connected stream below that takes every write and has nothing to read, and notes that
+    /// it was shut.
+    #[cfg(feature = "link-expiry")]
+    #[derive(Default)]
+    struct Quiet {
+        shut: Cell<bool>,
+    }
+
+    #[cfg(feature = "link-expiry")]
+    impl StreamSocket for Quiet {
+        type Error = Fault;
+
+        fn ends(&self) -> StreamEnds<'_> {
+            StreamEnds::Ip {
+                proto: LinkProto::Tcp,
+                local: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40_000),
+                peer: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447),
+            }
+        }
+
+        fn write(&self, bytes: &[u8]) -> Result<usize, Fault> {
+            Ok(bytes.len())
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, Fault> {
+            Ok(None)
+        }
+
+        fn shutdown(&self) {
+            self.shut.set(true);
+        }
+    }
+
+    /// A policy that opens a [`Dated`] channel of its expiry for every session.
+    #[cfg(feature = "link-expiry")]
+    #[derive(Clone)]
+    struct Dates(Result<Option<u64>, Fault>);
+
+    #[cfg(feature = "link-expiry")]
+    impl ChannelPolicy for Dates {
+        type Channel = Dated;
+
+        fn open(&self, _role: Role, _name: Option<DialName<'_>>) -> Result<Dated, Refused<Fault>> {
+            Ok(Dated {
+                expiry: self.0,
+                asked: Cell::new(0),
+            })
+        }
+
+        fn pinned(&self) -> bool {
+            false
+        }
+    }
+
+    /// A dial below the channel that meets a [`Quiet`] stream at every address.
+    #[cfg(feature = "link-expiry")]
+    struct Meets;
+
+    #[cfg(feature = "link-expiry")]
+    impl StreamDial for Meets {
+        type Stream = Quiet;
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        type Listener = crate::stream_link::NoListen<Quiet>;
+
+        fn dial(&self, _to: SocketAddr) -> Result<Quiet, LinkOpenError> {
+            Ok(Quiet::default())
+        }
+    }
+
+    /// A listener below the channel with a [`Quiet`] connection waiting at every accept.
+    #[cfg(feature = "link-expiry")]
+    struct Taking;
+
+    #[cfg(feature = "link-expiry")]
+    impl StreamListen for Taking {
+        type Stream = Quiet;
+
+        fn local(&self) -> SocketAddr {
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447)
+        }
+
+        fn accept(&self) -> Result<Option<Quiet>, LinkOpenError> {
+            Ok(Some(Quiet::default()))
+        }
+    }
+
+    /// A begun dial of a channel whose peer's chain expires as `expiry` says, told to close at
+    /// its peer's expiry on `wall`.
+    #[cfg(feature = "link-expiry")]
+    fn begun(
+        expiry: Result<Option<u64>, Fault>,
+        wall: Option<WallClock>,
+    ) -> TlsStream<Quiet, Dated> {
+        TlsDial::new(Meets, Dates(expiry))
+            .closing_at_expiry(wall)
+            .dial_started(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447))
+            .expect("the dial below meets a stream")
+    }
+
+    /// A stream told to close at its peer's expiry reads the chain's date once, when its
+    /// handshake is done, and answers what is left of it on the clock it was told: none before
+    /// the handshake, 0 at the instant itself and after, none for a peer that presented no
+    /// chain, and a chain whose date cannot be read refuses the stream, which is shut. CONTROL:
+    /// a stream not told asks its channel nothing, whatever the channel would answer, and
+    /// answers no date. Turned red by a `learn_peer` that reads the date untold or does not
+    /// read it told, by one that opens a stream whose date it could not read, and by an
+    /// `expiry_left_ms` left at the provided `None`.
+    #[cfg(feature = "link-expiry")]
+    #[test]
+    fn a_stream_told_to_close_at_its_peers_expiry_answers_what_is_left_of_the_chain() {
+        let mut untold = begun(Err(Fault), None);
+        assert_eq!(untold.connected(), Ok(true), "CONTROL: the stream opens");
+        assert_eq!(untold.channel.asked.get(), 0, "CONTROL: and asks no date");
+        assert_eq!(untold.expiry_left_ms(), None, "CONTROL: and answers none");
+
+        let mut told = begun(Ok(Some(12)), WALL);
+        assert_eq!(told.expiry_left_ms(), None, "no date before the handshake");
+        assert_eq!(told.connected(), Ok(true));
+        assert_eq!(told.expiry_left_ms(), Some(1_500));
+        assert_eq!(told.connected(), Ok(true));
+        assert_eq!(told.channel.asked.get(), 1, "the date is read once");
+
+        let mut at_it = begun(Ok(Some(10)), WALL);
+        assert_eq!(at_it.connected(), Ok(true));
+        assert_eq!(at_it.expiry_left_ms(), Some(0), "past its last second");
+
+        let mut bare = begun(Ok(None), WALL);
+        assert_eq!(bare.connected(), Ok(true));
+        assert_eq!(bare.channel.asked.get(), 1);
+        assert_eq!(bare.expiry_left_ms(), None, "a peer with no chain");
+
+        let mut unread = begun(Err(Fault), WALL);
+        assert_eq!(unread.connected(), Err(TlsStreamError::Tls(Fault)));
+        assert!(unread.below().shut.get(), "the refused stream is shut");
+        assert_eq!(unread.expiry_left_ms(), None);
+    }
+
+    /// What a dial is told of closing at expiry reaches the streams its waited dial makes and
+    /// those its listener accepts, through the timer it is given after: each answers what is left
+    /// of its peer's chain, and a chain whose date cannot be read refuses the dial and drops the
+    /// accepted connection, counted with the channel's error. CONTROL: the same dial not told,
+    /// whose streams answer no date. Turned red by a `dial_for`, a `with_accept`, a `listener`
+    /// or an `accept` that leaves the clock behind.
+    #[cfg(feature = "link-expiry")]
+    #[test]
+    fn a_dial_told_to_close_at_expiry_tells_its_waited_streams_and_its_listeners() {
+        fn seven() -> u64 {
+            7
+        }
+        let to = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447);
+        let accept = AcceptBudget {
+            clock: seven,
+            timeout_ms: 30,
+        };
+
+        let untold = TlsDial::new(Meets, Dates(Ok(Some(12)))).with_accept(accept);
+        let dialled = untold.dial(to).expect("CONTROL: the dial opens");
+        assert_eq!(dialled.expiry_left_ms(), None, "CONTROL: a dial not told");
+        let listener = untold.listener(Taking).expect("CONTROL: a listener");
+        let taken = listener
+            .accept()
+            .expect("CONTROL: the accept")
+            .expect("CONTROL: a stream");
+        assert_eq!(taken.expiry_left_ms(), None, "CONTROL: a listener not told");
+
+        let told = TlsDial::new(Meets, Dates(Ok(Some(12))))
+            .closing_at_expiry(WALL)
+            .with_accept(accept);
+        let dialled = told.dial(to).expect("the dial opens");
+        assert_eq!(dialled.expiry_left_ms(), Some(1_500));
+        let listener = told.listener(Taking).expect("a listener");
+        let taken = listener.accept().expect("the accept").expect("a stream");
+        assert_eq!(taken.expiry_left_ms(), Some(1_500));
+
+        let unread = TlsDial::new(Meets, Dates(Err(Fault)))
+            .closing_at_expiry(WALL)
+            .with_accept(accept);
+        assert_eq!(unread.dial(to).err(), Some(LinkOpenError::Refused));
+        let listener = unread.listener(Taking).expect("a listener");
+        assert!(
+            listener
+                .accept()
+                .expect("a dropped connection is not the listener's failure")
+                .is_none(),
+            "a connection whose expiry cannot be read is not handed on"
+        );
+        assert_eq!(listener.dropped(), 1);
+        assert_eq!(listener.last_drop(), Some(Fault));
     }
 }

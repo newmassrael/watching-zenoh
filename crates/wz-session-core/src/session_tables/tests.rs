@@ -280,6 +280,9 @@ struct Peers {
     /// What a listener on a key is answered where that is not what a write filter is: `None`
     /// answers both alike.
     on_key: Cell<Option<bool>>,
+    /// What a write filter that asked for an aggregated answer is answered where that is not what
+    /// another filter is: `None` answers both alike.
+    aggregated: Cell<Option<bool>>,
     written: Cell<u64>,
     asked: Cell<u32>,
 }
@@ -297,6 +300,16 @@ impl PeerDeclarations for Peers {
                 answer
             }
             None => self.declares(plane, key),
+        }
+    }
+
+    fn declares_asked(&self, plane: Plane, key: &str, aggregate: bool) -> bool {
+        match (aggregate, self.aggregated.get()) {
+            (true, Some(answer)) => {
+                self.asked.set(self.asked.get() + 1);
+                answer
+            }
+            _ => self.declares(plane, key),
         }
     }
 
@@ -5873,7 +5886,7 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
 /// A key delivered again at the same epoch is answered from the match cache, the same function
 /// the subscriber table delivers through; a subscriber declared in the place an undeclared one
 /// left is reached, and the cache answers nothing it remembered from before.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_key_delivered_again_is_answered_from_the_match_cache_until_the_subscribers_change() {
     use crate::bounded::Heap;
@@ -5967,7 +5980,7 @@ fn a_retired_subscriber_is_neither_delivered_to_nor_counted_as_matching() {
 
 /// A peer's message is matched afresh where the delivery may not allocate (the in-place receive
 /// path), through the cache otherwise, and reaches only the subscribers that hear peers.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_peers_message_is_matched_afresh_where_it_may_not_allocate() {
     use crate::bounded::Heap;
@@ -9241,7 +9254,7 @@ fn a_bounded_rows_key_length_is_as_wide_as_the_builds_bound() {
 ///
 /// A growable policy that keeps the bounded policies' integer reds the width assertion, and one
 /// that refuses or cuts a key past `u16` reds the declaration's.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_growable_rows_key_length_takes_a_key_past_u16() {
     assert_eq!(
@@ -9263,7 +9276,7 @@ fn a_growable_rows_key_length_takes_a_key_past_u16() {
 /// past the build's bound: the table grows by chunks that are only ever added, with no bound but
 /// the allocator's. Turned red by a column that moves its rows to grow (the first row's address
 /// changes) or one held to the build's bound (a declaration past it refused).
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn growable_rows_stay_where_they_were_put_past_the_builds_bound() {
     type Growable = SessionTables<Calls, crate::bounded::Heap>;
@@ -11325,5 +11338,54 @@ fn an_aggregate_filter_holds_the_shared_interest_and_counts_none_of_the_sessions
     assert_eq!(
         tables.write_filter_open(control, &NoPeers),
         Some(cfg!(feature = "carries-local-subscriber"))
+    );
+}
+
+/// A write filter whose Interest asked its peers for an aggregated answer is read by their answer
+/// for such a filter (`PeerDeclarations::declares_asked`), and one that asked for answers one
+/// by one, or asked nothing, by their answer for any filter. The CONTROL is the filter on the same
+/// key that asked for answers one by one, which the peers' declaration opens throughout. Turned red
+/// by a verdict that reads every filter alike (`SessionTables::write_filter_row_open`).
+#[test]
+fn a_filter_that_asked_for_an_aggregated_answer_reads_the_peers_answer_for_one() {
+    let mut tables = Tables::new();
+    let ask = |aggregate| {
+        Some(InterestName {
+            mapping_id: 0,
+            suffix: None,
+            aggregate,
+        })
+    };
+    let mut filter = |ask| {
+        tables
+            .declare_write_filter_as(Plane::Subscribers, "demo/agg/a", false, ask, None)
+            .unwrap()
+            .handle
+    };
+    let (aggregated, one_by_one, quiet) = (filter(ask(true)), filter(ask(false)), filter(None));
+    let peers = Peers::default();
+    peers.declares.set(true);
+    peers.aggregated.set(Some(false));
+    assert_eq!(
+        tables.write_filter_open(one_by_one, &peers),
+        Some(true),
+        "CONTROL: the peers' declaration opens a filter that asked for answers one by one"
+    );
+    assert_eq!(
+        tables.write_filter_open(quiet, &peers),
+        Some(true),
+        "and one that asked nothing"
+    );
+    assert_eq!(
+        tables.write_filter_open(aggregated, &peers),
+        Some(false),
+        "a filter that asked for an aggregated answer reads the answer for one"
+    );
+    peers.aggregated.set(Some(true));
+    peers.written.set(peers.written.get() + 1);
+    assert_eq!(
+        tables.write_filter_open(aggregated, &peers),
+        Some(true),
+        "and opens when that answer does"
     );
 }

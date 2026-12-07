@@ -231,8 +231,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Self::passes_over`] of a send standing in the faces' lines as `again` says, the face's
-    /// link keeping a chain for it where `keeps_chain`, as a test asks it.
-    #[cfg(all(test, wz_behind_waiters))]
+    /// link keeping a chain for it where `keeps_chain`, as a test of a stalled link asks it
+    /// (`tests::congestion::stalled_link`, built with `tx-held-wait`).
+    #[cfg(all(test, wz_behind_waiters, feature = "tx-held-wait"))]
     pub(crate) fn passes_over_as(&self, at: usize, again: &Again, keeps_chain: bool) -> bool {
         self.passes_over(at, Some(again), || keeps_chain)
     }

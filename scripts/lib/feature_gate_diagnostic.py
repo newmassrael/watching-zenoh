@@ -469,9 +469,22 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-outbound-key-canon",
             "carries-listen-in-background",
             "carries-accept-pending-close",
+            "carries-tls-material-at-link",
+            "carries-tls-empty-roots-refused",
             "carries-concurrent-reads",
             "carries-reassembly-router",
+            "carries-access-acl-multicast",
         )
+    } | {
+        # The build's original (`original-zenoh-pico`, `original-zenoh-c`, `original-zenoh`): read
+        # only as `cfg!(feature = ..)`, by `policy::Original`'s selection and the generated
+        # domains' `of_original` values, so the build's defaults follow the upstream it presets.
+        f: (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
+            "appears only as `cfg!(feature = ..)` where the policies read the build's original, "
+            "which the census re-derives every run"
+        )
+        for f in ("original-zenoh-pico", "original-zenoh-c", "original-zenoh")
     },
     "wz-runtime-tokio": {
         f: (
@@ -928,6 +941,16 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # declare-undeclare)`, with `declare-subscriber` where the registry wraps it.
                 # Under its bare name it gates fields and private code alone.
                 "declare-undeclare",
+                # `heap-tables-refused` is a selector a final build names: the one public item
+                # it gates, `slot_map::HeapRowsRefused` (the growable policy's rows' column in a
+                # build that refuses that policy's tables), is behind
+                # `all(alloc, heap-tables-refused)`, and it appears otherwise only as `cfg!` in
+                # the constant `slot_map::HEAP_TABLES_REFUSED`, which exists in every build.
+                "heap-tables-refused",
+                # `paced-window` gates the window a session's own senders write: its public sites
+                # are the methods `pace_link_window`, `end_paced_window` and `flush_paced` of
+                # `SessionLinkActions`, each behind `all(paced-window, target_has_atomic = "ptr")`.
+                "paced-window",
                 #
                 # `pubsub-delete` and `pubsub-put` were moved here from
                 # `NO_PUBLIC_PATH` (see the note there): the

@@ -77,7 +77,7 @@ use {
     wz_runtime_coop::CoopTime,
     wz_session_core::driver_loop::EventSink,
     wz_session_core::due_word::DueLend,
-    wz_session_core::face_read::{FaceRead, FaceRx, ReadInput},
+    wz_session_core::face_read::{FaceRead, FaceRx},
     wz_session_core::group_step::{GroupChains, GroupHost, OwnSends, StepInput, StepParts},
     wz_session_core::multicast_reply_sink::{MulticastReply, MulticastReplyEnqueue},
     wz_session_core::multicast_rx::GroupResume,
@@ -3316,15 +3316,16 @@ pub(super) trait StepReader {
 }
 
 /// Walk `reads`, a begun step's reads as a face's receive, at the step's reading `now_ms`, into
-/// `hand` by the walk every face's reads are walked by: the step's bookkeeping lies before and
-/// after its reads, so they are walked on, not served. The units the walk took.
+/// `hand` by the run every face's reads are walked by: the step's bookkeeping lies before and
+/// after its reads, so they are walked on, not served (`FaceRead::walk_on`). The units the walk
+/// took.
 pub(super) fn walk_reads<X: FaceRx, H: EventSink>(
     reads: &mut X,
     now_ms: u64,
     hand: &mut H,
 ) -> usize {
     let mut read = FaceRead::over(reads);
-    read.walk(ReadInput::Resume, now_ms, hand);
+    read.walk_on(now_ms, hand);
     read.taken()
 }
 

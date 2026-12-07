@@ -71,13 +71,28 @@ unsafe impl Send for CompletionPort {}
 // SAFETY: as for `Send`: every method takes `&self` and is one system call on the handle.
 unsafe impl Sync for CompletionPort {}
 
+/// How many threads that took packets off a port the system lets run at once before it holds
+/// back another's dequeue: no bound. The system counts a thread against the port it last dequeued
+/// for as long as that thread runs, whatever it runs, so a program's thread that waited on its
+/// session's port once (its open) and then spins on a count (a ping program waiting for its
+/// answer) would hold a bound of one alone, and the read task's dequeue would be given no packet
+/// until that thread blocked. The bound is a thread pool's; who dequeues a session's port is the
+/// port's own rule (`posted::Port::wait_for`).
+const RUNNING_THREADS: u32 = u32::MAX;
+
 impl CompletionPort {
-    /// A port of its own, dequeued by one thread at a time: the system's error code when it makes
-    /// none.
+    /// A port of its own, whose dequeue no running thread holds back ([`RUNNING_THREADS`]): the
+    /// system's error code when it makes none.
     pub fn new() -> Result<Self, u32> {
         // SAFETY: no file and no port are named; the call makes a port.
-        let port =
-            unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, core::ptr::null_mut(), 0, 1) };
+        let port = unsafe {
+            CreateIoCompletionPort(
+                INVALID_HANDLE_VALUE,
+                core::ptr::null_mut(),
+                0,
+                RUNNING_THREADS,
+            )
+        };
         if port.is_null() {
             // SAFETY: reads the calling thread's own error slot.
             return Err(unsafe { GetLastError() });
@@ -397,6 +412,49 @@ mod tests {
         );
         assert_eq!(dequeues() - before, 1, "in one call");
         assert!(port.dequeue(&mut entries, 0).is_empty(), "nothing is left");
+    }
+
+    /// A thread that took a packet off a port and runs on without waiting again, as a program's
+    /// thread does that waited on its session's port in its open and then spins on a count, does
+    /// not hold back another thread's dequeue: a packet queued on the port ends that dequeue at
+    /// once. CONTROL: the running thread took its packet. Turned red by a port made with a bound
+    /// of one running thread (the dequeue waits out its time while the other runs), or with as
+    /// many as the processors, on a host with no more processors than threads that run.
+    #[test]
+    fn a_thread_running_after_its_dequeue_does_not_hold_back_anothers() {
+        use core::sync::atomic::{AtomicBool, Ordering};
+        let port = CompletionPort::new().expect("a port");
+        let stop = AtomicBool::new(false);
+        let (port, stop) = (&port, &stop);
+        std::thread::scope(|scope| {
+            let (took, taken) = std::sync::mpsc::channel();
+            let runner = scope.spawn(move || {
+                let mut entries = [OVERLAPPED_ENTRY::default(); 1];
+                let got = port.dequeue(&mut entries, 5_000).len();
+                took.send(got).expect("the test waits for it");
+                while !stop.load(Ordering::Relaxed) {
+                    core::hint::spin_loop();
+                }
+            });
+            assert!(port.wake());
+            assert_eq!(
+                taken.recv_timeout(Duration::from_secs(5)),
+                Ok(1),
+                "CONTROL: the running thread took its packet"
+            );
+            assert!(port.post(7));
+            let mut entries = [OVERLAPPED_ENTRY::default(); 1];
+            let started = Instant::now();
+            let got = port.dequeue(&mut entries, 2_000).len();
+            let waited = started.elapsed();
+            stop.store(true, Ordering::Relaxed);
+            runner.join().expect("the running thread");
+            assert_eq!(got, 1, "the packet was taken");
+            assert!(
+                waited < Duration::from_secs(1),
+                "taken at once, not when the dequeue's time ran out: {waited:?}"
+            );
+        });
     }
 
     /// The skip is allowed only where every provider of the protocol hands out handles of the file

@@ -21,14 +21,15 @@ use core::convert::Infallible;
 use core::fmt::{Debug, Display};
 use core::net::SocketAddr;
 
-use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use wz_platform::tls_material::{CapiTlsConfig, SessionTls, TlsRole};
 use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_runtime_coop::session_drive::{Locator, WaitOn};
-use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen, StreamSocket};
+#[cfg(feature = "link-expiry")]
+use wz_runtime_coop::stream_link::WallClock;
+use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen};
 use wz_runtime_coop::tls_stream::{ChannelPolicy, ClockedAccept, TlsDial, TlsListener, TlsStream};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -53,6 +54,15 @@ pub type DefaultChannel = MbedTls;
 /// The channel a [`HostTls`] names when it is not told one: rustls, the build's one.
 #[cfg(all(feature = "tls-rustls", not(feature = "tls-mbedtls")))]
 pub type DefaultChannel = RustlsTls;
+
+/// The wall clock a link of `config` reads its peer's expiry against, for a config that closes its
+/// links at it (`CapiTlsConfig::close_link_on_expiration`): the host's, which each channel verifies
+/// its certificates' dates on. None for a config that does not, whose links keep no date.
+#[cfg(feature = "link-expiry")]
+fn expiry_clock(config: &CapiTlsConfig) -> Option<WallClock> {
+    let host: WallClock = wz_host_sync::wall_clock;
+    config.close_link_on_expiration.then_some(host)
+}
 
 /// Why a [`HostTls`] could not be made: `E` the library's error, `M` why a PEM made nothing where
 /// the library says so apart from `E` ([`HostChannel::Material`]).
@@ -263,7 +273,7 @@ fn state_the_time<H: HostChannel>(roots: Option<&'static H::Roots>) {
     }
 }
 
-impl<D: StreamDial + Copy, C: ClockSource + Clone, H: HostChannel> HostTls<D, C, H>
+impl<D: StreamDial + Clone, C: ClockSource + Clone, H: HostChannel> HostTls<D, C, H>
 where
     D::Stream: 'static,
 {
@@ -280,7 +290,7 @@ where
         if has_material(config) {
             ensure_started::<H>()?;
         }
-        let (dialer, dial_roots) = Self::dial_of(inner, config)?;
+        let (dialer, dial_roots) = Self::dial_of(inner.clone(), config)?;
         let (listener, listen_roots) = Self::listen_of(inner, config, accept_timeout_ms, clock)?
             .map_or((None, None), |(l, r)| (Some(l), r));
         Ok(Self {
@@ -311,7 +321,7 @@ where
             ensure_started::<H>()?;
         }
         let (dialer, dial_roots) = if dials {
-            Self::dial_of(inner, config).unwrap_or_default()
+            Self::dial_of(inner.clone(), config).unwrap_or_default()
         } else {
             (None, None)
         };
@@ -338,7 +348,7 @@ where
         accept_timeout_ms: u64,
         clock: &C,
     ) -> Result<Self, HostTlsError<H::Error, H::Material>> {
-        let mut made = Self::from_config(inner, &tls.session, accept_timeout_ms, clock)?;
+        let mut made = Self::from_config(inner.clone(), &tls.session, accept_timeout_ms, clock)?;
         for own in &tls.endpoints {
             if has_material(&own.tls) {
                 ensure_started::<H>()?;
@@ -347,7 +357,7 @@ where
                 TlsRole::Dial => {
                     // An endpoint with no roots has no dial, as a session without them has none:
                     // its dial is refused, never made with another endpoint's roots.
-                    let dial = match Self::dial_of(inner, &own.tls)? {
+                    let dial = match Self::dial_of(inner.clone(), &own.tls)? {
                         (Some(dial), Some(roots)) => Some((dial, roots)),
                         _ => None,
                     };
@@ -361,7 +371,8 @@ where
                     let Ok(Locator::Ip(at)) = parse_listen_locator(&own.endpoint) else {
                         continue;
                     };
-                    let listen = Self::listen_of(inner, &own.tls, accept_timeout_ms, clock)?;
+                    let listen =
+                        Self::listen_of(inner.clone(), &own.tls, accept_timeout_ms, clock)?;
                     made.own_listens.push((at.at, listen));
                 }
             }
@@ -396,6 +407,8 @@ where
             inner,
             H::chain(own, Some(roots), mutual, config.verify_name_on_connect)?,
         );
+        #[cfg(feature = "link-expiry")]
+        let dial = dial.closing_at_expiry(expiry_clock(config));
         Ok((Some(dial), Some(roots)))
     }
 
@@ -431,6 +444,8 @@ where
                     clock: clock.clone(),
                     timeout_ms: accept_timeout_ms,
                 });
+                #[cfg(feature = "link-expiry")]
+                let dial = dial.closing_at_expiry(expiry_clock(config));
                 Ok(Some((dial, roots)))
             }
             _ => Err(HostTlsError::Config(
@@ -475,12 +490,13 @@ where
     }
 }
 
-impl<D: StreamDial + Copy, C: ClockSource + Clone + 'static, H: HostChannel> StreamDial
+impl<D: StreamDial + Clone, C: ClockSource + Clone + 'static, H: HostChannel> StreamDial
     for HostTls<D, C, H>
 where
     D::Stream: 'static,
 {
     type Stream = TlsStream<D::Stream, <H::Policy as ChannelPolicy>::Channel>;
+    type Listener = Timed<D, C, H>;
 
     fn dial(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
         self.dial_for(to, DialPeer::NONE)
@@ -508,19 +524,12 @@ where
         dialer.dial_started_for(to, peer)
     }
 
-    fn listen(
-        &self,
-        at: SocketAddr,
-    ) -> Result<Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+    fn listen(&self, at: SocketAddr) -> Result<Timed<D, C, H>, LinkOpenError> {
         self.listen_for(at, "")
     }
 
     // The channel listens over its dial's port, sized by the endpoint as that dial sizes one.
-    fn listen_for(
-        &self,
-        at: SocketAddr,
-        endpoint: &str,
-    ) -> Result<Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+    fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<Timed<D, C, H>, LinkOpenError> {
         let (listener, roots) = match self.own_listens.iter().find(|(own, _)| *own == at) {
             Some((_, own)) => {
                 let (listener, roots) = own.as_ref().ok_or(LinkOpenError::Unsupported)?;
@@ -533,30 +542,34 @@ where
         };
         state_the_time::<H>(roots);
         let inner = listener.listen_counted_for(at, endpoint)?;
-        Ok(Box::new(Timed::<D::Stream, C, H> {
+        Ok(Timed {
             inner,
             roots,
             #[cfg(feature = "event-ring")]
             told: Cell::new(0),
-        }))
+        })
     }
 }
 
 /// A listener that states the time to its roots before each accept, so a client chain that
 /// lapsed while the program ran is refused at its handshake, and that tells the node's event log
 /// of each connection the channel took and ended without a stream (`event-ring`).
-struct Timed<S: StreamSocket + 'static, C, H: HostChannel> {
-    inner: TlsListener<Box<dyn StreamListen<Stream = S>>, H::Policy, ClockedAccept<C>>,
+pub struct Timed<D: StreamDial, C, H: HostChannel>
+where
+    D::Stream: 'static,
+{
+    inner: TlsListener<D::Listener, H::Policy, ClockedAccept<C>>,
     roots: Option<&'static H::Roots>,
     /// How many of the inner listener's drops the event log has been told of.
     #[cfg(feature = "event-ring")]
     told: Cell<u32>,
 }
 
-impl<S: StreamSocket + 'static, C: ClockSource + Clone, H: HostChannel> StreamListen
-    for Timed<S, C, H>
+impl<D: StreamDial, C: ClockSource + Clone, H: HostChannel> StreamListen for Timed<D, C, H>
+where
+    D::Stream: 'static,
 {
-    type Stream = TlsStream<S, <H::Policy as ChannelPolicy>::Channel>;
+    type Stream = TlsStream<D::Stream, <H::Policy as ChannelPolicy>::Channel>;
 
     fn local(&self) -> SocketAddr {
         self.inner.local()
@@ -582,7 +595,10 @@ impl<S: StreamSocket + 'static, C: ClockSource + Clone, H: HostChannel> StreamLi
     }
 }
 
-impl<S: StreamSocket + 'static, C, H: HostChannel> Timed<S, C, H> {
+impl<D: StreamDial, C, H: HostChannel> Timed<D, C, H>
+where
+    D::Stream: 'static,
+{
     /// One event for each drop since the last accept: why the connection ended, and the
     /// channel's own code ([`HostChannel::drop_reason`]); a drop with no error is a stall.
     #[cfg(feature = "event-ring")]

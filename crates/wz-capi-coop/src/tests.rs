@@ -78,6 +78,18 @@ pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: host::TcpDial
     feature = "listen"
 ))]
 pub(crate) fn tls_material() -> wz_platform::tls_material::CapiTlsConfig {
+    tls_material_ending(None)
+}
+
+/// [`tls_material`] whose server's certificate ends at the Unix second `ends_at`, when one is
+/// given: with none, at the date the issuer gives a certificate it is told none for.
+#[cfg(all(
+    any(feature = "tls-rustls", feature = "tls-mbedtls"),
+    feature = "listen"
+))]
+pub(crate) fn tls_material_ending(
+    ends_at: Option<u64>,
+) -> wz_platform::tls_material::CapiTlsConfig {
     let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
     params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -92,6 +104,10 @@ pub(crate) fn tls_material() -> wz_platform::tls_material::CapiTlsConfig {
         std::net::Ipv4Addr::LOCALHOST.into(),
     ));
     params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    if let Some(ends_at) = ends_at {
+        params.not_after =
+            rcgen::date_time_ymd(1970, 1, 1) + core::time::Duration::from_secs(ends_at);
+    }
     let cert = params.signed_by(&key, &ca, &ca_key).expect("a server");
     wz_platform::tls_material::CapiTlsConfig {
         root_ca_pem: Some(ca.pem().into_bytes()),
@@ -2326,6 +2342,7 @@ fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
             enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
             limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
             max_delta_ms: None,
+            drop_future_timestamp: false,
         }),
         ..config(&router)
     });
@@ -2346,6 +2363,35 @@ fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
     assert!(none.stamp().is_none());
 }
 
+/// The open builds the session's node clock with the drop its config's ask states: a received Put
+/// whose timestamp is past the clock's bound is dropped under it, and handed on, stamped again,
+/// under upstream's default (the CONTROL). Turned red by `node_clock_of` leaving the ask's drop
+/// out of the clock it builds.
+#[cfg(all(feature = "timestamping", feature = "stamp-received"))]
+#[test]
+fn the_open_builds_the_node_clock_with_the_future_timestamp_drop_its_config_asks_for() {
+    let received = |drop_future_timestamp| {
+        let router = Router::start(CatchAll::None);
+        let engine = open_with(CoopConfig {
+            node_clock: Some(crate::NodeClockAsk {
+                enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
+                limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
+                max_delta_ms: None,
+                drop_future_timestamp,
+            }),
+            ..config(&router)
+        });
+        let future = wz_node_time::timestamp_source::wall_clock_ntp64() + (10u64 << 32);
+        let far = wz_session_core::sample::TimestampHint::new(future, &[0x0B]).expect("a short id");
+        engine.node_clock().view().treat_received(true, Some(far))
+    };
+    assert!(
+        received(false).is_some(),
+        "CONTROL: a Put past the bound is handed on"
+    );
+    assert!(received(true).is_none(), "and dropped under the drop");
+}
+
 /// An open whose node clock's configured bound the build does not allow opens nothing and says
 /// why, as the tokio engine refuses its open; the build's own bound opens the session with the
 /// clock held to it. Turned red by an open that goes on without the clock it was asked for.
@@ -2361,6 +2407,7 @@ fn an_open_whose_clock_bound_is_refused_opens_nothing() {
             enabled: TimestampingEnabled::all(true),
             limits: NodeClockLimits::of(&LIMITS),
             max_delta_ms: Some(max_delta_ms),
+            drop_future_timestamp: false,
         })
     };
     let build_ms = LIMITS.clock_max_forward_step_ms();
@@ -5896,6 +5943,9 @@ mod faces;
 // What a listening peer allocates while the faces of the nodes that dial it come and go.
 #[cfg(feature = "listen")]
 mod listener_heap;
+// What a session allocates when it listens on a port again after its open.
+#[cfg(all(feature = "listen", feature = "listen-in-background"))]
+mod relisten_heap;
 // The transport a session's links offer, and the modes a build refuses.
 mod transport_mode;
 // The compression a session's links offer, and the build that refuses it.

@@ -88,11 +88,7 @@ fn queued_batches(_limits: &SessionLimits) -> usize {
     wz_capi_coop::arena::LINK_TX_SLOTS
 }
 
-const TX_BASIS: &str = if wz_capi_coop::arena::LINKS_SHARE_POOLS {
-    "TX_POOL_SLOTS"
-} else {
-    "LINK_TX_SLOTS"
-};
+const TX_BASIS: &str = "LINK_TX_SLOTS";
 
 /// Opens a listener and a session that dials it, runs `check` on both, and lets them go.
 fn with_two_sessions(check: impl FnOnce(*const z_loaned_session_t, *const z_loaned_session_t)) {
@@ -231,7 +227,7 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
                 "a listener's links share the session's one pool"
             );
             // The listener's links read and encode into buffers of the advertised batch; where
-            // they share pools, the pools' and not one for each of its faces.
+            // they share a receive pool, the pool's and not one for each of its faces.
             let (receive, transmit) = (
                 row(&listened, "link receive buffers"),
                 row(&listened, "link transmit queues"),
@@ -242,11 +238,9 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
             );
             if wz_capi_coop::arena::LINKS_SHARE_POOLS {
                 assert!(receive.door.count <= limits.rx_pool_buffers());
-                assert!(transmit.door.count <= limits.tx_pool_slots());
                 assert!(
-                    receive.door.total_bytes + transmit.door.total_bytes
-                        <= (limits.rx_pool_buffers() + limits.tx_pool_slots()) * batch,
-                    "the links' buffers are the pools' bytes"
+                    receive.door.total_bytes <= limits.rx_pool_buffers() * batch,
+                    "the links' receive buffers are the pool's bytes"
                 );
             }
         }

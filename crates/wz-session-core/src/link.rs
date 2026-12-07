@@ -664,10 +664,11 @@ pub const BATCHING_TIME_LIMIT_US: u64 = 200;
 /// reply are a round trip apart, tens of microseconds, and leave at once.
 ///
 /// The floor of the link writer's rule for a sender that writes its own message on its thread,
-/// and the whole rule of a window the session's senders pace where the link has no writer
-/// (`SessionLinkActions::pace_link_window`): what such a sender leaves in the batch is written
-/// by the next sender past the floor, by a batch that fills, or by the thread that writes it at
-/// the batching time limit.
+/// and of a window the session's senders pace where the link has no writer
+/// (`SessionLinkActions::pace_link_window`): past it, such a sender writes the batch where the
+/// link heard something since its last write or the batching time limit has passed; else what it
+/// leaves is written by a later sender that may, by a batch that fills, or by the thread that
+/// writes it at the limit.
 pub const SENDER_QUIET_FLOOR_US: u64 = 8;
 
 /// What the flush a link's writer runs at idle found (`BoxedLinkDriver::set_idle_flush`):
@@ -1530,8 +1531,11 @@ pub trait BoxedLinkDriver {
     }
 
     /// Write `close`, a bare Close of this link, as the link's last write: behind every frame the
-    /// link holds and every batch a send place keeps for it ([`Self::tx_kept_none`]), and never
-    /// lost for want of room, as a link has one Close to write. Upstream's Close leaves behind
+    /// link holds and every batch a send place keeps for it ([`Self::tx_kept_none`]). A link
+    /// whose storage has no room for it once what it holds is written as far as its wire takes it
+    /// writes none: a wire that takes nothing is the unresponsive link upstream writes no Close on
+    /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @
+    /// `// Do not enqueue a Close frame on an unresponsive pipeline:`). Upstream's Close leaves behind
     /// every batch staged before it, the more urgent conduits' too: its transmit pipeline pulls the
     /// most urgent conduit that holds a batch first, and the Close waits in the least urgent
     /// (`io/zenoh-transport/src/common/pipeline.rs` @ `while let Some(prio) = self.status.get_pending() {`).

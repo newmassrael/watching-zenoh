@@ -73,7 +73,8 @@ impl core::fmt::Display for AuthStatementError {
 impl std::error::Error for AuthStatementError {}
 
 /// The authentication one node states: what it verifies of the peers it accepts and what it
-/// presents to the peers it dials. Never printed: it holds passwords and a private key.
+/// presents to the peers it dials. Printed as which of its parts are stated and nothing of what
+/// they hold: it holds passwords and a private key.
 #[derive(Clone, Default)]
 pub struct AuthStatement {
     /// The users a peer must present one of to be accepted: `dictionary_file`'s entries.
@@ -85,6 +86,19 @@ pub struct AuthStatement {
     /// The RSA identity the node presents when it dials and asks of the peers it accepts.
     #[cfg(feature = "access-extauth-pubkey")]
     identity: Option<PubKeyIdentity>,
+}
+
+impl core::fmt::Debug for AuthStatement {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut out = f.debug_struct("AuthStatement");
+        let out = &mut out;
+        #[cfg(feature = "access-extauth-usrpwd")]
+        out.field("dictionary", &self.dictionary.is_some())
+            .field("credential", &self.credential.is_some());
+        #[cfg(feature = "access-extauth-pubkey")]
+        out.field("identity", &self.identity.is_some());
+        out.finish()
+    }
 }
 
 impl AuthStatement {
@@ -206,6 +220,27 @@ mod tests {
         let (user, password) = auth.credential().expect("held");
         assert_eq!((user, password.expose()), ("alice", "s3cret"));
         assert!(auth.dictionary().is_none());
+    }
+
+    /// A statement prints which of its parts are stated and none of what they hold; the CONTROL,
+    /// one that states nothing, prints no part as stated. Turned red by a user or a password
+    /// reaching the printed text.
+    #[test]
+    fn a_statement_prints_which_parts_it_states_and_nothing_they_hold() {
+        let unstated = format!("{:?}", AuthStatement::default());
+        assert!(
+            unstated.contains("credential: false"),
+            "CONTROL: {unstated}"
+        );
+        let auth = AuthStatement::from_usrpwd_config(None, Some("alice"), Some(&secret("s3cret")))
+            .expect("whole")
+            .expect("a credential asks for authentication");
+        let printed = format!("{auth:?}");
+        assert!(printed.contains("credential: true"), "{printed}");
+        assert!(
+            !printed.contains("s3cret") && !printed.contains("alice"),
+            "{printed}"
+        );
     }
 
     #[test]

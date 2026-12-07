@@ -670,7 +670,8 @@ DEBUG_INFO_ENV = {"CARGO_PROFILE_DEV_DEBUG": "full", "CARGO_PROFILE_CAPI_NOSTD_D
 # Given to the link of the DLL alone (`cargo rustc`), so no dependency is rebuilt for them.
 LINK_ARGS = ["-C", "link-arg=/Brepro", "-C", "link-arg=/PDBALTPATH:%_PDB%"]
 # The variables a build reads its limits and policies from; the profile states them, nobody else.
-STATED_PREFIXES = ("WZ_LIMIT_", "WZ_POLICY_")
+POLICY_PREFIX = "WZ_POLICY_"
+STATED_PREFIXES = ("WZ_LIMIT_", POLICY_PREFIX)
 
 PACKAGE_DOCS = CRATES / CRATE / "package"
 EXAMPLES_DIR = CRATES / CRATE / "examples" / "c"
@@ -2418,12 +2419,21 @@ def door_findings(release: list[str], like: list[str], providers: dict[str, list
     (`RELEASE_BEHAVIOURS` unless a test names others): a feature of the like-for-like library the
     release has not, a feature the release has over it with no rows, and a feature with rows it
     has not. A feature a provider brings (`providers`, from `provided`) has no build without
-    one, so it is no finding over the twin while a provider of it is held apart: its bytes are
-    that provider's row's."""
+    one, so it is no finding over the twin while a provider of it is held apart or is itself so
+    carried: its bytes are that provider's row's. A door's link may bring what the link provides
+    (`tls-mbedtls` brings `link-tls`, which brings the TLS policies' code), so the carrying is
+    followed down the chain."""
     held_apart = RELEASE_DOORS + tuple(behaviours)
     over = [feature for feature in release if feature not in like]
-    carried = {feature for feature in over if feature not in held_apart
-               and set(providers.get(feature, [])) & set(over) & set(held_apart)}
+    carried: set[str] = set()
+    bearers = set(held_apart)
+    while True:
+        more = {feature for feature in over if feature not in bearers
+                and set(providers.get(feature, [])) & set(over) & bearers}
+        if not more:
+            break
+        carried |= more
+        bearers |= more
     findings = [f"{LIKE_PROFILE} has {feature}, which the release DLL has not: it is no twin of "
                 f"the release DLL" for feature in like if feature not in release]
     findings += [f"the release DLL has {feature} over {LIKE_PROFILE}, a feature with no rows: add "
@@ -2569,6 +2579,28 @@ def shipped_build_findings(profile: str, features: list[str], table: dict) -> li
     return out
 
 
+def ext_environment(decl: dict, kconf, env_lines: list[str], features: list[str]) -> dict[str, str]:
+    """The environment the split form's additional library (`EXT_CRATE`) is built in, for the
+    configuration `kconf` whose library is built with `features` in `env_lines`: the library's
+    limits, and the policies as the additional library's own session core carries them
+    (`wz_config.linked_policy_env`). That crate links the session core for itself, with the
+    capabilities its features reach (`wz_config.linked_session_core`), so the library's policy
+    environment, written for the capabilities the library carries, would state values a build
+    without their code refuses. A policy both carry runs at the configuration's value in both."""
+    declared = set(wz_config.manifest_features(CRATES / EXT_CRATE / "Cargo.toml")) - {"default"}
+    try:
+        carries = wz_config.linked_session_core(EXT_CRATE, ext_features(features, declared))
+        policies = wz_config.linked_policy_env(decl, kconf, carries)
+    except (KeyError, ValueError) as err:
+        raise Refusal(f"the additional library's environment: {err}") from err
+    limits = [line for line in env_lines if not line.startswith(POLICY_PREFIX)]
+    env = parse_env_lines(limits + policies)
+    findings = wz_config.linked_route_findings(decl, kconf, carries, env)
+    if findings:
+        raise Refusal("the additional library's environment: " + "; ".join(findings))
+    return env
+
+
 def resolve_profile_at(decl: dict, profile: str, path: pathlib.Path,
                        extra: tuple[pathlib.Path, ...] = ()) -> dict:
     """The build of the profile `profile` read from `path`, with the fragments `extra` merged
@@ -2588,7 +2620,8 @@ def resolve_profile_at(decl: dict, profile: str, path: pathlib.Path,
         raise Refusal(f"profile {profile} does not resolve: {err}") from err
     statement = wz_config.resolved_statement(decl, "pico", kconf,
                                              {"kind": "presets", "inputs": [path.name, *(p.name for p in extra)]})
-    return {"features": features, "env": parse_env_lines(env_lines), "statement": statement,
+    return {"features": features, "env": parse_env_lines(env_lines),
+            "ext_env": ext_environment(decl, kconf, env_lines, features), "statement": statement,
             "profile": profile, "preset": None, "with": [], "word": profile, "said": f"profile `{profile}`"}
 
 
@@ -2618,7 +2651,8 @@ def resolve_preset(decl: dict, original: str, with_features: tuple[str, ...] = (
             raise Refusal(f"{original}'s preset already has `{feature}`, so `--with` adds nothing")
     added = list(with_features)
     said = f"the library's default build for the preset `{original}`"
-    return {"features": [*features, *added], "env": parse_env_lines(env_lines), "statement": statement,
+    return {"features": [*features, *added], "env": parse_env_lines(env_lines),
+            "ext_env": ext_environment(decl, kconf, env_lines, [*features, *added]), "statement": statement,
             "profile": None, "preset": original, "with": added, "word": preset_word(original, added),
             "said": said + (f" with {', '.join(added)}" if added else "")}
 
@@ -3114,29 +3148,31 @@ def override_findings(manifest: str, build_script: str, links: str) -> list[str]
     return findings
 
 
-def type_check_commands(features: list[str], env: dict[str, str], ext_declared: set[str], target: str,
-                        form: str, target_root: pathlib.Path) -> list[tuple[str, list[str], dict[str, str]]]:
+def type_check_commands(features: list[str], env: dict[str, str], ext_env: dict[str, str],
+                        ext_declared: set[str], target: str, form: str,
+                        target_root: pathlib.Path) -> list[tuple[str, list[str], dict[str, str]]]:
     """The cargo checks `--type-check` runs of a profile's build for `target` in `form`: each build
     of `NOSTD_BUILDS` of each library of the form, composed as `build` composes that library's
     link (`capi_library_build.cargo_command`: the profile, the configuration, the profile's feature
     list and its environment `env`, the debug build's own beside it), with `cargo check` in the
     place of the link, `TYPE_CHECK_CONFIG` after the configuration and the native libraries of
     `UNBUILT_LINKS` stood in for (`unbuilt_config`); the additional library takes
-    the features of the list it declares (`ext_declared`). The ship rule's configuration is left
+    the features of the list it declares (`ext_declared`) and its own environment (`ext_env`,
+    `ext_environment`). The ship rule's configuration is left
     out: it maps the paths a build writes, which no check reads. Each check is (what it checks, the
     command, its environment over the caller's)."""
     lib_args = library_args(features)
     ext_list = ext_features(features, ext_declared)
     ext_args = ["--no-default-features"] + (["--features", ",".join(ext_list)] if ext_list else [])
-    crates = [(LIB_CRATE, lib_args)] + ([(EXT_CRATE, ext_args)] if form == "split" else [])
+    crates = [(LIB_CRATE, lib_args, env)] + ([(EXT_CRATE, ext_args, ext_env)] if form == "split" else [])
     configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG,
                                          *([APART_CONFIG] if form == "split" else []), TYPE_CHECK_CONFIG,
                                          *(unbuilt_config(target, links) for _, links in UNBUILT_LINKS)]
     checks = []
     for where, profile_args in NOSTD_BUILDS:
         profile = profile_args[profile_args.index("--profile") + 1] if "--profile" in profile_args else None
-        build_env = {**env, **NOSTD_DEBUG_ENV} if where == "debug" else dict(env)
-        for crate, args in crates:
+        for crate, args, crate_env in crates:
+            build_env = {**crate_env, **NOSTD_DEBUG_ENV} if where == "debug" else dict(crate_env)
             checks.append((f"{crate} {where}", capi_library_build.cargo_command(
                 CRATES / "Cargo.toml", crate, target, list(configs), args, profile=profile, tool="check",
                 target_dir=target_root / TYPE_CHECK_DIR), build_env))
@@ -3182,8 +3218,8 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
         features = library_features(plan["features"], table)
         for arch in arches:
             for form in forms:
-                for what, cmd, env in type_check_commands(features, plan["env"], declared, ARCHES[arch][0],
-                                                          form, target_root):
+                for what, cmd, env in type_check_commands(features, plan["env"], plan["ext_env"], declared,
+                                                          ARCHES[arch][0], form, target_root):
                     print("+ " + " ".join(cmd), flush=True)
                     code = subprocess.run(cmd, cwd=CRATES, env={**os.environ, **env}).returncode
                     failed += code != 0
@@ -3468,7 +3504,8 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         # The additional library's imports name the core's DLL themselves (`raw-dylib`), by the name
         # its build is given (`CORE_NAME_ENV`), so its link needs no import library of the core. It
         # takes the core's flags, so the crates both link are compiled once.
-        ext_env = {**build_env, CORE_NAME_ENV: naming.library}
+        ext_env = {**{key: value for key, value in build_env.items() if key not in plan["env"]},
+                   **plan["ext_env"], CORE_NAME_ENV: naming.library}
 
         def ext_link(extra: tuple[str, ...], configs=tuple(configs), profile=profile, ext_env=ext_env) -> str:
             return run(capi_library_build.cargo_command(
@@ -5098,8 +5135,8 @@ def selftest() -> int:
 
     # A profile's type checks: each build of each library of the form, composed as its link is.
     root = pathlib.Path("/t")
-    single = type_check_commands(["os-host", "door"], {"WZ_LIMIT_X": "3"}, {"door"}, "i686-pc-windows-msvc",
-                                 "single", root)
+    single = type_check_commands(["os-host", "door"], {"WZ_LIMIT_X": "3"}, {"WZ_LIMIT_Y": "4"}, {"door"},
+                                 "i686-pc-windows-msvc", "single", root)
     expect("the single form is checked once for each build, the core alone",
            [what for what, _, _ in single] == [f"{LIB_CRATE} {where}" for where, _ in NOSTD_BUILDS])
     checked = {what: (cmd, env) for what, cmd, env in single}
@@ -5120,7 +5157,8 @@ def selftest() -> int:
     expect("a warning is an error by a configuration key, so no RUSTFLAGS replaces the configuration's flags",
            all(TYPE_CHECK_CONFIG in cmd and "RUSTFLAGS" not in env for _, cmd, env in single)
            and "'-D', 'warnings'" in TYPE_CHECK_CONFIG)
-    split = type_check_commands(["os-host", "door"], {}, {"door"}, "x86_64-pc-windows-msvc", "split", root)
+    split = type_check_commands(["os-host", "door"], {"WZ_POLICY_A": "on"}, {"WZ_LIMIT_Y": "4"}, {"door"},
+                                "x86_64-pc-windows-msvc", "split", root)
     expect("the split form checks the core and the additional library in each build",
            [what for what, _, _ in split] == [f"{crate} {where}" for where, _ in NOSTD_BUILDS
                                               for crate in (LIB_CRATE, EXT_CRATE)])
@@ -5129,6 +5167,12 @@ def selftest() -> int:
     ext_cmd = next(cmd for what, cmd, _ in split if what == f"{EXT_CRATE} release")
     expect("the additional library is checked with the list's features it declares alone",
            ext_cmd[ext_cmd.index("--features") + 1] == "door" and "--no-default-features" in ext_cmd)
+    split_envs = {what: env for what, _, env in split}
+    expect("each library of the split form is checked in its own environment, the additional "
+           "library's that of the session core it links",
+           split_envs[f"{EXT_CRATE} release"] == {"WZ_LIMIT_Y": "4"}
+           and split_envs[f"{LIB_CRATE} release"] == {"WZ_POLICY_A": "on"}
+           and split_envs[f"{EXT_CRATE} debug"] == {"WZ_LIMIT_Y": "4", **NOSTD_DEBUG_ENV})
     # The release checks (`--type-check-release`, Layer C1pw). Red if a release profile, the release
     # form or the x64 width leaves them.
     expect("the release checks are every release profile, for x64, in the form a release ships",
@@ -5144,11 +5188,11 @@ def selftest() -> int:
         arms: dict[bool, bool] = {}
         for name in RELEASE_PROFILES:
             features = library_features(resolve_build(release_decl, "--profile", name)["features"], release_table)
-            commands = type_check_commands(features, {}, set(), ARCHES["x64"][0], "single", root)
+            commands = type_check_commands(features, {}, {}, set(), ARCHES["x64"][0], "single", root)
             arms[THREAD_SWITCH in features] = bool(commands) and all(ARCHES["x64"][0] in cmd for _, cmd, _ in commands)
         expect(f"the release checks compile both threading arms for x64 Windows ({arms})",
                arms == {True: True, False: True})
-    bare = type_check_commands(["os-host"], {}, {"door"}, "x86_64-pc-windows-msvc", "split", root)
+    bare = type_check_commands(["os-host"], {}, {}, {"door"}, "x86_64-pc-windows-msvc", "split", root)
     expect("an additional library that declares none of the list's features is checked with none",
            "--features" not in next(cmd for what, cmd, _ in bare if what == f"{EXT_CRATE} release"))
     try:
@@ -6304,6 +6348,12 @@ def selftest() -> int:
            "provider is not held apart is a finding",
            door_findings(release + ["link-x"], like, {"link-x": [RELEASE_DOORS[0]]}) == []
            and len(door_findings(release + ["link-x"], like, {"link-x": ["gossip"]})) == 1)
+    expect("what a carried feature provides is carried down the chain, and a chain that reaches no "
+           "held-apart provider is a finding for each of its features",
+           door_findings(release + ["link-x", "code-x"], like,
+                         {"link-x": [RELEASE_DOORS[0]], "code-x": ["link-x"]}) == []
+           and len(door_findings(release + ["link-x", "code-x"], like,
+                                 {"link-x": ["gossip"], "code-x": ["link-x"]})) == 2)
     # A behaviour of a test's own, held apart beside the release's, whose rows the release lacks.
     behaviours = RELEASE_BEHAVIOURS + ("behaviour-x",)
     for features, base, word, held in ((release + ["gossip"], like, "gossip", RELEASE_BEHAVIOURS),
@@ -6391,6 +6441,25 @@ def selftest() -> int:
                not set(twin) & set(HELD_APART)
                and door_findings(release_features, twin, provided(twin_decl)) == []
                and {"peer", "advanced", "unstable-api", "connectivity"} <= set(twin))
+        # The split form's additional library links the session core for itself, carrying what its
+        # own features reach: its environment is its own (`ext_environment`), and the library's, written
+        # for the capabilities the library carries, is refused by its build where it states a policy
+        # whose code that build has not (a TLS one, as the release carries). Red if the additional
+        # library is built in the library's environment.
+        ext_declared = set(wz_config.manifest_features(CRATES / EXT_CRATE / "Cargo.toml")) - {"default"}
+        split_ok, library_refused = True, False
+        for path in sorted(wz_config.PROFILES.glob("*.conf")):
+            if wz_config.BASE_ABI[wz_config.preset_header(path.read_text(encoding="utf-8"))["base"]] != "pico":
+                continue
+            kconf = wz_config.resolve([path])
+            plan = resolve_profile(twin_decl, path.stem)
+            carries = wz_config.linked_session_core(EXT_CRATE, ext_features(plan["features"], ext_declared))
+            split_ok &= wz_config.linked_route_findings(twin_decl, kconf, carries, plan["ext_env"]) == []
+            library_refused |= bool(wz_config.linked_route_findings(twin_decl, kconf, carries, plan["env"]))
+        expect("the split form's additional library is built, for every profile of the pico ABI, in an "
+               "environment its build takes and that runs each policy it carries at the profile's value, "
+               "which the library's own environment is not",
+               split_ok and library_refused)
         shipped = case_bases(twin_decl["caps"], riders(twin_decl))
         expect("each feature held apart that rides on others is read over hosts held apart too, no "
                "feature is read over a base that holds it, and a door that implies switch-doors is "

@@ -578,4 +578,9 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
     fn step_due_ms(&self) -> Option<u64> {
         self.0.step_due_ms()
     }
+
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn expiry_left_ms(&self) -> Option<u64> {
+        self.0.expiry_left_ms()
+    }
 }

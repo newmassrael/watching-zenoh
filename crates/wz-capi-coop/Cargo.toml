@@ -213,7 +213,9 @@ threads = []
 # keep-alives sent by a turn a thread of the ABI's runs beside the read (`CoopEngine::lease_turn`),
 # as upstream zenoh's transmit task sends them apart from the task that calls the callbacks. Off,
 # which is zenoh-pico's one executor, the read sends them and the type the config holds has no value.
-lease-beside-read = ["threads"]
+# The same thread writes the windows the session's senders pace (`wz-session-core`'s
+# `paced-window`), which no build without it carries.
+lease-beside-read = ["threads", "wz-session-core/paced-window"]
 # `driven-reader`: the session's read made turn by turn by a driver of the program's executor
 # (`CoopEngine::arm_driven_reader`, `wz_capi_port::DrivenSession`): each turn steps the session
 # with no wait and hands the driver the handles the read would wait on next, so the program's async
@@ -839,6 +841,13 @@ stream-socket-buffers = [
 # as `tls-rustls`'s channel is. The connections link `std`, so a library built with it is a
 # library with `std`: an opt-in of a host's build, in no release profile.
 quic = ["tls-rustls", "dep:wz-link-quic", "wz-runtime-coop/quic"]
+# The close of a `tls/` or `quic/` link when the certificate chain its peer presented expires
+# (zenoh's `transport/link/tls/close_link_on_expiration`): a config that states it gives each such
+# link the host's wall clock to read its peer's expiry against (`tls::HostTls`, `quic::quic_tls`),
+# and the link's session ends it there (`wz-runtime-coop`'s `link-expiry`). The rustls channel's
+# and the QUIC connections': a build with Mbed TLS leaves the key unread
+# (`open_plan::CoopBuild`). Off, a link keeps no date and the key is one the engine leaves unread.
+link-expiry = ["tls-rustls", "wz-runtime-coop/link-expiry"]
 # The link of a QUIC connection's datagrams alone (`quic/...?rel=0`, `quic-datagram/`) beside
 # `quic`'s streamed one, over the same host connections and under the same TLS, as zenoh feeds one
 # TLS block to both. Every frame leaves on a datagram of its own (`wz-runtime-coop`'s
@@ -1021,6 +1030,19 @@ transmit-hold = []
 # no dependency line: unified into a build that holds the tokio engine it would make that engine's
 # sessions refuse where they fall back, which `wz-runtime-tokio` refuses to build.
 tx-lend-only = ["wz-session-core/tx-lend-only"]
+# The sessions of the C library's final build, as one name: the lend-only send and receive, the
+# limits lent at the open, a session's storage fixed at its open, the key expressions it keeps and
+# the heap's growing tables refused. A SELECTOR as each of these is, named by the final builds
+# (`wz-capi-pico`'s `os-host` and `os-zephyr`) and by the leg that runs this crate's tests in
+# that form, so the form a test reads and the one the library ships cannot drift apart.
+c-library-form = [
+    "tx-lend-only",
+    "wz-session-core/rx-lent-only",
+    "wz-session-core/limits-lent-at-open",
+    "wz-session-core/session-fixed-storage",
+    "wz-session-core/session-keeps-keyexprs",
+    "wz-session-core/heap-tables-refused",
+]
 # The session's routing namespace (`CoopConfig::namespace`, zenoh's `namespace`): each link's
 # actions put what the session originates under it and drop what the peer sends outside it
 # (`wz-session-core`'s `routing-namespace`), and on a node its router's face for the session

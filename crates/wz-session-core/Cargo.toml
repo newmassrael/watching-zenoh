@@ -67,6 +67,7 @@ feature-sets = [
         "session-fixed-storage",
         "session-keeps-keyexprs",
         "limits-lent-at-open",
+        "heap-tables-refused",
         "no_std",
     ] },
     # The slot profile, with every other feature beside it: the build `--all-features` makes.
@@ -183,6 +184,8 @@ carries-link-admission = []
 carries-handshake-regions = []
 carries-ext-body-rules = []
 carries-outbound-key-canon = []
+carries-tls-material-at-link = []
+carries-tls-empty-roots-refused = []
 
 # `south-subregions`: a node whose south is a list of subregions a remote is placed in by rule (the
 # pin's `gateway/south` given as a list): `region_partition::SouthPartition::Custom`, its filters,
@@ -727,6 +730,16 @@ session-fixed-storage = []
 # its one link and reads its own aliases from that link's table; `wz-runtime-tokio` asserts at
 # build time that it is off (`declared_keyexprs::SESSION_KEEPS_KEYEXPRS`).
 session-keeps-keyexprs = []
+# No table of the growable policy (`bounded::Heap`) is built: its rows' column, chunks that are only
+# ever added (`slot_map::Chunked`), is not compiled, so where a row lies is one place and every
+# table's inlined row access reads it without asking whether the column is chunked. A table of that
+# policy is refused by the compiler where the build makes one (`slot_map::HeapRowsRefused`). A
+# SELECTOR, named by the final build of a C library on the cooperative engine (`wz-capi-pico`'s
+# `os-host`, `os-zephyr`), whose tables are of the lent, region and on-use policies, and by no
+# dependency line: the AP engine and the zenoh-c ABI's faces keep their tables on the growable
+# policy, and a crate whose tables are of it refuses a graph that unified the selector in
+# (`slot_map::HEAP_TABLES_REFUSED`).
+heap-tables-refused = []
 codec-push = ["codec-frame", "wz-codecs/codec-push", "wz-codecs-test-support/codec-push"]
 codec-request = ["codec-frame", "wz-codecs/codec-request", "wz-codecs-test-support/codec-request"]
 codec-response = ["codec-frame", "wz-codecs/codec-response", "wz-codecs-test-support/codec-response"]
@@ -1424,6 +1437,12 @@ liveliness-get = ["codec-declare", "rx-control"]
 # Standalone gate-only (no wz-codecs forward); wz-runtime-tokio forwards
 # its same-named feature here.
 transport-batching = []
+# `paced-window`: the link's window that the session's own senders write, for an engine whose
+# links have no writer to pull what the session stages (`SessionLinkActions::pace_link_window`),
+# and the count of what each link heard that tells them when to write it. Off, which is every
+# engine with a writer per link and zenoh-pico's one executor, a send never asks whether its
+# window is paced and a receipt counts nothing.
+paced-window = ["transport-batching", "session-unicast", "alloc"]
 
 # chunk-5 (SessionLinkActions struct move) — transport-keepalive gates
 # the migrated `start_keepalive_worker` / `stop_keepalive_worker` action
