@@ -6179,6 +6179,13 @@
 "zenoh:_opened_in_a_span_:95a1ff24" = "zenoh|hook|_opened_in_a_span_|"
 "zenoh:_opened_in_a_span_:95a1ff24 tracing-instrument" = ""
 
+# The open for a driver of the program's (`program-driver`) in a build that runs the tokio
+# engine, which the default features select beside the cooperative one the door names: the one
+# test of its refusal by name. The door's sessions run in the cooperative engine's leg
+# (`api::session::coop_engine:::72f83dc3`).
+"zenoh:a_session_for_a_driver_:e012083e" = "zenoh|hook|a_session_for_a_driver_|"
+"zenoh:a_session_for_a_driver_:e012083e program-driver" = ""
+
 # The configuration's tests on the cooperative engine, in the build of the session's tests on it
 # (`api::session::tests:::393d45d5`): the four the engine compiles (`wz_engine`) resolve the
 # document as a session of that engine reads it. 12 tests, under a second.
@@ -6230,7 +6237,8 @@
 # The crate's sessions on the cooperative engine (`engine-coop`), which a build that also names
 # `engine-tokio` does not run, so the leg builds without the default features: the open, the
 # entities the engine carries, the refusals of what it does not, a blocking wait inside its
-# callback, and the four wz-only doors it carries. Without the default features no other leg
+# callback, the four wz-only doors it carries, and the sessions it opens for a driver of the
+# program's (`program-driver`), turned by its own driver. Without the default features no other leg
 # and no `--all-features` build compiles the module, so the census never counts it; the filter
 # is the module, so a test added there is run.
 "zenoh:api::session::coop_engine:::72f83dc3" = "zenoh|hook|api::session::coop_engine::|"
@@ -6240,6 +6248,7 @@
 "zenoh:api::session::coop_engine:::72f83dc3 engine-coop" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 link-restriction" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 open-policies" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 program-driver" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 shared-key-ids" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 targeted-query" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 transport_tcp" = ""

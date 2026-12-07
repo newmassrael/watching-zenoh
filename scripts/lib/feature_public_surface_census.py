@@ -767,7 +767,9 @@ FAMILY_GRADED: dict[str, frozenset[str]] = {
 # not only compiled. Each is a default-off switch of the policy catalogue, stated through
 # the Rust API of the crate; the policy decides what a build does with a statement. One is the
 # door of the open's own layer of policies (`open-policies`), whose statements the build's
-# domains decide in the same way.
+# domains decide in the same way. One is no policy's door: `program-driver`, the open that hands
+# its session to a driver of the program's, which the cooperative engine alone carries and a
+# build that runs the tokio engine refuses by name.
 #
 # A row covered half by `FAMILY_GRADED` and half by this table is covered ENTIRELY: the row is
 # exactly the union, so neither predicate leaves a feature excused by prose.
@@ -778,6 +780,7 @@ WZ_EXTENSION: dict[str, frozenset[str]] = {
             "atomic-publish",
             "link-restriction",
             "open-policies",
+            "program-driver",
             "targeted-query",
         }
     ),
