@@ -26,9 +26,13 @@ use core::ptr::NonNull;
 use wz_session_core::byte_run::{RunRef, RunWalk};
 use wz_session_core::chunks::{ChunkClass, ChunkId, ChunkTable, LINK_BYTES};
 use wz_session_core::publish_options::PublishError;
-use wz_session_core::sample::{SampleKind, SourceInfo, TimestampHint};
+use wz_session_core::reliability::Reliability;
+use wz_session_core::sample::{SourceInfo, TimestampHint};
 
 use super::{Overflow, SampleBody};
+use crate::sample_head::{
+    read_head, write_head, Head, HeadIn, SampleHead, HEAD_BYTES as OWN_HEAD_BYTES,
+};
 
 /// How many classes of chunks a cache's table has.
 pub(crate) const CACHE_CLASSES: usize = 1;
@@ -52,21 +56,11 @@ const QUEUE_BYTES: usize = 16;
 
 // A sample's header, at these offsets of its first chunk, after the table's link.
 const S_NEXT: usize = LINK_BYTES;
-const S_FLAGS: usize = 8;
-const S_PAYLOAD: usize = 12;
-const S_ATTACHMENT: usize = 16;
-const S_ENCODING: usize = 20;
-const S_SCHEMA: usize = 24;
-const S_EID: usize = 28;
-const S_TIME: usize = 32;
-const S_SN: usize = 40;
-const S_TS_ZID_LEN: usize = 44;
-const S_SI_ZID_LEN: usize = 45;
-const S_TS_ZID: usize = 48;
-const S_SI_ZID: usize = 64;
+/// The sample's own header ([`crate::sample_head`]).
+const S_SAMPLE: usize = 8;
 /// Where a sample keeps the handle of a buffer of shared memory, when its payload is one.
 #[cfg(feature = "transport-shm")]
-const S_SHARED: usize = 80;
+const S_SHARED: usize = S_SAMPLE + OWN_HEAD_BYTES;
 
 /// The bytes a sample keeps the handle of a buffer of shared memory in.
 #[cfg(feature = "transport-shm")]
@@ -81,7 +75,7 @@ const _: () = assert!(core::mem::align_of::<wz_session_core::extshm::ShmSendHand
 
 /// The bytes of a sample's first chunk its header takes, the table's link included: what the
 /// smallest chunk a sample can lie in holds before its stream.
-pub(crate) const SAMPLE_HEAD_BYTES: usize = 80 + SHARED_BYTES;
+pub(crate) const SAMPLE_HEAD_BYTES: usize = S_SAMPLE + OWN_HEAD_BYTES + SHARED_BYTES;
 
 /// The bytes of a sample's stream its first chunk holds past its header: a short sample, as the
 /// payloads zenoh-pico's tests cache are (at most 15 bytes,
@@ -162,15 +156,6 @@ pub(crate) fn table_in(span: &mut [u8]) -> Option<&mut CacheTable> {
     Some(head.table.write(table))
 }
 
-// What a sample's flags say it holds.
-const F_DEL: u32 = 1;
-const F_SOURCE: u32 = 1 << 1;
-const F_ENCODING: u32 = 1 << 2;
-const F_SCHEMA: u32 = 1 << 3;
-const F_ATTACHMENT: u32 = 1 << 4;
-#[cfg(feature = "transport-shm")]
-const F_SHARED: u32 = 1 << 5;
-
 /// The word at `at` of `bytes`; zero where it does not lie in them.
 fn get_u32(bytes: &[u8], at: usize) -> u32 {
     bytes
@@ -183,31 +168,6 @@ fn get_u32(bytes: &[u8], at: usize) -> u32 {
 fn set_u32(bytes: &mut [u8], at: usize, value: u32) {
     if let Some(word) = bytes.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<4>) {
         *word = value.to_ne_bytes();
-    }
-}
-
-/// The double word at `at` of `bytes`; zero where it does not lie in them.
-fn get_u64(bytes: &[u8], at: usize) -> u64 {
-    bytes
-        .get(at..)
-        .and_then(<[u8]>::first_chunk::<8>)
-        .map_or(0, |word| u64::from_ne_bytes(*word))
-}
-
-/// Write `value` as the double word at `at` of `bytes`.
-fn set_u64(bytes: &mut [u8], at: usize, value: u64) {
-    if let Some(word) = bytes.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<8>) {
-        *word = value.to_ne_bytes();
-    }
-}
-
-/// Copy `from` to `at` of `bytes`, where it lies whole in them.
-fn put_bytes(bytes: &mut [u8], at: usize, from: &[u8]) {
-    if let Some(place) = bytes
-        .get_mut(at..)
-        .and_then(|rest| rest.get_mut(..from.len()))
-    {
-        place.copy_from_slice(from);
     }
 }
 
@@ -225,6 +185,11 @@ fn link_of(id: Option<ChunkId>) -> u32 {
 /// The chunk a queue's link names.
 fn linked(link: u32) -> Option<ChunkId> {
     (link != NONE).then(|| ChunkId::from_index(link))
+}
+
+/// The sample's own header in its first chunk `first`; `None` for a chunk too short for it.
+fn sample_head(first: &[u8]) -> Option<&Head> {
+    first.get(S_SAMPLE..)?.first_chunk::<OWN_HEAD_BYTES>()
 }
 
 /// The bytes of chunk `id`, to read: nothing for an index of no chunk.
@@ -503,7 +468,7 @@ impl ChunkQueue {
 /// Let go of the buffer of shared memory the sample at `head` holds, if it holds one.
 fn drop_shared(table: &mut CacheTable, head: ChunkId) {
     #[cfg(feature = "transport-shm")]
-    if get_u32(chunk(table, head), S_FLAGS) & F_SHARED != 0 {
+    if sample_head(chunk(table, head)).is_some_and(|sample| read_head(sample).shared) {
         if let Some(at) = table.place(head) {
             // SAFETY: a kept sample that says it holds a handle holds one at this place, written by
             // `write_sample` on its alignment, and this is the only drop it gets: the sample's
@@ -530,54 +495,31 @@ fn write_sample(
     timestamp: &TimestampHint,
 ) {
     let schema = body.encoding.and_then(|encoding| encoding.schema);
-    let mut flags = 0;
-    if matches!(body.kind, SampleKind::Del) {
-        flags |= F_DEL;
-    }
-    if source_info.is_some() {
-        flags |= F_SOURCE;
-    }
-    if body.encoding.is_some() {
-        flags |= F_ENCODING;
-    }
-    if schema.is_some() {
-        flags |= F_SCHEMA;
-    }
-    if body.attachment.is_some() {
-        flags |= F_ATTACHMENT;
-    }
-    #[cfg(feature = "transport-shm")]
-    if body.shared.is_some() {
-        flags |= F_SHARED;
-    }
-    let ts_zid = timestamp.zid_prefix();
-    let si_zid = source_info.map_or(&[][..], SourceInfo::zid_prefix);
     let first = chunk_mut(table, head);
     set_u32(first, S_NEXT, NONE);
-    set_u32(first, S_FLAGS, flags);
-    set_u32(first, S_PAYLOAD, word(body.payload.len()));
-    set_u32(
-        first,
-        S_ATTACHMENT,
-        word(body.attachment.map_or(0, <[u8]>::len)),
-    );
-    set_u32(
-        first,
-        S_ENCODING,
-        body.encoding.map_or(0, |encoding| encoding.packed_id),
-    );
-    set_u32(first, S_SCHEMA, word(schema.map_or(0, <[u8]>::len)));
-    set_u32(first, S_EID, source_info.map_or(0, |si| si.eid));
-    set_u64(first, S_TIME, timestamp.time);
-    set_u32(first, S_SN, source_info.map_or(0, |si| si.sn));
-    if let Some(len) = first.get_mut(S_TS_ZID_LEN) {
-        *len = ts_zid.len() as u8;
+    if let Some(sample) = first
+        .get_mut(S_SAMPLE..)
+        .and_then(<[u8]>::first_chunk_mut::<OWN_HEAD_BYTES>)
+    {
+        write_head(
+            sample,
+            &HeadIn {
+                kind: body.kind,
+                payload: body.payload.len(),
+                attachment: body.attachment.map(<[u8]>::len),
+                encoding: body.encoding.map(|encoding| encoding.packed_id),
+                schema: schema.map(<[u8]>::len),
+                source_info,
+                timestamp: Some(timestamp),
+                qos: None,
+                reliability: Reliability::Reliable,
+                #[cfg(feature = "transport-shm")]
+                shared: body.shared.is_some(),
+                #[cfg(not(feature = "transport-shm"))]
+                shared: false,
+            },
+        );
     }
-    if let Some(len) = first.get_mut(S_SI_ZID_LEN) {
-        *len = si_zid.len() as u8;
-    }
-    put_bytes(first, S_TS_ZID, ts_zid);
-    put_bytes(first, S_SI_ZID, si_zid);
     #[cfg(feature = "transport-shm")]
     if let (Some(shared), Some(at)) = (body.shared.clone(), table.place(head)) {
         // SAFETY: the place lies in the first chunk, which holds the header whole and is laid on
@@ -647,64 +589,34 @@ pub(crate) struct Kept<'t> {
 }
 
 impl<'t> Kept<'t> {
-    /// A Put or a Del.
-    pub(crate) fn kind(&self) -> SampleKind {
-        if self.flags() & F_DEL != 0 {
-            SampleKind::Del
-        } else {
-            SampleKind::Put
-        }
+    /// What the sample's header says: its kind, stamps, encoding and the lengths of its parts.
+    pub(crate) fn head(&self) -> Option<SampleHead> {
+        sample_head(self.first).map(read_head)
     }
 
-    /// The sample's source identity, when its put stamped one.
-    pub(crate) fn source_info(&self) -> Option<SourceInfo> {
-        (self.flags() & F_SOURCE != 0).then(|| {
-            SourceInfo::new(
-                self.zid(S_SI_ZID_LEN, S_SI_ZID),
-                get_u32(self.first, S_EID),
-                get_u32(self.first, S_SN),
-            )
-        })
-    }
-
-    /// The time its put stamped it with.
-    pub(crate) fn timestamp(&self) -> Option<TimestampHint> {
-        TimestampHint::new(
-            get_u64(self.first, S_TIME),
-            self.zid(S_TS_ZID_LEN, S_TS_ZID),
+    /// The parts `head` says the sample holds, where they lie across its chain: its encoding's
+    /// schema, when it named one, its payload (empty for a Del and for a buffer of shared memory)
+    /// and its attachment, when the put carried one.
+    pub(crate) fn parts(
+        &self,
+        head: &SampleHead,
+    ) -> (Option<ChainRun<'t>>, ChainRun<'t>, Option<ChainRun<'t>>) {
+        let schema_len = head.schema.unwrap_or(0);
+        let after_payload = schema_len.saturating_add(head.payload);
+        (
+            head.schema.map(|len| self.run(0, len)),
+            self.run(schema_len, head.payload),
+            head.attachment.map(|len| self.run(after_payload, len)),
         )
     }
 
-    /// The encoding's packed id, when the put named an encoding.
-    pub(crate) fn encoding_id(&self) -> Option<u32> {
-        (self.flags() & F_ENCODING != 0).then(|| get_u32(self.first, S_ENCODING))
-    }
-
-    /// The encoding's schema, when it named one.
-    pub(crate) fn schema(&self) -> Option<ChainRun<'t>> {
-        (self.flags() & F_SCHEMA != 0).then(|| self.run(0, self.schema_len()))
-    }
-
-    /// The payload's bytes: empty for a Del and for a buffer of shared memory.
-    pub(crate) fn payload(&self) -> ChainRun<'t> {
-        self.run(self.schema_len(), get_u32(self.first, S_PAYLOAD) as usize)
-    }
-
-    /// The attachment, when the put carried one.
-    pub(crate) fn attachment(&self) -> Option<ChainRun<'t>> {
-        (self.flags() & F_ATTACHMENT != 0).then(|| {
-            self.run(
-                self.schema_len()
-                    .saturating_add(get_u32(self.first, S_PAYLOAD) as usize),
-                get_u32(self.first, S_ATTACHMENT) as usize,
-            )
-        })
-    }
-
-    /// The payload's buffer of shared memory, when it is one.
+    /// The payload's buffer of shared memory, when `head` says it is one.
     #[cfg(feature = "transport-shm")]
-    pub(crate) fn shared(&self) -> Option<&'t wz_session_core::extshm::ShmSendHandle> {
-        if self.flags() & F_SHARED == 0 {
+    pub(crate) fn shared(
+        &self,
+        head: &SampleHead,
+    ) -> Option<&'t wz_session_core::extshm::ShmSendHandle> {
+        if !head.shared {
             return None;
         }
         let at = self.table.place(self.head)?;
@@ -715,23 +627,6 @@ impl<'t> Kept<'t> {
                 .add(S_SHARED)
                 .cast::<wz_session_core::extshm::ShmSendHandle>()
         })
-    }
-
-    fn flags(&self) -> u32 {
-        get_u32(self.first, S_FLAGS)
-    }
-
-    fn schema_len(&self) -> usize {
-        get_u32(self.first, S_SCHEMA) as usize
-    }
-
-    /// The identity bytes whose length lies at `len_at` and whose bytes at `at`.
-    fn zid(&self, len_at: usize, at: usize) -> &'t [u8] {
-        let len = self.first.get(len_at).map_or(0, |len| usize::from(*len));
-        self.first
-            .get(at..)
-            .and_then(|rest| rest.get(..len))
-            .unwrap_or_default()
     }
 
     /// The `len` bytes at `start` of the stream past the header.

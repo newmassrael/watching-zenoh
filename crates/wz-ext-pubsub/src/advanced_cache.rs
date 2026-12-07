@@ -440,20 +440,23 @@ struct QueuedSamples<'t> {
 impl HeldSamples for QueuedSamples<'_> {
     fn for_each_held(&self, each: &mut dyn FnMut(Held<'_>)) {
         self.queue.each(self.table, &mut |kept| {
-            let (payload, schema, attachment) = (kept.payload(), kept.schema(), kept.attachment());
+            let Some(head) = kept.head() else {
+                return;
+            };
+            let (schema, payload, attachment) = kept.parts(&head);
             each(Held {
                 keyexpr: self.keyexpr,
                 payload: payload.as_run(),
-                source_info: kept.source_info(),
-                timestamp: kept.timestamp(),
-                kind: kept.kind(),
-                encoding: kept.encoding_id().map(|packed_id| ReplyEncoding {
+                #[cfg(feature = "transport-shm")]
+                shared: kept.shared(&head),
+                source_info: head.source_info,
+                timestamp: head.timestamp,
+                kind: head.kind,
+                encoding: head.encoding.map(|packed_id| ReplyEncoding {
                     packed_id,
                     schema: schema.as_ref().map(chunks::ChainRun::as_run),
                 }),
                 attachment: attachment.as_ref().map(chunks::ChainRun::as_run),
-                #[cfg(feature = "transport-shm")]
-                shared: kept.shared(),
             });
         });
     }

@@ -4,7 +4,7 @@
 use core::ptr::NonNull;
 
 use wz_session_core::chunks::ChunkClass;
-use wz_session_core::sample::EncodingRef;
+use wz_session_core::sample::{EncodingRef, SampleKind};
 
 use super::*;
 
@@ -71,7 +71,8 @@ fn keep(
 fn numbers(queue: &ChunkQueue, table: &CacheTable) -> Vec<u32> {
     let mut sns = Vec::new();
     queue.each(table, &mut |kept| {
-        sns.push(kept.source_info().map_or(u32::MAX, |si| si.sn));
+        let head = kept.head().expect("a header");
+        sns.push(head.source_info.map_or(u32::MAX, |si| si.sn));
     });
     sns
 }
@@ -275,7 +276,9 @@ fn past_its_depth_a_cache_lets_its_own_oldest_go() {
     keep(&queue, &mut table, del, 3, Overflow::EvictOldest).expect("room");
     assert_eq!(numbers(&queue, &table), [2, 3]);
     let mut kinds = Vec::new();
-    queue.each(&table, &mut |kept| kinds.push(kept.kind()));
+    queue.each(&table, &mut |kept| {
+        kinds.push(kept.head().expect("a header").kind);
+    });
     assert_eq!(kinds, [SampleKind::Put, SampleKind::Del]);
     assert_eq!(
         table.free_in(0),
@@ -307,14 +310,16 @@ fn a_sample_across_chunks_is_read_whole_with_each_part() {
     keep(&queue, &mut table, put(b"short"), 43, Overflow::EvictOldest).expect("room");
     let mut read = Vec::new();
     queue.each(&table, &mut |kept| {
+        let head = kept.head().expect("a header");
+        let (schema, payload, attachment) = kept.parts(&head);
         read.push((
-            kept.kind(),
-            kept.encoding_id(),
-            kept.schema().map(gathered),
-            gathered(kept.payload()),
-            kept.attachment().map(gathered),
-            kept.source_info(),
-            kept.timestamp(),
+            head.kind,
+            head.encoding,
+            schema.map(gathered),
+            gathered(payload),
+            attachment.map(gathered),
+            head.source_info,
+            head.timestamp,
         ));
     });
     let (source, time) = stamps(42);
@@ -410,7 +415,8 @@ mod shared {
         assert_eq!(Arc::strong_count(&page), 2, "the cache holds the buffer");
         let mut read = Vec::new();
         queue.each(&table, &mut |kept| {
-            read.push(kept.shared().map(|handle| handle.bytes().to_vec()));
+            let head = kept.head().expect("a header");
+            read.push(kept.shared(&head).map(|handle| handle.bytes().to_vec()));
         });
         assert_eq!(read, [Some(b"in shared memory".to_vec())]);
         keep(&queue, &mut table, put(b"plain"), 1, Overflow::EvictOldest).expect("room");

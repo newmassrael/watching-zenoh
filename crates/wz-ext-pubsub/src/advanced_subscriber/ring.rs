@@ -27,6 +27,10 @@ use wz_session_core::sample::{QosLevel, SampleKind, SourceInfo, TimestampHint};
 use wz_session_core::sink::SampleRef;
 
 use super::state::sn_follows;
+use crate::sample_head::{read_head, write_head, Head, HeadIn, HEAD_BYTES};
+
+// The sample's header and the words around it fill a record's header whole.
+const _: () = assert!(R_NEXT + 4 == RECORD_HEAD_BYTES);
 
 /// The bytes the ring keeps its own state in, at the start of its span.
 const RING_HEAD_BYTES: usize = 32;
@@ -47,33 +51,12 @@ const WRAPPED: usize = 20;
 // A record's header, at these offsets of the record.
 const R_TOTAL: usize = 0;
 const R_OWNER: usize = 4;
-const R_FLAGS: usize = 8;
-const R_KEY: usize = 12;
-const R_PAYLOAD: usize = 16;
-const R_ATTACHMENT: usize = 20;
-const R_ENCODING: usize = 24;
-const R_SCHEMA: usize = 28;
-const R_TIME: usize = 32;
-const R_TS_ZID: usize = 40;
-const R_SI_ZID: usize = 56;
-const R_EID: usize = 72;
-const R_SN: usize = 76;
-const R_TS_ZID_LEN: usize = 80;
-const R_SI_ZID_LEN: usize = 81;
-const R_QOS: usize = 82;
+/// The sample's own header ([`crate::sample_head`]).
+const R_SAMPLE: usize = 8;
+const R_KEY: usize = R_SAMPLE + HEAD_BYTES;
 /// The record after this one in its source's chain ([`Chain`]), as its offset plus one: 0 at the
 /// chain's end.
 const R_NEXT: usize = 84;
-
-// What a record's flags say it holds.
-const F_DEL: u32 = 1;
-const F_SOURCE: u32 = 1 << 1;
-const F_ENCODING: u32 = 1 << 2;
-const F_SCHEMA: u32 = 1 << 3;
-const F_ATTACHMENT: u32 = 1 << 4;
-const F_STAMPED: u32 = 1 << 6;
-const F_QOS: u32 = 1 << 7;
-const F_BEST_EFFORT: u32 = 1 << 8;
 
 /// The owner a dead record carries: no one's.
 const DEAD: u32 = 0;
@@ -133,20 +116,14 @@ fn set_head_u32<const N: usize>(head: &mut [u8; N], at: usize, value: u32) {
     }
 }
 
-/// The double word at `at` of a record's header, as [`head_u32`] reads a word.
-#[inline(always)]
-fn head_u64(head: &RecordHead, at: usize) -> u64 {
-    head.get(at..)
-        .and_then(<[u8]>::first_chunk::<8>)
-        .map_or(0, |word| u64::from_ne_bytes(*word))
+/// The sample's own header in a record's header.
+fn sample_of(head: &RecordHead) -> Option<&Head> {
+    head.get(R_SAMPLE..)?.first_chunk::<HEAD_BYTES>()
 }
 
-/// Write `value` as the double word at `at` of a record's header.
-#[inline(always)]
-fn set_head_u64(head: &mut RecordHead, at: usize, value: u64) {
-    if let Some(word) = head.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<8>) {
-        *word = value.to_ne_bytes();
-    }
+/// [`sample_of`], to write.
+fn sample_of_mut(head: &mut RecordHead) -> Option<&mut Head> {
+    head.get_mut(R_SAMPLE..)?.first_chunk_mut::<HEAD_BYTES>()
 }
 
 /// The header of the record at `at`; `None` where it does not lie whole in `data`, which no
@@ -424,75 +401,32 @@ impl<'a> RecordRing<'a> {
 
     /// Write the record at `at`, of `total` bytes, of `owner`.
     fn write(&mut self, at: usize, total: usize, owner: u32, incoming: &Incoming<'_>) {
-        let source_info = incoming.source_info;
         let schema = incoming.schema();
-        let mut flags = 0;
-        if matches!(incoming.kind, SampleKind::Del) {
-            flags |= F_DEL;
-        }
-        if source_info.is_some() {
-            flags |= F_SOURCE;
-        }
-        if incoming.timestamp.is_some() {
-            flags |= F_STAMPED;
-        }
-        if incoming.qos.is_some() {
-            flags |= F_QOS;
-        }
-        if matches!(incoming.reliability, Reliability::BestEffort) {
-            flags |= F_BEST_EFFORT;
-        }
-        if incoming.encoding.is_some() {
-            flags |= F_ENCODING;
-        }
-        if schema.is_some() {
-            flags |= F_SCHEMA;
-        }
-        if incoming.attachment.is_some() {
-            flags |= F_ATTACHMENT;
-        }
-        let ts_zid = incoming
-            .timestamp
-            .as_ref()
-            .map_or(&[][..], TimestampHint::zid_prefix);
-        let si_zid = source_info.map_or(&[][..], SourceInfo::zid_prefix);
         // The room the ring took holds the record whole, so its header lies in the span.
         let Some(head) = self.record_mut(at) else {
             return;
         };
         set_head_u32(head, R_TOTAL, word(total));
         set_head_u32(head, R_OWNER, owner);
-        set_head_u32(head, R_FLAGS, flags);
         set_head_u32(head, R_KEY, word(incoming.keyexpr.len()));
-        set_head_u32(head, R_PAYLOAD, word(incoming.payload.len()));
-        set_head_u32(
-            head,
-            R_ATTACHMENT,
-            word(incoming.attachment.map_or(0, |attachment| attachment.len())),
-        );
-        set_head_u32(
-            head,
-            R_ENCODING,
-            incoming.encoding.map_or(0, |(packed_id, _)| packed_id),
-        );
-        set_head_u32(
-            head,
-            R_SCHEMA,
-            word(schema.map_or(0, |schema| schema.len())),
-        );
-        set_head_u64(
-            head,
-            R_TIME,
-            incoming.timestamp.as_ref().map_or(0, |ts| ts.time),
-        );
-        put(head, R_TS_ZID, RunRef::Flat(ts_zid));
-        put(head, R_SI_ZID, RunRef::Flat(si_zid));
-        set_head_u32(head, R_EID, source_info.map_or(0, |si| si.eid));
-        set_head_u32(head, R_SN, source_info.map_or(0, |si| si.sn));
-        head[R_TS_ZID_LEN] = ts_zid.len() as u8;
-        head[R_SI_ZID_LEN] = si_zid.len() as u8;
-        head[R_QOS] = incoming.qos.map_or(0, |qos| qos.raw);
         set_head_u32(head, R_NEXT, 0);
+        if let Some(sample) = sample_of_mut(head) {
+            write_head(
+                sample,
+                &HeadIn {
+                    kind: incoming.kind,
+                    payload: incoming.payload.len(),
+                    attachment: incoming.attachment.map(|attachment| attachment.len()),
+                    encoding: incoming.encoding.map(|(packed_id, _)| packed_id),
+                    schema: schema.map(|schema| schema.len()),
+                    source_info: incoming.source_info,
+                    timestamp: incoming.timestamp.as_ref(),
+                    qos: incoming.qos,
+                    reliability: incoming.reliability,
+                    shared: false,
+                },
+            );
+        }
         // The room the ring took holds the record whole.
         let Some(record) = self.span_mut(at, total) else {
             return;
@@ -519,9 +453,17 @@ impl<'a> RecordRing<'a> {
     /// The number `order` reads off the record at `at`.
     fn key_at(&self, at: usize, order: Order) -> u64 {
         match order {
-            Order::Sn => u64::from(record_u32(self.data(), at, R_SN)),
+            Order::Sn => u64::from(record_u32(
+                self.data(),
+                at,
+                R_SAMPLE + crate::sample_head::SN,
+            )),
             #[cfg(feature = "advanced-history")]
-            Order::Time => record_head(self.data(), at).map_or(0, |head| head_u64(head, R_TIME)),
+            Order::Time => record_head(self.data(), at)
+                .and_then(sample_of)
+                .map_or(0, |head| {
+                    crate::sample_head::get_u64(head, crate::sample_head::TIME)
+                }),
         }
     }
 
@@ -694,65 +636,35 @@ impl<'a> RecordRing<'a> {
 /// The sample of the record at `at` of `data`, read where it lies, as a subscriber hands it on.
 fn view_in(data: &[u8], at: usize) -> Option<RecordView<'_>> {
     let head = record_head(data, at)?;
-    let flags = head_u32(head, R_FLAGS);
     let key_len = head_u32(head, R_KEY) as usize;
-    let payload_len = head_u32(head, R_PAYLOAD) as usize;
-    let attachment_len = head_u32(head, R_ATTACHMENT) as usize;
-    let schema_len = head_u32(head, R_SCHEMA) as usize;
-    let ts_zid_len = usize::from(head[R_TS_ZID_LEN]);
-    let si_zid_len = usize::from(head[R_SI_ZID_LEN]);
-    let timestamp = if flags & F_STAMPED != 0 {
-        Some(TimestampHint::new(
-            head_u64(head, R_TIME),
-            span_of(head, R_TS_ZID, ts_zid_len)?,
-        )?)
-    } else {
-        None
-    };
-    let source_info = if flags & F_SOURCE != 0 {
-        Some(SourceInfo::new(
-            span_of(head, R_SI_ZID, si_zid_len)?,
-            head_u32(head, R_EID),
-            head_u32(head, R_SN),
-        ))
-    } else {
-        None
-    };
+    let sample = read_head(sample_of(head)?);
     let mut off = at + RECORD_HEAD_BYTES;
     let keyexpr = core::str::from_utf8(span_of(data, off, key_len)?).ok()?;
     off += key_len;
-    let schema = if flags & F_SCHEMA != 0 {
-        let schema = span_of(data, off, schema_len)?;
-        off += schema_len;
-        Some(schema)
-    } else {
-        None
+    let schema = match sample.schema {
+        Some(len) => {
+            let schema = span_of(data, off, len)?;
+            off += len;
+            Some(schema)
+        }
+        None => None,
     };
-    let payload = span_of(data, off, payload_len)?;
-    off += payload_len;
-    let attachment = if flags & F_ATTACHMENT != 0 {
-        Some(span_of(data, off, attachment_len)?)
-    } else {
-        None
+    let payload = span_of(data, off, sample.payload)?;
+    off += sample.payload;
+    let attachment = match sample.attachment {
+        Some(len) => Some(span_of(data, off, len)?),
+        None => None,
     };
     Some(RecordView {
         keyexpr,
         payload,
-        source_info,
-        timestamp,
-        kind: if flags & F_DEL != 0 {
-            SampleKind::Del
-        } else {
-            SampleKind::Put
-        },
-        encoding: (flags & F_ENCODING != 0).then(|| (head_u32(head, R_ENCODING), schema)),
+        source_info: sample.source_info,
+        timestamp: sample.timestamp,
+        kind: sample.kind,
+        encoding: sample.encoding.map(|packed_id| (packed_id, schema)),
         attachment,
-        qos: (flags & F_QOS != 0).then(|| QosLevel::from_raw(head[R_QOS])),
-        reliability: if flags & F_BEST_EFFORT != 0 {
-            Reliability::BestEffort
-        } else {
-            Reliability::Reliable
-        },
+        qos: sample.qos,
+        reliability: sample.reliability,
     })
 }
 
