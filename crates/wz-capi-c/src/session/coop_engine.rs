@@ -1571,6 +1571,53 @@ mod tests {
         assert_eq!(nothing.map(|refused| refused.code()), Some(Z_ENETWORK));
     }
 
+    /// A session of the zenoh-c preset reads its faces from several threads at once, as zenoh reads
+    /// each link of a transport on a task of its own: a document that states no policy opens with
+    /// `concurrent-reads` on, and one that states it off keeps one reader. The engine is taken with
+    /// its defaults, which carry the reads that lead and follow each other in every build of it;
+    /// the library's feature of that name adds the read team. Turned red by a zenoh-c own value of
+    /// the policy that is not on, or a document's off that does not reach the session.
+    #[test]
+    fn a_session_of_the_zenoh_c_preset_reads_its_faces_from_several_threads() {
+        use wz_session_core::policy::{ConcurrentReads, Original};
+        use wz_session_core::policy_binding::PolicyValue;
+
+        let client = vec![
+            ("mode", "\"client\"".to_owned()),
+            ("connect/endpoints", "[\"tcp/127.0.0.1:7447\"]".to_owned()),
+        ];
+        // The policies an open plans from a config the doors wrote `entries` into.
+        let planned = |entries: &[(&str, String)]| {
+            // SAFETY: the config and the session are locals of the closure's; the config is taken
+            // by `take_config`.
+            let cfg = unsafe {
+                let mut cfg = config_stating(entries);
+                let mut session: z_owned_session_t = std::mem::zeroed();
+                crate::session::take_config(
+                    &mut session,
+                    (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
+                )
+                .expect("the config is taken")
+            };
+            plan_of(&cfg).expect("the document plans").session_policy
+        };
+        let unstated =
+            !ConcurrentReads::STATED && !ConcurrentReads::own_allowance_stated(Original::ZenohC);
+        if unstated {
+            assert!(
+                ConcurrentReads::DOMAIN.contains(ConcurrentReads::On),
+                "the engine carries reads that lead and follow each other"
+            );
+            assert!(planned(&client).concurrent_reads(), "zenoh-c's own value");
+        }
+        let mut one_reader = client.clone();
+        one_reader.push((
+            "zext",
+            r#"{ policies: { "concurrent-reads": "off" } }"#.to_owned(),
+        ));
+        assert!(!planned(&one_reader).concurrent_reads());
+    }
+
     /// Only a client with no endpoint to dial looks for a node, and only where it scouts: one that
     /// states an endpoint dials it, a peer listens, and a client whose scouting is off has nothing
     /// to dial. Turned red by a lookup run for an open that states where to go.
