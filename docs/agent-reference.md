@@ -19,6 +19,8 @@ Today `bx --checks ci` runs every lane of `scripts/run-ci.sh` as a fleet unit
 git config core.hooksPath .githooks
 git config merge.wz-ratchet-table.driver \
   'python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
+git config merge.wz-size-ledger.driver \
+  'python3 scripts/lib/size_ledger_gate.py --merge %O %A %B %P --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
 ```
 
 The second line registers the merge driver `.gitattributes` names for
@@ -31,6 +33,10 @@ of the table, a conflict wherever both sides moved nearby rows. The landing
 queue's integrator does not read this: bx installs `[land.merge.ratchet-table]`
 of `bx.toml` into its clone as `merge.bx-land-ratchet-table` and its
 `info/attributes` line, which outranks `.gitattributes`.
+
+The third line registers the driver of `deploy/size_ledger.json`, which merges
+the job ceilings key by key (`scripts/lib/size_ledger_gate.py`, "The ratchet at
+every landing"); bx installs `[land.merge.size-ledger]` the same way.
 
 - **pre-commit** -- seven checks; ~0.35s for a ledger-only commit, plus
   rustfmt when a `.rs` is staged. Checks 5, 6 and 8 refuse an identity or a

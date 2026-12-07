@@ -81,10 +81,13 @@ which the sheriff reads (3.3). bx keeps a passing unit's log with its verdict an
 `bx --checks --show-passing` (bx RFC 0020), so the line needs no artifact channel bx does not have.
 
 Its entry in `scripts/lib/lanes.toml`: `class = "D"` (as C1cs: a release build under the pinned
-toolchain, the reference from the submodule), `tier = "postsubmit"`, `packages =
-["crates:wz-capi-pico-lib"]`, so its digest moves with every crate the twin links, the ledger, the
-gate and the zenoh-pico submodule, and with nothing else. No hosted job runs it: the nightly C1cs
-grades the same ceilings of the same case on hosted, and a hosted push holds six runners
+toolchain, the reference from the submodule), `tier = "postsubmit"`, `cadence = "nightly"`,
+`packages = ["crates:wz-capi-pico-lib"]`, so its digest moves with every crate the twin links,
+the ledger, the gate and the zenoh-pico submodule, and with nothing else. Every lane of the dispatch
+table is a step of a hosted workflow (`unwired_lane_lint.py`), and the fleet plans a lane's unit
+from that job (`runci_plan.py`, "A lane a schedule runs"), so it is a step of ci.yml's nightly
+`capability-cost` job after C1cs, on both shards: the shard that built the twin reads it again
+from its case directory, the other builds it. No push runs it: a hosted push holds six runners
 (ci.yml, PUSH TIER). The tier rule of `two-tier-verification.md` section 4 then applies as it does
 to every lane: if the postsubmit runs measure its median at most 300 s, the entry moves to
 `presubmit` and `scripts/verify-once.sh` reads the twin on a branch before it lands, which is rule 2
@@ -236,7 +239,9 @@ the landing judge.
 - **D4.** The trailers `Size-Move`, `Size-Profile` and `Size-Rebase` (3.4), and whether the
   ceiling check runs in the landing judge as a pre-push gate (milliseconds, no build) or only in the
   lanes after the landing.
-- **D5.** `C1tw` has no hosted job; the nightly C1cs holds the same ceilings on hosted.
+- **D5.** `C1tw` has no hosted job of its own; the nightly C1cs holds the same ceilings on hosted.
+  Every lane must be a hosted step (`unwired_lane_lint.py`), so, approved the same day, it is a
+  step of the nightly `capability-cost` job (3.1).
 
 ## 6. What this note does not claim
 
