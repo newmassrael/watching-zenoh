@@ -121,6 +121,12 @@ struct State {
     refused: Option<ZResult>,
     /// Whether a turn inside an open ran out of passes before the world came to rest.
     restless: bool,
+    /// The most bytes the program takes in one send, after which the end that sent them would
+    /// block until the next pass reports it writable, as a socket whose send buffer the network
+    /// drains between the program's steps; `None` takes every send whole.
+    send_cap: Option<usize>,
+    /// The ends whose send took the cap, which the next pass reports writable.
+    blocked: Vec<End>,
 }
 
 impl State {
@@ -231,6 +237,13 @@ impl World {
         if up {
             self.state().listener = Some(late);
         }
+    }
+
+    /// Have the program take at most `most` bytes in one send of any link from here on, the link
+    /// then answered as one that would block until the next pass reports it writable
+    /// (`ZEXT_LINK_EVENT_WRITABLE`).
+    pub(crate) fn cap_sends(&self, most: usize) {
+        self.state().send_cap = Some(most);
     }
 
     /// A client session dialling the listening session; its face stands on the listener once the
@@ -411,6 +424,33 @@ impl World {
         ZEXT_LINK_OK
     }
 
+    /// The program's send of `bytes` on `from`: what it answers, and how many of the bytes it
+    /// took. An end that took the cap would block until the next pass (`Self::cap_sends`);
+    /// otherwise as much as the cap leaves is carried (`Self::carry`). `None` for an end with no
+    /// stream.
+    fn send(&self, from: End, bytes: &[u8]) -> Option<(zext_link_result_t, usize)> {
+        let most = {
+            let state = self.state();
+            if state.blocked.contains(&from) {
+                return Some((ZEXT_LINK_WOULD_BLOCK, 0));
+            }
+            state
+                .send_cap
+                .map_or(bytes.len(), |cap| cap.min(bytes.len()))
+        };
+        let taken = bytes.get(..most).unwrap_or(bytes);
+        match self.carry(from, taken)? {
+            ZEXT_LINK_OK => {
+                let mut state = self.state();
+                if state.send_cap.is_some() {
+                    state.blocked.push(from);
+                }
+                Some((ZEXT_LINK_OK, taken.len()))
+            }
+            answer => Some((answer, 0)),
+        }
+    }
+
     /// Carry `bytes` from `from` to the other end of its stream, and turn the world when an open
     /// waits on the answer.
     fn carry(&self, from: End, bytes: &[u8]) -> Option<zext_link_result_t> {
@@ -491,8 +531,17 @@ impl World {
         ran
     }
 
-    /// One pass: each session of the world stepped once, waiting for nothing.
+    /// One pass: each end whose send took the cap reported writable (`Self::cap_sends`), then each
+    /// session of the world stepped once, waiting for nothing.
     fn pass(&self) {
+        let writable = core::mem::take(&mut self.state().blocked);
+        for end in writable {
+            // SAFETY: a loan of the world's transport, made with the world's lock let go, as a
+            // report may run the session's own code; a link it no longer holds is refused.
+            let _ = unsafe {
+                zext_transport_event(self.loan(end.transport), end.link, ZEXT_LINK_EVENT_WRITABLE)
+            };
+        }
         let stepped = self.state().stepped.clone();
         for session in stepped {
             // SAFETY: a session of the world's, whose handle stands while it is stepped (`Node`).
@@ -548,6 +597,15 @@ impl World {
             self.pass();
         }
         self.rests()
+    }
+
+    /// Turn the world until it rests ([`Self::rests`]); past [`TURNS`] passes the run stalled.
+    pub(crate) fn turns_to_rest(&self) {
+        assert!(
+            self.turning(|| self.settles()),
+            "STALL: the world never rested ({})",
+            self.reading()
+        );
     }
 
     /// Turn the world until `done` holds, at most [`TURNS`] passes; whether it holds. Asserts
@@ -713,13 +771,13 @@ unsafe extern "C" fn sent(
         transport: side.transport,
         link,
     };
-    match side.world.carry(from, bytes) {
-        Some(ZEXT_LINK_OK) => {
+    match side.world.send(from, bytes) {
+        Some((ZEXT_LINK_OK, taken)) => {
             // SAFETY: the session's out-parameter for the call.
-            unsafe { *written = len };
+            unsafe { *written = taken };
             ZEXT_LINK_OK
         }
-        Some(answer) => answer,
+        Some((answer, _)) => answer,
         None => ZEXT_LINK_CLOSED,
     }
 }

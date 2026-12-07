@@ -87,7 +87,7 @@
 /// (`DEP_WZ_ROUTER_CORE_<KEY>`, `1` declared), and the cfg this crate writes that item under
 /// (`src/engine/router_role.rs`): Cargo unifies the router core's features across the graph, so this
 /// crate's `router` cannot say which items the core it is built with declares.
-const ROUTER_ITEMS: [(&str, &str); 7] = [
+const ROUTER_ITEMS: [(&str, &str); 8] = [
     (
         "DEP_WZ_ROUTER_CORE_TRANSPORT_STATS",
         "wz_router_transport_stats",
@@ -112,6 +112,10 @@ const ROUTER_ITEMS: [(&str, &str); 7] = [
     (
         "DEP_WZ_ROUTER_CORE_ROUTER_MULTICAST_FACES",
         "wz_router_multicast_faces",
+    ),
+    (
+        "DEP_WZ_ROUTER_CORE_SHARED_KEY_IDS",
+        "wz_router_shared_key_ids",
     ),
 ];
 
