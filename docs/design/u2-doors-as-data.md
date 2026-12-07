@@ -139,7 +139,7 @@ open when none are, withdrawn when it was closed without being built. Paths are 
 |---|---|---|---|---|
 | R1 | done | `d9284a62cf` | `abi.rs` @ `macro_rules! retire_doors`; every retire door a row of it (4.1) | nothing |
 | D1 | done | `a83e69f8f7` | `door.rs` @ `pub(crate) struct EntityFacts`, `unsafe fn declare_entity`, `declare_by`; no `DeclareKind` (4.2) | nothing |
-| D2 | partly | `d80751470a`, `a0f689cb88` | the publisher's and the querier's doors are rows of the declaration body (`pubsub.rs` @ `static PUBLISHER: crate::door::DeclareRow`), each kind a function that writes its own handle (`Declare::Written`); the key's loan and the id are written by the one body of both (`write_filter::declare_filtered`); every matching listener door calls one body | read to the line in 4.6: the kinds stay functions of their rows, and no `FilteredFacts` is written. Left are D2a (the publisher's `zext` door a row of the body, where `pubsub.rs` @ `pub(crate) unsafe fn declare_publisher_ext(` copies it) and D2b (the matching status one body). D2's own; D1 and U1 K1 are done, so both can start |
+| D2 | done | `d80751470a`, `a0f689cb88`, `b642ed0636`, `dcaafa286c` | the publisher's and the querier's doors, upstream and `zext`, are rows of the declaration body (`pubsub.rs` @ `pub(crate) static PUBLISHER: crate::door::DeclareRow`), each kind a function that writes its own handle (`Declare::Written`) and is handed what its door stated beside its options as one value (`door.rs` @ `pub(crate) struct Stated`); the key's loan and the id are written by the one body of both (`write_filter::declare_filtered`); every matching listener door calls one body, and every matching status door another (`matching.rs` @ `pub(crate) unsafe fn status_on_filter(`) | nothing: read to the line in 4.6, the kinds stay functions of their rows and no `FilteredFacts` is written |
 | W1 | done | `21d607ee28`, `640a2769e0` | `pubsub.rs` @ `pub(crate) struct SendFacts`, one reader `SendParts::of`; a row for each of the four write and three reply doors (4.5) | nothing |
 | G1 | done | `cd25909bbc`, `cdac12a031`, `2f24c4e479` | `get.rs` @ `pub(crate) struct GetFacts`, one take `GetMoved::of`, one shape reader `GetShape::of`, one body for every get door (4.5) | nothing |
 | A1 | withdrawn | none | closed by measurement (4.3): no accessor is larger than the row that would replace it | nothing |
@@ -149,8 +149,8 @@ open when none are, withdrawn when it was closed without being built. Paths are 
 | X1 | done | `0cab4c23a0` | no `ffi::callback_table`: a thread in a callback is marked with no table to fill, and no callback is refused | nothing |
 | the port's bodies in doors | withdrawn | none | U1 P1 was closed with no bytes (`u1-one-session-core.md` 5.8): the doors reach the engine as its own type, and the contract they name stays (`SessionApi`, `d3-one-call-path.md`) | nothing |
 
-Totals: 7 done (R1, D1, W1, G1, K1a, S1 and S2 as one row, X1), 2 partly (D2, O1), 0 open,
-3 withdrawn (A1, K1b, the port's bodies). What can start now: the rest of D2 and of O1.
+Totals: 8 done (R1, D1, D2, W1, G1, K1a, S1 and S2 as one row, X1), 1 partly (O1), 0 open,
+3 withdrawn (A1, K1b, the port's bodies). What can start now: the rest of O1.
 
 ### 4.1 R1, the retire family, read to the line
 
@@ -402,7 +402,7 @@ data form (a kind's request builder), and the row holds that pointer: `Declare::
 the kinds stay functions of their rows and no `FilteredFacts` is written. This is a reading of the
 bodies, not a measurement.
 
-What D2 has left, both small:
+What D2 had left, both small, and both written since (`b642ed0636` D2a, `dcaafa286c` D2b):
 
 - **D2a: one filtered door is not a row.** `zext_declare_publisher` (`publication.rs`) states a
   node beside its set, and the declaration body has no word for a node, so the door comes through
