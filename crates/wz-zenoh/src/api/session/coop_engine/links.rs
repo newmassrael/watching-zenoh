@@ -146,7 +146,7 @@ type PipePlace = TtyPlace;
 /// links: every stream the stacks wrapping [`Secured`] place, so a link of any of them is one
 /// body.
 #[cfg(feature = "transport_quic")]
-type Place = wz_capi_coop::OneOf<FamilyPlace, wz_capi_coop::quic::QuicConnection<Udp>>;
+type Place = wz_capi_coop::OneOf<PipePlace, wz_capi_coop::quic::QuicConnection<Udp>>;
 #[cfg(all(
     not(feature = "transport_quic"),
     any(
@@ -190,9 +190,9 @@ type Placed = Secured;
 /// [`Placed`], and links over the host's Unix-domain stream sockets beside them where the build has
 /// them on a POSIX host, which `unixsock-stream/` locators are dialled and listened on with.
 #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
-type Unixsock = wz_runtime_posix::unixsock::PosixUnixsockLinks<Tty, wz_capi_coop::LinkCount>;
+type Unixsock = wz_runtime_posix::unixsock::PosixUnixsockLinks<Placed, wz_capi_coop::LinkCount>;
 #[cfg(not(all(feature = "transport_unixsock-stream", not(windows))))]
-type Unixsock = Tty;
+type Unixsock = Placed;
 
 /// [`Unixsock`], and links over the host's vsock sockets beside them where the build has them on
 /// Linux, which `vsock/` locators are dialled and listened on with.
@@ -242,8 +242,8 @@ pub(super) type Links = Pipe;
 /// Where the session's `tls-material-at-link` policy reads the material at the link, as the zenoh
 /// preset does, a dial whose half cannot be made, of a file left unread or of PEM that makes
 /// nothing, is refused as it is made, and a listener's half refuses the open in upstream's words
-/// ([`MaterialRefused::Listener`]); otherwise the material is read whole and any of it that cannot make a
-/// channel refuses the open.
+/// ([`MaterialRefused::Listener`]); otherwise the material is read whole and any of it that
+/// cannot make a channel refuses the open.
 ///
 /// A `ws/` listener answers as many opening requests at once as the session admits handshakes
 /// (`transport/unicast/accept_pending`), read as the open's config reads it.
@@ -339,6 +339,8 @@ pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
         wz_capi_coop::quic::with_quic::<Pipe, Udp>(links, (), quic_tls).waited_by_owner();
     #[cfg(not(feature = "transport_tls"))]
     let _ = clock;
+    #[cfg(not(any(feature = "transport_tls", feature = "transport_quic")))]
+    let _ = plan;
     Ok(links)
 }
 
