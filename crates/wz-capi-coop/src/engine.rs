@@ -6274,12 +6274,12 @@ struct RowMade<'k> {
     entity: EntityId,
 }
 
-/// How an entity's key is named, as its declaration's key step named it (`Core::name_key`): in
-/// its retraction, the declaration of its own key the step made or found (`None` for a key the
-/// caller declared), the id a write filter's entity took after it (`0` where none was taken), and
-/// whether the step declared the key anew. The order names the key on the wire.
-struct Named<'k> {
-    retraction: Retraction,
+/// What a declaration's key step left (`Core::name_key`): the declaration of the entity's own key
+/// it made or found (`None` for a key the caller declared), the id a write filter's entity took
+/// after it (`0` where none was taken), and whether it declared the key anew. Written where the
+/// declaration keeps it, past its take, rather than handed back through the step's answer.
+#[derive(Default)]
+struct Stepped<'k> {
     own: Option<wz_capi_port::OwnDeclaration<'k>>,
     entity: EntityId,
     made: bool,
@@ -10937,10 +10937,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How the entity `order` asks for is named, under the take that declares it: as the caller
-    /// named it, or by the request's own key step. A set this session honours none of refuses the
-    /// step by name, and a closed key gate the entity, both with nothing declared; then the step's
-    /// declaration is made or found, a write filter's entity takes its id after it, a refusal
-    /// there giving back the hold the step took, and the order's key is named by the declaration.
+    /// named it, or by the request's own key step, what the step left written to `stepped`. A set
+    /// this session honours none of refuses the step by name, and a closed key gate the entity,
+    /// both with nothing declared; then the step's declaration is made or found, a write filter's
+    /// entity takes its id after it, a refusal there giving back the hold the step took, and the
+    /// order's key is named by the declaration. The answer is the entity's retraction.
     // Out of line: the one body of every request's key step, apart from the body that makes the
     // entity's row.
     #[inline(never)]
@@ -10951,17 +10952,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         retract: RetractAs,
         links: LinkRestriction,
         order: &mut RowOrder<'_, Abi>,
+        stepped: &mut Stepped<'k>,
         legs: &mut Legs<'_, C, L, Abi>,
-    ) -> Result<Named<'k>, DeclareRefusal> {
+    ) -> Result<Retraction, DeclareRefusal> {
         let (step, announced, retracts, gate) = match naming {
-            Naming::Given { retraction } => {
-                return Ok(Named {
-                    retraction: retract.of(retraction),
-                    own: None,
-                    entity: 0,
-                    made: false,
-                });
-            }
+            Naming::Given { retraction } => return Ok(retract.of(retraction)),
             Naming::Own {
                 step,
                 announced,
@@ -10990,11 +10985,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .admit_declared(keyexpr, kind)
                 .map_err(|why| DeclareRefusal::Entity(Declined::from(why)))?;
         }
-        let mut made = false;
         let own = step
             .resolve(|prefix| -> Result<KeyexprRef, Declined> {
                 let declared = self.declare_own_key(prefix, links, legs)?;
-                made = declared.new;
+                stepped.made = declared.new;
                 Ok(KeyexprRef {
                     id: declared.id,
                     row: Some(declared.handle),
@@ -11004,10 +10998,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // zenoh-pico takes a writer's id once its key is declared and before its filter is made,
         // whose Interest takes the next (`vendor/zenoh-pico/src/net/primitives.c` @
         // `publisher->_id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
-        let mut entity = 0;
         if let RowOrder::WriteFilter { .. } = order {
             match self.session.take_entity_id() {
-                Some(id) => entity = id,
+                Some(id) => stepped.entity = id,
                 None => {
                     self.give_back_own(&own, legs);
                     return Err(DeclareRefusal::Id);
@@ -11016,12 +11009,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         order.named_by(&own, announced);
         let named = retracts.then(|| own.retraction());
-        Ok(Named {
-            retraction: retract.of(named),
-            own: Some(own),
-            entity,
-            made,
-        })
+        stepped.own = Some(own);
+        Ok(retract.of(named))
     }
 
     /// The Interest a write filter declared on `keyexpr`, named on the wire as `wire` names it,
@@ -18078,12 +18067,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut matched = false;
         // The row the declaration was made in, which a refusal at a plan's write takes back.
         let mut made = None;
-        // Whether the key step declared the key, which a refusal at a plan's write met first.
-        let mut key_made = false;
-        // The declaration of its own key the key step made or found, and the id a write filter's
-        // entity took after it: the caller's to read once the entity stands.
-        let mut stepped = None;
-        let mut entity = 0;
+        // What the key step left: whether it declared the key, which a refusal at a plan's write
+        // met first, and the declaration of its own key and the id a write filter's entity took
+        // after it, the caller's to read once the entity stands.
+        let mut stepped = Stepped::default();
         // The id of the session's own token this declares, told to its own liveliness subscribers
         // once the declaration stands, where the ABI tells them (`Self::hand_own_token`).
         #[cfg(feature = "liveliness-to-self")]
@@ -18134,26 +18121,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // by the declaration it made or found. What refuses it, the key's declaration or the
                 // session's gate, refuses before the row is asked, and what the program handed goes
                 // back after the lock.
-                let named = match core.name_key(keyexpr, naming, retract, links, &mut order, legs) {
-                    Ok(named) => named,
+                let retraction = match core.name_key(
+                    keyexpr,
+                    naming,
+                    retract,
+                    links,
+                    &mut order,
+                    &mut stepped,
+                    legs,
+                ) {
+                    Ok(retraction) => retraction,
                     Err(why) => {
                         unmade = Some(order);
                         return Err(why);
                     }
                 };
-                key_made = named.made;
-                entity = named.entity;
-                let own = named.own;
                 // The aggregate the entity stands on, whose declaration is told for it.
                 #[cfg(feature = "open-plan")]
                 let mut stands_on: Option<(aggregation::Side, String)> = None;
                 let wire = order.wire();
-                let form = core
-                    .session
-                    .key_form(wire.declared(), named.retraction)
-                    .owning(
-                        tables(&core.session.app).own_at(wire.own_declared(), wire.hands_own()),
-                    );
+                let form = core.session.key_form(wire.declared(), retraction).owning(
+                    tables(&core.session.app).own_at(wire.own_declared(), wire.hands_own()),
+                );
                 // What a write filter asks the groups, read off its order before the order is taken
                 // apart.
                 #[cfg(feature = "group")]
@@ -18298,7 +18287,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         for kept in [prefix, named].into_iter().flatten() {
                             core.let_go_of_keyexpr(kept, legs);
                         }
-                        if let Some(own) = &own {
+                        if let Some(own) = &stepped.own {
                             core.give_back_own(own, legs);
                         }
                         refused = Some(why.callback);
@@ -18376,7 +18365,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if self.counted_locally(row.table) {
                     matched = self.read_matching(core);
                 }
-                stepped = own;
                 Ok(Declared {
                     id: entity_row(row),
                     key: lent,
@@ -18396,7 +18384,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // key the declaration declared went first, and goes with the row that holds it.
         if let (true, Some(row)) = (refused_at_write, made) {
             self.undeclare_row(row);
-            return Err(if key_made {
+            return Err(if stepped.made {
                 DeclareRefusal::Key(Declined::ExceedsCapacity)
             } else {
                 DeclareRefusal::Entity(Declined::ExceedsCapacity)
@@ -18430,8 +18418,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         Ok(RowMade {
             declared,
-            own: stepped,
-            entity,
+            own: stepped.own,
+            entity: stepped.entity,
         })
     }
 
