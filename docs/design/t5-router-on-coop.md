@@ -312,9 +312,10 @@ What stands below the facade, and is the engine's alone:
   (`OpenPlan::node_role`: a router always, a peer or a client that keeps its south apart and fits
   one) becomes `CoopConfig::node` in `PlannedOpen::of`, and the session makes its router before it
   opens a link (R8d's second landing).
-- What a node's router does not carry is refused by name: a multicast group and a `key-wire-form`
-  other than `declared` by the factory (`PlanNotOpened::NotOnNode`), the key ids every node shares
-  by the engine's open (`OpenError::NodeKeyIds`).
+- What a node's router does not carry is refused by name: a multicast group, by the factory
+  (`PlanNotOpened::NotOnNode`). A node opens under every `key-wire-form`, with the key ids every
+  node shares or without them, its router naming each key it sends a face as that face's link
+  names keys (`FaceKeyForm`, `docs/design/router-face-key-form.md`).
 - Every entity of the session is the router's local face's (R8a to R8g) inside the engine: the
   port the facade declares, publishes and asks through is the one a peer's session uses, so no
   door of `coop_engine.rs` names the router.
@@ -340,8 +341,8 @@ facade's open already calls with the constant.
 |---|---|---|
 | `mode: "router"` | refused by the mode | opens as a node, its open held for `scouting/delay` in full |
 | a router that joins a multicast group | refused by the mode | refused by name: the router does not carry a multicast group |
-| a router under a `key-wire-form` other than `declared` | refused by the mode | refused by name, as the tokio node refuses it |
-| a router handed `zext/key-ids` | refused by the mode | refused by name: the key ids every node shares |
+| a router under a `key-wire-form` other than `declared` | refused by the mode | opens, each face's keys named in its link's form |
+| a router handed `zext/key-ids` | refused by the mode | opens, reading and naming a key by its id where a link is `shared` |
 | a peer or a client whose `gateway/south` names subregions and that fits a node | refused by `gateway/south` | opens as a node of its role |
 | a peer or a client whose `gateway/south` names subregions and that fits none | refused by `gateway/south` | the same refusal |
 | a peer or a client that states no subregion | a session | the same session |
@@ -383,7 +384,9 @@ them. That repair is the runtime's and not this step's; the interface rows of Z8
 - CONTROL: `mode: "router"` is refused by name for a build that carries no node, and taken for
   one that does, by the function of the mode and the constant;
 - a router that joins a multicast group is refused by name and opens nothing;
-- a router handed `zext/key-ids` is refused by name (`shared-key-ids`);
+- a router and two clients, each handed the same `zext/key-ids` under `shared`, route a put on
+  the key the dictionary names (`shared-key-ids`); the first test is its CONTROL under
+  `declared`;
 - a router's open is held for its `scouting/delay`, and one that states a delay of zero is not.
 
 **Z8 on this engine.** The test bridge of `scripts/lib/z8_upstream_suite.py` builds upstream's

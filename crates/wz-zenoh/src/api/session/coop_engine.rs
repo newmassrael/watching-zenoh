@@ -1160,15 +1160,12 @@ fn node_refusal(ask: &str) -> zenoh_result::Error {
 }
 
 /// An open that was carried out and failed: in upstream's words where the session was only to
-/// dial and reached none of its endpoints, in the node's where its router refused what it was
-/// handed, and by the engine's refusal otherwise.
+/// dial and reached none of its endpoints, and by the engine's refusal otherwise.
 fn open_error(error: OpenError, dialled: Option<String>) -> zenoh_result::Error {
     match (error, dialled) {
         (OpenError::Unreachable(_), Some(peers)) => {
             zerror!("Unable to connect to any of {}! ", peers).into()
         }
-        #[cfg(feature = "shared-key-ids")]
-        (OpenError::NodeKeyIds, _) => node_refusal("the key ids every node shares"),
         (error, _) => zerror!("the session could not be opened: {:?}", error).into(),
     }
 }
@@ -1799,32 +1796,44 @@ mod tests {
         );
     }
 
-    /// A router handed the member's key ids is refused by name: its router names every key as
-    /// its faces declared it and reads no dictionary. Turned red by a node that opens with key
-    /// ids its router never reads.
+    /// A router and two clients of it, each handed the member's key ids under `shared`, route a
+    /// put on the key the dictionary names: the asker names it by its id, the router reads that id
+    /// by the dictionary its face's link holds and names the key by it again on the other face.
+    /// Turned red by an open that refuses a node the form or the dictionary, or one that does not
+    /// hand the router's session the member's key ids. The CONTROL is
+    /// `a_router_routes_a_put_and_a_get_between_two_clients`, the same world under `declared`.
     #[cfg(feature = "shared-key-ids")]
     #[test]
-    fn a_router_handed_key_ids_is_refused_by_name() {
+    fn a_router_routes_a_key_named_by_its_id_between_two_clients() {
+        const KEY_IDS: &str = r#"zext: {
+            policies: { "key-wire-form": "shared" },
+            "key-ids": { dictionary: [ { id: 40, key: "lab/rig" } ] } }"#;
         let endpoint = format!("tcp/127.0.0.1:{}", free_port());
-        let mut config = router(&format!(r#""{endpoint}""#), 0);
-        config
-            .insert_json5(
-                "zext/key-ids",
-                &format!(
-                    r#"{{ dictionary: [ {{ id: 40, key: "lab/rig" }} ],
-                          links: [ {{ locator: "{endpoint}", form: "shared" }} ] }}"#
-                ),
-            )
-            .expect("the member takes an object");
-        let Err(refused) = crate::open(config).wait() else {
-            panic!("a router opened with the member's key ids");
+        let open = |document: String| {
+            crate::open(Config::from_json5(&document).expect("a configuration zenoh reads")).wait()
         };
-        assert!(
-            refused
-                .to_string()
-                .contains("the key ids every node shares"),
-            "{refused}"
-        );
+        let _router = open(format!(
+            r#"{{ mode: "router", listen: {{ endpoints: ["{endpoint}"] }},
+                  scouting: {{ multicast: {{ enabled: false }} }}, {KEY_IDS} }}"#
+        ))
+        .expect("a router opens with the member's key ids");
+        let client = || {
+            open(format!(
+                r#"{{ mode: "client", connect: {{ endpoints: ["{endpoint}"] }},
+                      scouting: {{ multicast: {{ enabled: false }} }}, {KEY_IDS} }}"#
+            ))
+            .expect("a client of the router opens with the member's key ids")
+        };
+        let asker = client();
+        let other = client();
+        let (hears, told) = heard();
+        let _subscriber = other
+            .declare_subscriber("lab/**")
+            .callback(hears)
+            .wait()
+            .expect("declares");
+        let put = || asker.put("lab/rig", "by id").wait().expect("puts");
+        assert_eq!(heard_of(&told, &put).as_deref(), Some("lab/rig Put by id"));
     }
 
     /// A router's open is held for its `scouting/delay` in full though it looks for nobody, and
