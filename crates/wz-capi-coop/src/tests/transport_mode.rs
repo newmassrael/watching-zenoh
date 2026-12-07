@@ -220,10 +220,14 @@ fn qos_of_faces(engine: &HandedSession) -> Vec<bool> {
         .collect()
 }
 
+/// What a subscriber hears, each sample's key and payload.
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+pub(super) type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
 /// What a subscriber of `engine` on `pattern` hears, each sample's key and payload.
 #[cfg(all(feature = "listen", feature = "connectivity"))]
-pub(super) fn hear(engine: &HandedSession, pattern: &str) -> Arc<Mutex<Vec<(String, Vec<u8>)>>> {
-    let heard: Arc<Mutex<Vec<(String, Vec<u8>)>>> = Arc::default();
+pub(super) fn hear(engine: &HandedSession, pattern: &str) -> Heard {
+    let heard: Heard = Arc::default();
     let into = heard.clone();
     engine
         .declare_entity_on_wire(

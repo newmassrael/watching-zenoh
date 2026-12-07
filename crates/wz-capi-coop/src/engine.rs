@@ -12580,7 +12580,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The tables go with the face's record, which is dropped where it lies.
         if let Some(id) = session.faces.get(at).map(|place| place.row.id) {
-            session.departed.remove_face::<Abi>(
+            session.departed.remove_face(
                 #[cfg(feature = "query")]
                 tables_mut(&mut session.app),
                 &session.matching,
@@ -18141,34 +18141,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A subscriber's origin, which the router hosts it by once it stands (`Self::host_in_router`).
         #[cfg(feature = "router")]
         let hosted = match unmade.as_ref() {
-            Some(RowOrder::Entity { order, .. }) => match order {
-                Order::Subscriber { allowed_origin, .. } => {
-                    Some((*allowed_origin, router_role::HostAs::Subscriber))
-                }
-                #[cfg(feature = "queryable")]
-                Order::Queryable {
-                    allowed_origin,
-                    complete,
-                    ..
-                } => Some((
-                    *allowed_origin,
-                    router_role::HostAs::Queryable {
-                        complete: *complete,
+            Some(RowOrder::Entity {
+                order: Order::Subscriber { allowed_origin, .. },
+                ..
+            }) => Some((*allowed_origin, router_role::HostAs::Subscriber)),
+            #[cfg(feature = "queryable")]
+            Some(RowOrder::Entity {
+                order:
+                    Order::Queryable {
+                        allowed_origin,
+                        complete,
+                        ..
                     },
-                )),
-                // A token and a liveliness subscriber take no origin: the router holds each.
-                #[cfg(feature = "liveliness")]
-                Order::Token => Some((Locality::Any, router_role::HostAs::Token)),
-                #[cfg(feature = "liveliness")]
-                Order::LivelinessSubscriber { history, .. } => Some((
-                    Locality::Any,
-                    router_role::HostAs::Liveliness {
-                        history: *history,
-                        heard: Default::default(),
-                    },
-                )),
-                _ => None,
-            },
+                ..
+            }) => Some((
+                *allowed_origin,
+                router_role::HostAs::Queryable {
+                    complete: *complete,
+                },
+            )),
+            // A token and a liveliness subscriber take no origin: the router holds each.
+            #[cfg(feature = "liveliness")]
+            Some(RowOrder::Entity {
+                order: Order::Token,
+                ..
+            }) => Some((Locality::Any, router_role::HostAs::Token)),
+            #[cfg(feature = "liveliness")]
+            Some(RowOrder::Entity {
+                order: Order::LivelinessSubscriber { history, .. },
+                ..
+            }) => Some((
+                Locality::Any,
+                router_role::HostAs::Liveliness {
+                    history: *history,
+                    heard: Default::default(),
+                },
+            )),
             _ => None,
         };
         // Whether the entity is a subscriber standing on an aggregate, which the router does not

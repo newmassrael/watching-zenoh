@@ -28,6 +28,9 @@ type Links = PosixWsLinks<HostLinks, crate::LinkCount>;
 
 type Engine = CoopEngine<Links, host::Clock>;
 
+/// What a subscriber hears, each sample's key and payload.
+type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
 /// How long a wait for an event of the sessions may take before the test calls the run stalled: a
 /// guard against a hang, never a verdict.
 const STALL: Duration = Duration::from_secs(20);
@@ -74,8 +77,8 @@ impl Drop for Stepped {
 }
 
 /// What a subscriber of `engine` on `pattern` hears, each sample's key and payload.
-fn hear(engine: &Engine, pattern: &str) -> Arc<Mutex<Vec<(String, Vec<u8>)>>> {
-    let heard: Arc<Mutex<Vec<(String, Vec<u8>)>>> = Arc::default();
+fn hear(engine: &Engine, pattern: &str) -> Heard {
+    let heard: Heard = Arc::default();
     let into = heard.clone();
     engine
         .declare_entity_on_wire(
