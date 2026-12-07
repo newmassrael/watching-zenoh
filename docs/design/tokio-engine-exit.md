@@ -1352,6 +1352,7 @@ Kconfig switch over the same seam, added when one asks.
 | U5-1, left (`docs/design/u456-advanced-group-kinds.md:464`) | the tokio engine's member snapshot (`wz-capi-core/src/faces/multicast.rs`) | T6 |
 | U5-2, left (`:465`) | `GroupKeyexprAnswers`, kept for the tokio engine alone | T6 |
 | U5-3, left (`:466`) | `retraction_key` in `wz-capi-core/src/faces/multicast.rs` | T6 |
+| U5-4, left (`:467`) | `wz-host-net`'s `multicast` and `link_interfaces::unicast_addresses_of_multicast_interfaces`, read by the tokio runtime's group sockets (`wz-runtime-tokio/src/lib.rs:3835`, `:3918`) and by wz-capi-c's scouting stand-in (`wz-capi-c/tests/it/scout_stand_in.rs:20`) | T9: the stand-in moves first to the socket the cooperative host joins a group with (`wz-runtime-posix/src/multicast.rs` @ `pub fn lay_link<S: MulticastSocket>(`), then the module goes with the tokio runtime |
 | U5-5, left (`:468`) | the tokio beacon's own `encode_join` | T6, and T9 for `multicast_glue` |
 | U4-21 (`:454`) | the Rust door's `periodic_list` in `wz-runtime-tokio/src/advanced_subscriber.rs` | T7 |
 | D3 G1 and K7 (`docs/design/d3-one-call-path.md:418`, `:471`), D3-9 (`:493`) | a second engine behind the doors | T2 for pico, T6 for zenoh-c; `SessionApi` then has one instantiation |
