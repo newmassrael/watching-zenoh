@@ -37,7 +37,7 @@ use wz_capi_pico::{
     z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_ERR_NULL,
     Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// Every pool as `zext_object_pool_get_class` reports it.
 fn classes() -> Vec<zext_object_pool_class_t> {

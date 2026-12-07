@@ -14,7 +14,9 @@
 
 use std::ffi::c_void;
 
-use wz_open_plan::open_plan::{dial_role, EngineBuild, OpenPlan, OpenRefusal, StatedEndpoints};
+use wz_open_plan::open_plan::{
+    dial_role, EngineBuild, EngineCarries, OpenPlan, OpenRefusal, StatedEndpoints,
+};
 use wz_session_core::json5::Json5Value;
 use wz_session_core::policy::Original;
 
@@ -56,6 +58,10 @@ mod udp_mtu {
     pub(crate) const ZENOH_UDP_MTU: u16 = 8_192;
 }
 
+// A session's open for the doors' tests, which listens: a build's with `peer`.
+#[cfg(all(test, feature = "peer"))]
+pub(crate) mod quiet_peer;
+
 // The engine's half of the session: one per build (`lib.rs` refuses a build with none or two).
 #[cfg(feature = "os-host")]
 mod coop_engine;
@@ -65,6 +71,8 @@ use coop_engine as engine;
 pub(crate) use coop_engine::survey;
 #[cfg(feature = "os-host")]
 pub(crate) use coop_engine::{own_publication, Engine, EngineHold, SessionHandle};
+/// Where a session's listeners can be dialled, the one path either engine answers it on.
+pub use engine::info_locators;
 /// The link schemes a session of this build opens a link of, as its engine carries them.
 #[cfg(feature = "config-verdict")]
 pub(crate) use engine::link_schemes;
@@ -75,10 +83,6 @@ pub(crate) use engine::{Build, SESSION_REACH};
 mod tokio_engine;
 #[cfg(feature = "engine-tokio")]
 use tokio_engine as engine;
-#[cfg(feature = "engine-tokio")]
-pub use tokio_engine::info_locators;
-#[cfg(all(test, feature = "engine-tokio"))]
-pub(crate) use tokio_engine::quiet_peer;
 #[cfg(feature = "engine-tokio")]
 pub(crate) use tokio_engine::{Engine, EngineHold, SessionHandle};
 // Gated as its callers are, which `tokio_engine` states.
@@ -276,7 +280,7 @@ pub unsafe extern "C" fn wz_capi_c_config_device_requires(
         let Some(cfg) = (unsafe { config_state(config.cast_mut()) }) else {
             return Z_ENULL;
         };
-        let (text, code) = match plan_of::<engine::Build>(cfg) {
+        let (text, code) = match plan_of(cfg) {
             Ok(plan) => (plan.device_requires().to_json(), Z_OK),
             Err(refusal) => (
                 format!(
@@ -301,10 +305,25 @@ pub unsafe extern "C" fn wz_capi_c_config_device_requires(
 /// ([`SessionPolicy::of_original`]), so a plain build runs as zenoh-c does.
 pub(crate) const STANDS_IN_FOR: Original = Original::ZenohC;
 
+/// What this library carries over its engine, read from the engine's own statement: the peer and
+/// router roles are this library's (`peer`, `router-node`), whatever its engine's crate was built
+/// with. Those features turn the engine's on, and another crate of the same build can turn them on
+/// too (a test build's dependency, a program's other library), so a library built without the role
+/// still refuses it by its key and never listens.
+const fn library_carries(engine: EngineCarries) -> EngineCarries {
+    EngineCarries {
+        peer: cfg!(feature = "peer") && engine.peer,
+        router_node: cfg!(feature = "router-node") && engine.router_node,
+        ..engine
+    }
+}
+
 /// The document is read for the role the session DIALS as, because several keys are
 /// mode-dependent upstream ([`stating_mode`]). It goes through wz's one reader
-/// of a stock config, in the plan, read for what the build's engine `E` carries.
-pub(crate) fn plan_of<E: EngineBuild>(cfg: &ConfigState) -> Result<OpenPlan, OpenRefusal> {
+/// of a stock config, in the plan, read for what this library carries over its engine
+/// ([`library_carries`]).
+pub(crate) fn plan_of(cfg: &ConfigState) -> Result<OpenPlan, OpenRefusal> {
+    type E = engine::Build;
     let role = dial_role::<E>(stated_strings(cfg, MODE_KEY).first().copied());
     let stated = stated_endpoints(cfg);
     let document = stating_mode(cfg, role.to_str()).render_nested().ok();

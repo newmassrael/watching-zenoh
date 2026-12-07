@@ -262,6 +262,19 @@ enum Command {
     /// routes to once the subscriber has declared a key expression to it: the id is one the
     /// session under test declared, and the key is what that declaration says.
     PushReceiverAlias(wz_session_core::wire_id::ExprId, &'static [u8]),
+    /// From now on, answer each Push that reaches the stand-in in the turn that read it, with a
+    /// Push naming id `.0` in the RECEIVER's space, as a router routes another node's answer to a
+    /// put back within the time the put takes to return. Sent only by the tests of a routed ping
+    /// (`tests::routed_ping`), and compiled where they are.
+    #[cfg(feature = "threads")]
+    AnswerPushes(wz_session_core::wire_id::ExprId),
+    /// Answer Interest `.0` as a zenoh router answers a client's aggregated Interest on a key the
+    /// client declared as id `.2` of its own space while a subscriber of another node matches it:
+    /// in one batch window, so that one frame carries both, subscriber `.1` on that id of the
+    /// RECEIVER's space with no suffix, stamped with the Interest, then the Interest's final. Sent
+    /// only by the tests of a routed ping (`tests::routed_ping`), and compiled where they are.
+    #[cfg(all(feature = "threads", feature = "liveliness-get"))]
+    AnswerSubscriberByAlias(u64, u64, wz_session_core::wire_id::ExprId),
     /// Declare the key `.1` under id `.0` in the router's own space, as a peer that names its
     /// keys by alias does.
     DeclareKeyexpr(wz_session_core::wire_id::ExprId, &'static str),
@@ -779,6 +792,29 @@ struct StandInSession<C: ClockSource + 'static> {
     /// ([`Command::StrayToken`]).
     #[cfg(feature = "liveliness-get")]
     stray: StrayCell,
+    /// The id each Push that reaches the stand-in is answered on at once
+    /// ([`Command::AnswerPushes`]).
+    #[cfg(feature = "threads")]
+    echo: EchoCell,
+}
+
+/// The id of the receiver's space a stand-in answers each Push on, `None` while it answers none.
+#[cfg(feature = "threads")]
+type EchoCell = std::rc::Rc<std::cell::Cell<Option<wz_session_core::wire_id::ExprId>>>;
+
+/// A Push of `value` naming id `id` in the RECEIVER's space with no suffix.
+fn push_on_receivers_id(id: wz_session_core::wire_id::ExprId, value: &[u8]) -> NetworkMessage {
+    // The aliased builder names the SENDER's space; this Push names the receiver's.
+    let mut push = wz_session_core::push_build::build_push_aliased(id, None, value)
+        .expect("a Push naming an id");
+    push.keyexpr.body = wz_session_core::wire::parts::WireexprOwnedVariant::WireexprNonlocal(
+        wz_session_core::wire::parts::WireexprNonlocalOwned {
+            id,
+            suffix_len: Default::default(),
+            suffix: Default::default(),
+        },
+    );
+    NetworkMessage::Push(Box::new(push))
 }
 
 /// The token a stand-in answers each Interest with besides those it asks for.
@@ -870,6 +906,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         // (`answer_token_interests`).
         #[cfg(all(feature = "liveliness", not(wz_interest_answer)))]
         let (token_answers, token_answer_sink) = (observer.clone(), actions.clone());
+        #[cfg(feature = "threads")]
+        let echo: EchoCell = std::rc::Rc::new(std::cell::Cell::new(None));
+        #[cfg(feature = "threads")]
+        let (echoed, echo_sink) = (echo.clone(), actions.clone());
         let mut dispatch = dispatch_to(observer, actions.clone());
         let counted = seen.clone();
         let task = spawn_owned_session(
@@ -1058,6 +1098,16 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         }
                     }
                     drop(seen);
+                    // Answered in the turn that read it, as a router's route of another node's
+                    // answer follows a put within the time the put takes to return.
+                    #[cfg(feature = "threads")]
+                    if let (Some(id), true) = (echoed.get(), record.push().is_some()) {
+                        let _ = echo_sink.send_network_message(
+                            push_on_receivers_id(id, b"pong"),
+                            true,
+                            false,
+                        );
+                    }
                     #[cfg(feature = "query")]
                     if silenced.get() && record.request().is_some() {
                         return;
@@ -1094,6 +1144,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             muted: muting,
             #[cfg(feature = "liveliness-get")]
             stray,
+            #[cfg(feature = "threads")]
+            echo,
         }
     }
 
@@ -1254,22 +1306,36 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     .send_push_with_meta_literal(key, value, true, &meta);
             }
             Command::PushReceiverAlias(id, value) => {
-                // The aliased builder names the SENDER's space; this Push names the receiver's.
-                let mut push = wz_session_core::push_build::build_push_aliased(id, None, value)
-                    .expect("a Push naming an id");
-                push.keyexpr.body =
-                    wz_session_core::wire::parts::WireexprOwnedVariant::WireexprNonlocal(
-                        wz_session_core::wire::parts::WireexprNonlocalOwned {
-                            id,
-                            suffix_len: Default::default(),
-                            suffix: Default::default(),
-                        },
-                    );
+                let _ =
+                    self.actions
+                        .send_network_message(push_on_receivers_id(id, value), true, false);
+            }
+            #[cfg(feature = "threads")]
+            Command::AnswerPushes(id) => self.echo.set(Some(id)),
+            #[cfg(all(feature = "threads", feature = "liveliness-get"))]
+            Command::AnswerSubscriberByAlias(interest, id, key) => {
+                let mut subscriber =
+                    wz_session_core::declare_build::build_declare_subscriber_nonlocal(
+                        id, key, None,
+                    )
+                    .expect("a declaration naming an id");
+                // The Interest's id and the envelope's flag that says it is there go together.
+                subscriber.header |= wz_session_core::wire_const::FLAG_N_DECLARE_I;
+                subscriber.interest_id = Some(interest).into();
+                let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(
-                    NetworkMessage::Push(Box::new(push)),
+                    NetworkMessage::Declare(Box::new(subscriber)),
                     true,
                     false,
                 );
+                let _ = self.actions.send_network_message(
+                    NetworkMessage::Declare(Box::new(
+                        wz_session_core::declare_build::build_declare_final_reply(interest),
+                    )),
+                    true,
+                    false,
+                );
+                let _ = self.actions.batch_stop();
             }
             Command::DeclareKeyexpr(id, key) => {
                 let declare = wz_session_core::declare_build::build_declare_kexpr(id, key)
@@ -5940,6 +6006,9 @@ mod tx_expiry;
 // A send of the session's reader that waits for no room, where a blocking one waits for it with
 // nothing held.
 mod reader_room;
+// A client's rounds of a put and its answer through a router, its read task beside its thread.
+#[cfg(feature = "threads")]
+mod routed_ping;
 // What a session tells its links of the policies of its links.
 #[cfg(any(feature = "dial-in-flight", feature = "dial-address-reader"))]
 mod link_policies;
