@@ -9565,7 +9565,7 @@ mod tests {
     /// zenoh-c's peer does; a client of the listener's own roots opens first (the CONTROL).
     /// Turned red by the roots file read at the open (`Build::CARRIES.tls_at_link` off, or the
     /// zenoh-c original's `tls-material-at-link` off), which refuses both as unreadable material.
-    #[cfg(feature = "transport_tls")]
+    #[cfg(all(feature = "peer", feature = "transport_tls"))]
     #[test]
     fn a_dial_whose_roots_file_is_not_there_is_refused_alone() {
         use crate::abi::z_moved_session_t;
@@ -9618,7 +9618,7 @@ mod tests {
     /// port not opened; the same listener of the whole material opens (the CONTROL).
     /// Turned red by the key file read at the open, which refuses it as unreadable material
     /// (`OpenRefusal::TlsMaterial`, `Z_EINVAL`).
-    #[cfg(feature = "transport_tls")]
+    #[cfg(all(feature = "peer", feature = "transport_tls"))]
     #[test]
     fn a_tls_listener_whose_key_file_is_not_there_refuses_the_open_as_a_port() {
         use crate::abi::z_moved_session_t;
