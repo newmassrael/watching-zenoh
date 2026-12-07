@@ -101,7 +101,8 @@ pub trait FaceSession {
     /// The link ends: an established peer is told so.
     fn end(&self);
 
-    /// The reason of the Close the link's peer sent, once it sent one.
+    /// The reason this end staged for the link's Close, once it staged one
+    /// (`SessionLinkActions::close_reason`): a Close its peer sent stages none.
     fn close_reason(&self) -> Option<CloseReason>;
 
     /// Why the link's session ended, once it was told why (`SessionLinkActions::end_cause`). The
@@ -2271,6 +2272,8 @@ pub type FaceDialAnswer<P, N = OneTask> = (Result<OpenedLink<P, N>, LinkOpenErro
 enum NodeLinks {
     /// Every link to the node, up or in its handshake, whichever way it went.
     Any,
+    /// A link to the node whose handshake completed, whichever way it went.
+    Reached,
     /// The link a new one to the node is judged against (`LinkSupervisor::read_node`).
     Rival {
         /// Whether the new link ran the multilink extension with the node: a link that ran it
@@ -2294,9 +2297,11 @@ pub struct FaceRead {
 /// Why the handshake of a face ended ([`LinkSupervisor::handshake_end`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandshakeEnd {
-    /// The peer sent a Close, with this reason.
+    /// This end closed the link, with this reason. A Close its peer sent names none here: it
+    /// ends the link's task ([`Self::Ended`]).
     Closed(CloseReason),
-    /// The link's task ended with no Close.
+    /// The link's task ended, this end having staged no Close: a link lost, or one its peer
+    /// closed.
     Ended,
     /// The handshake was still under way when it was given up.
     NoAnswerInTime,
@@ -3051,6 +3056,12 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     /// handshake ended, kept until no other face holds the node. Only the dial role stands by.
     #[cfg(feature = "listen")]
     stood_by: Option<SessionZid>,
+    /// Whether no link has reached the node stood by for: the stand-by began where the dial
+    /// role's handshake was cut, beside links still in their own, and no handshake completed at
+    /// the node since. Such a node, once no face holds it, is not free but unreached
+    /// (`LinkInput::NodeUnreached`).
+    #[cfg(feature = "listen")]
+    unreached: bool,
     /// The session's own node and the `link-tie-order` two links to one node are judged by
     /// (`Self::tie_links_by`): the order both ends read alike. Until the session tells it, its
     /// node is none, which orders below every zid in either order, so no order is read.
@@ -3100,6 +3111,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             generation: 0,
             #[cfg(feature = "listen")]
             stood_by: None,
+            #[cfg(feature = "listen")]
+            unreached: false,
             #[cfg(feature = "listen")]
             tie: None,
             #[cfg(all(feature = "listen", feature = "link-admission"))]
@@ -4036,10 +4049,16 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// same way the one up first is kept; without it each link that went the same way is a face of
     /// its own, as each link zenoh-pico's peer is dialled over is a peer of its own. The face
     /// whose link the rule refuses is held elsewhere as its handshake ends, and when the rule keeps
-    /// the new link the other one is ended, its peer told. A dial role's handshake that ended
-    /// without coming up at a node another face holds stands the face by, and a face that stands
-    /// by dials again once no other face holds the node. Only a table that takes faces besides the
-    /// dial role's has another face to hold a node.
+    /// the new link the other one is ended, its peer told. A handshake that ended without coming
+    /// up at a node another face holds is held elsewhere too, whichever face's it is, and the
+    /// face's life answers by its role: the dial role's stands by, and dials again once no other
+    /// face holds the node; one taken or added beside it goes with its link, so that a face added
+    /// to an endpoint of a node the session holds dials that node no further. A node the dial
+    /// role stood by for is free where a link reached it, the dial role's own or one it stood by
+    /// for, and unreached where the stand-by began at a handshake cut and every link it stood by
+    /// for went without completing its own: the node then answered nothing, and the life walks on
+    /// by its retry where a free node is dialled at once (`LinkInput::NodeUnreached`). Only a
+    /// table that takes faces besides the dial role's has another face to hold a node.
     #[cfg(feature = "listen")]
     #[allow(clippy::too_many_arguments)]
     fn read_node<P: FacePlaces<F, N>>(
@@ -4057,14 +4076,26 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         }
         let own = faces.face(at).and_then(|face| face.link().wire());
         let node = own.as_ref().and_then(FaceSession::node);
-        if over && role == LinkRole::Dial {
+        if over {
             if let Some(node) = node.filter(|node| self.node_is_held(faces, node.as_slice(), id)) {
-                self.stood_by = Some(node);
+                if role == LinkRole::Dial {
+                    self.stood_by = Some(node);
+                    // The handshake over here reached no node; whether a link it stands by for
+                    // did is read off those links.
+                    self.unreached = self
+                        .link_to_node(faces, node.as_slice(), id, false, NodeLinks::Reached)
+                        .is_none();
+                }
                 return LinkInput::HeldElsewhere;
             }
         }
         if input == LinkInput::Established {
             if let (Some(own), Some(node)) = (own, node) {
+                // A handshake completed at the node: a stand-by for it, begun here or held
+                // already, is for a node a link reached.
+                if self.stood_by == Some(node) {
+                    self.unreached = false;
+                }
                 let own_dialled = own.dialled();
                 if let Some((rival_at, dialled)) = self.link_to_node(
                     faces,
@@ -4097,6 +4128,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                         SecondLink::Refuse => {
                             if role == LinkRole::Dial {
                                 self.stood_by = Some(node);
+                                self.unreached = false;
                             }
                             return LinkInput::HeldElsewhere;
                         }
@@ -4105,6 +4137,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                         SecondLink::Replace => {
                             if rival_at == 0 {
                                 self.stood_by = Some(node);
+                                self.unreached = false;
                             }
                             if let Some(wire) =
                                 faces.face(rival_at).and_then(|face| face.link().wire())
@@ -4122,7 +4155,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 .stood_by
                 .is_some_and(|node| self.node_is_held(faces, node.as_slice(), id))
         {
-            return LinkInput::NodeFree;
+            return if self.unreached {
+                LinkInput::NodeUnreached
+            } else {
+                LinkInput::NodeFree
+            };
         }
         input
     }
@@ -4170,6 +4207,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             // face of its own.
             let found = match asked {
                 NodeLinks::Any => true,
+                NodeLinks::Reached => wire.established(),
                 // Two links that ran the multilink extension are links of one session, which the
                 // session's join takes or closes, as upstream's transport adds a link to the one
                 // it holds to the node.
@@ -4186,7 +4224,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// owner that reads each face's link itself and tells its life what it read: `input`, read
     /// off the face at `at`, numbered `id`, in `phase`, `over` once its handshake is over. The
     /// dial role's face stands by for a node another face holds and dials again once none does; a
-    /// taken face's input is as it came.
+    /// face beside it whose handshake is over at such a node is held elsewhere as well, and goes.
     #[cfg(feature = "listen")]
     #[allow(clippy::too_many_arguments)]
     pub fn read_dial_node<P: FacePlaces<F, N>>(
@@ -4222,8 +4260,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         Some(node)
     }
 
-    /// Why the handshake of the face at `at` ended: the Close its peer sent, its task's end, or
-    /// its deadline. A face that holds no link ended with it.
+    /// Why the handshake of the face at `at` ended: the Close this end staged for it, its task's
+    /// end, or its deadline. A face that holds no link ended with it.
     pub fn handshake_end<P: FacePlaces<F, N>>(&self, faces: &P, at: usize) -> HandshakeEnd {
         match faces.face(at).and_then(|face| face.link().wire()) {
             Some(wire) => match (wire.close_reason(), wire.finished()) {
@@ -5197,18 +5235,32 @@ mod tests {
         life_in(&[])
     }
 
-    /// The dial role's life over two endpoints, a dial and its handshake given ten seconds and
-    /// the endpoints dialled again 5 ms after none answered, moved by `inputs` at time 0.
+    /// The dial role's life over two endpoints, its open tried once, moved by `inputs` at time 0.
     fn life_in(inputs: &[LinkInput]) -> UnicastLink {
+        life_as(
+            LinkRole::Dial,
+            wz_session_core::link_life::OpenRetry::Once,
+            inputs,
+        )
+    }
+
+    /// The life of a face in `role` over two endpoints, a dial and its handshake given ten
+    /// seconds, its open retried as `open_retry` says and the endpoints dialled again 5 ms after
+    /// none answered, moved by `inputs` at time 0.
+    fn life_as(
+        role: LinkRole,
+        open_retry: wz_session_core::link_life::OpenRetry,
+        inputs: &[LinkInput],
+    ) -> UnicastLink {
         let times = wz_session_core::link_life::LinkTimes {
             open_timeout_ms: 10_000,
             redial_ms: Some(5),
             dial_look_ms: DIAL_LOOK_MS,
             accept_timeout_ms: 1,
-            open_retry: wz_session_core::link_life::OpenRetry::Once,
+            open_retry,
             pace: wz_session_core::link_life::PaceRule::PICO,
         };
-        let mut life = UnicastLink::new(times, LinkRole::Dial, 2);
+        let mut life = UnicastLink::new(times, role, 2);
         for input in inputs {
             let _ = life.input(*input, 0);
         }
@@ -9321,9 +9373,10 @@ mod tests {
     /// An owner that reads each face's link itself has the node of the dial role's face read as
     /// `read_face` reads it: a handshake over at a node another face holds is held elsewhere, the
     /// face that stands by is told the node is free once no face holds it, and a taken face's
-    /// input is as it came. CONTROL: with no other face the end is read as it came. Turned red by
-    /// a reading that takes the face at the first place for a taken one, or reads a taken face's
-    /// node as the dial role's.
+    /// handshake over at a held node is held elsewhere with no stand-by of the dial role's.
+    /// CONTROL: with no other face the end is read as it came. Turned red by a reading that takes
+    /// the face at the first place for a taken one, or reads a taken face's node as the dial
+    /// role's.
     #[cfg(feature = "listen")]
     #[test]
     fn an_owner_that_reads_its_links_itself_reads_the_dial_roles_node_as_read_face_does() {
@@ -9351,8 +9404,13 @@ mod tests {
         assert!(faces.place_face(1, other).is_ok());
         assert_eq!(
             faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Ended, true),
-            LinkInput::Ended,
-            "a taken face's input is as it came"
+            LinkInput::HeldElsewhere,
+            "a taken face's handshake over at a held node goes with it"
+        );
+        assert_eq!(
+            faces.read_dial_node(&(), 0, 100, LinkPhase::Held, LinkInput::Tick, false),
+            LinkInput::NodeFree,
+            "the dial role stands by for no node a taken face read"
         );
         assert_eq!(
             faces.read_dial_node(&(), 0, 100, handshaking, LinkInput::Ended, true),
@@ -9371,8 +9429,383 @@ mod tests {
         );
     }
 
-    /// A handshake that ended names the Close its peer sent, else the end of its task, else the
-    /// deadline it is given up at; ending the link's task is what makes it the second.
+    /// A face added beside the dial role's to an endpoint of a node another face already holds,
+    /// its handshake cut by the node rather than answered (a node that keeps its first link cuts
+    /// a second one so), is read as held elsewhere and goes with its link: it dials the node no
+    /// further, however long its retry lasts, as one the rule refused as it came up goes. A
+    /// handshake given up at its deadline reads the same, an owner that reads its links itself
+    /// reads it so too, and the session's `link-admission` policy changes none of it. CONTROL: the
+    /// same cut at a node no face holds is an end, after which the face's retry dials its endpoint
+    /// again. Turned red by a reading that judges only the dial role's handshake over at a held
+    /// node (`LinkSupervisor::read_node`), which reads the cut as an end and leaves the added
+    /// face dialling a node that cuts it for as long as its retry lasts.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn an_added_face_cut_in_its_handshake_at_a_held_node_goes_and_dials_no_further() {
+        use wz_session_core::link_life::OpenRetry;
+
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let (settled, node, free) = ([5u8, 5], [7u8, 1], [8u8, 2]);
+        // A face added to the session's second endpoint, its retry without end, in its handshake
+        // over a link that reached `reached` and was cut there.
+        let added = |reached: &[u8]| TestFace {
+            id: 2,
+            link: Link::Placed(wire(
+                &local,
+                dialled(session(false, Some(reached))),
+                false,
+                true,
+            )),
+            life: life_as(
+                LinkRole::Added { row: 1 },
+                OpenRetry::Endless,
+                &[
+                    LinkInput::Open,
+                    LinkInput::DialMade,
+                    LinkInput::HandshakeBegun,
+                ],
+            ),
+        };
+        let handshaking = LinkPhase::Handshaking {
+            row: 1,
+            deadline_us: 0,
+        };
+
+        for admits in [None, Some(true), Some(false)] {
+            // The dial role's link is up to the node it settled on, and `node` dialled this
+            // session: the face taken for it holds a link up.
+            let mut faces = supervisor(
+                Link::Placed(wire(
+                    &local,
+                    dialled(session(true, Some(&settled))),
+                    false,
+                    false,
+                )),
+                3,
+            );
+            set_life(&mut faces, up_life());
+            if let Some(admits) = admits {
+                faces.links.admit_links(admits);
+            }
+            let taken = TestFace {
+                id: 1,
+                link: Link::Placed(wire(&local, session(true, Some(&node)), false, false)),
+                life: life_as(
+                    LinkRole::Taken,
+                    OpenRetry::Once,
+                    &[LinkInput::Taken, LinkInput::Established],
+                ),
+            };
+            assert!(faces.place_face(1, taken).is_ok());
+
+            assert!(faces.place_face(2, added(&free)).is_ok());
+            let read = faces.read_face(&(), 2, 2, 0, &mut None, &mut None);
+            assert_eq!(
+                read.input,
+                LinkInput::Ended,
+                "CONTROL, admitting {admits:?}: no face holds the node"
+            );
+            let again = faces
+                .face_mut(2)
+                .expect("the added face")
+                .life
+                .input(read.input, 0);
+            assert!(
+                again.backs_off() && !again.removes(),
+                "CONTROL, admitting {admits:?}: its retry dials the endpoint again"
+            );
+            assert!(faces.drop_face(&(), 2).is_some());
+
+            assert!(faces.place_face(2, added(&node)).is_ok());
+            let read = faces.read_face(&(), 2, 2, 0, &mut None, &mut None);
+            assert_eq!(
+                read.input,
+                LinkInput::HeldElsewhere,
+                "admitting {admits:?}: a cut at a node another face holds"
+            );
+            let gone = faces
+                .face_mut(2)
+                .expect("the added face")
+                .life
+                .input(read.input, 0);
+            assert!(
+                gone.removes(),
+                "admitting {admits:?}: the face goes with its link"
+            );
+            assert!(
+                !gone.backs_off() && gone.dial().is_none(),
+                "admitting {admits:?}: and dials the node no further"
+            );
+            for input in [LinkInput::Ended, LinkInput::Tick] {
+                assert_eq!(
+                    faces.read_dial_node(&(), 2, 2, handshaking, input, true),
+                    LinkInput::HeldElsewhere,
+                    "admitting {admits:?}: an owner's own read of {input:?}"
+                );
+            }
+            assert_eq!(
+                faces.read_dial_node(&(), 0, 100, LinkPhase::Held, LinkInput::Tick, false),
+                LinkInput::NodeFree,
+                "admitting {admits:?}: the dial role stands by for no node an added face read"
+            );
+        }
+    }
+
+    /// The dial role's life in its handshake at the session's last endpoint, the first refused,
+    /// its open retried as `open_retry` says.
+    #[cfg(feature = "listen")]
+    fn handshaking_at_the_last(open_retry: wz_session_core::link_life::OpenRetry) -> UnicastLink {
+        life_as(
+            LinkRole::Dial,
+            open_retry,
+            &[
+                LinkInput::Open,
+                LinkInput::DialRefused,
+                LinkInput::DialMade,
+                LinkInput::HandshakeBegun,
+            ],
+        )
+    }
+
+    /// A face taken for a link `node` dialled, still in its handshake.
+    #[cfg(feature = "listen")]
+    fn taken_in_its_handshake(local: &CoopLocalSet<Still>, node: &[u8]) -> TestFace {
+        TestFace {
+            id: 1,
+            link: Link::Placed(wire(local, session(false, Some(node)), false, false)),
+            life: life_as(
+                LinkRole::Taken,
+                wz_session_core::link_life::OpenRetry::Once,
+                &[LinkInput::Taken],
+            ),
+        }
+    }
+
+    /// The dial role's handshake that is cut at a node whose own link to this session is still
+    /// in its handshake stands by for it, as it does for a link up: of two nodes that dialled
+    /// each other at once, the link one of them loses is closed while the one kept is still in
+    /// its handshake (`link_admission::LinkBook`), and read as an end the cut would end a session
+    /// whose open is tried once while that link comes up. The stand-by holds once that link is
+    /// up, the open that waits for the dial role waits no more, and the session's
+    /// `link-admission` policy changes none of it. CONTROL: the same life told its handshake
+    /// ended ends the session. Turned red by a reading that stands the dial role by only for a
+    /// link that is up (`LinkSupervisor::read_node`).
+    #[cfg(feature = "listen")]
+    #[test]
+    fn the_dial_role_cut_beside_a_link_in_its_handshake_stands_by_for_it() {
+        use wz_session_core::link_life::OpenRetry;
+
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let node = [7u8, 1];
+        let handshaking = LinkPhase::Handshaking {
+            row: 0,
+            deadline_us: 0,
+        };
+        assert!(
+            handshaking_at_the_last(OpenRetry::Once)
+                .input(LinkInput::Ended, 0)
+                .ends_session(),
+            "CONTROL: read as an end, the cut ends a session whose open is tried once"
+        );
+
+        for admits in [None, Some(true), Some(false)] {
+            let mut faces = supervisor(
+                Link::Placed(wire(
+                    &local,
+                    dialled(session(false, Some(&node))),
+                    false,
+                    true,
+                )),
+                2,
+            );
+            set_life(&mut faces, handshaking_at_the_last(OpenRetry::Once));
+            if let Some(admits) = admits {
+                faces.links.admit_links(admits);
+            }
+            assert!(faces
+                .place_face(1, taken_in_its_handshake(&local, &node))
+                .is_ok());
+
+            let read = faces.read_face(&(), 0, 100, 0, &mut None, &mut None);
+            assert_eq!(
+                read.input,
+                LinkInput::HeldElsewhere,
+                "admitting {admits:?}: cut beside a link in its handshake"
+            );
+            let face = faces.face_mut(0).expect("the dial role's face");
+            let held = face.life.input(read.input, 0);
+            assert_eq!(
+                held.end_handshake(),
+                Some(1),
+                "admitting {admits:?}: the handshake cut is ended"
+            );
+            assert!(
+                !held.ends_session() && held.dial().is_none(),
+                "admitting {admits:?}: no session ends and nothing is dialled"
+            );
+            assert_eq!(face.life.phase(), LinkPhase::Held);
+            assert!(
+                face.life.open_settled(),
+                "admitting {admits:?}: an open waits for the dial role no more"
+            );
+            faces.put_link(0, Link::Idle);
+
+            assert_eq!(
+                faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Established, false),
+                LinkInput::Established,
+                "admitting {admits:?}: the node's own link comes up"
+            );
+            let _ = faces
+                .face_mut(1)
+                .expect("the taken face")
+                .life
+                .input(LinkInput::Established, 0);
+            assert_eq!(
+                faces.read_face(&(), 0, 100, 0, &mut None, &mut None).input,
+                LinkInput::Tick,
+                "admitting {admits:?}: the dial role stands by while that link is up"
+            );
+        }
+    }
+
+    /// The dial role standing by with `life`, its handshake cut at `node` beside the face taken
+    /// for a link that node dialled, which is still in its own handshake.
+    #[cfg(feature = "listen")]
+    fn standing_by_beside_a_handshake(
+        local: &CoopLocalSet<Still>,
+        node: &[u8],
+        life: UnicastLink,
+        admits: Option<bool>,
+    ) -> Supervised<Net> {
+        let mut faces = supervisor(
+            Link::Placed(wire(
+                local,
+                dialled(session(false, Some(node))),
+                false,
+                true,
+            )),
+            2,
+        );
+        set_life(&mut faces, life);
+        if let Some(admits) = admits {
+            faces.links.admit_links(admits);
+        }
+        assert!(faces
+            .place_face(1, taken_in_its_handshake(local, node))
+            .is_ok());
+        let read = faces.read_face(&(), 0, 100, 0, &mut None, &mut None);
+        assert_eq!(
+            read.input,
+            LinkInput::HeldElsewhere,
+            "admitting {admits:?}: cut beside a link in its handshake"
+        );
+        let face = faces.face_mut(0).expect("the dial role's face");
+        let _ = face.life.input(read.input, 0);
+        assert_eq!(face.life.phase(), LinkPhase::Held);
+        faces.put_link(0, Link::Idle);
+        faces
+    }
+
+    /// A stand-by the dial role began where its handshake was cut, beside a link still in its own
+    /// handshake, is over once that link goes without coming up, and neither reached the node:
+    /// the walk goes on from the endpoint the cut was at, as it does past a handshake that ended.
+    /// The next endpoint is dialled; past the last, an open tried once ends the session, and one
+    /// whose retry lasts waits its pace's first wait before any endpoint is dialled again. The
+    /// session's `link-admission` policy changes none of it. CONTROL: once the link stood by for
+    /// came up, its loss leaves the node free, and the first endpoint is dialled at once. Turned
+    /// red by a stand-by that reads every node no face holds as free
+    /// (`LinkSupervisor::read_node`), which dials the first endpoint at once, as often as the
+    /// node cuts it, and counts no try of the open.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_stand_by_for_a_link_that_never_came_up_goes_on_by_the_walk_and_its_retry() {
+        use wz_session_core::link_life::{OpenRetry, RetryPace};
+
+        const NOW_US: u64 = 3_000;
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let node = [7u8, 1];
+        // What the dial role's life answers once the face it stood by for is gone, its link come
+        // up first when `came_up`, and where the life stands then.
+        let after = |life: UnicastLink, admits: Option<bool>, came_up: bool| {
+            let mut faces = standing_by_beside_a_handshake(&local, &node, life, admits);
+            if came_up {
+                let handshaking = LinkPhase::Handshaking {
+                    row: 0,
+                    deadline_us: 0,
+                };
+                assert_eq!(
+                    faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Established, false),
+                    LinkInput::Established,
+                    "admitting {admits:?}: the link stood by for comes up"
+                );
+            }
+            assert!(faces.drop_face(&(), 1).is_some());
+            let read = faces.read_face(&(), 0, 100, NOW_US, &mut None, &mut None);
+            let face = faces.face_mut(0).expect("the dial role's face");
+            let answered = face.life.input(read.input, NOW_US);
+            (answered, face.life.phase())
+        };
+        let at_the_first = || {
+            life_in(&[
+                LinkInput::Open,
+                LinkInput::DialMade,
+                LinkInput::HandshakeBegun,
+            ])
+        };
+
+        for admits in [None, Some(true), Some(false)] {
+            let (free, _) = after(handshaking_at_the_last(OpenRetry::Once), admits, true);
+            assert_eq!(
+                free.dial(),
+                Some(0),
+                "CONTROL, admitting {admits:?}: a node a link reached and lost is dialled at once"
+            );
+
+            let (on, phase) = after(at_the_first(), admits, false);
+            assert_eq!(
+                on.dial(),
+                Some(1),
+                "admitting {admits:?}: the walk goes on to the next endpoint"
+            );
+            assert_eq!(phase, LinkPhase::Dialing { row: 1 });
+
+            let (once, phase) = after(handshaking_at_the_last(OpenRetry::Once), admits, false);
+            assert_eq!(
+                once.dial(),
+                None,
+                "admitting {admits:?}: an open tried once dials no endpoint again"
+            );
+            assert!(
+                once.ends_session(),
+                "admitting {admits:?}: and ends the session, its one try counted"
+            );
+            assert_eq!(phase, LinkPhase::Closed);
+
+            let (paced, phase) = after(handshaking_at_the_last(OpenRetry::Endless), admits, false);
+            assert_eq!(
+                paced.dial(),
+                None,
+                "admitting {admits:?}: no endpoint is dialled before the pace's wait"
+            );
+            assert!(
+                paced.backs_off() && !paced.ends_session(),
+                "admitting {admits:?}: a retry that lasts waits"
+            );
+            assert_eq!(
+                phase,
+                LinkPhase::Backoff {
+                    until_us: NOW_US + u64::from(RetryPace::FIRST_MS) * 1000,
+                },
+                "admitting {admits:?}: its pace's first wait, from when the node was read"
+            );
+        }
+    }
+
+    /// A handshake that ended names the Close this end staged, else the end of its task, else
+    /// the deadline it is given up at; ending the link's task is what makes it the second.
     #[test]
     fn a_handshake_end_names_the_close_the_task_end_or_the_deadline() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");

@@ -263,6 +263,9 @@ members = [
     "wz-storage-host",
     "wz-runtime-tokio",
     "wz-runtime-tokio-test-support",
+    # The port pickers and TLS certificates of the tests, naming no engine, so a test build of
+    # the cooperative engine reaches them without the tokio test-support crate.
+    "wz-host-test-support",
     # R311mo (Level B) — isolated multicast-only test crate for the tokio
     # Session API. Like the wz-mcu-* crates it CANNOT join the `--workspace`
     # unification (the workspace pulls transport-unicast in from siblings,
@@ -321,6 +324,10 @@ members = [
     # The host's QUIC connections over quinn-proto, the streams the cooperative runtime's `quic/`
     # links run over.
     "wz-link-quic",
+    # A QUIC connection of fixed memory and the TLS 1.3 handshake it carries, over the primitives of
+    # the image's crypto library: the protocol under the `quic/` link of an image with no allocator
+    # (docs/design/slot-quic.md).
+    "wz-quic",
     "wz-link-lwip",
     # The MCU session shell that is written once for every network stack (no_std
     # lib; the application layer, the admin node, the connection manager and the

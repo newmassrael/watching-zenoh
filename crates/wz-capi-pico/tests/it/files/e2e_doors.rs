@@ -427,6 +427,48 @@ fn frames_that_state_their_cell_share_the_streams_one_counter() {
     }
 }
 
+/// A part's `max` holds at both of the sender's doors: values above it are a sender refused with a
+/// reason, and a stated cell above it a code and a reason that consume nothing, though the part's
+/// bits would hold the value; a value at the max is the frame a profile without it builds. Turned
+/// red by a door that checks the part's bits alone.
+#[test]
+fn a_cell_value_above_its_part_s_max_is_refused_through_the_doors() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let bounded = PROFILE.replacen(
+            r#"{"name": "kind", "lsb": 28, "width": 4}"#,
+            r#"{"name": "kind", "lsb": 28, "width": 4, "max": 9}"#,
+            1,
+        );
+        assert_ne!(bounded, PROFILE);
+        let over = format!(
+            r#"{{"ident": {{"app": 801, "msg": 99}}, "cell": {{"kind": 10}}, "@address": {ADDRESS_A}}}"#
+        );
+        let (rc, text) = sender(&bounded, &over, None).err().expect("refused");
+        assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
+        assert!(text.starts_with("values"), "{text}");
+        assert!(text.contains("is above the max 9"), "{text}");
+
+        let mut tx = sender(&bounded, &values_text(ADDRESS_A), None).expect("made");
+        let kind = |value| zext_e2e_cell_t {
+            kind: value,
+            states_kind: true,
+            ..zext_e2e_cell_t::default()
+        };
+        let (rc, _, _, text) = protect_cell(&tx, 0, &kind(10), b"x", 64);
+        assert_eq!(rc, Z_EINVAL);
+        assert!(text.contains("(largest 9)"), "{text}");
+        let (rc, frame, counter, text) = protect_cell(&tx, 0, &kind(9), b"answer", 64);
+        assert_eq!(
+            (rc, counter),
+            (Z_OK, 0),
+            "{text}: the refusal consumed nothing"
+        );
+        assert_eq!(frame, reference_of_kind(ADDRESS_A, 9, 0, b"answer"));
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+    }
+}
+
 /// A stream told the counter it starts from judges its first frame as a step from it, through
 /// the door and through the profile's `counter.baseline`, and a preset the receiver cannot apply
 /// is a code that changes nothing. Turned red by a door that does not reach the stream's judge,
@@ -697,16 +739,26 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
             r#"{"ident": {"app": 1, "msg": 2}, "cell": {"kind": 5}, "counter": 4, "@address": 1}"#;
         let (rc, text) = sender(PROFILE, stated, None).err().expect("refused");
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(text.starts_with("values"), "{text}");
+        assert_eq!(
+            text,
+            "values: /counter: the sender keeps the counter field `counter`, so the values must \
+             not state it"
+        );
         let (rc, text) = sender("{", &values_text(ADDRESS_A), None)
             .err()
             .expect("refused");
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(text.starts_with("profile"), "{text}");
+        assert_eq!(
+            text,
+            "profile: not JSON at byte 1: expected } closing an object"
+        );
         let no_address = r#"{"ident": {"app": 1, "msg": 2}, "cell": {"kind": 5}}"#;
         let (rc, text) = sender(PROFILE, no_address, None).err().expect("refused");
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(text.contains("@address"), "{text}");
+        assert_eq!(
+            text,
+            "values: no `@address` is stated, and the part `sender` of `cell` is derived from it"
+        );
         let mut bad: zext_e2e_sender_options_t = std::mem::zeroed();
         bad.struct_size = core::mem::size_of::<zext_e2e_sender_options_t>();
         zext_e2e_sender_options_default(&mut bad);
@@ -733,7 +785,7 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
         // A stream the sender does not have.
         let (rc, _, _, text) = protect(&tx, 1, b"abc", 64);
         assert_eq!(rc, Z_EINVAL);
-        assert!(text.contains("stream 1"), "{text}");
+        assert_eq!(text, "stream 1 is not one of the sender's 1 streams");
         // A counter the two-byte field cannot hold.
         assert_eq!(
             zext_e2e_sender_set_next(zext_e2e_sender_loan_mut(&mut tx), 0, 0x1_0000),
@@ -747,7 +799,11 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
         assert_eq!(protect(&tx, 0, b"abc", 64).0, Z_OK);
         let (rc, _, _, text) = protect(&tx, 0, b"abc", 64);
         assert_eq!(rc, Z_EINVAL);
-        assert!(text.contains("largest counter value"), "{text}");
+        assert_eq!(
+            text,
+            "stream 0 has sent its largest counter value, 65535, and this sender does not wrap: \
+             no frame is built"
+        );
         assert!(!zext_e2e_sender_get_next(
             zext_e2e_sender_loan(&tx),
             0,
@@ -779,7 +835,10 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
             .err()
             .expect("refused");
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(text.contains("max_gap"), "{text}");
+        assert_eq!(
+            text,
+            "max_gap is 1 to 65535 under this profile, this one is 65536"
+        );
         let (rc, _) = receiver(Some(&values_text(ADDRESS_A)), &indexed(0))
             .err()
             .expect("refused");
@@ -789,7 +848,7 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
             rc, Z_ERR_CONFIG_INVALID_VALUE,
             "the profile judges an identifier"
         );
-        assert!(text.starts_with("expected"), "{text}");
+        assert_eq!(text, "expected: no value for the field `ident`");
         let mut unknown = indexed(1);
         unknown.keying = 9;
         assert_eq!(receiver(None, &unknown).err().map(|e| e.0), Some(Z_EINVAL));
@@ -865,7 +924,14 @@ fn a_receiver_keyed_by_sender_keeps_a_slot_per_sender_and_counts_the_rest() {
             .err()
             .expect("refused");
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(text.contains("sender slots"), "{text}");
+        assert_eq!(
+            text,
+            format!(
+                "{} sender slots asked for, and the build allows at most {}",
+                wz_session_core::caps::E2E_SENDER_SLOTS + 1,
+                wz_session_core::caps::E2E_SENDER_SLOTS
+            )
+        );
 
         zext_e2e_sender_drop(zext_e2e_sender_move(&mut a));
         zext_e2e_sender_drop(zext_e2e_sender_move(&mut b));

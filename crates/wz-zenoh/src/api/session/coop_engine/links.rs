@@ -1,5 +1,22 @@
-// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+//
+// Copyright (c) 2023 ZettaScale Technology
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
+// which is available at https://www.apache.org/licenses/LICENSE-2.0.
+//
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Contributors:
+//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+//
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+// Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
+// src/api/session.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial
+// derivative and a modified one, a module of this crate's `session.rs`: the links a session of the
+// cooperative engine opens over, made of the document's link configuration as upstream's runtime
+// makes its transports' links.
 
 //! The links a session of the cooperative engine opens over: the host's sockets ([`super::host`]),
 //! with the secure channel's `tls/` links over its TCP where the build carries them
@@ -1468,5 +1485,156 @@ mod tests {
         );
         #[cfg(not(feature = "transport_quic"))]
         assert_eq!(super::secure_listener("quic/[::1]:7447"), None);
+    }
+}
+
+/// The links of the families beside IP's on a POSIX host: a put crosses a `unixsock-stream/`
+/// link where the build has it, and a `vsock/` one on Linux where it has that; a build without
+/// one refuses its endpoint by the scheme, to listen on and to dial alike.
+#[cfg(all(test, unix))]
+mod family_tests {
+    use zenoh_core::Wait;
+
+    use crate::api::config::Config;
+
+    /// A node of `mode` that looks for nobody, listening on `listen` and dialling `connect`.
+    fn node(mode: &str, listen: &str, connect: &str) -> Config {
+        Config::from_json5(&format!(
+            r#"{{ mode: "{mode}",
+                  listen: {{ endpoints: [{listen}] }},
+                  connect: {{ endpoints: [{connect}] }},
+                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
+        ))
+        .expect("a configuration zenoh reads")
+    }
+
+    /// A Unix-domain socket path of this test process alone, short enough for the kernel's address.
+    fn socket_path(tag: &str) -> String {
+        format!("/tmp/wz-zc-{}-{tag}.sock", std::process::id())
+    }
+
+    /// Whether what `from` puts on `key` reaches a subscriber of `to` whole, put again until it
+    /// arrives or five seconds pass: the subscriber's declaration crosses the link first.
+    #[cfg(any(
+        feature = "transport_unixsock-stream",
+        all(feature = "transport_vsock", target_os = "linux")
+    ))]
+    fn crosses(from: &crate::Session, to: &crate::Session, key: &str) -> bool {
+        use std::time::{Duration, Instant};
+
+        let (sender, received) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let _subscriber = to
+            .declare_subscriber(key)
+            .callback(move |sample| {
+                let payload = sample.payload().to_bytes();
+                let _ = sender
+                    .lock()
+                    .unwrap()
+                    .send(String::from_utf8_lossy(&payload).into_owned());
+            })
+            .wait()
+            .expect("declares");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            from.put(key, "over the family").wait().expect("puts");
+            if let Ok(payload) = received.recv_timeout(Duration::from_millis(100)) {
+                return payload == "over the family";
+            }
+        }
+        false
+    }
+
+    /// A peer that listens on `endpoint` and a client that dials it open, and a put crosses the
+    /// link between them each way.
+    #[cfg(any(
+        feature = "transport_unixsock-stream",
+        all(feature = "transport_vsock", target_os = "linux")
+    ))]
+    fn a_put_crosses_each_way(endpoint: &str) {
+        let listener = crate::open(node("peer", endpoint, ""))
+            .wait()
+            .unwrap_or_else(|refused| panic!("the peer listens on {endpoint}: {refused}"));
+        let dialler = crate::open(node("client", "", endpoint))
+            .wait()
+            .unwrap_or_else(|refused| {
+                panic!("the client reaches the peer over {endpoint}: {refused}")
+            });
+        assert!(
+            crosses(&dialler, &listener, "lab/coop/family/in"),
+            "the client's put reached the peer over {endpoint}"
+        );
+        assert!(
+            crosses(&listener, &dialler, "lab/coop/family/out"),
+            "the peer's put reached the client over {endpoint}"
+        );
+        dialler.close().wait().expect("closes");
+        listener.close().wait().expect("closes");
+    }
+
+    /// Whether `endpoint` is refused at the open, to listen on and to dial alike.
+    #[cfg(any(
+        not(feature = "transport_unixsock-stream"),
+        all(not(feature = "transport_vsock"), target_os = "linux")
+    ))]
+    fn refused_to_listen_and_dial(endpoint: &str) {
+        assert!(
+            crate::open(node("peer", endpoint, "")).wait().is_err(),
+            "a peer listening on {endpoint} is refused"
+        );
+        assert!(
+            crate::open(node("client", "", endpoint)).wait().is_err(),
+            "a client dialling {endpoint} is refused"
+        );
+    }
+
+    /// Turned red by links without the Unix-domain stream links beside them, which refuse the
+    /// endpoint by its scheme, or by a listener whose socket file the client cannot reach.
+    #[cfg(feature = "transport_unixsock-stream")]
+    #[test]
+    fn a_put_crosses_a_unixsock_stream_link_each_way() {
+        let path = socket_path("crosses");
+        a_put_crosses_each_way(&format!(r#""unixsock-stream/{path}""#));
+        let _ = std::fs::remove_file(format!("{path}.lock"));
+    }
+
+    /// The CONTROL is the build with the link (`a_put_crosses_a_unixsock_stream_link_each_way`).
+    /// Turned red by a build that binds the path without the feature, or opens a session that
+    /// listens on nothing in its place.
+    #[cfg(not(feature = "transport_unixsock-stream"))]
+    #[test]
+    fn a_build_without_unixsock_refuses_a_unixsock_stream_endpoint() {
+        let path = socket_path("refused");
+        refused_to_listen_and_dial(&format!(r#""unixsock-stream/{path}""#));
+        assert!(
+            std::fs::symlink_metadata(&path).is_err(),
+            "no listener bound {path}"
+        );
+    }
+
+    /// A vsock port of this test process alone, on the machine's own context.
+    #[cfg(target_os = "linux")]
+    fn vsock_endpoint() -> String {
+        format!(
+            r#""vsock/VMADDR_CID_LOCAL:{}""#,
+            41_000 + std::process::id() % 20_000
+        )
+    }
+
+    /// It runs over the kernel's loopback transport (`vsock_loopback`), without which the peer's
+    /// open fails by its name. Turned red by links without the vsock links beside them, which
+    /// refuse the endpoint by its scheme.
+    #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+    #[test]
+    fn a_put_crosses_a_vsock_link_each_way() {
+        a_put_crosses_each_way(&vsock_endpoint());
+    }
+
+    /// The CONTROL is the build with the link (`a_put_crosses_a_vsock_link_each_way`). Turned red
+    /// by a build that opens a session over the endpoint without the feature.
+    #[cfg(all(not(feature = "transport_vsock"), target_os = "linux"))]
+    #[test]
+    fn a_build_without_vsock_refuses_a_vsock_endpoint() {
+        refused_to_listen_and_dial(&vsock_endpoint());
     }
 }

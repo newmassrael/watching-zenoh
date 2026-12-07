@@ -105,7 +105,7 @@ use wz_capi_c::timestamp::{
 };
 #[cfg(feature = "router-node")]
 use wz_capi_c::zid::z_info_zid;
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 const KEYEXPR: &str = "wz/session-roles/demo";
 
@@ -301,13 +301,12 @@ fn a_router_opened_through_the_c_abi_forwards_between_its_clients() {
     }
 }
 
-/// On the cooperative engine the session is the router, and a router's plan that asks it for what
-/// the session's router does not carry yet is refused with `Z_EINVAL`, by the key, rather than
-/// opened as a router that would drop it: the aggregates of the session's declarations here. A
-/// peer, which forwards for no one, opens with the same key.
+/// On the cooperative engine the session is the router, and a router asked to aggregate the
+/// session's declarations opens through the C ABI and keeps them, as a peer does: its router hosts
+/// each aggregate as one subscriber. The CONTROL is the same router without the key.
 #[cfg(all(feature = "router-node", feature = "os-host"))]
 #[test]
-fn a_cooperative_router_asked_to_aggregate_is_refused_and_a_peer_is_not() {
+fn a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does() {
     let aggregation = r#"{ subscribers: ["wz/session-roles/**"] }"#;
     // SAFETY: a fresh config and session.
     let (rc, session) = unsafe { open_with(&stated("router", Some(free_port()), None)) };
@@ -318,8 +317,8 @@ fn a_cooperative_router_asked_to_aggregate_is_refused_and_a_peer_is_not() {
     router.push(("aggregation", aggregation.to_owned()));
     // SAFETY: a fresh config and session.
     let (rc, session) = unsafe { open_with(&router) };
-    assert_eq!(rc, Z_EINVAL, "a router asked to aggregate its declarations");
-    // SAFETY: a gravestone, which drops as a no-op.
+    assert_eq!(rc, Z_OK, "a router asked to aggregate its declarations");
+    // SAFETY: a live session this test opened.
     unsafe { close_session(session) };
     let mut peer = stated("peer", Some(free_port()), None);
     peer.push(("aggregation", aggregation.to_owned()));
@@ -404,7 +403,7 @@ fn a_node_counts_the_messages_its_faces_received_for_a_snapshot() {
         assert_eq!(rc, Z_OK, "a peer dials the node");
 
         assert_eq!(
-            wz_capi_c_snapshot_poll(z_session_loan(&node)),
+            wz_capi_c_snapshot_poll(z_session_loan(&*node)),
             1,
             "the first poll of a node takes a snapshot"
         );
@@ -435,7 +434,7 @@ fn a_node_counts_the_messages_its_faces_received_for_a_snapshot() {
         for round in 1..=3 {
             std::thread::sleep(Duration::from_millis(SNAPSHOT_PERIOD_MS as u64 + 100));
             assert_eq!(
-                wz_capi_c_snapshot_poll(z_session_loan(&node)),
+                wz_capi_c_snapshot_poll(z_session_loan(&*node)),
                 1,
                 "a period after the last, a poll takes a snapshot (round {round})"
             );
