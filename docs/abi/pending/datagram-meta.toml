@@ -1,0 +1,20 @@
+summary = '''
+Group datagrams told apart by destination over the program's transport (the app-transport
+capability): the door zext_transport_received_meta and its struct zext_datagram_meta_t, the
+optional datagram_facts member at the end of zext_transport_t with the ZEXT_DATAGRAM_FACT_*
+constants, and the code ZEXT_ERR_GROUP_DESTINATION_UNKNOWN (-31), which z_open answers for two
+groups on one port, or one group on two interfaces, whose links cannot tell their datagrams apart,
+where it answered Z_ERR_CONFIG_INVALID_VALUE.
+'''
+change = "meaning"
+reason = '''
+The refusal is not a wrong value: each group's locator and options are valid alone, and the same
+config opens in a library with the group-shared-port capability or over a transport whose table
+states each datagram's destination. Its cause is what the session's receive can read, and its
+remedies (state the datagram fact, give each group a port of its own, a library that reads
+destinations) are not those of a malformed value. Under Z_ERR_CONFIG_INVALID_VALUE a program could
+not tell it from a value to correct; a code of its own names the cause, as ZEXT_ERR_LINK_* name
+the link's. A table that states no fact is refused in the same cases as before; only the code
+changes. Symbols and struct layouts are unchanged: not a break.
+'''
+approved_by = "owner 2026-12-07"

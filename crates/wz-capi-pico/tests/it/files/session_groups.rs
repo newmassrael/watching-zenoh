@@ -26,10 +26,12 @@ use std::time::{Duration, Instant};
 use super::app_transport_doors::{members, pico_join};
 use crate::program_transports::ProgramTransports;
 use wz_capi_pico::app_transport::{
-    zext_config_set_transport, zext_internal_transport_check, zext_link_kind_t, zext_link_result_t,
-    zext_link_t, zext_owned_transport_t, zext_transport_loan, zext_transport_received,
-    zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_GROUP, ZEXT_LINK_OK,
+    zext_config_set_transport, zext_datagram_facts_t, zext_internal_transport_check,
+    zext_link_kind_t, zext_link_result_t, zext_link_t, zext_owned_transport_t, zext_transport_loan,
+    zext_transport_received, zext_transport_t, ZEXT_DATAGRAM_FACT_DESTINATION, ZEXT_LINK_CLOSED,
+    ZEXT_LINK_GROUP, ZEXT_LINK_OK,
 };
+use wz_capi_pico::result::{ZResult, ZEXT_ERR_GROUP_DESTINATION_UNKNOWN};
 use wz_capi_pico::session_groups::{
     zext_config_group, zext_group_options_default, zext_group_options_t,
 };
@@ -42,6 +44,8 @@ use wz_capi_pico::{
 /// The group the listen key names and the one a row adds. Synthetic: no socket is opened.
 const KEY_GROUP: &CStr = c"udp/239.20.0.1:7447#iface=lan7";
 const ROW_GROUP: &CStr = c"udp/239.20.0.2:7448#iface=lan7";
+/// Another group on the key's port.
+const SAME_PORT_GROUP: &CStr = c"udp/239.20.0.3:7447#iface=lan7";
 
 /// The batch the row's Join advertises, under the session's own.
 const ROW_BATCH: u16 = 1024;
@@ -135,8 +139,8 @@ unsafe extern "C" fn on_drop(context: *mut c_void) {
     net.drops.fetch_add(1, Ordering::SeqCst);
 }
 
-/// The program's transport over `net`, owned at a stable address.
-fn make_transport(net: &Arc<Net>) -> *mut zext_owned_transport_t {
+/// The program's transport over `net`, owned at a stable address, its table stating `facts`.
+fn make_transport(net: &Arc<Net>, facts: zext_datagram_facts_t) -> *mut zext_owned_transport_t {
     let calls = zext_transport_t {
         struct_size: core::mem::size_of::<zext_transport_t>(),
         context: Arc::into_raw(Arc::clone(net)) as *mut c_void,
@@ -145,6 +149,7 @@ fn make_transport(net: &Arc<Net>) -> *mut zext_owned_transport_t {
         close: Some(on_close),
         drained: Some(on_drained),
         drop: Some(on_drop),
+        datagram_facts: facts,
     };
     let owned = net.transports.make(0, &calls);
     assert!(unsafe { zext_internal_transport_check(owned) });
@@ -156,6 +161,23 @@ unsafe fn open_two_groups(
     transport: *mut zext_owned_transport_t,
     options: &zext_group_options_t,
 ) -> z_owned_session_t {
+    let mut session: z_owned_session_t = std::mem::zeroed();
+    assert_eq!(
+        open_beside(transport, ROW_GROUP, options, &mut session),
+        Z_OK,
+        "a session of two groups opens over the program's transport"
+    );
+    session
+}
+
+/// What `z_open` answers for a session over `transport` in the key's group with a row of `row`
+/// and `options` beside it, the session in `session` when it opens.
+unsafe fn open_beside(
+    transport: *mut zext_owned_transport_t,
+    row: &CStr,
+    options: &zext_group_options_t,
+    session: &mut z_owned_session_t,
+) -> ZResult {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     let loaned = z_config_loan_mut(&mut cfg);
@@ -168,16 +190,10 @@ unsafe fn open_two_groups(
         Z_OK
     );
     assert_eq!(
-        zext_config_group(loaned, c"row".as_ptr(), ROW_GROUP.as_ptr(), options),
+        zext_config_group(loaned, c"row".as_ptr(), row.as_ptr(), options),
         Z_OK
     );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK,
-        "a session of two groups opens over the program's transport"
-    );
-    session
+    z_open(session, z_config_move(&mut cfg), std::ptr::null())
 }
 
 /// Options of this build's size, every member at its default.
@@ -219,7 +235,7 @@ unsafe fn close(net: &Arc<Net>, mut session: z_owned_session_t) {
 fn two_groups_ride_two_links_each_judged_by_its_own_row() {
     let _program = crate::programs::admit();
     let net = Arc::new(Net::default());
-    let transport = make_transport(&net);
+    let transport = make_transport(&net, 0);
     let own =
         u16::try_from(wz_session_core::limits::SessionLimits::BUILD.pico_multicast_batch_bytes())
             .expect("the group batch fits the two bytes a Join states it in");
@@ -272,7 +288,7 @@ fn two_groups_ride_two_links_each_judged_by_its_own_row() {
 fn a_row_of_one_member_turns_the_second_peer_away() {
     let _program = crate::programs::admit();
     let net = Arc::new(Net::default());
-    let transport = make_transport(&net);
+    let transport = make_transport(&net, 0);
     let own =
         u16::try_from(wz_session_core::limits::SessionLimits::BUILD.pico_multicast_batch_bytes())
             .expect("the group batch fits the two bytes a Join states it in");
@@ -301,5 +317,41 @@ fn a_row_of_one_member_turns_the_second_peer_away() {
         );
         assert_eq!(known.len(), 3, "the row's one and the key's two: {known:?}");
         close(&net, session);
+    }
+}
+
+/// Two groups on one port over the program's transport: a table that states no datagram fact, as
+/// every table built before the facts, is still refused, by the code of groups not told apart; one
+/// that states each datagram's destination opens both, each a link of its own. Turned red by the
+/// refusal answered with another code, a table of no fact let open, or a table that states the
+/// destination refused as one that states none.
+#[test]
+fn two_groups_on_one_port_open_only_over_a_table_that_states_the_destination() {
+    let _program = crate::programs::admit();
+    let options = default_options();
+    for (facts, answer) in [
+        (0, ZEXT_ERR_GROUP_DESTINATION_UNKNOWN),
+        (ZEXT_DATAGRAM_FACT_DESTINATION, Z_OK),
+    ] {
+        let net = Arc::new(Net::default());
+        let transport = make_transport(&net, facts);
+        unsafe {
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            let rc = open_beside(transport, SAME_PORT_GROUP, &options, &mut session);
+            assert_eq!(rc, answer, "facts {facts}");
+            if rc == Z_OK {
+                let (key, row) = (net.link_of(KEY_GROUP), net.link_of(SAME_PORT_GROUP));
+                assert_ne!(key, row, "each group is a link of its own");
+                close(&net, session);
+            } else {
+                assert!(
+                    net.transports.drop_transport(0),
+                    "the transport was made and is dropped once"
+                );
+                wait_until("the transport to drop", Duration::from_secs(10), || {
+                    net.drops.load(Ordering::SeqCst) == 1
+                });
+            }
+        }
     }
 }

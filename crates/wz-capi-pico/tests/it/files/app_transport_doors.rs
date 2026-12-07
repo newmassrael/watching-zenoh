@@ -412,6 +412,7 @@ fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_transport_t {
         close: Some(on_close),
         drained: Some(on_drained),
         drop: Some(on_drop),
+        datagram_facts: 0,
     };
     let owned = pipe.transports.make(side.index(), &calls);
     assert!(unsafe { zext_internal_transport_check(owned) });
@@ -1085,6 +1086,7 @@ fn the_programs_calls_are_refused_by_name() {
             close: Some(on_close),
             drained: None,
             drop: None,
+            datagram_facts: 0,
         };
         let mut owned: zext_owned_transport_t = std::mem::zeroed();
         assert_eq!(zext_transport_new(&mut owned, &calls), Z_ERR_NULL);

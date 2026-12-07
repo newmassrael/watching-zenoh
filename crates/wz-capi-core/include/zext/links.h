@@ -385,10 +385,14 @@ ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options
  * z_open then refuses, before anything is bound or dialled, with
  * ZEXT_ERR_CONFIG_INVALID_VALUE more groups, the listen key's among them, than
  * the session's MAX_SESSION_GROUPS admits (zext/limits states it, up to the
- * build's), a group joined twice, a batch past the session's multicast batch,
- * and two groups on one port in a library without the group-shared-port
- * capability; with ZEXT_ERR_UNSUPPORTED a loopback stated for a group that
- * rides the program's transport, whose sockets are the program's.
+ * build's), a group joined twice and a batch past the session's multicast
+ * batch; with ZEXT_ERR_GROUP_DESTINATION_UNKNOWN two groups on one port, or
+ * one group on two interfaces, whose links cannot tell their datagrams apart
+ * (in a library without the group-shared-port capability, or over a
+ * program's transport whose table does not state the datagram fact,
+ * transport.h SEVERAL GROUPS); with ZEXT_ERR_UNSUPPORTED a loopback stated
+ * for a group that rides the program's transport, whose sockets are the
+ * program's.
  * Requires: session-groups. Experimental. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_group(z_loaned_config_t *config, const char *id,
