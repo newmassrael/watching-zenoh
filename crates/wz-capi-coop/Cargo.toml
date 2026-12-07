@@ -228,10 +228,13 @@ driven-reader = ["threads"]
 # (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(`, which reads
 # the transport's buffer under no lock), the session has one reader: the read task for its whole
 # run, or one program read at a time, and a read beside it finds the reader's seat taken and reads
-# nothing (`ReaderSeat`). The pico ABI's capability of the same name (deploy/wz-config.toml) turns
-# it on, which the zenoh-pico preset leaves off. Only a build with a
-# read task beside the program's calls reads from two threads, so it asks for `threads`.
-concurrent-reads = ["threads"]
+# nothing (`ReaderSeat`). The feature puts `on` in the domain of the session's policy of the same
+# name (`wz-session-core`'s `carries-concurrent-reads`), and only a session whose policy is on
+# reads beside another read of the program's or beside the read task; one whose policy is off keeps
+# one reader as above, the read task's threads being one reader. The pico ABI's capability of the
+# same name (deploy/wz-config.toml) carries it, which the zenoh-pico preset leaves off. Only a build
+# with a read task beside the program's calls reads from two threads, so it asks for `threads`.
+concurrent-reads = ["threads", "wz-session-core/carries-concurrent-reads"]
 # `reassembly-router`: a link's fragmented messages rejoin in its face's reassembly Router (a pool of
 # chains the session's faces share, a quota of chains a face, a deadline a chain, a reliable first
 # fragment left unread while no chain buffer is free), lent to the link's receive for each step.

@@ -5692,9 +5692,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the order of the face table's rows (`Self::pump`), every record handed out as it is read.
     /// The read sits in the reader's seat for its pass (`seat::ReaderSeat`); one that finds the seat
     /// taken reads nothing and returns at once (`Self::sit_to_read`), the reader in the seat
-    /// reading the links meanwhile, except where reads lead and follow each other, where it waits
-    /// for the seat as a follower. A read from a callback reads nothing either: any delivery marks
-    /// its thread as delivering.
+    /// reading the links meanwhile, except where reads lead and follow each other and the
+    /// session's `concurrent-reads` policy is on, where it waits for the seat as a follower. A read
+    /// from a callback reads nothing either: any delivery marks its thread as delivering.
     pub(super) fn read_direct(&self, most_ms: u32) -> Result<(), SessionClosed> {
         // A callback reads nothing either while a delivery other than a read's runs it (a put to
         // the session's own subscribers): a record read here would be handed to a callback inside
@@ -5703,9 +5703,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.read_nothing();
         }
         // Where reads lead and follow each other, the read leads a pass in the seat and steps
-        // what it claimed after it stood up.
+        // what it claimed after it stood up. A session whose `concurrent-reads` policy is off has
+        // one reader there (`seat::SoleRead`): a read beside the read task, or beside another
+        // read of the program's, reads nothing and answers at once.
         #[cfg(wz_leaders)]
         {
+            let _sole = if self.sole_reader {
+                let Some(sole) = super::seat::SoleRead::program(&self.core) else {
+                    #[cfg(all(test, feature = "threads"))]
+                    self.takes.seat_refusals.fetch_add(1, Ordering::Relaxed);
+                    return self.read_nothing();
+                };
+                Some(sole)
+            } else {
+                None
+            };
             self.lead_read(
                 most_ms,
                 #[cfg(any(feature = "listen", feature = "group"))]

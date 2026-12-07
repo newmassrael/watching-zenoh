@@ -2746,6 +2746,10 @@ pub struct CoopEngine<
     /// read's for one read, the open's for its handshake's turns. A read that finds it taken reads
     /// nothing. Its mark lies in the session's state, under the session's lock (`EngineHalf::seat`).
     seat: seat::ReaderSeat<ReaderOwn>,
+    /// Whether the session has one reader though its reads may lead and follow each other: its
+    /// `concurrent-reads` policy is off (`seat::SoleRead`). Read with no take of its lock.
+    #[cfg(wz_leaders)]
+    sole_reader: bool,
     /// The slots of the operations' plans, and the one wait object of the faces' writers
     /// ([`plan::PlanRoom`]), reserved at the open by the session's `PLAN_SLOTS`.
     #[cfg(wz_plans)]
@@ -6448,6 +6452,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // sitting for each pass it leads and stepping what it claimed after it stood up. The wait
         // for the seat is given up once the run is over: the stop tells it
         // (`CoopEngine::stop_reader`).
+        let running = || self.engine.reader_run.load(Ordering::Acquire) == self.run;
+        // There, a session whose `concurrent-reads` policy is off has one reader: each thread of
+        // the task begins its run once a program's read under way returned, and holds the session
+        // for the task until its run is over, so a read of the program's beside it reads nothing.
+        #[cfg(wz_leaders)]
+        let _sole = if self.engine.sole_reader {
+            let Some(sole) = seat::SoleRead::task(&self.engine.core, running) else {
+                return;
+            };
+            Some(sole)
+        } else {
+            None
+        };
         // A thread of the team past its first that has a readiness set owns faces, and waits on
         // them alone until its run is over (`owners`).
         #[cfg(wz_owners)]
@@ -6457,7 +6474,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             }
         }
-        let running = || self.engine.reader_run.load(Ordering::Acquire) == self.run;
         #[cfg(not(wz_leaders))]
         let Some(mut seat) = self.engine.seat.sit_while(&self.engine.core, running) else {
             return;
@@ -12974,6 +12990,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let local_queryables = core.engine.policy.local_queryable();
         #[cfg(feature = "interest-answer")]
         let answers_link_interests = core.engine.policy.interest_answer();
+        #[cfg(wz_leaders)]
+        let sole_reader = !core.engine.policy.concurrent_reads();
         // A miss listener may be retracted from inside a call where the session's policy says so;
         // off, the rows are called with their lock held, as zenoh-pico calls its miss handlers.
         #[cfg(feature = "advanced")]
@@ -13096,6 +13114,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).owed).write(AtomicBool::new(false));
             addr_of_mut!((*at).program_drive).write(ProgramDrive::new());
             seat::ReaderSeat::init_at(NonNull::new_unchecked(addr_of_mut!((*at).seat)), reader_own);
+            #[cfg(wz_leaders)]
+            addr_of_mut!((*at).sole_reader).write(sole_reader);
             #[cfg(wz_plans)]
             plan::PlanRoom::init_at(
                 NonNull::new_unchecked(addr_of_mut!((*at).plans)),
@@ -13217,6 +13237,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     owed: _,
                 program_drive: _,
                 seat: _,
+                #[cfg(wz_leaders)]
+                    sole_reader: _,
                 #[cfg(wz_plans)]
                     plans: _,
                 #[cfg(feature = "threads")]
