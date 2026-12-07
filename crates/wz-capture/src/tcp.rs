@@ -1025,6 +1025,43 @@ impl StreamAssembler {
         self.run_at(stream_offset).and_then(|run| run.at_ns())
     }
 
+    /// The earliest instant a message not yet read off this direction can still
+    /// be stamped with, when nothing before stream offset `from` is left to
+    /// read: the least instant of the bytes `from..` the stream holds and of
+    /// every segment held ahead of a hole. `None` when there are none.
+    ///
+    /// A message is stamped by the run its first byte is in, and one may begin
+    /// at any of those bytes; a run that waited behind a hole can be older than
+    /// the one before it, so the least of them is the bound and the first is
+    /// not. A byte whose packet stated no instant, or that was trimmed, is
+    /// stamped by its reader's clock instead, which `clock` is.
+    pub(crate) fn earliest_unread_instant(&self, from: usize, clock: Option<u64>) -> Option<u64> {
+        let mut earliest: Option<u64> = None;
+        let mut offer = |at: Option<u64>| {
+            if let Some(at) = at.or(clock) {
+                earliest = Some(earliest.map_or(at, |seen| seen.min(at)));
+            }
+        };
+        if from < self.end {
+            if from < self.discarded {
+                offer(None);
+            }
+            let first = self
+                .runs
+                .first_ending_after(from.max(self.discarded) as u64);
+            for run in self.runs.iter_from(first) {
+                if run.stream_offset as usize >= self.end {
+                    break;
+                }
+                offer(run.at_ns());
+            }
+        }
+        for held in &self.pending {
+            offer(held.at_ns);
+        }
+        earliest
+    }
+
     /// How far the bytes `start..end` of the stream are known to be the ones
     /// their sender wrote, by the checksums of the packets that carried them:
     /// the weakest of those packets'. `None` when one of them failed its
