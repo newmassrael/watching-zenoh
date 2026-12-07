@@ -1556,8 +1556,9 @@ pub const SESSION_TX_CONDUITS: usize = 1;
 /// The extra one is for a link whose writer keeps a slot after [`BoxedLinkDriver::tx_slot_send`]
 /// returns (a stream that took the frame in part, a queue a writer task drains). A link whose
 /// send copies the frame out and frees the slot before it returns needs one slot per conduit,
-/// since a session drains its windows before a transport message: the lwIP datagram driver
-/// lends one (`wz-session-lwip`'s `LENT_MAX`, `limits.tx_lend_slots` in the deploy tables).
+/// since a session drains its windows before a transport message: a datagram link over lwIP
+/// lends one (`wz-session-lwip`'s `LWIP_LINK_TX_SLOTS`, `limits.tx_lend_slots` in the deploy
+/// tables).
 pub const SESSION_TX_SLOTS: usize = SESSION_TX_CONDUITS + 1;
 
 /// Whether a session of this build can carry more than one link to its peer: the
