@@ -22,7 +22,6 @@ use core::ffi::c_int;
 use core::net::IpAddr;
 
 use wz_capi_port::ScoutAsk;
-#[cfg(feature = "scout-survey")]
 use wz_runtime_coop::udp_link::unspecified_like;
 use wz_runtime_coop::ClockSource;
 use wz_runtime_posix::group::MulticastSocket;
@@ -142,21 +141,55 @@ pub fn scout_window<S: MulticastSocket + ReadableAmong, C: ClockSource>(
 }
 
 /// The sockets a window of `ask` reads: one asking by the first IPv4 address of every interface
-/// that is up and can carry multicast, walked where the host holds its list; a list that cannot be
-/// read is a window asked by no interface.
+/// that is up and can carry multicast, walked where the host holds its list (`members_over`).
 #[inline(always)]
 fn members_of<S: MulticastSocket + ReadableAmong>(ask: &ScoutAsk) -> ScoutMembers<S> {
     wz_runtime_posix::interfaces::walk_multicast_interface_addresses(|locals| {
-        ScoutMembers::<S>::open(ask.group, ask.port, locals, ask.on_group)
+        members_over::<S>(ask, Some(locals))
     })
-    .unwrap_or_else(|| {
-        ScoutMembers::<S>::open(
-            ask.group,
-            ask.port,
-            core::iter::empty::<core::net::Ipv4Addr>(),
-            ask.on_group,
-        )
-    })
+    .unwrap_or_else(|| members_over::<S>(ask, None))
+}
+
+/// The sockets a window of `ask` reads over the addresses `walked`, the walk of the host's
+/// interfaces, gave, `None` where the host has no list to walk (Windows) or could not read it.
+/// Where the walk gave none of the group's family, the window asks by that family's wildcard, its
+/// egress the system's choice, as `asks_by_the_wildcard` rules: zenoh-pico's scout opens its one
+/// link on no interface where its platform has no interface iterator
+/// (`vendor/zenoh-pico/src/session/scout.c` @
+/// `z_result_t ret = _z_scout_add_link(scout, locator, NULL);`), so a window with no list to walk
+/// still asks.
+fn members_over<S: MulticastSocket + ReadableAmong>(
+    ask: &ScoutAsk,
+    walked: Option<&mut dyn Iterator<Item = core::net::Ipv4Addr>>,
+) -> ScoutMembers<S> {
+    let mut walked = walked.map(Iterator::peekable);
+    // The walk gives IPv4 addresses alone, of which an IPv6 group leaves by none.
+    let found = walked
+        .as_mut()
+        .map(|locals| ask.group.is_ipv4() && locals.peek().is_some());
+    if asks_by_the_wildcard(found, ask.wildcard) {
+        let wildcard = [unspecified_like(ask.group)];
+        return ScoutMembers::<S>::open(ask.group, ask.port, wildcard, ask.on_group);
+    }
+    ScoutMembers::<S>::open(
+        ask.group,
+        ask.port,
+        walked.into_iter().flatten(),
+        ask.on_group,
+    )
+}
+
+/// Whether a window asks by its group family's wildcard, given whether the walk of the host's
+/// interfaces `found` an address of that family (`None`: the walk could not be made). Always
+/// where the walk could not be made, the wildcard standing in for it; where it found none, only
+/// under the session's `scout-wildcard-ask` policy (`wildcard`), on as zenoh's scout asks on
+/// `[::]` (`zenoh/src/net/runtime/orchestrator.rs` @ `vec![Ipv6Addr::UNSPECIFIED.into()]`), off
+/// as zenoh-pico's, which finds nobody with no interface; never beside an address it found.
+fn asks_by_the_wildcard(found: Option<bool>, wildcard: bool) -> bool {
+    match found {
+        None => true,
+        Some(found) => !found && wildcard,
+    }
 }
 
 /// Scout `ask.group:ask.port` over the host's sockets `S` for `ask.budget_ms`, as zenoh's scout
@@ -279,12 +312,12 @@ fn of_family(addresses: Vec<IpAddr>, group: IpAddr) -> Vec<IpAddr> {
 /// scout finds nobody with no interface.
 #[cfg(feature = "scout-survey")]
 fn ask_locals(walked: Option<Vec<IpAddr>>, group: IpAddr, wildcard: bool) -> Vec<IpAddr> {
-    let walk_failed = walked.is_none();
-    let locals = of_family(walked.unwrap_or_default(), group);
-    if locals.is_empty() && (walk_failed || wildcard) {
+    let locals = walked.map(|walked| of_family(walked, group));
+    let found = locals.as_ref().map(|locals| !locals.is_empty());
+    if asks_by_the_wildcard(found, wildcard) {
         vec![unspecified_like(group)]
     } else {
-        locals
+        locals.unwrap_or_default()
     }
 }
 

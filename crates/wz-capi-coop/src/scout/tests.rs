@@ -487,6 +487,62 @@ fn no_member_is_no_window() {
     );
 }
 
+/// A window whose host has no list of interfaces to walk (Windows) asks by the group family's
+/// wildcard, whatever the session's `scout-wildcard-ask` policy says, as zenoh-pico's scout opens
+/// its one link on no interface where it has no interface iterator; one whose walk found no
+/// interface asks by it only under that policy, and one whose walk found an interface asks by that
+/// alone. Turned red by a window that asks nobody where the walk could not be made
+/// (`members_over` given `None`), the window an open with no locator scouts with on Windows, which
+/// then fails at once instead of after its budget.
+#[test]
+fn a_window_with_no_list_to_walk_asks_by_the_wildcard() {
+    let group = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 255, 91, 81)), 47_481);
+    let pico = ask(group, None, 100);
+    let zenoh = ScoutAsk {
+        wildcard: true,
+        ..pico
+    };
+    for asked in [&pico, &zenoh] {
+        let unlisted = members_over::<PosixUdpSocket>(asked, None);
+        assert_eq!(
+            unlisted.askers(),
+            1,
+            "wildcard policy {}: no list to walk, one ask socket on the wildcard",
+            asked.wildcard
+        );
+    }
+    let mut nothing = core::iter::empty::<Ipv4Addr>();
+    assert!(
+        members_over::<PosixUdpSocket>(&pico, Some(&mut nothing)).is_empty(),
+        "a walk that found no interface asks nobody under the default policy"
+    );
+    let mut nothing = core::iter::empty::<Ipv4Addr>();
+    assert_eq!(
+        members_over::<PosixUdpSocket>(&zenoh, Some(&mut nothing)).askers(),
+        1,
+        "a walk that found no interface asks by the wildcard under the policy"
+    );
+    let mut found = [Ipv4Addr::LOCALHOST].into_iter();
+    assert_eq!(
+        members_over::<PosixUdpSocket>(&zenoh, Some(&mut found)).askers(),
+        1,
+        "an interface found is asked by alone"
+    );
+}
+
+/// The rule a window and a survey both ask by the wildcard under: always where the walk could not
+/// be made, under the policy where it found nothing, never beside an address it found. Turned red
+/// by a rule that leaves a host with no list to walk asking nobody.
+#[test]
+fn the_wildcard_stands_in_for_a_walk_that_could_not_be_made() {
+    assert!(asks_by_the_wildcard(None, false));
+    assert!(asks_by_the_wildcard(None, true));
+    assert!(!asks_by_the_wildcard(Some(false), false));
+    assert!(asks_by_the_wildcard(Some(false), true));
+    assert!(!asks_by_the_wildcard(Some(true), false));
+    assert!(!asks_by_the_wildcard(Some(true), true));
+}
+
 /// The public entry points hand the peers over after the window, last responder first, and count
 /// them. Over the host's own multicast sockets, so it runs where a group can be joined; it asserts
 /// only what must hold anywhere: a window nobody answers delivers nothing and returns on time.
