@@ -179,12 +179,29 @@ them is not part of this change.
 
 ### 4.6 Multihop
 
-The same rows carry it: links are already a set of node rows, the nodes an update detaches are
-found by a walk of those sets from the session's row, and a destination a link names is
+The same rows carry it: links are already a list of node rows, the nodes an update detaches are
+found by a walk of those lists from the session's row, and a destination a link names is
 introduced as a row. A session whose document states multihop opens at every tip of main, as it
 does now: the engine moves to the table for both in one landing (section 6, steps 3 and 4), so
 no tip refuses the key and none runs one of the two on the graph of the heap beside the other
 on the rows.
+
+What multihop changes in the table is the graph's link-state ingest and flood, each read off
+`LinkstateNetwork`:
+
+- An entry is taken only when its sequence number is newer; it restates the role and the
+  gateway bit, and its links are taken with it, so a node they name that the table does not hold
+  is introduced then, with no role and sequence number 0, and counts among the nodes the list
+  made new. The nodes no chain of links reaches are let go of once the list is read.
+- A new face is told every node with its links; the faces already linked are told the new node
+  and the session's links, or only the session's links when the far end was already held.
+- What a list changed is passed on to every face but the far end's own entry: a new node whole,
+  an updated one by its links, and to the face the list came on only the new.
+- Every node's locators ride its entries.
+
+The nodes one entry introduces take rows in the order the entry lists its links; the graph
+takes them in the order of its hash map, so the two number them differently and agree on the
+nodes. The multihop half of the test of 4.7 reads each number as the node it stands for.
 
 ### 4.7 The growing form moves last
 
