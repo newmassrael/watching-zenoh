@@ -174,7 +174,8 @@ pub fn text_of<'a>(name: &str, bytes: &'a [u8]) -> Result<&'a str, ProtoDiagnost
         Ok(text) => Ok(text),
         Err(e) => {
             let valid = e.valid_up_to();
-            let before = &bytes[..valid];
+            // `valid_up_to` is never past the end; counted over every byte, were it.
+            let before = bytes.get(..valid).unwrap_or(bytes);
             let line = before.iter().filter(|&&b| b == b'\n').count() + 1;
             let line_start = before
                 .iter()
@@ -438,7 +439,8 @@ impl<'a> Linker<'_, 'a> {
     /// import that leads along it.
     fn cycle(&self, start: usize, chain: &[usize]) -> ProtoDiagnostic {
         let from = chain.iter().position(|&f| f == start).unwrap_or(0);
-        let mut names: Vec<&str> = chain[from..].iter().map(|&f| self.name_of(f)).collect();
+        let along = chain.get(from..).unwrap_or(chain);
+        let mut names: Vec<&str> = along.iter().map(|&f| self.name_of(f)).collect();
         names.push(self.name_of(start));
         let next = chain.get(from + 1).copied().unwrap_or(start);
         let wanted = self.name_of(next);
@@ -468,10 +470,7 @@ impl<'a> Linker<'_, 'a> {
                 // Two files of one package, or a package and its parent.
                 return Ok(());
             }
-            let (scope, short) = match full.rfind('.') {
-                Some(p) => (&full[..p], &full[p + 1..]),
-                None => ("", full.as_str()),
-            };
+            let (scope, short) = full.rsplit_once('.').unwrap_or(("", full.as_str()));
             let mut reason = if prev.file != file {
                 sentence![
                     "\"",
@@ -628,22 +627,25 @@ impl<'a> Linker<'_, 'a> {
         if let Some(absolute) = name.strip_prefix('.') {
             return self.find(absolute).map(|s| (String::from(absolute), s));
         }
-        let first_len = name.find('.').unwrap_or(name.len());
-        let first = &name[..first_len];
-        let mut scope = String::from(relative_to);
+        let (first, after_dot) = match name.split_once('.') {
+            Some((first, after)) => (first, Some(after)),
+            None => (name, None),
+        };
+        let mut scope = relative_to;
         loop {
-            match scope.rfind('.') {
+            match scope.rsplit_once('.') {
                 None => return self.find(name).map(|s| (String::from(name), s)),
-                Some(p) => scope.truncate(p),
+                Some((outer, _)) => scope = outer,
             }
-            let candidate = join(&scope, first);
+            let candidate = join(scope, first);
             let Some(sym) = self.find(&candidate) else {
                 continue;
             };
-            if first_len < name.len() {
+            if let Some(after) = after_dot {
                 if sym.kind.is_aggregate() {
                     let mut full = candidate;
-                    full.push_str(&name[first_len..]);
+                    full.push('.');
+                    full.push_str(after);
                     return self.find(&full).map(|s| (full, s));
                 }
             } else if want == Want::Any || sym.kind.is_type() {
@@ -788,7 +790,7 @@ impl<'a> Linker<'_, 'a> {
     /// "unresolved".
     pub fn extension_named(&self, msg: usize, written: &str) -> Option<(String, &Extension)> {
         let inner = written.strip_prefix('(')?;
-        let inner = &inner[..inner.find(')')?];
+        let (inner, _) = inner.split_once(')')?;
         if let Some(absolute) = inner.strip_prefix('.') {
             return self
                 .extensions
@@ -801,8 +803,8 @@ impl<'a> Linker<'_, 'a> {
             if let Some(ext) = self.extensions.get(&candidate) {
                 return Some((candidate, ext));
             }
-            match scope.rfind('.') {
-                Some(cut) => scope = &scope[..cut],
+            match scope.rsplit_once('.') {
+                Some((outer, _)) => scope = outer,
                 None if scope.is_empty() => return None,
                 None => scope = "",
             }
@@ -1187,7 +1189,9 @@ impl<'a> Linker<'_, 'a> {
         let holder = &self.msgs[stack.last().copied().unwrap_or(inner)];
         let here = self.name_of(holder.file);
         if let Some(from) = stack.iter().position(|&m| m == inner) {
-            let mut chain: Vec<&str> = stack[from..]
+            let mut chain: Vec<&str> = stack
+                .get(from..)
+                .unwrap_or(stack.as_slice())
                 .iter()
                 .map(|&m| self.msgs[m].full_name.as_str())
                 .collect();
@@ -1492,5 +1496,42 @@ mod tests {
                  at every depth, so a recursive message cannot be declared"
             ),
         }
+    }
+    #[test]
+    fn dotted_and_extension_names_are_cut_no_panic() {
+        let nested = files(&[(
+            "a.proto",
+            "syntax = \"proto3\"; package p.q;\n\
+             message M { message A { message B {} } }\n\
+             message N { M.A.B b = 1; }",
+        )]);
+        linked(&nested);
+        assert_eq!(
+            refused(&[(
+                "a.proto",
+                "syntax = \"proto3\"; package p.q; message M {} message N { M.X b = 1; }"
+            )]),
+            "\"M.X\" is not defined"
+        );
+
+        let schema = files(&[(
+            "a.proto",
+            "syntax = \"proto2\"; package p;\n\
+             message Base { extensions 100 to 200; }\n\
+             extend Base { optional int32 ext = 100; }\n\
+             message M { message In {} }",
+        )]);
+        let linker = linked(&schema);
+        let inner = match linker.root_message("p.M.In", 0) {
+            Ok(inner) => inner,
+            Err(d) => panic!("{d}"),
+        };
+        let found = |written: &str| linker.extension_named(inner, written).map(|(name, _)| name);
+        assert_eq!(found("(ext)").as_deref(), Some("p.ext"));
+        assert_eq!(found("(.p.ext)").as_deref(), Some("p.ext"));
+        assert_eq!(found("(ext).field").as_deref(), Some("p.ext"));
+        assert_eq!(found("(ext"), None);
+        assert_eq!(found("(nope)"), None);
+        assert_eq!(found("ext"), None);
     }
 }

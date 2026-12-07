@@ -261,12 +261,11 @@ fn an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts() {
         "the endpoints' texts take their own rows"
     );
     for part in [
-        "link receive flags",
         "link receive buffers",
         "link receive heads",
-        "link transmit flags",
+        "link transmit record",
         "link transmit slots",
-        "reassembly flags",
+        "reassembly record",
         "reassembly buffers",
     ] {
         assert!(!laid(part), "{part} lies on the heap, each link's own");
