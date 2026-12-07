@@ -362,3 +362,63 @@ fn a_declaration_needs_a_free_chunk_and_a_class_for_a_header() {
         "chunks off a header's alignment"
     );
 }
+
+/// A sample kept as a buffer of shared memory, rather than its bytes.
+#[cfg(feature = "transport-shm")]
+mod shared {
+    use std::sync::Arc;
+
+    use wz_session_core::extshm::{ShmReservation, ShmSendBuffer, ShmSendHandle};
+
+    use super::*;
+
+    /// A buffer of shared memory a test holds a count of.
+    struct Page(Vec<u8>);
+
+    impl ShmSendBuffer for Page {
+        fn bytes(&self) -> &[u8] {
+            &self.0
+        }
+
+        fn protocol(&self) -> u32 {
+            0
+        }
+
+        fn receiver_view(&self) -> Option<wz_session_core::link::RxBytes> {
+            None
+        }
+
+        fn reserve_for_receiver(self: Arc<Self>) -> Box<dyn ShmReservation> {
+            unreachable!("a cache sends no descriptor")
+        }
+    }
+
+    /// A sample kept as a buffer holds it while it is kept, is read back as it, and lets it go
+    /// when its cache lets the sample go, past its depth or at its retraction. Turned red by a
+    /// handle not kept, or one whose reference stays when its chain is given back.
+    #[test]
+    fn a_sample_kept_as_a_buffer_holds_it_until_it_goes() {
+        let page = Arc::new(Page(b"in shared memory".to_vec()));
+        let mut span = Span::new(SIZE, 6);
+        let mut table = span.table(SIZE, 6);
+        let queue = ChunkQueue::declare(&mut table, 1).expect("a free chunk");
+        let shared = |page: &Arc<Page>| SampleBody {
+            shared: Some(ShmSendHandle::new(page.clone())),
+            ..put(b"")
+        };
+        keep(&queue, &mut table, shared(&page), 0, Overflow::EvictOldest).expect("room");
+        assert_eq!(Arc::strong_count(&page), 2, "the cache holds the buffer");
+        let mut read = Vec::new();
+        queue.each(&table, &mut |kept| {
+            read.push(kept.shared().map(|handle| handle.bytes().to_vec()));
+        });
+        assert_eq!(read, [Some(b"in shared memory".to_vec())]);
+        keep(&queue, &mut table, put(b"plain"), 1, Overflow::EvictOldest).expect("room");
+        assert_eq!(Arc::strong_count(&page), 1, "let go past the depth");
+        keep(&queue, &mut table, shared(&page), 2, Overflow::EvictOldest).expect("room");
+        assert_eq!(Arc::strong_count(&page), 2);
+        queue.retract(&mut table);
+        assert_eq!(Arc::strong_count(&page), 1, "let go at the retraction");
+        assert_eq!(table.free_in(0), 6);
+    }
+}

@@ -308,6 +308,9 @@ impl Default for CacheConfig {
 #[cfg(any(test, feature = "cache-heap"))]
 const HEAP_POISONED: &str = "advanced cache heap mutex poisoned";
 
+// The caches move onto it with the codec's walked byte run (docs/sce-proposals/byte-run-walked.md),
+// which a reply of a chained sample is written by; until then its tests alone reach it.
+#[cfg(test)]
 mod chunks;
 mod lent;
 pub(crate) mod ring;
