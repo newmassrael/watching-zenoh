@@ -296,6 +296,122 @@ the session's `local-queryable` policy as without the router).
 | `the_node_lends_a_subscriptions_key_as_its_own_literal_until_it_is_retracted` | covered by a shared test | `entity_tables::a_key_handed_as_a_borrow_is_kept_in_the_sessions_own_row`, `held_keys::a_subscribers_row_is_the_one_holder_of_the_declaration_its_key_is_named_by`. |
 | `the_node_lends_a_queryables_key_as_its_own_literal_until_it_is_retracted` | covered by a shared test | `entity_tables::a_key_handed_as_a_borrow_is_kept_in_the_sessions_own_row`, `held_keys::a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by`. |
 
+### R9: the zenoh API's router on the cooperative engine
+
+R8 made the node the engine's and opened it through the C ABI. The zenoh API (`wz-zenoh`) on the
+cooperative engine (`engine-coop`) opens the same node from the same plan. It is row 14 of the
+table of T7 in `docs/design/tokio-engine-exit.md`, and the router's swap waits on it twice: the swap
+names the package `zenoh` among its builds (`deploy/engine_swap_perf.json`), whose default engine
+cannot move while `mode: "router"` is refused on the engine it would move to, and Z8's files that
+open a router cannot be read on an engine that opens none.
+
+What stands below the facade, and is the engine's alone:
+
+- The factory of the open plan states the node. A plan whose role is a node
+  (`OpenPlan::node_role`: a router always, a peer or a client that keeps its south apart and fits
+  one) becomes `CoopConfig::node` in `PlannedOpen::of`, and the session makes its router before it
+  opens a link (R8d's second landing).
+- What a node's router does not carry is refused by name: a multicast group and a `key-wire-form`
+  other than `declared` by the factory (`PlanNotOpened::NotOnNode`), the key ids every node shares
+  by the engine's open (`OpenError::NodeKeyIds`).
+- Every entity of the session is the router's local face's (R8a to R8g) inside the engine: the
+  port the facade declares, publishes and asks through is the one a peer's session uses, so no
+  door of `coop_engine.rs` names the router.
+
+So the facade's part is the build, the open and its words.
+
+**The feature.** `engine-coop` turns on `wz-capi-coop/router`, and the facade has no feature of its
+own for it. Upstream's crate opens a router whatever its features, and the tokio arm carries the
+node in every build (`wz-capi-core`'s `router-node` in its dependency). A feature of the facade's
+own would make a build of this engine that refuses `mode: "router"`, a difference from upstream
+for a choice no program written against upstream can state. Of what `router` implies, `listen`,
+`timestamping` and `host-locators` are `engine-coop`'s already; it adds the router core, the
+routing graph and the node's clock to the build. No size case builds the package, so no budget
+moves; the rust-api swap's cells are read on it (T7).
+
+With it `CoopBuild::CARRIES.router_node` holds in every build of the facade on this engine. Two
+readers follow it: `OpenPlan::node_role`, and `OpenPlan::refuse_uncarried_south`, which the
+facade's open already calls with the constant.
+
+**The open**, by what the document states:
+
+| document | without the router | with it |
+|---|---|---|
+| `mode: "router"` | refused by the mode | opens as a node, its open held for `scouting/delay` in full |
+| a router that joins a multicast group | refused by the mode | refused by name: the router does not carry a multicast group |
+| a router under a `key-wire-form` other than `declared` | refused by the mode | refused by name, as the tokio node refuses it |
+| a router handed `zext/key-ids` | refused by the mode | refused by name: the key ids every node shares |
+| a peer or a client whose `gateway/south` names subregions and that fits a node | refused by `gateway/south` | opens as a node of its role |
+| a peer or a client whose `gateway/south` names subregions and that fits none | refused by `gateway/south` | the same refusal |
+| a peer or a client that states no subregion | a session | the same session |
+
+The refusal by the mode does not go: it becomes a statement of what the engine's build carries. A
+router opened on an engine that carries no node would announce the role and forward nothing, so
+the open refuses `mode: "router"` when `CoopBuild::CARRIES.router_node` does not hold, by one
+function of the mode and the constant, which a test calls with each value. In the facade's builds
+the constant holds; the function is what keeps a build that lost the feature from the silent
+fallback.
+
+A router's open is held for `scouting/delay` in full, whatever it reached, as upstream's router
+start ends and as the C ABI's open on this engine holds it (`wz-capi-c`'s `ScoutedPlan`,
+`OpenPlan::dial.router_hold`). The facade's open on this engine runs no scouting to connect by and
+no start window for a peer; those are not this step's.
+
+**What a node's session answers that this step does not change.** The runtime admin space is the
+engine's own (`wz-capi-coop/admin-space`), declared under the session's role, so a router answers
+its root, its `config` and its entity legs under `@/<zid>/router/**`. Its `linkstate` leg reads the
+session's gossip and its routes are not answered (`successors` is empty); what a router's graph
+and routes answer is read by Z8's `adminspace` file on this engine and owed from there.
+
+A node's traffic policy is its router's, both flows (R8d's second landing). A rule that names
+`interfaces` is matched against the subject of the face's link, and the cooperative runtime states
+a link's subject by its kind alone, the interfaces its address sits on left undetermined
+(`crates/wz-runtime-coop/src/session_drive.rs`, `subject`), where the tokio engine resolves them
+as the link opens (`crates/wz-runtime-tokio/src/link_interfaces.rs`, `ip_link_subject`). So a
+router's rule conditioned on an interface matches no link on this engine until the runtime reads
+them. That repair is the runtime's and not this step's; the interface rows of Z8's `acl`,
+`interceptors` and `authentication` files on this arm depend on it.
+
+**Tests**, in `api::session::coop_engine::tests`, which the legs
+`zenoh:api::session::coop_engine::` of `scripts/lib/nondefault_test_legs.toml` run by the module:
+
+- a router opens, and a put and a get of one client reach the subscriber and the queryable of
+  another through it; turned red by an open that leaves `CoopConfig::node` unset;
+- the router's own subscriber hears a client's put and its own queryable answers a client's get;
+  turned red by a session that is not the router's local face;
+- CONTROL: `mode: "router"` is refused by name for a build that carries no node, and taken for
+  one that does, by the function of the mode and the constant;
+- a router that joins a multicast group is refused by name and opens nothing;
+- a router handed `zext/key-ids` is refused by name (`shared-key-ids`);
+- a router's open is held for its `scouting/delay`, and one that states a delay of zero is not.
+
+**Z8 on this engine.** The test bridge of `scripts/lib/z8_upstream_suite.py` builds upstream's
+tests over `wz-zenoh` with its default features, which is the tokio engine. An engine arm reads
+the same files on the cooperative one:
+
+- `Z8_ENGINE=coop`, read where `Z8_STOCK` is. The generated manifest names `zenoh` without its
+  default features and with `engine-coop` and the two transports the default gives
+  (`transport_tcp`, `transport_udp`).
+- A build that selects both engines runs the tokio one (`wz-zenoh`'s `build.rs`), and one
+  dependency on `zenoh` with its default features anywhere in the graph selects it. So every
+  member that names `zenoh` states the arm's features (the helper `zenoh-test`, the ecosystem
+  workspace), and the bridge refuses to measure a graph whose `zenoh` resolves with
+  `engine-tokio`: a report of the arm is never the tokio engine's.
+- The arm writes under a directory of its own (`target/z8-suite-coop`) and is graded against a
+  table of its own, `docs/z8-expected-coop.tsv`, by `z8_expectation_gate.py --check` with the
+  engine named. The table has the rows of `docs/z8-expected.tsv`, each `unmeasured`: the gate
+  reads a measurement of such a row as a note that says what to set, never a failure, so the
+  first run of the lane is the reading and the rows are set from it.
+- The lane is Layer Z8's, as a second pair of legs (`measure-coop`, `expectation-coop`) after the
+  first, under the same opt-in; a part of the fleet's plan runs both arms of its rows.
+
+The rows that open a router are the reading the swap waits for; the rest are row 13 of T7's table
+(the cooperative variants before the default moves), read by the same arm.
+
+**Accepted when.** The tests above pass by name in the leg's build, in place of the test that held
+the refusal by the mode; both Z8 modules' selftests pass with the arm; the lane's first reading of
+the arm is recorded in its table. The swap itself stays decision 5's.
+
 ## 4. Open questions
 
 - **Where the inbound trait lives.** The router core is the natural home (the router is its only
