@@ -5849,14 +5849,12 @@
 
 # A build that refuses the growable policy's tables (`heap-tables-refused`, which the C library on
 # the cooperative engine names): where a column's rows lie is one place, with no chunk flag, and
-# the constant a crate of that policy's tables refuses the selector by reads it. With `alloc`, so
-# the policy exists and its chunked column is what the selector takes out; on the fixed backing
-# (`bounded-heapless`), so no table of the build's own policy is of the refused one.
-"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:6fa634f9" = "wz-session-core|hook|slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns|"
-"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:6fa634f9 -default" = ""
-"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:6fa634f9 alloc" = ""
-"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:6fa634f9 bounded-heapless" = ""
-"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:6fa634f9 heap-tables-refused" = ""
+# the constant a crate of that policy's tables refuses the selector by reads it. With the default
+# `alloc`, so the policy exists and its chunked column is what the selector takes out; on the
+# fixed backing (`bounded-heapless`), so no table of the build's own policy is of the refused one.
+"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2" = "wz-session-core|hook|slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns|"
+"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2 bounded-heapless" = ""
+"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2 heap-tables-refused" = ""
 
 # The one record view of the receive: the record fan that hands a lent record to the planes its
 # kind names (`slot_observer::tests::the_record_fan_*`), and a Declare read as its view, its two
