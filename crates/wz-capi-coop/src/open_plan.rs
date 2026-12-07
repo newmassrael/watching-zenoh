@@ -71,10 +71,11 @@ impl EngineBuild for CoopBuild {
         // profile say so (`GroupProfile::compression`), and the session wraps each of its batches
         // in the lz4 batch codec the unicast links use, the JOIN and the Close among them.
         multicast_compression: cfg!(feature = "transport-compression"),
-        // The host dials an ABI lays its links over are made of no kind's layer yet, so a
-        // document's per-kind socket buffers are keys this engine does not act on, reported among
-        // the plan's ignored ones (`OpenPlan::link_socket_buffers`).
-        link_socket_buffers: false,
+        // A document's socket buffers of each stream kind (`OpenPlan::link_socket_buffers`), which
+        // an ABI that opens from a plan makes its `tcp/` dial and the dial under its `tls/`
+        // channel of (`PosixTcpDial::of_layer`); a build without them reports the keys among the
+        // plan's ignored ones.
+        link_socket_buffers: cfg!(feature = "stream-socket-buffers"),
     };
 }
 
@@ -1218,6 +1219,43 @@ mod tests {
         );
         assert!(open.config.shared_memory.is_none());
         assert!(!CoopBuild::CARRIES.shared_memory);
+    }
+
+    /// A build with `stream-socket-buffers` acts on a document's socket buffers of each stream kind:
+    /// the plan carries them for the ABI to make its dials of and lists none among the ignored; a
+    /// build without it carries none and lists the keys it was given, and a document that states
+    /// none is the CONTROL of either. Turned red by `CoopBuild::CARRIES` stating the buffers apart
+    /// from the feature.
+    #[test]
+    fn the_documents_stream_buffers_are_acted_on_where_the_build_sizes_streams() {
+        use wz_open_plan::zenoh_config::LinkSocketBuffers;
+
+        const KEY: &str = "transport/link/tcp/so_rcvbuf";
+        let unstated = plan(r#"{ mode: "client" }"#, Some("client"), ROUTER).expect("a plan");
+        assert_eq!(
+            unstated.link_socket_buffers,
+            LinkSocketBuffers::default(),
+            "CONTROL"
+        );
+        assert!(!unstated.ignored.iter().any(|key| *key == KEY), "CONTROL");
+        let stated = plan(
+            r#"{ mode: "client", transport: { link: { tcp: { so_rcvbuf: 4096 } } } }"#,
+            Some("client"),
+            ROUTER,
+        )
+        .expect("a plan");
+        let sizes = cfg!(feature = "stream-socket-buffers");
+        assert_eq!(CoopBuild::CARRIES.link_socket_buffers, sizes);
+        assert_eq!(
+            stated.link_socket_buffers.tcp_so_rcvbuf,
+            sizes.then_some(4096)
+        );
+        assert_eq!(
+            stated.ignored.iter().any(|key| *key == KEY),
+            !sizes,
+            "{:?}",
+            stated.ignored
+        );
     }
 
     #[test]

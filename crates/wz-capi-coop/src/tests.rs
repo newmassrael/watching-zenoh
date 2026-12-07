@@ -687,7 +687,7 @@ type RouterLinks = wz_runtime_posix::links::PosixLinks<wz_runtime_coop::link_cel
 /// slots of the stand-in's batch, `batch_size` bytes, in every build of the crate, and is held
 /// by the session's sink, its one owner.
 fn router_links(batch_size: u16) -> RouterLinks {
-    RouterLinks::new(LOOPBACK, PosixTcpDial)
+    RouterLinks::new(LOOPBACK, PosixTcpDial::DEFAULT)
         .with_tx_buffers(ROUTER_TX_SLOTS, usize::from(batch_size))
 }
 
@@ -1742,7 +1742,7 @@ fn open_with_policy(
     policy: wz_session_core::policy::SessionPolicy,
 ) -> EngineHold<Engine> {
     Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         config,
@@ -1803,7 +1803,7 @@ fn open_delivering(router: &Router) -> EngineHold<Engine> {
 fn open_delivering_with(config: CoopConfig) -> EngineHold<Engine> {
     let policy = delivering_locally(&config);
     Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         config,
@@ -1919,12 +1919,12 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
     #[cfg(not(wz_on_use))]
     assert!(
         matches!(
-            host_links(LOOPBACK, PosixTcpDial).open_acceptor(0),
+            host_links(LOOPBACK, PosixTcpDial::DEFAULT).open_acceptor(0),
             Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted)
         ),
         "an engine's link bound outside an open has no tables and is refused"
     );
-    let plain = RouterLinks::new(LOOPBACK, PosixTcpDial)
+    let plain = RouterLinks::new(LOOPBACK, PosixTcpDial::DEFAULT)
         .open_acceptor(0)
         .expect("bind a plain end")
         .into_sink();
@@ -2030,7 +2030,7 @@ fn open_answering(config: CoopConfig) -> EngineHold<Engine> {
         .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
         .expect("a build carrying interest-answer admits it on");
     Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         config,
@@ -2247,7 +2247,7 @@ fn an_open_whose_clock_bound_is_refused_opens_nothing() {
         .expect("a value the build's domain refuses");
     let other = Router::start(CatchAll::None);
     let refused = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         CoopConfig {
@@ -3996,7 +3996,7 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
 
     let router = Router::start(CatchAll::None);
     let engine = CoopEngine::<WatchedLinks, _>::open(
-        IpLinks::<WatchedUdp, PosixTcpDial>::new(LOOPBACK, PosixTcpDial)
+        IpLinks::<WatchedUdp, PosixTcpDial>::new(LOOPBACK, PosixTcpDial::DEFAULT)
             .counted_by::<crate::LinkCount>()
             .waited_by_owner()
             .closed(),
@@ -4265,7 +4265,7 @@ fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
     let layout = Layout::new::<Handle>();
     let router = Router::start(CatchAll::None);
     let holding = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         || config(&router),
@@ -4355,7 +4355,7 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     let held = HeldPlaces::NONE.with_entity(EntityKind::PendingGet, layout);
     let open = |router: &Router| {
         Engine::open_made_in(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
             PosixClock,
             PosixEntropy,
             || config(router),
@@ -4451,7 +4451,7 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
     let held = HeldPlaces::NONE.with_entity(kind, layout);
     let router = Router::start(CatchAll::None);
     let engine = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         || config(&router),
@@ -4565,7 +4565,7 @@ fn a_sessions_listener_rows_are_reentrant_only_under_its_policy() {
             continue;
         }
         let engine = Engine::open_with_policy(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
             PosixClock,
             PosixEntropy,
             config,
@@ -4880,7 +4880,7 @@ fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
     }
     let open = |config: CoopConfig| {
         Engine::open_made_in(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
             PosixClock,
             PosixEntropy,
             move || config,
@@ -4936,7 +4936,7 @@ fn an_open_whose_source_gives_no_cookie_key_is_refused_with_the_entropy_refusal(
 
     let router = Router::start(CatchAll::None);
     let refused = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         Dry,
         config(&router),
@@ -4965,7 +4965,7 @@ fn an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn() {
 
     let router = Router::start(CatchAll::None);
     let opened = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         Dry,
         config(&router),
@@ -5125,7 +5125,7 @@ fn a_key_wire_form_but_declared_is_refused_in_a_build_without_shared_key_ids() {
             .select_key_wire_form(form)
             .expect("a host build allows every value of the key-wire form");
         Engine::open_with_policy(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
             PosixClock,
             PosixEntropy,
             client_config(),
@@ -5154,7 +5154,7 @@ fn a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() {
         let mut config = client_config();
         config.sn_resolution = width;
         let refused = Engine::open(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
             PosixClock,
             PosixEntropy,
             config,
@@ -5181,7 +5181,7 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
 
     for width in SnResolution::WIDTHS {
         let refused = Engine::open(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
             PosixClock,
             PosixEntropy,
             CoopConfig {
@@ -5251,7 +5251,7 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
         ..client_config()
     };
     let refused = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         joining(),
@@ -5515,7 +5515,7 @@ fn read_through(config: &CoopConfig, refused: Option<&crate::OpenError>) -> Stri
 /// What the open of `config` was refused with, `None` when it opened.
 fn open_with_result(config: CoopConfig) -> Option<crate::OpenError> {
     Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         config,
@@ -5536,7 +5536,7 @@ fn a_config_made_inside_the_open_is_refused_as_the_config_handed_in() {
 
     let made = Cell::new(0u32);
     let refused = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         || {
@@ -5554,7 +5554,7 @@ fn a_config_made_inside_the_open_is_refused_as_the_config_handed_in() {
     assert_eq!(refused, Some(OpenError::NoEndpoint));
     assert_eq!(made.get(), 1, "the maker runs once, inside the open");
     let handed_in = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         client_config(),
@@ -5583,7 +5583,7 @@ fn a_config_made_inside_the_open_opens_the_session_the_config_opens() {
         ..client_config()
     };
     let made = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         listener,

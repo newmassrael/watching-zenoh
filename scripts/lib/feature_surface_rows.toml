@@ -219,6 +219,7 @@
 "axis_reachable wz-runtime-posix scout-group-socket" = ""
 "axis_reachable wz-runtime-posix serial" = ""
 "axis_reachable wz-runtime-posix session-slot" = ""
+"axis_reachable wz-runtime-posix stream-socket-buffers" = ""
 "axis_reachable wz-runtime-posix unixpipe" = ""
 "axis_reachable wz-runtime-posix unixsock-stream" = ""
 "axis_reachable wz-runtime-posix vsock" = ""
