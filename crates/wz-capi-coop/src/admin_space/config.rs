@@ -216,13 +216,16 @@ fn removed(document: &Json5Value, key: &str) -> Result<Json5Value, String> {
         }
         return Ok(document);
     }
-    if !key.starts_with("plugins/") {
+    let Some(plugin) = key.strip_prefix(PLUGINS) else {
         return Err(String::from(
             "Removal of values from Config is only supported for keys starting with `plugins/`",
         ));
-    }
-    // `plugins/` holds a separator, so the key splits.
-    let (parent, member) = key.rsplit_once('/').unwrap_or(("plugins", key));
+    };
+    // The parent keeps the section's name, so a plugin's own key is under `plugins`.
+    let (parent, member) = match plugin.rsplit_once('/') {
+        Some((within, member)) => (&key[..PLUGINS.len() + within.len()], member),
+        None => ("plugins", plugin),
+    };
     match existing(&mut document, parent) {
         Some(Json5Value::Object(members)) => members.retain(|(name, _)| name != member),
         // Removing a plugin the section does not hold leaves it as it was, as upstream's does.
@@ -231,6 +234,9 @@ fn removed(document: &Json5Value, key: &str) -> Result<Json5Value, String> {
     }
     Ok(document)
 }
+
+/// The section whose members a delete may remove, as upstream's configuration removes only there.
+const PLUGINS: &str = "plugins/";
 
 /// The array key and the field name of a field filter's `prefix`, `<array-key>/<field-name>`.
 fn filtered(prefix: &str) -> Result<(&str, &str), String> {
@@ -246,28 +252,34 @@ fn names(item: &Json5Value, field: &str, wanted: &str) -> bool {
 }
 
 /// The member at the `/`-separated `path` of `value`, made `null` where the document states
-/// none, under objects made where it states none or `null`; the last of a duplicated name, as the
-/// reader resolves it.
+/// none, under objects made where it states none or `null`.
 fn slot_at<'v>(mut value: &'v mut Json5Value, path: &str) -> Result<&'v mut Json5Value, String> {
-    let mut steps = path.split('/').peekable();
-    while let Some(step) = steps.next() {
-        let Json5Value::Object(members) = value else {
-            return Err(format!("{path} is not under an object"));
-        };
-        let at = match members.iter().rposition(|(name, _)| name == step) {
-            Some(at) => at,
-            None => {
-                members.push((String::from(step), Json5Value::Null));
-                members.len() - 1
-            }
-        };
-        let member = &mut members[at].1;
-        if steps.peek().is_some() && *member == Json5Value::Null {
-            *member = Json5Value::Object(Vec::new());
+    let not_under = || format!("{path} is not under an object");
+    let (parents, last) = path.rsplit_once('/').unwrap_or(("", path));
+    for step in parents.split('/').filter(|step| !step.is_empty()) {
+        let parent = member_at(value, step).ok_or_else(not_under)?;
+        if *parent == Json5Value::Null {
+            *parent = Json5Value::Object(Vec::new());
         }
-        value = member;
+        value = parent;
     }
-    Ok(value)
+    member_at(value, last).ok_or_else(not_under)
+}
+
+/// The member `name` of `value`, made `null` where the object states none; the last of a
+/// duplicated name, as the reader resolves it. `None` when `value` is no object.
+fn member_at<'v>(value: &'v mut Json5Value, name: &str) -> Option<&'v mut Json5Value> {
+    let Json5Value::Object(members) = value else {
+        return None;
+    };
+    let at = match members.iter().rposition(|(member, _)| member == name) {
+        Some(at) => at,
+        None => {
+            members.push((String::from(name), Json5Value::Null));
+            members.len() - 1
+        }
+    };
+    Some(&mut members[at].1)
 }
 
 /// The member at the `/`-separated `path` of `value` where the document states it.
