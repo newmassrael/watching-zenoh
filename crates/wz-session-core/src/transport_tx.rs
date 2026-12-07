@@ -678,19 +678,20 @@ impl<R: SessionRuntime> TransportTx<R> {
     #[cfg(all(
         feature = "tx-lend-only",
         any(
-            // The session's own sends, and the compression arm of `emit_on_link`, which is
-            // compiled where that seam is (its union, which `transport-keepalive` joins).
+            // The handshake's lent sends (`SessionLinkActions::send_control_lent`).
             all(
                 feature = "session-unicast",
-                any(
-                    all(
-                        any(feature = "codec-init-body", feature = "codec-open-body"),
-                        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-                    ),
-                    feature = "codec-close",
-                    all(feature = "transport-compression", feature = "transport-keepalive"),
-                )
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
             ),
+            // The compression arm of `emit_on_link`, compiled where that seam is. A Close is
+            // handed to its link as bytes and refuses nothing of its own (`tx_last`).
+            all(
+                feature = "session-unicast",
+                feature = "transport-compression",
+                any(feature = "codec-close", feature = "transport-keepalive")
+            ),
+            // The data sends, through a link's send place (`LinkLend`).
             feature = "codec-push",
             feature = "codec-request",
             feature = "codec-response",
@@ -701,7 +702,6 @@ impl<R: SessionRuntime> TransportTx<R> {
             feature = "declare-token",
             feature = "declare-interest",
             feature = "liveliness-token",
-            feature = "transport-batching",
         )
     ))]
     // Out of line, as the emit is: every lend-only refusal reaches it.
