@@ -72,7 +72,7 @@ use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
-use crate::byte_cells::{CellFlag, CountedByteCells, LentByteCells, CELL_HEAD};
+use crate::byte_cells::{self, CellFlag, CountedByteCells, LentByteCells, CELL_HEAD};
 use crate::chunks::LINK_BYTES;
 
 #[cfg(feature = "alloc")]
@@ -4183,15 +4183,27 @@ impl<'a> TableLender<'a> {
 
     /// [`Self::byte_cells`] with the hold of the form `F` ([`CellFlag`]).
     pub fn byte_cells_of<F: CellFlag>(&mut self, size: usize, count: usize) -> LentByteCells<F> {
+        // SAFETY: `cells_record` answers a record laid in the arena, whose memory outlives every
+        // copy of the table and every buffer it lends, or the record of no cell.
+        unsafe { LentByteCells::at_record(self.cells_record(size, count)) }
+    }
+
+    /// The record of a table of `count` cells of `size` bytes lent here, laid; the record of no
+    /// cell for a table of none, or once a table is refused, this one among them. Untyped and out
+    /// of line: every table of byte cells of every form of hold is lent through this one body.
+    #[inline(never)]
+    fn cells_record(&mut self, size: usize, count: usize) -> NonNull<u8> {
         // A cell holds the link of a free one, so none is shorter than a link.
         let size = size.max(LINK_BYTES);
         match self.zeroed_span(Arena::byte_cells_bytes(size, count)) {
-            // SAFETY: the span was lent here to this table alone, aligned to `ARENA_ALIGN` and
-            // zero, of a record and `count` cells of `size` bytes (`Arena::byte_cells_bytes`,
-            // which refuses a size or a count no record holds); the arena's memory outlives every
-            // copy of the table and every buffer it lends.
-            Some(at) if count != 0 => unsafe { LentByteCells::over(at, size, count) },
-            _ => LentByteCells::none(),
+            Some(at) if count != 0 => {
+                // SAFETY: the span was lent here to this table alone, aligned to `ARENA_ALIGN` and
+                // zero, of a record and `count` cells of `size` bytes (`Arena::byte_cells_bytes`,
+                // which refuses a size or a count no record holds).
+                unsafe { byte_cells::lay_record(at, size, count) };
+                at
+            }
+            _ => byte_cells::no_cells(),
         }
     }
 

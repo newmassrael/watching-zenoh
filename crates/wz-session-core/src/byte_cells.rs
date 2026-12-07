@@ -721,6 +721,31 @@ unsafe impl Sync for LentByteCells<AtomicBool> {}
 /// The record of a table of no cell, which no call writes: every call reads its count first.
 static NO_CELLS: [u32; 4] = [0; 4];
 
+/// The place of the record of a table of no cell.
+pub(crate) fn no_cells() -> NonNull<u8> {
+    NonNull::from(&NO_CELLS).cast::<u8>()
+}
+
+/// Write at `at` the record of a table of `count` cells of `size` bytes, every one free and its
+/// list not held. Untyped: the hold of every form is free as its all-zero byte (`ZeroEmpty`), so
+/// one body lays a table of any form.
+///
+/// # Safety
+/// `at` is aligned to a `u32` and its [`LentByteCells::RECORD_BYTES`] bytes are valid for writes
+/// and are this table's; its cells follow, zero, `size` at least
+/// [`LINK_BYTES`](chunks::LINK_BYTES) and at most a `u32`'s worth, `count` below a `u32`'s end.
+pub(crate) unsafe fn lay_record(at: NonNull<u8>, size: usize, count: usize) {
+    // SAFETY: the caller's.
+    unsafe {
+        at.cast::<ClassRecord<u32>>().as_ptr().write(ClassRecord {
+            size: size as u32,
+            count: count as u32,
+            free: 0,
+            word: 0,
+        });
+    }
+}
+
 impl LentByteCells {
     /// The bytes of a table's record, in front of its cells: the same for every form of its hold
     /// (asserted beside `CellRecord`), and a whole number of an arena's alignment.
@@ -730,9 +755,8 @@ impl LentByteCells {
 impl<F: CellFlag> LentByteCells<F> {
     /// A table of no buffer, which lends none: what a lender that refused a table hands out.
     pub fn none() -> Self {
-        Self {
-            record: NonNull::from(&NO_CELLS).cast::<CellRecord<F>>(),
-        }
+        // SAFETY: the record of no cell is a `static`.
+        unsafe { Self::at_record(no_cells()) }
     }
 
     /// The table of `count` cells of `size` bytes whose record is written at `at`, its cells after
@@ -745,20 +769,22 @@ impl<F: CellFlag> LentByteCells<F> {
     /// at least [`LINK_BYTES`](chunks::LINK_BYTES) and at most a `u32`'s worth, and `count` is
     /// below a `u32`'s end.
     pub unsafe fn over(at: NonNull<u8>, size: usize, count: usize) -> Self {
-        let record = at.cast::<CellRecord<F>>();
-        // SAFETY: the caller's: the record's bytes are this table's, aligned for it.
+        // SAFETY: the caller's, which are `lay_record`'s.
         unsafe {
-            record.as_ptr().write(ClassRecord {
-                size: size as u32,
-                count: count as u32,
-                free: 0,
-                word: CellHold {
-                    flag: F::new(false),
-                    pad: [0; 3],
-                },
-            });
+            lay_record(at, size, count);
+            Self::at_record(at)
         }
-        Self { record }
+    }
+
+    /// The table whose record lies at `record`, laid by [`lay_record`] or the record of no cell
+    /// (`no_cells`).
+    ///
+    /// # Safety
+    /// The record lives for as long as any copy of the table or any buffer it lends.
+    pub(crate) const unsafe fn at_record(record: NonNull<u8>) -> Self {
+        Self {
+            record: record.cast::<CellRecord<F>>(),
+        }
     }
 
     /// The table's cells' size and count, as its record holds them.
@@ -784,6 +810,8 @@ impl<F: CellFlag> LentByteCells<F> {
     }
 
     /// Lend a free buffer, or `None` when every one is out: the head of the free list, one step.
+    /// Out of line, one body for each form of the hold, as every claim of every table is.
+    #[inline(never)]
     pub fn claim(&self) -> Option<ByteBuf<F>> {
         let (size, count) = self.shape();
         let (at, base) = take_cell(self.record, self.first(), size, count)?;
@@ -810,7 +838,8 @@ impl<F: CellFlag> LentByteCells<F> {
         self.free() != 0
     }
 
-    /// How many buffers are lent.
+    /// How many buffers are lent. Out of line, as [`Self::claim`] is.
+    #[inline(never)]
     pub fn in_use(&self) -> usize {
         self.capacity().wrapping_sub(self.free() as usize)
     }
@@ -1168,6 +1197,9 @@ impl<F: CellFlag> AsMut<[u8]> for ByteBuf<F> {
 }
 
 impl<F: CellFlag> Drop for ByteBuf<F> {
+    // Out of line, one body for each form of the hold: a buffer is dropped at many sites, each of
+    // which would carry the call's arguments.
+    #[inline(never)]
     fn drop(&mut self) {
         // SAFETY: the cell is the claimed one, of a table whose memory outlives every claim (a
         // `'static` table, or a lent one by the contract of `LentByteCells::over`), lent to this
