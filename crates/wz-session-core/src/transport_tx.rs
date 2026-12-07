@@ -5158,16 +5158,7 @@ pub(crate) enum Unframed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Handover {
     /// Behind what the link holds (`wz_hands_queued`).
-    #[cfg(any(
-        wz_hands_queued,
-        all(test, feature = "transport-keepalive"),
-        all(
-            test,
-            feature = "codec-push",
-            not(feature = "tx-lend-only"),
-            not(feature = "transport-batching")
-        ),
-    ))]
+    #[cfg(any(wz_hands_queued, all(test, wz_tests_hand_queued)))]
     Queued,
     /// Ahead of what the link has queued: the frame carries no sequence number
     /// ([`BoxedLinkDriver::send_urgent`](crate::link::BoxedLinkDriver::send_urgent)).
@@ -5226,16 +5217,7 @@ impl Handover {
         #[cfg(not(any(wz_hands_queued, wz_link_keeps)))]
         let _ = priority;
         match self {
-            #[cfg(any(
-                wz_hands_queued,
-                all(test, feature = "transport-keepalive"),
-                all(
-                    test,
-                    feature = "codec-push",
-                    not(feature = "tx-lend-only"),
-                    not(feature = "transport-batching")
-                ),
-            ))]
+            #[cfg(any(wz_hands_queued, all(test, wz_tests_hand_queued)))]
             Self::Queued => Some(BoxedLinkDriver::send_prioritized(
                 driver,
                 bytes,
