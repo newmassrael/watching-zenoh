@@ -3569,40 +3569,42 @@ def enabled_features(feats: dict, start: list[str]) -> set[str]:
     return out
 
 
-# A dependency of a manifest's build graph as one line of a `[dependencies]` table (or a target's):
-# its key, the inline table after it.
-DEPENDENCY_LINE_RE = re.compile(r'^([A-Za-z0-9_-]+)\s*=\s*\{(.*)\}\s*(?:#.*)?$')
-DEPENDENCY_PATH_RE = re.compile(r'\bpath\s*=\s*"\.\./([A-Za-z0-9_-]+)"')
-DEPENDENCY_FEATURES_RE = re.compile(r'\bfeatures\s*=\s*\[([^\]]*)\]')
+def build_dependencies(package: dict, crates: pathlib.Path) -> dict[str, tuple[str, bool, bool, list[str]]]:
+    """The dependencies of `package`'s build graph (its `[dependencies]` and each target's, not its
+    dev- or build-dependencies) that are directories of `crates`, as `cargo metadata` describes the
+    package, each by its key (the name the package's features call it by): the crate's directory,
+    whether it is optional, whether its default features are on, and the features its entry turns
+    on. A key that more than one of those tables holds is read over them all, as a build of every
+    target would take it: optional only where each entry is, its defaults on where any has them,
+    and the features of all."""
+    out: dict[str, tuple[str, bool, bool, list[str]]] = {}
+    for dep in package["dependencies"]:
+        if dep["kind"] is not None or dep.get("path") is None:
+            continue
+        path = pathlib.Path(dep["path"]).resolve()
+        if path.parent != crates:
+            continue
+        key = dep.get("rename") or dep["name"]
+        optional, defaults, feats = dep["optional"], dep["uses_default_features"], list(dep["features"])
+        if key in out:
+            _, was_optional, had_defaults, had = out[key]
+            optional, defaults = optional and was_optional, defaults or had_defaults
+            feats = had + [f for f in feats if f not in had]
+        out[key] = (path.name, optional, defaults, feats)
+    return out
 
 
 def workspace_dependencies(crate: str) -> dict[str, tuple[str, bool, bool, list[str]]]:
-    """The workspace crates `crate`'s manifest depends on in its build graph (its
-    `[dependencies]` and each target's, not its dev- or build-dependencies), each by its key: the
-    crate's directory, whether it is optional, whether its default features are on, and the
-    features its line turns on. A dependency outside the workspace (no `path`) is left out."""
-    out: dict[str, tuple[str, bool, bool, list[str]]] = {}
-    section = ""
-    for line in (ROOT / "crates" / crate / "Cargo.toml").read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if stripped.startswith("["):
-            section = stripped
-            continue
-        if not (section == "[dependencies]"
-                or (section.startswith("[target.") and section.endswith(".dependencies]"))):
-            continue
-        m = DEPENDENCY_LINE_RE.match(stripped)
-        if m is None:
-            continue
-        spec = m.group(2)
-        path = DEPENDENCY_PATH_RE.search(spec)
-        if path is None:
-            continue
-        listed = DEPENDENCY_FEATURES_RE.search(spec)
-        feats = re.findall(r'"([^"]+)"', listed.group(1)) if listed else []
-        out[m.group(1)] = (path.group(1), "optional = true" in spec,
-                           "default-features = false" not in spec, feats)
-    return out
+    """The workspace crates the manifest of `crate` (a directory of `crates/`) depends on in its
+    build graph (`build_dependencies`). Cargo is asked, as for the features (`workspace_packages`):
+    an entry that spans lines is one the manifests are full of, and a reader of single lines left
+    each of them out without a word."""
+    crates = (ROOT / "crates").resolve()
+    manifest = crates / crate / "Cargo.toml"
+    for package in workspace_packages():
+        if pathlib.Path(package["manifest_path"]).resolve() == manifest:
+            return build_dependencies(package, crates)
+    raise KeyError(f"{manifest} is not a package of the crates workspace")
 
 
 def reached_features(crate: str, start: list[str]) -> set[tuple[str, str]]:
@@ -6532,12 +6534,12 @@ def check_policy_reads(crates: pathlib.Path) -> list[str]:
 
 
 @functools.cache
-def workspace_features() -> dict:
-    """Every workspace package's `[features]` table, keyed by manifest path.
+def workspace_packages() -> tuple[dict, ...]:
+    """Every package of the crates workspace, as `cargo metadata` describes it.
 
     Cargo is asked rather than the manifest text parsed: the manifests carry multi-line arrays
-    with comments between the entries, which is not worth a hand-rolled reader, and cargo is
-    the reader that decides what a feature means.
+    and tables with comments between the entries, which is not worth a hand-rolled reader, and
+    cargo is the reader that decides what a feature and a dependency mean.
     """
     proc = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline"],
@@ -6549,9 +6551,15 @@ def workspace_features() -> dict:
     )
     if proc.returncode != 0:
         raise OSError(f"`cargo metadata` failed, so the manifests have no input: {proc.stderr.strip()}")
+    return tuple(json.loads(proc.stdout)["packages"])
+
+
+@functools.cache
+def workspace_features() -> dict:
+    """Every workspace package's `[features]` table, keyed by manifest path (`workspace_packages`)."""
     return {
         pathlib.Path(p["manifest_path"]).resolve(): p["features"]
-        for p in json.loads(proc.stdout)["packages"]
+        for p in workspace_packages()
     }
 
 
@@ -9923,6 +9931,38 @@ Close early.
                for crate, (_, feature) in LIMIT_CRATES.items()))
     expect("no pico image of the size lane builds the core for a zenoh preset",
            size_lane_zenoh_limits_findings() == [])
+    coop_core = workspace_dependencies("wz-capi-coop").get(SESSION_CORE)
+    expect("a dependency whose entry spans lines is read: the cooperative engine's own on the "
+           "session core, with what the entry turns on",
+           coop_core is not None and coop_core[:3] == (SESSION_CORE, False, False)
+           and "alloc" in coop_core[3])
+    crates_dir = (ROOT / "crates").resolve()
+
+    def entry(name: str, at: pathlib.Path | None, **over: object) -> dict:
+        return {"name": name, "rename": None, "kind": None, "optional": False,
+                "uses_default_features": True, "features": [], "target": None,
+                "path": None if at is None else str(at), **over}
+
+    expect("a package's build graph is its own and its targets' dependencies in the workspace, "
+           "each by its key, and a key two tables hold is read over both",
+           build_dependencies({"dependencies": [
+               entry("a", crates_dir / "a", features=["x"]),
+               entry("a", crates_dir / "a", target="cfg(unix)", optional=True,
+                     uses_default_features=False, features=["y", "x"]),
+               entry("b-package", crates_dir / "b-dir", rename="b", optional=True,
+                     uses_default_features=False),
+               entry("c", crates_dir / "c", kind="dev"),
+               entry("d", crates_dir / "d", kind="build"),
+               entry("registry", None),
+               entry("e", ROOT / "vendor" / "e")]}, crates_dir)
+           == {"a": ("a", False, True, ["x", "y"]), "b": ("b-dir", True, False, [])})
+    try:
+        workspace_dependencies("no-such-crate")
+        unknown_crate_refused = False
+    except KeyError:
+        unknown_crate_refused = True
+    expect("a directory that holds no package of the workspace has no dependencies to read",
+           unknown_crate_refused)
     expect("the JSON5 reader keeps the first token of each member's value",
            json5_members('{ a: { b: 1 }, c: "x", d: [1] }')
            == {"a": "{", "a/b": "1", "c": '"x"', "d": "["})
