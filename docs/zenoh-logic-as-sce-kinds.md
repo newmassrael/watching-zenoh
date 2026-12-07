@@ -637,7 +637,8 @@ the code; 17,930 lines).
 |---|---|---|
 | Fits now: 31 | S1 55, 68; S2 7, 8, 9, 10, 14, 17, 21, 27, 30, 32, 37, 39, 43; S4 25, 26, 55; S5 41, M2, M4, M5, M17; S7 3, 4, 10, 13; S8 53; S9 9; S10 22; S11 2 | Every table is a `map<K, V>[N]` or `set<K>[N]` of accepted keys and values, written by put, remove and clear and walked in first-put order; callbacks, sinks, handles and sockets stay in a host table under the same key. S2 30's AP rule is already generated (section 7.1) and S5 M5 waits for its MCU move. S5 41 and S5 M17 own no keyed table (two slots; pools of host objects), so U1 was a misreading for them. S5 M2 needs its key, `Endpoint(slot) | Node(zid)`, written as a record of a kind and its fields. S7 3's bound is a configured `max_faces`, so its `N` is a build constant at least the configured value. S7 13 states its bound since W16's first table (below): a `map<record:FinalKey, record:FinalHold>[N]` and a `set<record:FinalKey>[N]`, checked by a probe at the pin (Rust and C11 ok). S7 10 and S2 39 state theirs since W16's second and third tables (below), and S1 55, S2 7, S8 53 and S10 22 since its fourth to seventh (below) |
 | Waits for a nested value, item 4a (iii): 6 | S1 47; S2 34; S4 23; S5 61; S7 52, 76 | A value holds a set, a map, a queue or an optional list: the member scope's three sets (S1 47, which also runs one machine per member, U7), the consolidation cache inside each pending query (S2 34), a hat's own tables (S4 23), a request's optional path list (S5 61), a listener's replay queue (S7 52), a match's set of faces and a face's map of matches (S7 76) |
-| Has no stated bound: 3 | S2 44; S4 24, 58 | Every table fits the map, and nothing states how many entries it may hold (W16) |
+| Retires with the tokio engine: 2 | S2 44; S4 58 | Tables of the tokio engine's session alone, which row T9 of `docs/design/tokio-engine-exit.md` retires with `wz-runtime-tokio`; the cooperative engine does the same work in bounded tables (W16) |
+| Waits for the router's table bounds: 1 | S4 24 | Fits the map; it holds one entry for each declaration the router's tables hold, and those tables state no bound yet (W16) |
 | Reads a minimum by deadline: 3 | S2 31, 42; S7 18 | `next_deadline_ms` and the ticker's next due take the least deadline. A walk folds it (a P row to measure); S2 31 also lets two pending queries share a request id, which one key cannot hold, and S7 18 states no bound |
 | Walks in key order: 4 | S2 41; S4 61; S5 17, 57 | The accepted walk is in first-put order. S5 57 puts the protocols on the wire in ascending order and S2 41 drops a lost link's tokens lowest id first, with a second map kept in step; S4 61 and S5 17 order replies and admin leaves by key. S5 17 and S5 57 state no bound either |
 | Has a key the pin does not accept: 2 | S1 61; S4 73 | A key that is a sum type carrying data (`PeerKey`, `MeshDialKey` with an address or a path) needs a record encoding first; S1 61 also holds a generated machine in every entry (U7) and walks its keys in order |
@@ -685,11 +686,24 @@ the code; 17,930 lines).
   `MAX_SUBSCRIPTIONS`, `MAX_LIVELINESS_SUBSCRIPTIONS` and `MAX_LOCAL_TOKENS`
   together (`crates/wz-mesh-client/src/lib.rs` @
   `fn keep(held: &mut HashMap<u64, Box<dyn Any>>, next_id: &mut u64, what: Box<dyn Any>) -> u64 {`).
-  Three remain: the declaration sync (S2 44), whose waits are rows of the
-  declaration cache, which holds the matching interests of S4 58 among its
-  rows; a face's declaration numbers (S4 24), as many as the router's tables,
-  which state no bound; and the matching interests (S4 58), which
-  `declare_publisher` and `declare_querier` take with no way to refuse.
+  Three remain, and two of them are given no bound, since they leave with the
+  engine that holds them. The declaration sync (S2 44) and the declaration
+  cache it waits beside exist only under wz-session-core's
+  `session-reconnect`, which only the tokio engine turns on
+  (`crates/wz-runtime-tokio/Cargo.toml` @ `session-reconnect = [`);
+  wz-router-core names it for the sessions of its own tests alone. The
+  matching interests (S4 58), which `declare_publisher` and
+  `declare_querier` take with no way to refuse, are a table of the tokio
+  session. Both retire with `wz-runtime-tokio` at row T9 of
+  `docs/design/tokio-engine-exit.md`. The cooperative engine does their work
+  in bounded tables: each link's replay of the session's declarations
+  (`crates/wz-capi-coop/src/engine.rs` @
+  `pub fn declarations_synced(&self) -> bool {`) and one Interest for each
+  write filter (S7 10). The third, a face's declaration numbers (S4 24),
+  holds one id for each declaration the router's tables hold, and
+  wz-router-core states no bound on those tables; its bound waits for theirs,
+  a design of the router's table limits, as S7 3's bound waited for a
+  configured `max_faces`.
 
 **U3's 20 rows.** Read with a bounded byte-string field accepted, which S1 to S6
 read as refused, and checked by probes: a list of records with a `bytes[16]`
