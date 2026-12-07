@@ -152,6 +152,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/query.rs` | S8 | |
 | `crates/wz-capi-c/src/reply_keyexpr.rs` | S8 | |
 | `crates/wz-capi-c/src/result.rs` | S8 | |
+| `crates/wz-capi-c/src/revision_generated.rs` | excluded: generated | generated from docs/abi/capi-c/register.toml |
 | `crates/wz-capi-c/src/sample.rs` | S8 | |
 | `crates/wz-capi-c/src/scout.rs` | S8 | |
 | `crates/wz-capi-c/src/segment_sender.rs` | S8 | |
