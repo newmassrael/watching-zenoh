@@ -3574,7 +3574,7 @@ mod tests {
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_token_taken_for_its_caller_writes_what_the_rows_are_told() {
-        let keys = crate::bounded::InlineKeys::default();
+        let keys = crate::bounded::InlineKeys;
         let mut decls: RemoteDeclPeer = RemoteDeclPeer::default();
         let peer: &mut RemoteTokens = decls.kind_mut();
         let mut news = TokenNews::default();
@@ -3678,7 +3678,7 @@ mod tests {
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_tokens_news_tells_a_retraction_no_table_held_apart_from_one_it_held() {
-        let keys = crate::bounded::InlineKeys::default();
+        let keys = crate::bounded::InlineKeys;
         use crate::declare_build::build_undeclare_token_with_keyexpr;
 
         let mut decls: RemoteDeclPeer = RemoteDeclPeer::default();
@@ -4457,7 +4457,7 @@ mod tests {
     #[cfg(feature = "shared-application-half")]
     #[test]
     fn a_restricted_subscriber_hears_a_peers_token_only_through_a_face_its_links_name() {
-        let keys = crate::bounded::InlineKeys::default();
+        let keys = crate::bounded::InlineKeys;
         use crate::link_restriction::{LinkRestriction, LinkSlot};
         let near = FaceLink::of(LinkSlot::new(1));
         let far = FaceLink::of(LinkSlot::new(2));

@@ -1545,7 +1545,7 @@ mod tests {
     #[cfg(feature = "session-matching")]
     #[test]
     fn a_table_hands_flips_to_the_sink_type_its_holder_names() {
-        let keys = crate::bounded::InlineKeys::default();
+        let keys = crate::bounded::InlineKeys;
         struct Counted(Arc<Mutex<Vec<bool>>>);
         impl crate::declare::matching::MatchingSink for Counted {
             fn on_matching_changed(&mut self, matching: bool) {
@@ -1580,7 +1580,7 @@ mod tests {
     #[cfg(all(feature = "session-matching", feature = "shared-application-half"))]
     #[test]
     fn a_watch_over_two_peers_matches_while_either_declares() {
-        let keys = crate::bounded::InlineKeys::default();
+        let keys = crate::bounded::InlineKeys;
         let mut table: RemoteSubscriberTable<
             crate::decl_sink::BoxedDeclSink,
             crate::decl_sink::BoxedUndeclSink,
@@ -2131,7 +2131,7 @@ mod tests {
     ))]
     #[test]
     fn the_peers_declaration_counter_moves_after_every_change_and_only_then() {
-        let keys = crate::bounded::InlineKeys::default();
+        let keys = crate::bounded::InlineKeys;
         use core::sync::atomic::Ordering::Acquire;
         let mut reg = RemoteSubscriberRegistry::new();
         let counter = reg.peer().epoch();

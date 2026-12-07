@@ -8079,7 +8079,7 @@ mod tests {
     /// an erroneous side-effect on one of the no-op arms.
     #[test]
     fn absorb_declare_non_keyexpr_arms_leave_table_empty() {
-        let keys = crate::bounded::InlineKeys::default();
+        let keys = crate::bounded::InlineKeys;
         use wz_codecs::lent::{
             DeclFinal, DeclQueryable, DeclSubscriber, DeclToken, DeclareVariant, UndeclQueryable,
             UndeclSubscriber, UndeclToken,
@@ -9129,7 +9129,7 @@ mod tests {
     #[cfg(all(feature = "transport-shm", feature = "pubsub-put"))]
     #[test]
     fn shared_memory_is_negotiated_per_peer_over_one_table() {
-        let keys = crate::bounded::InlineKeys::default();
+        let keys = crate::bounded::InlineKeys;
         let mut table = SubscriberTable::<BoxedSink>::new();
         let mut negotiated: SubscriberPeer = SubscriberPeer::default();
         let mut refused: SubscriberPeer = SubscriberPeer::default();
@@ -11227,7 +11227,7 @@ mod local_subscribers_tests {
     ))]
     #[test]
     fn an_interest_is_answered_with_the_subscriptions_its_face_may_be_told_of() {
-        let keys = crate::bounded::InlineKeys::default();
+        let keys = crate::bounded::InlineKeys;
         use crate::link_restriction::{LinkRestriction, LinkSlot};
         let mut table = SubscriberTable::<BoxedSink>::new();
         table.register("a/b", |_| {}).unwrap();

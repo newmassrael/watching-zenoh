@@ -5473,7 +5473,7 @@ fn the_tables_read_as_the_sessions_local_subscribers() {
 ))]
 #[test]
 fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
-    let keys = crate::bounded::InlineKeys::default();
+    let keys = crate::bounded::InlineKeys;
     use crate::network_message::NetworkMessage;
     use crate::pubsub::SubscriberPeer;
     use crate::reliability::Reliability;
@@ -5644,7 +5644,7 @@ fn peer_declares(id: ExprId, key: &str) -> crate::network_message::NetworkMessag
 ))]
 #[test]
 fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
-    let keys = crate::bounded::InlineKeys::default();
+    let keys = crate::bounded::InlineKeys;
     use crate::pubsub::SubscriberPeer;
     use crate::reliability::Reliability;
 
@@ -5729,7 +5729,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
 ))]
 #[test]
 fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
-    let keys = crate::bounded::InlineKeys::default();
+    let keys = crate::bounded::InlineKeys;
     use crate::pubsub::{SubscriberPeer, SubscriberTable};
     use crate::reliability::Reliability;
     use crate::sink::{BoxedSink, SampleRef};
@@ -6195,7 +6195,7 @@ fn a_refused_subscriber_leaves_the_epoch_where_it_was() {
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
 #[test]
 fn a_peers_subscriber_interest_is_answered_out_of_the_tables() {
-    let keys = crate::bounded::InlineKeys::default();
+    let keys = crate::bounded::InlineKeys;
     use crate::pubsub::{SubInterestAsk, SubscriberPeer};
     let ask = |interest_id, pattern, current, future| SubInterestAsk {
         interest_id,
@@ -6289,7 +6289,7 @@ fn lent_interest(
 ))]
 #[test]
 fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
-    let keys = crate::bounded::InlineKeys::default();
+    let keys = crate::bounded::InlineKeys;
     use crate::interest_build::InterestKinds;
     use crate::pubsub::{LinkKey, SubscriberPeer};
     use sce_forge_runtime::codec::SceCursor;
@@ -6386,7 +6386,7 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
 ))]
 #[test]
 fn a_links_current_only_interest_is_answered_and_listed_by_no_key() {
-    let keys = crate::bounded::InlineKeys::default();
+    let keys = crate::bounded::InlineKeys;
     use crate::interest_build::InterestKinds;
     use crate::pubsub::SubscriberPeer;
     use crate::table_view::TableView;
@@ -6443,7 +6443,7 @@ fn a_links_current_only_interest_is_answered_and_listed_by_no_key() {
 ))]
 #[test]
 fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
-    let keys = crate::bounded::InlineKeys::default();
+    let keys = crate::bounded::InlineKeys;
     use crate::interest_build::InterestKinds;
     use crate::pubsub::SubscriberPeer;
     use sce_forge_runtime::codec::SceCursor;
@@ -6520,7 +6520,7 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
 #[test]
 fn tables_told_to_keep_no_interest_answer_one_by_subscription() {
-    let keys = crate::bounded::InlineKeys::default();
+    let keys = crate::bounded::InlineKeys;
     use crate::pubsub::{SubInterestAsk, SubscriberPeer};
     let written = crate::declare_reply_sink::Recorder::default();
     for keeps in [false, true] {
