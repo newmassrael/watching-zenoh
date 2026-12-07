@@ -71,43 +71,14 @@ wz-runtime-tokio = { path = "../wz-runtime-tokio", default-features = false, fea
 # The SCE runtime whose `Hal` `TestHal` implements, with the session fixtures behind
 # `sessions`.
 sce-rust-runtime = { path = "../../vendor/sce/backends/rust/runtime", optional = true }
-# R2778 (open-debt item 806) — `refusing_port` binds a TCP socket WITHOUT
-# listening on it, which std cannot express (`TcpListener::bind` always
-# listens). Already in the lock at this version through tokio, and already a
-# direct dependency of wz-runtime-tokio and wz-integration-tests for the two
-# local copies of the same helper this one replaces.
-#
-# R2781 (open-debt item 810) — `all`, for `set_reuse_port`: a listener can
-# then share the number the guard holds (`RefusingPort::listen`), so a test
-# whose peer goes away and comes back never frees it in between.
-# wz-runtime-tokio already builds socket2 with `all` for multicast.
-socket2 = { version = "0.6", features = ["all"] }
-# R311of — the loopback TLS cert fixture (loopback_tls_configs) is the SSOT
-# for the three wz-runtime-tokio TLS e2e tests (tls_e2e, scouting round3_tls,
-# session_reconnect_e2e tls_reconnect); the 26-line cert-generation block was
-# copy-pasted into all three before this round. Behind `tls-fixtures` so ONLY
-# the TLS consumer pulls rustls + rcgen (this crate is dev-dep'd by 6 other
-# crates that must not). These are pure third-party crates, not wz features,
-# so they leak no wz-runtime-tokio feature into any crate-under-test (the
-# R311fr default-features=false contract is untouched).
-rcgen = { version = "0.13", optional = true }
-tokio-rustls = { version = "0.26", default-features = false, features = [
-    "ring",
-    "tls12",
-    "logging",
-], optional = true }
+# The port pickers and the TLS fixtures, which name no engine and are
+# re-exported from here for the tests that also take the session fixtures.
+wz-host-test-support = { path = "../wz-host-test-support" }
 # The in-memory group's channels and its link's `select!`, behind `multicast` with it.
 tokio = { version = "1", default-features = false, features = [
     "sync",
     "macros",
 ], optional = true }
-
-# `free_port` claims each number it hands out with an `flock`, so two processes
-# drawing from the same range never hand one number to both. The same `libc` the
-# integration-test crate already uses for its reservation lock; unix only, as
-# `flock` is.
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
 
 # A current-thread runtime + the #[tokio::test] macro for THIS crate's own
 # unit tests (the ChaosReadDriver decorator self-test). Dev-only: NOT
@@ -119,13 +90,13 @@ tokio = { version = "1", default-features = false, features = ["rt", "macros"] }
 [features]
 default = ["sessions"]
 # The fixtures of a session on the tokio engine (`src/sessions.rs`). A test build that must
-# not link that engine takes this crate with `default-features = false` for the port pickers
-# and the TLS fixtures alone: the pico C ABI on its cooperative engine, whose selectors
-# `wz-runtime-tokio` refuses to be built beside.
+# not link that engine takes `wz-host-test-support` for the port pickers and the TLS fixtures:
+# the C ABIs on the cooperative engine, whose selectors `wz-runtime-tokio` refuses to be built
+# beside.
 sessions = ["dep:wz-runtime-tokio", "dep:sce-rust-runtime"]
-# Pulls the rustls-based loopback cert fixture; enabled by wz-runtime-tokio's
-# dev-dep so its TLS e2e tests share one cert-generation SSOT.
-tls-fixtures = ["dep:rcgen", "dep:tokio-rustls"]
+# The rustls-based loopback cert fixtures of `wz-host-test-support`; enabled by
+# wz-runtime-tokio's dev-dep so its TLS e2e tests share one cert-generation SSOT.
+tls-fixtures = ["wz-host-test-support/tls-fixtures"]
 # The in-memory multicast group (`multicast_bus`) a group session's tests run over instead of
 # a socket. It forwards the runtime's multicast transport, which only a crate that drives a
 # group already selects.

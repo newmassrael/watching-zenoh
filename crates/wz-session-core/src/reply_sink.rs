@@ -225,17 +225,22 @@ impl ReplyArrival {
     /// Hand `deliver` the reply as it is once its arrival is recorded: a reply that carries a
     /// timestamp stack, with the stack completed, and any other as it is.
     pub fn arrive(&self, reply: &ReplyRef<'_>, deliver: &mut dyn FnMut(&ReplyRef<'_>)) {
-        match reply.ts_stack {
-            Some(stack) => {
-                let mut stack = stack.clone();
-                self.record(&mut stack, reply.routed);
-                deliver(&ReplyRef {
-                    ts_stack: Some(&stack),
-                    ..*reply
-                });
-            }
+        match self.arrived(reply) {
+            Some(stack) => deliver(&ReplyRef {
+                ts_stack: Some(&stack),
+                ..*reply
+            }),
             None => deliver(reply),
         }
+    }
+
+    /// The stack `reply` is handed on with once its arrival is recorded, for an engine that admits
+    /// the reply to its get itself and hands it on after: its own stack, completed. `None`, with
+    /// nothing recorded, for a reply that carries none.
+    pub fn arrived(&self, reply: &ReplyRef<'_>) -> Option<crate::ts_stack::TsStack> {
+        let mut stack = reply.ts_stack?.clone();
+        self.record(&mut stack, reply.routed);
+        Some(stack)
     }
 }
 
@@ -1477,6 +1482,34 @@ mod consolidating_sink_tests {
             }
             let stack = delivered.replies[0].1.as_ref().unwrap();
             assert_eq!(flags(stack), alloc::vec![point::SEND, point::RECEIVE]);
+        }
+
+        /// The stack an engine hands a reply on with is the reply's own, completed by the node
+        /// (routed or not), and a reply that carries none is given none and records no arrival.
+        #[test]
+        fn the_stack_a_reply_arrives_with_is_its_own_completed() {
+            let arrivals = Arc::new(AtomicUsize::new(0));
+            let node = node(&arrivals);
+            let routed = stamped(put("a", b"one", None), true);
+            let stack = node
+                .arrived(&routed.record())
+                .expect("the reply carries a stack");
+            assert_eq!(
+                flags(&stack),
+                alloc::vec![point::SEND, point::ROUTE, point::RECEIVE]
+            );
+            let local = stamped(put("a", b"two", None), false);
+            let stack = node
+                .arrived(&local.record())
+                .expect("the reply carries a stack");
+            assert_eq!(flags(&stack), alloc::vec![point::SEND, point::RECEIVE]);
+            assert_eq!(arrivals.load(Ordering::SeqCst), 2);
+            assert_eq!(node.arrived(&put("a", b"three", None).record()), None);
+            assert_eq!(
+                arrivals.load(Ordering::SeqCst),
+                2,
+                "a reply with no stack records no arrival"
+            );
         }
 
         #[test]

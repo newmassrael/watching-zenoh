@@ -15,8 +15,7 @@
         "normal"
       ],
       "wz-capi-c": [
-        "normal",
-        "dev"
+        "normal"
       ],
       "wz-capi-core": [
         "normal"
@@ -107,6 +106,7 @@
         "engine-tokio"
       ],
       "forward": [
+        "advanced-host",
         "shared-key-ids",
         "shared-memory",
         "tracing-instrument",

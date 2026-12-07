@@ -111,6 +111,16 @@ tier = "postsubmit"
 reason = "its hosted job (gate-provenance) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
+id = "C0det"
+fn = "layer_c0det_python_selftest_determinism"
+class = "E"
+tier = "postsubmit"
+cadence = "nightly"
+reason = "its hosted job (python-determinism) provisions what it runs against on the machine, which the key does not hold"
+# It runs every selftest below scripts/ as a process, which no command of the lane names.
+decl = ["scripts/**/*.py", "docs/deterministic-tests/python-nondeterministic.tsv"]
+
+[[lane]]
 id = "C0mut"
 fn = "layer_c0mut_verdict_legs"
 class = "D"
@@ -1049,6 +1059,16 @@ cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-ap-demo", "crates:wz-capi-c", "crates:wz-integration-tests"]
+
+[[lane]]
+id = "C1cq"
+fn = "layer_c1cq_capi_c_on_the_coop_engine"
+class = "E"
+tier = "postsubmit"
+cadence = "nightly"
+reason = "its hosted job (capi-c-arms) provisions what it runs against on the machine, which the key does not hold"
+# The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
+packages = ["crates:wz-capi-c"]
 
 [[lane]]
 id = "C1by"
