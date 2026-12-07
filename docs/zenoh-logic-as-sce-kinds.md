@@ -739,14 +739,21 @@ local, return or optional of one, stay refused. None of what stays refused is
 on SCE's `origin/main` past the pin on 2026-12-08, so those rows wait for SCE,
 not for a pin move.
 
-| Rows | What they hold | Leaves U3 with |
-|---|---|---|
-| S1 8, 13, 16; S7 72; S8 31, 61; S11 15, 35 | A record with a bounded byte string and no list | Now, as a list element and as a map value (4a (i), in the pin); a row that would key a Rust map by such a record waits for SCE |
-| S4 72 | A record with a list field, as a map's value (a Hello's locators under its zid) | Now (4a (ii) in part, in the pin) |
-| S1 58, 63; S4 48, 49, 60 | A list whose element is a record with a list field (decoded Hellos with their locators; filter and rule lists whose rules hold lists) | The rest of 4a (ii), not on SCE's `origin/main`: waits for SCE |
-| S4 13; S8 59; S11 29 | A map whose value is a map or a list (keyexpr to zid to value; a ring per key; a ring per instance) | Now (4a (iii), in the pin); S4 13's table is the SCE session's fixture `linkstate_interest` |
-| S4 3, 7 | A map whose value is a record of several keyed tables (a hat per region) | Waits for SCE: a record whose field is a map is no map value under D12; written as maps keyed by region and the inner key it fits now |
-| S4 8 | A fold over a runtime set of holders, each a keyed table | Now as a map by holder whose value is the holder's map (D12); a list of maps stays refused |
+| Rows | What they hold | Leaves U3 with | Besides U3 (section 4) |
+|---|---|---|---|
+| S1 8, 13, 16; S7 72; S8 31, 61; S11 15, 35 | A record with a bounded byte string and no list | Now, as a list element and as a map value (4a (i), in the pin); a row that would key a Rust map by such a record waits for SCE | S1 8: U4 (S1's W, the actions build and send codec messages) and U11 (S1's F, the cookie's HMAC). S1 13: none in its row; the logic left is the chain's encode, U4. S1 16: U11 (the methods' host crypto) and U4 (the envelope is a codec). S7 72: P (the fan-out's measured send path) and U10 (a payload of no bound). S8 31: U10 (replies per callback and their payloads have no bound). S8 61: U10 (parked while a query is open) and the walk in timestamp order, which a map does not give (section 7.4, "Walks in key order"). S11 15, 35: U16 (the count and the room of each are run-time values in the caller's storage) |
+| S4 72 | A record with a list field, as a map's value (a Hello's locators under its zid) | Now (4a (ii) in part, in the pin) | None: U1 is in the pin (section 4, U1) |
+| S1 58, 63; S4 48, 49, 60 | A list whose element is a record with a list field (decoded Hellos with their locators; filter and rule lists whose rules hold lists) | The rest of 4a (ii), not on SCE's `origin/main`: waits for SCE | S1 58: U4 (S1's W). S4 48, 60: U8 (S4's C, state shared across contexts). S1 63, S4 49: none |
+| S4 13; S8 59; S11 29 | A map whose value is a map or a list (keyexpr to zid to value; a ring per key; a ring per instance) | Now (4a (iii), in the pin); S4 13's table is the SCE session's fixture `linkstate_interest` | S4 13: none (U1 in the pin). S8 59: U2b, in the pin (a map admits a text key). S11 29: U16 (the rings' count and size are run-time values) |
+| S4 3, 7 | A map whose value is a record of several keyed tables (a hat per region) | Waits for SCE: a record whose field is a map is no map value under D12; written as maps keyed by region and the inner key it fits now | None (U1 in the pin) |
+| S4 8 | A fold over a runtime set of holders, each a keyed table | Now as a map by holder whose value is the holder's map (D12); a list of maps stays refused | None (U1 in the pin) |
+
+A row leaves U3 now on U3 alone; the last column names the gaps of section 4
+that still hold it. Where one does, what moves now is the decision a row makes,
+written as an algorithm the Rust calls, with the row's storage left as it is:
+replacing a storage that moves no decision only grows the code. In that order:
+S8 31's reply QoS and an error's encoding, S8 61's delivery order, and S11 15's
+and S11 35's admission. U4 and U16 are requests to SCE.
 
 ## 8. Open points
 
