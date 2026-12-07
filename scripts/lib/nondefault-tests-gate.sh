@@ -173,31 +173,33 @@ the pinned OpenMetrics text describes a build without transport-stats' four coun
     # so a row names its test by the path `-- --list` reports there). Mbed TLS is built from the
     # pinned submodules, a build no leg of this table spells: those that name a secure channel name
     # rustls's (`transport-link-tls`), beside which `tls-mbedtls` is refused. `run-ci.sh` runs
-    # them in the lane `C1co tls os-host`, with 12 passed guarded; a row for each.
+    # them in the lane `C1co tls os-host`, with 13 passed guarded; a row for each.
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_trusts_the_listeners_certificate_opens_a_session_that_carries_a_put_each_way|\
-an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_trusts_another_certificate_does_not_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::the_path_keys_open_the_session_the_base64_keys_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_path_that_names_an_empty_file_or_none_refuses_the_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
+    "wz-capi-pico|files::tls_coop_roundtrip::a_dial_whose_roots_hold_no_certificate_does_not_open|\
+an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_states_no_name_check_checks_the_listeners_name|\
-an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locators_own_tls_keys_stand_over_the_sessions|\
-an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_listen_locators_own_tls_keys_make_its_listener|\
-an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_whose_roots_only_its_locator_names_opens_and_checks_the_name|\
-an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_of_a_host_name_checks_the_certificate_against_that_name|\
-an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::two_dial_locators_of_one_address_each_take_their_own_keys|\
-an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::two_dial_locators_that_differ_only_in_their_config_each_take_their_own_keys|\
-an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locators_mutual_tls_keys_present_its_client_certificate|\
-an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     # The listener's event for a dropped handshake (`tests/tls_handshake_drop_event.rs`, needs
     # `tls-mbedtls` and `event-ring`): the same cooperative engine, run by lane C1co tls handshake
     # drop event, with 2 passed guarded.

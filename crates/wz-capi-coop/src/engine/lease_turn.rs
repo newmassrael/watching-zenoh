@@ -28,8 +28,9 @@
 //!
 //! The thread that makes the turns is also the writer of the windows the session's senders pace
 //! ([`CoopEngine::pace_batches`]): a link of this engine has no writer of its own, so a sender
-//! that finds its link written within the quiet floor leaves its message in the open batch, and
-//! the thread writes that batch at the batching time limit where no later sender has, as
+//! that finds its link written within the quiet floor, or past it with nothing heard since and the
+//! batching time limit not passed, leaves its message in the open batch, and the thread writes
+//! that batch at the limit where no later sender has, as
 //! upstream's transmit task writes the batches its producers stage
 //! (`io/zenoh-transport/src/common/pipeline.rs` @ `if let Ok(mut g) = self.current.try_lock() {`).
 
@@ -215,9 +216,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Have the session's own senders write each link's window, `wake` called when one leaves a
     /// batch in it that no write carries yet: the window of every face that is up, and of each
     /// that comes up after (`direct`'s `DirectIo::bring_up`). A message then joins the open
-    /// batch while its link was written within the quiet floor, and is written by the next send
-    /// past it, a batch that fills, or [`Self::batch_turn`], which the woken thread owes within
-    /// the batching time limit; a lone message leaves at once. Upstream's transmit pipeline batches
+    /// batch unless its link is past the quiet floor and heard something since its last write or
+    /// is past the batching time limit, and is written by the next send that is, a batch that
+    /// fills, or [`Self::batch_turn`], which the woken thread owes within the limit; a lone
+    /// message and the turn of a conversation leave at once. Upstream's transmit pipeline batches
     /// so, its writer the task that also sends the keep-alives, as the thread that turns these is.
     ///
     /// Answers the batching time limit in microseconds, or `None` for a session whose queue does
