@@ -60,8 +60,11 @@ use wz_capi_pico::{
 };
 use wz_runtime_tokio_test_support::free_port;
 
-/// The peers that dial the listener.
-const DIALLERS: usize = 4;
+/// The peers that dial the listener: with the listener, the sessions one program holds at once in
+/// the build's default (`HELD_SESSIONS`), since the run is one program of the executable and holds
+/// one program's share of the process pools (`crate::programs`); a session past that share opens
+/// only while another test leaves its own unused, and is refused as out of memory otherwise.
+const DIALLERS: usize = 3;
 
 /// The sessions of the run: the listener, at index 0, and the diallers.
 const NODES: usize = DIALLERS + 1;
