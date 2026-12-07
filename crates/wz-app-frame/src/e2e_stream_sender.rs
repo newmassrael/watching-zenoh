@@ -23,7 +23,7 @@
 //! ([`StreamSender::protect_cell_into`]): the frame carries them in place of
 //! the fixed values, and the stream's counter moves on as for any frame. A part
 //! the profile derives from the node's address is the node's, and is refused,
-//! as a value that does not fit its part is; a refusal consumes no counter
+//! as a value that does not fit its part or is above its `max` is; a refusal consumes no counter
 //! value. A frame that states no part is the frame [`StreamSender::protect_into`]
 //! builds.
 //!
@@ -151,13 +151,14 @@ pub enum SendError {
         /// `kind`, `result` or `sender`.
         part: &'static str,
     },
-    /// A frame states a value of the message cell that does not fit its part.
+    /// A frame states a value of the message cell that does not fit its part, or is above the
+    /// part's `max`.
     CellValueDoesNotFit {
         /// `kind`, `result` or `sender`.
         part: &'static str,
         /// The value given.
         value: u64,
-        /// The largest the part holds.
+        /// The largest value a node states in the part: its `max`, or what its bits hold.
         max: u64,
     },
 }
@@ -441,7 +442,7 @@ impl StreamSender {
     /// in place of the values the sender was made with. The frame takes the stream's next counter
     /// value, as every frame of the stream does, whichever cell it carries. A part the profile's
     /// cell does not name, a part derived from the node's address and a value that does not fit
-    /// its part are refused, and consume no counter value.
+    /// its part or is above its `max` are refused, and consume no counter value.
     pub fn protect_cell_into(
         &mut self,
         stream: usize,
@@ -602,11 +603,11 @@ impl StreamSender {
             if rule.derive.is_some() {
                 return Err(SendError::CellPartDerived { part });
             }
-            let max = rule.max_value();
+            let max = rule.largest();
             if value > max {
                 return Err(SendError::CellValueDoesNotFit { part, value, max });
             }
-            logical = (logical & !(max << rule.lsb)) | (value << rule.lsb);
+            logical = (logical & !(rule.max_value() << rule.lsb)) | (value << rule.lsb);
         }
         Ok(Some((spec.field, logical ^ field.xor)))
     }

@@ -368,7 +368,7 @@ impl Receiver {
                 let Some(sender_part) = cell.sender else {
                     return Err(NewError::NoSenderInCell);
                 };
-                let largest = profile.fields()[cell.field].parts[sender_part].max_value();
+                let largest = profile.fields()[cell.field].parts[sender_part].largest();
                 let table: Vec<Stream> = match &bound {
                     Some(list) => {
                         let fits = !list.is_empty() && list.len() <= slots;

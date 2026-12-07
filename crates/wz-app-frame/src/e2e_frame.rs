@@ -48,7 +48,7 @@ use alloc::vec::Vec;
 use wz_session_core::json5::Json5Value;
 
 use crate::e2e_crc::Digest;
-use crate::e2e_profile::{child, read_json, Cover, DocError, Pointer, Profile};
+use crate::e2e_profile::{child, read_json, Cover, DocError, Field, Part, Pointer, Profile};
 
 /// What the caller supplies for one field.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -498,14 +498,8 @@ fn resolve(
                     ),
                 ));
             }
-            if *value > field.max_value() {
-                return Err(invalid(
-                    path(),
-                    format!(
-                        "{value} does not fit the {}-byte field `{}`",
-                        field.bytes, field.name
-                    ),
-                ));
+            if let Some(why) = field_value_refused(field, *value) {
+                return Err(invalid(path(), why));
             }
             Ok((*value, Vec::new()))
         }
@@ -555,14 +549,8 @@ fn resolve(
                         format!("no value for the part `{}` of `{}`", part.name, field.name),
                     ));
                 };
-                if *v > part.max_value() {
-                    return Err(invalid(
-                        child(&path(), &part.name),
-                        format!(
-                            "{v} does not fit the {}-bit part `{}` of `{}`",
-                            part.width, part.name, field.name
-                        ),
-                    ));
+                if let Some(why) = part_value_refused(field, part, *v) {
+                    return Err(invalid(child(&path(), &part.name), why));
                 }
                 value |= *v << part.lsb;
                 out.push(*v);
@@ -657,16 +645,47 @@ pub(crate) fn part_value(
             ),
         ));
     };
-    if *value > wanted.max_value() {
-        return Err(invalid(
-            child(&path(), &wanted.name),
-            format!(
-                "{value} does not fit the {}-bit part `{}` of `{}`",
-                wanted.width, wanted.name, field.name
-            ),
-        ));
+    if let Some(why) = part_value_refused(field, wanted, *value) {
+        return Err(invalid(child(&path(), &wanted.name), why));
     }
     Ok(*value)
+}
+
+/// Why `value` cannot be stated in the plain field `field`: it does not fit the
+/// field's bytes, or it is above the field's `max`.
+fn field_value_refused(field: &Field, value: u64) -> Option<String> {
+    if value > field.max_value() {
+        return Some(format!(
+            "{value} does not fit the {}-byte field `{}`",
+            field.bytes, field.name
+        ));
+    }
+    (value > field.largest()).then(|| {
+        format!(
+            "{value} is above the max {} of the field `{}`",
+            field.largest(),
+            field.name
+        )
+    })
+}
+
+/// Why `value` cannot be stated in the part `part` of `field`: it does not fit
+/// the part's bits, or it is above the part's `max`.
+fn part_value_refused(field: &Field, part: &Part, value: u64) -> Option<String> {
+    if value > part.max_value() {
+        return Some(format!(
+            "{value} does not fit the {}-bit part `{}` of `{}`",
+            part.width, part.name, field.name
+        ));
+    }
+    (value > part.largest()).then(|| {
+        format!(
+            "{value} is above the max {} of the part `{}` of `{}`",
+            part.largest(),
+            part.name,
+            field.name
+        )
+    })
 }
 
 /// Refused when a frame of `frame_bytes` lies outside `profile`'s `frame` bounds.
@@ -872,11 +891,8 @@ pub fn expect(
                         names.join(", ")
                     )));
                 }
-                if *value > field.max_value() {
-                    return Err(path.refuse(format!(
-                        "{value} does not fit the {}-byte field `{name}`",
-                        field.bytes
-                    )));
+                if let Some(why) = field_value_refused(field, *value) {
+                    return Err(path.refuse(why));
                 }
                 checked += 1;
                 if *value != report.value {
@@ -906,11 +922,8 @@ pub fn expect(
                         return Err(at.refuse(format!("the part `{part_name}` is stated twice")));
                     }
                     let part = &field.parts[position];
-                    if *value > part.max_value() {
-                        return Err(at.refuse(format!(
-                            "{value} does not fit the {}-bit part `{part_name}` of `{name}`",
-                            part.width
-                        )));
+                    if let Some(why) = part_value_refused(field, part, *value) {
+                        return Err(at.refuse(why));
                     }
                     checked += 1;
                     let found = report.parts[position];

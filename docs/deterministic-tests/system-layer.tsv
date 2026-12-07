@@ -222,8 +222,6 @@ crates/wz-capi-pico/tests/tls_handshake_drop_event.rs	system	clock,socket	a TLS 
 crates/wz-mesh-client/src/tests.rs	pending	socket	a node of this process on a loopback port the test finds free by binding it, which a client dials to watch its session's end; binds host sockets itself
 crates/wz-router-core/src/router_forward/egress_tests.rs	pending	clock,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-router-core/src/router_forward/face_watch_tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
-crates/wz-router-core/src/router_forward/peer_differential_tests.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
-crates/wz-router-core/src/router_forward/peer_network_tests.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-router-core/src/router_forward/table_sharing_pair_tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-router-core/src/router_forward/table_sharing_tests.rs	pending	clock,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/src/writer_queue/router_egress_tests.rs	pending	clock,thread	the router's egress over the engine's real outbound queue, drained by a writer on a thread of its own slower than the sender; waits on or reads the wall clock; runs threads of its own

@@ -9,10 +9,13 @@
  *
  *   on Linux with glibc   in front of the C library's allocator, which the library's allocator
  *                         calls: every allocation of the process is counted;
- *   on Windows            in the library DLL's import address table, each slot of an allocator it
- *                         imports (the process heap's, the C runtime's, the system's pages) made
- *                         to call a counting function first: every allocation the DLL asks of the
- *                         system is counted, on whichever thread it asks. What a system DLL
+ *   on Windows            in the import address table of each DLL of the library, the one this
+ *                         program imports the open from and, where the doors of the additional
+ *                         features are a DLL of their own, that one too: each slot of an allocator
+ *                         it imports (the process heap's, the C runtime's, the system's pages) made
+ *                         to call a counting function first: every allocation a DLL of the library
+ *                         asks of the system is counted, on whichever thread it asks, in one count
+ *                         of the process. What a system DLL
  *                         allocates inside a call the library makes of it (Winsock's own
  *                         bookkeeping) is the system's and is not seen, where glibc's interposition
  *                         sees the C library's own. A DLL that imports an allocator this program
@@ -57,6 +60,21 @@
 #include <string.h>
 
 #include <zenoh-pico.h>
+
+/* The interface the library that holds the doors of the additional features answers, asked before
+ * the open (ask_additional), so that this program imports from that library: where it is a DLL of
+ * its own, the count stands in front of it only then. The header declares the question under the
+ * condition written again here. */
+#include "zext_spi.h"
+
+#if (defined(ZEXT_FEATURE_E2E_SENDER) && ZEXT_FEATURE_E2E_SENDER == 1) ||               \
+    (defined(ZEXT_FEATURE_E2E_RECEIVER) && ZEXT_FEATURE_E2E_RECEIVER == 1) ||             \
+    (defined(ZEXT_FEATURE_E2E_SUPERVISION) && ZEXT_FEATURE_E2E_SUPERVISION == 1) ||       \
+    (defined(ZEXT_FEATURE_INSTANCE_KEY) && ZEXT_FEATURE_INSTANCE_KEY == 1) ||             \
+    (defined(ZEXT_FEATURE_MESSAGE_CATALOG) && ZEXT_FEATURE_MESSAGE_CATALOG == 1) ||       \
+    (defined(ZEXT_FEATURE_REPLAY_CACHE) && ZEXT_FEATURE_REPLAY_CACHE == 1)
+#define NO_HEAP_ADDITIONAL 1
+#endif
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -300,25 +318,27 @@ static IMAGE_DATA_DIRECTORY image_directory(HMODULE module, int index) {
     return nt->OptionalHeader.DataDirectory[index];
 }
 
-/* The module of the library: the DLL this program imports z_open from, read from the names of the
- * program's own import table, which the loader leaves as they were linked. */
-static HMODULE library_module(void) {
-    HMODULE exe = GetModuleHandleW(NULL);
-    IMAGE_DATA_DIRECTORY imports = image_directory(exe, IMAGE_DIRECTORY_ENTRY_IMPORT);
-    if (imports.VirtualAddress == 0) return NULL;
-    const IMAGE_IMPORT_DESCRIPTOR *d = (const IMAGE_IMPORT_DESCRIPTOR *)at_rva(exe, imports.VirtualAddress);
-    for (; d->Name != 0; d++) {
-        if (d->OriginalFirstThunk == 0) continue;
-        const IMAGE_THUNK_DATA *names = (const IMAGE_THUNK_DATA *)at_rva(exe, d->OriginalFirstThunk);
-        for (; names->u1.AddressOfData != 0; names++) {
-            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
-            const IMAGE_IMPORT_BY_NAME *by = (const IMAGE_IMPORT_BY_NAME *)at_rva(exe, (DWORD)names->u1.AddressOfData);
-            if (strcmp((const char *)by->Name, "z_open") == 0) {
-                return GetModuleHandleA((const char *)at_rva(exe, d->Name));
-            }
+/* Whether the functions this program imports from one DLL (d, a row of the program's own import
+ * table, whose names the loader leaves as they were linked) make it a DLL of the library: the
+ * session's open, which the core exports, or one of wz's own doors, which the doors' library
+ * exports where it is a DLL of its own. *opens is whether the open is among them. */
+static int of_the_library(HMODULE exe, const IMAGE_IMPORT_DESCRIPTOR *d, int *opens) {
+    int named = 0;
+    *opens = 0;
+    if (d->OriginalFirstThunk == 0) return 0;
+    const IMAGE_THUNK_DATA *names = (const IMAGE_THUNK_DATA *)at_rva(exe, d->OriginalFirstThunk);
+    for (; names->u1.AddressOfData != 0; names++) {
+        if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
+        const char *name =
+            (const char *)((const IMAGE_IMPORT_BY_NAME *)at_rva(exe, (DWORD)names->u1.AddressOfData))->Name;
+        if (strcmp(name, "z_open") == 0) {
+            *opens = 1;
+            named = 1;
+        } else if (strncmp(name, "zext_", 5) == 0) {
+            named = 1;
         }
     }
-    return NULL;
+    return named;
 }
 
 /* Point the import slot at counted, keeping what it pointed at. */
@@ -332,40 +352,38 @@ static int redirect(void **slot, const struct hook *hook) {
     return 1;
 }
 
-/* Whether one import of dll by the library, named name (NULL for one by ordinal), leaves the count
- * whole; a counted allocator imported in place (slot not NULL) is redirected to its counter. */
-static int import_held(const char *dll, const char *name, void **slot) {
+/* Whether one import of dll by the library's DLL file, named name (NULL for one by ordinal),
+ * leaves the count whole; a counted allocator imported in place (slot not NULL) is redirected to
+ * its counter. */
+static int import_held(const char *file, const char *dll, const char *name, void **slot) {
     if (name == NULL) {
-        CHECK(0, "the library imports a function of %s by ordinal, which this program cannot name", dll);
+        CHECK(0, "%s imports a function of %s by ordinal, which this program cannot name", file, dll);
         return 0;
     }
     const struct hook *hook = hook_of(name);
     if (hook != NULL && slot == NULL) {
-        CHECK(0, "the library imports %s of %s late (delay-load), whose slot the loader writes", name, dll);
+        CHECK(0, "%s imports %s of %s late (delay-load), whose slot the loader writes", file, name, dll);
         return 0;
     }
     if (hook != NULL) {
         int redirected = redirect(slot, hook);
-        CHECK(redirected, "the import slot of %s of %s cannot be written", name, dll);
+        CHECK(redirected, "the import slot of %s of %s in %s cannot be written", name, dll, file);
         return redirected;
     }
     if (named_in(name, UNCOUNTED_ALLOCATORS, sizeof UNCOUNTED_ALLOCATORS / sizeof UNCOUNTED_ALLOCATORS[0])) {
-        CHECK(0, "the library imports %s of %s, an allocator this program does not count", name, dll);
+        CHECK(0, "%s imports %s of %s, an allocator this program does not count", file, name, dll);
         return 0;
     }
     if (named_in(name, DYNAMIC_RESOLVERS, sizeof DYNAMIC_RESOLVERS / sizeof DYNAMIC_RESOLVERS[0])) {
-        CHECK(0, "the library imports %s of %s, which finds a function no import slot shows", name, dll);
+        CHECK(0, "%s imports %s of %s, which finds a function no import slot shows", file, name, dll);
         return 0;
     }
     return 1;
 }
 
-/* Every import of the library read, the allocators it imports redirected to their counters:
- * whether the count is whole. */
-static int stand_in_front(void) {
-    HMODULE library = library_module();
-    CHECK(library != NULL, "no loaded module is the one this program imports z_open from");
-    if (library == NULL) return 0;
+/* Every import of one DLL of the library (library, loaded from file) read, the allocators it
+ * imports redirected to their counters: whether the count of what it asks is whole. */
+static int library_held(HMODULE library, const char *file) {
     int held = 1;
     IMAGE_DATA_DIRECTORY imports = image_directory(library, IMAGE_DIRECTORY_ENTRY_IMPORT);
     if (imports.VirtualAddress != 0) {
@@ -374,7 +392,7 @@ static int stand_in_front(void) {
         for (; d->Name != 0; d++) {
             const char *dll = (const char *)at_rva(library, d->Name);
             if (d->OriginalFirstThunk == 0) {
-                CHECK(0, "the library's imports of %s carry no names", dll);
+                CHECK(0, "the imports of %s by %s carry no names", dll, file);
                 held = 0;
                 continue;
             }
@@ -386,7 +404,7 @@ static int stand_in_front(void) {
                                        : (const char *)((const IMAGE_IMPORT_BY_NAME *)at_rva(
                                                             library, (DWORD)names[i].u1.AddressOfData))
                                              ->Name;
-                held &= import_held(dll, name, &slots[i]);
+                held &= import_held(file, dll, name, &slots[i]);
             }
         }
     }
@@ -403,11 +421,40 @@ static int stand_in_front(void) {
                                        : (const char *)((const IMAGE_IMPORT_BY_NAME *)at_rva(
                                                             library, (DWORD)names[i].u1.AddressOfData))
                                              ->Name;
-                held &= import_held(dll, name, NULL);
+                held &= import_held(file, dll, name, NULL);
             }
         }
     }
     return held;
+}
+
+/* Every DLL of the library this program imports from, held as library_held holds one: whether the
+ * count is whole. One of them is the DLL the open comes from; a DLL of the library the program
+ * names no function of is not among them, so the package's test reads the program's imports
+ * (scripts/lib/pico_windows_package.py, unnamed_libraries). */
+static int stand_in_front(void) {
+    HMODULE exe = GetModuleHandleW(NULL);
+    IMAGE_DATA_DIRECTORY imports = image_directory(exe, IMAGE_DIRECTORY_ENTRY_IMPORT);
+    int core = 0;
+    int held = 1;
+    if (imports.VirtualAddress != 0) {
+        const IMAGE_IMPORT_DESCRIPTOR *d = (const IMAGE_IMPORT_DESCRIPTOR *)at_rva(exe, imports.VirtualAddress);
+        for (; d->Name != 0; d++) {
+            int opens;
+            if (!of_the_library(exe, d, &opens)) continue;
+            const char *file = (const char *)at_rva(exe, d->Name);
+            HMODULE library = GetModuleHandleA(file);
+            CHECK(library != NULL, "%s, which this program imports from, is no loaded module", file);
+            if (library == NULL) {
+                held = 0;
+                continue;
+            }
+            core |= opens;
+            held &= library_held(library, file);
+        }
+    }
+    CHECK(core, "no loaded module is the one this program imports z_open from");
+    return held && core;
 }
 #elif defined(__GLIBC__)
 static int stand_in_front(void) { return 1; }
@@ -448,6 +495,19 @@ static void start_tasks(z_owned_session_t *s) {
     CHECK(lease_task == Z_OK, "zp_start_lease_task (rc %d)", (int)lease_task);
 #else
     (void)s;
+#endif
+}
+
+/* The library that holds the doors of the additional features, asked what interface it needs
+ * before the open. The answer is not what is read: the call is this program's import from that
+ * library, which where the doors are a DLL of their own is what puts that DLL among the ones the
+ * count stands in front of. A build with none of those features has no such library. */
+static void ask_additional(void) {
+#if defined(NO_HEAP_ADDITIONAL)
+    zext_interface_version_t needed;
+    needed.struct_size = sizeof needed;
+    z_result_t bound = zext_additional_interface(&needed);
+    CHECK(bound == Z_OK, "the doors of the additional features do not run over this core (rc %d)", (int)bound);
 #endif
 }
 
@@ -601,6 +661,7 @@ int main(int argc, char **argv) {
     }
     /* Before the library runs anything, so no call of it is under way while a slot changes. */
     in_front = stand_in_front();
+    ask_additional();
     char locator[64];
     snprintf(locator, sizeof locator, "tcp/127.0.0.1:%d", port);
     if (strcmp(role, "listen") == 0) {

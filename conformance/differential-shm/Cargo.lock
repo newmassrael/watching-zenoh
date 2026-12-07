@@ -3653,6 +3653,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-codegen-build"
+version = "0.1.0"
+
+[[package]]
 name = "wz-dgram-dest"
 version = "0.1.0"
 dependencies = [
@@ -3858,11 +3862,13 @@ dependencies = [
  "wz-admin",
  "wz-auth",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-ext-pubsub",
  "wz-host-net",
  "wz-link-cause",
  "wz-node-time",
  "wz-open-plan",
+ "wz-platform",
  "wz-router-core",
  "wz-routing-graph",
  "wz-runtime-core",
@@ -3926,6 +3932,7 @@ name = "wz-storage"
 version = "0.1.0"
 dependencies = [
  "log",
+ "wz-platform",
  "wz-session-core",
 ]
 

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The library's SONAME, the core library it imports from, and where the link finds that core.
+//! The library's SONAME, the core library it imports from, where the link finds that core, and
+//! on an MSVC target linked by the toolchain's own linker the link without Visual Studio's
+//! libraries, as the core's library has it (`wz_cdylib_build::emit_pico_ext_library`).
 //!
 //! The SONAME is the name the package that ships the library gives it (`WZ_CAPI_PICO_EXT_NAME`),
 //! its target's (`zext_pico`) when it gives none, since a package renames the file it ships and a

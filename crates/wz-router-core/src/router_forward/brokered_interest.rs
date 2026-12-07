@@ -280,7 +280,7 @@ impl<
         if upstreams.is_empty() {
             return 0;
         }
-        let deadline = self.tick_at(self.now() + self.broker.timeout.get());
+        let deadline = self.tick_at(self.deadline_after(self.broker.timeout.get()));
         let mut sent = 0usize;
         for up in upstreams {
             let up_id = self.mint_interest_id();
@@ -657,7 +657,7 @@ impl<
     /// pending.
     pub(super) fn reap_timed_out_interests(&self) {
         let reaped = L::with(&self.broker.pending, |pending| {
-            pending.expired(self.tick_at(self.now()))
+            pending.expired(self.tick_at(self.now_us()))
         });
         for interest in &reaped {
             self.finish_brokered_interest(interest);

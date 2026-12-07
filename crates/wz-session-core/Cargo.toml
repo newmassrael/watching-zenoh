@@ -140,9 +140,11 @@ policy-selection = []
 # `carries-<capability>`: the build carries the code of a capability of the C ABI whose behaviour
 # a policy turns on (the policy's `capability` in deploy/wz-config.toml). The generated domain of
 # that policy reads it: without it the policy allows upstream's value alone, so a document that
-# turns the behaviour on is refused rather than taken by a build that has no code to run. Each
-# carries no code of this crate; the ABI's capability of the same name forwards it
-# (`wz_config.py --check`, rule 11).
+# turns the behaviour on is refused rather than taken by a build that has no code to run. The ABI's
+# capability of the same name forwards it (`wz_config.py --check`, rule 11). Each carries no code of
+# this crate but `carries-local-subscriber` and `carries-local-queryable`, which keep a write
+# filter's count of the session's own entities (`session_tables::CountsOwn`): a build without
+# them delivers nothing to those entities, so no filter compiles a walk over them.
 carries-multicast-declarations = []
 carries-local-subscriber = []
 carries-local-queryable = []

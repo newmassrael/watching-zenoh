@@ -8,9 +8,11 @@
 //! one TLS block to both links. Material that cannot make a channel refuses the open, and never
 //! leaves a session without the protection the document asked for. Beside those, where the build
 //! has them as upstream's features name them, the `ws/` links over the host's TCP
-//! (`transport_ws`), the `serial/` links over its lines (`transport_serial`) and the
-//! `unixpipe/` links over its named FIFOs (`transport_unixpipe`, on a host that has them); a
-//! build without one refuses an endpoint of its scheme.
+//! (`transport_ws`), the `serial/` links over its lines (`transport_serial`), the `unixpipe/`
+//! links over its named FIFOs (`transport_unixpipe`, on a host that has them), and the links over
+//! the host's sockets of other families, Unix-domain stream sockets on a POSIX host
+//! (`transport_unixsock-stream`) and vsock sockets on Linux (`transport_vsock`); a build without
+//! one refuses an endpoint of its scheme.
 
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
 use wz_capi_coop::secure_material::{material_of, Material, MaterialRefused, Secure};
@@ -62,6 +64,10 @@ type TtyPlace =
             feature = "transport_unixpipe",
             any(target_os = "linux", target_os = "android", target_os = "macos")
         ),
+        any(
+            all(feature = "transport_unixsock-stream", not(windows)),
+            all(feature = "transport_vsock", target_os = "linux")
+        ),
         feature = "transport_quic"
     )
 ))]
@@ -78,13 +84,46 @@ type PipePlace = wz_capi_coop::host_unixpipe::PipePlace<TtyPlace>;
         feature = "transport_unixpipe",
         any(target_os = "linux", target_os = "android", target_os = "macos")
     )),
-    any(feature = "transport_serial", feature = "transport_quic")
+    any(
+        feature = "transport_serial",
+        any(
+            all(feature = "transport_unixsock-stream", not(windows)),
+            all(feature = "transport_vsock", target_os = "linux")
+        ),
+        feature = "transport_quic"
+    )
 ))]
 type PipePlace = TtyPlace;
 
-/// [`PipePlace`], and the connection a `quic/` link holds beside it where the build has QUIC links.
+/// [`PipePlace`], and the socket a link of another family than IP's holds beside it where the
+/// build has such links: one type for every family, which the stacks of those links hand to
+/// [`Secured`] to place as its own stream links.
+#[cfg(any(
+    all(feature = "transport_unixsock-stream", not(windows)),
+    all(feature = "transport_vsock", target_os = "linux")
+))]
+type FamilyPlace = wz_capi_coop::OneOf<PipePlace, wz_runtime_posix::sock_stream::PosixSockStream>;
+#[cfg(all(
+    not(any(
+        all(feature = "transport_unixsock-stream", not(windows)),
+        all(feature = "transport_vsock", target_os = "linux")
+    )),
+    any(
+        feature = "transport_serial",
+        all(
+            feature = "transport_unixpipe",
+            any(target_os = "linux", target_os = "android", target_os = "macos")
+        ),
+        feature = "transport_quic"
+    )
+))]
+type FamilyPlace = PipePlace;
+
+/// [`FamilyPlace`], and the QUIC connection a `quic/` link holds beside it where the build has
+/// QUIC links: every stream the stacks wrapping [`Secured`] place, so a link of any of them is one
+/// body.
 #[cfg(feature = "transport_quic")]
-type Place = wz_capi_coop::OneOf<PipePlace, wz_capi_coop::quic::QuicConnection<Udp>>;
+type Place = wz_capi_coop::OneOf<FamilyPlace, wz_capi_coop::quic::QuicConnection<Udp>>;
 #[cfg(all(
     not(feature = "transport_quic"),
     any(
@@ -92,10 +131,14 @@ type Place = wz_capi_coop::OneOf<PipePlace, wz_capi_coop::quic::QuicConnection<U
         all(
             feature = "transport_unixpipe",
             any(target_os = "linux", target_os = "android", target_os = "macos")
+        ),
+        any(
+            all(feature = "transport_unixsock-stream", not(windows)),
+            all(feature = "transport_vsock", target_os = "linux")
         )
     )
 ))]
-type Place = PipePlace;
+type Place = FamilyPlace;
 
 /// [`Secured`] holding their sockets in [`Place`], which the links beside them that hold a socket
 /// of their own place theirs in too.
@@ -105,6 +148,10 @@ type Place = PipePlace;
         feature = "transport_unixpipe",
         any(target_os = "linux", target_os = "android", target_os = "macos")
     ),
+    any(
+        all(feature = "transport_unixsock-stream", not(windows)),
+        all(feature = "transport_vsock", target_os = "linux")
+    ),
     feature = "transport_quic"
 ))]
 type Placed = <Secured as wz_capi_coop::ComposedLinks>::PlacedIn<Place>;
@@ -113,6 +160,10 @@ type Placed = <Secured as wz_capi_coop::ComposedLinks>::PlacedIn<Place>;
     all(
         feature = "transport_unixpipe",
         any(target_os = "linux", target_os = "android", target_os = "macos")
+    ),
+    any(
+        all(feature = "transport_unixsock-stream", not(windows)),
+        all(feature = "transport_vsock", target_os = "linux")
     ),
     feature = "transport_quic"
 )))]
@@ -130,17 +181,31 @@ type Tty = wz_capi_coop::host_serial::WithSerial<Net>;
 #[cfg(not(feature = "transport_serial"))]
 type Tty = Net;
 
-/// [`Tty`], and the links over the host's named FIFOs beside them where the build opens them.
+/// [`Tty`], and links over the host's Unix-domain stream sockets beside them where the build has
+/// them on a POSIX host, which `unixsock-stream/` locators are dialled and listened on with.
+#[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
+type Unixsock = wz_runtime_posix::unixsock::PosixUnixsockLinks<Tty, wz_capi_coop::LinkCount>;
+#[cfg(not(all(feature = "transport_unixsock-stream", not(windows))))]
+type Unixsock = Tty;
+
+/// [`Unixsock`], and links over the host's vsock sockets beside them where the build has them on
+/// Linux, which `vsock/` locators are dialled and listened on with.
+#[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+type Families = wz_runtime_posix::vsock::PosixVsockLinks<Unixsock, wz_capi_coop::LinkCount>;
+#[cfg(not(all(feature = "transport_vsock", target_os = "linux")))]
+type Families = Unixsock;
+
+/// [`Families`], and the links over the host's named FIFOs beside them where the build opens them.
 #[cfg(all(
     feature = "transport_unixpipe",
     any(target_os = "linux", target_os = "android", target_os = "macos")
 ))]
-type Pipe = wz_capi_coop::host_unixpipe::WithUnixpipe<Tty>;
+type Pipe = wz_capi_coop::host_unixpipe::WithUnixpipe<Families>;
 #[cfg(not(all(
     feature = "transport_unixpipe",
     any(target_os = "linux", target_os = "android", target_os = "macos")
 )))]
-type Pipe = Tty;
+type Pipe = Families;
 
 /// The links a session opens over: [`Pipe`], and the host's QUIC connections beside them where
 /// the build has them.
@@ -150,9 +215,10 @@ pub(super) type Links = wz_capi_coop::quic::WithQuic<Pipe, Udp>;
 pub(super) type Links = Pipe;
 
 /// The links a session of `plan` opens over, whose timers read `clock`: the host's, over the
-/// secure channel and beside the QUIC connections the build carries, made of the plan's
-/// certificate material. An inbound `tls/` handshake is given the time the plan gives an accepted
-/// link's (`transport/unicast/accept_timeout`), as the session's own handshake is.
+/// secure channel and beside the links of other families and the QUIC connections the build
+/// carries, made of the plan's certificate material. An inbound `tls/` handshake is given the time
+/// the plan gives an accepted link's (`transport/unicast/accept_timeout`), as the session's own
+/// handshake is.
 ///
 /// Where the session's `tls-material-at-link` policy reads the material at the link, as the zenoh
 /// preset does, a dial whose half cannot be made, of a file left unread or of PEM that makes
@@ -1182,5 +1248,156 @@ mod tests {
     #[test]
     fn a_quic_dial_whose_root_file_is_not_there_is_refused_and_the_peer_opens() {
         a_dial_whose_root_file_is_not_there_is_refused_and_the_peer_opens("quic");
+    }
+}
+
+/// The links of the families beside IP's on a POSIX host: a put crosses a `unixsock-stream/`
+/// link where the build has it, and a `vsock/` one on Linux where it has that; a build without
+/// one refuses its endpoint by the scheme, to listen on and to dial alike.
+#[cfg(all(test, unix))]
+mod family_tests {
+    use zenoh_core::Wait;
+
+    use crate::api::config::Config;
+
+    /// A node of `mode` that looks for nobody, listening on `listen` and dialling `connect`.
+    fn node(mode: &str, listen: &str, connect: &str) -> Config {
+        Config::from_json5(&format!(
+            r#"{{ mode: "{mode}",
+                  listen: {{ endpoints: [{listen}] }},
+                  connect: {{ endpoints: [{connect}] }},
+                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
+        ))
+        .expect("a configuration zenoh reads")
+    }
+
+    /// A Unix-domain socket path of this test process alone, short enough for the kernel's address.
+    fn socket_path(tag: &str) -> String {
+        format!("/tmp/wz-zc-{}-{tag}.sock", std::process::id())
+    }
+
+    /// Whether what `from` puts on `key` reaches a subscriber of `to` whole, put again until it
+    /// arrives or five seconds pass: the subscriber's declaration crosses the link first.
+    #[cfg(any(
+        feature = "transport_unixsock-stream",
+        all(feature = "transport_vsock", target_os = "linux")
+    ))]
+    fn crosses(from: &crate::Session, to: &crate::Session, key: &str) -> bool {
+        use std::time::{Duration, Instant};
+
+        let (sender, received) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let _subscriber = to
+            .declare_subscriber(key)
+            .callback(move |sample| {
+                let payload = sample.payload().to_bytes();
+                let _ = sender
+                    .lock()
+                    .unwrap()
+                    .send(String::from_utf8_lossy(&payload).into_owned());
+            })
+            .wait()
+            .expect("declares");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            from.put(key, "over the family").wait().expect("puts");
+            if let Ok(payload) = received.recv_timeout(Duration::from_millis(100)) {
+                return payload == "over the family";
+            }
+        }
+        false
+    }
+
+    /// A peer that listens on `endpoint` and a client that dials it open, and a put crosses the
+    /// link between them each way.
+    #[cfg(any(
+        feature = "transport_unixsock-stream",
+        all(feature = "transport_vsock", target_os = "linux")
+    ))]
+    fn a_put_crosses_each_way(endpoint: &str) {
+        let listener = crate::open(node("peer", endpoint, ""))
+            .wait()
+            .unwrap_or_else(|refused| panic!("the peer listens on {endpoint}: {refused}"));
+        let dialler = crate::open(node("client", "", endpoint))
+            .wait()
+            .unwrap_or_else(|refused| {
+                panic!("the client reaches the peer over {endpoint}: {refused}")
+            });
+        assert!(
+            crosses(&dialler, &listener, "lab/coop/family/in"),
+            "the client's put reached the peer over {endpoint}"
+        );
+        assert!(
+            crosses(&listener, &dialler, "lab/coop/family/out"),
+            "the peer's put reached the client over {endpoint}"
+        );
+        dialler.close().wait().expect("closes");
+        listener.close().wait().expect("closes");
+    }
+
+    /// Whether `endpoint` is refused at the open, to listen on and to dial alike.
+    #[cfg(any(
+        not(feature = "transport_unixsock-stream"),
+        all(not(feature = "transport_vsock"), target_os = "linux")
+    ))]
+    fn refused_to_listen_and_dial(endpoint: &str) {
+        assert!(
+            crate::open(node("peer", endpoint, "")).wait().is_err(),
+            "a peer listening on {endpoint} is refused"
+        );
+        assert!(
+            crate::open(node("client", "", endpoint)).wait().is_err(),
+            "a client dialling {endpoint} is refused"
+        );
+    }
+
+    /// Turned red by links without the Unix-domain stream links beside them, which refuse the
+    /// endpoint by its scheme, or by a listener whose socket file the client cannot reach.
+    #[cfg(feature = "transport_unixsock-stream")]
+    #[test]
+    fn a_put_crosses_a_unixsock_stream_link_each_way() {
+        let path = socket_path("crosses");
+        a_put_crosses_each_way(&format!(r#""unixsock-stream/{path}""#));
+        let _ = std::fs::remove_file(format!("{path}.lock"));
+    }
+
+    /// The CONTROL is the build with the link (`a_put_crosses_a_unixsock_stream_link_each_way`).
+    /// Turned red by a build that binds the path without the feature, or opens a session that
+    /// listens on nothing in its place.
+    #[cfg(not(feature = "transport_unixsock-stream"))]
+    #[test]
+    fn a_build_without_unixsock_refuses_a_unixsock_stream_endpoint() {
+        let path = socket_path("refused");
+        refused_to_listen_and_dial(&format!(r#""unixsock-stream/{path}""#));
+        assert!(
+            std::fs::symlink_metadata(&path).is_err(),
+            "no listener bound {path}"
+        );
+    }
+
+    /// A vsock port of this test process alone, on the machine's own context.
+    #[cfg(target_os = "linux")]
+    fn vsock_endpoint() -> String {
+        format!(
+            r#""vsock/VMADDR_CID_LOCAL:{}""#,
+            41_000 + std::process::id() % 20_000
+        )
+    }
+
+    /// It runs over the kernel's loopback transport (`vsock_loopback`), without which the peer's
+    /// open fails by its name. Turned red by links without the vsock links beside them, which
+    /// refuse the endpoint by its scheme.
+    #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+    #[test]
+    fn a_put_crosses_a_vsock_link_each_way() {
+        a_put_crosses_each_way(&vsock_endpoint());
+    }
+
+    /// The CONTROL is the build with the link (`a_put_crosses_a_vsock_link_each_way`). Turned red
+    /// by a build that opens a session over the endpoint without the feature.
+    #[cfg(all(not(feature = "transport_vsock"), target_os = "linux"))]
+    #[test]
+    fn a_build_without_vsock_refuses_a_vsock_endpoint() {
+        refused_to_listen_and_dial(&vsock_endpoint());
     }
 }

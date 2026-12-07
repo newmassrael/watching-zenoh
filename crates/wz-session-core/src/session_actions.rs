@@ -3620,7 +3620,10 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
         )
     ))]
     fn begin_burst(&self) -> bool {
-        if self.tx.conduits.is_active() {
+        // A window the session's senders pace has no writer to drain it at the burst's end, so
+        // the burst holds a window of its own unless the caller's is open.
+        let paced_alone = self.tx.conduits.paced() && !self.tx.conduits.caller_window_open();
+        if self.tx.conduits.is_active() && !paced_alone {
             return false;
         }
         self.tx.conduits.set_active(true);
@@ -11577,9 +11580,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // sender that read the window open let go of its conduit before the stop's
             // drain, which waits for each conduit's lock.
             if !self.tx.conduits.caller_window_open() {
-                if let Some(link) = self.link.tx.hold() {
-                    link.tx_staged();
-                }
+                self.tell_staged(held);
             }
         }
         match pushed {
@@ -11831,7 +11832,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.tx
                 .conduits
                 .close_and_drain(crate::transport_tx::WINDOW_REPLIES, || {
-                    if !self.tx.conduits.caller_window_open() && !self.tx.conduits.is_auto() {
+                    // A window the session's senders pace has no writer to pull what the hold
+                    // left, and the hold's end is the end of the replies' burst.
+                    if !self.tx.conduits.caller_window_open()
+                        && (!self.tx.conduits.is_auto() || self.tx.conduits.paced())
+                    {
                         self.flush_open_batch();
                     }
                 });
@@ -11877,6 +11882,125 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.tx.conduits.set_auto(on);
         #[cfg(not(feature = "transport-batching"))]
         let _ = on;
+    }
+
+    /// Open the link's window for good with this session's own senders as its writer, for a link
+    /// with no writer to pull what the session stages (`BoxedLinkDriver::set_idle_flush` answers
+    /// `false`): every network message joins its conduit's open frame, and the sender writes what
+    /// the window holds when the link was not written within
+    /// [`SENDER_QUIET_FLOOR_US`](crate::link::SENDER_QUIET_FLOOR_US) before it. Otherwise it
+    /// leaves it there and, where nothing was owed before, calls `wake`, for the thread it wakes to
+    /// write it by [`Self::flush_paced`] within the batching time limit. A lone message so leaves
+    /// at once and a burst in few frames, as upstream's pipeline batches what its producers stage
+    /// while its writer is busy (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `if let Ok(mut g) = self.current.try_lock() {`).
+    ///
+    /// The first wake given is kept for the session's life, as a sender reads it under no lock.
+    /// [`Self::end_paced_window`] closes the window.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
+    pub fn pace_link_window(&self, wake: alloc::sync::Arc<dyn Fn() + Send + Sync>) {
+        self.tx.conduits.pace(wake);
+    }
+
+    /// Close the window [`Self::pace_link_window`] opened and write what it holds: each message
+    /// is written as it is sent from then on. Nothing where the window is not paced.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
+    pub fn end_paced_window(&self) {
+        if self.tx.conduits.paced() {
+            self.tx.conduits.end_pace(|| self.flush_open_batch());
+        }
+    }
+
+    /// Write what the senders of the paced window ([`Self::pace_link_window`]) left in it: the
+    /// turn of the thread its wake woke. Whether anything was owed. A conduit a sender holds now
+    /// is left as it is and owed again, which wakes the thread once more.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
+    pub fn flush_paced(&self) -> bool {
+        if !self.tx.conduits.paced_owed() {
+            return false;
+        }
+        self.tx
+            .conduits
+            .paced_written(self.clock.now_monotonic_us());
+        if !self.try_flush_open_batch() {
+            self.tx.conduits.owe_paced();
+        }
+        true
+    }
+
+    /// Tell whoever writes the link's window that a send left a frame in it: the link's writer,
+    /// woken to pull it, or, where the session's senders pace the window, this sender's own pace.
+    /// `held`: the message is a reply the face holds for its `Final`, which the hold's end writes.
+    #[cfg(all(
+        feature = "transport-batching",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    fn tell_staged(&self, held: bool) {
+        #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+        if self.tx.conduits.paced() {
+            self.pace_staged(held);
+            return;
+        }
+        #[cfg(not(all(feature = "alloc", target_has_atomic = "ptr")))]
+        let _ = held;
+        if let Some(link) = self.link.tx.hold() {
+            link.tx_staged();
+        }
+    }
+
+    /// The pace of a sender that left a frame in the window the session's senders write
+    /// ([`Self::pace_link_window`]): write what the window holds when the link is quiet, else
+    /// owe it to the thread the window's wake wakes. A conduit another sender holds is that
+    /// sender's to come back to, so what it leaves is owed.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "alloc",
+        target_has_atomic = "ptr",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    fn pace_staged(&self, held: bool) {
+        let now_us = self.clock.now_monotonic_us();
+        if !held && self.tx.conduits.paced_quiet(now_us) {
+            self.tx.conduits.paced_written(now_us);
+            if self.try_flush_open_batch() {
+                return;
+            }
+        }
+        self.tx.conduits.owe_paced();
     }
 
     /// Send every conduit's open batch frame now when only the link's window is open: the flush
@@ -14259,6 +14383,44 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Whether the declaration of `key` as `mapping_id` is kept off this link's wire
+    /// ([`crate::shared_key_ids::LinkKeys::withholds_declaration`]), the peer's role read in the
+    /// hold that reads the link's keys, as [`Self::key_wire_on_link`] reads it. Only the frame is
+    /// withheld: the session records the declaration as it records any, so the key still resolves
+    /// by its id here and a replay to another peer judges it again.
+    #[cfg(feature = "declare-keyexpr")]
+    fn withholds_declaration(&self, mapping_id: crate::wire_id::ExprId, key: &str) -> bool {
+        #[cfg(feature = "shared-key-ids")]
+        {
+            self.with_facts(|facts| {
+                let to_router = facts.handshake.peer_whatami == Some(0);
+                facts
+                    .link_keys
+                    .withholds_declaration(mapping_id, key, to_router)
+            })
+        }
+        #[cfg(not(feature = "shared-key-ids"))]
+        {
+            let _ = (mapping_id, key);
+            false
+        }
+    }
+
+    /// Whether the retraction of `mapping_id` is kept off this link's wire: its declaration was
+    /// ([`Self::withholds_declaration`]).
+    #[cfg(all(feature = "declare-keyexpr", feature = "declare-undeclare"))]
+    fn withholds_retraction(&self, mapping_id: crate::wire_id::ExprId) -> bool {
+        #[cfg(feature = "shared-key-ids")]
+        {
+            self.with_facts(|facts| facts.link_keys.withholds_retraction(mapping_id))
+        }
+        #[cfg(not(feature = "shared-key-ids"))]
+        {
+            let _ = mapping_id;
+            false
+        }
+    }
+
     /// The frame of a keyexpr declaration, gated and dispatched — the part
     /// [`Self::send_declare_keyexpr`] and [`Self::resend_declare_keyexpr`]
     /// share, so a declaration the second sends is byte for byte what the first
@@ -14283,6 +14445,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // sends it.
         #[cfg(feature = "outbound-key-canon")]
         self.params.key_gate.judge(suffix)?;
+        // After the key gate, so a key it refuses is refused whatever the link's form.
+        if self.withholds_declaration(declared.get(), suffix) {
+            return Ok(());
+        }
         // A lend-only session writes it from its parts, unless a namespace is to decorate the key
         // (below), which is done to the owned declaration.
         #[cfg(feature = "tx-lend-only")]
@@ -15284,6 +15450,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // F2 — this surface has no error channel; a transport-down reject drops the emit
             // exactly as the dead link would. A lend-only session writes it from its parts.
             let _ = self.retract_keyexpr_recorded(mapping_id, || {
+                // A declaration the link was never sent is not retracted on it.
+                if self.withholds_retraction(mapping_id) {
+                    return;
+                }
                 #[cfg(feature = "tx-lend-only")]
                 let _ =
                     self.dispatch_declare_lent(&LentDeclaration::UndeclareKeyexpr { mapping_id });
@@ -18245,7 +18415,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         match entry {
             CachedDeclaration::Keyexpr { mapping_id, suffix } => {
                 #[cfg(feature = "declare-keyexpr")]
-                {
+                if !self.withholds_declaration(mapping_id, &suffix) {
                     let declare = build_declare_kexpr(mapping_id, &suffix)
                         .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                     #[cfg(feature = "routing-namespace")]
