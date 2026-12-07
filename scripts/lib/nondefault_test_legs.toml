@@ -2392,7 +2392,6 @@
 "wz-capi-pico:--test=log_sink:16d8302e config-drive" = ""
 "wz-capi-pico:--test=log_sink:16d8302e log-sink" = ""
 "wz-capi-pico:--test=log_sink:16d8302e session-step" = ""
-
 "wz-capi-pico:--test=message_catalog_doors:04381534" = "wz-capi-pico|hook|--test=message_catalog_doors|"
 "wz-capi-pico:--test=message_catalog_doors:04381534 e2e-sender" = ""
 "wz-capi-pico:--test=message_catalog_doors:04381534 e2e-sender-demux" = ""
