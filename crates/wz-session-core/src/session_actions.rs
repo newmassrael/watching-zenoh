@@ -11392,14 +11392,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             PushDeadline::new(droppable, &self.params.tx_queue)
         };
+        // Named in one place for every way of asking: only a probe keeps a chain by the name and
+        // only a spent send cuts another's by it, and a send that waits goes on with its own.
         #[cfg(feature = "alloc")]
         let deadline = if probing {
-            PushDeadline::probe(droppable, &self.params.tx_queue).of_sender(self.chain_sender())
+            PushDeadline::probe(droppable, &self.params.tx_queue)
         } else if stage == DispatchStage::Spent {
-            PushDeadline::spent(droppable, &self.params.tx_queue).of_sender(self.chain_sender())
+            PushDeadline::spent(droppable, &self.params.tx_queue)
         } else {
             deadline
-        };
+        }
+        .of_sender(self.chain_sender());
         // Room is asked where a frame opens (`TxRoute::write`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).

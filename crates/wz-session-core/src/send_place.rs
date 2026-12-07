@@ -543,9 +543,9 @@ struct PlaceState {
 
 /// A blocking message's chain whose fragment past its first found no room, kept for the sender
 /// that comes back with the message (`PushDeadline::keeps_chain`): that sender, the chain's
-/// lane, the plan of what is left of it, and the fragment that found no room, which is written
-/// first when the sender comes back. Its number is not taken, so the lane's next number is that
-/// fragment's.
+/// lane, and the plan of what is left of it, sent back to the fragment that found no room
+/// (`FragmentPlan::back_to`), which is written first when the sender comes back. Its number is
+/// not taken, so the lane's next number is that fragment's.
 ///
 /// The chain goes on only with the message it was cut from: the digest of that message's bytes
 /// is kept with it and asked of the message its sender comes back with. A sender may come back
@@ -558,7 +558,6 @@ struct KeptChain {
     sender: u64,
     lane: Lane,
     plan: crate::frame_encode::FragmentPlan,
-    next: crate::frame_encode::FragmentSpan,
     digest: u64,
 }
 
@@ -566,6 +565,9 @@ struct KeptChain {
 /// message: what a kept chain tells its message by (`KeptChain`). Written into the heap's
 /// vector, which only a kept chain's sender pays, once as it is kept and once as it comes back.
 #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+// Out of line: the chain that keeps its message and the return that asks for it each take the
+// digest, and the encode into the heap's vector inlined at both cost more than the call.
+#[inline(never)]
 fn message_digest(body: &dyn WireWrite) -> u64 {
     let mut bytes = alloc::vec::Vec::new();
     if body.write_body(&mut TxSink::new(&mut bytes)).is_err() {
@@ -1790,7 +1792,7 @@ impl PlaceState {
             self.limits.sn_mask,
             ext_qos(lane.priority),
         );
-        self.chain_from(io, sns, lane, deadline, body, (plan, None))
+        self.chain_from(io, sns, lane, deadline, body, plan)
     }
 
     /// The chain kept on the place for its sender (`KeptChain`), gone on with where that sender
@@ -1819,21 +1821,14 @@ impl PlaceState {
         let its_sender = kept.sender == deadline.sender() && kept.lane == lane;
         if its_sender && kept.digest == message_digest(body) {
             self.kept = None;
-            return Some(self.chain_from(
-                io,
-                sns,
-                lane,
-                deadline,
-                body,
-                (kept.plan, Some(kept.next)),
-            ));
+            return Some(self.chain_from(io, sns, lane, deadline, body, kept.plan));
         }
         if !its_sender && !deadline.waited_out() && !reserved {
             return Some(Ok(PushOutcome::Congested));
         }
         self.kept = None;
         #[cfg(feature = "tx-fragment-credit")]
-        self.owe_stop(io, sns, kept.lane, kept.next.sn);
+        self.owe_stop(io, sns, kept.lane, kept.plan.next_sn());
         // The zenoh-pico preset sends no stop: its chain ends where it was cut
         // (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_Z_RETURN_IF_ERR(_z_link_send_wbuf(`;
         // `chain_cut_without_a_stop_fragment::a_chain_cut_for_room_ends_where_it_was_cut`).
@@ -1842,8 +1837,9 @@ impl PlaceState {
         None
     }
 
-    /// [`Self::chain`] by its `plan`, from `resumed` where the chain was kept for its sender
-    /// and is gone on with (`Self::resume_chain`), else from the plan's first fragment.
+    /// [`Self::chain`] by its `plan`: from the plan's first fragment, or from the fragment a
+    /// chain kept for its sender found no room for, where that sender goes on with it
+    /// (`Self::resume_chain`).
     #[cfg(all(
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc")
@@ -1856,10 +1852,7 @@ impl PlaceState {
         lane: Lane,
         mut deadline: PushDeadline,
         body: &dyn WireWrite,
-        (mut plan, mut resumed): (
-            crate::frame_encode::FragmentPlan,
-            Option<crate::frame_encode::FragmentSpan>,
-        ),
+        mut plan: crate::frame_encode::FragmentPlan,
     ) -> Result<PushOutcome, SendWireError> {
         use crate::frame_encode::{write_fragment, FragmentBody};
 
@@ -1877,7 +1870,7 @@ impl PlaceState {
         #[cfg(feature = "transport-tx-lend")]
         let message = FragmentBody::Encoded(body);
         let ext_qos = ext_qos(lane.priority);
-        while let Some(span) = resumed.take().or_else(|| plan.next_span()) {
+        while let Some(span) = plan.next_span() {
             // A fragment after the first waits for room within the message's wait as a message
             // does: behind a kept datagram, and on its link unless the sender holds that room (a
             // covered wait). One that finds none, or no bytes to be written into, cuts the chain
@@ -1913,11 +1906,11 @@ impl PlaceState {
                     // `// Wait for an available batch until deadline`).
                     #[cfg(feature = "alloc")]
                     LinkRoom::Congested if deadline.keeps_chain() => {
+                        plan.back_to(&span);
                         self.kept = Some(KeptChain {
                             sender: deadline.sender(),
                             lane,
                             plan,
-                            next: span,
                             digest: message_digest(body),
                         });
                         return Ok(PushOutcome::Congested);
