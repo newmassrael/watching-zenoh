@@ -29524,8 +29524,7 @@ layer_c1ce_api_compat_c_unstable_oracle() {
 # example of the cooperative build, run as a process
 # (`crates/wz-capi-c/tests/it/files/client_only_dials_a_listener.rs`). A feature set is one per
 # build, so the example and the test are two invocations. That count is exact, so a test the
-# client-only build stops compiling is a failure and not a smaller pass: 1, the dial, since the
-# role refusal of that file is the tokio engine's (a test build of this engine listens).
+# client-only build stops compiling is a failure and not a smaller pass.
 layer_c1cq_capi_c_on_the_coop_engine() {
     local coop
     coop="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
@@ -29537,7 +29536,7 @@ layer_c1cq_capi_c_on_the_coop_engine() {
     (cd crates && cargo build -p wz-capi-c $coop --example hold_a_listener) || return 1
     local listener="$WZ_ARTIFACTS/crates/target/debug/examples/hold_a_listener"
     wz_test_args wz-capi-c client_only_dials_a_listener
-    _runci_guarded_test "C1cq client-only build on a listener" 1 \
+    _runci_guarded_test "C1cq client-only build on a listener" 2 \
         env WZ_CAPI_C_LISTENER_BIN="$listener" \
         cargo test -p wz-capi-c --no-default-features --features os-host \
         "${WZ_TEST_ARGS[@]}" || return 1

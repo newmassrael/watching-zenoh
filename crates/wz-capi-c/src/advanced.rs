@@ -2152,10 +2152,10 @@ mod tests {
 
     /// A miss closure that does nothing — only its MEMBERSHIP in the set is
     /// graded below, never a call.
-    #[cfg(any(feature = "engine-tokio", feature = "peer"))]
+    #[cfg(feature = "peer")]
     unsafe extern "C" fn ignore_miss(_miss: *const ze_miss_t, _ctx: *mut c_void) {}
 
-    #[cfg(any(feature = "engine-tokio", feature = "peer"))]
+    #[cfg(feature = "peer")]
     fn moved_miss_closure() -> ze_moved_closure_miss_t {
         ze_moved_closure_miss_t {
             _this: ze_owned_closure_miss_t {
@@ -2175,8 +2175,8 @@ mod tests {
     ///
     /// Making `ListenerSet::insert` clear the map first (the one-slot shape
     /// this replaced) reds the count after the second owned listener.
-    // The test opens a peer that listens, which the cooperative engine's build does with `peer`.
-    #[cfg(any(feature = "engine-tokio", feature = "peer"))]
+    // The test opens a peer that listens, which a build does with `peer`.
+    #[cfg(feature = "peer")]
     #[test]
     fn miss_listeners_join_the_set_and_leave_it_one_at_a_time() {
         // SAFETY: a session this test opens, closed once the subscriber declared on it is gone.
@@ -2259,13 +2259,13 @@ mod tests {
     }
 
     /// How many detections and drops the detection closure below saw.
-    #[cfg(any(feature = "engine-tokio", feature = "peer"))]
+    #[cfg(feature = "peer")]
     static DETECTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    #[cfg(any(feature = "engine-tokio", feature = "peer"))]
+    #[cfg(feature = "peer")]
     static DETECTION_DROPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     /// A detection callback that counts the tokens it is told of.
-    #[cfg(any(feature = "engine-tokio", feature = "peer"))]
+    #[cfg(feature = "peer")]
     unsafe extern "C" fn count_detection(
         _sample: *const crate::abi::z_loaned_sample_t,
         _context: *mut c_void,
@@ -2274,7 +2274,7 @@ mod tests {
     }
 
     /// A detection closure's drop that counts its runs.
-    #[cfg(any(feature = "engine-tokio", feature = "peer"))]
+    #[cfg(feature = "peer")]
     unsafe extern "C" fn count_detection_drop(_context: *mut c_void) {
         DETECTION_DROPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
@@ -2286,9 +2286,9 @@ mod tests {
     /// detection key is not heard, and the closure stands with the subscriber. Red when the
     /// detection declares anywhere but the state's engine, or its handle retracts by anything
     /// but the engine's row.
-    // The test opens a peer that listens, which the cooperative engine's build does with `peer`;
+    // The test opens a peer that listens, which a build does with `peer`;
     // a session opened by the doors tells its own subscribers of its own tokens.
-    #[cfg(any(feature = "engine-tokio", feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn the_detection_of_publishers_subscribes_through_the_port() {
         use std::sync::atomic::Ordering;

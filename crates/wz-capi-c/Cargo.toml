@@ -882,11 +882,6 @@ wz-host-net = { path = "../wz-host-net" }
 # `listener_auth_zenohd_interop` makes the RSA identities a node and a zenohd state
 # (`generate_keypair` and the PKCS#1 encoders it re-exports). Dev-only; already in the graph.
 wz-auth = { path = "../wz-auth" }
-# A cooperative session that listens, which the doors' tests on that engine dial with another (a
-# peer and a client of one engine; the doors against another implementation are the zenohd
-# lane's). The library's `os-host` holds no listener; only the test build's engine does, on `udp/`
-# too (`udp-listen`) where the build's links carry datagrams (`link-udp`).
-wz-capi-coop = { path = "../wz-capi-coop", features = ["listen", "udp-listen"] }
 # R2300 (open-debt item 631) — for `config_verdict_zenohd_interop`, which has to
 # hand a real zenohd a config FILE: zenoh dispatches its parser on the file
 # extension, so the document cannot go over a pipe. Dev-only, and already in

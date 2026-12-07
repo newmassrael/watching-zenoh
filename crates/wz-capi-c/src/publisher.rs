@@ -1532,8 +1532,8 @@ mod congestion_tests {
 /// delete is published with what they give its key, and a publisher is declared with it. Each
 /// case is one the Rust API preset is held to as well
 /// (`wz_open_plan::session_defaults::PUBLICATION_QOS_CASES`), on the registry and on a node.
-// The tests open a peer that listens, which the cooperative engine's build does with `peer`.
-#[cfg(all(test, any(feature = "engine-tokio", feature = "peer")))]
+// The tests open a peer that listens, which a build does with `peer`.
+#[cfg(all(test, feature = "peer"))]
 mod publication_qos_tests {
     use std::ffi::CString;
 
@@ -1661,8 +1661,8 @@ mod publication_qos_tests {
 
 /// A publisher of the registry is declared through the session's engine, and what it took there
 /// is let go of there.
-// The tests open a peer that listens, which the cooperative engine's build does with `peer`.
-#[cfg(all(test, any(feature = "engine-tokio", feature = "peer")))]
+// The tests open a peer that listens, which a build does with `peer`.
+#[cfg(all(test, feature = "peer"))]
 mod engine_tests {
     use std::ffi::CString;
 

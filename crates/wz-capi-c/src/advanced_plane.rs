@@ -437,11 +437,7 @@ impl SessionPublisher {
     }
 
     /// The cache's samples, if the publisher keeps a cache.
-    #[cfg(all(
-        test,
-        feature = "timestamping",
-        any(feature = "engine-tokio", feature = "peer")
-    ))]
+    #[cfg(all(test, feature = "timestamping", feature = "peer"))]
     fn cache(&self) -> Option<&CacheStore> {
         self.block.cache()
     }
@@ -682,11 +678,7 @@ impl Drop for NodePublisher {
 /// replaced them.
 // The tests open a peer that listens and states its clock, which the cooperative engine's build
 // does with `peer` and `timestamping`.
-#[cfg(all(
-    test,
-    feature = "timestamping",
-    any(feature = "engine-tokio", feature = "peer")
-))]
+#[cfg(all(test, feature = "timestamping", feature = "peer"))]
 mod tests {
     use super::*;
 

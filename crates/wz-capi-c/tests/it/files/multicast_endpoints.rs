@@ -12,7 +12,7 @@
 //! `zenoh_c_peer_multicast_on_wz_capi.rs` in Layer M. The refusals are the open plan's, which
 //! both engines read, so they hold on the cooperative one wherever it opens a peer.
 
-#![cfg(any(feature = "engine-tokio", feature = "peer"))]
+#![cfg(feature = "peer")]
 
 use crate::opened::Opened;
 use std::ffi::CString;

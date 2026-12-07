@@ -659,8 +659,8 @@ pub(crate) unsafe fn liveliness_get_on(
     })
 }
 
-// The tests open a peer that listens, which the cooperative engine's build does with `peer`.
-#[cfg(all(test, any(feature = "engine-tokio", feature = "peer")))]
+// The tests open a peer that listens, which a build does with `peer`.
+#[cfg(all(test, feature = "peer"))]
 mod tests {
     use super::*;
     use std::ffi::c_void;

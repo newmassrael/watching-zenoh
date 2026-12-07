@@ -5,7 +5,7 @@
 //! the host's sockets, and its open.
 //!
 //! The config is read into the plan by the door the engines share (`super::plan_of`), for what
-//! this engine carries (`wz_capi_coop::open_plan::CoopBuild`), and made into the engine's config
+//! this library carries over this engine (`Build`), and made into the engine's config
 //! by its factory (`PlannedOpen`) with the choices that are zenoh-c's. The session is opened on
 //! the host's sockets and clock, and its read task starts with the open, as zenoh-c's runtime
 //! drives a session from its open.
@@ -13,7 +13,7 @@
 use wz_capi_coop::arena::{ArenaRefused, HostPages};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError};
-use wz_open_plan::open_plan::{OpenPlan, OpenRefusal};
+use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal};
 #[cfg(feature = "scout")]
 use wz_open_plan::scouting_plan::ScoutingPlan;
 use wz_open_plan::session_defaults::SessionDefaults;
@@ -23,7 +23,7 @@ use wz_session_core::session_init_params::TxQueueConf;
 #[cfg(feature = "scout")]
 use wz_session_core::WhatAmI;
 
-use super::{plan_of, refusal_code, take_config};
+use super::{library_carries, plan_of, refusal_code, take_config};
 
 // The session's own admin space, `@/<zid>/session/**`, which every session declares where its
 // own gets reach its queryables: it answers those alone.
@@ -283,9 +283,13 @@ mod windows_host {
     }
 }
 
-/// This engine, as a plan is read for it.
-#[cfg(feature = "config-verdict")]
-pub(super) type Build = CoopBuild;
+/// This library over this engine, as a plan is read for it: the engine's carriage, with the roles
+/// the library's own features state.
+pub(super) enum Build {}
+
+impl EngineBuild for Build {
+    const CARRIES: EngineCarries = library_carries(CoopBuild::CARRIES);
+}
 
 /// The link schemes a session of this build opens a link of: those the host's links carry, as
 /// their stack states it (`IpLinks::carries`), and `ws`, `quic`, `serial` and `unixpipe` where the stacks
@@ -726,9 +730,7 @@ mod lookup {
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::scouting_host::ScoutedHello;
 
-    use super::{
-        open_planned, plan_of, CoopBuild, LeaseBesideRead, NotOpened, SessionHandle, ShmClients,
-    };
+    use super::{open_planned, plan_of, LeaseBesideRead, NotOpened, SessionHandle, ShmClients};
     use crate::config::ConfigState;
 
     /// Scout as `scouting` says, under `policy`, and open a session to the first node that
@@ -773,7 +775,7 @@ mod lookup {
         if hello.locators.is_empty() {
             return None;
         }
-        let mut plan = plan_of::<CoopBuild>(cfg).ok()?;
+        let mut plan = plan_of(cfg).ok()?;
         plan.connect = hello.locators.clone();
         let session = open_planned(plan, super::ConfigKeeps::of(cfg), shm_clients, lease).ok()?;
         // zenoh opens to a scouted node expecting its zid, and closes a link another node
@@ -1072,7 +1074,7 @@ fn open_keeping(
     shm_clients: ShmClients,
     lease: Option<LeaseBesideRead>,
 ) -> Result<SessionHandle, NotOpened> {
-    let plan = plan_of::<CoopBuild>(&cfg).map_err(NotOpened::Read)?;
+    let plan = plan_of(&cfg).map_err(NotOpened::Read)?;
     plan.admit_process_limits().map_err(NotOpened::Read)?;
     #[cfg(feature = "scout")]
     if let Some(scouting) = lookup_of(&plan) {
@@ -1506,11 +1508,16 @@ fn open_planned(
     })
 }
 
+// Most of the helpers serve the tests of a build that listens (`peer`); a build without it
+// compiles the module for its client's tests, which call few of them.
 #[cfg(test)]
+#[cfg_attr(not(feature = "peer"), allow(dead_code))]
 mod tests {
     use std::ffi::CString;
 
-    // A callback that blocks past the lease, against the keep-alives beside the read.
+    // A callback that blocks past the lease, against the keep-alives beside the read: its listener
+    // is a peer's.
+    #[cfg(feature = "peer")]
     mod blocked_callback;
 
     use wz_open_plan::open_plan::EngineBuild;
@@ -1579,10 +1586,11 @@ mod tests {
     }
 
     /// A config this engine refuses by its key fails the open before anything is dialled: a peer
-    /// in a build that does not listen, and a client with nothing to dial. The library's build
-    /// holds no listener, but a test build's engine listens for the doors' tests to dial, so the
-    /// peer's case is read from what the build carries. Turned red by an open that dials as a
-    /// client what it was told is a peer, or by a build that refuses a role it carries.
+    /// in a build without `peer`, and a client with nothing to dial. The peer's case is the
+    /// library's feature and not the engine crate's, which a dependency of the test build may
+    /// widen. Turned red by an open that dials as a client what it was told is a peer, by a
+    /// library without `peer` that listens because its engine crate can, or by a build that
+    /// refuses a role it carries.
     #[test]
     fn a_config_the_engine_does_not_carry_is_refused_by_its_key() {
         let peer = || {
@@ -1591,8 +1599,13 @@ mod tests {
                 ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
             ])
         };
-        if CoopBuild::CARRIES.peer {
-            let read = plan_of::<CoopBuild>(&peer()).err();
+        assert_eq!(
+            Build::CARRIES.peer,
+            cfg!(feature = "peer"),
+            "the peer role is the library's feature"
+        );
+        if cfg!(feature = "peer") {
+            let read = plan_of(&peer()).err();
             assert_eq!(read, None, "a peer of a build that listens is read");
         } else {
             let refused = open_config(peer(), NO_SHM_CLIENTS).err();
@@ -1620,12 +1633,11 @@ mod tests {
     /// Only a client with no endpoint to dial looks for a node, and only where it scouts: one that
     /// states an endpoint dials it, a peer listens, and a client whose scouting is off has nothing
     /// to dial. Turned red by a lookup run for an open that states where to go.
-    #[cfg(feature = "scout")]
+    #[cfg(all(feature = "peer", feature = "scout"))]
     #[test]
     fn only_a_client_with_nothing_to_dial_looks_for_a_node() {
-        let planned = |entries: &[(&str, &str)]| {
-            plan_of::<CoopBuild>(&stating(entries)).expect("the document plans")
-        };
+        let planned =
+            |entries: &[(&str, &str)]| plan_of(&stating(entries)).expect("the document plans");
         assert!(lookup_of(&planned(&[("mode", "\"client\"")])).is_some());
         assert!(lookup_of(&planned(&[
             ("mode", "\"client\""),
@@ -1637,7 +1649,7 @@ mod tests {
             ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
         ]))
         .is_none());
-        assert!(plan_of::<CoopBuild>(&stating(&[
+        assert!(plan_of(&stating(&[
             ("mode", "\"client\""),
             ("scouting/multicast/enabled", "false"),
         ]))
@@ -1648,7 +1660,7 @@ mod tests {
     /// node: a Hello naming the node at the locator opens a session to it, one naming another
     /// node is passed over and the session it opened closed, and one with no locator opens
     /// nothing. Turned red by a lookup that opened to whoever answered at the locator.
-    #[cfg(feature = "scout")]
+    #[cfg(all(feature = "peer", feature = "scout"))]
     #[test]
     fn a_lookup_opens_to_the_node_that_answered_and_to_no_other() {
         use wz_session_core::scouting_host::ScoutedHello;
@@ -1900,7 +1912,7 @@ mod tests {
     /// its own, for its scouting group by the loopback interface; and the open of a client with no
     /// endpoint to dial that scouts the same group for `timeout_ms`. `check` reads the peer's
     /// open code and the client's open while the peer is still open.
-    #[cfg(feature = "scout")]
+    #[cfg(all(feature = "peer", feature = "scout"))]
     fn a_client_scouts_for_a_peer(
         group: &str,
         timeout_ms: &str,
@@ -1951,25 +1963,6 @@ mod tests {
             assert_eq!(code, Z_OK, "the peer opens");
             let found = found.expect("the client opens to the peer that answered");
             assert_eq!(found.peer_identities().len(), 1);
-        });
-    }
-
-    /// A build without `peer` (`scout` alone) answers no Scout: a peer its test build's engine
-    /// opens, its document's `listen` key on as every default one is, is not refused for the key
-    /// and is found by nobody, so the client's lookup fails its open after the timeout. The
-    /// CONTROL is the build with it, whose client opens to the peer
-    /// (`a_client_finds_a_peer_that_answers_its_scouting_group`). Turned red by a session that
-    /// answers where its build carries no answer, or by an open refused for the key.
-    #[cfg(all(feature = "scout", not(feature = "peer")))]
-    #[test]
-    fn a_peer_of_a_build_without_peer_answers_no_scout() {
-        a_client_scouts_for_a_peer("239.255.77.35", "300", |code, found| {
-            assert_eq!(
-                code, Z_OK,
-                "CONTROL: the test build's engine opens the peer"
-            );
-            let refused = found.err();
-            assert!(matches!(refused, Some(NotOpened::NoneFound)), "{refused:?}");
         });
     }
 
@@ -2067,7 +2060,7 @@ mod tests {
     /// two sessions opened with `transport/unicast/compression/enabled` set to `compressed`: the
     /// client's transmit counter, which counts what its links wrote after compression, read before
     /// the put and once the peer's subscriber has the whole payload.
-    #[cfg(all(feature = "transport_compression", feature = "stats"))]
+    #[cfg(all(feature = "peer", feature = "transport_compression", feature = "stats"))]
     fn wire_bytes_of_one_put(compressed: bool, len: usize) -> usize {
         use crate::abi::{
             z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
@@ -2162,7 +2155,7 @@ mod tests {
     /// its config asks for (the open is refused), by an open that leaves the document's
     /// compression out of the engine's config (both write the payload whole), and by a link that
     /// offers compression and writes its batches uncompressed.
-    #[cfg(all(feature = "transport_compression", feature = "stats"))]
+    #[cfg(all(feature = "peer", feature = "transport_compression", feature = "stats"))]
     #[test]
     fn a_session_that_asks_for_compression_writes_a_repeated_payload_in_fewer_bytes() {
         // Half a batch, carried in one batch the peer reads whole.
@@ -2217,6 +2210,7 @@ mod tests {
     /// the multilink extension, which refuses the open (`Z_EINVAL`), and by a second link that
     /// does not join the transport its peer already has (a second transport, or one link).
     #[cfg(all(
+        feature = "peer",
         feature = "transport_multilink",
         not(feature = "zenoh-c-no-unstable-api")
     ))]
@@ -2423,6 +2417,7 @@ mod tests {
     /// links deleted and one transport. Turned red by a joined link told to no link listener (one
     /// link put), or to the transport listener as a transport of its own (two transports put).
     #[cfg(all(
+        feature = "peer",
         feature = "transport_multilink",
         not(feature = "zenoh-c-no-unstable-api")
     ))]
@@ -2849,6 +2844,7 @@ mod tests {
     /// whole. The engine on both ends is this one; the same doors against a different
     /// implementation are the zenohd lane's. Turned red by a door that publishes or subscribes
     /// beside the port (a put that reaches no face, a subscriber whose declaration is not sent).
+    #[cfg(feature = "peer")]
     #[test]
     fn a_publication_crosses_two_sessions_of_the_engine_each_way() {
         use crate::abi::{
@@ -3070,7 +3066,7 @@ mod tests {
     /// without it neither lists nor opens `udp/` (`the_scheme_door_lists_what_the_sessions_links_open`).
     /// Turned red by a build whose `link-udp` leaves the host's links without their datagram links,
     /// whose dial of a `udp/` locator is refused.
-    #[cfg(feature = "link-udp")]
+    #[cfg(all(feature = "peer", feature = "link-udp"))]
     #[test]
     fn a_client_dials_a_udp_peer_and_its_put_reaches_it() {
         use crate::abi::{
@@ -3173,7 +3169,7 @@ mod tests {
     /// for its thread, so its C `drop(context)` has run when the undeclare returns. Turned red by an
     /// offloaded callback run on the read task (the plain subscriber hears nothing while it blocks)
     /// and by an undeclare that leaves the thread running.
-    #[cfg(feature = "rx-callback-offload")]
+    #[cfg(all(feature = "peer", feature = "rx-callback-offload"))]
     #[test]
     fn an_offloaded_callback_that_blocks_holds_up_nothing_but_its_own_lane() {
         use std::sync::atomic::Ordering;
@@ -3302,6 +3298,7 @@ mod tests {
     /// refuses nothing for its size, and the session carries the next put as before. Turned red by
     /// a door that answers a bound the sender does not hold, or a sender that refuses a value for
     /// its size.
+    #[cfg(feature = "peer")]
     #[test]
     fn the_session_bounds_no_message_and_its_sender_refuses_none_for_size() {
         use crate::abi::{
@@ -3486,7 +3483,7 @@ mod tests {
     /// CONTROL is two listeners declared while the client stands: the one without history is told
     /// nothing of it, the one with history is told it at once. Turned red by a door that reads no
     /// face of the engine, a watch the engine never tells, or a history that is not reported.
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    #[cfg(all(feature = "peer", not(feature = "zenoh-c-no-unstable-api")))]
     #[test]
     fn the_transport_and_link_doors_read_the_sessions_faces() {
         use crate::abi::z_moved_session_t;
@@ -3603,7 +3600,7 @@ mod tests {
     /// (`link-udp`), and a put it makes over that link reaches the subscriber of the peer that
     /// listens there whole. Turned red by host links without their datagram links, which refuse
     /// the endpoint by its scheme.
-    #[cfg(feature = "link-udp")]
+    #[cfg(all(feature = "peer", feature = "link-udp"))]
     #[test]
     fn a_client_reaches_a_peer_over_udp() {
         use crate::abi::{
@@ -3691,7 +3688,7 @@ mod tests {
 
     /// Whether a client that dials `endpoint` (a JSON list) reaches the peer listening there, and
     /// a put it makes over that link arrives whole at the peer's subscriber of `key`.
-    #[cfg(all(feature = "transport_unixsock-stream", unix))]
+    #[cfg(all(feature = "peer", feature = "transport_unixsock-stream", unix))]
     fn a_put_crosses(endpoint: &str, key: &str) {
         use crate::abi::{
             z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
@@ -3745,11 +3742,14 @@ mod tests {
 
     /// Whether `endpoint` (a JSON list) is refused at the open, to listen on and to dial alike, as
     /// a scheme the build's links do not carry.
-    #[cfg(any(
-        not(feature = "transport_ws"),
-        not(feature = "transport_serial"),
-        all(not(feature = "transport_unixsock-stream"), unix),
-        all(not(feature = "transport_unixpipe"), unix)
+    #[cfg(all(
+        feature = "peer",
+        any(
+            not(feature = "transport_ws"),
+            not(feature = "transport_serial"),
+            all(not(feature = "transport_unixsock-stream"), unix),
+            all(not(feature = "transport_unixpipe"), unix)
+        )
     ))]
     fn refused_to_listen_and_dial(endpoint: &str) {
         for (mode, key) in [
@@ -3774,7 +3774,7 @@ mod tests {
     /// subscriber of the peer that listens there whole. Turned red by host links without the
     /// Unix-domain stream links beside them, which refuse the endpoint by its scheme, or by a
     /// listener the peer's open cannot bind.
-    #[cfg(all(feature = "transport_unixsock-stream", unix))]
+    #[cfg(all(feature = "peer", feature = "transport_unixsock-stream", unix))]
     #[test]
     fn a_client_reaches_a_peer_over_a_unix_socket() {
         let path = unix_socket_path("put");
@@ -3786,7 +3786,7 @@ mod tests {
     /// endpoint at the open, to listen on and to dial alike, as a scheme its links do not carry.
     /// The CONTROL is the build with it, which reaches a peer there
     /// (`a_client_reaches_a_peer_over_a_unix_socket`).
-    #[cfg(all(not(feature = "transport_unixsock-stream"), unix))]
+    #[cfg(all(feature = "peer", not(feature = "transport_unixsock-stream"), unix))]
     #[test]
     fn a_build_without_unixsock_refuses_a_unixsock_endpoint() {
         let path = unix_socket_path("refused");
@@ -3811,7 +3811,7 @@ mod tests {
     /// that listens there whole. It runs over the kernel's loopback transport (`vsock_loopback`),
     /// without which it fails by its name. Turned red by host links without the vsock links beside
     /// them, which refuse the endpoint by its scheme, or by a listener the peer's open cannot bind.
-    #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+    #[cfg(all(feature = "peer", feature = "transport_vsock", target_os = "linux"))]
     #[test]
     fn a_client_reaches_a_peer_over_vsock() {
         use crate::abi::{
@@ -3871,7 +3871,11 @@ mod tests {
     /// A build without the link (`transport_vsock` off) refuses a `vsock/` endpoint at the open,
     /// to listen on and to dial alike, as a scheme its links do not carry. The CONTROL is the build
     /// with it, which reaches a peer there (`a_client_reaches_a_peer_over_vsock`).
-    #[cfg(all(not(feature = "transport_vsock"), target_os = "linux"))]
+    #[cfg(all(
+        feature = "peer",
+        not(feature = "transport_vsock"),
+        target_os = "linux"
+    ))]
     #[test]
     fn a_build_without_vsock_refuses_a_vsock_endpoint() {
         let endpoint = vsock_endpoint(1);
@@ -3895,7 +3899,7 @@ mod tests {
     /// A build without the link (`transport_ws` off) refuses a `ws/` endpoint at the open, to
     /// listen on and to dial alike. The CONTROL is the build with it
     /// (`a_client_reaches_a_peer_over_ws`).
-    #[cfg(not(feature = "transport_ws"))]
+    #[cfg(all(feature = "peer", not(feature = "transport_ws")))]
     #[test]
     fn a_build_without_ws_refuses_a_ws_endpoint() {
         let port = wz_runtime_tokio_test_support::free_port();
@@ -3905,7 +3909,7 @@ mod tests {
     /// A build that opens no named FIFO (`transport_unixpipe` off) refuses a `unixpipe/` endpoint
     /// at the open, to listen on and to dial alike. The CONTROL is the build with it
     /// (`a_client_reaches_a_peer_over_unixpipe`).
-    #[cfg(all(not(feature = "transport_unixpipe"), unix))]
+    #[cfg(all(feature = "peer", not(feature = "transport_unixpipe"), unix))]
     #[test]
     fn a_build_without_unixpipe_refuses_a_unixpipe_endpoint() {
         let path = format!("/tmp/wz-cc-{}-pipe-refused", std::process::id());
@@ -3919,7 +3923,7 @@ mod tests {
     /// A build without serial links (`transport_serial` off) refuses a `serial/` endpoint at the
     /// open, to listen on and to dial alike. The CONTROL is the build with them
     /// (`a_serial_listener_opens_on_a_tty_and_refuses_what_is_none`).
-    #[cfg(not(feature = "transport_serial"))]
+    #[cfg(all(feature = "peer", not(feature = "transport_serial")))]
     #[test]
     fn a_build_without_serial_refuses_a_serial_endpoint() {
         refused_to_listen_and_dial("[\"serial//dev/wz-no-tty#baudrate=115200\"]");
@@ -4143,7 +4147,7 @@ mod tests {
     /// declaration answers `Z_OK` with a queryable that names its key, and its undeclaration
     /// `Z_OK` with the handle left in its gravestone state. Turned red by a declaration that
     /// does not reach the engine's rows (a refusal) or a queryable that keeps no key.
-    #[cfg(feature = "queryable")]
+    #[cfg(all(feature = "peer", feature = "queryable"))]
     #[test]
     fn a_queryable_is_declared_and_undeclared_on_a_session_of_the_engine() {
         use crate::abi::{
@@ -4398,7 +4402,7 @@ mod tests {
     /// payload whole and each get ended by its closure's `drop`. Each way asks its own key, so a
     /// session's own queryable answers none of its gets. Turned red by a door that asks or answers
     /// beside the port (a get that reaches no face, a reply that is not sent back).
-    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[cfg(all(feature = "peer", feature = "query", feature = "queryable"))]
     #[test]
     fn a_query_crosses_two_sessions_of_the_engine_each_way() {
         use crate::abi::{
@@ -5041,6 +5045,7 @@ mod tests {
     /// a key that holds no declaration, `Z_EGENERIC` on another session, `Z_ENULL` with no key or
     /// no session, the moved key gravestoned on every path. Turned red by a declaration that binds
     /// no id, an alias the peer cannot read, or a hold given back to an engine that never took it.
+    #[cfg(feature = "peer")]
     #[test]
     fn a_declared_key_is_published_by_its_id_and_undeclared_on_its_own_session() {
         use crate::abi::{
@@ -5212,7 +5217,7 @@ mod tests {
     /// as well (`history`), so a token declared before its question arrives is told too. Turned
     /// red by a token or a subscription declared beside the port, or a token whose undeclaration
     /// or drop does not retract it.
-    #[cfg(feature = "liveliness")]
+    #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
     fn a_peers_token_is_told_to_a_clients_liveliness_subscriber_until_it_goes() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -5433,7 +5438,7 @@ mod tests {
     /// and a bound that only names a stall. Whether the peer answers with its tokens is the
     /// answering end's (`interest-answer`, the test after this one), so no count of replies is
     /// read. Turned red by a get the engine refuses, or one whose end never comes.
-    #[cfg(feature = "liveliness-get")]
+    #[cfg(all(feature = "peer", feature = "liveliness-get"))]
     #[test]
     fn a_clients_liveliness_get_is_asked_of_its_peer_and_ends() {
         use crate::abi::{z_moved_session_t, z_view_keyexpr_t};
@@ -5561,7 +5566,7 @@ mod tests {
     /// for the token off it, and none once that token was undeclared, the get ending once each
     /// time. Turned red by an open that states the cooperative engine's `liveliness_to_self` off,
     /// or a snapshot that asks the session's peers alone.
-    #[cfg(feature = "liveliness-get")]
+    #[cfg(all(feature = "peer", feature = "liveliness-get"))]
     #[test]
     fn a_sessions_liveliness_get_finds_its_own_token_until_it_goes() {
         use crate::abi::{
@@ -5653,7 +5658,7 @@ mod tests {
     /// go, inside the calls that declare and retract it, as zenoh's session tells it, and nothing of
     /// its token off the key. Turned red by an open that states the cooperative engine's
     /// `liveliness_to_self` off, or an engine that tells its own subscribers nothing.
-    #[cfg(feature = "liveliness")]
+    #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
     fn a_sessions_liveliness_subscriber_hears_its_own_token_come_and_go() {
         use crate::abi::{
@@ -5762,7 +5767,7 @@ mod tests {
     /// Turned red by an engine whose filter plane leaves the session's own subscribers out (no
     /// sample heard on the default open) or one that delivers past the policy (a sample heard on
     /// the open that states it off).
-    #[cfg(feature = "local-subscriber")]
+    #[cfg(all(feature = "peer", feature = "local-subscriber"))]
     #[test]
     fn a_sessions_own_put_reaches_its_own_subscriber_only_under_the_policy() {
         use crate::abi::{
@@ -5850,7 +5855,7 @@ mod tests {
     /// (`zenoh/src/api/session.rs` @ `Called when the runtime is not initialized with an HLC.`).
     /// The clock is registered before either session is opened, since a clock never goes back from
     /// a time it gave. Turned red by an engine whose node clock does not read the registry.
-    #[cfg(feature = "clock-source")]
+    #[cfg(all(feature = "peer", feature = "clock-source"))]
     #[test]
     fn a_registered_clock_is_the_stamping_nodes_clock() {
         use crate::abi::z_moved_session_t;
@@ -5916,7 +5921,7 @@ mod tests {
     /// the only thing that counts messages; a door that read none would take a snapshot of the
     /// empty reading, whose count is none. The snapshot is the process's, and no other test of
     /// this binary takes one, so the first poll here is the one the period lets through.
-    #[cfg(feature = "resource-snapshot")]
+    #[cfg(all(feature = "peer", feature = "resource-snapshot"))]
     #[test]
     fn a_snapshot_counts_the_messages_the_session_received() {
         use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_view_keyexpr_t};
@@ -6000,7 +6005,7 @@ mod tests {
     /// honour, `Z_EINVAL`, and the same document with the dictionary opens. Turned red by an open
     /// that drops the document's key ids (the CONTROL is refused too) and by one that opens a
     /// session told to name keys by ids it does not hold.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(all(feature = "peer", feature = "shared-key-ids"))]
     #[test]
     fn a_shared_key_form_opens_only_with_its_dictionary() {
         use crate::abi::z_moved_session_t;
@@ -6045,7 +6050,11 @@ mod tests {
     /// host whose entities reach no face (neither view grows), whose unknown member is never asked
     /// for its record or whose keep-alive never runs (the client's view stays at one), or by a
     /// join that maps the id's refusal to another code.
-    #[cfg(all(feature = "group", not(feature = "zenoh-c-no-unstable-api")))]
+    #[cfg(all(
+        feature = "peer",
+        feature = "group",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
     #[test]
     fn two_sessions_joined_to_one_group_see_each_other() {
         use crate::abi::{z_moved_session_t, z_view_keyexpr_t};
@@ -6145,7 +6154,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "auth_usrpwd")]
+    #[cfg(all(feature = "peer", feature = "auth_usrpwd"))]
     #[test]
     fn a_peer_with_a_dictionary_admits_only_the_password_it_holds() {
         use std::io::Write as _;
@@ -6248,7 +6257,7 @@ mod tests {
     /// client that states one presents it, so a peer that asks none is not reached. The CONTROL,
     /// neither stating one, opens. Turned red by an open that leaves the document's identity out
     /// of the engine's config (every pair opens), or that admits every key it is shown.
-    #[cfg(feature = "auth_pubkey")]
+    #[cfg(all(feature = "peer", feature = "auth_pubkey"))]
     #[test]
     fn a_pubkey_identity_is_asked_and_presented_on_the_sessions_links() {
         use crate::abi::z_moved_session_t;
@@ -6353,7 +6362,7 @@ mod tests {
     /// free key, sent after them on the same link, arrive. The CONTROL is the same traffic with
     /// no policy, under which the denied key's subscriber hears them. Turned red by an open that
     /// leaves the document's policy out of the engine's config.
-    #[cfg(feature = "interceptors")]
+    #[cfg(all(feature = "peer", feature = "interceptors"))]
     #[test]
     fn a_put_the_configs_access_control_denies_is_handed_to_no_subscriber() {
         use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_view_keyexpr_t};
@@ -6507,7 +6516,7 @@ mod tests {
     /// moves exactly as far as the program's time does. CONTROL: a session given none runs on
     /// the host's clock, which the wall clock moves. Turned red by an open that leaves a session
     /// on the host's clock beside a time base.
-    #[cfg(feature = "time-base")]
+    #[cfg(all(feature = "peer", feature = "time-base"))]
     #[test]
     fn a_session_opened_on_a_time_base_runs_on_the_programs_time() {
         use crate::abi::z_moved_session_t;
@@ -6589,7 +6598,7 @@ mod tests {
     /// A build with `stats` counts on the cooperative engine's links, as zenoh's transport does
     /// with its `stats`: a client that put to a peer has counted what it sent, and the peer what it
     /// received. Turned red by a build whose `stats` reaches only the tokio engine's links.
-    #[cfg(feature = "stats")]
+    #[cfg(all(feature = "peer", feature = "stats"))]
     #[test]
     fn a_session_counts_what_its_links_sent_and_received() {
         use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_view_keyexpr_t};
@@ -6664,7 +6673,7 @@ mod tests {
     /// with `transport_ws` and `unixpipe` in one with `transport_unixpipe` on a Unix host, and each
     /// is refused otherwise. Turned red by a door that reads another engine's schemes, or a list spelled apart
     /// from the links the build gives the engine.
-    #[cfg(feature = "config-verdict")]
+    #[cfg(all(feature = "peer", feature = "config-verdict"))]
     #[test]
     fn the_scheme_door_lists_what_the_sessions_links_open() {
         use crate::abi::z_moved_session_t;
@@ -6757,6 +6766,7 @@ mod tests {
     /// once it goes; a publisher to the peers alone reads it off the write filter it asks them by,
     /// one to both off the engine's answer by key. Turned red by a matching asked of this engine
     /// by key that it does not answer, or a filter's answer that does not follow the peers.
+    #[cfg(feature = "peer")]
     #[test]
     fn a_publishers_and_a_queriers_matching_follows_the_peers_declarations() {
         use crate::abi::{
@@ -6957,7 +6967,7 @@ mod tests {
     /// the session alone counts a peer's declaration, or one that leaves out a subscriber of its
     /// own that hears the peers alone, which matches a publisher to both and not one to the peers
     /// alone, as zenoh's status reads them (same file, `Locality::Any => {`).
-    #[cfg(feature = "local-subscriber")]
+    #[cfg(all(feature = "peer", feature = "local-subscriber"))]
     #[test]
     fn an_entity_to_its_own_session_alone_is_matched_by_that_sessions_own_declarations() {
         use crate::abi::{
@@ -7273,6 +7283,7 @@ mod tests {
     /// else one for each source), and either asks each period. Turned red by a job the engine does
     /// not run, or a subscriber whose declaration starts none.
     #[cfg(all(
+        feature = "peer",
         feature = "advanced",
         feature = "queryable",
         not(feature = "zenoh-c-no-unstable-api")
@@ -7531,7 +7542,11 @@ mod tests {
     /// publishers is told the publisher's token, and the publisher's identity is its session's.
     /// Turned red by a cache that answers nothing on this engine, a sample that is not stamped
     /// and numbered, a matching read off nothing, or a token the publisher did not declare.
-    #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
+    #[cfg(all(
+        feature = "peer",
+        feature = "advanced",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
     #[test]
     fn an_advanced_publishers_cache_answers_a_late_subscriber_and_live_samples_follow() {
         use crate::abi::{
@@ -7743,6 +7758,7 @@ mod tests {
     /// publisher on a node with no clock); the same cache on a session that stamps is declared.
     /// Turned red by a refusal that declares, or a clock read off anything but the session's.
     #[cfg(all(
+        feature = "peer",
         feature = "advanced",
         not(feature = "zenoh-c-no-unstable-api"),
         feature = "timestamping"
@@ -7837,7 +7853,7 @@ mod tests {
     /// (`Z_EUNAVAILABLE`) and sends nothing; a get addressed to the peer is answered by it and one
     /// addressed to a node no face reaches ends with no reply. Turned red by an engine that drops
     /// a stated set, a retry or a target, or that sends an all-or-none publish it cannot carry.
-    #[cfg(feature = "switch-doors")]
+    #[cfg(all(feature = "peer", feature = "switch-doors"))]
     #[test]
     fn the_switch_doors_statements_are_carried_where_their_policies_are_on() {
         use crate::abi::{
@@ -8005,7 +8021,12 @@ mod tests {
     /// policy, which is on. The CONTROL is the same session and get with the policy off: the get
     /// ends with no reply. Turned red by an engine that asks none of its own queryables, or asks
     /// them under the policy off.
-    #[cfg(all(feature = "query", feature = "queryable", feature = "local-queryable"))]
+    #[cfg(all(
+        feature = "peer",
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable"
+    ))]
     #[test]
     fn a_sessions_own_get_reaches_its_own_queryable_only_under_the_policy() {
         use crate::abi::{
@@ -8149,7 +8170,7 @@ mod tests {
     /// therefore reaches the peer bare. Turned red by an open that drops the document's roles, a put
     /// that leaves its time to no one, a received put handed on bare, or a `z_timestamp_new` that
     /// reads the system time beside the clock.
-    #[cfg(feature = "timestamping")]
+    #[cfg(all(feature = "peer", feature = "timestamping"))]
     #[test]
     fn a_stamping_role_stamps_its_puts_and_its_new_timestamps_off_one_clock() {
         use crate::abi::{
@@ -8310,6 +8331,7 @@ mod tests {
     /// declared. Turned red by a cache declared over a session that stamps nothing, or the
     /// engine's clock read as stamping whatever the config says.
     #[cfg(all(
+        feature = "peer",
         feature = "query",
         feature = "queryable",
         not(feature = "zenoh-c-no-unstable-api")
@@ -8387,6 +8409,7 @@ mod tests {
     /// session's puts (a session-local subscriber the engine does not deliver to), a reply that
     /// loses its stamp or order, or a get the subscriber does not merge.
     #[cfg(all(
+        feature = "peer",
         feature = "query",
         feature = "queryable",
         feature = "local-subscriber",
@@ -8578,6 +8601,7 @@ mod tests {
     /// Turned red by an advanced publisher that sends a chunk as its bytes on this engine
     /// (`CPlane::publish_shm` reaching no descriptor).
     #[cfg(all(
+        feature = "peer",
         feature = "advanced",
         feature = "zenoh-c-shared-memory",
         not(feature = "zenoh-c-no-unstable-api")
@@ -8745,6 +8769,7 @@ mod tests {
     /// payload as its bytes on this engine (`crate::shm::promoted_put` reaching no provider), or
     /// a peer opened over a storage whose session reads none of it.
     #[cfg(all(
+        feature = "peer",
         feature = "zenoh-c-shared-memory",
         not(feature = "zenoh-c-no-unstable-api")
     ))]
@@ -8878,7 +8903,7 @@ mod tests {
 
     /// The open of a peer that listens on `tls/127.0.0.1:port` and presents the certificate in
     /// `cert` with its key in `key`, and the code it answered.
-    #[cfg(feature = "transport_tls")]
+    #[cfg(all(feature = "peer", feature = "transport_tls"))]
     unsafe fn tls_listener(
         port: u16,
         cert: &tempfile::NamedTempFile,
@@ -8918,7 +8943,7 @@ mod tests {
     /// session. Turned red by links built without `with_tls` (the `tls/` endpoint is a scheme
     /// the stack does not carry and neither open answers `Z_OK`), by a plan that does not read the
     /// material for this engine (`CARRIES.tls`), or by a channel that drops what it carries.
-    #[cfg(feature = "transport_tls")]
+    #[cfg(all(feature = "peer", feature = "transport_tls"))]
     #[test]
     fn a_client_that_trusts_the_peers_certificate_reaches_it_over_tls() {
         use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t};
@@ -8973,7 +8998,7 @@ mod tests {
     /// certificate opens at the same port, so the refusal is the chain's and not the listener's
     /// absence. Turned red by a dial that does not verify the chain against the roots it was
     /// given, or that falls back to the public roots or to no channel.
-    #[cfg(feature = "transport_tls")]
+    #[cfg(all(feature = "peer", feature = "transport_tls"))]
     #[test]
     fn a_client_that_trusts_another_certificate_does_not_open() {
         use crate::abi::z_moved_session_t;
@@ -9006,7 +9031,7 @@ mod tests {
     /// the open by the material's key, a setting the open cannot honour, before anything is bound.
     /// Turned red by an open that drops the channel it could not make and listens without it, or
     /// that answers the refusal as a network failure.
-    #[cfg(feature = "transport_tls")]
+    #[cfg(all(feature = "peer", feature = "transport_tls"))]
     #[test]
     fn tls_material_that_makes_no_channel_refuses_the_open() {
         let (cert, _) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
@@ -9039,7 +9064,10 @@ mod tests {
     /// honour, as the tokio engine's build without the links refuses them, and nothing is bound.
     /// Turned red by a build that reads the material without either feature, or one that opens with
     /// none of the links it was told to listen on.
-    #[cfg(not(any(feature = "transport_tls", feature = "transport_quic")))]
+    #[cfg(all(
+        feature = "peer",
+        not(any(feature = "transport_tls", feature = "transport_quic"))
+    ))]
     #[test]
     fn a_build_without_tls_refuses_the_tls_material_by_its_keys() {
         let (cert, key) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
@@ -9076,7 +9104,7 @@ mod tests {
 
     /// The open of a peer that listens on `endpoint` and presents the certificate in `cert` with
     /// its key in `key`, and the code it answered.
-    #[cfg(feature = "transport_quic")]
+    #[cfg(all(feature = "peer", feature = "transport_quic"))]
     unsafe fn quic_listener(
         endpoint: &str,
         cert: &tempfile::NamedTempFile,
@@ -9115,7 +9143,7 @@ mod tests {
     /// trusts its certificate and dials it there: a put of the client's reaches the peer's
     /// subscriber whole, and one of the peer's the client's, each on a key of its own so neither
     /// session hears its own.
-    #[cfg(feature = "transport_quic")]
+    #[cfg(all(feature = "peer", feature = "transport_quic"))]
     fn puts_cross_a_quic_link(metadata: &str) {
         use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t};
         use crate::abi::{z_owned_subscriber_t, z_view_keyexpr_t};
@@ -9176,7 +9204,7 @@ mod tests {
     /// by links built without `with_quic` (the `quic/` endpoint is a scheme the stack does not
     /// carry and neither open answers `Z_OK`), by a plan that reads no material for this engine
     /// (`CARRIES.tls`), or by QUIC TLS made of other material than the config's.
-    #[cfg(feature = "transport_quic")]
+    #[cfg(all(feature = "peer", feature = "transport_quic"))]
     #[test]
     fn a_client_that_trusts_the_peers_certificate_reaches_it_over_quic() {
         puts_cross_a_quic_link("");
@@ -9186,7 +9214,7 @@ mod tests {
     /// on a datagram of its own and a put crosses each way whole. Turned red by a build that reads
     /// `rel=0` as a link it does not carry (`wz-capi-coop`'s `quic-datagram` not forwarded), or
     /// by a datagram link that drops what it carries.
-    #[cfg(feature = "transport_quic_datagram")]
+    #[cfg(all(feature = "peer", feature = "transport_quic_datagram"))]
     #[test]
     fn a_client_reaches_its_peer_over_a_link_of_quic_datagrams() {
         puts_cross_a_quic_link("?rel=0");
@@ -9200,7 +9228,7 @@ mod tests {
     /// the client's open that its listener's drive took off their shared socket, and the dial waits
     /// for that acknowledgement, or fails at the open's deadline when the acknowledgement too is
     /// taken off the socket by the listener.
-    #[cfg(feature = "transport_quic")]
+    #[cfg(all(feature = "peer", feature = "transport_quic"))]
     #[test]
     fn quic_dials_on_the_loopback_open_without_waiting_for_a_late_datagram() {
         use crate::abi::z_moved_session_t;
@@ -9237,7 +9265,7 @@ mod tests {
     /// nothing, and the open answers zenoh-c's code for a session that could not be established.
     /// The CONTROL: a client that trusts the peer's own certificate opens at the same endpoint.
     /// Turned red by a QUIC dial that does not verify the chain against the roots it was given.
-    #[cfg(feature = "transport_quic")]
+    #[cfg(all(feature = "peer", feature = "transport_quic"))]
     #[test]
     fn a_quic_client_that_trusts_another_certificate_does_not_open() {
         use crate::abi::z_moved_session_t;
@@ -9271,7 +9299,7 @@ mod tests {
     /// refuses the open by the material's key, a setting the open cannot honour, before anything
     /// is bound. Turned red by an open that composes the `quic/` links without the TLS it could
     /// not make, or that answers the refusal as a network failure.
-    #[cfg(feature = "transport_quic")]
+    #[cfg(all(feature = "peer", feature = "transport_quic"))]
     #[test]
     fn quic_material_that_makes_no_tls_refuses_the_open() {
         let (cert, _) = loopback_identity();
@@ -9304,7 +9332,11 @@ mod tests {
     /// feature. The CONTROL: the same material opens a listener on the streamed `quic/` link, so
     /// the refusal is the endpoint's and not the material's. Turned red by a reader that takes
     /// `rel=0` for the streamed link.
-    #[cfg(all(feature = "transport_quic", not(feature = "transport_quic_datagram")))]
+    #[cfg(all(
+        feature = "peer",
+        feature = "transport_quic",
+        not(feature = "transport_quic_datagram")
+    ))]
     #[test]
     fn a_build_without_quic_datagrams_refuses_a_listener_of_them() {
         use wz_session_core::transport_refusal::{DialRefused, EndpointRefusal, Refusal};
@@ -9359,7 +9391,7 @@ mod tests {
     /// (`a_client_that_trusts_the_peers_certificate_reaches_it_over_quic`). Turned red by a build
     /// that reads the scheme without the links, or one that opens with none of the links it was
     /// told to open.
-    #[cfg(not(feature = "transport_quic"))]
+    #[cfg(all(feature = "peer", not(feature = "transport_quic")))]
     #[test]
     fn a_build_without_quic_refuses_a_quic_endpoint() {
         use wz_session_core::transport_refusal::{DialRefused, EndpointRefusal, Refusal};
@@ -9408,10 +9440,13 @@ mod tests {
 
     /// The open of a node in `mode` that states `endpoints` under `role` (`listen` or
     /// `connect`), and the code it answered.
-    #[cfg(any(
-        feature = "transport_ws",
-        all(feature = "transport_unixpipe", target_os = "linux"),
-        all(feature = "transport_serial", target_os = "linux")
+    #[cfg(all(
+        feature = "peer",
+        any(
+            feature = "transport_ws",
+            all(feature = "transport_unixpipe", target_os = "linux"),
+            all(feature = "transport_serial", target_os = "linux")
+        )
     ))]
     unsafe fn open_on(mode: &str, role: &str, endpoint: &str) -> (ZResult, z_owned_session_t) {
         // SAFETY: the caller's.
@@ -9428,7 +9463,7 @@ mod tests {
     /// TCP. Turned red by links built without the WebSocket stack (the `ws/` endpoint is a scheme
     /// the stack does not carry and neither open answers `Z_OK`), or by framing that drops or
     /// alters what it carries.
-    #[cfg(feature = "transport_ws")]
+    #[cfg(all(feature = "peer", feature = "transport_ws"))]
     #[test]
     fn a_client_reaches_a_peer_over_ws() {
         use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t};
@@ -9482,7 +9517,7 @@ mod tests {
     /// line, and one listening on a path that is no terminal is refused. Turned red by links built
     /// without the host's serial lines (the endpoint is a scheme the stack does not carry and the
     /// listen fails), or by a line opened on what is no tty.
-    #[cfg(all(feature = "transport_serial", target_os = "linux"))]
+    #[cfg(all(feature = "peer", feature = "transport_serial", target_os = "linux"))]
     #[test]
     fn a_serial_listener_opens_on_a_tty_and_refuses_what_is_none() {
         use crate::abi::z_moved_session_t;
@@ -9532,7 +9567,7 @@ mod tests {
     /// its own, and its put arrives whole at the peer's subscriber. Turned red by links built
     /// without the host's FIFOs (the endpoint is a scheme the stack does not carry and the listen
     /// fails), or by FIFOs that drop or alter what they carry.
-    #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
+    #[cfg(all(feature = "peer", feature = "transport_unixpipe", target_os = "linux"))]
     #[test]
     fn a_client_reaches_a_peer_over_unixpipe() {
         use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t};
@@ -9583,7 +9618,7 @@ mod tests {
     /// stated `file_mask=511` (upstream's `0o777`) is the mode it is made with, both less the
     /// process's umask as every `mkfifo` is. Turned red by a default wider than the owner's, or a
     /// stated mode that does not reach `mkfifo`.
-    #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
+    #[cfg(all(feature = "peer", feature = "transport_unixpipe", target_os = "linux"))]
     #[test]
     fn a_unixpipe_listeners_fifo_is_owner_only_unless_its_locator_states_a_mode() {
         use crate::abi::z_moved_session_t;
@@ -9620,7 +9655,7 @@ mod tests {
     /// WebSocket upgrade, which a session's first message is not. Beside it, the CONTROL: a `ws/`
     /// client at the same port opens, so the refusal is the upgrade's and not the listener's
     /// absence. Turned red by a listener that reads a session over the bare stream.
-    #[cfg(feature = "transport_ws")]
+    #[cfg(all(feature = "peer", feature = "transport_ws"))]
     #[test]
     fn a_plain_tcp_client_does_not_open_with_a_ws_listener() {
         use crate::abi::z_moved_session_t;

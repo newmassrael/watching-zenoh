@@ -774,11 +774,11 @@ mod tests {
     }
 
     /// How many times [`count_drop`] ran.
-    #[cfg(any(feature = "engine-tokio", feature = "peer"))]
+    #[cfg(feature = "peer")]
     static DROPS: AtomicUsize = AtomicUsize::new(0);
 
     /// A C closure's drop that counts its runs.
-    #[cfg(any(feature = "engine-tokio", feature = "peer"))]
+    #[cfg(feature = "peer")]
     unsafe extern "C" fn count_drop(_context: *mut c_void) {
         DROPS.fetch_add(1, Ordering::SeqCst);
     }
@@ -788,8 +788,8 @@ mod tests {
     /// as zenoh-c's undeclare waits for its callbacks. CONTROL: the drop has not run while the
     /// subscriber stands. Red on a holder that retracts by anything but the engine's row, or an
     /// undeclare that returns before the closure is let go of.
-    // The test opens a peer that listens, which the cooperative engine's build does with `peer`.
-    #[cfg(any(feature = "engine-tokio", feature = "peer"))]
+    // The test opens a peer that listens, which a build does with `peer`.
+    #[cfg(feature = "peer")]
     #[test]
     fn an_undeclared_subscriber_has_let_its_closure_go_through_the_engine() {
         use std::ffi::CString;

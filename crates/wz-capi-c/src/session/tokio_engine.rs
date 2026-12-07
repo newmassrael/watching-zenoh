@@ -15,11 +15,12 @@ use wz_capi_core::drive::{FaceDrive, OpenError, SessionState};
 use wz_capi_core::drive::{NodeRole, RouterState};
 use wz_capi_core::faces::{no_shm_clients, OpenShmClients};
 use wz_capi_core::open_plan::{AbiChoices, IntoArguments, TokioEngine};
+use wz_open_plan::open_plan::{EngineBuild, EngineCarries};
 use wz_runtime_tokio::session::LocalDeliveryDrain;
 use wz_runtime_tokio::session_glue::TxQueueConf;
 use wz_session_core::policy::SessionPolicy;
 
-use super::{plan_of, refusal_code, session_handle, take_config};
+use super::{library_carries, plan_of, refusal_code, session_handle, take_config};
 use crate::abi::{z_loaned_session_t, z_moved_config_t, z_owned_session_t, Handle};
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 
@@ -382,9 +383,13 @@ fn abi_choices(
     }
 }
 
-/// This engine, as a plan is read for it.
-#[cfg(feature = "config-verdict")]
-pub(super) type Build = TokioEngine;
+/// This library over this engine, as a plan is read for it: the engine's carriage, with the roles
+/// the library's own features state.
+pub(super) enum Build {}
+
+impl EngineBuild for Build {
+    const CARRIES: EngineCarries = library_carries(TokioEngine::CARRIES);
+}
 
 /// The link schemes a session of this build opens a link of: those the runtime was compiled with.
 #[cfg(feature = "config-verdict")]
@@ -429,7 +434,7 @@ pub(crate) unsafe fn open_session(
         Err(code) => return code,
     };
     // Everything the document decides, and every refusal, before anything is bound or dialled.
-    let plan = plan_of::<TokioEngine>(&cfg);
+    let plan = plan_of(&cfg);
     // The time base the config names, which the session holds from here on.
     #[cfg(feature = "time-base")]
     let time_base = cfg.time_base.clone();
