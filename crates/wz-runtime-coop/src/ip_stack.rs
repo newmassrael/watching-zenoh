@@ -907,7 +907,16 @@ where
     /// datagram link, a link of a `udp/` port's peer, a plain stream's or a secure channel's. The
     /// kind its composer holds is a variant of the type too, though none of its links is made in a
     /// cell a session lent (`crate::session_drive::HoldsLink`).
+    #[cfg(not(all(feature = "udp-listen", not(feature = "session-slot"))))]
     const LINK_CELL_BYTES: usize = CellRc::<IpLink<N, P, X>>::cell_bytes();
+
+    /// As above, and a `udp/` port too, which takes a cell of the links' table as a link does
+    /// (`Self::open_listener_for`).
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    const LINK_CELL_BYTES: usize = crate::link_cells::larger_cell(
+        CellRc::<IpLink<N, P, X>>::cell_bytes(),
+        CellRc::<UdpPort<U, N::Shared, N::Ports>, N::Shared>::cell_bytes_of(),
+    );
 
     /// Every link these links open from now on, dialled or taken off a port that is listened on
     /// after this, is placed through `cells`.
@@ -1039,14 +1048,22 @@ where
             LinkProto::Udp if U::CARRIED => {
                 // A port's memory is what its session gave the links' ports: links given none have
                 // no port, and a port its book has no memory for (a lent table with no slot free
-                // to read into, a heap with no room for its read buffer) is not opened, nor one
-                // whose cell the heap refuses, as a stack with no port left opens none. Asked
-                // before the socket is bound, so a refused port binds nothing.
+                // to read into, a heap with no room for its read buffer) is not opened. Its cell
+                // is one of the links' (`LinkPlace::cells`), whose table the session sized for its
+                // ports as well, so a port listened on again after the open takes nothing of the
+                // heap; one with no cell free is not opened, as a stack with no port left opens
+                // none. Both are asked before the socket is bound, so a refused port binds nothing.
                 let book = self.ports.as_ref().ok_or(LinkOpenError::Exhausted)?;
+                let cell = CellRc::<UdpPort<U, N::Shared, N::Ports>, N::Shared>::claim_of(
+                    &self.shape.place.cells,
+                )
+                .ok_or(LinkOpenError::Exhausted)?;
                 let socket = U::bind(&self.net, ip.at).map_err(bind_refused::<U>)?;
                 let port = UdpPort::in_book(socket, book).ok_or(LinkOpenError::Exhausted)?;
                 return Ok(LinkPort::Datagram(DatagramPort {
-                    port: CellRc::try_on_heap(port).ok_or(LinkOpenError::Exhausted)?,
+                    port: cell
+                        .made(|place| place.write(port))
+                        .ok_or(LinkOpenError::Exhausted)?,
                     shape: self.shape,
                     added: core::marker::PhantomData,
                 }));
