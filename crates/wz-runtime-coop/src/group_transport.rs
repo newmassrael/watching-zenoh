@@ -1126,7 +1126,11 @@ impl GroupJoiner for NoGroups {
 ///
 /// Each place is a cell of its own (`Cell::as_slice_of_cells`): a lookup copies a place out, and
 /// a keep writes one free place whole, so no borrow is held and none can be refused.
-#[cfg(feature = "alloc")]
+///
+/// It holds the session core's group endpoints and answers in its refusals, for a joiner over the
+/// session's links: it is built where those links are (`session-unicast`, which brings the
+/// session core), not wherever the allocator is.
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
 #[derive(Debug)]
 pub struct JoinedPorts<const N: usize>(core::cell::Cell<[JoinedPort; N]>);
 
@@ -1134,7 +1138,7 @@ pub struct JoinedPorts<const N: usize>(core::cell::Cell<[JoinedPort; N]>);
 /// ([`UdpGroup::endpoint`](wz_session_core::group_locator::UdpGroup::endpoint)), and the port it
 /// was joined on, which differs from the one the endpoint names only for port 0. A place of no
 /// text is free: an endpoint is never empty.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
 #[derive(Debug, Clone, Copy)]
 struct JoinedPort {
     endpoint: [u8; wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN],
@@ -1142,10 +1146,10 @@ struct JoinedPort {
     port: u16,
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
 const _: () = assert!(wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN <= u16::MAX as usize);
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
 impl JoinedPort {
     const FREE: Self = Self {
         endpoint: [0; wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN],
@@ -1161,14 +1165,14 @@ impl JoinedPort {
     }
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
 impl<const N: usize> Default for JoinedPorts<N> {
     fn default() -> Self {
         Self(core::cell::Cell::new([JoinedPort::FREE; N]))
     }
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
 impl<const N: usize> JoinedPorts<N> {
     /// The port `group` was joined on, where a join of it was kept; `None` for its first join.
     /// [`LinkOpenError::GroupPortShared`](wz_session_core::transport_refusal::LinkOpenError::GroupPortShared)
@@ -1240,7 +1244,7 @@ impl<const N: usize> JoinedPorts<N> {
 // unrolls. The lookup stays in the opener of a group that asks it, which knows what it asks.
 
 /// [`JoinedPorts::keep`] over `places`.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", feature = "session-unicast"))]
 #[inline(never)]
 fn keep_in(
     places: &core::cell::Cell<[JoinedPort]>,
@@ -1276,7 +1280,7 @@ mod tests {
     /// A group kept on another interface is found by its address and its port alone: the same
     /// interface, another group, another port and port 0 are not. Turned red by a lookup that
     /// compares endpoints, or reads the interface of a free place.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     #[test]
     fn a_group_kept_on_another_interface_is_found_by_its_address_and_port() {
         use wz_session_core::group_locator::{parse_group_locator, UdpGroup};
@@ -1313,7 +1317,7 @@ mod tests {
     /// of its own are on no other group's port, and the port a port-0 group was given is that
     /// group's. Turned red by a refusal that counts port 0, compares the address, refuses a join
     /// of the same endpoint again, keys a group by less than its endpoint, or ignores `apart`.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     #[test]
     fn a_group_on_a_port_another_joined_group_is_on_is_refused_unless_told_apart() {
         use wz_session_core::group_locator::{parse_group_locator, UdpGroup};
@@ -1365,7 +1369,7 @@ mod tests {
     /// join of another, on a port of its own, is refused as exhausted, as is any join once the
     /// table is full. Turned red by a table that grows past its bound, or by a full table that
     /// refuses the group it holds.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     #[test]
     fn a_full_table_of_joined_ports_refuses_a_first_join_and_keeps_its_group() {
         use wz_session_core::group_locator::{parse_group_locator, UdpGroup};
@@ -1404,7 +1408,7 @@ mod tests {
     /// the table leave each kept port in place, and a keep writes the one free place it finds.
     /// Turned red by a lookup or a look that moves a place out and does not put it back, or a keep
     /// that writes over a place it did not find free.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     #[test]
     fn every_answer_of_the_joined_ports_leaves_them_kept() {
         use wz_session_core::group_locator::{parse_group_locator, UdpGroup};
