@@ -650,6 +650,11 @@ pub(super) struct RowCells {
     /// the session's epoch (`GroupPlace::step`), and so holds no absolute time.
     #[cfg(feature = "resource-snapshot")]
     meter: wz_session_core::interval_meter::BuildIntervalMeter,
+    /// The group as the session's traffic policy judges it, where the session governs its groups
+    /// (`govern-multicast`): written once by the join once its transport is placed
+    /// (`Core::join_group`), and empty otherwise.
+    #[cfg(feature = "access-acl-multicast")]
+    governed: core::cell::OnceCell<super::ingress::GroupPeer>,
 }
 
 impl RowCells {
@@ -669,6 +674,8 @@ impl RowCells {
             answer_owed: AtomicBool::new(false),
             #[cfg(feature = "resource-snapshot")]
             meter: wz_session_core::interval_meter::BuildIntervalMeter::new(),
+            #[cfg(feature = "access-acl-multicast")]
+            governed: core::cell::OnceCell::new(),
         }
     }
 
@@ -1507,6 +1514,16 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
             )
         }
         .ok_or(OpenError::HeapRefused)?;
+        // The group as the session's rules judge this join, where the session governs its groups:
+        // its subject is read off the transport the row now holds, once for the join.
+        #[cfg(feature = "access-acl-multicast")]
+        if self.engine.policy.govern_multicast() {
+            let _ = slot
+                .row()
+                .cells()
+                .governed
+                .set(super::ingress::GroupPeer::of(&link, plan.locator()));
+        }
         #[cfg(feature = "transport-stats")]
         let stats = tx.part(Stage::<L, C>::stats);
         // A read that hands each record out as it is read needs no room for it: no input gate.
@@ -3175,6 +3192,20 @@ impl<
         self.reads.cells().note_members(event);
     }
 
+    /// Whether the session's rules judge the group's records: where it governs its groups
+    /// (`govern-multicast`), as the current join was made.
+    #[cfg(feature = "interceptors")]
+    pub(super) fn governed(&self) -> bool {
+        #[cfg(feature = "access-acl-multicast")]
+        {
+            self.reads.cells().governed.get().is_some()
+        }
+        #[cfg(not(feature = "access-acl-multicast"))]
+        {
+            false
+        }
+    }
+
     /// Whether the group answers its members' Interests (`GroupDeclarations::answers_interests`):
     /// one it does not answer is read no further, its row's place not taken.
     pub(super) fn answers_interests(&self) -> bool {
@@ -3848,6 +3879,13 @@ impl<
         Abi: EngineCallbacks,
     > RowReplies<K, C, G, Abi>
 {
+    /// The group as the session's rules judge the current join, `None` where the session does not
+    /// govern its groups.
+    #[cfg(feature = "access-acl-multicast")]
+    pub(super) fn governed(&self) -> Option<&super::ingress::GroupPeer> {
+        self.slot.row().cells().governed.get()
+    }
+
     /// Send `message`, an owned reply framed for the call, through a try of the row's send place,
     /// or drop it and count it where another holder has the place.
     fn admit(&self, message: &OutboundMessage<'_>) {
