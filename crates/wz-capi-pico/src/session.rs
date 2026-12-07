@@ -4696,6 +4696,7 @@ unsafe fn open_on_coop(
                 // (`vendor/zenoh-pico/src/net/session.c` @
                 // `return _z_fut_fn_result_wake_up_after(1000);`).
                 redial_ms: Some(1000),
+                dial_for: None,
                 // A read waits on the link as long as pico's socket receive times out, its
                 // `Z_CONFIG_SOCKET_TIMEOUT` as the open's snapshot holds it.
                 idle_wait_ms,

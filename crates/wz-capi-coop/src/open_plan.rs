@@ -299,6 +299,9 @@ impl PlannedOpen {
             // each round after it grown by the connect schedule's rule, which zenoh's runtime
             // re-dials a lost peer by.
             redial_ms: connect.redial.map(|schedule| schedule.period_init_ms),
+            // Every endpoint the plan states may answer as any node; a lookup that opens to the
+            // node it found states it (`crate::scout::lookup`).
+            dial_for: None,
             idle_wait_ms: choices.idle_wait_ms,
             listen: engine_texts(plan.listen),
             accept_pending,

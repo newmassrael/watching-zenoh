@@ -1756,6 +1756,7 @@ fn client_config() -> CoopConfig {
         timeouts: SessionTimeouts::spec_defaults(),
         open_timeout_ms: 5_000,
         redial_ms: None,
+        dial_for: None,
         idle_wait_ms: 100,
         listen: Vec::new(),
         accept_pending: crate::arena::admitted_handshakes(
@@ -6005,7 +6006,6 @@ mod face_routers;
 // without the Router, and a session whose reassembly-router policy is off in a build with it.
 #[cfg(feature = "listen")]
 mod face_rejoin;
-// A face dialled for the node it names comes up to that node alone.
 #[cfg(all(
     feature = "listen",
     feature = "query",
@@ -6015,7 +6015,6 @@ mod face_rejoin;
 mod face_table;
 #[cfg(feature = "connectivity")]
 mod faces;
-#[cfg(feature = "listen")]
 mod node_dial;
 // What a listening peer allocates while the faces of the nodes that dial it come and go.
 #[cfg(feature = "listen")]

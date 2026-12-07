@@ -661,6 +661,13 @@ pub struct CoopConfig<E = Vec<String>> {
     /// them failed, in milliseconds; the first round is dialled as soon as the loss is seen.
     /// `None` for a session that ends with its link.
     pub redial_ms: Option<u64>,
+    /// The node every endpoint the session dials is dialled for, in its sixteen-byte zid: a link
+    /// to them whose InitAck carries another zid closes before its Open, as upstream opens a
+    /// link to a node it found (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `match manager.open_transport_unicast_with_zid(endpoint, zid).await {`). A client that
+    /// opens to the node its scouting found states it (`crate::scout::lookup`); `None` for a
+    /// session whose endpoints may answer as any node.
+    pub dial_for: Option<[u8; 16]>,
     /// The longest a read waits for its link to have something to read before it steps the
     /// session, in milliseconds; a read returns as soon as something is there. The wait is made
     /// with nothing of the session held, on a link whose network stack lets its owner wait
@@ -873,6 +880,21 @@ impl<E> CoopConfig<E> {
     }
 }
 
+/// The node a link dialled to `endpoint` is made for, whose zid its InitAck must carry: each of
+/// the session's own endpoints where it dials them for one (`dial_for`, [`CoopConfig::dial_for`]),
+/// and an endpoint named apart for a node (`listen`); `None` for one named apart for no node, a
+/// link taken on a port and one with no endpoint.
+pub(crate) fn dialled_for(
+    endpoint: Option<&DialEndpoint>,
+    dial_for: Option<[u8; 16]>,
+) -> Option<[u8; 16]> {
+    match endpoint? {
+        DialEndpoint::Listed(_) => dial_for,
+        #[cfg(feature = "listen")]
+        named_or_port => named_or_port.node(),
+    }
+}
+
 impl CoopConfig {
     /// The config in a source's form, its lists counted, and the lists, the host's texts.
     pub(crate) fn counted(self) -> (CoopConfig<Counted>, Vec<String>, Vec<String>) {
@@ -892,6 +914,7 @@ impl CoopConfig {
             timeouts,
             open_timeout_ms,
             redial_ms,
+            dial_for,
             idle_wait_ms,
             listen,
             accept_pending,
@@ -934,6 +957,7 @@ impl CoopConfig {
             timeouts,
             open_timeout_ms,
             redial_ms,
+            dial_for,
             idle_wait_ms,
             listen: Counted::of(listen.iter().map(String::as_str)),
             accept_pending,

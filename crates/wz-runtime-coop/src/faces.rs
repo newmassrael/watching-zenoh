@@ -2071,7 +2071,6 @@ pub enum DialEndpoint {
 }
 
 /// The zid of the node a dial is made for, in its sixteen-byte form.
-#[cfg(feature = "listen")]
 pub type NodeZid = [u8; wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES];
 
 impl DialEndpoint {

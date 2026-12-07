@@ -73,6 +73,7 @@ fn config() -> CoopConfig {
         timeouts: SessionTimeouts::spec_defaults(),
         open_timeout_ms: 100,
         redial_ms: None,
+        dial_for: None,
         idle_wait_ms: 10,
         listen: Vec::new(),
         accept_pending: admitted_handshakes(&limits).expect("the build admits its own value"),
