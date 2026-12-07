@@ -1093,6 +1093,19 @@ impl StreamFraming {
         }
     }
 
+    /// The bytes a batch of `batch` bytes takes behind the headroom where it is sealed
+    /// ([`Self::seal`]): the batch itself, which a head in front of it leaves where it lies, and
+    /// for a serial line the frame its stuffing writes over the batch, which grows with it.
+    fn sealed_room(&self, batch: usize) -> usize {
+        match self {
+            Self::LengthPrefix => batch,
+            #[cfg(feature = "ws")]
+            Self::Ws(_) => batch,
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => crate::serial_link::SerialFraming::frame_room(batch),
+        }
+    }
+
     /// The room a send asks the session to leave in front of a batch.
     fn headroom(&self) -> usize {
         match self {
@@ -2268,6 +2281,17 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.framing.rest(part)
     }
 
+    /// [`StreamFraming::sealed_room`], at the lean transport's, which seals a batch where it
+    /// lies, once the link frames as it does.
+    #[inline(always)]
+    fn sealed_room(&self, batch: usize) -> usize {
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lean() {
+            return batch;
+        }
+        self.framing.sealed_room(batch)
+    }
+
     /// [`StreamFraming::seal`], at the lean transport's length once the link frames as it does.
     #[inline(always)]
     fn seal(&self, slot: &mut [u8], start: usize, end: usize) -> Option<(usize, usize)> {
@@ -2487,11 +2511,13 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     // record, written from the ring, and no buffer is allocated for either. A link whose ring has
     // no room writes what it has published first, as far as the stream takes it without waiting,
     // and lends the room that frees; one the stream frees none for is refused, before the session
-    // numbers or writes anything of the frame.
+    // numbers or writes anything of the frame. The room reserved is what the batch is sealed in,
+    // so a framing whose unit grows over the batch (a serial line's) has it to grow into.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn tx_lend(&self, want: usize, _priority: Priority) -> Option<TxLent> {
         let tx = self.tx.hold();
         let headroom = self.headroom();
+        let want = self.sealed_room(want);
         if let Some(lent) = tx.region().lend(want, headroom) {
             return Some(lent);
         }
@@ -4390,6 +4416,35 @@ mod tests {
     #[test]
     fn a_serial_link_over_a_pool_reads_only_the_rest_of_the_frame_it_holds_part_of() {
         reads_only_the_rest_of_the_unit_it_holds_part_of(serial, &serial());
+    }
+
+    /// A serial link writes on its line the frame of a batch handed over as bytes, as the session
+    /// hands over its handshake's messages: the frame its stuffing writes over the reservation is
+    /// longer than the batch, and the room lent for the batch holds it whole. The CONTROL is a link
+    /// of zenoh's own framing, whose unit is the batch behind its length. Turned red by a lend that
+    /// reserves the batch's bytes alone (`StreamFlow::tx_lend`), where the frame does not fit and
+    /// the batch is dropped as oversize.
+    #[cfg(all(feature = "session-unicast-accept", feature = "serial"))]
+    #[test]
+    fn a_serial_link_writes_the_frame_of_a_batch_handed_over_as_bytes() {
+        let control = link();
+        assert_eq!(
+            control.send_blocking(b"first", Reliability::Reliable),
+            LinkSendOutcome::Sent,
+            "CONTROL"
+        );
+        assert_eq!(control.pipe().writes.borrow().concat(), batch(b"first"));
+        let link: Link =
+            StreamFlow::framed(Pipe::<false>::default(), buffer(), 0, slots(), serial());
+        assert_eq!(
+            link.send_blocking(b"first", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            sealed(&serial(), b"first"),
+            "the batch's whole frame"
+        );
     }
 
     /// What a serial frame's part lacks: through the byte after the COBS block it holds part of,
