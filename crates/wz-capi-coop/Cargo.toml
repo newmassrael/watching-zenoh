@@ -214,6 +214,12 @@ threads = []
 # as upstream zenoh's transmit task sends them apart from the task that calls the callbacks. Off,
 # which is zenoh-pico's one executor, the read sends them and the type the config holds has no value.
 lease-beside-read = ["threads"]
+# `driven-reader`: the session's read made turn by turn by a driver of the program's executor
+# (`CoopEngine::arm_driven_reader`, `wz_capi_port::DrivenSession`): each turn steps the session
+# with no wait and hands the driver the handles the read would wait on next, so the program's async
+# runtime waits on them with its own readiness and no thread of the library's reads. Off, a read
+# task is the library's thread or one the program makes.
+driven-reader = ["threads"]
 # `concurrent-reads`: reads of one session from several threads at once (a program's read beside the
 # read task, or several program threads), which lead and follow each other on the reader's seat
 # (`src/engine/leader_seat.rs`): the read in the seat waits on every face no other read steps,
