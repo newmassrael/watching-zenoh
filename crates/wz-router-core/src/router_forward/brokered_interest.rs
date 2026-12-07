@@ -148,8 +148,8 @@ fn interest_kinds_of(body: &InterestBodyOwned) -> Option<InterestKinds> {
 /// that asked for KEYEXPRS names its resource by an id the gateway declared on THAT link
 /// (`zenoh/src/net/routing/dispatcher/resource.rs` @ `pub fn decl_key(`, which declares one
 /// whenever the face's interests asked for keyexprs), and the same id means nothing, or
-/// something else, on the link to the client. So the token is resolved against the gateway
-/// face's alias table and rebuilt as a literal reply under the client's own interest id.
+/// something else, on the link to the client. So the token is resolved in the gateway face's
+/// key spaces ([`RouterFaceState::key_spaces`]) and rebuilt as a literal reply under the client's own interest id.
 ///
 /// Subscriber and queryable answers never reach this: they are ingested rather than relayed.
 ///
@@ -158,7 +158,7 @@ fn interest_kinds_of(body: &InterestBodyOwned) -> Option<InterestKinds> {
 /// came, under the client's id.
 fn relay_answer_for_client(
     declare: &DeclareOwned,
-    upstream_aliases: &hashbrown::HashMap<u64, String>,
+    upstream: MappingSpaces<'_, wz_session_core::bounded::Heap>,
     client_interest_id: u64,
 ) -> Option<DeclareOwned> {
     let rebuilt = match &declare.body {
@@ -166,7 +166,7 @@ fn relay_answer_for_client(
             wz_session_core::declare_build::build_declare_token_reply_with_id(
                 client_interest_id,
                 t.id,
-                &resolve_wireexpr(&t.keyexpr.body, upstream_aliases)?,
+                &resolve_wireexpr_in(&t.keyexpr.body, upstream)?,
             )
         }
         _ => {
@@ -623,7 +623,7 @@ impl<
         // Rebuilt for the client's link, not cloned (see `relay_answer_for_client`). Consumed
         // either way, since an answer addressed to a client is never a topology change.
         let relayed = self.tables.faces.get(&upstream).and_then(|state| {
-            relay_answer_for_client(declare, &state.keyexpr_table, interest.src_interest_id)
+            relay_answer_for_client(declare, state.key_spaces(), interest.src_interest_id)
         });
         if let Some(relayed) = relayed {
             self.send_one_to_face(

@@ -634,6 +634,17 @@ pub const fn limit_defaults_only(stated: Option<&str>) -> bool {
     }
 }
 
+/// The value a session opens at of a parameter with an opening (`[limit.opening]` of
+/// `deploy/wz-config.toml`): `opening`, or `build`, the build's value and the parameter's capacity,
+/// where that is less. A config states another up to `build`.
+pub const fn opening_value(opening: usize, build: usize) -> usize {
+    if opening < build {
+        opening
+    } else {
+        build
+    }
+}
+
 /// The widest of `units` and `plus` more: the floor of a derived limit (`[limit.derived]` of
 /// `deploy/wz-config.toml`) from the build's values of the limits it is derived from, which the
 /// generated domain holds the limit to ([`LimitDomain::at_least`]).
@@ -1863,6 +1874,26 @@ mod tests {
         ));
         assert_eq!(widest_plus(&[], 2), 2);
         assert_eq!(widest_plus(&[usize::MAX], 2), usize::MAX);
+    }
+
+    /// A parameter with an opening opens at it under a larger build value, which is its capacity:
+    /// the domain runs up to the capacity, so a statement raises the session's value to it and no
+    /// further, and a build whose value is under the opening opens at its own. A build that keeps
+    /// its defaults alone keeps the opening. Turned red by an opening that is not the lesser of the
+    /// two, or by a capacity that does not cap the range.
+    #[test]
+    fn an_opening_is_the_lesser_of_it_and_the_capacity_the_domain_runs_to() {
+        assert_eq!(opening_value(2048, 8192), 2048);
+        assert_eq!(opening_value(2048, 2048), 2048);
+        assert_eq!(opening_value(2048, 1024), 1024);
+        let opened = opening_value(2048, 8192);
+        let domain = LimitDomain::of_parameter(1, 65535, Some(8192), opened, false);
+        assert_eq!(domain.integers(), Some((1, 8192)));
+        assert_eq!(domain.check(LimitValue::Integer(8192)), Ok(()));
+        assert!(domain.check(LimitValue::Integer(8193)).is_err());
+        let kept = LimitDomain::of_parameter(1, 65535, Some(8192), opened, true);
+        assert!(kept.is_singleton());
+        assert_eq!(kept.check(LimitValue::Integer(2048)), Ok(()));
     }
 
     #[test]
