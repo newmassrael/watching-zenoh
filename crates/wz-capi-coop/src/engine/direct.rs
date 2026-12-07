@@ -10056,6 +10056,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             namespace: half.config.link_namespace(),
             #[cfg(feature = "interceptors")]
             traffic_policy: half.config.link_traffic_policy(),
+            program_sender: self.program_sender(),
         };
         let placed = half.transport.place_wire(
             &mut calls,
