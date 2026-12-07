@@ -1779,7 +1779,9 @@
 # built under, its queryables and gets (`local-queryable` brings both, and a get of the
 # session's own queryables), its tokens and liveliness, its matching and its faces, a put
 # addressed to one node (`publish-target`), and a node under a namespace (`routing-namespace`).
-# With `pubsub-ts-stack` the router records its routing on the stack of what it routes.
+# With `query` and `queryable` the routing session's gets and queryables go through the router
+# (`tests::router_role::routed_queries::`), and with `pubsub-ts-stack` the router records its
+# routing on the stack of what it routes.
 "wz-capi-coop:tests::router_role:::240be29a" = "wz-capi-coop|hook|tests::router_role::|"
 "wz-capi-coop:tests::router_role:::240be29a connectivity" = ""
 "wz-capi-coop:tests::router_role:::240be29a get-to-peer" = ""
@@ -1788,6 +1790,8 @@
 "wz-capi-coop:tests::router_role:::240be29a local-queryable" = ""
 "wz-capi-coop:tests::router_role:::240be29a publish-target" = ""
 "wz-capi-coop:tests::router_role:::240be29a pubsub-ts-stack" = ""
+"wz-capi-coop:tests::router_role:::240be29a query" = ""
+"wz-capi-coop:tests::router_role:::240be29a queryable" = ""
 "wz-capi-coop:tests::router_role:::240be29a router" = ""
 "wz-capi-coop:tests::router_role:::240be29a routing-namespace" = ""
 
