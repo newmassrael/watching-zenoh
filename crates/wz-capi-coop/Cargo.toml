@@ -1021,6 +1021,19 @@ transmit-hold = []
 # no dependency line: unified into a build that holds the tokio engine it would make that engine's
 # sessions refuse where they fall back, which `wz-runtime-tokio` refuses to build.
 tx-lend-only = ["wz-session-core/tx-lend-only"]
+# The sessions of the C library's final build, as one name: the lend-only send and receive, the
+# limits lent at the open, a session's storage fixed at its open, the key expressions it keeps and
+# the heap's growing tables refused. A SELECTOR as each of these is, named by the final builds
+# (`wz-capi-pico`'s `os-host` and `os-zephyr`) and by the leg that runs this crate's tests in
+# that form, so the form a test reads and the one the library ships cannot drift apart.
+c-library-form = [
+    "tx-lend-only",
+    "wz-session-core/rx-lent-only",
+    "wz-session-core/limits-lent-at-open",
+    "wz-session-core/session-fixed-storage",
+    "wz-session-core/session-keeps-keyexprs",
+    "wz-session-core/heap-tables-refused",
+]
 # The session's routing namespace (`CoopConfig::namespace`, zenoh's `namespace`): each link's
 # actions put what the session originates under it and drop what the peer sends outside it
 # (`wz-session-core`'s `routing-namespace`), and on a node its router's face for the session
