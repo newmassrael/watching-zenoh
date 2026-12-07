@@ -30,7 +30,13 @@
  *   pico_no_heap_after_open listen <port>   a listening session on tcp/127.0.0.1:<port> with a
  *                                           subscriber; its rounds are the puts it is handed
  *   pico_no_heap_after_open dial <port>     a client of that session that puts; its rounds are
- *                                           its puts
+ *                                           its puts. Once it closed, a peer of that session
+ *                                           that puts, outside the count of this role
+ *
+ * The listener counts through both of the dialler's sessions, so its family holds what a client's
+ * face costs it and what a peer's does: a peer's face is one its gossip takes, where the library
+ * is built with one, and a client's is not. The dialler's second session is opened after its
+ * count ended, as an open reserves the session's memory: what that peer allocates is not read.
  *
  * In the single-threaded arm the program steps its session itself; in the multi-threaded arm the
  * library's own read task runs it, started before the count, so an allocation of that task's
@@ -152,9 +158,13 @@ int posix_memalign(void **out, size_t alignment, size_t size) {
 #if Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_SUBSCRIPTION == 1
 
 #define PUT_KEY "wz/no-heap/put"
+/* What the dialler's client puts and what its peer puts: the listener tells the two apart by
+ * their lengths, which it reads with no copy. */
 #define PUT_PAYLOAD "no-heap-after-open"
-/* The puts the dialler makes, and how many of them the listener counts: fewer, as the first puts
- * may leave before the listener's subscriber reached the dialler's write filter. */
+#define PEER_PUT_PAYLOAD "no-heap-after-open-as-a-peer"
+/* The puts each of the dialler's sessions makes, and how many of each the listener counts: fewer,
+ * as the first puts may leave before the listener's subscriber reached the dialler's write
+ * filter. */
 #define PUTS 100
 #define RECEIVED 50
 /* How long a role may run, how long the listener goes on stepping once no put came, and how long
@@ -481,13 +491,15 @@ static void report(const char *family, int rounds) {
 
 /* ---- the listening role ------------------------------------------------------------------- */
 
+/* The puts the listener was handed: the dialler's client's first, its peer's second. */
 static void on_put(z_loaned_sample_t *sample, void *arg) {
-    (void)sample;
-    SHARED_ADD((shared_int *)arg, 1);
+    shared_int *received = (shared_int *)arg;
+    size_t len = z_bytes_len(z_sample_payload(sample));
+    SHARED_ADD(&received[len == sizeof PEER_PUT_PAYLOAD - 1 ? 1 : 0], 1);
 }
 
 static void run_listener(const char *locator) {
-    static shared_int received;
+    static shared_int received[2];
     z_owned_config_t config;
     z_config_default(&config);
     zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_LISTEN_KEY, locator);
@@ -501,28 +513,31 @@ static void run_listener(const char *locator) {
     z_view_keyexpr_t put_ke;
     z_view_keyexpr_from_str(&put_ke, PUT_KEY);
     z_owned_closure_sample_t on_sample;
-    z_closure_sample(&on_sample, on_put, NULL, (void *)&received);
+    z_closure_sample(&on_sample, on_put, NULL, (void *)received);
     z_owned_subscriber_t sub;
     z_result_t declared = z_declare_subscriber(z_session_loan(&s), &sub, z_view_keyexpr_loan(&put_ke),
                                                z_closure_sample_move(&on_sample), NULL);
 
     z_clock_t started = z_clock_now();
     int alive = 1;
-    while (alive && SHARED_GET(&received) < RECEIVED && z_clock_elapsed_ms(&started) < ROLE_BOUND_MS) {
+    while (alive && (SHARED_GET(&received[0]) < RECEIVED || SHARED_GET(&received[1]) < RECEIVED) &&
+           z_clock_elapsed_ms(&started) < ROLE_BOUND_MS) {
         alive = turn(&s, PAUSE_MS);
     }
-    int counted = (int)SHARED_GET(&received);
-    report(FAMILY_LISTEN, counted);
+    int of_client = (int)SHARED_GET(&received[0]);
+    int of_peer = (int)SHARED_GET(&received[1]);
+    report(FAMILY_LISTEN, of_client + of_peer);
     CHECK(declared == Z_OK, "z_declare_subscriber (rc %d)", (int)declared);
     CHECK(alive, "the session ended under the program's loop");
-    CHECK(counted >= RECEIVED, "the subscriber was handed %d put(s) of %d", counted, RECEIVED);
+    CHECK(of_client >= RECEIVED, "the subscriber was handed %d put(s) of a client's %d", of_client, RECEIVED);
+    CHECK(of_peer >= RECEIVED, "the subscriber was handed %d put(s) of a peer's %d", of_peer, RECEIVED);
 
     /* The dialler's last puts and its close come after the count; the session is stepped until
      * nothing has come for a while, so that it closes after the dialler. */
     z_clock_t quiet_since = z_clock_now();
-    long last = SHARED_GET(&received);
+    long last = SHARED_GET(&received[0]) + SHARED_GET(&received[1]);
     while (alive && z_clock_elapsed_ms(&started) < ROLE_BOUND_MS) {
-        long now = SHARED_GET(&received);
+        long now = SHARED_GET(&received[0]) + SHARED_GET(&received[1]);
         if (now != last) {
             last = now;
             quiet_since = z_clock_now();
@@ -538,7 +553,11 @@ static void run_listener(const char *locator) {
 
 /* ---- the dialling role -------------------------------------------------------------------- */
 
-static void run_dialer(const char *locator) {
+/* One session of the dialler, opened in mode to the listener, which puts payload PUTS times:
+ * whether it opened. Its allocations from its open to its last put are counted and reported as
+ * family; a session given no family is not counted, as the one opened after the role's count
+ * ended is not. */
+static int dial_and_put(const char *locator, const char *mode, const char *payload, const char *family) {
     /* The listener is another process, which may not be listening yet: a refused open is tried
      * again. */
     z_owned_session_t s;
@@ -546,15 +565,15 @@ static void run_dialer(const char *locator) {
     for (int attempt = 0; attempt < 100 && opened != Z_OK; attempt++) {
         z_owned_config_t config;
         z_config_default(&config);
-        zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_MODE_KEY, "client");
+        zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_MODE_KEY, mode);
         zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_CONNECT_KEY, locator);
         opened = z_open(&s, z_config_move(&config), NULL);
         if (opened != Z_OK) z_sleep_ms(100);
     }
-    CHECK(opened == Z_OK, "the dialling session did not open to %s (rc %d)", locator, (int)opened);
-    if (opened != Z_OK) return;
+    CHECK(opened == Z_OK, "the dialling %s did not open to %s (rc %d)", mode, locator, (int)opened);
+    if (opened != Z_OK) return 0;
     start_tasks(&s);
-    start_counting();
+    if (family != NULL) start_counting();
 
     z_view_keyexpr_t put_ke;
     z_view_keyexpr_from_str(&put_ke, PUT_KEY);
@@ -563,26 +582,34 @@ static void run_dialer(const char *locator) {
     z_clock_t started = z_clock_now();
     int alive = 1;
     while (alive && puts + refused < PUTS && z_clock_elapsed_ms(&started) < ROLE_BOUND_MS) {
-        z_owned_bytes_t payload;
-        z_bytes_copy_from_str(&payload, PUT_PAYLOAD);
-        if (z_put(z_session_loan(&s), z_view_keyexpr_loan(&put_ke), z_bytes_move(&payload), NULL) == Z_OK) {
+        z_owned_bytes_t bytes;
+        z_bytes_copy_from_str(&bytes, payload);
+        if (z_put(z_session_loan(&s), z_view_keyexpr_loan(&put_ke), z_bytes_move(&bytes), NULL) == Z_OK) {
             puts++;
         } else {
             refused++;
         }
         alive = turn(&s, PUT_GAP_MS);
     }
-    report(FAMILY_DIAL, puts);
-    CHECK(alive, "the session ended under the program's loop");
-    CHECK(refused == 0, "%d put(s) were refused", refused);
-    CHECK(puts == PUTS, "%d put(s) of %d were made", puts, PUTS);
+    if (family != NULL) report(family, puts);
+    CHECK(alive, "the %s's session ended under the program's loop", mode);
+    CHECK(refused == 0, "%d put(s) of the %s were refused", refused, mode);
+    CHECK(puts == PUTS, "%d put(s) of the %s's %d were made", puts, mode, PUTS);
 
     z_clock_t ended = z_clock_now();
     while (alive && z_clock_elapsed_ms(&ended) < DIAL_TAIL_MS) {
         alive = turn(&s, PAUSE_MS);
     }
-    CHECK(z_close(z_session_loan_mut(&s), NULL) == Z_OK, "z_close");
+    CHECK(z_close(z_session_loan_mut(&s), NULL) == Z_OK, "z_close of the %s", mode);
     z_session_drop(z_session_move(&s));
+    return 1;
+}
+
+static void run_dialer(const char *locator) {
+    if (!dial_and_put(locator, "client", PUT_PAYLOAD, FAMILY_DIAL)) return;
+    /* A peer's face on the listener, within the listener's count: this role's own count ended
+     * with its client's puts, and an open after that reserves a session's memory anew. */
+    dial_and_put(locator, "peer", PEER_PUT_PAYLOAD, NULL);
 }
 
 int main(int argc, char **argv) {
