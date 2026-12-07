@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-driver-tokio -- the cooperative engine's form C driver over tokio
+# (docs/design/tokio-engine-exit.md 2.5 and 2.6): a task of the program's tokio runtime steps a
+# session in place of the engine's read task, waiting on each step's handed wait in tokio's
+# reactor. Linux, Android and macOS, whose kernel set (`wz-runtime-posix`) keeps a descriptor's
+# readiness level behind one descriptor tokio registers (`AsyncFd`); elsewhere the crate is empty,
+# and a program runs the engine's own read task (form B).
+
+[package]
+name = "wz-driver-tokio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The cooperative engine's form C driver over tokio: a task of the program's runtime steps a session in place of its read task."
+publish = false
+
+[lib]
+name = "wz_driver_tokio"
+path = "src/lib.rs"
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))'.dependencies]
+# `AsyncFd` (`net`), the sleep to a step's handed time (`time`) and the yield between two steps
+# that hand no time (`rt`), on the program's runtime.
+tokio = { version = "1", default-features = false, features = ["net", "time", "rt"] }
+# The handed wait and the session that hands it (`session_drive`).
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["alloc"] }
+# The host's kernel set the entries are held in.
+wz-runtime-posix = { path = "../wz-runtime-posix" }
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))'.dev-dependencies]
+# The socket pairs a stand-in session hands its driver.
+libc = "0.2"
+
+[lints]
+workspace = true

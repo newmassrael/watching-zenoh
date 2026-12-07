@@ -4167,6 +4167,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-driver-tokio"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tokio",
+ "wz-runtime-coop",
+ "wz-runtime-posix",
+]
+
+[[package]]
 name = "wz-e2e-admin-probe"
 version = "0.1.0"
 dependencies = [
