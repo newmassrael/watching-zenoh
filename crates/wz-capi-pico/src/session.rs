@@ -314,6 +314,39 @@ fn pico_group(
     }
 }
 
+/// `joins`, the group the keys name if any, with `rows` after it, each a join of the session's
+/// `profile` and `declarations` with what its row states over them: the member cap, the batch
+/// its Join advertises and its sockets' loopback, in the slot of its place among the session's
+/// groups (`crate::session_groups::slot_of`). `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no
+/// room for the list.
+#[cfg(feature = "session-groups")]
+pub(crate) fn session_group_joins(
+    mut joins: Vec<wz_capi_port::group::GroupJoin>,
+    rows: Vec<crate::session_groups::SessionGroup>,
+    keyed: bool,
+    profile: wz_capi_port::group::GroupProfile,
+    declarations: wz_capi_port::group::GroupDeclarations,
+) -> Result<Vec<wz_capi_port::group::GroupJoin>, ZResult> {
+    joins
+        .try_reserve(rows.len())
+        .map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+    for (at, row) in rows.into_iter().enumerate() {
+        joins.push(wz_capi_port::group::GroupJoin {
+            endpoint: row.endpoint,
+            profile: wz_capi_port::group::GroupProfile {
+                max_sessions: row.options.members.map(usize::from),
+                batch_size: row.options.batch_bytes.unwrap_or(profile.batch_size),
+                ..profile
+            },
+            is_shm: false,
+            declarations,
+            slot: crate::session_groups::slot_of(keyed, at),
+            loopback: row.options.loopback,
+        });
+    }
+    Ok(joins)
+}
+
 /// What a session tells a group it joins of its own declarations, and what it asks of the group:
 /// its entities, as zenoh-pico's default build declares them over whatever transport it holds
 /// (MEASURED off the group's wire: `decl_subscriber(1, ..)`); and under the session's
@@ -1144,6 +1177,20 @@ fn lacks_owned_address(
         && open.listen.is_none()
 }
 
+/// Whether `cfg`, read as `open`, names no link for the session to open: neither locator, and no
+/// group row (`crate::session_groups`). pico's open then scouts for a node
+/// (`vendor/zenoh-pico/src/net/session.c` @ `ret = _z_locators_by_scout(config, zid, &connect_locators);`).
+pub(crate) fn names_no_link(cfg: &ConfigState, open: &OpenConfig<'_>) -> bool {
+    #[cfg(feature = "session-groups")]
+    let rows = crate::session_groups::states_groups(cfg);
+    #[cfg(not(feature = "session-groups"))]
+    let rows = {
+        let _ = cfg;
+        false
+    };
+    open.connect.is_empty() && open.listen.is_none() && !rows
+}
+
 /// What [`read_open`] reads off a config: what `z_open` acts on once nothing in the config is
 /// refused. The locators are the config's own texts, read where it holds them.
 pub(crate) struct OpenReading<'cfg> {
@@ -1170,6 +1217,10 @@ pub(crate) struct OpenReading<'cfg> {
     /// build's engine (`crate::link_settings::admit_at_open`).
     #[cfg(feature = "link-settings")]
     link_settings: wz_session_core::link_settings::LinkStatements,
+    /// The groups the session joins beyond the one its keys name, in the order of their slots
+    /// (`crate::session_groups::admit_at_open`).
+    #[cfg(feature = "session-groups")]
+    groups: Vec<crate::session_groups::SessionGroup>,
     /// How the session gossips, resolved for its role (`crate::gossip::policy_at_open`); `None`
     /// for one that does not.
     #[cfg(feature = "gossip")]
@@ -1247,6 +1298,10 @@ pub(crate) enum OpenRefused {
     /// (`crate::gossip::policy_at_open`), which zenoh refuses to open.
     #[cfg(feature = "gossip")]
     GossipTarget,
+    /// The groups the config's rows join (`crate::session_groups::admit_at_open`): more than the
+    /// session admits, one joined twice, or an option the session or its stack cannot carry out.
+    #[cfg(feature = "session-groups")]
+    Groups(ZResult),
 }
 
 impl OpenRefused {
@@ -1264,6 +1319,8 @@ impl OpenRefused {
             Self::NotCarried(code) | Self::NoTransport(code) => code,
             #[cfg(feature = "link-settings")]
             Self::LinkSettings(code) => code,
+            #[cfg(feature = "session-groups")]
+            Self::Groups(code) => code,
             #[cfg(any(
                 feature = "tls-mbedtls",
                 feature = "transport-link-tls",
@@ -1331,7 +1388,7 @@ pub(crate) fn read_open<'cfg>(
         #[cfg(not(feature = "link-settings"))]
         let rides = |_: &&str| true;
         let carried_listen = open.listen.filter(rides);
-        let scouts = open.connect.is_empty() && open.listen.is_none();
+        let scouts = names_no_link(cfg, &open);
         if scouts || carried_listen.is_some() || open.connect.iter().any(|locator| rides(&locator))
         {
             if let Some(code) = crate::app_transport::refused_open(
@@ -1396,7 +1453,7 @@ pub(crate) fn read_open<'cfg>(
     // `ret = _z_locators_by_scout(config, zid, &connect_locators);`), which a build without
     // scouting answers `_Z_ERR_SCOUT_NO_RESULTS`.
     #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
-    if open.connect.is_empty() && open.listen.is_none() {
+    if names_no_link(cfg, &open) {
         return Err(OpenRefused::NoLocator);
     }
     // A build without the `peer` feature is a client build: it opens to the endpoint it is
@@ -1429,6 +1486,13 @@ pub(crate) fn read_open<'cfg>(
     if open.listens > 1 {
         return Err(OpenRefused::Listens);
     }
+    // The groups the config's rows join beside the group the keys name, judged against it and the
+    // session's limits (`crate::session_groups`).
+    #[cfg(feature = "session-groups")]
+    let groups = crate::session_groups::admit_at_open(cfg, group, &stated.limits, |endpoint| {
+        crate::session_groups::rides_program(cfg, endpoint)
+    })
+    .map_err(OpenRefused::Groups)?;
     // How the open goes on past an endpoint it could not open, read after the listen locators are
     // counted, as pico reads it.
     // The tokio engine's runtime opens every endpoint it is handed as it reads it, and reads none
@@ -1450,6 +1514,8 @@ pub(crate) fn read_open<'cfg>(
         key_ids,
         #[cfg(feature = "link-settings")]
         link_settings,
+        #[cfg(feature = "session-groups")]
+        groups,
         #[cfg(feature = "gossip")]
         gossip,
     })
@@ -1506,16 +1572,15 @@ unsafe fn open_request(
         key_ids,
         #[cfg(feature = "link-settings")]
         link_settings,
+        #[cfg(feature = "session-groups")]
+        groups,
         #[cfg(feature = "gossip")]
         gossip,
     } = read_open(cfg, &mut stated).map_err(OpenRefused::code)?;
     // A config that names no locator is opened on what a scout finds, and a scout waits for its
     // answers, which a session the application drives may not: nothing of its open waits.
     #[cfg(feature = "multi-thread")]
-    if drive == crate::drive_mode::Drive::Application
-        && open.connect.is_empty()
-        && open.listen.is_none()
-    {
+    if drive == crate::drive_mode::Drive::Application && names_no_link(cfg, &open) {
         return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
     #[cfg(feature = "app-transport")]
@@ -1549,13 +1614,14 @@ unsafe fn open_request(
     // snapshot of the open it finds a node for, and a config the reading refused scouts for
     // nothing.
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-    let scouted: ScoutedLocators = match (open.connect.is_empty(), open.listen) {
-        (true, None) => Some(crate::scout::locators_by_scout(
+    let scouted: ScoutedLocators = if names_no_link(cfg, &open) {
+        Some(crate::scout::locators_by_scout(
             cfg,
             &policy,
             &stated.limits,
-        )?),
-        _ => ScoutedLocators::default(),
+        )?)
+    } else {
+        ScoutedLocators::default()
     };
     #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
     let scouted = ScoutedLocators::default();
@@ -1600,6 +1666,8 @@ unsafe fn open_request(
         key_set,
         #[cfg(feature = "link-settings")]
         link_settings,
+        #[cfg(feature = "session-groups")]
+        groups,
         #[cfg(feature = "gossip")]
         gossip,
     })
@@ -2808,6 +2876,9 @@ pub(crate) struct OpenRequest {
     /// it makes each link (`crate::link_settings`).
     #[cfg(feature = "link-settings")]
     link_settings: wz_session_core::link_settings::LinkStatements,
+    /// The groups the session joins beyond the one its keys name, in the order of their slots.
+    #[cfg(feature = "session-groups")]
+    groups: Vec<crate::session_groups::SessionGroup>,
     /// How the session gossips, which the cooperative engine runs.
     #[cfg(feature = "gossip")]
     gossip: Option<wz_router_core::gossip::GossipPolicy>,
@@ -4279,6 +4350,19 @@ unsafe fn open_on_coop(
             loopback: None,
         }],
         _ => Vec::new(),
+    };
+    // The groups the config's rows join, after the key's, each in the slot its place names and
+    // with what its row states over the session's.
+    #[cfg(feature = "session-groups")]
+    let groups = match session_group_joins(
+        groups,
+        request.groups,
+        group.is_some(),
+        pico_group(sn_resolution, &limits),
+        group_declarations(&policy),
+    ) {
+        Ok(groups) => groups,
+        Err(code) => return code,
     };
     #[cfg(not(feature = "multicast-transport"))]
     let groups: Vec<wz_capi_port::group::GroupJoin> = Vec::new();

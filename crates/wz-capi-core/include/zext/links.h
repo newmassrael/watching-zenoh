@@ -48,6 +48,16 @@ typedef uint8_t zext_link_carrier_t;
 #define ZEXT_LINK_CARRIER_PROGRAM ((zext_link_carrier_t)2) /* the program's
                                                               transport */
 
+/* The loopback of a group's sockets (zext_group_options_t). */
+typedef uint8_t zext_group_loopback_t;
+#define ZEXT_GROUP_LOOPBACK_SESSION ((zext_group_loopback_t)0)    /* the
+                                       session's: its multicast-loopback */
+#define ZEXT_GROUP_LOOPBACK_OS_DEFAULT ((zext_group_loopback_t)1) /* the
+                                                         system's default */
+#define ZEXT_GROUP_LOOPBACK_ON ((zext_group_loopback_t)2)  /* what the session
+                                     sends to the group comes back to it */
+#define ZEXT_GROUP_LOOPBACK_OFF ((zext_group_loopback_t)3) /* it does not */
+
 /* Which end opened a link (zext_link_facts_t). */
 typedef uint8_t zext_link_role_t;
 #define ZEXT_LINK_ROLE_UNSTATED ((zext_link_role_t)0) /* the engine cannot say */
@@ -317,6 +327,74 @@ zext_config_set_link_settings(z_loaned_config_t *config, const char *locator,
                               const zext_link_settings_t *settings);
 #endif
 
+/* ================================================ several groups
+ *
+ * One session in several multicast groups. Each group is a row of the config
+ * beside the group the listen key names: a call of zext_config_group, a row
+ * of the zext/groups member of the config document (zext_config_apply_document;
+ * each row an object of endpoint, the locator, and of id, loopback ("session",
+ * "os-default", "on", "off"), members and batch_bytes, as the door's
+ * arguments), or a group entry of the document's listen/endpoints list. A
+ * session joins, in this order, the group the listen key names, the rows of
+ * zext/groups (a door row with one's id in its place), the other group entries
+ * of listen/endpoints, then the door's other rows; the k-th of them takes the
+ * link slot 32 + k. The rows change nothing of what the keys open: a session
+ * that dials or listens joins its rows beside those links, and does not
+ * forward between its groups.
+ *
+ * What a row states of its group. The struct is sized by the program,
+ * struct_size first, and zero is every member's default: the session's
+ * loopback, every member MAX_GROUP_MEMBERS admits, and the session's multicast
+ * batch (PICO_MULTICAST_BATCH_BYTES). members is 1 to MAX_GROUP_MEMBERS: a
+ * Join past it is turned away. batch_bytes is 64 to the session's multicast
+ * batch: the batch the group's Join advertises and its sends fill. */
+typedef struct zext_group_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  zext_group_loopback_t loopback;
+  uint8_t reserved; /* zero */
+  uint16_t members;
+  uint16_t batch_bytes;
+  uint8_t reserved_tail[2]; /* zero */
+} zext_group_options_t;
+
+/* Fill in the default options, no further than their struct_size: the
+ * session's loopback, member cap and batch.
+ * Requires: session-groups. Experimental. */
+#if defined(ZEXT_FEATURE_SESSION_GROUPS) && ZEXT_FEATURE_SESSION_GROUPS == 1
+ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options);
+
+/* Join the group locator names, beside what the config's keys open: one row
+ * of the config, named id (NULL for an unnamed row; 1 to 31 bytes of ASCII
+ * letters, digits, '_' and '-', the first a letter), with what options states
+ * of its group (NULL for nothing stated). A row whose id another row the door
+ * added has replaces that row in place, its slot kept.
+ *
+ * Z_OK; ZEXT_ERR_NULL for a NULL config or locator; Z_EINVAL for a
+ * struct_size under the struct, text that is not UTF-8, a locator that names
+ * no group (one past MAX_GROUP_ENDPOINT_LEN among them), an id outside the
+ * name rule, a loopback code no constant names, a member cap of 0 or past
+ * MAX_GROUP_MEMBERS, a batch under 64 and a reserved byte set;
+ * ZEXT_ERR_UNSUPPORTED for a longer struct_size with a byte set past this
+ * library's; ZEXT_ERR_CONFIG_FAILED_INSERT when the config holds 32 rows and
+ * id replaces none, or the heap has no room for the row. A refused call leaves
+ * the config as it was.
+ *
+ * z_open then refuses, before anything is bound or dialled, with
+ * ZEXT_ERR_CONFIG_INVALID_VALUE more groups, the listen key's among them, than
+ * the session's MAX_SESSION_GROUPS admits (zext/limits states it, up to the
+ * build's), a group joined twice, a batch past the session's multicast batch,
+ * and two groups on one port in a library without the group-shared-port
+ * capability; with ZEXT_ERR_UNSUPPORTED a loopback stated for a group that
+ * rides the program's transport, whose sockets are the program's.
+ * Requires: session-groups. Experimental. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_group(z_loaned_config_t *config, const char *id,
+                  const char *locator, const zext_group_options_t *options);
+#endif
+
 /* ================================================ the node at the far end of a link
  *
  * The node at the far end of the link a message came over, as the link's
@@ -516,6 +594,11 @@ typedef void (ZEXT_CALL *zext_pfn_link_settings_default_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_link_settings_t)(
     z_loaned_config_t *config, const char *locator,
     const zext_link_settings_t *settings);
+typedef void (ZEXT_CALL *zext_pfn_group_options_default_t)(
+    zext_group_options_t *options);
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_group_t)(
+    z_loaned_config_t *config, const char *id, const char *locator,
+    const zext_group_options_t *options);
 typedef z_result_t (ZEXT_CALL *zext_pfn_sample_get_link_peer_t)(
     const z_loaned_sample_t *sample, z_id_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_query_get_link_peer_t)(

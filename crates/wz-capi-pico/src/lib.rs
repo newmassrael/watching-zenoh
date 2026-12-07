@@ -684,6 +684,10 @@ pub mod session;
 // The callbacks the cooperative engine's rows hold of the program, typed by this ABI.
 mod callbacks;
 mod session_ext;
+// One session in several groups, each a row of the config: wz doors (`zext.h`) of the unstable
+// surface.
+#[cfg(feature = "session-groups")]
+pub mod session_groups;
 // The place a session's handle lies in, and what stays in it once the handle is let go of.
 mod session_place;
 // The most memory a session holds, computed from the limits it opened under: wz doors
@@ -739,6 +743,7 @@ mod sized;
     feature = "link-event-cause",
     feature = "placed-channels",
     feature = "link-settings",
+    feature = "session-groups",
     feature = "time-base",
     feature = "segment-sender",
     feature = "publish-retry",
@@ -765,6 +770,7 @@ mod sized_in;
     feature = "advanced",
     feature = "placed-channels",
     feature = "link-settings",
+    feature = "session-groups",
     feature = "segment-sender",
     feature = "get-options",
     feature = "get-to-peer",

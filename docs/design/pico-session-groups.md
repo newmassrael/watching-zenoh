@@ -49,14 +49,16 @@ The options struct is born with the extensible-struct rule of `docs/design/zext-
 program sets to `sizeof` of the struct as its header declares it (`{.struct_size = sizeof o}`, the
 rest zeroed), and the library reads it through `crate::sized_in::read_in`
 (`crates/wz-capi-pico/src/sized_in.rs`). Every member's zero is its default, so a member a newer
-library adds reads as "not stated" from a program built before it; `struct_size` is the base. There is no
-`zext_group_options_default`: a default the library writes would write its own layout into a
-struct the program sized by its header, which the rule exists to avoid.
+library adds reads as "not stated" from a program built before it; `struct_size` is the base.
+`zext_group_options_default` follows main's rule for every sized struct's default
+(`crates/wz-capi-pico/src/sized_options.rs`): it writes each member's default no further than the
+`struct_size` the program set, so a program built against an older header gets no byte past its
+struct. Every default is the member's zero, so a zeroed struct with its size states the same.
 
 Codes: `Z_ERR_NULL` for a NULL config or locator; `Z_EINVAL` for text that is not UTF-8, a locator
-that is no group locator, a locator past `MAX_GROUP_ENDPOINT_LEN`, an id outside the name rule, an
-id another link name of the config holds (section 2), or an option outside its range
-(section 3), or an options `struct_size` below its base; `ZEXT_ERR_UNSUPPORTED` for an options
+that is no group locator, a locator past `MAX_GROUP_ENDPOINT_LEN`, an id outside the name rule, an option outside its range (section 3, a member cap of 0 among them), a
+reserved byte set, or an options `struct_size` below its base (the check of an id against the
+config's link names lands with `zext_config_link_name`, section 2); `ZEXT_ERR_UNSUPPORTED` for an options
 `struct_size` past the library's whose bytes past it are not all
 zero (a member this library does not have was set); `Z_ERR_CONFIG_FAILED_INSERT` when the config holds 32 rows
 (the group slots, section 2) or has no room left for the row's text, and `id` replaces none. How
@@ -77,21 +79,23 @@ many groups a session joins is judged at the open, against the session's `MAX_SE
     ],
     link_names: { connect: "uplink",
                   listen: { "udp/224.0.0.224:7447#iface=eth0": "site" } },
-    limits: { MAX_SESSION_GROUPS: 8 },
+    limits: { MAX_SESSION_GROUPS: 2 },
   },
 }
 ```
 
-- `listen/endpoints` (of the session's mode) is lifted from "at most one"
-  (`docs/design/pico-config-file.md` on `cfg-file-1201`, section 2) for group locators: the list may hold any number of group locators
-  and at most one unicast locator. The unicast locator, or with none the first group locator, is
-  written to `Z_CONFIG_LISTEN_KEY` exactly as the one-entry list is today (rule 1 of that note
-  unchanged); each other group locator becomes an unnamed group row of the document, in list order.
-  This is the meaning zenoh gives the same document: its transport manager opens a multicast
-  transport for each multicast listen endpoint (`zenoh-transport` 1.10.2, `src/manager.rs` @
-  `pub async fn add_listener(`), so a zenoh-c document that lists two groups opens two here too.
-  `connect/endpoints` stays at most one: zenoh refuses a multicast connect endpoint ("Forbidden
-  multicast endpoint in connect list!", `src/net/runtime/orchestrator.rs` @ `spawn_peer_connector`).
+- `listen/endpoints`, as a list, is read for its group locators: each entry that names a group
+  pico's listen joins (`udp/` with `#iface=`, or `reth/`) becomes an unnamed group row of the
+  document, in list order, judged as a `zext/groups` row is. The document does not write
+  `Z_CONFIG_LISTEN_KEY`: the key stays the program's, and an entry equal to the group the key names
+  is joined once, as the key's. The list's unicast entries, a list keyed by mode and the listen
+  object's other members are zenoh's, stepped over as before. This is the meaning zenoh gives the
+  same document: its transport manager opens a multicast transport for each multicast listen
+  endpoint (`zenoh-transport` 1.10.2, `src/manager.rs` @ `pub async fn add_listener(`), so a
+  zenoh-c document that lists two groups opens two here too. `connect/endpoints` stays at most one:
+  zenoh refuses a multicast connect endpoint ("Forbidden multicast endpoint in connect list!",
+  `src/net/runtime/orchestrator.rs` @ `spawn_peer_connector`). A runtime's document states no row
+  of a session: it refuses `zext/groups` and steps over `listen`.
 - `zext/groups` is an array of rows, each the C door's arguments as members: `endpoint` (required),
   `id`, `loopback` (`"session"`, `"os-default"`, `"on"`, `"off"`), `members`, `batch_bytes`.
   Any other member name in a row is refused, as rule 2 of that note refuses one.
@@ -105,8 +109,9 @@ document row's id replacing it in place, a second document replacing the documen
 ### 1.3 What a session opens
 
 The groups of a session are, in this order: the group the listen key names (when it names one),
-the document's rows (`zext/groups` in order, then the extra `listen/endpoints` groups), then the door's
-rows in call order. The rows never change what the keys open: a connect locator beside a listened
+the document's `zext/groups` rows in order (a door row of one's id in its place), then the group
+entries of its `listen/endpoints` but the key's, then the door's other rows in call order. A group
+named twice among them is refused at the open with `Z_ERR_CONFIG_INVALID_VALUE`. The rows never change what the keys open: a connect locator beside a listened
 group still opens nothing, as pico's open reads it (`crates/wz-capi-pico/src/session.rs`,
 `group_endpoint`); a session that dials or listens unicast joins its rows beside those links. A
 pico session does not forward between its groups, as it forwards between none of its links.
@@ -153,11 +158,13 @@ it: the open refuses a name whose text no listen entry of the session has, with
 `Z_ERR_CONFIG_INVALID_VALUE`. This is also the one way to name the group the listen key opens and
 the unnamed groups of the document's listen list.
 
-**How many groups.** `MAX_SESSION_GROUPS` is a session limit of the limits table
-(`deploy/wz-config.toml`, `WZ_LIMIT_MAX_SESSION_GROUPS`), default 4, which a config raises or lowers
-in `zext/limits` as it states any session limit, up to the build's bound: 32 (the group slots) and,
-on the cooperative engine, the groups its task cells hold (`GROUP_FACES` = `MAX_TASKS`, default 16,
-`crates/wz-capi-coop/src/arena.rs`). So a program on a shipped library goes past 4 without a rebuild.
+**How many groups.** `MAX_SESSION_GROUPS` is a bound of the limits table
+(`deploy/wz-config.toml`, `WZ_LIMIT_MAX_SESSION_GROUPS`), default 4, the key's group among them. A
+config lowers it in `zext/limits` as it lowers any bound, never past the build's value; a build
+raises it, up to 32 (the group slots), and on the cooperative engine the groups its task cells hold
+(`GROUP_FACES` = `MAX_TASKS`, default 16, `crates/wz-capi-coop/src/arena.rs`) bound it too. A
+bound, not a quota a config opens: every limit of the table a config may raise is a quota
+parameter, and the count of a session's groups is none.
 Nothing in the config is sized by it: the rows' text lies in the config's text store, as the keys'
 text does (`CONFIG_TEXT_BYTES`), and their index is a table of 32 small records, so the open, not the
 door, judges the count, with `Z_ERR_CONFIG_INVALID_VALUE` past the session's limit. The engines lay
@@ -291,9 +298,9 @@ dropped and counted as one for no group, so a program's mistake is visible in th
 **What the open refuses.** Only a session whose receive cannot tell its groups apart: two groups on
 one non-zero port, or one group and port on two interfaces, over a program's transport that does
 not hand destinations (or, for the second, interfaces), or over host sockets that cannot read them.
-Refused before any group is joined, by the later group's row, with a code that names the reason:
-`ZEXT_ERR_GROUP_DESTINATION_UNKNOWN` (-31) in the pico ABI,
-`Z_EINVAL` in the zenoh-c ABI. Port 0 rows are given distinct ports and are never refused. One rule in
+Refused before any group is joined, by the later group's row: as main does today, with
+`Z_ERR_CONFIG_INVALID_VALUE` at the join in the pico ABI and `Z_EINVAL` in the zenoh-c ABI. The
+code of its own (`ZEXT_ERR_GROUP_DESTINATION_UNKNOWN`, section 5) comes with the datagram facts. Port 0 rows are given distinct ports and are never refused. One rule in
 the port (`wz_capi_port::group`) reads both the groups and what the session's receive can read, and
 both engines refuse by it.
 
@@ -374,10 +381,12 @@ session another group's datagrams, the preset does not.
   engine refuses any entity link set today (`crates/wz-capi-coop/src/tests/link_sets.rs`); the slot
   each group face holds is what the per-entity lane reads once it lifts that.
 
-**Build.** A pico capability `session-groups` (implies `multicast-transport`), on in the release
-package, off at the zenoh-pico preset. Without it `zext_config_group` is not exported, and a
-document that states `zext/groups` or a second `listen/endpoints` entry is refused with
-`Z_ERR_CONFIG_INVALID_VALUE`, as a member the build does not read is. `zext_config_link_name` and
+**Build.** A pico capability `session-groups` (implies `unstable-api`, `multicast-transport` and
+`multicast-beside-unicast`), on in the release profiles, off at the zenoh-pico preset; a session
+whose config states no row joins what it joined before. Without it `zext_config_group` and
+`zext_group_options_default` are not exported, a document that states `zext/groups` is refused
+with `Z_ERR_CONFIG_INVALID_VALUE`, as a member the build does not read is, and `listen` is stepped
+over as before. `zext_config_link_name` and
 `zext/link_names` ship with the per-entity door's capability, whose lane implements them over
 `LinkNames`.
 
@@ -408,8 +417,8 @@ host.
    rows to 0, 1, 32, 33, 34, a duplicate refused, a 33rd group has no slot.
 6. **Config** (unit, `wz-capi-pico`): a row replaced by its id keeps its place; a full table answers
    `Z_ERR_CONFIG_FAILED_INSERT`; a unicast locator, a bad option, an unknown row member refused; the
-   document's two-group `listen/endpoints` writes the key and one row; a build without
-   `session-groups` refuses both document forms. The options struct as the extensible-struct
+   document's `listen/endpoints` reads each group entry into an unnamed row and writes no key; a
+   build without `session-groups` refuses `zext/groups`. The options struct as the extensible-struct
    rule's tests take it: the current size; the size of a struct ending after `struct_size` alone, in a
    buffer exactly that long (every option its default); size 0 and one byte short (`Z_EINVAL`); a
    larger size with a zero tail (taken) and a non-zero tail (`ZEXT_ERR_UNSUPPORTED`), through
