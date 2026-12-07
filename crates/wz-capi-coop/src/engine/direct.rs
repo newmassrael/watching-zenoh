@@ -953,6 +953,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         match kind {
             // Handed to its subscribers one row at a time (`pinned`).
             RecordKind::Push => {
+                #[cfg(test)]
+                self.engine
+                    .takes
+                    .pushes_handed
+                    .fetch_add(1, Ordering::Relaxed);
                 #[cfg(wz_pushes_apart)]
                 let apart = self.reads_apart().then_some(&mut *self.records.apart);
                 self.engine.hand_lent_push_held(
@@ -2679,6 +2684,12 @@ struct KeptWaits {
     passes: usize,
     /// The read task's run the passes are of (`CoopEngine::reader_run`): a stop ends them.
     run: usize,
+    /// The row a pass of a team that leads and follows reaches its faces from, the one after the
+    /// face the last pass claimed: such a pass claims one face (`CoopEngine::leaves_to_follower`),
+    /// and one that always began at the first row would leave the faces after it to no read while
+    /// the first ones are owed a turn on and on.
+    #[cfg(all(wz_leaders, feature = "read-team"))]
+    from: usize,
 }
 
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -2695,6 +2706,8 @@ impl KeptWaits {
             resumed: false,
             passes: 0,
             run: 0,
+            #[cfg(all(wz_leaders, feature = "read-team"))]
+            from: 0,
         }
     }
 
@@ -2791,27 +2804,6 @@ struct Claim<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     #[cfg(wz_owners)]
     was_ownable: bool,
 }
-
-/// A face a thread of the read team owns (`owners`), as that thread keeps it: its row, its link's
-/// own entry of a wait, which the thread's set holds it by, whether the set waits on its room as
-/// well, and whether its first turn is still owed.
-#[cfg(wz_owners)]
-#[derive(Clone, Copy)]
-struct Owned {
-    at: usize,
-    on: wz_runtime_coop::session_drive::WaitOn,
-    room: bool,
-    fresh: bool,
-}
-
-/// The faces one thread of the read team owns, each row once at most.
-#[cfg(wz_owners)]
-type OwnedFaces = BoundedVec<Owned, { crate::arena::MAX_FACE_SETS }, Static>;
-
-/// The most faces one wait of an owner's set answers: one that finds more answers the rest at the
-/// next, which finds them ready at once.
-#[cfg(wz_owners)]
-const OWNED_KEYS: usize = 16;
 
 /// What a read gives back of the faces it claimed (`CoopEngine::returning`).
 #[cfg(wz_leaders)]
@@ -5913,7 +5905,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 walk.read_us = Some(pass.now_us);
             }
-            for face in self.direct.walked() {
+            // A team that leads and follows reaches the faces from the row after the last face
+            // claimed; the rows are walked in their order, so the walk is cut there.
+            #[cfg(feature = "read-team")]
+            let follows = self.team_follows();
+            #[cfg(feature = "read-team")]
+            let from = if follows { own.kept.from } else { 0 };
+            #[cfg(feature = "read-team")]
+            let faces = self
+                .direct
+                .walked()
+                .skip_while(move |face| face.at() < from)
+                .chain(
+                    self.direct
+                        .walked()
+                        .take_while(move |face| face.at() < from),
+                );
+            #[cfg(not(feature = "read-team"))]
+            let faces = self.direct.walked();
+            for face in faces {
                 let marks = &face.read.marks;
                 #[cfg(feature = "group")]
                 if marks.kind() == RowKind::Group {
@@ -5958,6 +5968,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
+                #[cfg(feature = "read-team")]
+                if follows && self.leaves_to_follower(claims) {
+                    own.kept.whole();
+                    continue;
+                }
                 let claim = Claim {
                     face,
                     held,
@@ -5968,6 +5983,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 if claims.push(claim).is_ok() {
                     own.lent.lend(at);
+                    #[cfg(feature = "read-team")]
+                    if follows {
+                        own.kept.from = at.saturating_add(1);
+                    }
                 } else {
                     own.kept.whole();
                 }
@@ -6018,7 +6037,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         claims: &mut Claims<'s, L, C, Abi>,
     ) {
         let mut whole = false;
-        for &(on, at) in kept.owns.iter() {
+        // A pass of a team that leads and follows claims one face, reached from the row after the
+        // last pass's.
+        #[cfg(feature = "read-team")]
+        let follows = self.team_follows();
+        #[cfg(feature = "read-team")]
+        let (from, mut claimed) = (if follows { kept.from } else { 0 }, None);
+        #[cfg(feature = "read-team")]
+        let owns = kept
+            .owns
+            .iter()
+            .filter(move |own| own.1 >= from)
+            .chain(kept.owns.iter().filter(move |own| own.1 < from));
+        #[cfg(not(feature = "read-team"))]
+        let owns = kept.owns.iter();
+        for &(on, at) in owns {
             #[cfg(test)]
             self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
             let Some(face) = self
@@ -6032,12 +6065,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !(pass.every || face.site.facts().read().holds_input || pass.ready.contains(&on)) {
                 continue;
             }
+            #[cfg(feature = "read-team")]
+            if follows && self.leaves_to_follower(claims) {
+                whole = true;
+                continue;
+            }
             #[cfg(test)]
             self.takes.read_slot_takes.fetch_add(1, Ordering::Relaxed);
             let Some(held) = face.try_slot() else {
                 whole = true;
                 continue;
             };
+            // A face whose link came up in a turn on the kept set goes to an owner now, as a pass
+            // gathered whole gives it, not at the next such pass, which a quiet session makes only
+            // at its wait's bound.
+            #[cfg(wz_owners)]
+            if let Some(entry) = held.0.rx().input_on.filter(|_| self.ownable(face)) {
+                if self.give_owner(at, entry) {
+                    lent.lend(at);
+                    whole = true;
+                    continue;
+                }
+            }
             let claim = Claim {
                 face,
                 held,
@@ -6048,13 +6097,77 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             if claims.push(claim).is_ok() {
                 lent.lend(at);
+                #[cfg(feature = "read-team")]
+                if follows {
+                    claimed = Some(at);
+                }
             } else {
                 whole = true;
             }
         }
+        #[cfg(feature = "read-team")]
+        if let Some(at) = claimed {
+            kept.from = at.saturating_add(1);
+        }
         if whole {
             kept.whole();
         }
+    }
+
+    /// Whether the read task's team leads and follows on the reader's seat (`read-team`): a team
+    /// whose threads past the first own faces (`owners`) has none that comes to the seat, each
+    /// waiting on its own set, so its first thread claims every face a pass owes a turn; a team
+    /// whose stack made it no set, and a read task of the program's, lead and follow.
+    #[cfg(all(
+        wz_leaders,
+        feature = "read-team",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[inline(always)]
+    fn team_follows(&self) -> bool {
+        #[cfg(wz_owners)]
+        {
+            self.owners.width() == 0
+        }
+        #[cfg(not(wz_owners))]
+        {
+            true
+        }
+    }
+
+    /// Whether a pass that claimed a face already leaves the next face it owes a turn to the read
+    /// that leads the next pass, in a team that leads and follows (`Self::team_follows`): a read
+    /// of the team that waits for the seat leads it as this one stands up, or one that comes to
+    /// the seat later, and steps the face while this one steps its own, as upstream's receive
+    /// tasks of two links run on two threads at once. A pass claims one face so whether a thread
+    /// of the team waits for the seat at the moment of the pass does not decide it: a face claimed
+    /// here would wait behind the callbacks of the face stepped before it, and a thread that came
+    /// to the seat after the claim could not step it, so a link opening beside a callback that
+    /// blocks would wait for it. A face is stepped by the read holding its slot alone, so what one
+    /// face brings is handed out in the order it came whichever read steps it. The face left
+    /// unclaimed has its slot let go of; the session's wake is woken once, so the next pass's wait
+    /// ends at once for input the face's link holds already as for input its stack holds
+    /// (`Self::step_owed`), and with no other thread to lead it this read leads it once it has
+    /// stepped its own. The next pass reaches the faces from the row after the one claimed
+    /// (`KeptWaits::from`), so each face owed a turn is claimed in turn however many are.
+    #[cfg(all(
+        wz_leaders,
+        feature = "read-team",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[inline(always)]
+    fn leaves_to_follower(&self, claims: &Claims<'_, L, C, Abi>) -> bool {
+        if claims.is_empty() {
+            return false;
+        }
+        if let Some(waker) = &self.reader_wake {
+            waker.wake_by_ref();
+        }
+        #[cfg(test)]
+        self.takes
+            .faces_left_to_followers
+            .fetch_add(1, Ordering::Relaxed);
+        true
     }
 
     /// Whether the pass at `pass`'s reading owes `face` a turn, its read slot held as `slot`: a
@@ -6398,265 +6511,279 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .is_some_and(|on| self.give_owner(face.at(), on))
     }
 
-    /// Give the face of row `at`, whose link's own entry of a wait is `on`, to the thread of the
-    /// read team holding the fewest faces (`owners`): that thread's set holds the link from here
-    /// on, and the thread is woken to take the face. Made under the read task's lock, which the
-    /// stop takes the sets out under, so no face goes to a thread of a run that is over. `false`
-    /// where the task has no thread that owns faces, or the set refused the link: the face stays
-    /// with the seat.
+    /// Give the face of row `at`, whose link's own entry of a wait is `on`, to the pool's owner
+    /// holding the fewest faces (`owners`): that owner's set holds the link from here on, and the
+    /// owner is woken to take the face. Made under the read task's lock, which a stop moves the run
+    /// under, so a face is given in the run the stop takes back. `false` where the stack makes
+    /// no set, the task is not the library's, the session closed, or the pool has no owner for the face: it stays with the
+    /// seat.
     #[cfg(wz_owners)]
     fn give_owner(&self, at: usize, on: wz_runtime_coop::session_drive::WaitOn) -> bool {
-        let reader = super::lock(&self.reader);
-        let Some(super::ReadTask::Own { sets, .. }) = reader.as_ref() else {
-            return false;
-        };
-        let width = sets.iter().take_while(|set| set.is_some()).count();
-        let Some((member, set)) = self
-            .owners
-            .least_held(width)
-            .and_then(|member| Some((member, sets.get(member)?.as_ref()?)))
-        else {
-            return false;
-        };
-        if !set.hold(on, at, false) {
+        // A stack that makes no set has its faces read by a team of leaders (`start_reader`).
+        if !self.makes_owner_sets() {
             return false;
         }
-        // Moved by a stop under this lock only, so the run read here is the task's.
+        let reader = super::lock(&self.reader);
+        if !matches!(reader.as_ref(), Some(super::ReadTask::Own { .. }))
+            || self.closed.load(Ordering::Acquire)
+        {
+            return false;
+        }
         let run = self.reader_run.load(Ordering::Acquire);
-        self.owners.give(at, member, run);
-        set.wake();
+        let given = self.pool().give(
+            self.pooled_at(),
+            run,
+            at,
+            on,
+            &self.owners,
+            &|| {
+                self.hold().map(|engine| {
+                    alloc::sync::Arc::new(engine)
+                        as alloc::sync::Arc<dyn super::owners::PooledSession>
+                })
+            },
+            &|| wz_runtime_coop::session_drive::LinkWaits::ready_set(self.rooms.waits()),
+        );
+        drop(reader);
         #[cfg(test)]
-        self.takes.faces_owned.fetch_add(1, Ordering::Relaxed);
-        true
+        if given {
+            self.takes.faces_owned.fetch_add(1, Ordering::Relaxed);
+        }
+        given
     }
 
-    /// Wake the thread of the read team that owns row `at`, where one does: what was armed for the
-    /// face from another thread is read by its owner once its wait ends.
+    /// Whether the stack makes readiness sets, so the session's faces go to the pool's owners as
+    /// each link is up and its read task is the seat alone (`owners`); elsewhere a team of reads
+    /// that lead and follow each other reads them (`CoopEngine::start_reader`). A test can have it
+    /// make none (`Takes::no_owner_sets`), as a host whose waits make none.
     #[cfg(wz_owners)]
-    pub(super) fn wake_owner(&self, at: usize) {
-        let Some(member) = self.owners.owner_of(at) else {
-            return;
-        };
-        let reader = super::lock(&self.reader);
-        if let Some(super::ReadTask::Own { sets, .. }) = reader.as_ref() {
-            if let Some(Some(set)) = sets.get(member) {
-                set.wake();
+    pub(super) fn makes_owner_sets(&self) -> bool {
+        #[cfg(test)]
+        if self.takes.no_owner_sets.load(Ordering::Relaxed) {
+            return false;
+        }
+        wz_runtime_coop::session_drive::LinkWaits::makes_ready_sets(self.rooms.waits())
+    }
+
+    /// The pool of owners the session gives its faces to: the process's, or one a test gave it
+    /// (`Self::use_pool`).
+    #[cfg(wz_owners)]
+    pub(super) fn pool(&self) -> &'static super::owners::OwnerPool {
+        #[cfg(test)]
+        {
+            let given = self.test_pool.load(Ordering::Acquire);
+            // SAFETY: a pool a test gives is leaked for the rest of the process.
+            if let Some(pool) = unsafe { given.as_ref() } {
+                return pool;
             }
         }
+        &super::owners::PROCESS
     }
 
-    /// Wake every thread of the read team that owns faces: what ends their turns (the session's
+    /// Give the session's faces to `pool` from the next start of its read task on, not the
+    /// process's: a test that counts an owner's work alone, or names a width of its own.
+    #[cfg(all(test, wz_owners))]
+    pub(crate) fn use_pool(&self, pool: &'static super::owners::OwnerPool) {
+        self.test_pool
+            .store(core::ptr::from_ref(pool).cast_mut(), Ordering::Release);
+    }
+
+    /// Where the engine lies: what the session names itself by to the pool.
+    #[cfg(wz_owners)]
+    fn pooled_at(&self) -> usize {
+        core::ptr::from_ref(self) as usize
+    }
+
+    /// Wake the owner of row `at`, where one owns it: what was armed for the face from another
+    /// thread is read by its owner once its wait ends.
+    #[cfg(wz_owners)]
+    pub(super) fn wake_owner(&self, at: usize) {
+        if let Some(member) = self.owners.owner_of(at) {
+            self.pool().wake(member);
+        }
+    }
+
+    /// Wake every owner holding a face of the session: what ends their turns of it (the session's
     /// close, its links' end) is read by each once its wait ends.
     #[cfg(wz_owners)]
     pub(super) fn wake_owners(&self) {
-        let reader = super::lock(&self.reader);
-        if let Some(super::ReadTask::Own { sets, .. }) = reader.as_ref() {
-            for set in sets.iter().flatten() {
-                set.wake();
-            }
-        }
+        self.pool().wake_session(self.pooled_at());
     }
 
-    /// The readiness set of the owner `member` of the run `run`, while that run is the read
-    /// task's: `None` once it is over, or where the task made fewer sets, which leaves the thread
-    /// to read as one of a team that leads and follows on the seat.
+    /// Whether the calling thread is an owner in a turn of this session: a stop or a start of the
+    /// read task from it is refused, as one from the seat's thread is.
     #[cfg(wz_owners)]
-    pub(super) fn owner_set(
+    pub(super) fn owner_turns_here(&self) -> bool {
+        self.pool().turns_here(self.pooled_at())
+    }
+
+    /// Mark the calling thread blocked where it is an owner in a turn of this session, for as
+    /// long as the mark is held (`OwnerPool::block_here`): an owner the pool makes for the
+    /// marked one waits on a set of this session's stack.
+    #[cfg(wz_owners)]
+    pub(super) fn block_owner_here(&self) -> Option<super::owners::Blocked> {
+        self.pool().block_here(self.pooled_at(), &|| {
+            wz_runtime_coop::session_drive::LinkWaits::ready_set(self.rooms.waits())
+        })
+    }
+
+    /// Take the session's faces of the run `run`, of every run with `None`, back from the pool
+    /// before a stop of the read task or the close goes on: returns once none is owned, those the
+    /// calling thread owned let go of by it here, and each given back to the seat.
+    #[cfg(wz_owners)]
+    pub(super) fn reclaim_owned(&self, run: Option<usize>) {
+        let back = self.pool().reclaim(self.pooled_at(), run, &self.owners);
+        self.back_owned(back);
+    }
+
+    /// How many owners hold a face of the session now.
+    #[cfg(all(test, wz_owners))]
+    pub(crate) fn owners_holding(&self) -> usize {
+        self.pool().holding(self.pooled_at())
+    }
+
+    /// Row `at`, `from`'s of the run `run`, is `to`'s from here on, moved under its read slot:
+    /// `false` where the slot is held, which a turn of the face holds, or the row is not `from`'s.
+    #[cfg(wz_owners)]
+    pub(super) fn hand_owned(&self, at: usize, from: usize, to: usize, run: usize) -> bool {
+        let Some(face) = self.direct.get(at) else {
+            return false;
+        };
+        let Some(_held) = face.try_slot() else {
+            return false;
+        };
+        self.owners.hand(at, from, to, run)
+    }
+
+    /// One turn of the faces of the run `run` that the owner `member` holds (`mine`), `set` its
+    /// set and `base` plus a row the key its wait answers the row by: a turn of each face the wait
+    /// found ready (`came`), that holds input or owes its stack a write, or whose due came, made as
+    /// a read that stood up turns the faces it claimed (`Self::step_lent`), each face's read slot
+    /// held for its own turn alone. A face no longer the owner's once its slot is held (another owner took
+    /// it, or a stop on the owner's thread let go of it) is not turned, and one whose turn left it
+    /// no longer the set's to wait on goes back (`Self::keeps_owned`); one that owes its stack a
+    /// write is waited on for its room as well until it has written. Over once the run is over,
+    /// the session closed or its read failed.
+    #[cfg(wz_owners)]
+    pub(super) fn own_pass(
         &self,
         member: usize,
         run: usize,
-    ) -> Option<alloc::sync::Arc<dyn wz_runtime_coop::session_drive::ReadySet>> {
-        let reader = super::lock(&self.reader);
-        if self.run_over(Some(run)) {
-            return None;
-        }
-        match reader.as_ref() {
-            Some(super::ReadTask::Own { sets, .. }) => sets.get(member)?.clone(),
-            _ => None,
-        }
-    }
-
-    /// The readiness sets of the read team's threads that own faces, one for each of the
-    /// [`super::READ_TEAM`] threads that read faces, as many as the stack makes: none where it has
-    /// none (`LinkWaits::ready_set`). The team's first thread, which sits in the seat and serves
-    /// the ports and the session's own entry and timers, owns none, as upstream's acceptor and
-    /// timers run beside the workers its links' receive tasks run on.
-    #[cfg(wz_owners)]
-    pub(super) fn owner_sets(&self) -> super::OwnerSets {
-        let mut sets: super::OwnerSets = [const { None }; super::owners::MOST_OWNERS];
-        for place in sets.iter_mut().take(super::READ_TEAM) {
-            let Some(set) =
-                wz_runtime_coop::session_drive::LinkWaits::ready_set(self.rooms.waits())
-            else {
-                break;
-            };
-            *place = Some(alloc::sync::Arc::from(set));
-        }
-        sets
-    }
-
-    /// The turns of the faces a thread of the read team owns (`owners`), `member` its place among
-    /// the owners and `set` its readiness set, until the run `run` is over or the session closed:
-    /// one wait on the set, bounded by the earliest due of its faces, then a turn of each face the
-    /// wait found ready, that holds input or owes its stack a write, or whose due came, made as a
-    /// read that stood up turns the faces it claimed (`Self::step_lent`), each face's read slot
-    /// held for its turn. A face whose turn left it no longer the set's to wait on goes back to
-    /// the seat (`Self::keeps_owned`); one that owes its stack a write is waited on for its room
-    /// as well until it has written. At the end every face goes back.
-    #[cfg(wz_owners)]
-    pub(super) fn own_faces(
-        &self,
-        member: usize,
+        base: usize,
+        mine: &mut super::owners::OwnedRun,
+        came_in: &[usize],
         set: &dyn wz_runtime_coop::session_drive::ReadySet,
-        run: usize,
-    ) {
-        let mut mine = OwnedFaces::new_static();
-        let mut given = None;
-        let mut keys = [0usize; OWNED_KEYS];
-        let mut found = 0;
-        let due = &self.core.due;
-        while !self.run_over(Some(run)) && !self.closed.load(Ordering::Acquire) {
-            let mut gone = LentSet::new();
-            // A face taken while its slot was held elsewhere is looked for again.
-            let mut pending = false;
-            let now_given = self.owners.given(member);
-            if given != Some(now_given) {
-                given = Some(now_given);
-                pending = self.take_owned(member, run, &mut mine, &mut gone);
+    ) -> super::owners::Pass {
+        #[cfg(test)]
+        {
+            self.takes.owner_passes.fetch_add(1, Ordering::Release);
+            if core::mem::take(&mut mine.waiting) {
+                self.takes.owner_waits_ended.fetch_add(1, Ordering::Release);
             }
-            let now_us = due.clock.now_us();
-            let now_ms = now_us.saturating_sub(self.epoch_us) / 1000;
-            let came_in = keys.get(..found).unwrap_or_default();
-            let mut claims = Claims::new_static();
-            let mut ready = ReadyRun::new_static();
-            let mut every = false;
-            for owned in mine.iter_mut() {
-                let Some(face) = self.direct.get(owned.at) else {
-                    continue;
-                };
-                let marks = &face.read.marks;
-                if marks.kind() != RowKind::Face || marks.rests() {
-                    gone.lend(owned.at);
-                    continue;
-                }
-                let came = owned.fresh || came_in.contains(&owned.at);
-                let facts = face.site.facts();
-                if !(came
-                    || facts.read().holds_input
-                    || facts.owes_write()
-                    || now_us >= self.row_due_us(face))
-                {
-                    continue;
-                }
-                #[cfg(test)]
-                self.takes.read_slot_takes.fetch_add(1, Ordering::Relaxed);
-                let Some(held) = face.try_slot() else {
-                    pending = true;
-                    continue;
-                };
-                owned.fresh = false;
-                if came && ready.push(owned.on).is_err() {
-                    every = true;
-                }
-                let claim = Claim {
-                    face,
-                    held,
-                    entry: Some(owned.on),
-                    quiet: false,
-                    #[cfg(wz_owners)]
-                    was_ownable: true,
-                };
-                if claims.push(claim).is_err() {
-                    pending = true;
-                }
-            }
-            let mut read = Ok(());
-            if !claims.is_empty() {
-                let pass = PassReading {
-                    now_us,
-                    now_ms,
-                    every,
-                    kept: false,
-                };
-                read = self.step_lent(&mut claims, pass.with(&ready));
-                for claim in claims.iter() {
-                    let at = claim.face.at();
-                    if !self.keeps_owned(claim) {
-                        gone.lend(at);
-                        continue;
-                    }
-                    let owes = claim.face.site.facts().owes_write();
-                    if let Some(owned) = mine.iter_mut().find(|owned| owned.at == at) {
-                        if owes != owned.room && set.hold(owned.on, at, owes) {
-                            owned.room = owes;
-                        }
-                    }
-                }
-            }
-            // Every slot is let go of before a row goes back, so the seat finds it free.
-            drop(claims);
-            if !gone.none() {
-                self.leave_owned(&mut mine, &gone, set, run);
-            }
-            if read.is_err() {
-                break;
-            }
-            if pending {
-                given = None;
-            }
-            let ms = self.owned_wait_ms(&mine, pending);
-            #[cfg(test)]
-            self.takes.owner_waits.fetch_add(1, Ordering::Release);
-            found = set.wait(&mut keys, ms);
-            #[cfg(test)]
-            self.takes.owner_waits_ended.fetch_add(1, Ordering::Release);
         }
-        let mut every_row = LentSet::new();
-        for owned in mine.iter() {
-            every_row.lend(owned.at);
+        let mut gone = LentSet::new();
+        if self.run_over(Some(run)) || self.closed.load(Ordering::Acquire) {
+            return super::owners::Pass {
+                gone,
+                wait_ms: None,
+            };
         }
-        self.leave_owned(&mut mine, &every_row, set, run);
-    }
-
-    /// The faces given to the owner `member` of the run `run` that `mine` does not hold yet, taken in: each one's
-    /// own entry read under its read slot, as the seat read it when it gave the face, and its first
-    /// turn owed at once. A face whose link names no entry any more goes back (`gone`). Whether a
-    /// face's slot was held elsewhere, which leaves it to the next look.
-    #[cfg(wz_owners)]
-    fn take_owned(
-        &self,
-        member: usize,
-        run: usize,
-        mine: &mut OwnedFaces,
-        gone: &mut LentSet,
-    ) -> bool {
+        // A face whose slot was held elsewhere is looked at again soon.
         let mut pending = false;
-        for at in self.owners.rows_of(member, run) {
-            if mine.iter().any(|owned| owned.at == at) {
-                continue;
-            }
-            let Some(face) = self.direct.get(at) else {
+        let due = &self.core.due;
+        let mut now_us = due.clock.now_us();
+        let mut stepped = false;
+        // Each face is turned under a claim of its own, its slot let go of before the next face's
+        // is taken: a callback that blocks in one face's turn holds that face alone, and an owner
+        // not in a turn takes the others (`owners`).
+        for owned in mine.faces.iter_mut() {
+            let Some(face) = self.direct.get(owned.at) else {
                 continue;
             };
+            let marks = &face.read.marks;
+            if marks.kind() != RowKind::Face || marks.rests() {
+                gone.lend(owned.at);
+                continue;
+            }
+            let came = owned.fresh || came_in.contains(&base.wrapping_add(owned.at));
+            let facts = face.site.facts();
+            if !(came
+                || facts.read().holds_input
+                || facts.owes_write()
+                || now_us >= self.row_due_us(face))
+            {
+                continue;
+            }
+            #[cfg(test)]
+            self.takes.read_slot_takes.fetch_add(1, Ordering::Relaxed);
             let Some(held) = face.try_slot() else {
                 pending = true;
                 continue;
             };
-            let Some(on) = held.0.rx().input_on else {
-                gone.lend(at);
+            if !self.owners.owns(owned.at, member, run) {
                 continue;
+            }
+            owned.fresh = false;
+            // A turn before this one may have run for long in a callback.
+            if stepped {
+                now_us = due.clock.now_us();
+            }
+            stepped = true;
+            let mut ready = ReadyRun::new_static();
+            let every = came && ready.push(owned.on).is_err();
+            let mut claims = Claims::new_static();
+            let claim = Claim {
+                face,
+                held,
+                entry: Some(owned.on),
+                quiet: false,
+                was_ownable: true,
             };
-            let owned = Owned {
-                at,
-                on,
-                room: false,
-                fresh: true,
+            if claims.push(claim).is_err() {
+                pending = true;
+                continue;
+            }
+            let pass = PassReading {
+                now_us,
+                now_ms: now_us.saturating_sub(self.epoch_us) / 1000,
+                every,
+                kept: false,
             };
-            if mine.push(owned).is_err() {
-                gone.lend(at);
+            #[cfg(test)]
+            self.takes.owner_steps[0].fetch_add(1, Ordering::Release);
+            let read = self.step_lent(&mut claims, pass.with(&ready));
+            #[cfg(test)]
+            self.takes.owner_steps[1].fetch_add(1, Ordering::Release);
+            // Let go of by a stop the turn made on this thread: the set holds it no more.
+            if self.owners.owns(owned.at, member, run) {
+                if claims.iter().any(|claim| self.keeps_owned(claim)) {
+                    let owes = face.site.facts().owes_write();
+                    if owes != owned.room && set.hold(owned.on, base.wrapping_add(owned.at), owes) {
+                        owned.room = owes;
+                    }
+                } else {
+                    gone.lend(owned.at);
+                }
+            }
+            // The slot is let go of before a row goes back, so the seat finds it free.
+            drop(claims);
+            if read.is_err() {
+                return super::owners::Pass {
+                    gone,
+                    wait_ms: None,
+                };
             }
         }
-        pending
+        let wait_ms = self.owned_wait_ms(&mine.faces, pending);
+        #[cfg(test)]
+        {
+            self.takes.owner_waits.fetch_add(1, Ordering::Release);
+            mine.waiting = true;
+        }
+        super::owners::Pass {
+            gone,
+            wait_ms: Some(wait_ms),
+        }
     }
 
     /// Whether the face of `claim`, just turned by its owner, stays the owner's: a face of its row
@@ -6672,15 +6799,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && self.ownable(face)
     }
 
-    /// How long an owner's next wait may be, its faces `mine`: none where one is new or holds
+    /// How long an owner's next wait may be for the faces `mine`: none where one is new or holds
     /// input already taken from its stack, a millisecond where a face's slot was held elsewhere,
     /// else until the earliest of its faces' dues, at most the session's idle bound.
     #[cfg(wz_owners)]
-    fn owned_wait_ms(&self, mine: &OwnedFaces, pending: bool) -> u32 {
+    fn owned_wait_ms(&self, mine: &[super::owners::Owned], pending: bool) -> u32 {
         let due = &self.core.due;
         let now_us = due.clock.now_us();
         let mut until_us = now_us.saturating_add(due.idle_wait_us);
-        for owned in mine.iter() {
+        for owned in mine {
             let Some(face) = self.direct.get(owned.at) else {
                 continue;
             };
@@ -6695,38 +6822,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         kept_wait_ms(until_us, now_us, NO_STEP_BOUND_MS).unwrap_or(0)
     }
 
-    /// The faces of `rows`, owned by the thread of the run `run` whose faces are `mine` and set
-    /// is `set`, go back to the seat: let go of by the set, no longer the thread's, and given back
-    /// as the rows a read stepped are (`Self::back_owned`).
-    #[cfg(wz_owners)]
-    fn leave_owned(
-        &self,
-        mine: &mut OwnedFaces,
-        rows: &LentSet,
-        set: &dyn wz_runtime_coop::session_drive::ReadySet,
-        run: usize,
-    ) {
-        for owned in mine.iter().filter(|owned| rows.holds(owned.at)) {
-            set.let_go(owned.on);
-        }
-        mine.retain(|owned| !rows.holds(owned.at));
-        let mut back = LentSet::new();
-        for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| rows.holds(at)) {
-            if self.owners.release(at, run) {
-                back.lend(at);
-            }
-        }
-        self.back_owned(back);
-    }
-
-    /// Give back every row the run `run` still owns once it is over and its threads have ended:
-    /// a face given to a thread that ended before it took it is the seat's again. A later run's
-    /// rows stay its own.
+    /// Give back every row the run `run` still owns once it is over and its faces were taken back
+    /// from the pool: a face given to an owner that never took it is the seat's again. A later
+    /// run's rows stay its own.
     #[cfg(wz_owners)]
     pub(super) fn back_unowned(&self, run: usize) {
         let mut back = LentSet::new();
         for at in 0..crate::arena::MAX_FACE_SETS {
-            if self.owners.release(at, run) {
+            if self.owners.release_run(at, run) {
                 back.lend(at);
             }
         }
@@ -6738,7 +6841,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// pass, which told nothing of their turns; else marked given back, and the read in the seat
     /// woken, whose wait leaves them out.
     #[cfg(wz_owners)]
-    fn back_owned(&self, rows: LentSet) {
+    pub(super) fn back_owned(&self, rows: LentSet) {
         if rows.none() {
             return;
         }
@@ -7387,6 +7490,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         kept_found: Option<&IdleWait>,
         now_us: Option<u64>,
     ) -> Result<(), SessionClosed> {
+        #[cfg(test)]
+        self.takes.session_turns.fetch_add(1, Ordering::Relaxed);
         let served = {
             let Some(mut held) = self.live() else {
                 if let Some(wait) = back {
@@ -10357,6 +10462,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 endpoint.as_ref(),
             );
             if placed.is_ok() {
+                #[cfg(all(test, wz_owners))]
+                self.takes.links_taken.fetch_add(1, Ordering::Relaxed);
                 self.direct.hold_face(at, true);
                 let now_us = core.now_us();
                 if let Some(place) = core.session.faces.get_mut(at) {
@@ -10849,7 +10956,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let named = wire.actions.set_chain_sender(sender);
             let (refused, stopped) = if refused_by_test {
                 (None, 0)
-            } else if self.passes_over(at, pass.again) {
+            } else if self.passes_over(at, pass.again, || wire.actions.keeps_chain_for(sender)) {
                 (None, leg.entries)
             } else {
                 write_entries(slot.plan(), leg.entries, &wire.actions, noted)
@@ -11664,12 +11771,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.until_room(
             0,
             |spent, again, no_room| {
-                // The face another send's wait for its room stands ahead of this one on is one with
-                // no room (`Self::passes_over`).
-                if self.passes_over(0, again) {
-                    no_room.insert(0);
-                    return Ok(0);
-                }
                 // SAFETY: as in `Self::hold_dial`: `leg` reaches the send part only as `LinkTx`.
                 let mut send = unsafe { face.site.hold_send() };
                 let Some(send) = send.as_mut() else {
@@ -11678,7 +11779,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let tx = FaceTx {
                     wire: send.tx().and_then(|tx| tx.wire()),
                 };
-                let Some(alone) = tx.alone_wire() else {
+                // The face another send's wait for its room stands ahead of this one on is one with
+                // no room (`Self::passes_over`), unless its link keeps this send's chain.
+                let alone = tx.alone_wire();
+                if self.passes_over(0, again, || {
+                    alone.is_some_and(|alone| alone.actions.keeps_chain_for(sender))
+                }) {
+                    no_room.insert(0);
+                    return Ok(0);
+                }
+                let Some(alone) = alone else {
                     return leg(tx);
                 };
                 // The way is named under the face's place, which every send on the link takes,

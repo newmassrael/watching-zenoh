@@ -1340,6 +1340,31 @@ pub mod common {
         release
     }
 
+    /// The zenoh-c ABI's cdylib built with the crate's default features and no other, which is
+    /// zenoh-c's own default build: the library a program that names no feature gets, and the
+    /// one a claim about a capability left off is read from. [`wz_capi_c_cdylib`] is the build a
+    /// lane makes with capabilities on, and both are `libwz_capi_c.so`, so this form has a target
+    /// directory of its own. Guarded against a stale artifact as that one is.
+    pub fn wz_capi_c_default_cdylib() -> PathBuf {
+        let crates_dir = project_root().join("crates");
+        let target = artifact("crates/target/wz-capi-c-default");
+        let candidates = [
+            target.join("debug/libwz_capi_c.so"),
+            target.join("release/libwz_capi_c.so"),
+        ];
+        for c in &candidates {
+            if c.is_file() {
+                assert_capi_cdylib_is_not_stale(c, &crates_dir, "wz-capi-c");
+                return c.clone();
+            }
+        }
+        panic!(
+            "libwz_capi_c.so not found in {candidates:?}; from crates/, run \
+             `cargo build -p wz-capi-c --target-dir {}` first",
+            target.display()
+        );
+    }
+
     /// The zenoh-c ABI's STATIC library (`crate-type` `staticlib`), which the same
     /// `cargo build -p wz-capi-c` writes beside the shared one. Resolved and guarded as
     /// [`wz_capi_c_cdylib`] is: the debug build first, and refused when older than the

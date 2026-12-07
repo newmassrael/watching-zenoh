@@ -524,8 +524,13 @@ mod tests {
         feature = "storage-profile"
     ))]
     fn subscriber(id: u64) -> crate::transport_profile::owned::DeclareOwned {
-        crate::declare_build::build_declare_subscriber(id, 0, Some("demo/mc/**"))
-            .expect("the subscriber builds")
+        crate::declare_build::build_declare_subscriber(
+            crate::policy::DeclareQosExt::Stamped,
+            id,
+            0,
+            Some("demo/mc/**"),
+        )
+        .expect("the subscriber builds")
     }
 
     /// Two members that declare one id reach the observer under two, and the one that leaves
@@ -604,7 +609,10 @@ mod tests {
         let declared = scope_one(&mut member, subscriber(2));
         let undeclared = scope_one(
             &mut member,
-            crate::declare_build::build_undeclare_subscriber(2),
+            crate::declare_build::build_undeclare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                2,
+            ),
         );
         assert_eq!(undeclared, declared);
         assert!(member.retracted().next().is_none());
@@ -634,13 +642,31 @@ mod tests {
             "CONTROL: an admitted member holds nothing"
         );
         for declare in [
-            build_declare_token(4, 0, Some("demo/mc/t")).expect("a token"),
+            build_declare_token(
+                crate::policy::DeclareQosExt::Stamped,
+                4,
+                0,
+                Some("demo/mc/t"),
+            )
+            .expect("a token"),
             subscriber(5),
-            build_declare_queryable(3, 0, Some("demo/mc/q")).expect("a queryable"),
+            build_declare_queryable(
+                crate::policy::DeclareQosExt::Stamped,
+                3,
+                0,
+                Some("demo/mc/q"),
+            )
+            .expect("a queryable"),
             subscriber(2),
             subscriber(5),
-            build_declare_queryable(1, 0, Some("demo/mc/q")).expect("a queryable"),
-            build_undeclare_queryable(3),
+            build_declare_queryable(
+                crate::policy::DeclareQosExt::Stamped,
+                1,
+                0,
+                Some("demo/mc/q"),
+            )
+            .expect("a queryable"),
+            build_undeclare_queryable(crate::policy::DeclareQosExt::Stamped, 3),
         ] {
             let _ = scope_one(&mut member, declare);
         }
@@ -684,9 +710,14 @@ mod tests {
     ))]
     fn keyexpr_scope(member: &mut MemberDeclarations, id: u16, declared: bool) -> &'static str {
         let owned = if declared {
-            crate::declare_build::build_declare_kexpr(id, "demo/member/key").expect("a keyexpr")
+            crate::declare_build::build_declare_kexpr(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+                "demo/member/key",
+            )
+            .expect("a keyexpr")
         } else {
-            crate::declare_build::build_undeclare_kexpr(id)
+            crate::declare_build::build_undeclare_kexpr(crate::policy::DeclareQosExt::Stamped, id)
         };
         let wire = lent_wire(&owned);
         let view = wz_codecs::declare::DeclareView::decode(
@@ -790,12 +821,24 @@ mod tests {
         assert_eq!(
             scope(
                 &mut member,
-                build_declare_token(past, 0, Some("demo/mc/t")).expect("a token")
+                build_declare_token(
+                    crate::policy::DeclareQosExt::Stamped,
+                    past,
+                    0,
+                    Some("demo/mc/t")
+                )
+                .expect("a token")
             ),
             "scoped",
             "CONTROL: a token is held in rows of its own"
         );
-        assert_eq!(scope(&mut member, build_undeclare_subscriber(1)), "scoped");
+        assert_eq!(
+            scope(
+                &mut member,
+                build_undeclare_subscriber(crate::policy::DeclareQosExt::Stamped, 1)
+            ),
+            "scoped"
+        );
         assert_eq!(
             scope(&mut member, subscriber(past)),
             "scoped",
@@ -870,8 +913,13 @@ mod tests {
     fn a_walk_handed_a_members_column_scopes_its_declare_under_the_members_tag() {
         use crate::driver_loop::{EventSink, IterationEvent, LentWalk};
         let payload = lent_wire(
-            &crate::declare_build::build_declare_subscriber(2, 0, Some("demo/mc/**"))
-                .expect("the subscriber builds"),
+            &crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                2,
+                0,
+                Some("demo/mc/**"),
+            )
+            .expect("the subscriber builds"),
         );
         let mut member = MemberTags::new().admit();
         let tag = member.tag();
@@ -1009,12 +1057,22 @@ mod tests {
             }
         }
         let mut payload = lent_wire(
-            &crate::declare_build::build_declare_subscriber(2, 0, Some("demo/mc/a"))
-                .expect("the subscriber builds"),
+            &crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                2,
+                0,
+                Some("demo/mc/a"),
+            )
+            .expect("the subscriber builds"),
         );
         payload.extend(lent_wire(
-            &crate::declare_build::build_declare_subscriber(3, 0, Some("demo/mc/b"))
-                .expect("the subscriber builds"),
+            &crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                3,
+                0,
+                Some("demo/mc/b"),
+            )
+            .expect("the subscriber builds"),
         ));
         let walked = |takes: bool, may_stop: bool| {
             let mut session = Session { records: 0, takes };
@@ -1069,12 +1127,22 @@ mod tests {
     fn a_step_that_reads_nothing_lends_no_record_of_a_payload() {
         use crate::driver_loop::{EventSink, IterationEvent, LentWalk, Unread};
         let mut payload = lent_wire(
-            &crate::declare_build::build_declare_subscriber(2, 0, Some("demo/mc/a"))
-                .expect("the subscriber builds"),
+            &crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                2,
+                0,
+                Some("demo/mc/a"),
+            )
+            .expect("the subscriber builds"),
         );
         payload.extend(lent_wire(
-            &crate::declare_build::build_declare_subscriber(3, 0, Some("demo/mc/b"))
-                .expect("the subscriber builds"),
+            &crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                3,
+                0,
+                Some("demo/mc/b"),
+            )
+            .expect("the subscriber builds"),
         ));
         let counted = |sink: &mut dyn EventSink| {
             let mut records = 0_usize;
@@ -1173,8 +1241,13 @@ mod tests {
             }
         }
         let message = lent_wire(
-            &crate::declare_build::build_declare_subscriber(2, 0, Some("demo/mc/**"))
-                .expect("the subscriber builds"),
+            &crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                2,
+                0,
+                Some("demo/mc/**"),
+            )
+            .expect("the subscriber builds"),
         );
         // The keyexpr's last byte cut off: its length says more than the chain holds.
         let cut = message

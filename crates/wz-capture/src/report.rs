@@ -6198,11 +6198,16 @@ mod tests {
     #[test]
     fn an_interest_plane_alone_names_both_findings_in_both_renderings() {
         let declare = |ke: &str| {
-            let d = wz_session_core::declare_build::build_declare_subscriber(1, 0, Some(ke))
-                .expect("the production builder")
-                .try_as_borrowed()
-                .expect("re-borrow")
-                .encode_to_vec();
+            let d = wz_session_core::declare_build::build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                1,
+                0,
+                Some(ke),
+            )
+            .expect("the production builder")
+            .try_as_borrowed()
+            .expect("re-borrow")
+            .encode_to_vec();
             let mut w = alloc::vec![wz_session_core::wire_const::T_MID_FRAME, 0x00];
             w.extend_from_slice(&d);
             w
@@ -6401,6 +6406,7 @@ mod tests {
                 50000,
                 &framed(
                     wz_session_core::declare_build::build_declare_subscriber_reply(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
                         4,
                         "other/thing",
                     )
@@ -6420,10 +6426,13 @@ mod tests {
                 [10, 0, 0, 1],
                 50000,
                 &framed(
-                    wz_session_core::declare_build::build_declare_final_reply(4)
-                        .try_as_borrowed()
-                        .expect("re-borrow")
-                        .encode_to_vec(),
+                    wz_session_core::declare_build::build_declare_final_reply(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        4,
+                    )
+                    .try_as_borrowed()
+                    .expect("re-borrow")
+                    .encode_to_vec(),
                 ),
             ),
         );
@@ -8580,7 +8589,7 @@ mod tests {
                 // while every default-feature build passed. The item is about
                 // naming the declarer; the wildcard was carrying a feature
                 // dependency that had nothing to do with it.
-                wz_session_core::declare_build::build_declare_subscriber(7, 0, Some("robot/arm"))
+                wz_session_core::declare_build::build_declare_subscriber(wz_session_core::policy::DeclareQosExt::Stamped, 7, 0, Some("robot/arm"))
                     .expect("the production builder")
                     .try_as_borrowed()
                     .expect("re-borrow")
@@ -8703,12 +8712,16 @@ mod tests {
         use crate::node::tests::framed_init;
 
         let declare = {
-            let wire =
-                wz_session_core::declare_build::build_declare_subscriber(7, 0, Some("robot/arm"))
-                    .expect("the production builder")
-                    .try_as_borrowed()
-                    .expect("re-borrow")
-                    .encode_to_vec();
+            let wire = wz_session_core::declare_build::build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                7,
+                0,
+                Some("robot/arm"),
+            )
+            .expect("the production builder")
+            .try_as_borrowed()
+            .expect("re-borrow")
+            .encode_to_vec();
             let mut unit = alloc::vec![
                 wz_session_core::wire_const::T_MID_FRAME
                     | wz_session_core::wire_const::FLAG_T_FRAME_R,
@@ -8790,11 +8803,16 @@ mod tests {
     /// link.
     #[cfg(feature = "network-codecs")]
     fn framed_declare(id: u64, key: &str) -> alloc::vec::Vec<u8> {
-        let wire = wz_session_core::declare_build::build_declare_subscriber(id, 0, Some(key))
-            .expect("the production builder")
-            .try_as_borrowed()
-            .expect("re-borrow")
-            .encode_to_vec();
+        let wire = wz_session_core::declare_build::build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            id,
+            0,
+            Some(key),
+        )
+        .expect("the production builder")
+        .try_as_borrowed()
+        .expect("re-borrow")
+        .encode_to_vec();
         let mut unit = alloc::vec![wz_session_core::wire_const::T_MID_FRAME, 0x00];
         unit.extend_from_slice(&wire);
         unit
@@ -10054,11 +10072,16 @@ mod tests {
     #[test]
     fn a_keyexpr_that_closes_its_own_string_does_not_reshape_the_report() {
         let hostile = "a\",\"injected\":\"x\u{9}y";
-        let declare = wz_session_core::declare_build::build_declare_subscriber(1, 0, Some(hostile))
-            .expect("the production builder")
-            .try_as_borrowed()
-            .expect("re-borrow")
-            .encode_to_vec();
+        let declare = wz_session_core::declare_build::build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some(hostile),
+        )
+        .expect("the production builder")
+        .try_as_borrowed()
+        .expect("re-borrow")
+        .encode_to_vec();
         let mut w = alloc::vec![wz_session_core::wire_const::T_MID_FRAME, 0x00];
         w.extend_from_slice(&declare);
 

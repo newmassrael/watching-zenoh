@@ -1883,6 +1883,56 @@ mod stalled_link {
         });
     }
 
+    /// A send whose chain the face's link keeps (`SessionLinkActions::keeps_chain_for`) is not
+    /// passed over there for a send ahead of it in the face's line: the link writes nothing else
+    /// until that chain goes on, so the send ahead waits on it, and a keeper passed over would
+    /// wait on that send in turn until one of the two spent its whole wait. The line stands as
+    /// it is where a send's pass kept its chain and another send, refused room behind that chain,
+    /// joined the line before the keeper did. CONTROL: the send ahead is served, and a send
+    /// behind it whose chain the link does not keep is passed over. Turned red by a pass that
+    /// stands a keeper back behind the line (`CoopEngine::passes_over` not asking
+    /// `keeps_chain`).
+    #[test]
+    fn a_send_whose_chain_the_link_keeps_is_not_passed_over_by_the_line_ahead() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let publisher = sim.open_ip(CoopConfig {
+                zid: config_zid(0xbf),
+                tx_queue: keeping(zenohs()),
+                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                ..sim.config()
+            });
+            sim.rest(&publisher);
+            let ahead = publisher.waits_in_line(0);
+            let behind = publisher.waits_in_line(0);
+            assert_eq!(
+                counted_line(&publisher),
+                (1, 1),
+                "CONTROL: one send ahead in the line and one behind it"
+            );
+            assert!(
+                !publisher.passes_over_as(0, &ahead, false),
+                "CONTROL: the send ahead is served"
+            );
+            assert!(
+                publisher.passes_over_as(0, &behind, false),
+                "CONTROL: a send behind it whose chain the link does not keep is passed over"
+            );
+            assert!(
+                !publisher.passes_over_as(0, &behind, true),
+                "the send whose chain the link keeps is not passed over"
+            );
+            drop(behind);
+            drop(ahead);
+            assert_eq!(
+                counted_line(&publisher),
+                (0, 0),
+                "no send is left in the line"
+            );
+        });
+    }
+
     /// The counts of the generations of the line of the publisher's face at place 0.
     fn counted_line(publisher: &EngineHold<IpEngine>) -> (LineCount, LineCount) {
         let (first, second, _) = publisher.line_of(0);

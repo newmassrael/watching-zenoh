@@ -254,7 +254,8 @@ pub fn response_final<R>(
     ))
 }
 
-/// `f` handed the owned declaration `declare`, by its own QoS on the Control band.
+/// `f` handed the owned declaration `declare`, by its own QoS on the Control band as a session of
+/// `form` reads it: an `implied` Declare carries no `ext_qos` and is sent at the declaration's.
 #[cfg(feature = "codec-declare")]
 #[cfg(any(
     feature = "codec-push",
@@ -270,6 +271,7 @@ pub fn response_final<R>(
 ))]
 pub fn declare<R>(
     declare: &crate::transport_profile::owned::DeclareOwned,
+    form: crate::policy::DeclareQosExt,
     reliable: bool,
     f: impl FnOnce(OutboundMessage<'_>) -> R,
 ) -> R {
@@ -279,7 +281,7 @@ pub fn declare<R>(
     #[cfg(not(feature = "tx-lend-only"))]
     let size = size_hint(|| wz_codecs::declare::DeclareWire::measure(declare).len());
     f(OutboundMessage::declaration(
-        crate::declare_ext_qos::read_declare_qos(declare),
+        crate::declare_ext_qos::read_declare_qos(declare, form),
         reliable,
         size,
         &body,
@@ -344,7 +346,9 @@ pub fn oam<R>(
 /// `f` handed `send` as the message a transport sends, counted as a transport that keeps no id
 /// space of its own counts it: every key read as the literal the producer wrote, which a group's
 /// producers re-literalize before they hand a message over. `None` for a kind this build frames
-/// no owned form of (an undecoded body, an OAM where no link sends one), with `f` not called.
+/// no owned form of (an undecoded body, an OAM where no link sends one), with `f` not called. A
+/// Declare is read as a session of `form` reads it (`declare`): the transport's own session's
+/// form, which wrote it.
 #[cfg(any(
     feature = "codec-push",
     feature = "codec-request",
@@ -357,9 +361,15 @@ pub fn oam<R>(
     feature = "declare-interest",
     feature = "liveliness-token",
 ))]
-pub fn with_send<R>(send: &OwnedSend, f: impl FnOnce(OutboundMessage<'_>) -> R) -> Option<R> {
+pub fn with_send<R>(
+    send: &OwnedSend,
+    form: crate::policy::DeclareQosExt,
+    f: impl FnOnce(OutboundMessage<'_>) -> R,
+) -> Option<R> {
     #[cfg(not(feature = "codec-push"))]
     let _ = send.priority;
+    #[cfg(not(feature = "codec-declare"))]
+    let _ = form;
     // A relayed Push exists only where a Push is framed; elsewhere the payload is one message.
     #[cfg(feature = "codec-push")]
     let message = match &send.payload {
@@ -396,7 +406,7 @@ pub fn with_send<R>(send: &OwnedSend, f: impl FnOnce(OutboundMessage<'_>) -> R) 
         #[cfg(feature = "codec-response-final")]
         NetworkMessage::ResponseFinal(message) => Some(response_final(message, send.reliable, f)),
         #[cfg(feature = "codec-declare")]
-        NetworkMessage::Declare(message) => Some(declare(message, send.reliable, f)),
+        NetworkMessage::Declare(message) => Some(declare(message, form, send.reliable, f)),
         NetworkMessage::Interest(message) => Some(interest(message, send.reliable, f)),
         #[cfg(all(
             feature = "codec-linkstate",
@@ -417,6 +427,7 @@ pub fn with_send<R>(send: &OwnedSend, f: impl FnOnce(OutboundMessage<'_>) -> R) 
 #[cfg(all(test, feature = "codec-push", feature = "codec-declare"))]
 mod tests {
     use super::*;
+    use crate::policy::DeclareQosExt;
 
     /// Whether a message answers what a peer asked is read off the message itself: a declaration
     /// that names the interest it answers is a reply, one the session announces is not, nor is a
@@ -429,13 +440,14 @@ mod tests {
         // The final of an interest's replies, which only a build that answers interests makes.
         #[cfg(feature = "declare-final")]
         {
-            let answer = crate::declare_build::build_declare_final_reply(7);
+            let answer = crate::declare_build::build_declare_final_reply(DeclareQosExt::Stamped, 7);
             assert!(
                 OwnedSend::reliable(NetworkMessage::Declare(alloc::boxed::Box::new(answer)))
                     .is_reply()
             );
         }
-        let announced = crate::declare_build::build_declare_kexpr(7, "demo/k").unwrap();
+        let announced =
+            crate::declare_build::build_declare_kexpr(DeclareQosExt::Stamped, 7, "demo/k").unwrap();
         assert!(
             !OwnedSend::reliable(NetworkMessage::Declare(alloc::boxed::Box::new(announced)))
                 .is_reply()
@@ -445,5 +457,31 @@ mod tests {
             crate::response_final_build::build_response_final(7, crate::sample::QosLevel::DEFAULT),
         ))
         .is_reply());
+    }
+
+    /// A Declare of the `implied` form carries no `ext_qos` and is sent as the declaration it
+    /// is, blocking on the Control band, where one of the `stamped` form says so in its `ext_qos`
+    /// and both are framed alike. Turned red by a framing that reads an unstamped Declare at the
+    /// default QoS whatever the session's form (`read_declare_qos_in`), which would let a
+    /// congested link drop it.
+    #[test]
+    fn an_implied_declaration_is_sent_blocking_on_the_control_band() {
+        use crate::declare_ext_qos::QOS_DECLARE;
+        use crate::policy_binding::PolicyValue;
+        let framed = |form: DeclareQosExt| {
+            let declare = crate::declare_build::build_declare_kexpr(form, 7, "demo/k").unwrap();
+            let send =
+                OwnedSend::reliable(NetworkMessage::Declare(alloc::boxed::Box::new(declare)));
+            with_send(&send, form, |m| m.outbound).expect("a declaration")
+        };
+        let stamped = framed(DeclareQosExt::Stamped);
+        assert_eq!(stamped.qos, QOS_DECLARE);
+        assert!(!stamped.droppable(), "a declaration blocks");
+        if <DeclareQosExt as PolicyValue>::DOMAIN.contains(DeclareQosExt::Implied) {
+            let implied = framed(DeclareQosExt::Implied);
+            assert_eq!(implied.qos, QOS_DECLARE);
+            assert_eq!(implied.conduit, stamped.conduit);
+            assert!(!implied.droppable(), "a declaration blocks");
+        }
     }
 }

@@ -200,10 +200,10 @@ z_result_t wz_capi_c_config_disposition(const char *path, int32_t *out);
  * zc_config_from_file / zc_config_insert_json5 / z_config_default.
  * There is no second config type to keep in step.
  *
- * In builds with the `config-verdict` feature, which is ON by default:
- * these doors, the rows doors and wz_capi_c_config_device_requires
- * below. A build that names its features (a client above all) and
- * leaves it out exports none of them.
+ * In builds with the `config-verdict` feature, which is off by
+ * default, as zenoh-c has no such doors: these doors, the rows doors
+ * and wz_capi_c_config_device_requires below. A build without it
+ * exports none of them.
  * ------------------------------------------------------------------ */
 
 /* Render the config a STOCK ZENOH NODE would have been started with,
@@ -616,8 +616,9 @@ const char *wz_capi_c_config_zenoh_link_scheme(size_t index);
 
 /* ------------------------------------------------------------------ *
  * The sending side of an end-to-end protected message (revision 5).
- * Present in every build: it is wz's own surface, with no upstream
- * zenoh-c counterpart to be a drop-in for.
+ * Present in a build with the `e2e-sender` feature, which is off by
+ * default: it is wz's own surface, with no upstream zenoh-c
+ * counterpart to be a drop-in for.
  *
  * WHAT IT IS FOR. A process that stays up and repeats a message must
  * advance the message's counter on every send. wz_dissect_e2e_wrap (in
@@ -878,7 +879,9 @@ z_result_t wz_capi_c_session_max_message_bytes(const z_loaned_session_t *session
 /* ------------------------------------------------------------------ *
  * Group membership: zenoh-ext's Group / Member / GroupEvent (R2932).
  * Revision 3. Present only where Z_FEATURE_UNSTABLE_API is, as every
- * ze_ door is: upstream marks zenoh-ext's group unstable.
+ * ze_ door is: upstream marks zenoh-ext's group unstable; and only in
+ * a build with the `group` feature, which is off by default, as
+ * zenoh-c has no group surface.
  *
  * WHY wz_capi_c_ AND NOT ze_. Upstream zenoh-c has NO group surface
  * at the pinned checkout, so there is no ze_ name to be a drop-in

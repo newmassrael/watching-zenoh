@@ -9,8 +9,6 @@
 //! of the unstable surface: the `e2e-sender` capability implies `unstable-api`. The sender is
 //! [`wz_app_frame::e2e_stream_sender`]; ownership and threads are as `crate::e2e` describes.
 
-use alloc::format;
-use alloc::string::ToString;
 use core::ffi::{c_char, c_void};
 
 use wz_app_frame::e2e_frame::Values;
@@ -18,6 +16,7 @@ use wz_app_frame::e2e_profile::Profile;
 use wz_app_frame::e2e_stream_sender::{
     describe, CellValues, Rollover, SenderOptions, StreamSender,
 };
+use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
 use crate::e2e::{
@@ -315,14 +314,14 @@ pub unsafe extern "C" fn zext_e2e_sender_new(
         let profile = match Profile::parse(profile) {
             Ok(p) => p,
             Err(e) => {
-                write_refusal(refusal, &format!("profile: {e}"));
+                write_refusal(refusal, &sentence!["profile: ", e]);
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
         let values = match Values::parse(values) {
             Ok(v) => v,
             Err(e) => {
-                write_refusal(refusal, &format!("values: {e}"));
+                write_refusal(refusal, &sentence!["values: ", e]);
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
@@ -491,7 +490,7 @@ unsafe fn protect_door(
             Z_OK
         }
         Err(why) => {
-            write_refusal(refusal, &why.to_string());
+            write_refusal(refusal, &sentence![why]);
             Z_EINVAL
         }
     }

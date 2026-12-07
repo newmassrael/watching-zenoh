@@ -173,8 +173,6 @@ pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
     };
     #[cfg(not(feature = "transport_tls"))]
     let _ = clock;
-    #[cfg(not(any(feature = "transport_tls", feature = "transport_quic")))]
-    let _ = plan;
     Ok(links)
 }
 

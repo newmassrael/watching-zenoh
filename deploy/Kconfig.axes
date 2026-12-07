@@ -9,11 +9,11 @@
 
 choice WZ_ROLE
 	prompt "What the node is in a zenoh network"
-	default WZ_ROLE_PEER
+	default WZ_ROLE_CLIENT
 	help
-	  Upstream's `mode`. The default is the peer, which the zenoh and zenoh-c originals are built
-	  as; the original of zenoh-pico is a client, and what each original's own default is comes
-	  with the originals' defconfigs.
+	  Upstream's `mode`. The default is the client, zenoh-pico's own, as every default of the
+	  Kconfig is the pico ABI's; the zenoh and zenoh-c originals are built as a peer, which their
+	  defconfigs state.
 
 config WZ_ROLE_CLIENT
 	bool "Client: dials a router, accepts no session"
@@ -41,7 +41,7 @@ endchoice
 
 choice WZ_TABLE_MEMORY
 	prompt "When a session of the cooperative engine takes the memory of its tables"
-	default WZ_TABLE_MEMORY_AT_OPEN
+	default WZ_TABLE_MEMORY_ON_USE
 	help
 	  At the open, from the session's limits, and nothing after (docs/upstream-parity.md, D12), or at
 	  each table's first row, as the originals allocate. Either way a table holds the build's bound

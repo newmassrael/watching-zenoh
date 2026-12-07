@@ -76,7 +76,7 @@ use wz_capi_c::events::{
 use wz_capi_c::result::Z_OK;
 use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::string::{z_string_drop, z_string_len, z_string_loan};
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// What the C callbacks count, shared with them through a raw context pointer.
 #[derive(Default)]

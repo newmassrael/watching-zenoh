@@ -2071,5 +2071,6 @@ unsafe fn source_job<E: SubscriberHost>(owner: *mut c_void, word: u64) -> bool {
     true
 }
 
+// The scripted engine is the publisher's host's test engine too.
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

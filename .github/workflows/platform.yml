@@ -1638,6 +1638,7 @@ jobs:
       # switch of zenoh-pico's on (the judge holds it). It runs whatever the step above found, so a red release row still
       # reads the rows that say where the bytes are; a reading the step above did not leave fails it.
       - name: the release DLL's twin and each door and behaviour over it, held to their ceiling rows (gated)
+        id: size-features
         if: ${{ !cancelled() && steps.package.outcome == 'success' && matrix.form == 'single' }}
         shell: bash
         env:
@@ -1646,23 +1647,35 @@ jobs:
           work="$(cygpath -u "$RUNNER_TEMP")/pico-size-$WZ_PACKAGE_ARCH"
           python scripts/lib/pico_windows_package.py --size-features "$(cygpath -w "$work/reading")"
 
+      # The DLL and the PDB of each library a red row of the step above reads, which it keeps beside
+      # its reading and no other step builds again, so the row is read function by function from this
+      # run with the two `size_ledger_gate.py --explain --dll` runs the step printed under it.
+      - name: Upload the libraries the red ceiling rows read
+        if: ${{ !cancelled() && steps.size-features.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-size-libraries-${{ matrix.arch }}
+          path: ${{ runner.temp }}/pico-size-${{ matrix.arch }}/reading/libraries
+          if-no-files-found: warn
+          retention-days: 7
+
   # The Windows packages of the release's second library, zenoh-pico's single-threaded arm
   # (`host-peer-ext-admin-st`, pico_windows_package.py RELEASE_PROFILES), one per width, built and tested
   # by the action `package-windows` runs, as the release workflow's `windows-packages` builds them: the
   # zip extracted and held to its manifest and to its one threading arm (its build statement, its
   # config.h and the door of that arm its library exports), the layout pins compiled against its
   # headers, and its example, a program of one session per process, run as two processes, and the
-  # check program, for both builds. Observed, as each new package has started: the job is
-  # `continue-on-error` until two consecutive hosted runs read both rows green, and then a red fails
-  # the run as `package-windows` does (the release workflow's rows already fail the release on
-  # one). It reads no size: the ceiling's rows hold the
-  # multi-threaded release DLL, and the single-threaded library's rows are not declared yet
-  # (docs/release-proof-pico-windows.md W04). No Rust cache, as for `package-windows`.
+  # check program, for both builds. A gate, as `package-windows` is: a red row fails the run. It was
+  # observed while new, and read green on both rows on the three Platform runs on main after the link
+  # of the library without the C runtime resolved a float's remainder again (47725216179,
+  # 47735287512 and 47740171324, 2026-12-07), each row in 8 to 10 minutes. It reads no size: the
+  # ceiling's rows hold the multi-threaded release DLL, and the single-threaded library's rows are
+  # not declared yet (docs/release-proof-pico-windows.md W04). No Rust cache, as for
+  # `package-windows`.
   package-windows-single-thread:
     name: pico library package ${{ matrix.arch }} single single-thread (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 120
-    continue-on-error: true
     if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
     strategy:
       fail-fast: false

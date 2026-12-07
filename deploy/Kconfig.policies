@@ -6,7 +6,7 @@
 
 menu "wz policies"
 
-comment "Each policy is behaviour beyond upstream; the default of every one is upstream's."
+comment "Each policy is behaviour beyond upstream; the default of every one is zenoh-pico's own."
 
 config WZ_POLICY_RUN_TIME_SELECTION
 	def_bool WZ_CAP_CONFIG_POLICY
@@ -94,7 +94,7 @@ config WZ_POLICY_TX_NO_PROGRESS_DEADLINE_ALLOWS_ON
 
 config WZ_POLICY_TX_EXPIRY_KEEPS_SESSION
 	bool "tx-expiry-keeps-session"
-	default n
+	default y
 	help
 	  What happens when a blocking message finds no room within its deadline. Off,
 	  the session is closed as unresponsive and the send reports success. On, the
@@ -1305,7 +1305,7 @@ config WZ_POLICY_HANDSHAKE_STRAY_MESSAGE_ALLOWS_IGNORE_AND_REPLAY
 
 choice WZ_POLICY_HANDSHAKE_COOKIE
 	prompt "handshake-cookie"
-	default WZ_POLICY_HANDSHAKE_COOKIE_STATELESS
+	default WZ_POLICY_HANDSHAKE_COOKIE_FIXED
 	help
 	  What cookie a node puts in the InitAck of a link it accepts, and what it takes
 	  back. `stateless` is upstream's: the cookie carries what the acceptor
@@ -2279,9 +2279,11 @@ config WZ_POLICY_LINK_ADMISSION
 	help
 	  How many links a session keeps to one remote node. Off, as zenoh-pico's peer,
 	  every link that ends its handshake is a face of its own, so two nodes that dial
-	  each other hold two faces. On, each link is asked about in its handshake, and a
-	  second link to a node the session holds is refused with MAX_LINKS, one link
-	  being kept at both ends as the link-tie-order policy decides. A build without
+	  each other hold two faces. On, as zenoh's and zenoh-c's sessions hold one
+	  transport to a node, each link is asked about in its handshake, and a second
+	  link to a node the session holds is refused with MAX_LINKS: of two links that
+	  went the same way the first up is kept, and of two nodes that dialled each other
+	  the link the link-tie-order policy names is kept at both ends. A build without
 	  the link-admission capability has only off.
 	  Upstream: Each link zenoh-pico's peer accepts or dials is a peer of its own
 	  (`vendor/zenoh-pico/src/transport/peer.c` @
@@ -2404,6 +2406,46 @@ config WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_ON
 	depends on WZ_CAP_OUTBOUND_KEY_CANON
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_DECLARE_QOS_EXT
+	prompt "declare-qos-ext"
+	default WZ_POLICY_DECLARE_QOS_EXT_IMPLIED
+	help
+	  How a session's Declares state their QoS. `stamped` is upstream's: every
+	  Declare the session writes carries the QoS extension of a declaration, control
+	  priority and blocking, and a Declare that arrives without one is read at the
+	  default QoS. `implied`, as zenoh-pico, writes no QoS extension on a Declare,
+	  so its bytes are zenoh-pico's, and a Declare that arrives without one is read as
+	  a declaration's QoS, as zenoh-pico sends its own. Either way the session sends
+	  its own Declares at control priority and blocking.
+	  Upstream: Makes each Declare with the QoS of a declaration, control priority
+	  and blocking, which its codec writes as the QoS extension because it is not
+	  the default (`commons/zenoh-codec/src/network/declare.rs` @
+	  `if ext_qos != &declare::ext::QoSType::DEFAULT {`).
+
+config WZ_POLICY_DECLARE_QOS_EXT_STAMPED
+	bool "stamped"
+
+config WZ_POLICY_DECLARE_QOS_EXT_IMPLIED
+	bool "implied"
+
+endchoice
+
+config WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_STAMPED
+	bool "declare-qos-ext allows stamped" if !WZ_POLICY_DECLARE_QOS_EXT_STAMPED
+	default y
+	help
+	  Whether `stamped` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED
+	bool "declare-qos-ext allows implied" if !WZ_POLICY_DECLARE_QOS_EXT_IMPLIED
+	default y
+	help
+	  Whether `implied` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
