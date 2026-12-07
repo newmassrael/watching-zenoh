@@ -2004,6 +2004,31 @@ mod tests {
         assert_eq!(config.state().policies.api.len(), 1, "only the kept one");
     }
 
+    /// A behaviour's policy is admitted where the build carries the behaviour, whatever layout it
+    /// has, and refused by its key, whatever the value, where it does not. Turned red by a domain
+    /// that follows the option fields' layout rather than the delivery, or by a build that admits
+    /// a policy of a behaviour it has no code of.
+    #[test]
+    fn a_behaviours_policy_is_admitted_on_where_the_build_carries_it() {
+        let mut config = Config::new();
+        for (policy, carried) in [
+            ("local-subscriber", cfg!(feature = "local-subscriber")),
+            ("local-queryable", cfg!(feature = "local-queryable")),
+            (
+                "multicast-declarations",
+                cfg!(feature = "multicast-declarations"),
+            ),
+        ] {
+            let want = if carried {
+                Z_OK
+            } else {
+                Z_ERR_CONFIG_INVALID_VALUE
+            };
+            assert_eq!(config.policy(policy, "on"), want, "{policy} on");
+            assert_eq!(config.policy(policy, "off"), want, "{policy} off");
+        }
+    }
+
     #[test]
     fn a_door_refuses_a_null_config_or_argument() {
         let (entry, value) = one_allowed();

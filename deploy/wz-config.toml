@@ -1468,9 +1468,12 @@ help = "pico's admin space: zp_start_admin_space, zp_stop_admin_space and the @/
 # destination admitting both by default (`zenoh/src/api/sample.rs` @
 # `/// Request / serve data to both local and remote entities`), and zenoh-c's session is zenoh's.
 # zenoh-pico's switches (`Z_FEATURE_LOCAL_SUBSCRIBER`, `Z_FEATURE_LOCAL_QUERYABLE`) are off
-# upstream, and on they give its option structs `allowed_origin` and `allowed_destination`, so
-# the pico ABI's layouts differ from its default arm's and that ABI leaves them off unless named.
-# Either engine runs the delivery only where the session's policy of the same name is on.
+# upstream, and on they give its option structs `allowed_origin` and `allowed_destination`: that
+# layout is a capability of its own (`locality-options-sub`, `locality-options-query`), which
+# the pico ABI leaves off unless named, so a build carries the delivery with upstream's default
+# layout. Either engine runs the delivery only where the session's policy of the same name is on;
+# an entity of a build without the option fields takes every locality (`Z_LOCALITY_ANY`, what
+# `z_locality_default()` gives), so that policy alone decides whether its own traffic reaches it.
 [[capability]]
 id = "local-subscriber"
 kconfig = "WZ_CAP_LOCAL_SUBSCRIBER"
@@ -1492,6 +1495,36 @@ abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = []
 help = "Session-local queryables: a session's own get reaches its own queryables, as zenoh's does and zenoh-pico's with its local queryable switch."
+
+# The option fields zenoh-pico's local subscriber switch adds (`Z_FEATURE_LOCAL_SUBSCRIBER`):
+# `allowed_origin` on a subscriber's options and `allowed_destination` on a publisher's, a put's
+# and a delete's (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @
+# `#if Z_FEATURE_LOCAL_SUBSCRIBER == 1`), so each entity states its own locality. A layout switch:
+# the structs a program allocates grow, so a build with it is an arm of its own. The delivery the
+# fields filter is `local-subscriber`'s, which a program that states a locality needs.
+[[capability]]
+id = "locality-options-sub"
+kconfig = "WZ_CAP_LOCALITY_OPTIONS_SUB"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+default = "off"
+implies = ["local-subscriber"]
+help = "The locality fields of pico's subscriber, publisher, put and delete options, as its local subscriber switch lays them out."
+
+# The option fields zenoh-pico's local queryable switch adds (`Z_FEATURE_LOCAL_QUERYABLE`):
+# `allowed_origin` on a queryable's options and `allowed_destination` on a get's and a querier's
+# (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `#if Z_FEATURE_LOCAL_QUERYABLE == 1`). A
+# layout switch, as `locality-options-sub` is; the delivery is `local-queryable`'s.
+[[capability]]
+id = "locality-options-query"
+kconfig = "WZ_CAP_LOCALITY_OPTIONS_QUERY"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+default = "off"
+implies = ["local-queryable"]
+help = "The locality fields of pico's queryable, get and querier options, as its local queryable switch lays them out."
 
 # pico's header arm for its tasks. On, the C ABI is the one pico's multi-threaded headers declare:
 # the read and lease task doors, the host mutex, condvar and task, and the channel collections
@@ -3097,8 +3130,8 @@ note = "set on every TCP-backed link, as zenoh does; turning it off would be a p
 original = "zenoh-pico"
 switch = "Z_FEATURE_LOCAL_SUBSCRIBER"
 class = "maps"
-anchor = "wz-capi-pico/local-subscriber"
-note = "a session's own put reaches its own subscribers inside the call; allowed_origin and allowed_destination in the option structs; the write filter and matching count them"
+anchor = "wz-capi-pico/locality-options-sub"
+note = "allowed_origin and allowed_destination in the subscriber, publisher, put and delete options; the delivery they filter is local-subscriber's, under its policy"
 
 [[upstream_switch]]
 original = "zenoh-pico"
@@ -3165,8 +3198,8 @@ note = "on a group: keyexpr declarations, the open-time and write-filter interes
 original = "zenoh-pico"
 switch = "Z_FEATURE_LOCAL_QUERYABLE"
 class = "maps"
-anchor = "wz-capi-pico/local-queryable"
-note = "a session's own get reaches its own queryables, and their replies it, inside the calls; allowed_origin and allowed_destination in the option structs"
+anchor = "wz-capi-pico/locality-options-query"
+note = "allowed_origin and allowed_destination in the queryable, get and querier options; the delivery they filter is local-queryable's, under its policy"
 
 [[upstream_switch]]
 original = "zenoh-pico"
