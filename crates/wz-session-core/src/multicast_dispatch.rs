@@ -1899,6 +1899,18 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         self.peers.iter().filter_map(PeerSlot::as_member)
     }
 
+    /// The least lease a member that stands stated, `None` while none stands: what a group whose
+    /// keep-alive divides the least lease of the group reads with its own
+    /// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+    /// `static _z_zint_t _z_get_minimum_lease(_z_transport_peer_multicast_slist_t *peers, _z_zint_t local_lease) {`).
+    pub fn least_member_lease_ms(&self) -> Option<u64> {
+        self.peers
+            .iter()
+            .filter(|peer| peer.stands())
+            .filter_map(|peer| peer.rx.lease_ms())
+            .min()
+    }
+
     /// Number of pool slots currently holding a live peer (the
     /// `multicast_peer_table` occupancy gauge).
     pub fn active_peers(&self) -> usize {
@@ -4355,6 +4367,31 @@ mod tests {
         // Old window would have expired at 3_001; the new one holds through 9_000.
         assert_eq!(d.sweep(4_000), 0);
         assert_eq!(d.sweep(9_001), 1);
+    }
+
+    /// The least lease of the members that stand is the one each stated, uncapped by the local
+    /// bound, and a member that went counts no more. CONTROL: none while no member stands. Turned
+    /// red by a reading that caps the leases, keeps the greatest, or counts a departed member's.
+    #[test]
+    fn the_least_member_lease_is_the_least_a_standing_member_stated() {
+        let mut d = running_dispatcher::<4>(1_000);
+        assert_eq!(d.least_member_lease_ms(), None, "CONTROL: no member");
+        for (zid, src, lease_ms) in [(ZID_A, SRC_A, 2_000), (ZID_B, SRC_B, 8_000)] {
+            d.ingest_join(zid, src, JoinBaseline { lease_ms, ..sn0() }, 0);
+        }
+        assert_eq!(d.least_member_lease_ms(), Some(2_000));
+        assert_eq!(d.sweep(1_001), 2, "the local bound let both go");
+        assert_eq!(d.least_member_lease_ms(), None, "no member stands");
+        d.ingest_join(
+            ZID_B,
+            SRC_B,
+            JoinBaseline {
+                lease_ms: 8_000,
+                ..sn0()
+            },
+            2_000,
+        );
+        assert_eq!(d.least_member_lease_ms(), Some(8_000));
     }
 
     /// A peer heard anywhere in the millisecond a reading names is held a whole lease after the

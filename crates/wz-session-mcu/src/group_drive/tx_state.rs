@@ -37,6 +37,7 @@ use wz_session_core::send_place::{OwnBatch, PlaceOffer, PlaceWire, SendCell, Sen
 use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 #[cfg(feature = "transport-stats")]
 use wz_session_core::stats::{StatDrop, TransportStats};
+use wz_session_core::transmitted::Transmitted;
 use wz_session_core::transport_tx::GroupTxLimits;
 #[cfg(any(
     feature = "codec-push",
@@ -116,6 +117,10 @@ pub struct GroupTxCounts<R: SessionRuntime> {
     announced: R::Flag,
     /// How many datagrams a send the stack failed lost.
     lost: R::Count,
+    /// Whether a datagram of the group left in the keep-alive tick that runs: the column a link's
+    /// transmit half keeps too, marked by every datagram the socket took and by a JOIN sent by the
+    /// holder's own send, and read where the tick ends ([`GroupTxCore::end_keep_alive_tick`]).
+    transmitted: Transmitted<R::Flag>,
     /// Whether the send place keeps a datagram the socket refused, as the state's last send left it.
     #[cfg(feature = "multicast-send-hold")]
     held: R::Flag,
@@ -128,6 +133,7 @@ impl<R: SessionRuntime> Default for GroupTxCounts<R> {
             dropped: R::Count::new(0),
             announced: R::Flag::new(false),
             lost: R::Count::new(0),
+            transmitted: Transmitted::default(),
             #[cfg(feature = "multicast-send-hold")]
             held: R::Flag::new(false),
         }
@@ -371,6 +377,22 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         left
     }
 
+    /// End the group's keep-alive tick by the rule a link's ends by (`Transmitted::end_tick`): a
+    /// KeepAlive offered to the socket now, behind what the batch holds, where nothing of the group
+    /// left in the tick, as zenoh-pico's group does
+    /// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @ `if (ztm->_common._transmitted == false) {`).
+    /// One the socket has no room for is not owed again: the next tick finds the group as quiet.
+    /// `false`, the tick not ended, while another sender is inside the send place, whose send is
+    /// speech in the tick.
+    pub fn end_keep_alive_tick(&self) -> bool {
+        self.with_place(|place, wire| {
+            self.counts.transmitted.end_tick(|| {
+                let _ = place.send_unframed(wire, &[wz_session_core::wire_const::T_MID_KEEP_ALIVE]);
+            });
+        })
+        .is_some()
+    }
+
     /// The group's JOIN, written into `beacon` from the numbers `place` states now: `None` where
     /// it does not encode.
     fn encode_join<'b>(
@@ -506,6 +528,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         let left = send(join);
         if left {
             self.counts.tell_announced();
+            self.counts.transmitted.mark();
         }
         left
     }
@@ -578,8 +601,10 @@ impl<R: SessionRuntime, W: PlaceWire> PlaceWire for TxWire<'_, R, W> {
         if offered == PlaceOffer::Sent {
             self.stats.datagram_sent(datagram.len(), 1);
         }
-        if offered == PlaceOffer::Failed {
-            self.counts.lost.add_one(Ordering::Relaxed);
+        match offered {
+            PlaceOffer::Sent => self.counts.transmitted.mark(),
+            PlaceOffer::Failed => self.counts.lost.add_one(Ordering::Relaxed),
+            PlaceOffer::Full | PlaceOffer::Closed => {}
         }
         offered
     }

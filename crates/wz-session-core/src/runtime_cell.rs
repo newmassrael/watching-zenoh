@@ -41,6 +41,10 @@ pub trait FlagCell {
     fn load(&self, order: Ordering) -> bool;
     /// Write `value`, with `order` where the flag is atomic.
     fn store(&self, value: bool, order: Ordering);
+    /// Write `false` and answer what the flag held, ordering nothing else: in one step where the
+    /// flag is an atomic the core can swap, so a `true` written between the read and the write is
+    /// never lost.
+    fn reset(&self) -> bool;
 }
 
 /// A `u64` written through a shared reference: `AtomicU64` or `Cell<u64>`. Additions wrap, as
@@ -130,6 +134,50 @@ impl FlagCell for AtomicBool {
     fn store(&self, value: bool, order: Ordering) {
         AtomicBool::store(self, value, order);
     }
+
+    #[cfg(target_has_atomic = "8")]
+    #[inline]
+    fn reset(&self) -> bool {
+        self.swap(false, Ordering::Relaxed)
+    }
+
+    // A core without compare-and-swap (`thumbv6m`) has no swap of the core's flag: a read, then a
+    // write of a flag that was set. A holder that needs the one step there holds portable-atomic's
+    // flag, which has it.
+    #[cfg(not(target_has_atomic = "8"))]
+    #[inline]
+    fn reset(&self) -> bool {
+        let held = self.load(Ordering::Relaxed);
+        if held {
+            self.store(false, Ordering::Relaxed);
+        }
+        held
+    }
+}
+
+// The flag of a core without compare-and-swap whose `reset` is one step, each access one critical
+// section, as `AtomicWord` is that core's word.
+#[cfg(not(target_has_atomic = "8"))]
+impl FlagCell for portable_atomic::AtomicBool {
+    #[inline]
+    fn new(value: bool) -> Self {
+        portable_atomic::AtomicBool::new(value)
+    }
+
+    #[inline]
+    fn load(&self, order: Ordering) -> bool {
+        portable_atomic::AtomicBool::load(self, order)
+    }
+
+    #[inline]
+    fn store(&self, value: bool, order: Ordering) {
+        portable_atomic::AtomicBool::store(self, value, order);
+    }
+
+    #[inline]
+    fn reset(&self) -> bool {
+        self.swap(false, Ordering::Relaxed)
+    }
 }
 
 impl FlagCell for Cell<bool> {
@@ -146,6 +194,11 @@ impl FlagCell for Cell<bool> {
     #[inline]
     fn store(&self, value: bool, _order: Ordering) {
         self.set(value);
+    }
+
+    #[inline]
+    fn reset(&self) -> bool {
+        self.replace(false)
     }
 }
 

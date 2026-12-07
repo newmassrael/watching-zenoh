@@ -1227,6 +1227,15 @@ impl<C: ClockSource> PumpTx<C> {
         }
     }
 
+    /// End the group's keep-alive tick on `transport`: whether it ended. A pump that made no
+    /// transmit state sends nothing, and its ticks end.
+    fn end_keep_alive_tick<T: GroupTransport>(&self, transport: &mut T) -> bool {
+        match self {
+            Self::Own(own) => own.end_keep_alive_tick(transport),
+            Self::Unmade => true,
+        }
+    }
+
     /// Send what `next_tx` yields at once, pulled while the state has a reply slot for it: what
     /// stays on the seam waits for a later step.
     #[cfg(any(
@@ -1357,6 +1366,16 @@ where
         _stats: &R,
     ) {
         self.tx.beacon(&mut *link.0);
+    }
+
+    // The KeepAlive leaves through the transmit state, which judges the tick by what left through
+    // it, the beacon among it.
+    fn end_keep_alive_tick<R: MulticastStatsRecorder + ?Sized>(
+        &mut self,
+        link: &mut PumpLink<'_, T>,
+        _stats: &R,
+    ) -> bool {
+        self.tx.end_keep_alive_tick(&mut *link.0)
     }
 
     // What the pull seam yields is sent at once while the transmit state has a reply slot for it;
@@ -2875,6 +2894,8 @@ mod tests {
         let mut socket = Socket(Rc::clone(&wire));
         let mut params = params();
         params.join_interval_ms = 10_000;
+        // A zenoh group keeps no keep-alive tick, whose end would be due before either.
+        params.join_rule = GroupJoinRule::Zenoh;
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let queue: RefCell<VecDeque<OwnedSend>> = RefCell::new(VecDeque::new());

@@ -835,6 +835,9 @@ pub mod handshake_stray;
 // member alike: identity, channel gates, the lease and the patch level of its chains. Ungated: it
 // allocates nothing and reads only ungated modules.
 pub mod peer_rx;
+// Whether a transport spoke in its keep-alive tick, a link's and a group's alike, and the one rule
+// that ends the tick. Ungated, as `peer_rx` is.
+pub mod transmitted;
 // A session's own zid as a value that is one to sixteen bytes by construction.
 // Ungated for the reason [`credential_identity`] is: it allocates nothing, and
 // the fixed-memory profile keeps the same value in the session's storage.

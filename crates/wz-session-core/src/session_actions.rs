@@ -1919,7 +1919,7 @@ pub struct LinkStamps {
     /// interval and ends at its judge (`crate::drive::check_keepalive_deadline`), which sends a
     /// KeepAlive only if the line did not speak in it, as zenoh-pico's keep-alive task does with
     /// its `_transmitted` flag (`src/transport/unicast/lease.c`), and starts the next tick at
-    /// its own time. What a frame sets is the link's `spoke` bit, not this stamp, so a frame
+    /// its own time. What a frame sets is the link's transmitted mark, not this stamp, so a frame
     /// takes neither the clock nor this stamp. Storage form and clock epoch match
     /// `last_inbound_at` (u64 ms).
     pub keepalive_tick_at: Option<u64>,
@@ -2514,9 +2514,7 @@ impl<R: SessionRuntime> LinkState<R> {
     /// nothing the link sent before (the handshake) is speech in it.
     #[cfg(feature = "transport-keepalive")]
     pub(crate) fn arm_keepalive(&self) {
-        self.tx
-            .spoke
-            .store(false, core::sync::atomic::Ordering::Relaxed);
+        self.tx.transmitted.clear();
         self.set_keepalive_armed(true);
     }
 

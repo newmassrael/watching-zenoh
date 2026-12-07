@@ -15,7 +15,7 @@ D4 gives a unicast link and a multicast group one transmit structure. zenoh-pico
 |---|---|---|
 | D4a | one send place (`send_place::SendPlace`): batch bytes, conduit and channel numbers, a held datagram, written by links and groups alike; the driver seam is `offer` / `wait_room` | this file |
 | D4b | one sequence-number holder for links and groups | pulled into D4a as step 2c |
-| D4c | one spoke/heard column: the link's `spoke` and the group's beacon due by one `_transmitted` rule, in the due-column form of `c-abi-migration/transport-l2.md` 6.4 | after D4a |
+| D4c | one transmitted column (`transmitted::Transmitted`) in a link's transmit half and a group's transmit state, each tick ended by its one rule; a pico group gains its KeepAlive in a tick it sent nothing in (`lease.c` @ `if (ztm->_common._transmitted == false) {`), and its JOIN stays unconditional and marks the tick | landed with D4d, one item |
 | D4d | what is left of `Core::join_group` once D2-2b is subtracted | after D4c |
 
 Rulings that bind every step:

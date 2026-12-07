@@ -2750,6 +2750,20 @@ where
         }
     }
 
+    // The KeepAlive leaves as the JOIN does, through the stage, which judges the tick by what left
+    // through it. A stage the step cannot reach now is another sender's, whose send is speech in
+    // the tick: the tick ends at a step that reaches it.
+    fn end_keep_alive_tick<R: MulticastStatsRecorder + ?Sized>(
+        &mut self,
+        _link: &mut L,
+        _stats: &R,
+    ) -> bool {
+        let mut ended = false;
+        self.0
+            .lend(&mut |stage| ended = stage.end_keep_alive_tick());
+        ended
+    }
+
     // The Close leaves as the JOIN does, through the stage's driver, which counts it.
     fn write_close<R: MulticastStatsRecorder + ?Sized>(
         &mut self,
@@ -3526,8 +3540,9 @@ impl<
         self.place().holds()
     }
 
-    /// Whether a step at the reading `now_us` of the session's clock sends the session's beacon,
-    /// its first one or one an interval after the last: the step whose own sends the read holds
+    /// Whether a step at the reading `now_us` of the session's clock makes a send of its own, the
+    /// session's beacon (its first one or one an interval after the last) or the end of its
+    /// keep-alive tick: the step whose own sends the read holds
     /// the group's row's send place for (`CoopEngine::step_group`). A due a member's JOIN re-armed
     /// owes no send, so the read waits behind no holder of the place for each beacon of a member.
     /// Read off the session the slot alone reaches.
@@ -3536,7 +3551,7 @@ impl<
         self.place().run.as_ref().is_some_and(|run| {
             run.step
                 .as_ref()
-                .is_some_and(|step| step.owes_beacon(now_ms, run.params.join_interval_ms))
+                .is_some_and(|step| step.owes_sends(now_ms, run.params.join_interval_ms))
         })
     }
 
@@ -4947,6 +4962,15 @@ mod place_tests {
                 link.send_to_group(join);
                 stats.datagram_sent(join.len(), 1);
             }
+        }
+
+        // It keeps no mark of what it sent: its ticks end with no KeepAlive.
+        fn end_keep_alive_tick<R: MulticastStatsRecorder + ?Sized>(
+            &mut self,
+            _: &mut L,
+            _: &R,
+        ) -> bool {
+            true
         }
     }
 
