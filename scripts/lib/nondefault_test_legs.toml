@@ -2575,6 +2575,12 @@
 "wz-capi-pico:config_limits::tests::a_build_without_the_expiry_run_refuses_its_count:2863c48e os-host" = ""
 "wz-capi-pico:config_limits::tests::a_build_without_the_expiry_run_refuses_its_count:2863c48e peer" = ""
 
+# The document's keys in the build with groups, where the listen list keeps one locator for the
+# key and hands each other group on as a row (`config_members::tests::`).
+"wz-capi-pico:config_members::tests:::b33a0663" = "wz-capi-pico|hook|config_members::tests::|"
+"wz-capi-pico:config_members::tests:::b33a0663 config-document" = ""
+"wz-capi-pico:config_members::tests:::b33a0663 session-groups" = ""
+
 # The table of a document's members a pico config's keys take (`config_members`).
 "wz-capi-pico:config_members::tests:::f5c1be69" = "wz-capi-pico|hook|config_members::tests::|"
 "wz-capi-pico:config_members::tests:::f5c1be69 config-document" = ""
@@ -2601,6 +2607,12 @@
 "wz-capi-pico:config_policy::tests::an_open_without_the_program_transport_its_document_asks_for_is_refused:bd15a510" = "wz-capi-pico|hook|config_policy::tests::an_open_without_the_program_transport_its_document_asks_for_is_refused|"
 "wz-capi-pico:config_policy::tests::an_open_without_the_program_transport_its_document_asks_for_is_refused:bd15a510 app-transport" = ""
 "wz-capi-pico:config_policy::tests::an_open_without_the_program_transport_its_document_asks_for_is_refused:bd15a510 config-document" = ""
+
+# The document door's group rows and the groups of the listen list beside the key's, read in
+# the build that has them; the same door without them is the `config-document` leg's.
+"wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:b33a0663" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_group_rows|"
+"wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:b33a0663 config-document" = ""
+"wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:b33a0663 session-groups" = ""
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_key_ids_without_the_capability:f5c1be69" = "wz-capi-pico|hook|config_policy::tests::the_document_door_refuses_key_ids_without_the_capability|"
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_key_ids_without_the_capability:f5c1be69 config-document" = ""
 
@@ -3137,6 +3149,12 @@
 # (`session::static_dispatch_tests::`, its transport test behind `app-transport`).
 "wz-capi-pico:session::static_dispatch_tests:::50997a15" = "wz-capi-pico|hook|session::static_dispatch_tests::|"
 "wz-capi-pico:session::static_dispatch_tests:::50997a15 app-transport" = ""
+
+# The rows of a session in several groups and their join at the open (`session_groups::`,
+# the document's rows behind `config-document` too), in the build that has them.
+"wz-capi-pico:session_groups:::b33a0663" = "wz-capi-pico|hook|session_groups::|"
+"wz-capi-pico:session_groups:::b33a0663 config-document" = ""
+"wz-capi-pico:session_groups:::b33a0663 session-groups" = ""
 "wz-capi-pico:session_memory:6df02b3a" = "wz-capi-pico|hook|session_memory|"
 "wz-capi-pico:session_memory:6df02b3a -default" = ""
 "wz-capi-pico:session_memory:6df02b3a link-udp" = ""
