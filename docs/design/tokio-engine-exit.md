@@ -1005,6 +1005,16 @@ Debts the rows above found and left unassigned:
 | `quic/` on an image | `quic_link` is built without `session-slot` alone (`crates/wz-runtime-coop/src/lib.rs:219`), `quic` takes `alloc` (`crates/wz-runtime-coop/Cargo.toml:308`), and the connections are quinn-proto's over `std` (`crates/wz-capi-coop/src/quic.rs:11`, `crates/wz-link-quic/Cargo.toml:16`) | an image of the slot profile, and an MCU image, carry no `quic/` link |
 | a `ws/` open that is not asked again | `crates/wz-runtime-coop/src/ws_link/links.rs:626-634`: the dial's own wait loop holds the caller until the server answers | a caller's thread held through a handshake, where a `quic/` open is refused instead (`QuicLinks::open_initiator`) |
 
+### 3.9 T8, the rows it is done by
+
+T8 is done when each row below holds on the build T8 lands. A row names the test that judges it;
+the test builds the cells the row speaks of and leaves them out of its matrix until T8 lands, when
+the step turns them on in the same commit series.
+
+| # | row | judged by |
+|---|---|---|
+| 1 | the routed differential's four combinations with a wz router, of clients and of peers, give the lines two upstream nodes give through an upstream router | `conformance/differential-coop/tests/routed/mod.rs` (`ROUTERS`), run by `zenoh_routed` and `zenoh_routed_peers` |
+
 ## 4. Interlocks: rows of other lanes that close by deletion
 
 | lane, row | the work left there | closes at |

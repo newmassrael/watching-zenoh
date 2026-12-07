@@ -30004,6 +30004,17 @@ layer_e18_zenoh_family_conformance() {
     _runci_guarded_test "Layer E18 (differential, the cooperative engine's edges)" 4 \
         cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
         --test zenoh_edges || return 1
+    # The same package across a router and a lost link: two clients through an upstream router for
+    # every pair of crates (a wz router waits for step T8 of docs/design/tokio-engine-exit.md, 3.9),
+    # and a dialler that loses its listener and links to a new one on the same endpoint, its
+    # declarations reaching it again. 1 test each. The peers through a router, which needs the
+    # cooperative engine's gossip, join with it.
+    _runci_guarded_test "Layer E18 (differential, the cooperative engine's clients through a router)" 1 \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_routed || return 1
+    _runci_guarded_test "Layer E18 (differential, the cooperative engine's relinked dialler)" 1 \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_relinked || return 1
     _runci_guarded_test "Layer E18 (differential, zenoh-buffers)" 5 \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_buffers || return 1
