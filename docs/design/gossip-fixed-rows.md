@@ -204,10 +204,12 @@ Where the two bodies differ on purpose, the test does not drive them:
   resolves an entry before the restatement to the earlier one.
 - A node a list changes twice is passed on and named to dial once for each of new and updated;
   the graph lists it as often as it changed.
-- So the seeded meshes have no south bound: a gateway's links are written in every list, which
-  the first difference shows on a node that leaves and comes back. The gateway is held by its
-  own sequence, with no node that leaves and comes back.
+- None of the three is driven by the test: a list the core writes names each node once, and a
+  node of the test never starts again, so its sequence number never goes back. Each needs a
+  list the core does not write or a node that restarts.
 
+The test compares each entry field by field, the links as a set: the graph writes a node's
+links in the order of its hash map, the table in the order of its rows.
 
 ## 5. Sizing
 
