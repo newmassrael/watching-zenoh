@@ -809,6 +809,14 @@ config WZ_CAP_KEY_WIRE_FORMS
 	  The key-wire forms other than declared, for the session or one endpoint stated apart (the zext/key-ids/links member of a configuration document, and zext_config_set_key_wire_form, a wz-own door over it): each link names a key as its form says. A form that needs the key-id dictionary is refused at the open of a build without shared-key-ids.
 	  Exported by: pico.
 
+config WZ_CAP_KEYEXPR_DECLARE_ON_USE
+	bool "keyexpr-declare-on-use"
+	default n
+	select WZ_CAP_KEY_WIRE_FORMS
+	help
+	  The on-use value of the key-wire-form policy (wz-own): a key expression is declared to a peer only just before the first message that names a key by it, so one no message names is never sent nor retracted there, and a token, a get and an Interest name their keys whole. Off, a session opened with on-use is refused, and a key expression is declared to every peer when it is declared, as zenoh-pico declares it.
+	  Exported by: pico.
+
 config WZ_CAP_SHARED_KEY_IDS
 	bool "shared-key-ids"
 	default n

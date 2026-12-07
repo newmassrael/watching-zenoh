@@ -1374,7 +1374,12 @@ choice WZ_POLICY_KEY_WIRE_FORM
 	  endpoint, and no dictionary is refused, and so is one whose value is not
 	  `declared` in a build without the key-wire-forms capability, and a router node, whose faces
 	  read no id of a dictionary, with any value but `declared`. Interests and
-	  liveliness interests name their keys as under `declared`.
+	  liveliness interests name their keys as under `declared`. `on-use` (the
+	  keyexpr-declare-on-use capability) declares a key expression of the node to a
+	  peer only just before the first message that names a key by it: a key
+	  expression no message names is never sent nor retracted there, and a token,
+	  a get and an Interest name their keys whole. A session opened with `on-use`
+	  in a build without that capability is refused.
 	  Upstream: Names a key on the wire by the id of a key expression it declared to
 	  that peer first, or by the whole key; a peer reads an id only when it was
 	  declared to it, and refuses one it never was.
@@ -1387,6 +1392,9 @@ config WZ_POLICY_KEY_WIRE_FORM_SHARED
 
 config WZ_POLICY_KEY_WIRE_FORM_LITERAL
 	bool "literal"
+
+config WZ_POLICY_KEY_WIRE_FORM_ON_USE
+	bool "on-use"
 
 endchoice
 
@@ -1411,6 +1419,14 @@ config WZ_POLICY_KEY_WIRE_FORM_ALLOWS_LITERAL
 	default y
 	help
 	  Whether `literal` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_KEY_WIRE_FORM_ALLOWS_ON_USE
+	bool "key-wire-form allows on-use" if !WZ_POLICY_KEY_WIRE_FORM_ON_USE
+	default y
+	help
+	  Whether `on-use` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 

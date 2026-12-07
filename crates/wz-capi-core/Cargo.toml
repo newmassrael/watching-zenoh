@@ -786,6 +786,10 @@ query-request-id = []
 # This engine names a link's keys in a form other than `declared` through the dictionary's
 # plan alone (`faces::KeyIdPlan`), which `shared-key-ids` brings.
 key-wire-forms = []
+# The `on-use` key-wire form (`wz-capi-pico/keyexpr-declare-on-use`): only the name here. This
+# engine declares every key expression to every face at once, so its open refuses `on-use`
+# whatever the build (`faces::KeyIdPlan`).
+keyexpr-declare-on-use = []
 # The key ids every node of a deployment shares (`deploy/wz-config.toml`, off by default: a stock
 # peer cannot read a key named by an id it was never declared). The dictionary and the rule are
 # `wz-session-core`'s; the registry hands each face session the dictionary and the key-wire form

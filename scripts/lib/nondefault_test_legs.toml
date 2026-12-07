@@ -1403,6 +1403,13 @@
 "wz-capi-coop:tests::decl_watch:::6863d900 declarations-synced-event" = ""
 "wz-capi-coop:tests::decl_watch:::6863d900 liveliness" = ""
 "wz-capi-coop:tests::decl_watch:::6863d900 remote-declaration-watch" = ""
+
+# A session whose link declares a key expression at its first use (`on-use`, the
+# `keyexpr-declare-on-use` capability) against the router's stand-in: what is declared, when, and
+# what is retracted, beside `declared`; a token's key is read with `liveliness`. NOT YET MEASURED.
+"wz-capi-coop:tests::declare_on_use:::70b403d8" = "wz-capi-coop|hook|tests::declare_on_use::|"
+"wz-capi-coop:tests::declare_on_use:::70b403d8 keyexpr-declare-on-use" = ""
+"wz-capi-coop:tests::declare_on_use:::70b403d8 liveliness" = ""
 "wz-capi-coop:tests::direct_receive:::74c98ed0" = "wz-capi-coop|hook|tests::direct_receive::|"
 "wz-capi-coop:tests::direct_receive:::74c98ed0 -default" = ""
 "wz-capi-coop:tests::direct_receive:::74c98ed0 face-send-places" = ""
@@ -1970,6 +1977,11 @@
 "wz-capi-coop:tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap:279e86ef" = "wz-capi-coop|hook|tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap|"
 "wz-capi-coop:tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap:279e86ef link-pipeline" = ""
 "wz-capi-coop:tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap:279e86ef tables-on-use" = ""
+
+# A build of the key-wire forms without `keyexpr-declare-on-use` refuses `on-use` at the open,
+# for the session and for an endpoint. NOT YET MEASURED.
+"wz-capi-coop:tests::on_use_is_refused_in_a_build_of_the_forms_without_it:a6e87b48" = "wz-capi-coop|hook|tests::on_use_is_refused_in_a_build_of_the_forms_without_it|"
+"wz-capi-coop:tests::on_use_is_refused_in_a_build_of_the_forms_without_it:a6e87b48 key-wire-forms" = ""
 
 # The crate in the form of a `threads` image with no host lock: the environment withholds the
 # value locks a host would give (`WZ_COOP_VALUE_LOCKS=off`, the crate's build script), so the
@@ -3722,6 +3734,11 @@
 # MEASURED.
 "wz-capi-pico:key_ids::forms_tests:::a6e87b48" = "wz-capi-pico|hook|key_ids::forms_tests::|"
 "wz-capi-pico:key_ids::forms_tests:::a6e87b48 key-wire-forms" = ""
+
+# The same module where the build carries `on-use` (`keyexpr-declare-on-use`): the door and the
+# open take it, for the session and for an endpoint. NOT YET MEASURED.
+"wz-capi-pico:key_ids::forms_tests:::c3875cc2" = "wz-capi-pico|hook|key_ids::forms_tests::|"
+"wz-capi-pico:key_ids::forms_tests:::c3875cc2 keyexpr-declare-on-use" = ""
 
 # The same document through the pico ABI's document door, over which its key-id doors go
 # (`key_ids::tests`, built with `shared-key-ids` and `config-document`); and the twin of a
@@ -6886,6 +6903,11 @@
 # MEASURED.
 "wz-session-core:shared_key_ids::forms_tests:::a6e87b48" = "wz-session-core|hook|shared_key_ids::forms_tests::|"
 "wz-session-core:shared_key_ids::forms_tests:::a6e87b48 key-wire-forms" = ""
+
+# The same module where the build carries `on-use` (`keyexpr-declare-on-use`): a link told a
+# declaration at its first use retracts only what it was told. NOT YET MEASURED.
+"wz-session-core:shared_key_ids::forms_tests:::c3875cc2" = "wz-session-core|hook|shared_key_ids::forms_tests::|"
+"wz-session-core:shared_key_ids::forms_tests:::c3875cc2 keyexpr-declare-on-use" = ""
 
 # The cookie MAC's SHA-256 compiled small (`sha256-compact`: `sha2`'s rolled compression in
 # place of its unrolled one and of the SHA-NI form it picks at run time), which the pico ABI's

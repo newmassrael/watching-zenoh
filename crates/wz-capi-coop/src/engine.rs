@@ -1973,7 +1973,8 @@ pub enum OpenError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyWireFormRefused {
     /// The form is not `declared`, and the build names every key as upstream does (no
-    /// `key-wire-forms` feature).
+    /// `key-wire-forms` feature); or the form is `on-use`, which the build does not carry (no
+    /// `keyexpr-declare-on-use` feature).
     NotInBuild,
     /// The form is `shared`, for the session or for a link, and the open was given no
     /// dictionary.
@@ -2076,10 +2077,17 @@ impl OpenKeyIds {
         let forms = self.at_open.forms_under(policy).map_err(|refused| {
             OpenError::KeyWireForm(match refused {
                 KeyIdsRefused::DuplicateLink { .. } => KeyWireFormRefused::LinkStatedTwice,
+                KeyIdsRefused::OnUseNotCarried => KeyWireFormRefused::NotInBuild,
                 KeyIdsRefused::KeyexprsOmittedUnshared => KeyWireFormRefused::KeyexprsOmitted,
                 _ => KeyWireFormRefused::NoDictionary,
             })
         })?;
+        // The session core may carry `on-use` through another crate's feature; this engine tells
+        // a link a declaration at its first use only where it carries the form itself.
+        #[cfg(not(feature = "keyexpr-declare-on-use"))]
+        if forms.declares_on_use() {
+            return Err(OpenError::KeyWireForm(KeyWireFormRefused::NotInBuild));
+        }
         #[cfg(feature = "shared-key-ids")]
         if let Err(KeyIdsRefused::TooMany { stated, limit }) = self.at_open.check_limits(limits) {
             return Err(OpenError::KeyIdsOverLimit { stated, limit });
@@ -8849,6 +8857,51 @@ fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     key: NamedKey<'k>,
 ) -> NamedKey<'k> {
     actions.named_on_link(key)
+}
+
+/// Tell the link of `actions` the session's declaration of `key` under `id`: whether the link took
+/// it. A link under `on-use` is told it only before the first message that names a key by it
+/// (`key_on_link`), so it takes the tell and sends nothing.
+#[inline(always)]
+fn tell_keyexpr<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    id: ExprId,
+    key: &str,
+) -> bool {
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    if actions.declares_on_use() {
+        return true;
+    }
+    actions.send_declare_keyexpr(id, key).is_ok()
+}
+
+/// The key of an entity's declaration as the link of `actions` names it (`key_on_link`). A
+/// token's goes whole on a link under `on-use`, which declares no key expression for it.
+#[cfg(feature = "keyexpr-declare-on-use")]
+#[inline(never)]
+fn entity_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    kind: wz_session_core::session_actions::DeclaredKind,
+    key: NamedKey<'k>,
+) -> NamedKey<'k> {
+    #[cfg(feature = "liveliness")]
+    if kind == wz_session_core::session_actions::DeclaredKind::Token && actions.declares_on_use() {
+        return NamedKey::literal(key.text()).unwrap_or(key);
+    }
+    #[cfg(not(feature = "liveliness"))]
+    let _ = kind;
+    key_on_link(actions, key)
+}
+
+/// A build without `on-use` names an entity's key as every other key (`key_on_link`).
+#[cfg(not(feature = "keyexpr-declare-on-use"))]
+#[inline(always)]
+fn entity_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    _kind: wz_session_core::session_actions::DeclaredKind,
+    key: NamedKey<'k>,
+) -> NamedKey<'k> {
+    key_on_link(actions, key)
 }
 
 /// A build without the shared key ids names every key on every link as the session names it.
@@ -19237,6 +19290,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(test, feature = "std"))]
             core.engine.plan_links.set(core.engine.plan_links.get() + 1);
             ask_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                // A link under `on-use` may owe a declaration before a key, which only a send
+                // made then can pay, so no way is planned past it.
+                #[cfg(feature = "keyexpr-declare-on-use")]
+                if actions.declares_on_use() {
+                    return false;
+                }
                 key_on_link(actions, named).wire() == named.wire()
             }) == Some(true)
         }) {

@@ -4447,6 +4447,7 @@ dependencies = [
  "wz",
  "wz-abi-stamp",
  "wz-auth",
+ "wz-capi-coop",
  "wz-capi-dissect",
  "wz-capture",
  "wz-codecs",

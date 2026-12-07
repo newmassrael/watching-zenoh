@@ -140,6 +140,9 @@ pub enum KeyIdsRefused {
     /// `liveliness-interest-keyexprs` is `omit` and the session, or a link of it, does not name
     /// keys by the dictionary (`shared`).
     KeyexprsOmittedUnshared,
+    /// The form is `on-use`, for the session or for a link, which the build does not carry
+    /// (`keyexpr-declare-on-use`) or the engine that opens the session does not do.
+    OnUseNotCarried,
 }
 
 impl fmt::Display for KeyIdsRefused {
@@ -176,6 +179,10 @@ impl fmt::Display for KeyIdsRefused {
             Self::KeyexprsOmittedUnshared => f.write_str(
                 "liveliness-interest-keyexprs is `omit` and a link of the session does not name \
                  keys by the key-id dictionary (key-wire-form `shared`)",
+            ),
+            Self::OnUseNotCarried => f.write_str(
+                "the key-wire form is `on-use`, which this build or its engine does not carry \
+                 (keyexpr-declare-on-use)",
             ),
         }
     }
@@ -547,17 +554,20 @@ pub fn key_wire<'k>(
 ) -> KeyWire<'k> {
     match form {
         KeyWireForm::Declared => KeyWire::Declared,
-        KeyWireForm::Literal => KeyWire::Literal,
+        KeyWireForm::Literal | KeyWireForm::OnUse => KeyWire::Literal,
         KeyWireForm::Shared if peer_is_router => KeyWire::Declared,
         KeyWireForm::Shared => ids.shared_wire(key),
     }
 }
 
 /// Whether a session may open under `form`, holding a dictionary when `holds_dictionary`: `shared`
-/// needs one, and no other form does.
+/// needs one, and no other form does; `on-use` needs a build that carries it.
 pub fn check_open(form: KeyWireForm, holds_dictionary: bool) -> Result<(), KeyIdsRefused> {
     match (form, holds_dictionary) {
         (KeyWireForm::Shared, false) => Err(KeyIdsRefused::SharedWithoutDictionary),
+        (KeyWireForm::OnUse, _) if !cfg!(feature = "keyexpr-declare-on-use") => {
+            Err(KeyIdsRefused::OnUseNotCarried)
+        }
         _ => Ok(()),
     }
 }
@@ -690,6 +700,16 @@ impl LinkKeyForms {
                 .links
                 .iter()
                 .all(|(_, form)| *form == KeyWireForm::Shared)
+    }
+
+    /// Whether the session or any link of it is `on-use`: what an engine that declares every key
+    /// expression at once refuses.
+    pub fn declares_on_use(&self) -> bool {
+        self.session == KeyWireForm::OnUse
+            || self
+                .links
+                .iter()
+                .any(|(_, form)| *form == KeyWireForm::OnUse)
     }
 
     /// Whether any link of the session may name a key otherwise than upstream does: a form other
@@ -1260,6 +1280,7 @@ pub fn key_wire_form_named(text: &str) -> Option<KeyWireForm> {
         KeyWireForm::Declared,
         KeyWireForm::Shared,
         KeyWireForm::Literal,
+        KeyWireForm::OnUse,
     ]
     .into_iter()
     .find(|form| form.id() == text)
@@ -1267,9 +1288,11 @@ pub fn key_wire_form_named(text: &str) -> Option<KeyWireForm> {
 
 /// Whether the build's domain of `key-wire-form` allows `form`: what a statement of the value
 /// for one link is held to, as a statement for the session is.
-/// It reads the domain the build narrowed the policy to, not the build's default value.
+/// It reads the domain the build narrowed the policy to, not the build's default value, and holds
+/// `on-use` to the build that carries it.
 pub fn form_in_domain(form: KeyWireForm) -> bool {
     <KeyWireForm as crate::policy_binding::PolicyValue>::DOMAIN.contains(form)
+        && (form != KeyWireForm::OnUse || cfg!(feature = "keyexpr-declare-on-use"))
 }
 
 /// The key form a request arrived under, kept until its `Final` for the replies that mirror it.
@@ -1300,6 +1323,11 @@ pub struct LinkKeys {
     /// ([`Self::withholds_declaration`]), whose retractions it is not sent either.
     #[cfg(feature = "shared-key-ids")]
     withheld: Vec<ExprId>,
+    /// The key expressions of this node the link was told under `on-use`, by id: a declaration
+    /// goes to the link only before the first message that names a key by it, and its
+    /// retraction only where the declaration went.
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    told: Vec<ExprId>,
 }
 
 impl LinkKeys {
@@ -1316,6 +1344,8 @@ impl LinkKeys {
             noted_requests: 1,
             #[cfg(feature = "shared-key-ids")]
             withheld: Vec::new(),
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            told: Vec::new(),
         }
     }
 
@@ -1331,6 +1361,8 @@ impl LinkKeys {
             requests: Vec::new(),
             noted_requests: noted_requests.max(1),
             withheld: Vec::new(),
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            told: Vec::new(),
         }
     }
 
@@ -1402,9 +1434,46 @@ impl LinkKeys {
         #[cfg(not(feature = "shared-key-ids"))]
         let _ = (key, peer_is_router);
         match self.form {
-            KeyWireForm::Literal => KeyWire::Literal,
+            // A key `on-use` names outside a first use (a token, a get, an Interest) goes whole.
+            KeyWireForm::Literal | KeyWireForm::OnUse => KeyWire::Literal,
             _ => KeyWire::Declared,
         }
+    }
+
+    /// Whether the link declares a key expression of this node only before the first message
+    /// that names a key by it (`on-use`).
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    pub fn declares_on_use(&self) -> bool {
+        self.form == KeyWireForm::OnUse
+    }
+
+    /// Whether the link was told the key expression declared under `id`: under every form but
+    /// `on-use` each declaration is told at once, so always.
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    pub fn was_told(&self, id: ExprId) -> bool {
+        !self.declares_on_use() || self.told.contains(&id)
+    }
+
+    /// The link was told the key expression declared under `id`.
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    pub fn note_told(&mut self, id: ExprId) {
+        if self.declares_on_use() && !self.told.contains(&id) {
+            self.told.push(id);
+        }
+    }
+
+    /// Whether the retraction of the key expression declared under `id` goes to the link: under
+    /// `on-use` only where the declaration went, which the link then forgets.
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    pub fn retracts(&mut self, id: ExprId) -> bool {
+        if !self.declares_on_use() {
+            return true;
+        }
+        let at = self.told.iter().position(|told| *told == id);
+        if let Some(at) = at {
+            self.told.swap_remove(at);
+        }
+        at.is_some()
     }
 
     /// Keep the key form of the request `rid` that arrived as `(id, suffix)` with the mapping bit
@@ -3127,6 +3196,105 @@ mod forms_tests {
             check_open(KeyWireForm::Declared, false),
             Ok(()),
             "CONTROL: the declared form opens with no dictionary"
+        );
+    }
+
+    /// A link under `on-use` is told a declaration once, at its first use, and is sent its
+    /// retraction only where it was told it, which it then forgets; a key it names outside a first
+    /// use goes whole. Turned red by a link that counts a declaration told before it was, that
+    /// retracts one it never told, or that names a token's key by a declaration.
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    #[test]
+    fn an_on_use_link_retracts_only_what_it_was_told() {
+        let mut on_use = LinkKeys::of_form(KeyWireForm::OnUse);
+        assert!(on_use.declares_on_use());
+        assert_eq!(on_use.key_wire("lab/rig", false), KeyWire::Literal);
+        assert_eq!(on_use.key_wire("lab/rig", true), KeyWire::Literal);
+        assert!(!on_use.was_told(7), "nothing is told before a first use");
+        on_use.note_told(7);
+        on_use.note_told(7);
+        assert!(on_use.was_told(7));
+        assert!(!on_use.was_told(9));
+        assert!(
+            !on_use.retracts(9),
+            "a declaration never told is not retracted"
+        );
+        assert!(on_use.retracts(7));
+        assert!(
+            !on_use.retracts(7),
+            "a declaration told twice is one declaration, retracted once"
+        );
+        assert!(
+            !on_use.was_told(7),
+            "a retracted declaration is told again at its next use"
+        );
+
+        let mut declared = LinkKeys::of_form(KeyWireForm::Declared);
+        assert!(!declared.declares_on_use(), "CONTROL: upstream's form");
+        assert!(declared.was_told(7), "every declaration is told at once");
+        declared.note_told(7);
+        assert!(declared.retracts(7) && declared.retracts(9));
+    }
+
+    /// A build that carries `on-use` opens under it, for the session and for an endpoint, with or
+    /// without a dictionary, and its forms say so. Turned red by an open that refuses it, or by
+    /// forms that hide a link under it from the engine that refuses it.
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    #[test]
+    fn a_build_that_carries_on_use_opens_under_it() {
+        const AT: &str = "tcp/192.0.2.7:7447";
+        assert_eq!(key_wire_form_named("on-use"), Some(KeyWireForm::OnUse));
+        assert!(form_in_domain(KeyWireForm::OnUse));
+        assert_eq!(check_open(KeyWireForm::OnUse, false), Ok(()));
+        let mut at_open = KeyIdsAtOpen::default();
+        let session = at_open
+            .forms(KeyWireForm::OnUse)
+            .expect("the session's form");
+        assert!(session.declares_on_use());
+        at_open.set_link(AT, KeyWireForm::OnUse);
+        let forms = at_open
+            .forms(KeyWireForm::Declared)
+            .expect("an endpoint's form");
+        assert_eq!(forms.form_of(Some(AT)), KeyWireForm::OnUse);
+        assert!(forms.declares_on_use());
+        assert!(
+            !LinkKeyForms::session_only(KeyWireForm::Declared).declares_on_use(),
+            "CONTROL: no form is `on-use`"
+        );
+    }
+
+    /// A build of the forms without `on-use` refuses it by name, for the session and for an
+    /// endpoint, and a document's statement of it for an endpoint is outside the domain. Turned
+    /// red by a build that opens under a form it cannot carry out.
+    #[cfg(not(feature = "keyexpr-declare-on-use"))]
+    #[test]
+    fn a_build_without_on_use_refuses_it_by_name() {
+        const AT: &str = "tcp/192.0.2.7:7447";
+        assert_eq!(key_wire_form_named("on-use"), Some(KeyWireForm::OnUse));
+        assert!(!form_in_domain(KeyWireForm::OnUse));
+        assert!(
+            form_in_domain(KeyWireForm::Literal),
+            "CONTROL: another form"
+        );
+        assert_eq!(
+            check_open(KeyWireForm::OnUse, false),
+            Err(KeyIdsRefused::OnUseNotCarried)
+        );
+        let mut at_open = KeyIdsAtOpen::default();
+        assert_eq!(
+            at_open.forms(KeyWireForm::OnUse),
+            Err(KeyIdsRefused::OnUseNotCarried),
+            "the session's form"
+        );
+        at_open.set_link(AT, KeyWireForm::OnUse);
+        assert_eq!(
+            at_open.forms(KeyWireForm::Declared),
+            Err(KeyIdsRefused::OnUseNotCarried),
+            "an endpoint's form"
+        );
+        assert!(
+            LinkKeyForms::session_only(KeyWireForm::OnUse).declares_on_use(),
+            "forms not checked still name the form, for the engine that refuses it"
         );
     }
 

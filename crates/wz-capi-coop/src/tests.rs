@@ -511,6 +511,11 @@ struct Seen {
     interests: usize,
     /// The id of each Interest the router was sent, in the order they arrived.
     interest_ids: Vec<u64>,
+    /// Each message the router was sent that names a key, in the order they arrived, with the id
+    /// it names the key by (0 for a whole key; a key expression declaration's own id): what a
+    /// link under `on-use` declares and when (`tests::declare_on_use` reads it).
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    on_use_wire: Vec<(&'static str, u64)>,
     /// The Interest each subscriber declaration that answers one names, in the order they arrived.
     #[cfg(wz_initial_final)]
     subscriber_answers: Vec<u64>,
@@ -1134,6 +1139,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             }
                             _ => {}
                         }
+                        #[cfg(feature = "keyexpr-declare-on-use")]
+                        if let Some(told) = declare_on_use::named_by(&declare.body) {
+                            seen.on_use_wire.push(told);
+                        }
                         if declare.interest_id.as_option()
                             == Some(&wz_session_core::extbound::INITIAL_INTEREST_ID)
                             && matches!(
@@ -1215,6 +1224,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 &push.keyexpr.body,
                             );
                         seen.push_keys.push((id, rest.map(str::to_owned)));
+                    }
+                    #[cfg(feature = "keyexpr-declare-on-use")]
+                    if let Some(push) = record.push() {
+                        seen.on_use_wire
+                            .push(("push", declare_on_use::id_of(&push.keyexpr.body)));
                     }
                     #[cfg(feature = "queryable")]
                     if let Some(response) = record.response() {
@@ -5968,7 +5982,11 @@ fn a_key_wire_form_but_declared_is_refused_in_a_build_without_the_forms() {
         )
         .err()
     };
-    for form in [KeyWireForm::Shared, KeyWireForm::Literal] {
+    for form in [
+        KeyWireForm::Shared,
+        KeyWireForm::Literal,
+        KeyWireForm::OnUse,
+    ] {
         assert_eq!(
             open(form),
             Some(OpenError::KeyWireForm(KeyWireFormRefused::NotInBuild))
@@ -6007,6 +6025,54 @@ fn omitting_the_key_expressions_is_refused_in_a_build_without_shared_key_ids() {
     assert_eq!(
         open(LivelinessInterestKeyexprs::Ask),
         Some(OpenError::NoEndpoint)
+    );
+}
+
+/// A build of the key-wire forms without `keyexpr-declare-on-use` refuses `on-use` by name, for
+/// the session and for an endpoint, before it dials; `literal` opens on (and fails here for the
+/// endpoint the config does not name). Turned red by an engine that opens under a form whose
+/// declarations it would tell every link at once.
+#[cfg(all(feature = "key-wire-forms", not(feature = "keyexpr-declare-on-use")))]
+#[test]
+fn on_use_is_refused_in_a_build_of_the_forms_without_it() {
+    use crate::{KeyWireFormRefused, OpenError, OpenKeyIds};
+    use wz_session_core::policy::{KeyWireForm, SessionPolicy};
+    use wz_session_core::shared_key_ids::KeyIdsAtOpen;
+
+    let open = |form: KeyWireForm, endpoint: Option<KeyWireForm>| {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_key_wire_form(form)
+            .expect("a host build allows every value of the key-wire form");
+        let mut at_open = KeyIdsAtOpen::default();
+        if let Some(stated) = endpoint {
+            at_open.set_link("tcp/127.0.0.1:7447", stated);
+        }
+        Engine::open_with_key_ids(
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
+            client_config(),
+            policy,
+            OpenKeyIds::new(at_open),
+        )
+        .err()
+    };
+    let refused = Some(OpenError::KeyWireForm(KeyWireFormRefused::NotInBuild));
+    assert_eq!(
+        open(KeyWireForm::OnUse, None),
+        refused,
+        "the session's form"
+    );
+    assert_eq!(
+        open(KeyWireForm::Declared, Some(KeyWireForm::OnUse)),
+        refused,
+        "an endpoint's form"
+    );
+    assert_eq!(
+        open(KeyWireForm::Literal, Some(KeyWireForm::Literal)),
+        Some(OpenError::NoEndpoint),
+        "CONTROL: a form the build carries"
     );
 }
 
@@ -6577,6 +6643,9 @@ mod arena_supply;
 mod closure_drops;
 mod congestion;
 mod decl_watch;
+// A session whose links declare a key expression only on its first use (`on-use`).
+#[cfg(feature = "keyexpr-declare-on-use")]
+mod declare_on_use;
 mod dial_in_flight;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;

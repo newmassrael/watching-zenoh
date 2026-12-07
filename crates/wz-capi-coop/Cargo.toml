@@ -1097,6 +1097,10 @@ key-wire-forms = [
     "wz-session-core/key-wire-forms",
     "wz-capi-port/key-wire-forms",
 ]
+# The `on-use` key-wire form: a link under it is told a key expression of the session only just
+# before the first message that names a key by it, and a token's declaration, a get and an
+# Interest name their keys whole there. Without it a session opened with `on-use` is refused.
+keyexpr-declare-on-use = ["key-wire-forms", "wz-session-core/keyexpr-declare-on-use"]
 # The key ids every node of a deployment shares (`Session::open_with_key_ids`): the session holds
 # the dictionary it is opened with, every link of it reads an id only the dictionary names, and a
 # key goes on the wire as the session's key-wire form says. Without it a form that needs the

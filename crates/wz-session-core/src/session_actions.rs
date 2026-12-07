@@ -14425,6 +14425,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(all(feature = "tx-lend-only", feature = "declare-undeclare"))]
         {
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            let names = self.retraction_key(names, &mut whole);
             let emit = || -> Result<(), SendWireError> {
                 // The key a queryable's retraction names is decorated by a namespace, which is
                 // done to the owned retraction (`namespace::apply_egress_declare`); the
@@ -15016,6 +15020,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             // The id is an `ExprId`, as zenoh's `UndeclareKeyExpr { id }` and
             // pico's `uint16_t _id` are, so every id this takes fits the wire.
+            // A link under `on-use` is sent the retraction only where it was sent the
+            // declaration, which it then forgets.
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            let told = self.with_facts(|facts| {
+                let keys = &mut facts.link_keys;
+                keys.retracts(mapping_id)
+            });
             // A4 — drop the matching replay entry (pico `_z_prune_declaration` undeclare-filter
             // on `_id`) and send the retraction, as one step: a retraction of an entry a paced
             // replay has not reached sends nothing, the peer never having heard of it.
@@ -15026,6 +15037,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .retract_keyexpr_recorded(mapping_id, || {
                     // A declaration the link was never sent is not retracted on it.
                     if self.withholds_retraction(mapping_id) {
+                        return Ok(());
+                    }
+                    #[cfg(feature = "keyexpr-declare-on-use")]
+                    if !told {
                         return Ok(());
                     }
                     #[cfg(feature = "tx-lend-only")]
@@ -15185,13 +15200,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// `key` as this link names it, by the link's key-wire form (`key-wire-forms`): the declared
-    /// form keeps it as the session names it, the literal form names it whole, and the shared form
-    /// by the dictionary's id whose entry begins it and the rest after the entry.
+    /// form keeps it as the session names it, the literal form names it whole, the shared form
+    /// by the dictionary's id whose entry begins it and the rest after the entry, and `on-use` as
+    /// the session names it once the link was told the declaration (`Self::named_on_use`).
     #[cfg(feature = "key-wire-forms")]
     pub fn named_on_link<'k>(
         &self,
         key: crate::named_key::NamedKey<'k>,
     ) -> crate::named_key::NamedKey<'k> {
+        #[cfg(feature = "keyexpr-declare-on-use")]
+        if let Some(named) = self.named_on_use(key) {
+            return named;
+        }
         let text = key.text();
         match self.key_wire_on_link(text) {
             crate::shared_key_ids::KeyWire::Declared => key,
@@ -15212,6 +15232,52 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     .unwrap_or(key)
             }
         }
+    }
+
+    /// `key` as a link under `on-use` names it, `None` on a link of another form: as the session
+    /// names it, the declaration it is named by sent first where the link was not told it yet,
+    /// so the peer holds the declaration before the message that names it; whole where that
+    /// declaration cannot be sent. Called only by a send that names the key next.
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    fn named_on_use<'k>(
+        &self,
+        key: crate::named_key::NamedKey<'k>,
+    ) -> Option<crate::named_key::NamedKey<'k>> {
+        let id = key.wire().id();
+        let (on_use, told) = self.with_facts(|facts| {
+            let keys = &facts.link_keys;
+            (keys.declares_on_use(), keys.was_told(id))
+        });
+        if !on_use {
+            return None;
+        }
+        if id == 0 || told {
+            return Some(key);
+        }
+        let text = key.text();
+        let rest = key.wire().suffix().map_or(0, str::len);
+        let declared = text
+            .get(..text.len().saturating_sub(rest))
+            .unwrap_or_default();
+        if self.send_declare_keyexpr(id, declared).is_ok() {
+            self.with_facts(|facts| {
+                let keys = &mut facts.link_keys;
+                keys.note_told(id)
+            });
+            return Some(key);
+        }
+        Some(crate::named_key::NamedKey::literal(text).unwrap_or(key))
+    }
+
+    /// Whether this link declares a key expression of the session only before the first message
+    /// that names a key by it (`on-use`), so it is not told a declaration when the session makes
+    /// it.
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    pub fn declares_on_use(&self) -> bool {
+        self.with_facts(|facts| {
+            let keys = &facts.link_keys;
+            keys.declares_on_use()
+        })
     }
 
     /// Keep none of the key expressions this link's session declared, and read none: the
@@ -15551,6 +15617,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // reached is not sent, the peer never having heard of it.
         #[cfg(not(feature = "tx-lend-only"))]
         {
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            let key = self.retraction_key(key, &mut whole);
             self.retract_subscriber_recorded(subscriber_id, key.is_some(), || {
                 let declare = match key {
                     Some((mapping_id, suffix)) => build_undeclare_subscriber_on_wire(
@@ -15598,6 +15668,41 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
         .ok()?;
         Some(body)
+    }
+
+    /// The key an entity's retraction names on this link, `key` (the declaration its key was
+    /// declared on and the rest of it) unless the link, under `on-use`, was never told that
+    /// declaration or is told it no more: then the whole key, composed in `whole`. One the link
+    /// was not told and whose text the session no longer holds, or past `whole`'s bound, is not
+    /// named: the retraction goes by the entity's id alone, which the peer retracts by as well.
+    #[cfg(all(
+        feature = "keyexpr-declare-on-use",
+        feature = "declare-undeclare",
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )
+    ))]
+    fn retraction_key<'k>(
+        &self,
+        key: Option<(crate::wire_id::ExprId, &'k str)>,
+        whole: &'k mut crate::wireexpr_resolve::KeyexprBuf,
+    ) -> Option<(crate::wire_id::ExprId, &'k str)> {
+        let (mapping_id, suffix) = key?;
+        if mapping_id == 0
+            || self.with_facts(|facts| {
+                let keys = &facts.link_keys;
+                keys.was_told(mapping_id)
+            })
+        {
+            return key;
+        }
+        let declared = self.append_own_mapping(mapping_id, &mut *whole);
+        if !matches!(declared, Some(Ok(()))) || whole.push_str(suffix).is_err() {
+            return None;
+        }
+        Some((0, whole.as_str()))
     }
 
     /// R121i-c — encode + dispatch a `Declare(UndeclQueryable)` on
@@ -15658,6 +15763,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // [`Self::retract_subscriber`], whose key rule this follows.
         #[cfg(not(feature = "tx-lend-only"))]
         {
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            let key = self.retraction_key(key, &mut whole);
             self.retract_queryable_recorded(queryable_id, key.is_some(), || {
                 let declare = match key {
                     Some((mapping_id, suffix)) => build_undeclare_queryable_on_wire(
@@ -15747,6 +15856,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // [`Self::retract_token_recorded`] too, so the rule is authored once.
         #[cfg(not(feature = "tx-lend-only"))]
         {
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            let key = self.retraction_key(key, &mut whole);
             self.retract_token_recorded(token_id, key.is_some(), || {
                 let declare = match key {
                     Some((mapping_id, suffix)) => build_undeclare_token_on_wire(
