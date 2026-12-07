@@ -425,6 +425,17 @@
 "wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff os-host" = ""
 "wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff router-node" = ""
 "wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff switch-doors" = ""
+
+# The keep-alives beside the read on the cooperative engine (`os-host`, with the listener
+# `peer` builds): a callback that blocks past the lease leaves the peers hearing the session,
+# and the control whose keep-alives are the read's falls silent. The tests are compiled only on
+# that engine, which the default build does not select, and no other leg ran them: a change of
+# the read team that turned the control red landed with it red. Scope `lane`: each test blocks
+# its callbacks for 13 s; 2 passed in 26 s through bx (2026-12-07).
+"wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa" = "wz-capi-c|lane|session::coop_engine::tests::blocked_callback::|"
+"wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa -default" = ""
+"wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa os-host" = ""
+"wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa peer" = ""
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b" = "wz-capi-c|hook|session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open|"
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b -default" = ""
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b config-verdict" = ""

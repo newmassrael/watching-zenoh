@@ -321,6 +321,10 @@ members = [
     # The host's QUIC connections over quinn-proto, the streams the cooperative runtime's `quic/`
     # links run over.
     "wz-link-quic",
+    # A QUIC connection of fixed memory and the TLS 1.3 handshake it carries, over the primitives of
+    # the image's crypto library: the protocol under the `quic/` link of an image with no allocator
+    # (docs/design/slot-quic.md).
+    "wz-quic",
     "wz-link-lwip",
     # The MCU session shell that is written once for every network stack (no_std
     # lib; the application layer, the admin node, the connection manager and the
