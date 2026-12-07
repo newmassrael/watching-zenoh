@@ -817,14 +817,14 @@ fn lend_copied(view: &ReplyRef<'_>, then: &mut dyn FnMut(&ReplyRef<'_>)) -> bool
         // `then` returns, and nothing writes it meanwhile.
         RunRef::Flat(unsafe { core::slice::from_raw_parts(start, run.len()) })
     };
-    let whole = ReplyRef {
-        payload: whole_of(payload_at, view.payload),
-        attachment: view.attachment.map(|run| whole_of(attachment_at, run)),
-        encoding: view
-            .encoding
-            .map(|(packed_id, schema)| (packed_id, schema.map(|run| whole_of(schema_at, run)))),
-        ..*view
-    };
+    let mut whole = *view;
+    whole.payload = whole_of(payload_at, view.payload);
+    if let Some(attachment) = &mut whole.attachment {
+        *attachment = whole_of(attachment_at, *attachment);
+    }
+    if let Some((_, Some(schema))) = &mut whole.encoding {
+        *schema = whole_of(schema_at, *schema);
+    }
     then(&whole);
     drop(block);
     true
