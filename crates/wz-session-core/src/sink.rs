@@ -231,6 +231,37 @@ impl<'a> SampleRef<'a> {
         }
     }
 
+    /// This sample, its payload named as the range of `frame` it lies in ([`Self::frame`]), so a
+    /// keeper takes a reference to that range ([`Self::payload_shared_owned`]) rather than copy
+    /// the bytes. Unchanged for a sample that already names where its payload lies, an empty
+    /// payload, and a payload that does not lie in `frame`.
+    #[cfg(feature = "rx-shared-bytes")]
+    pub fn in_frame(self, frame: &'a crate::link::RxBytes) -> Self {
+        if self.payload_shared.is_some() || self.frame.is_some() || self.payload.is_empty() {
+            return self;
+        }
+        let bytes = frame.as_slice();
+        let start = (self.payload.as_ptr() as usize).checked_sub(bytes.as_ptr() as usize);
+        let end = start.and_then(|start| start.checked_add(self.payload.len()));
+        let range = match (start, end) {
+            (Some(start), Some(end)) if end <= bytes.len() => {
+                (u32::try_from(start).ok(), u32::try_from(end).ok())
+            }
+            _ => (None, None),
+        };
+        let (Some(start), Some(end)) = range else {
+            return self;
+        };
+        Self {
+            frame: Some(FrameRange {
+                frame,
+                range: (start, end),
+                single_run: frame.single_run_len().is_some(),
+            }),
+            ..self
+        }
+    }
+
     /// For a plain Put ([`Self::plain`]), everything a callback that kept the sample before needs
     /// to take this one. `None` for a sample that is not a plain Put, or whose payload is not a
     /// shared value, and the caller then reads the fields.
@@ -768,6 +799,35 @@ mod tests {
         let parts = SampleRef::new("k", b"p", SampleKind::Put, Reliability::Reliable);
         assert!(parts.payload_shared.is_none() && parts.attachment_shared.is_none());
         assert!(parts.payload_shared_owned().is_none());
+    }
+
+    /// A sample whose payload lies in a shared frame is named as its range of it, and the payload a
+    /// keeper takes is a second reference to that range, not a copy. CONTROL: a payload that lies
+    /// outside the frame, and an empty one, are named as no range, and a keeper copies them.
+    /// Turned red by `SampleRef::in_frame` naming no range, the wrong one, or one of bytes
+    /// outside the frame.
+    #[cfg(feature = "rx-shared-bytes")]
+    #[test]
+    fn a_payload_of_a_shared_frame_is_named_as_its_range_of_it() {
+        let frame = crate::link::RxBytes::lend(b"..HELLO..".to_vec());
+        let payload = frame.as_slice().get(2..7).expect("the payload's range");
+        let sample = SampleRef::new("k", payload, SampleKind::Put, Reliability::Reliable);
+        let placed = sample.in_frame(&frame);
+        let range = placed.frame.map(|named| named.range);
+        assert_eq!(range, Some((2, 7)), "named as its range of the frame");
+        let kept = placed
+            .payload_shared_owned()
+            .expect("a reference to the range");
+        assert_eq!(kept.as_slice(), b"HELLO");
+        assert_eq!(kept.as_slice().as_ptr(), payload.as_ptr(), "not a copy");
+
+        let elsewhere = SampleRef::new("k", b"HELLO", SampleKind::Put, Reliability::Reliable);
+        assert!(
+            elsewhere.in_frame(&frame).frame.is_none(),
+            "CONTROL: bytes outside the frame are no range of it"
+        );
+        let empty = SampleRef::new("k", &[], SampleKind::Put, Reliability::Reliable);
+        assert!(empty.in_frame(&frame).payload_shared_owned().is_none());
     }
 
     // A no-heap-style concrete sink: the shape an MCU consumer `enum`
