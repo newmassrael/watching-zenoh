@@ -62,7 +62,10 @@ pub trait Node {
 }
 
 /// The configuration of a node of `mode` that listens on `listen`, dials `connect` and finds
-/// nobody by scouting or by gossip, so it holds the links the scenario names and no other.
+/// nobody by multicast scouting. Gossip is left as zenoh's default has it: a peer learns from the
+/// nodes it is linked to where the other peers listen and dials them, which is how two upstream
+/// peers that dial one router come to hand each other anything (a router between peers of the
+/// default `routing/peer/mode` forwards nothing from one to the other).
 pub fn config(mode: &str, listen: &[&str], connect: &[&str]) -> String {
     let quoted = |endpoints: &[&str]| {
         endpoints
@@ -75,7 +78,7 @@ pub fn config(mode: &str, listen: &[&str], connect: &[&str]) -> String {
         r#"{{ mode: "{mode}",
               listen: {{ endpoints: [{}] }},
               connect: {{ endpoints: [{}] }},
-              scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }} }}"#,
+              scouting: {{ multicast: {{ enabled: false }} }} }}"#,
         quoted(listen),
         quoted(connect)
     )

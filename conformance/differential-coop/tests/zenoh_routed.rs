@@ -7,13 +7,16 @@
 //! router and each pair, what the two nodes hand each other through it is compared with what they
 //! hand each other through an upstream router between two upstream nodes:
 //!
-//! * the router is the one router each node counts, and neither counts a peer;
+//! * the router is the one router each node counts, and a peer counts the other peer;
 //! * a put reaches the other's subscriber, each way;
 //! * the value of a get reaches the other's queryable and its reply reaches the get, each way;
 //! * a liveliness token one node holds is told to the other's liveliness subscriber, found by
 //!   its liveliness get, and told gone once it is undeclared.
 //!
-//! The nodes find nobody by scouting or by gossip, so every exchange crosses the router.
+//! The nodes find nobody by multicast scouting. Two clients reach each other only through the
+//! router; two peers, as zenoh's default has it, learn where the other listens from the router's
+//! gossip and dial each other, since a router between peers of the default `routing/peer/mode`
+//! forwards nothing from one to the other.
 
 #![cfg(target_os = "linux")]
 
@@ -46,7 +49,12 @@ fn routed(router: Crate, first: Crate, second: Crate, mode: &str, tag: &str) -> 
         Ok(routing) => routing,
         Err(_) => return vec!["the router did not open".to_owned()],
     };
-    let dial = |of: Crate| open(of, up::open, wz::open, &config(mode, &[], &[&endpoint]));
+    // A peer listens on an endpoint of its own, where the other dials it once gossip tells it.
+    let dial = |of: Crate| {
+        let own = (mode == "peer").then(|| free_endpoint(23_000));
+        let listen: Vec<&str> = own.iter().map(String::as_str).collect();
+        open(of, up::open, wz::open, &config(mode, &listen, &[&endpoint]))
+    };
     let (mut one, mut other) = match (dial(first), dial(second)) {
         (Ok(one), Ok(other)) => (one, other),
         _ => {
@@ -55,6 +63,9 @@ fn routed(router: Crate, first: Crate, second: Crate, mode: &str, tag: &str) -> 
         }
     };
     within(WAIT, || one.routers() > 0 && other.routers() > 0);
+    if mode == "peer" {
+        within(WAIT, || one.peers() > 0 && other.peers() > 0);
+    }
     let key = |what: &str| format!("diff/coop/routed/{tag}/{what}");
     let mut out = Vec::new();
     for (name, node) in [("first", &one), ("second", &other)] {
@@ -106,11 +117,9 @@ fn routed(router: Crate, first: Crate, second: Crate, mode: &str, tag: &str) -> 
     out
 }
 
-/// What two upstream nodes hand each other through an upstream router: the reference every
-/// router and pair is held to.
-const ROUTED: [&str; 12] = [
-    "the first counts 1 routers and 0 peers",
-    "the second counts 1 routers and 0 peers",
+/// What two upstream nodes hand each other through an upstream router, after the two lines of
+/// what each counts: the reference every router and pair is held to.
+const ROUTED: [&str; 10] = [
     "the first's put, to the second: handed over",
     "the second's put, to the first: handed over",
     "the first's get, its value to the second: handed over",
@@ -125,7 +134,7 @@ const ROUTED: [&str; 12] = [
 
 /// Every router and pair of nodes of `mode` held to the upstream router between upstream nodes;
 /// every one that differs is named with its transcript, and the test fails once all are run.
-fn held_to_upstream(mode: &str) {
+fn held_to_upstream(mode: &str, counted: &str) {
     let reference = routed(
         Crate::Up,
         Crate::Up,
@@ -133,8 +142,13 @@ fn held_to_upstream(mode: &str) {
         mode,
         &format!("{mode}-up-up-up"),
     );
+    let expected: Vec<String> = ["first", "second"]
+        .iter()
+        .map(|name| format!("the {name} counts {counted}"))
+        .chain(ROUTED.iter().map(|line| (*line).to_owned()))
+        .collect();
     assert_eq!(
-        reference, ROUTED,
+        reference, expected,
         "two upstream {mode}s through an upstream router (the liveliness get is given {LIVELINESS_GET:?})"
     );
     let mut differ = Vec::new();
@@ -165,11 +179,12 @@ fn held_to_upstream(mode: &str) {
 #[test]
 fn two_peers_through_a_router_exchange_as_through_an_upstream_router() {
     let _g = serial();
-    held_to_upstream("peer");
+    // Each peer dials the other once its router's gossip tells it where the other listens.
+    held_to_upstream("peer", "1 routers and 1 peers");
 }
 
 #[test]
 fn two_clients_through_a_router_exchange_as_through_an_upstream_router() {
     let _g = serial();
-    held_to_upstream("client");
+    held_to_upstream("client", "1 routers and 0 peers");
 }
