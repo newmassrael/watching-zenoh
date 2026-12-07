@@ -349,8 +349,9 @@ fn accept_refused(code: i32) -> Result<Option<WindowsTcpSocket>, LinkOpenError> 
 
 impl Drop for WindowsTcpListener {
     fn drop(&mut self) {
-        self.posted.end();
-        close(self.socket);
+        if self.posted.end() {
+            close(self.socket);
+        }
     }
 }
 
@@ -516,8 +517,9 @@ impl WindowsTcpSocket {
 
 impl Drop for WindowsTcpSocket {
     fn drop(&mut self) {
-        self.posted.end();
-        close(self.socket);
+        if self.posted.end() {
+            close(self.socket);
+        }
     }
 }
 

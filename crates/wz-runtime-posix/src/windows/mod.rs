@@ -661,8 +661,11 @@ impl Unheld {
         None
     }
 
-    /// Nothing stands to end.
-    pub(crate) fn end(&self) {}
+    /// Nothing stands to end: the handle is the caller's to close.
+    #[must_use]
+    pub(crate) fn end(&self) -> bool {
+        true
+    }
 }
 }
 
@@ -982,6 +985,11 @@ mod tests {
             let port = listener.local().port();
             let on = LinkWait::input(listener.input_wait().expect("a port names its socket"));
             waits.attach(on.on);
+            assert_eq!(
+                waits.wait_ready(&mut [on], 0),
+                1,
+                "CONTROL: the association marks the port for its first accept"
+            );
             assert!(
                 listener.accept().expect("a sound listener").is_none(),
                 "CONTROL: no connection came"
@@ -989,13 +997,19 @@ mod tests {
             (listener, port, on)
         }
 
-        /// The connection `listener` has waiting, asked until it comes.
-        fn taken(listener: &stream::WindowsTcpListener) -> stream::WindowsTcpSocket {
+        /// The connection `listener`, held by `waits`, has waiting, asked until it comes. The
+        /// `AcceptEx` standing reads as complete only once a dequeue took its packet, so each turn
+        /// waits on the port.
+        fn taken(
+            waits: &WindowsWaits,
+            listener: &stream::WindowsTcpListener,
+        ) -> stream::WindowsTcpSocket {
+            let on = LinkWait::input(listener.input_wait().expect("a port names its socket"));
             for _ in 0..400 {
                 if let Some(face) = listener.accept().expect("a sound listener") {
                     return face;
                 }
-                std::thread::sleep(Duration::from_millis(5));
+                waits.wait_ready(&mut [on], 5);
             }
             panic!("no connection came");
         }
@@ -1008,9 +1022,14 @@ mod tests {
             port: u16,
         ) -> (stream::WindowsTcpSocket, std::net::TcpStream, LinkWait) {
             let far = std::net::TcpStream::connect(("127.0.0.1", port)).expect("a connection");
-            let face = taken(listener);
+            let face = taken(waits, listener);
             let on = LinkWait::input(face.input_wait().expect("a stream names its socket"));
             waits.attach(on.on);
+            assert_eq!(
+                waits.wait_ready(&mut [on], 0),
+                1,
+                "CONTROL: the association marks the face for its first read"
+            );
             let mut buf = [0u8; 16];
             assert_eq!(face.try_read(&mut buf), Ok(None), "CONTROL: nothing was sent");
             (face, far, on)
@@ -1156,9 +1175,10 @@ mod tests {
             let waits = WindowsWaits::default();
             let (listener, port, _port_on) = held_port(&waits);
             let mut far = std::net::TcpStream::connect(("127.0.0.1", port)).expect("a connection");
-            let face = taken(&listener);
+            let face = taken(&waits, &listener);
             let face_on = LinkWait::input(face.input_wait().expect("a stream names its socket"));
             waits.attach(face_on.on);
+            assert_eq!(waits.wait_ready(&mut [face_on], 0), 1, "CONTROL: the association");
             let mut buf = [0u8; 64];
             // SAFETY: the same buffer is handed again, untouched, and outlives the face.
             assert_eq!(unsafe { face.read_posted(&mut buf) }, Ok(None), "CONTROL");
@@ -1187,7 +1207,7 @@ mod tests {
                 faces.push((face, far));
                 set.push(on);
             }
-            // Associations' marks of the waits above are taken by now; this one is quiet.
+            // Each association's mark was taken as its face was made: the set is quiet.
             assert_eq!(waits.wait_ready(&mut set, 0), 0, "CONTROL: quiet");
             let last = *set.last().expect("a face");
             let (_, far) = faces.last_mut().expect("a face");

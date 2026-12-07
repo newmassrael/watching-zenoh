@@ -558,8 +558,9 @@ wz_runtime_coop::with_heap_link_seams! {
 
 impl Drop for WindowsUdpSocket {
     fn drop(&mut self) {
-        self.posted.end();
-        close(self.socket);
+        if self.posted.end() {
+            close(self.socket);
+        }
     }
 }
 
@@ -945,6 +946,11 @@ mod tests {
         fn quiet_entry(waits: &super::super::WindowsWaits, socket: &WindowsUdpSocket) -> LinkWait {
             let on = LinkWait::input(socket.input_wait().expect("a socket names itself"));
             waits.attach(on.on);
+            assert_eq!(
+                waits.wait_ready(&mut [on], 0),
+                1,
+                "CONTROL: the association marks the socket for its first read"
+            );
             let mut buf = [0u8; 16];
             assert_eq!(socket.try_recv(&mut buf), Ok(None), "CONTROL: nothing was sent");
             on
@@ -1007,6 +1013,7 @@ mod tests {
             let (a, b) = pair();
             let on = LinkWait::input(b.input_wait().expect("a socket names itself"));
             waits.attach(on.on);
+            assert_eq!(waits.wait_ready(&mut [on], 0), 1, "CONTROL: the association");
             let mut buf = [0u8; 64];
             // SAFETY: the same buffer is handed again, untouched, and outlives the socket's read.
             assert_eq!(unsafe { b.recv_posted(&mut buf) }, Ok(None), "CONTROL");
@@ -1026,6 +1033,90 @@ mod tests {
             assert_eq!(unsafe { b.recv_posted(&mut small) }, Ok(Some((4, a.local()))));
             assert_eq!(&small, b"0123");
             drop(b);
+        }
+
+        /// A posted receive that hands a datagram over keeps its socket ready, though nothing
+        /// stands for it then: the wait after answers at once, and once the read after it has
+        /// posted again the socket is quiet. Turned red by a read that forgets the key of the
+        /// socket it took a datagram of (the wait after it finds nothing ready and nothing
+        /// standing to end it).
+        #[test]
+        fn a_posted_receive_that_took_a_datagram_keeps_its_socket_ready() {
+            let waits = super::super::WindowsWaits::default();
+            let (a, b) = pair();
+            let on = LinkWait::input(b.input_wait().expect("a socket names itself"));
+            waits.attach(on.on);
+            assert_eq!(waits.wait_ready(&mut [on], 0), 1, "CONTROL: the association");
+            let mut buf = [0u8; 64];
+            // SAFETY: the same buffer is handed again, untouched, and outlives the socket's read.
+            assert_eq!(unsafe { b.recv_posted(&mut buf) }, Ok(None), "CONTROL");
+            a.send_to(b.local(), b"one").expect("a send");
+            assert_eq!(waits.wait_ready(&mut [on], 5_000), 1);
+            // SAFETY: as above.
+            assert_eq!(unsafe { b.recv_posted(&mut buf) }, Ok(Some((3, a.local()))));
+            assert_eq!(waits.wait_ready(&mut [on], 0), 1, "kept ready after the datagram");
+            // SAFETY: as above.
+            assert_eq!(unsafe { b.recv_posted(&mut buf) }, Ok(None), "posted again");
+            assert_eq!(waits.wait_ready(&mut [on], 50), 0, "quiet with a receive standing");
+            drop(b);
+        }
+
+        /// A socket dropped with the receive of no bytes its read in the call left standing, on a
+        /// port no other thread dequeues, returns: its drop takes the cancelled receive off the
+        /// port itself. Turned red by a drop that waits for the receive's status without dequeuing
+        /// the port, which the system may write only as the packet is dequeued (the drop never
+        /// returns).
+        #[test]
+        fn a_socket_dropped_with_a_receive_standing_returns() {
+            let waits = super::super::WindowsWaits::default();
+            let socket = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
+            let _on = quiet_entry(&waits, &socket);
+            let (done, ended) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                drop(socket);
+                done.send(()).expect("the test waits for it");
+            });
+            assert_eq!(
+                ended.recv_timeout(Duration::from_secs(5)),
+                Ok(()),
+                "the drop returned"
+            );
+        }
+
+        /// A drop on one thread while another dequeues the port returns once that thread has
+        /// taken the cancelled receive, long before the other's bound, and the other's wait still
+        /// ends for its own socket. Turned red by a drop that neither dequeues nor waits for the
+        /// thread that does (it never returns), or a dequeuing thread that does not say it took a
+        /// batch (the drop waits out the other's 10 s).
+        #[test]
+        fn a_drop_while_another_thread_dequeues_returns_once_that_thread_took_its_receive() {
+            let waits = super::super::WindowsWaits::default();
+            let (kept, dropped) = pair();
+            let kept_on = quiet_entry(&waits, &kept);
+            let _dropped_on = quiet_entry(&waits, &dropped);
+            let other = waits.clone();
+            let waiting = std::thread::spawn(move || {
+                let started = Instant::now();
+                let found = other.wait_ready(&mut [kept_on], 10_000);
+                (found, started.elapsed())
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            let (done, ended) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                drop(dropped);
+                done.send(()).expect("the test waits for it");
+            });
+            assert_eq!(
+                ended.recv_timeout(Duration::from_secs(5)),
+                Ok(()),
+                "the drop returned"
+            );
+            let sender = WindowsUdpSocket::bind(LOOPBACK).expect("a sender");
+            sender.send_to(kept.local(), b"own").expect("a send");
+            let (found, waited) = waiting.join().expect("the waiting thread");
+            assert_eq!(found, 1, "its own socket ended it");
+            assert!(waited >= Duration::from_millis(80), "CONTROL: {waited:?}");
+            assert!(waited < Duration::from_secs(8), "{waited:?}");
         }
 
         /// A handle of another stack's beside a held socket is the bounded look: the wait ends

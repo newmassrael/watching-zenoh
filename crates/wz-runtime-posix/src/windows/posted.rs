@@ -50,6 +50,11 @@ const ACCEPT: u8 = 3;
 /// does, so a look at the structure before the system wrote it reads it standing.
 const PENDING: usize = STATUS_PENDING as usize;
 
+/// How long ending an operation waits for it to complete once cancelled. A cancel completes at
+/// once; one that has not by then leaves the socket stuck (`Cell::stuck`) rather than the caller
+/// waiting on it for ever.
+const SETTLE_MS: u32 = 5_000;
+
 /// How many completions one dequeue takes: a batch, not a bound on the sockets a port holds; more
 /// stay queued for the next.
 const DEQUEUED: usize = 64;
@@ -95,6 +100,10 @@ struct Cell {
     /// Whether the system refused the association, or the socket has none to make: waits look at
     /// it.
     refused: AtomicBool,
+    /// Whether a cancelled operation did not complete within [`SETTLE_MS`]: it may still write
+    /// the structure and the buffer it names, so nothing is posted on the socket again, its reads
+    /// fail, and its drop closes the handle and leaves the cell to the system.
+    stuck: AtomicBool,
     /// A listener's: the socket `AcceptEx` is handed, and what it writes the two addresses to.
     accept: Option<Accepting>,
 }
@@ -167,6 +176,7 @@ impl Posted {
             from: UnsafeCell::new(RawAddr::empty()),
             port: wz_host_sync::OnceLock::new(),
             refused: AtomicBool::new(refused),
+            stuck: AtomicBool::new(false),
             accept,
         });
         SOCKETS.lock().insert(socket, Arc::clone(&cell));
@@ -177,7 +187,9 @@ impl Posted {
     /// waits hold the socket: `Ok(Some(n))` for a receive that completed with `n` bytes (a
     /// datagram's source is [`Self::source`]), `Ok(None)` while one stands, the Winsock code of
     /// one that failed. `None` where no session's waits hold the socket, and nothing is posted:
-    /// the caller reads in the call.
+    /// the caller reads in the call. Every answer but `Ok(None)` keeps the socket ready, since
+    /// nothing stands then to complete for what is queued behind it: the wait after answers at
+    /// once, and the read it leads to posts again.
     ///
     /// # Safety
     ///
@@ -186,9 +198,12 @@ impl Posted {
     pub(crate) unsafe fn read(&self, buf: &mut [u8]) -> Option<Result<Option<usize>, i32>> {
         let cell = &*self.0;
         let port = cell.port.get()?;
-        loop {
+        let read = loop {
             // Forgotten before the look, so a completion after the look is marked again.
             port.forget(cell.socket);
+            if cell.stuck.load(Ordering::Relaxed) {
+                break Err(ws::WSAETIMEDOUT);
+            }
             match cell.standing.load(Ordering::Relaxed) {
                 READ => {
                     if !cell.completed() {
@@ -196,25 +211,32 @@ impl Posted {
                     }
                     cell.standing.store(IDLE, Ordering::Relaxed);
                     match cell.result() {
-                        Ok(got) => return Some(Ok(Some(got as usize))),
+                        Ok(got) => break Ok(Some(got as usize)),
                         // Cancelled by a wait of the socket's own loop: posted again.
                         Err(ws::WSA_OPERATION_ABORTED) => continue,
-                        Err(code) => return Some(Err(code)),
+                        Err(code) => break Err(code),
                     }
                 }
                 IDLE => {}
-                _ => cell.end_standing(),
+                _ => {
+                    // Its end dequeues the port, which may find the socket ready again, or leaves
+                    // it stuck: looked at anew.
+                    cell.end_standing();
+                    continue;
+                }
             }
             // SAFETY: the caller's contract keeps `buf` as the receive needs it.
-            return Some(match unsafe { cell.post_read(buf, 0) } {
+            match unsafe { cell.post_read(buf, 0) } {
                 Posting::Pending => {
                     cell.standing.store(READ, Ordering::Relaxed);
-                    Ok(None)
+                    return Some(Ok(None));
                 }
-                Posting::InPlace(got) => Ok(Some(got)),
-                Posting::Failed(code) => Err(code),
-            });
-        }
+                Posting::InPlace(got) => break Ok(Some(got)),
+                Posting::Failed(code) => break Err(code),
+            }
+        };
+        port.keep(cell.socket);
+        Some(read)
     }
 
     /// The source of the datagram the last receive of [`Self::read`] completed with; `None` for a
@@ -241,7 +263,8 @@ impl Posted {
 
     /// Before the socket's own loop waits in a poll: a receive standing into the buffer is ended,
     /// since the bytes it takes never reach the poll. `true` when it had completed with input, or
-    /// with a failure, which the next read takes.
+    /// with a failure, which the next read takes, or did not end within [`SETTLE_MS`], which
+    /// leaves the socket stuck and the next read failed.
     pub(crate) fn settle_read(&self) -> bool {
         let cell = &*self.0;
         if cell.standing.load(Ordering::Relaxed) != READ {
@@ -249,7 +272,10 @@ impl Posted {
         }
         if !cell.completed() {
             cell.cancel();
-            cell.settle();
+            if !cell.settle(SETTLE_MS) {
+                cell.stuck.store(true, Ordering::Relaxed);
+                return true;
+            }
         }
         if cell.result() == Err(ws::WSA_OPERATION_ABORTED) {
             cell.standing.store(IDLE, Ordering::Relaxed);
@@ -341,21 +367,36 @@ impl Posted {
         })
     }
 
-    /// End what stands and take the socket out of every wait: the drop of its value, before the
-    /// handle is closed.
-    pub(crate) fn end(&self) {
+    /// End what stands and take the socket out of every wait: the drop of its value. `true` when
+    /// the handle is still the caller's to close; `false` when an operation that did not complete
+    /// within [`SETTLE_MS`] of its cancel made this close it ([`Self::abandon`]).
+    #[must_use]
+    pub(crate) fn end(&self) -> bool {
         let cell = &*self.0;
         SOCKETS.lock().remove(&cell.socket);
         if let Some(port) = cell.port.get() {
             port.release(cell.socket);
         }
-        cell.end_standing();
+        let ended = cell.end_standing();
+        if !ended {
+            self.abandon();
+        }
         if let Some(accepting) = &cell.accept {
             let taken = accepting.taken.swap(ws::INVALID_SOCKET, Ordering::Relaxed);
             if taken != ws::INVALID_SOCKET {
                 close(taken);
             }
         }
+        ended
+    }
+
+    /// Close the handle of a socket whose operation did not end, which ends every operation on it,
+    /// so no receive writes its buffer after; and keep the cell for good, since the system may
+    /// still write the operation's status to its structure as the packet is dequeued. One
+    /// socket's cell, and the port it holds, are what this costs.
+    fn abandon(&self) {
+        close(self.0.socket);
+        core::mem::forget(Arc::clone(&self.0));
     }
 }
 
@@ -388,39 +429,45 @@ impl Cell {
         }
     }
 
-    /// Cancel the operation standing, which completes as aborted unless it completed first.
+    /// Cancel the operation standing, which completes as aborted unless it completed first. A
+    /// refusal is one that completed first (`ERROR_NOT_FOUND`): its packet is still the port's,
+    /// which [`Self::settle`] takes all the same.
     fn cancel(&self) {
         // SAFETY: a socket is a kernel handle the call takes by value; the structure is the one the
         // operation was posted with.
         unsafe { CancelIoEx(self.socket as HANDLE, self.op.get()) };
     }
 
-    /// Wait for the operation standing to complete, which a cancel makes it do at once: the system
-    /// writes the structure, and the buffer it names, until then.
-    fn settle(&self) {
-        let mut turns = 0u32;
-        while !self.completed() {
-            if turns < 16 {
-                // SAFETY: no argument.
-                unsafe { windows_sys::Win32::System::Threading::SwitchToThread() };
-            } else {
-                // SAFETY: a value argument.
-                unsafe { windows_sys::Win32::System::Threading::Sleep(1) };
-            }
-            turns = turns.saturating_add(1);
+    /// Wait up to `bound_ms` for the operation standing to complete, which a cancel makes it do
+    /// at once: the system writes the structure, and the buffer it names, until then. On a handle
+    /// associated with a port the system may write an operation's status only as its packet is
+    /// dequeued, so the wait dequeues the port, or waits for the thread that does, until the
+    /// status reads complete; what that dequeue takes for other sockets is kept ready, as a wait's
+    /// is. Whether it completed.
+    fn settle(&self, bound_ms: u32) -> bool {
+        // An operation stands only on a socket a port holds.
+        if let Some(port) = self.port.get() {
+            port.wait_for(bound_ms, |_| self.completed());
         }
+        self.completed()
     }
 
-    /// End whatever stands, so the structure and the buffer it names are the socket's again.
-    fn end_standing(&self) {
+    /// End whatever stands, so the structure and the buffer it names are the socket's again:
+    /// `false` when it did not complete within [`SETTLE_MS`] of its cancel, which leaves the
+    /// socket stuck, with the operation standing.
+    fn end_standing(&self) -> bool {
         if self.standing.load(Ordering::Relaxed) == IDLE {
-            return;
+            return true;
         }
         if !self.completed() {
             self.cancel();
-            self.settle();
+            if !self.settle(SETTLE_MS) {
+                self.stuck.store(true, Ordering::Relaxed);
+                return false;
+            }
         }
         self.standing.store(IDLE, Ordering::Relaxed);
+        true
     }
 
     /// Ready the structure for a new operation.
@@ -616,6 +663,12 @@ impl Port {
         self.state.lock().ready.remove(&key);
     }
 
+    /// Put `key` in the ready set with no packet: the socket's own reader, the one thread that
+    /// waits on it next, finds it there before it dequeues.
+    fn keep(&self, key: usize) {
+        self.state.lock().ready.insert(key);
+    }
+
     /// Take `socket` out of the port: its value is dropped.
     fn release(&self, socket: usize) {
         let mut state = self.state.lock();
@@ -710,5 +763,92 @@ impl alloc::task::Wake for Port {
 
     fn wake_by_ref(self: &Arc<Self>) {
         self.post_wake();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::net::Ipv4Addr;
+    use std::time::{Duration, Instant};
+
+    /// A datagram socket bound to the loopback, its standing side, and a port that holds it.
+    fn held_datagram_socket() -> (Arc<Port>, Posted, ws::SOCKET) {
+        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let socket = open_socket(&at, ws::SOCK_DGRAM, ws::IPPROTO_UDP).expect("a socket");
+        let local = RawAddr::of(at);
+        // SAFETY: `local` is a live socket address of the length passed.
+        assert_eq!(unsafe { ws::bind(socket, local.as_ptr(), local.size()) }, 0);
+        let posted = Posted::datagram(socket);
+        let port = Port::made().expect("a port");
+        assert!(port.hold(socket), "the port holds the socket");
+        (port, posted, socket)
+    }
+
+    /// A settle of a receive nothing completes ends at its bound and says so, and once the
+    /// receive is cancelled it settles, with no other thread dequeuing the port. CONTROL: the
+    /// receive stands. Turned red by a settle with no bound (the first never returns), or one that
+    /// looks at the status without dequeuing the port (the second runs out its bound).
+    #[test]
+    fn a_settle_ends_at_its_bound_and_a_cancelled_receive_settles() {
+        let (_port, posted, socket) = held_datagram_socket();
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which is settled before the test ends.
+        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(None)), "CONTROL");
+        let started = Instant::now();
+        assert!(!posted.0.settle(50), "nothing completes the receive");
+        assert!(
+            started.elapsed() >= Duration::from_millis(40),
+            "it waited its bound"
+        );
+        posted.0.cancel();
+        let started = Instant::now();
+        assert!(posted.0.settle(SETTLE_MS), "the cancelled receive settles");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(posted.end(), "nothing is left standing");
+        close(socket);
+    }
+
+    /// A socket left stuck fails its read, posts nothing, and stays ready so the link reads the
+    /// failure. Turned red by a read of a stuck socket that looks at or posts its receive again
+    /// (`Ok(None)`), or one that forgets the socket's key.
+    #[test]
+    fn a_stuck_socket_fails_its_read_and_stays_ready() {
+        let (port, posted, socket) = held_datagram_socket();
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which is settled before the test ends.
+        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(None)), "CONTROL");
+        posted.0.stuck.store(true, Ordering::Relaxed);
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { posted.read(&mut buf) },
+            Some(Err(ws::WSAETIMEDOUT))
+        );
+        assert!(
+            port.with_state(|state| state.ready.contains(&socket)),
+            "ready, so the wait after answers"
+        );
+        posted.0.stuck.store(false, Ordering::Relaxed);
+        assert!(posted.end(), "a receive cancelled in time is ended");
+        close(socket);
+    }
+
+    /// An abandoned socket's handle is closed, which ends its receive, and its cell is kept, so
+    /// the status the dequeue writes lands in a live structure. Turned red by an abandon that
+    /// leaves the handle open (the receive never completes) or keeps nothing of the cell (one
+    /// count fewer).
+    #[test]
+    fn an_abandoned_socket_is_closed_and_its_cell_kept() {
+        let (port, posted, socket) = held_datagram_socket();
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which completes before the test ends.
+        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(None)), "CONTROL");
+        SOCKETS.lock().remove(&socket);
+        port.release(socket);
+        let cell = Arc::clone(&posted.0);
+        posted.abandon();
+        assert_eq!(Arc::strong_count(&cell), 3, "the cell is kept for good");
+        port.wait_for(5_000, |_| cell.completed());
+        assert!(cell.completed(), "closing the handle ended the receive");
     }
 }
