@@ -66,12 +66,21 @@ unsafe extern "C" fn on_query_drop(context: *mut c_void) {
 struct Get {
     replies: Arc<AtomicUsize>,
     done: Arc<AtomicUsize>,
+    /// Each end `ended` was told, in the order told.
+    #[cfg(feature = "get-options")]
+    ends: Arc<std::sync::Mutex<Vec<wz_capi_pico::get_end::zext_get_end_t>>>,
 }
 
 unsafe extern "C" fn on_reply(_reply: *mut z_loaned_reply_t, context: *mut c_void) {
     (*(context as *const Get))
         .replies
         .fetch_add(1, Ordering::SeqCst);
+}
+
+/// The end a get stating `ended` was told.
+#[cfg(feature = "get-options")]
+unsafe extern "C" fn on_end(end: wz_capi_pico::get_end::zext_get_end_t, context: *mut c_void) {
+    (*(context as *const Get)).ends.lock().unwrap().push(end);
 }
 
 unsafe extern "C" fn on_reply_drop(context: *mut c_void) {
@@ -99,16 +108,20 @@ unsafe fn open(entries: &[(u8, &CStr)]) -> z_owned_session_t {
 /// A session that listens on `endpoint` with its `targeted-query` policy stated on for it.
 #[cfg(feature = "config-policy")]
 unsafe fn open_targeted(endpoint: &CStr) -> z_owned_session_t {
+    open_targeted_with(&[(Z_CONFIG_LISTEN_KEY, endpoint)])
+}
+
+/// A session of the config `entries` state, with its `targeted-query` policy stated on for it.
+#[cfg(feature = "config-policy")]
+unsafe fn open_targeted_with(entries: &[(u8, &CStr)]) -> z_owned_session_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(
-            z_config_loan_mut(&mut cfg),
-            Z_CONFIG_LISTEN_KEY,
-            endpoint.as_ptr()
-        ),
-        Z_OK
-    );
+    for (key, value) in entries {
+        assert_eq!(
+            zp_config_insert(z_config_loan_mut(&mut cfg), *key, value.as_ptr()),
+            Z_OK
+        );
+    }
     assert_eq!(
         wz_capi_pico::config_policy::zext_config_set_policy(
             z_config_loan_mut(&mut cfg),
@@ -136,10 +149,22 @@ unsafe fn answering_peer(
     endpoint: &CStr,
     asked: &Arc<AtomicUsize>,
 ) -> (z_owned_session_t, z_owned_queryable_t) {
-    let session = open(&[
-        (Z_CONFIG_CONNECT_KEY, endpoint),
-        (Z_CONFIG_MODE_KEY, c"peer"),
-    ]);
+    answering(
+        &[
+            (Z_CONFIG_CONNECT_KEY, endpoint),
+            (Z_CONFIG_MODE_KEY, c"peer"),
+        ],
+        asked,
+    )
+}
+
+/// A session of the config `entries` state that answers on [`KEY`], counting the queries into
+/// `asked`.
+unsafe fn answering(
+    entries: &[(u8, &CStr)],
+    asked: &Arc<AtomicUsize>,
+) -> (z_owned_session_t, z_owned_queryable_t) {
+    let session = open(entries);
     let mut closure = std::mem::zeroed();
     assert_eq!(
         z_closure_query(
@@ -180,6 +205,12 @@ fn addressed_to(peer: &z_id_t) -> zext_get_options_t {
 /// Ask [`KEY`] from `session`, addressed to `peer` through the door or, with `None`, through
 /// `z_get`; the code the call answered and the get's counters.
 unsafe fn ask(session: &z_owned_session_t, peer: Option<&z_id_t>) -> (i8, Get) {
+    ask_with(session, peer, false)
+}
+
+/// [`ask`], the door's options stating `ended` as well where `told` says and the build tells a
+/// get's end (`get-options`).
+unsafe fn ask_with(session: &z_owned_session_t, peer: Option<&z_id_t>, told: bool) -> (i8, Get) {
     let get = Get::default();
     let mut closure = std::mem::zeroed();
     assert_eq!(
@@ -196,14 +227,24 @@ unsafe fn ask(session: &z_owned_session_t, peer: Option<&z_id_t>) -> (i8, Get) {
     let mut options: z_get_options_t = std::mem::zeroed();
     z_get_options_default(&mut options);
     let rc = match peer {
-        Some(peer) => zext_get(
-            z_session_loan(session),
-            z_view_keyexpr_loan(&view),
-            std::ptr::null(),
-            z_closure_reply_move(&mut closure),
-            &mut options,
-            &addressed_to(peer),
-        ),
+        Some(peer) => {
+            #[cfg_attr(not(feature = "get-options"), allow(unused_mut))]
+            let mut ext = addressed_to(peer);
+            #[cfg(feature = "get-options")]
+            if told {
+                ext.ended = Some(on_end);
+            }
+            #[cfg(not(feature = "get-options"))]
+            let _ = told;
+            zext_get(
+                z_session_loan(session),
+                z_view_keyexpr_loan(&view),
+                std::ptr::null(),
+                z_closure_reply_move(&mut closure),
+                &mut options,
+                &ext,
+            )
+        }
         None => z_get(
             z_session_loan(session),
             z_view_keyexpr_loan(&view),
@@ -401,6 +442,88 @@ fn with_the_policy_on_a_get_to_one_peer_asks_that_peer_alone() {
         close(&mut a);
         close(&mut b);
         close(&mut asker);
+    }
+}
+
+/// A session that dials the one answering peer, in either role that dials, with its
+/// `targeted-query` policy stated on: a get addressed to that peer asks it and is answered, and one
+/// addressed to a node no link reaches asks nobody and completes, each answering `Z_OK`. Where the
+/// build tells a get's end (`get-options`) the addressed get states `ended` too and is told it
+/// was answered. The CONTROL is a plain get, which reaches the peer first. Turned red by a door or
+/// an engine that refuses the addressed get of a session that dials (`ZEXT_ERR_UNSUPPORTED`), or
+/// that asks the peer for a node it does not name.
+#[cfg(feature = "config-policy")]
+#[test]
+fn a_dialling_session_asks_the_one_node_its_get_is_addressed_to() {
+    let _program = crate::programs::admit();
+    for mode in [c"peer", c"client"] {
+        let port = free_port();
+        let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+        // SAFETY: fresh configs, sessions and handles, each closed before the round ends; every
+        // context is freed once by its drop.
+        unsafe {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let (mut peer, mut qbl) = answering(
+                &[
+                    (Z_CONFIG_LISTEN_KEY, endpoint.as_c_str()),
+                    (Z_CONFIG_MODE_KEY, c"peer"),
+                ],
+                &asked,
+            );
+            let mut asker = open_targeted_with(&[
+                (Z_CONFIG_CONNECT_KEY, endpoint.as_c_str()),
+                (Z_CONFIG_MODE_KEY, mode),
+            ]);
+            let zid = z_info_zid(z_session_loan(&peer));
+
+            let deadline = Instant::now() + BARRIER;
+            loop {
+                let (rc, get) = ask(&asker, None);
+                assert_eq!(rc, Z_OK);
+                finished(&get);
+                if asked.load(Ordering::SeqCst) > 0 {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "CONTROL: a plain get of a {mode:?} never reached the peer"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+
+            let before = asked.load(Ordering::SeqCst);
+            let (rc, get) = ask_with(&asker, Some(&zid), true);
+            assert_eq!(rc, Z_OK, "a {mode:?} addresses the get");
+            finished(&get);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                before + 1,
+                "the named peer was asked once by a {mode:?}"
+            );
+            assert_eq!(get.replies.load(Ordering::SeqCst), 1, "and answered");
+            #[cfg(feature = "get-options")]
+            assert_eq!(
+                *get.ends.lock().unwrap(),
+                [wz_capi_pico::get_end::ZEXT_GET_ANSWERED],
+                "the end was told once"
+            );
+
+            let nobody = z_id_t { id: [0xee; 16] };
+            let before = asked.load(Ordering::SeqCst);
+            let (rc, get) = ask(&asker, Some(&nobody));
+            assert_eq!(rc, Z_OK);
+            finished(&get);
+            assert_eq!(get.replies.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                before,
+                "a node with no link is asked by nobody"
+            );
+
+            z_undeclare_queryable(z_queryable_move(&mut qbl));
+            close(&mut asker);
+            close(&mut peer);
+        }
     }
 }
 
