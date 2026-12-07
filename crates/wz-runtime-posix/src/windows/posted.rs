@@ -34,7 +34,7 @@ use windows_sys::Win32::Foundation::{HANDLE, STATUS_PENDING};
 use windows_sys::Win32::Networking::WinSock as ws;
 use windows_sys::Win32::System::IO::{CancelIoEx, OVERLAPPED, OVERLAPPED_ENTRY};
 
-use super::completion::{CompletionPort, WAKE_KEY};
+use super::completion::{CompletionPort, InPlace, WAKE_KEY};
 use super::{close, last_error, open_socket, RawAddr};
 
 /// Nothing standing.
@@ -100,6 +100,10 @@ struct Cell {
     /// Whether the system refused the association, or the socket has none to make: waits look at
     /// it.
     refused: AtomicBool,
+    /// Whether the port skips a completion in place: set where the port associated the socket with
+    /// the skip (`InPlace::Skipped`). Where it did not, such a completion queues its packet all the
+    /// same, and an operation is done only once that packet is dequeued (`Ready::landed`).
+    skips: AtomicBool,
     /// Whether a cancelled operation did not complete within [`SETTLE_MS`]: it may still write
     /// the structure and the buffer it names, so nothing is posted on the socket again, its reads
     /// fail, and its drop closes the handle and leaves the cell to the system.
@@ -176,6 +180,7 @@ impl Posted {
             from: UnsafeCell::new(RawAddr::empty()),
             port: wz_host_sync::OnceLock::new(),
             refused: AtomicBool::new(refused),
+            skips: AtomicBool::new(false),
             stuck: AtomicBool::new(false),
             accept,
         });
@@ -206,7 +211,7 @@ impl Posted {
             }
             match cell.standing.load(Ordering::Relaxed) {
                 READ => {
-                    if !cell.completed() {
+                    if !cell.done() {
                         return Some(Ok(None));
                     }
                     cell.standing.store(IDLE, Ordering::Relaxed);
@@ -254,7 +259,7 @@ impl Posted {
         if cell.standing.load(Ordering::Relaxed) != READ {
             return PostedRead::None;
         }
-        if cell.completed() {
+        if cell.done() {
             PostedRead::Done
         } else {
             PostedRead::Pending
@@ -270,7 +275,7 @@ impl Posted {
         if cell.standing.load(Ordering::Relaxed) != READ {
             return false;
         }
-        if !cell.completed() {
+        if !cell.done() {
             cell.cancel();
             if !cell.settle(SETTLE_MS) {
                 cell.stuck.store(true, Ordering::Relaxed);
@@ -299,7 +304,7 @@ impl Posted {
         };
         port.forget(cell.socket);
         match cell.standing.load(Ordering::Relaxed) {
-            ARM if !cell.completed() => return got,
+            ARM if !cell.done() => return got,
             // A receive or an accept standing tells of input as an armed one does.
             READ | ACCEPT => return got,
             _ => {}
@@ -346,7 +351,7 @@ impl Posted {
                 return Some(Err(code));
             }
         }
-        if !cell.completed() {
+        if !cell.done() {
             return Some(Ok(None));
         }
         cell.standing.store(IDLE, Ordering::Relaxed);
@@ -354,7 +359,7 @@ impl Posted {
         let result = cell.result();
         // The next, so a connection that comes while this one is set up completes to the port.
         match cell.post_accept(accepting) {
-            Ok(()) if cell.completed() => port.mark(cell.socket),
+            Ok(()) if cell.done() => port.mark(cell.socket),
             Ok(()) => {}
             Err(_) => port.mark(cell.socket),
         }
@@ -378,6 +383,9 @@ impl Posted {
             port.release(cell.socket);
         }
         let ended = cell.end_standing();
+        if let Some(port) = cell.port.get() {
+            port.let_go(cell.socket);
+        }
         if !ended {
             self.abandon();
         }
@@ -429,6 +437,25 @@ impl Cell {
         }
     }
 
+    /// Whether the operation posted last is done: it completed, and on a socket the port does not
+    /// skip a completion in place for, its packet was dequeued, so nothing writes the structure
+    /// again.
+    fn done(&self) -> bool {
+        if self.skips.load(Ordering::Relaxed) {
+            return self.completed();
+        }
+        match self.port.get() {
+            Some(port) => port.with_state(|state| self.done_in(state)),
+            None => self.completed(),
+        }
+    }
+
+    /// [`Self::done`], read with the port's lock held.
+    fn done_in(&self, state: &Ready) -> bool {
+        self.completed()
+            && (self.skips.load(Ordering::Relaxed) || state.landed.contains(&self.socket))
+    }
+
     /// Cancel the operation standing, which completes as aborted unless it completed first. A
     /// refusal is one that completed first (`ERROR_NOT_FOUND`): its packet is still the port's,
     /// which [`Self::settle`] takes all the same.
@@ -447,9 +474,9 @@ impl Cell {
     fn settle(&self, bound_ms: u32) -> bool {
         // An operation stands only on a socket a port holds.
         if let Some(port) = self.port.get() {
-            port.wait_for(bound_ms, |_| self.completed());
+            port.wait_for(bound_ms, |state| self.done_in(state));
         }
-        self.completed()
+        self.done()
     }
 
     /// End whatever stands, so the structure and the buffer it names are the socket's again:
@@ -459,7 +486,7 @@ impl Cell {
         if self.standing.load(Ordering::Relaxed) == IDLE {
             return true;
         }
-        if !self.completed() {
+        if !self.done() {
             self.cancel();
             if !self.settle(SETTLE_MS) {
                 self.stuck.store(true, Ordering::Relaxed);
@@ -470,7 +497,7 @@ impl Cell {
         true
     }
 
-    /// Ready the structure for a new operation.
+    /// Ready the structure for a new operation, whose packet has not landed yet.
     fn fresh(&self) {
         // SAFETY: nothing stands, so the system writes none of the structure.
         unsafe {
@@ -478,6 +505,11 @@ impl Cell {
                 Internal: PENDING,
                 ..OVERLAPPED::default()
             });
+        }
+        if !self.skips.load(Ordering::Relaxed) {
+            if let Some(port) = self.port.get() {
+                port.unland(self.socket);
+            }
         }
     }
 
@@ -532,6 +564,11 @@ impl Cell {
             }
         };
         if rc == 0 {
+            // Where the port does not skip it, the completion queues its packet all the same, and
+            // the system may write the structure as that is dequeued: it stands until then.
+            if !self.skips.load(Ordering::Relaxed) {
+                return Posting::Pending;
+            }
             return Posting::InPlace(got as usize);
         }
         match last_error() {
@@ -620,6 +657,11 @@ pub(crate) struct Ready {
     /// The keys whose completion was taken off the port and not yet read: a socket's until its
     /// next read finds its operation standing, the wake's until a wait that names it finds it.
     pub(crate) ready: BTreeSet<usize>,
+    /// The sockets associated without the skip of a completion in place, kept until their drop
+    /// has ended what stands.
+    unskipped: BTreeSet<usize>,
+    /// Of those, the ones whose operation's packet was dequeued since it was posted.
+    landed: BTreeSet<usize>,
     /// Whether a thread is in the port's dequeue.
     dequeuing: bool,
 }
@@ -633,6 +675,8 @@ impl Port {
             state: wz_host_sync::Mutex::new(Ready {
                 held: BTreeSet::new(),
                 ready: BTreeSet::new(),
+                unskipped: BTreeSet::new(),
+                landed: BTreeSet::new(),
                 dequeuing: false,
             }),
             turn: wz_host_sync::Condvar::new(),
@@ -669,17 +713,36 @@ impl Port {
         self.state.lock().ready.insert(key);
     }
 
-    /// Take `socket` out of the port: its value is dropped.
+    /// Take `socket` out of the port: its value is dropped. Its operation's packet is still told
+    /// to have landed, which the drop's end of it waits for, until [`Self::let_go`].
     fn release(&self, socket: usize) {
         let mut state = self.state.lock();
         state.held.remove(&socket);
         state.ready.remove(&socket);
     }
 
+    /// Forget all of `socket`, whose drop has ended what stood, before its handle is closed.
+    fn let_go(&self, socket: usize) {
+        let mut state = self.state.lock();
+        state.unskipped.remove(&socket);
+        state.landed.remove(&socket);
+    }
+
+    /// Forget that `socket`'s last operation landed, as the next is posted.
+    fn unland(&self, socket: usize) {
+        self.state.lock().landed.remove(&socket);
+    }
+
     /// Associate `socket`, one of this module's, with the port, once: whether the port holds it.
     /// A socket another port holds, one this module did not make and one the system refused are
     /// not held. Its first read since is made with the socket held, so the wait answers it at once.
     pub(crate) fn hold(self: &Arc<Self>, socket: usize) -> bool {
+        self.hold_with(socket, true)
+    }
+
+    /// [`Self::hold`], giving the socket the skip of a completion in place where `skip` and its
+    /// providers allow.
+    fn hold_with(self: &Arc<Self>, socket: usize, skip: bool) -> bool {
         let sockets = SOCKETS.lock();
         let Some(cell) = sockets.get(&socket) else {
             return false;
@@ -687,14 +750,22 @@ impl Port {
         if let Some(port) = cell.port.get() {
             return Arc::ptr_eq(port, self);
         }
-        if cell.refused.load(Ordering::Relaxed)
-            || self.port.associate(socket, socket, cell.protocol).is_err()
-        {
-            cell.refused.store(true, Ordering::Relaxed);
+        if cell.refused.load(Ordering::Relaxed) {
             return false;
         }
+        let Ok(in_place) = self.port.associate(socket, socket, cell.protocol, skip) else {
+            cell.refused.store(true, Ordering::Relaxed);
+            return false;
+        };
+        let skips = in_place == InPlace::Skipped;
+        cell.skips.store(skips, Ordering::Relaxed);
         cell.port.get_or_init(|| Arc::clone(self));
-        self.state.lock().held.insert(socket);
+        let mut state = self.state.lock();
+        state.held.insert(socket);
+        if !skips {
+            state.unskipped.insert(socket);
+        }
+        drop(state);
         drop(sockets);
         self.mark(socket);
         true
@@ -748,6 +819,10 @@ impl Port {
                 // was cancelled: nothing reads it.
                 if key == WAKE_KEY || state.held.contains(&key) {
                     state.ready.insert(key);
+                }
+                // A packet that names an operation, not a mark or a wake.
+                if !entry.lpOverlapped.is_null() && state.unskipped.contains(&key) {
+                    state.landed.insert(key);
                 }
             }
             self.turn.notify_all();
@@ -850,5 +925,59 @@ mod tests {
         assert_eq!(Arc::strong_count(&cell), 3, "the cell is kept for good");
         port.wait_for(5_000, |_| cell.completed());
         assert!(cell.completed(), "closing the handle ended the receive");
+    }
+    /// On a socket not given the skip of a completion in place, a receive that completes in the
+    /// call that posts it stands until its packet is dequeued: the read before a wait answers
+    /// nothing, the wait answers the socket, and the read after it takes the datagram from the
+    /// buffer. CONTROL: the datagram is queued before the post. Turned red by a completion in place
+    /// read at once on such a socket (the first read answers the datagram while its packet is
+    /// still queued, and the next post reuses the structure under it).
+    #[test]
+    fn a_completion_in_place_without_the_skip_stands_until_its_packet_is_dequeued() {
+        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let socket = open_socket(&at, ws::SOCK_DGRAM, ws::IPPROTO_UDP).expect("a socket");
+        let local = RawAddr::of(at);
+        // SAFETY: `local` is a live socket address of the length passed.
+        assert_eq!(unsafe { ws::bind(socket, local.as_ptr(), local.size()) }, 0);
+        let bound = super::super::name_of(socket, ws::getsockname).expect("its address");
+        let posted = Posted::datagram(socket);
+        let port = Port::made().expect("a port");
+        assert!(port.hold_with(socket, false), "held, with no skip");
+        assert!(!posted.0.skips.load(Ordering::Relaxed));
+        port.wait_for(0, |state| state.ready.contains(&socket));
+        let sender = open_socket(&at, ws::SOCK_DGRAM, ws::IPPROTO_UDP).expect("a sender");
+        let to = RawAddr::of(bound);
+        // SAFETY: the bytes and `to` are live for the call, lengths match.
+        let sent = unsafe { ws::sendto(sender, b"one".as_ptr(), 3, 0, to.as_ptr(), to.size()) };
+        assert_eq!(sent, 3);
+        assert!(
+            super::super::poll_readable(socket, 5_000),
+            "CONTROL: the datagram is queued"
+        );
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which is ended before the test ends.
+        assert_eq!(
+            unsafe { posted.read(&mut buf) },
+            Some(Ok(None)),
+            "it stands until its packet"
+        );
+        port.wait_for(5_000, |state| state.ready.contains(&socket));
+        assert!(port.with_state(|state| state.landed.contains(&socket)));
+        // SAFETY: as above.
+        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(Some(3))));
+        assert_eq!(buf.get(..3), Some(&b"one"[..]));
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { posted.read(&mut buf) },
+            Some(Ok(None)),
+            "posted again"
+        );
+        assert!(
+            !port.with_state(|state| state.landed.contains(&socket)),
+            "the new receive has not landed"
+        );
+        assert!(posted.end(), "the receive is ended in time");
+        close(socket);
+        close(sender);
     }
 }

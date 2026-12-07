@@ -10,8 +10,8 @@
 //! all the same, unless the socket is set to skip it (`FILE_SKIP_COMPLETION_PORT_ON_SUCCESS`); then
 //! its bytes are the caller's at once and the port is not asked for them. The skip is set only where
 //! every provider of the socket's protocol hands out handles of the file system
-//! (`XP1_IFS_HANDLES`): a layered provider that does not may still queue the packet, which a row that
-//! read its bytes in place would then read again.
+//! (`XP1_IFS_HANDLES`): a layered provider that does not may still queue the packet, so a socket not
+//! given the skip reads a completion in place as standing until its packet is dequeued.
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -76,17 +76,24 @@ impl CompletionPort {
 
     /// Associate `socket`, of `protocol` (`IPPROTO_TCP` or `IPPROTO_UDP`), with the port: every
     /// overlapped call on it completes to the port under `key` from here on, for as long as the
-    /// socket lives. A completion in place is skipped where every provider of the protocol allows
-    /// it; where the system refuses the skip the socket is associated still and its completions in
-    /// place are queued. The system's error code when it refuses the association.
-    pub fn associate(&self, socket: ws::SOCKET, key: usize, protocol: i32) -> Result<InPlace, u32> {
+    /// socket lives. A completion in place is skipped where `skip` asks for it and every provider
+    /// of the protocol allows it; elsewhere, and where the system refuses the skip, the socket is
+    /// associated still and its completions in place are queued. The system's error code when it
+    /// refuses the association.
+    pub fn associate(
+        &self,
+        socket: ws::SOCKET,
+        key: usize,
+        protocol: i32,
+        skip: bool,
+    ) -> Result<InPlace, u32> {
         // SAFETY: a socket is a kernel handle the call takes by value, and the port is live.
         let joined = unsafe { CreateIoCompletionPort(socket as HANDLE, self.port, key, 0) };
         if joined.is_null() {
             // SAFETY: reads the calling thread's own error slot.
             return Err(unsafe { GetLastError() });
         }
-        if !skips_for(protocol) {
+        if !skip || !skips_for(protocol) {
             return Ok(InPlace::Queued);
         }
         // SAFETY: a socket is a kernel handle the call takes by value.
@@ -322,7 +329,7 @@ mod tests {
         let (socket, at) = bound_datagram_socket();
         let (sender, _) = bound_datagram_socket();
         let said = port
-            .associate(socket, 7, ws::IPPROTO_UDP)
+            .associate(socket, 7, ws::IPPROTO_UDP, true)
             .expect("the socket is associated");
         assert_eq!(
             said == InPlace::Skipped,
