@@ -37,8 +37,7 @@ use wz_runtime_coop::session_drive::{
 };
 use wz_session_core::datagram_peer::{ForeignCounts, PeerBinding};
 use wz_session_core::link::{
-    BoxedLinkDriver, LinkDropCause, LinkEnds, LinkSendOutcome, TxSlot, TxSlotGrant,
-    DEFAULT_LINK_MTU,
+    BoxedLinkDriver, LinkDropCause, LinkEnds, LinkSendOutcome, TxLent, TxSlot, DEFAULT_LINK_MTU,
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
@@ -208,13 +207,9 @@ impl BoxedLinkDriver for MemoryEnd {
         LinkSendOutcome::Sent
     }
 
-    fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+    fn tx_lend(&self, _want: usize, priority: Priority) -> Option<TxLent> {
         // A datagram carries no framing of the link's own, so the frame starts at the slot's front.
-        self.tx.acquire(0)
-    }
-
-    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        self.tx.storage(slot)
+        self.tx.lend_for(0, priority)
     }
 
     fn tx_slot_send(
@@ -435,18 +430,21 @@ mod tests {
             .open_initiator(Locator::udp(SocketAddr::from((HOST_A, 7447))))
             .expect("open");
 
-        let grant = dialling
+        let given = dialling
             .sink()
-            .tx_slot_acquire(SYN.len(), Priority::Data)
+            .tx_lend(SYN.len(), Priority::Data)
             .expect("an end lends a slot");
-        std::assert_eq!(grant.headroom, 0, "a datagram has no framing of its own");
-        let (base, len) = dialling.sink().tx_slot_storage(grant.slot);
-        std::assert_eq!(len, DEFAULT_LINK_MTU);
-        // SAFETY: the slot was granted to this test alone and is `len` bytes long, past `SYN`.
-        unsafe { core::ptr::copy_nonoverlapping(SYN.as_ptr(), base, SYN.len()) };
+        std::assert_eq!(
+            given.grant.headroom,
+            0,
+            "a datagram has no framing of its own"
+        );
+        std::assert_eq!(given.len, DEFAULT_LINK_MTU);
+        // SAFETY: the slot was lent to this test alone and is `given.len` bytes long, past `SYN`.
+        unsafe { core::ptr::copy_nonoverlapping(SYN.as_ptr(), given.base, SYN.len()) };
         std::assert!(matches!(
             dialling.sink().tx_slot_send(
-                grant.slot,
+                given.grant.slot,
                 0,
                 SYN.len(),
                 Reliability::Reliable,
@@ -456,21 +454,23 @@ mod tests {
         ));
         std::assert_eq!(lent(accepting.pump()), Some(SYN.to_vec()));
 
-        let first = dialling.sink().tx_slot_acquire(1, Priority::Data);
-        let second = dialling.sink().tx_slot_acquire(1, Priority::Data);
+        let first = dialling.sink().tx_lend(1, Priority::Data);
+        let second = dialling.sink().tx_lend(1, Priority::Data);
         std::assert!(first.is_some() && second.is_some(), "two slots are lent");
         std::assert!(
-            dialling.sink().tx_slot_acquire(1, Priority::Data).is_none(),
+            dialling.sink().tx_lend(1, Priority::Data).is_none(),
             "with every slot out none is lent"
         );
-        dialling.sink().tx_slot_abort(first.expect("lent").slot);
+        dialling
+            .sink()
+            .tx_slot_abort(first.expect("lent").grant.slot);
         std::assert!(
-            dialling.sink().tx_slot_acquire(1, Priority::Data).is_some(),
+            dialling.sink().tx_lend(1, Priority::Data).is_some(),
             "a slot given back is lent again"
         );
         std::assert!(matches!(
             dialling.sink().tx_slot_send(
-                second.expect("lent").slot,
+                second.expect("lent").grant.slot,
                 DEFAULT_LINK_MTU,
                 1,
                 Reliability::Reliable,

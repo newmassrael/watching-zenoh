@@ -38,7 +38,9 @@
 # first tip it failed at, the culprit's Change-Id when the search named one), committed on the tip
 # and landed through `scripts/land.sh`; from then on gate 0t closes the queue to the landings
 # that move that unit. A row goes when the unit passes at a tip that carries a commit saying
-# `Repays: <unit>`, and no other way. Any other clone judges and writes no row.
+# `Repays: <unit>`, and no other way. At a tip where the API twin's lane (Layer C1tw) passed,
+# the same commit carries the size ledger's job ceilings lowered to its reading
+# (docs/design/twin-reading-per-landing.md). Any other clone judges and writes no row.
 #
 # ## Where it runs
 #
@@ -276,27 +278,61 @@ find_culprit() {
     done
 }
 
-# keep_rows: the rows of deploy/red-lanes.json the tip's record asks for, written, committed on
-# the tip and landed, in the sheriff's clone; nothing in any other (`postsubmit.py rows`).
-keep_rows() {
-    local rows_rc=0 file="deploy/red-lanes.json"
-    python3 -I "$tool" rows --head "$tip" --write "$file" || rows_rc=$?
-    case "$rows_rc" in
-    0 | 7)
+# keep_ceilings: in the sheriff's clone, the size ledger's job ceilings lowered to the reading of
+# the twin's lane where it passed at the tip (`postsubmit.py ceilings`); 0 when it wrote the
+# ledger. The reading is a line of the unit's log, which bx keeps with its pass and hands back to
+# --show-passing for that one unit, running nothing when it holds the pass (bx RFC 0020).
+keep_ceilings() {
+    local ledger_file="deploy/size_ledger.json" lane ceil_rc=0
+    lane="$(python3 -I "$tool" ceilings --head "$tip")" || return 1
+    set +e
+    "$bx_bin" --checks ci --show-passing --results "$work/results-twin.jsonl" -- \
+        python3 -I "$tool" units --head "$tip" --ids "$lane" >"$work/twin.log" 2>&1
+    set -e
+    python3 -I "$tool" ceilings --head "$tip" --log "$work/twin.log" --write "$ledger_file" \
+        || ceil_rc=$?
+    case "$ceil_rc" in
+    10)
         return 0
         ;;
-    10) ;;
+    0 | 7 | 8)
+        return 1
+        ;;
+    *)
+        echo "postsubmit: the ceilings could not be read or written (exit $ceil_rc)" >&2
+        git checkout -q -- "$ledger_file"
+        return 1
+        ;;
+    esac
+}
+
+# keep_rows: the rows of deploy/red-lanes.json the tip's record asks for and the ceilings
+# keep_ceilings lowers, written, committed on the tip in one commit and landed, in the sheriff's
+# clone; nothing in any other (`postsubmit.py rows`, `ceilings`).
+keep_rows() {
+    local rows_rc=0 file="deploy/red-lanes.json" ledger_file="deploy/size_ledger.json"
+    local kept=()
+    python3 -I "$tool" rows --head "$tip" --write "$file" || rows_rc=$?
+    case "$rows_rc" in
+    0 | 7) ;;
+    10)
+        kept+=("$file")
+        ;;
     *)
         echo "postsubmit: the red rows could not be read or written (exit $rows_rc)" >&2
         git checkout -q -- "$file"
         return 1
         ;;
     esac
-    if ! printf '%s\n' "chore(postsubmit): Keep main's red units as judged at ${tip:0:12}" "" \
-        "- rows the postsubmit sheriff wrote from the tip's record" \
-        | git commit -q -F - -- "$file"; then
-        echo "postsubmit: the commit of the red rows was refused" >&2
-        git checkout -q -- "$file"
+    if keep_ceilings; then
+        kept+=("$ledger_file")
+    fi
+    [[ ${#kept[@]} -gt 0 ]] || return 0
+    if ! printf '%s\n' "chore(postsubmit): Keep what the tier judged at ${tip:0:12}" "" \
+        "- red rows and lowered job ceilings the sheriff wrote at the tip" \
+        | git commit -q -F - -- "${kept[@]}"; then
+        echo "postsubmit: the commit of the red rows and ceilings was refused" >&2
+        git checkout -q -- "${kept[@]}"
         return 1
     fi
     bash scripts/land.sh

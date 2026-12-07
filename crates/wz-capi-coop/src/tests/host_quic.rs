@@ -16,9 +16,7 @@ use std::time::{Duration, Instant};
 
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_platform::tls_material::CapiTlsConfig;
-use wz_runtime_posix::net::PosixUdpSocket;
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_posix::host;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
@@ -29,16 +27,16 @@ use crate::quic::{quic_tls, QuicConnection, QuicHost, QuicLinks};
 use crate::{ComposedLinks, CoopConfig, CoopEngine, EngineHold};
 
 /// The place of the host's sockets with a QUIC connection beside them.
-type Place = crate::OneOf<<HostLinks as ComposedLinks>::Place, QuicConnection<PosixUdpSocket>>;
+type Place = crate::OneOf<<HostLinks as ComposedLinks>::Place, QuicConnection<host::UdpSocket>>;
 
 /// The host's links placed in [`Place`], with `quic/` links beside them.
 type Links = QuicLinks<
     <HostLinks as ComposedLinks>::PlacedIn<Place>,
-    QuicHost<PosixUdpSocket>,
+    QuicHost<host::UdpSocket>,
     crate::LinkCount,
 >;
 
-type Engine = CoopEngine<Links, PosixClock>;
+type Engine = CoopEngine<Links, host::Clock>;
 
 /// How long a wait for an event of the sessions may take before the test calls the run stalled: a
 /// guard against a hang, never a verdict.
@@ -48,14 +46,14 @@ const STALL: Duration = Duration::from_secs(20);
 /// TLS of `material`.
 fn open_on(config: CoopConfig, material: &CapiTlsConfig) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
-    let links = host_links(Ipv4Addr::LOCALHOST, PosixTcpDial::DEFAULT)
+    let links = host_links(Ipv4Addr::LOCALHOST, host::TcpDial::DEFAULT)
         .waited_by_owner()
         .placed_in::<Place>();
     let host = QuicHost::new((), quic_tls(material).expect("the config's TLS"));
     let links = QuicLinks::new((), host)
         .counted_by::<crate::LinkCount, _>(links)
         .waited_by_owner();
-    Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
+    Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
         .expect("the session opens")
 }
 

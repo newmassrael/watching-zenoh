@@ -3929,6 +3929,11 @@ layer_c0_test_discipline() {
     # classes and verdict on an inline disassembly. The reading of an image is the coordinator's.
     _runci_leg rust_residue_census.selftest -- python3 scripts/lib/rust_residue_census.py --selftest
     _runci_leg pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --selftest
+    # The texts a Windows package ships of its source (its headers, configuration documents, usage
+    # notes, examples and the written part of its release notes), staged as the packager stages them
+    # and held to what it refuses a package for, a name of the core above all: no build, so a text
+    # that would refuse every package is found where it lands and not on the Windows host after.
+    _runci_leg pico_windows_package.check --after pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --check
     # A shipped C library holds no path of its build and no internal name (scripts/lib/shipped_names.py,
     # over the ship rule of build_normalization.py), and a repository that pins wz builds the library
     # by reference to wz's build alone (scripts/lib/capi_library_build.py, the fixture
@@ -11708,6 +11713,43 @@ layer_c1pc_capi_pico_engines() {
     _runci_lane_did C1pc 5 "test run(s) of wz-capi-pico, the crate and its it target per engine, each clippy-gated, and what a build refuses; the library of each release profile clippy-gated"
 }
 
+# ─── Layer C1pw — each release profile's library, compiled for Windows ─────
+#
+# Layer C1pc compiles each release profile's library for this host; the Windows package job
+# builds it for Windows after a change lands. A file of the library compiled for Windows alone,
+# in a profile's feature set (the single-threaded arm's, which compiles none of the multi-threaded
+# arm's modules), is compiled by neither before then. `--type-check-release` checks each profile
+# a release ships for x86_64-pc-windows-msvc, whose standard library `rust-toolchain.toml`
+# installs, with the packager's own composition of the library's build and no link.
+layer_c1pw_pico_windows_release_check() {
+    bash scripts/provision-kconfiglib.sh || return 1
+    python3 scripts/lib/pico_windows_package.py --type-check-release || {
+        echo "  C1pw FAIL: a release profile's library does not compile for Windows" >&2
+        return 1
+    }
+    _runci_lane_did C1pw 1 "check of each release profile's library for x64 Windows, its debug and release builds"
+}
+
+# ─── Layer C1pd — each release profile's DLL, linked on Linux and read ─────
+#
+# A Windows package refuses a DLL that carries a name of the core, a path of its build or an
+# internal name among its strings, or that imports Visual Studio's C runtime; the strings are the
+# compiled program's (a module name a log record carries, say), which no check of the source text
+# sees. The DLL is linked by the toolchain's own linker with no library of Visual Studio
+# (crates/.cargo/capi-nostd.toml), so this host links it too: `--dll-check-release` links each
+# profile a release ships for x64, its debug and its release build, as the packager links them,
+# and reads each DLL and import library as the packager reads them. Mbed TLS and its C side, which
+# no C compiler of this host builds for Windows, are stood in for, so what is read is the DLL less
+# their objects; the Windows package job reads the whole.
+layer_c1pd_pico_windows_release_dll() {
+    bash scripts/provision-kconfiglib.sh || return 1
+    python3 scripts/lib/pico_windows_package.py --dll-check-release || {
+        echo "  C1pd FAIL: a release profile's DLL holds what a package's DLL must not, or did not link" >&2
+        return 1
+    }
+    _runci_lane_did C1pd 1 "link of each release profile's DLL for x64 Windows, its debug and release builds, each read as the packager reads it"
+}
+
 # ─── Layer C1x — routing-routes: the route cache the forwarders compute through ─
 #
 # The routes a routing node computes and keeps (`route_cache`): a route per (source, keyexpr),
@@ -13669,6 +13711,25 @@ layer_c1cs_capability_cost() {
     _runci_leg size_ledger_gate --after kconfig -- python3 scripts/lib/size_ledger_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
     _runci_leg inline_copies_gate --after kconfig -- python3 scripts/lib/inline_copies_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
     _runci_leg capacity_text_gate --after kconfig -- python3 scripts/lib/capacity_text_gate.py --check ${c1cs_shard_args[@]+"${c1cs_shard_args[@]}"}
+    _runci_legs_close
+}
+
+# ─── Layer C1tw — the API twin's jobs, read at every landed prefix ──────
+#
+# The size ledger's API twin (`pico-api-coop-nostd`) alone, its jobs graded against the ratchet
+# of deploy/size_ledger.json and nothing else (`size_ledger_gate.py --landing`): every job, family
+# and `other` at most its ceiling, the reading valid, the reading printed on one line. The
+# postsubmit tier runs it at each tip of main whose landing moved the twin's inputs, so the landing
+# that grows a job is the one its reading fails at, and the sheriff lowers the ratchet to each
+# passing reading (docs/design/twin-reading-per-landing.md). C1cs grades the same case's areas,
+# and every other case, once a night. It builds the case and its zenoh-pico reference itself, in
+# the case's own target directory, where C1cs's first leg builds them, so after that leg on one
+# machine it reads them and builds nothing.
+layer_c1tw_twin_jobs() {
+    _runci_legs_open C1tw || return 1
+    # The twin's features are a registered profile's, which the pinned Kconfig interpreter resolves.
+    _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
+    _runci_leg size_ledger_landing --after kconfig -- python3 scripts/lib/size_ledger_gate.py --landing pico-api-coop-nostd
     _runci_legs_close
 }
 
@@ -31127,6 +31188,8 @@ run_layer C1w layer_c1w_cargo_test_routing_accept || overall=1
 run_layer C1bl layer_c1bl_cargo_test_router_failfast || overall=1
 run_layer C1bm layer_c1bm_cargo_test_pico_failfast || overall=1
 run_layer C1pc layer_c1pc_capi_pico_engines || overall=1
+run_layer C1pw layer_c1pw_pico_windows_release_check || overall=1
+run_layer C1pd layer_c1pd_pico_windows_release_dll || overall=1
 run_layer C1x layer_c1x_cargo_test_routing_routes || overall=1
 run_layer C1y layer_c1y_cargo_test_routing_peer || overall=1
 run_layer C1z layer_c1z_cargo_test_storage_driver || overall=1
@@ -31143,6 +31206,7 @@ run_layer C1cg layer_c1cg_cargo_test_runtime_partition || overall=1
 run_layer C1ch layer_c1ch_capi_c_config_surface || overall=1
 run_layer C1cf layer_c1cf_reduced_features || overall=1
 run_layer C1cs layer_c1cs_capability_cost || overall=1
+run_layer C1tw layer_c1tw_twin_jobs || overall=1
 run_layer C1pl layer_c1pl_pinned_library || overall=1
 run_layer Z8 layer_z8_upstream_suite || overall=1
 run_layer C1co layer_c1co_pico_client_dials_a_listener || overall=1

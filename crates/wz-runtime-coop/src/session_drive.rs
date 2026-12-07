@@ -338,6 +338,17 @@ pub trait SessionDatagramLink: LinkReadiness {
     fn step_due_ms(&self) -> Option<u64> {
         None
     }
+
+    /// How long, in milliseconds, until the link is to be ended because the certificate chain its
+    /// peer presented is no longer valid: 0 once it has expired, `None` for a link that ends at
+    /// no date, which is every link but one over a secure channel told to close at its peer's
+    /// expiry (`StreamSocket::expiry_left_ms`). The link's session asks it when the last answer
+    /// has run out, never more than [`EXPIRY_LOOK_MAX_MS`] apart, and ends the link at 0
+    /// ([`LinkSession::due_ms`]).
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn expiry_left_ms(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Where a read a socket posted into its link's buffer stands, for a socket whose reads complete
@@ -686,6 +697,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     fn step_due_ms(&self) -> Option<u64> {
         (**self).step_due_ms()
     }
+
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn expiry_left_ms(&self) -> Option<u64> {
+        (**self).expiry_left_ms()
+    }
 }
 
 /// A link in a cell is a link: the handle the drive loop pumps names the same driver the
@@ -770,6 +786,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     fn step_due_ms(&self) -> Option<u64> {
         (**self).step_due_ms()
     }
+
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn expiry_left_ms(&self) -> Option<u64> {
+        (**self).expiry_left_ms()
+    }
 }
 
 /// A reference that counts nothing on a link its owner holds is a link, read while the owner
@@ -853,6 +874,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]
     fn step_due_ms(&self) -> Option<u64> {
         (**self).step_due_ms()
+    }
+
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn expiry_left_ms(&self) -> Option<u64> {
+        (**self).expiry_left_ms()
     }
 }
 
@@ -2085,13 +2111,16 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// `endpoint` is the text it was read from, which a stack whose links are a program's hands
     /// the program as written. A stack that joins no group, or not the one named, is
     /// [`LinkOpenError::Unsupported`]: the default, so a stack without groups writes nothing here.
+    /// `options` is what the session states of the group beside its endpoint
+    /// ([`GroupJoiner::join`](crate::group_transport::GroupJoiner::join) reads it so).
     #[cfg(feature = "alloc")]
     fn open_group(
         &self,
         endpoint: &str,
         group: &wz_session_core::group_locator::GroupLocator,
+        options: crate::group_transport::GroupOptions,
     ) -> Result<Self::Group, LinkOpenError> {
-        let _ = (endpoint, group);
+        let _ = (endpoint, group, options);
         Err(LinkOpenError::Unsupported)
     }
 
@@ -2149,10 +2178,11 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         endpoint: &str,
         group: &wz_session_core::group_locator::GroupLocator,
+        options: crate::group_transport::GroupOptions,
         carrier: wz_session_core::link_settings::LinkCarrier,
     ) -> Result<Self::Group, LinkOpenError> {
         let _ = carrier;
-        self.open_group(endpoint, group)
+        self.open_group(endpoint, group, options)
     }
 
     /// Whether the groups these links join keep each datagram by the address it was sent to
@@ -2666,6 +2696,14 @@ pub struct SessionPump<
     transport: UnicastTransport<R>,
 }
 
+/// The longest the session of a link that ends at its peer's expiry goes between two asks of how
+/// long is left ([`SessionDatagramLink::expiry_left_ms`]). The date is read on the host's wall
+/// clock, which its administrator sets, so the time left is asked again and never trusted for
+/// longer, as upstream zenoh sleeps towards an expiry (`io/zenoh-link-commons/src/tls.rs` @
+/// `const MAX_SLEEP_DURATION: tokio::time::Duration = tokio::time::Duration::from_secs(600);`).
+#[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+pub const EXPIRY_LOOK_MAX_MS: u64 = 600_000;
+
 /// The session of one link a pump steps, apart from the transport it is stepped with: the
 /// runtime it was built against, the link it reads, its actions, its clock and its machine. A
 /// [`SessionPump`] holds one beside a transport of its own; an owner that keeps the transport
@@ -2691,6 +2729,11 @@ pub struct LinkSession<
     /// session's first byte leaves after every table it needs has said yes.
     #[cfg(feature = "session-slot")]
     pending_role: Option<SessionRole>,
+    /// When, on the session's clock, the link is next asked how long is left before its peer's
+    /// expiry ([`SessionDatagramLink::expiry_left_ms`]): 0 until the first ask, and `None` for a
+    /// link that ends at no date, which is asked nothing and adds nothing to a deadline.
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    expiry_look_ms: Option<u64>,
     iter: usize,
     max_iters: Option<usize>,
 }
@@ -3070,6 +3113,10 @@ impl<
                 wz_session_core::drive::step_session(engine, *event);
             }
 
+            // Read while the link is still here to ask: a link is made once its stream's
+            // handshake is done, so one that ends at a date knows it by now.
+            #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+            core::ptr::addr_of_mut!((*at).expiry_look_ms).write(link.expiry_left_ms().map(|_| 0));
             core::ptr::addr_of_mut!((*at).runtime).write(runtime);
             core::ptr::addr_of_mut!((*at).link).write(link);
             core::ptr::addr_of_mut!((*at).actions).write(actions);
@@ -3107,6 +3154,8 @@ impl<
         let due_ms = transport
             .due_ms(&self.engine, &self.actions, now_ms)
             .unwrap_or(u64::MAX);
+        #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+        let due_ms = due_ms.min(self.expiry_due_ms(now_ms).unwrap_or(u64::MAX));
         let mut wait_ms = due_ms.saturating_sub(now_ms);
         if let Some(timer_us) = self.runtime.time_to_next_timer_us() {
             wait_ms = wait_ms.min(timer_us.div_ceil(1000));
@@ -3178,6 +3227,12 @@ impl<
             Opened::Raised => return None,
             Opened::Ready => {}
         }
+        // A session told its link is lost is handed no time in the same turn: the next service
+        // finds it finished.
+        #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+        if self.lose_expired(transport, now_ms, on_event) {
+            return None;
+        }
         transport.on_time(&mut self.engine, &self.actions, now_ms, on_event);
         None
     }
@@ -3237,10 +3292,60 @@ impl<
             .runtime
             .time_to_next_timer_us()
             .map(|timer_us| now_ms.saturating_add(timer_us.div_ceil(1000)));
+        // The link's expiry is the session's deadline too, though no timer of its transport's.
+        #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+        let session = match (session, self.expiry_due_ms(now_ms)) {
+            (Some(session), Some(expiry)) => Some(session.min(expiry)),
+            (due, None) | (None, due) => due,
+        };
         match (session, runtime) {
             (Some(session), Some(runtime)) => Some(session.min(runtime)),
             (due, None) | (None, due) => due,
         }
+    }
+
+    /// When, on the session's clock, the link is next to be asked how long is left before its
+    /// peer's expiry, which is when it expires once that is nearer than
+    /// [`EXPIRY_LOOK_MAX_MS`]: `None` for a link that ends at no date. The link is asked here
+    /// once the last answer has run out, and an answer of 0, the chain expired, is due at
+    /// `now_ms`. A link that no longer says how long is left ends at no date from then on.
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn expiry_due_ms(&mut self, now_ms: u64) -> Option<u64> {
+        let look_ms = self.expiry_look_ms?;
+        if now_ms < look_ms {
+            return Some(look_ms);
+        }
+        self.expiry_look_ms = self
+            .link
+            .expiry_left_ms()
+            .map(|left_ms| now_ms.saturating_add(left_ms.min(EXPIRY_LOOK_MAX_MS)));
+        self.expiry_look_ms
+    }
+
+    /// End the link when the chain its peer presented has expired at `now_ms`: the session is
+    /// told its link is lost ([`LostCause::CertificateExpired`]) and `on_event` the outcome, with
+    /// no Close sent, as upstream zenoh closes the link alone
+    /// (`io/zenoh-link-commons/src/tls.rs` @ `return link.expire().await;`). Whether it was
+    /// ended: once, as the link is asked for no date after it.
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn lose_expired<R: RxReassembly, F: EventSink>(
+        &mut self,
+        transport: &mut UnicastTransport<R>,
+        now_ms: u64,
+        on_event: &mut F,
+    ) -> bool {
+        let expired = self
+            .expiry_due_ms(now_ms)
+            .is_some_and(|due_ms| due_ms <= now_ms);
+        if expired {
+            self.expiry_look_ms = None;
+            transport.input_at(now_ms).lose(
+                &mut self.engine,
+                LostCause::CertificateExpired,
+                on_event,
+            );
+        }
+        expired
     }
 
     /// The session's clock now, in the milliseconds its timers count: the reading a step of the
@@ -3303,6 +3408,9 @@ impl<
         } else {
             self.link.service();
         }
+        // The service may have written the frame that stood in front of a batch a conduit keeps
+        // for want of the link's room to begin it: offered again here, the step that owns it.
+        self.actions.offer_kept();
         Opened::Ready
     }
 
@@ -3406,6 +3514,10 @@ impl<
         // Judged before the time is handed, as the opening judges it: a session told its link is
         // lost, or that read its peer's close, is handed no time.
         if self.session.engine.is_in_final_state() {
+            return true;
+        }
+        #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+        if self.session.lose_expired(self.transport, now_ms, sink) {
             return true;
         }
         self.transport.on_time(
@@ -4418,6 +4530,12 @@ mod wake_budget_tests {
         gone: core::cell::Cell<Option<LostCause>>,
         /// How many times the link was asked for a datagram.
         reads: core::cell::Cell<u32>,
+        /// What the link says is left until it ends at its peer's expiry.
+        #[cfg(feature = "link-expiry")]
+        expiry_left_ms: core::cell::Cell<Option<u64>>,
+        /// How many times the link was asked how long is left.
+        #[cfg(feature = "link-expiry")]
+        expiry_asks: core::cell::Cell<u32>,
     }
 
     impl SessionDatagramLink for Recording {
@@ -4434,6 +4552,11 @@ mod wake_budget_tests {
         }
         fn lost(&self) -> Option<LostCause> {
             self.gone.get()
+        }
+        #[cfg(feature = "link-expiry")]
+        fn expiry_left_ms(&self) -> Option<u64> {
+            self.expiry_asks.set(self.expiry_asks.get() + 1);
+            self.expiry_left_ms.get()
         }
     }
 
@@ -5297,6 +5420,11 @@ mod wake_budget_tests {
     /// An acceptor's pump over the test's link, the session's clock reading when it was made, and
     /// the hold that owns the session's sink, kept for as long as the pump steps.
     fn acceptor() -> (HeldNull, SessionPump<Stopped, Rc<Recording>>, u64) {
+        acceptor_over(Rc::new(Recording::default()))
+    }
+
+    /// [`acceptor`] over `link`, as the test made it.
+    fn acceptor_over(link: Rc<Recording>) -> (HeldNull, SessionPump<Stopped, Rc<Recording>>, u64) {
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
         let (actions, hold, _key) = held(Null, clock.clone());
@@ -5307,7 +5435,6 @@ mod wake_budget_tests {
             role: SessionRole::Acceptor,
             max_iters: None,
         };
-        let link = Rc::new(Recording::default());
         // The hold first, so a caller's bindings let the pump go before the actions it holds.
         (
             hold,
@@ -5378,6 +5505,145 @@ mod wake_budget_tests {
             session.due_ms(transport, now_ms),
             Some(now_ms + 3),
             "the deadline the owner's transport reads"
+        );
+    }
+
+    /// A link that ends at its peer's expiry makes its session due then: the nearest deadline the
+    /// pump names and the longest wait it allows its link are what the link says is left, and the
+    /// link is asked again only once that has run out, never trusted for longer than
+    /// `EXPIRY_LOOK_MAX_MS`; one that stops saying ends at no date from then on. CONTROL: the
+    /// same session over a link that ends at no date, asked once when it was made, has nothing
+    /// due that near. Turned red by a `due_ms` or a `wake_budget_ms` that leaves the expiry out,
+    /// by an `expiry_due_ms` that asks the link at every reading or looks no sooner than the
+    /// date, and by an `init_in` that asks a link nothing.
+    #[cfg(feature = "link-expiry")]
+    #[test]
+    fn a_link_that_ends_at_its_peers_expiry_is_due_then_and_asked_no_sooner() {
+        let plain = Rc::new(Recording::default());
+        let (_hold, mut control, now_ms) = acceptor_over(plain.clone());
+        assert!(
+            !control
+                .due_ms(now_ms)
+                .is_some_and(|due_ms| due_ms <= now_ms + 5),
+            "CONTROL: a link that ends at no date is not due within 5 ms"
+        );
+        let _ = control.step(&mut |_event: IterationEvent<'_, '_>| {});
+        assert!(
+            plain.budgets.borrow().last().is_some_and(|&ms| ms > 5),
+            "CONTROL: and may wait longer than 5 ms"
+        );
+        assert_eq!(
+            plain.expiry_asks.get(),
+            1,
+            "CONTROL: asked once, when its session was made"
+        );
+
+        let link = Rc::new(Recording::default());
+        link.expiry_left_ms.set(Some(5));
+        let (_hold, mut pump, now_ms) = acceptor_over(link.clone());
+        assert_eq!(pump.due_ms(now_ms), Some(now_ms + 5));
+        let asks = link.expiry_asks.get();
+        // The date its host's clock moved away is not seen before the look.
+        link.expiry_left_ms.set(Some(700_000));
+        assert_eq!(pump.due_ms(now_ms + 4), Some(now_ms + 5));
+        let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
+        assert_eq!(
+            link.budgets.borrow().last().copied(),
+            Some(5),
+            "the link may wait until the look and no longer"
+        );
+        assert_eq!(link.expiry_asks.get(), asks, "not asked before the look");
+        assert_eq!(
+            pump.session.expiry_due_ms(now_ms + 5),
+            Some(now_ms + 5 + EXPIRY_LOOK_MAX_MS),
+            "asked at the look, and trusted no longer than the bound"
+        );
+        assert_eq!(link.expiry_asks.get(), asks + 1);
+
+        link.expiry_left_ms.set(None);
+        let later_ms = now_ms + 5 + EXPIRY_LOOK_MAX_MS;
+        assert_eq!(pump.session.expiry_due_ms(later_ms), None);
+        link.expiry_left_ms.set(Some(0));
+        assert_eq!(
+            pump.session.expiry_due_ms(later_ms + 1),
+            None,
+            "a link that stopped saying is asked no more"
+        );
+    }
+
+    /// A link whose peer's chain has expired is lost to its session at the service that finds it
+    /// so, with that cause and once, and the session ends at the next; no time is handed to a
+    /// session told so. CONTROL: the service a millisecond before the expiry, which leaves the
+    /// session standing. Turned red by a `service_due` that does not judge the expiry, one that
+    /// judges it early, and a `lose_expired` that tells the session again or under another cause.
+    #[cfg(all(feature = "link-expiry", feature = "session-unicast-accept"))]
+    #[test]
+    fn a_link_whose_peers_chain_expired_is_lost_once_with_that_cause() {
+        let link = Rc::new(Recording::default());
+        link.expiry_left_ms.set(Some(5));
+        let (_hold, mut pump, now_ms) = acceptor_over(link.clone());
+        assert_eq!(pump.due_ms(now_ms), Some(now_ms + 5));
+        let mut lost = Vec::new();
+        let mut record = |event: IterationEvent<'_, '_>| {
+            if let IterationEvent::Poll(DriverLoopOutcome::LinkLost(cause)) = event {
+                lost.push(*cause);
+            }
+        };
+        assert_eq!(pump.service_due(now_ms + 4, &mut record), None);
+        assert!(
+            !pump.session.engine.is_in_final_state(),
+            "CONTROL: the session stands a millisecond before the expiry"
+        );
+        link.expiry_left_ms.set(Some(0));
+        assert_eq!(
+            pump.service_due(now_ms + 5, &mut record),
+            None,
+            "the service that tells the session"
+        );
+        assert!(pump.session.engine.is_in_final_state());
+        assert_eq!(pump.session.expiry_due_ms(now_ms + 6), None);
+        assert_eq!(
+            pump.service_due(now_ms + 6, &mut record),
+            Some(DriverOutcome::Terminated)
+        );
+        assert_eq!(
+            lost,
+            vec![LostCause::CertificateExpired],
+            "told once, with its cause"
+        );
+    }
+
+    /// A session stepped by its own loop ends a link whose peer's chain has expired in the walk
+    /// of the step that finds it so, as the service of a session its owner steps does. CONTROL:
+    /// the first step, before the expiry, which ends nothing. Turned red by a walk whose
+    /// bookkeeping (`PumpRx::serve`) does not judge the expiry.
+    #[cfg(all(feature = "link-expiry", feature = "session-unicast-accept"))]
+    #[test]
+    fn a_step_ends_a_link_whose_peers_chain_expired() {
+        let link = Rc::new(Recording::default());
+        link.expiry_left_ms.set(Some(0));
+        let (_hold, mut pump, _now_ms) = acceptor_over(link);
+        // The session's clock stands still, so the look is moved by hand: out of reach first, as
+        // a date ahead is, then to an instant that has come.
+        pump.session.expiry_look_ms = Some(u64::MAX);
+        let mut lost = Vec::new();
+        let mut record = |event: IterationEvent<'_, '_>| {
+            if let IterationEvent::Poll(DriverLoopOutcome::LinkLost(cause)) = event {
+                lost.push(*cause);
+            }
+        };
+        assert_eq!(pump.step(&mut record), None);
+        assert!(
+            !pump.session.engine.is_in_final_state(),
+            "CONTROL: a step before the look ends nothing"
+        );
+        pump.session.expiry_look_ms = Some(0);
+        assert_eq!(pump.step(&mut record), None, "the step that tells it");
+        assert_eq!(pump.step(&mut record), Some(DriverOutcome::Terminated));
+        assert_eq!(
+            lost,
+            vec![LostCause::CertificateExpired],
+            "told once, with its cause"
         );
     }
 

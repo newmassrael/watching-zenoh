@@ -143,6 +143,13 @@
                                         taken, hand it in again after
                                         drained */
 
+/* What z_open returns for groups over the program's transport that the
+ * session's receive could not tell apart: two groups on one port, or one group
+ * on two interfaces, where the transport's table does not state the datagram
+ * fact (transport.h, ZEXT_DATAGRAM_FACT_*) that tells them apart. Refused at
+ * the later group's join, before it is joined. */
+#define ZEXT_ERR_GROUP_DESTINATION_UNKNOWN (-31)
+
 /* ---- -33 to -40: a closed key set --------------------------------------- */
 
 /* A declaration refused by a closed key set (key-set = closed): the key is

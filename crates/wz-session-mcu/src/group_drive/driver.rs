@@ -183,6 +183,11 @@ impl<L, P> GroupLinkDriver<L, P> {
     pub fn port(&self) -> &L {
         &self.port
     }
+
+    /// What the driver waits on the socket's room with, whose clock is the group's.
+    pub fn pace(&self) -> &P {
+        &self.pace
+    }
 }
 
 // The port's send, and the host's wait for the socket's room, which runs the host's tasks first.

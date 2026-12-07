@@ -533,6 +533,7 @@ mod streams {
     use super::*;
     use wz_capi_pico::e2e_receiver::*;
     use wz_capi_pico::e2e_sender::*;
+    use wz_capi_pico::e2e_verdict::*;
 
     const PROFILE: &str = r#"{
       "name": "door-keyed",

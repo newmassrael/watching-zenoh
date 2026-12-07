@@ -463,6 +463,11 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
     fn step_due_ms(&self) -> Option<u64> {
         on_side!(EitherPump, self, link => link.step_due_ms())
     }
+
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn expiry_left_ms(&self) -> Option<u64> {
+        on_side!(EitherPump, self, link => link.expiry_left_ms())
+    }
 }
 
 /// A link of either stack is shared as its own stack shares it, and read and sent through behind
@@ -965,14 +970,19 @@ where
         &self,
         endpoint: &str,
         group: &GroupLocator,
+        options: crate::group_transport::GroupOptions,
     ) -> Result<Self::Group, LinkOpenError> {
         match self {
-            Self::Left(links) => links.open_group(endpoint, group).map(EitherGroup::Left),
-            Self::Right(links) => links.open_group(endpoint, group).map(EitherGroup::Right),
+            Self::Left(links) => links
+                .open_group(endpoint, group, options)
+                .map(EitherGroup::Left),
+            Self::Right(links) => links
+                .open_group(endpoint, group, options)
+                .map(EitherGroup::Right),
             #[cfg(feature = "link-settings")]
             Self::Both(both) => both
                 .program
-                .open_group(endpoint, group)
+                .open_group(endpoint, group, options)
                 .map(EitherGroup::Right),
         }
     }
@@ -1022,18 +1032,19 @@ where
         &self,
         endpoint: &str,
         group: &GroupLocator,
+        options: crate::group_transport::GroupOptions,
         carrier: LinkCarrier,
     ) -> Result<Self::Group, LinkOpenError> {
         match self {
             Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => both
                 .program
-                .open_group(endpoint, group)
+                .open_group(endpoint, group, options)
                 .map(EitherGroup::Right),
             Self::Both(both) => both
                 .system
-                .open_group(endpoint, group)
+                .open_group(endpoint, group, options)
                 .map(EitherGroup::Left),
-            _ => self.open_group(endpoint, group),
+            _ => self.open_group(endpoint, group, options),
         }
     }
 
@@ -1532,7 +1543,11 @@ mod tests {
         let group = "udp/239.1.2.3:7447#iface=lo";
         let read = wz_session_core::group_locator::parse_group_locator(group).expect("a group");
         assert!(matches!(
-            left().open_group(group, &read),
+            left().open_group(
+                group,
+                &read,
+                crate::group_transport::GroupOptions::default()
+            ),
             Err(LinkOpenError::Unsupported)
         ));
     }

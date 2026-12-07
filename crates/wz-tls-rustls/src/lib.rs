@@ -20,13 +20,17 @@
 extern crate alloc;
 
 mod channel;
+mod expiry;
 mod trust;
 mod verify;
 
 pub use channel::{QuicTls, RustlsChannel, RustlsPolicy};
+pub use expiry::chain_expiry;
+/// The error of the PEM reader a [`MaterialCause::Pem`] holds.
+pub use rustls::pki_types::pem::Error as PemError;
 #[cfg(any(unix, windows))]
 pub use trust::WALL_CLOCK;
-pub use trust::{Clock, Identity, Roots, RustlsTrust};
+pub use trust::{Clock, Identity, MaterialCause, MaterialError, MaterialPart, Roots, RustlsTrust};
 
 use wz_runtime_coop::tls_stream::ChannelError;
 use wz_session_core::transport_refusal::LinkOpenError;

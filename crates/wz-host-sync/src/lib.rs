@@ -649,8 +649,12 @@ use std_lock as chosen;
 pub mod in_place;
 #[cfg(any(unix, windows))]
 mod once;
+// A turn's list of posted records is a pointer exchanged with compare-and-swap, which a target
+// with no such exchange (`thumbv6m`) does not have.
 #[cfg(any(unix, windows))]
 pub mod pages;
+#[cfg(target_has_atomic = "ptr")]
+pub mod turn;
 
 #[cfg(any(unix, windows))]
 pub use chosen::{

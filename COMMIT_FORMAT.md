@@ -71,6 +71,14 @@ Change-Id: I<40 hex digits>
   (`C1co`, or a part, `C1cs:shard-0-of-2`). Main takes no landing that moves
   a red unit without one, and none that names a unit that is not red
   (pre-push gate 0t, `scripts/lib/red_lanes.py --judge`).
+- A commit that moves a job ceiling of `deploy/size_ledger.json` up says why
+  in the same paragraph: `Size-Move: <case> <from> -> <to> <bytes>` (bytes
+  moved between two jobs or families of the case, the one lowered by at
+  least what the other is raised), `Size-Profile: <case>` (the change moves
+  the profile the case's features are read from) or `Size-Rebase: <case>`
+  (the case's one rebase, with its `rebase` record). Main takes no landing
+  that raises a ceiling no trailer accounts for (pre-push gate 0s,
+  `scripts/lib/size_ledger_gate.py --ceilings`).
 - Work nobody wants is abandoned on the record (`bx-wt abandon <name>
   --reason "..." --apply`), not left as a branch.
 

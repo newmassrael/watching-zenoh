@@ -96,6 +96,11 @@ fn refused(why: OpenRefused) -> Refused {
             "the build refuses the key ids or the key-wire form it \
              states"
         }
+        #[cfg(feature = "session-groups")]
+        OpenRefused::Groups(_) => {
+            "the groups its rows join are more than the session admits, name one group \
+             twice, or state what the session or its stack cannot carry out"
+        }
         #[cfg(feature = "link-settings")]
         OpenRefused::LinkSettings(_) => {
             "what it states for one link names no endpoint of it, \

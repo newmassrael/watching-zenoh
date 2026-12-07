@@ -102,8 +102,18 @@ shared-key-ids = ["wz-session-core/shared-key-ids"]
 # read with the inclusion test of key expressions and written over a publication's own QoS.
 session-defaults = ["keyexpr-includes", "wz-session-core/pubsub-qos"]
 transport-link-tcp = []
-transport-link-quic = ["transport-link-tcp", "wz-session-core/secure-channel"]
-transport-link-tls = ["transport-link-tcp", "wz-session-core/secure-channel"]
+transport-link-quic = [
+    "transport-link-tcp",
+    "wz-session-core/secure-channel",
+    "wz-session-core/carries-tls-material-at-link",
+    "wz-session-core/carries-tls-empty-roots-refused",
+]
+transport-link-tls = [
+    "transport-link-tcp",
+    "wz-session-core/secure-channel",
+    "wz-session-core/carries-tls-material-at-link",
+    "wz-session-core/carries-tls-empty-roots-refused",
+]
 transport-link-unixpipe = ["transport-link-tcp"]
 transport-multilink = ["wz-session-core/transport-multilink", "access-extauth-pubkey", "transport-unicast"]
 transport-qos = ["wz-session-core/transport-qos"]

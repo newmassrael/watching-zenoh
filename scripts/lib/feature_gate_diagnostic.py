@@ -469,6 +469,8 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-outbound-key-canon",
             "carries-listen-in-background",
             "carries-accept-pending-close",
+            "carries-tls-material-at-link",
+            "carries-tls-empty-roots-refused",
             "carries-concurrent-reads",
             "carries-reassembly-router",
         )
@@ -928,6 +930,12 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # declare-undeclare)`, with `declare-subscriber` where the registry wraps it.
                 # Under its bare name it gates fields and private code alone.
                 "declare-undeclare",
+                # `heap-tables-refused` is a selector a final build names: the one public item
+                # it gates, `slot_map::HeapRowsRefused` (the growable policy's rows' column in a
+                # build that refuses that policy's tables), is behind
+                # `all(alloc, heap-tables-refused)`, and it appears otherwise only as `cfg!` in
+                # the constant `slot_map::HEAP_TABLES_REFUSED`, which exists in every build.
+                "heap-tables-refused",
                 #
                 # `pubsub-delete` and `pubsub-put` were moved here from
                 # `NO_PUBLIC_PATH` (see the note there): the

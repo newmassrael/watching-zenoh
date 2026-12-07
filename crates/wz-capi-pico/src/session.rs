@@ -59,11 +59,11 @@ use crate::prelude::*;
 // The read-task doors' refusals, which only the multi-threaded arm has.
 #[cfg(feature = "multi-thread")]
 use crate::result::Z_EINVAL;
+#[cfg(feature = "multi-thread")]
+use crate::result::Z_ERR_SYSTEM_GENERIC;
 use crate::result::{
     ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_OK,
 };
-#[cfg(feature = "multi-thread")]
-use crate::sync::Z_ERR_SYSTEM_GENERIC;
 use wz_capi_port::BatchStep;
 #[cfg(feature = "multi-thread")]
 use wz_capi_port::ReadTaskStartRefused;
@@ -312,6 +312,39 @@ fn pico_group(
         compression: false,
         join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
     }
+}
+
+/// `joins`, the group the keys name if any, with `rows` after it, each a join of the session's
+/// `profile` and `declarations` with what its row states over them: the member cap, the batch
+/// its Join advertises and its sockets' loopback, in the slot of its place among the session's
+/// groups (`crate::session_groups::slot_of`). `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no
+/// room for the list.
+#[cfg(feature = "session-groups")]
+pub(crate) fn session_group_joins(
+    mut joins: Vec<wz_capi_port::group::GroupJoin>,
+    rows: Vec<crate::session_groups::SessionGroup>,
+    keyed: bool,
+    profile: wz_capi_port::group::GroupProfile,
+    declarations: wz_capi_port::group::GroupDeclarations,
+) -> Result<Vec<wz_capi_port::group::GroupJoin>, ZResult> {
+    joins
+        .try_reserve(rows.len())
+        .map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+    for (at, row) in rows.into_iter().enumerate() {
+        joins.push(wz_capi_port::group::GroupJoin {
+            endpoint: row.endpoint,
+            profile: wz_capi_port::group::GroupProfile {
+                max_sessions: row.options.members.map(usize::from),
+                batch_size: row.options.batch_bytes.unwrap_or(profile.batch_size),
+                ..profile
+            },
+            is_shm: false,
+            declarations,
+            slot: crate::session_groups::slot_of(keyed, at),
+            loopback: row.options.loopback,
+        });
+    }
+    Ok(joins)
 }
 
 /// What a session tells a group it joins of its own declarations, and what it asks of the group:
@@ -1151,6 +1184,20 @@ fn lacks_owned_address(
         && open.listen.is_none()
 }
 
+/// Whether `cfg`, read as `open`, names no link for the session to open: neither locator, and no
+/// group row (`crate::session_groups`). pico's open then scouts for a node
+/// (`vendor/zenoh-pico/src/net/session.c` @ `ret = _z_locators_by_scout(config, zid, &connect_locators);`).
+pub(crate) fn names_no_link(cfg: &ConfigState, open: &OpenConfig<'_>) -> bool {
+    #[cfg(feature = "session-groups")]
+    let rows = crate::session_groups::states_groups(cfg);
+    #[cfg(not(feature = "session-groups"))]
+    let rows = {
+        let _ = cfg;
+        false
+    };
+    open.connect.is_empty() && open.listen.is_none() && !rows
+}
+
 /// What [`read_open`] reads off a config: what `z_open` acts on once nothing in the config is
 /// refused. The locators are the config's own texts, read where it holds them.
 pub(crate) struct OpenReading<'cfg> {
@@ -1177,6 +1224,10 @@ pub(crate) struct OpenReading<'cfg> {
     /// build's engine (`crate::link_settings::admit_at_open`).
     #[cfg(feature = "link-settings")]
     link_settings: wz_session_core::link_settings::LinkStatements,
+    /// The groups the session joins beyond the one its keys name, in the order of their slots
+    /// (`crate::session_groups::admit_at_open`).
+    #[cfg(feature = "session-groups")]
+    groups: Vec<crate::session_groups::SessionGroup>,
     /// How the session gossips, resolved for its role (`crate::gossip::policy_at_open`); `None`
     /// for one that does not.
     #[cfg(feature = "gossip")]
@@ -1254,6 +1305,10 @@ pub(crate) enum OpenRefused {
     /// (`crate::gossip::policy_at_open`), which zenoh refuses to open.
     #[cfg(feature = "gossip")]
     GossipTarget,
+    /// The groups the config's rows join (`crate::session_groups::admit_at_open`): more than the
+    /// session admits, one joined twice, or an option the session or its stack cannot carry out.
+    #[cfg(feature = "session-groups")]
+    Groups(ZResult),
 }
 
 impl OpenRefused {
@@ -1271,6 +1326,8 @@ impl OpenRefused {
             Self::NotCarried(code) | Self::NoTransport(code) => code,
             #[cfg(feature = "link-settings")]
             Self::LinkSettings(code) => code,
+            #[cfg(feature = "session-groups")]
+            Self::Groups(code) => code,
             #[cfg(any(
                 feature = "tls-mbedtls",
                 feature = "transport-link-tls",
@@ -1338,7 +1395,7 @@ pub(crate) fn read_open<'cfg>(
         #[cfg(not(feature = "link-settings"))]
         let rides = |_: &&str| true;
         let carried_listen = open.listen.filter(rides);
-        let scouts = open.connect.is_empty() && open.listen.is_none();
+        let scouts = names_no_link(cfg, &open);
         if scouts || carried_listen.is_some() || open.connect.iter().any(|locator| rides(&locator))
         {
             if let Some(code) = crate::app_transport::refused_open(
@@ -1366,6 +1423,14 @@ pub(crate) fn read_open<'cfg>(
     let tls =
         crate::tls_config::resolve_session_tls(cfg, &open).map_err(OpenRefused::TlsMaterial)?;
     let policy = resolve_open(cfg, stated).map_err(OpenRefused::Resolution)?;
+    // Whether a dial refuses roots that hold no certificate is the session's policy, on in
+    // zenoh-pico's own reading.
+    #[cfg(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    ))]
+    let tls = tls.refusing_empty_roots(policy.tls_empty_roots_refused());
     // A table that gives entities their sets, lent or stated by the document, asks for the
     // policy that lets an entity have one.
     #[cfg(feature = "entity-link-table")]
@@ -1403,7 +1468,7 @@ pub(crate) fn read_open<'cfg>(
     // `ret = _z_locators_by_scout(config, zid, &connect_locators);`), which a build without
     // scouting answers `_Z_ERR_SCOUT_NO_RESULTS`.
     #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
-    if open.connect.is_empty() && open.listen.is_none() {
+    if names_no_link(cfg, &open) {
         return Err(OpenRefused::NoLocator);
     }
     // A build without the `peer` feature is a client build: it opens to the endpoint it is
@@ -1436,6 +1501,13 @@ pub(crate) fn read_open<'cfg>(
     if open.listens > 1 {
         return Err(OpenRefused::Listens);
     }
+    // The groups the config's rows join beside the group the keys name, judged against it and the
+    // session's limits (`crate::session_groups`).
+    #[cfg(feature = "session-groups")]
+    let groups = crate::session_groups::admit_at_open(cfg, group, &stated.limits, |endpoint| {
+        crate::session_groups::rides_program(cfg, endpoint)
+    })
+    .map_err(OpenRefused::Groups)?;
     // How the open goes on past an endpoint it could not open, read after the listen locators are
     // counted, as pico reads it.
     // The tokio engine's runtime opens every endpoint it is handed as it reads it, and reads none
@@ -1457,6 +1529,8 @@ pub(crate) fn read_open<'cfg>(
         key_ids,
         #[cfg(feature = "link-settings")]
         link_settings,
+        #[cfg(feature = "session-groups")]
+        groups,
         #[cfg(feature = "gossip")]
         gossip,
     })
@@ -1513,16 +1587,15 @@ unsafe fn open_request(
         key_ids,
         #[cfg(feature = "link-settings")]
         link_settings,
+        #[cfg(feature = "session-groups")]
+        groups,
         #[cfg(feature = "gossip")]
         gossip,
     } = read_open(cfg, &mut stated).map_err(OpenRefused::code)?;
     // A config that names no locator is opened on what a scout finds, and a scout waits for its
     // answers, which a session the application drives may not: nothing of its open waits.
     #[cfg(feature = "multi-thread")]
-    if drive == crate::drive_mode::Drive::Application
-        && open.connect.is_empty()
-        && open.listen.is_none()
-    {
+    if drive == crate::drive_mode::Drive::Application && names_no_link(cfg, &open) {
         return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
     #[cfg(feature = "app-transport")]
@@ -1556,13 +1629,14 @@ unsafe fn open_request(
     // snapshot of the open it finds a node for, and a config the reading refused scouts for
     // nothing.
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-    let scouted: ScoutedLocators = match (open.connect.is_empty(), open.listen) {
-        (true, None) => Some(crate::scout::locators_by_scout(
+    let scouted: ScoutedLocators = if names_no_link(cfg, &open) {
+        Some(crate::scout::locators_by_scout(
             cfg,
             &policy,
             &stated.limits,
-        )?),
-        _ => ScoutedLocators::default(),
+        )?)
+    } else {
+        ScoutedLocators::default()
     };
     #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
     let scouted = ScoutedLocators::default();
@@ -1575,6 +1649,15 @@ unsafe fn open_request(
     let entity_links = crate::link_table::LinkTable::of_config(cfg);
     #[cfg(feature = "key-set-closed")]
     let key_set = cfg.key_set;
+    // The table of the config's `zext/e2e`, made from the statement the document door judged,
+    // before anything is dialled or bound.
+    #[cfg(feature = "config-e2e")]
+    let e2e = match cfg.policies.document_e2e() {
+        Some(statement) => Some(alloc::sync::Arc::new(crate::config_e2e::SessionE2e::make(
+            statement,
+        )?)),
+        None => None,
+    };
     Ok(OpenRequest {
         config: placed,
         scouted,
@@ -1607,8 +1690,12 @@ unsafe fn open_request(
         key_set,
         #[cfg(feature = "link-settings")]
         link_settings,
+        #[cfg(feature = "session-groups")]
+        groups,
         #[cfg(feature = "gossip")]
         gossip,
+        #[cfg(feature = "config-e2e")]
+        e2e,
     })
 }
 
@@ -2807,6 +2894,10 @@ pub(crate) struct OpenRequest {
     /// with its handle.
     #[cfg(feature = "entity-link-table")]
     entity_links: crate::link_table::LinkTable,
+    /// What the session runs of the `zext/e2e` its config's document states, made from the
+    /// config's statement before anything is dialled or bound.
+    #[cfg(feature = "config-e2e")]
+    e2e: Option<alloc::sync::Arc<crate::config_e2e::SessionE2e>>,
     /// The closed key set the config states, which the engine holds before its open installs
     /// the session's gate.
     #[cfg(feature = "key-set-closed")]
@@ -2815,6 +2906,9 @@ pub(crate) struct OpenRequest {
     /// it makes each link (`crate::link_settings`).
     #[cfg(feature = "link-settings")]
     link_settings: wz_session_core::link_settings::LinkStatements,
+    /// The groups the session joins beyond the one its keys name, in the order of their slots.
+    #[cfg(feature = "session-groups")]
+    groups: Vec<crate::session_groups::SessionGroup>,
     /// How the session gossips, which the cooperative engine runs.
     #[cfg(feature = "gossip")]
     gossip: Option<wz_router_core::gossip::GossipPolicy>,
@@ -4215,6 +4309,8 @@ fn coop_node_clock_ask(policy: &SessionPolicy) -> Option<wz_capi_coop::NodeClock
         limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
         // pico's config states no bound: the build's, which `UHLC_MAX_DELTA_MS` may move.
         max_delta_ms: None,
+        // pico's config has no such key: upstream's default, which stamps such a Put again.
+        drop_future_timestamp: false,
     })
 }
 
@@ -4294,8 +4390,24 @@ unsafe fn open_on_coop(
             profile: pico_group(sn_resolution, &limits),
             is_shm: false,
             declarations: group_declarations(&policy),
+            // The one group the listen key names is the first of the session's groups.
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
         }],
         _ => Vec::new(),
+    };
+    // The groups the config's rows join, after the key's, each in the slot its place names and
+    // with what its row states over the session's.
+    #[cfg(feature = "session-groups")]
+    let groups = match session_group_joins(
+        groups,
+        request.groups,
+        group.is_some(),
+        pico_group(sn_resolution, &limits),
+        group_declarations(&policy),
+    ) {
+        Ok(groups) => groups,
+        Err(code) => return code,
     };
     #[cfg(not(feature = "multicast-transport"))]
     let groups: Vec<wz_capi_port::group::GroupJoin> = Vec::new();
@@ -4607,6 +4719,16 @@ unsafe fn open_on_coop(
                 shared_memory: None,
                 // zenoh-pico's peer answers no Scout.
                 scout_answer: None,
+                // The judge of the end-to-end protection the config's document states.
+                #[cfg(feature = "config-e2e")]
+                sample_judge: request.e2e.clone().map(|e2e| {
+                    wz_capi_coop::SessionSampleJudge(
+                        e2e as alloc::sync::Arc<dyn wz_session_core::sink::SampleJudge>,
+                    )
+                }),
+                // zenoh-pico judges no sample it receives.
+                #[cfg(not(feature = "config-e2e"))]
+                sample_judge: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text, found),
             // What each link states apart from the session's, which the session holds and reads
@@ -4677,6 +4799,8 @@ unsafe fn open_on_coop(
     };
     #[cfg(feature = "entity-link-table")]
     let ext = ext.with_entity_links(request.entity_links);
+    #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
+    let ext = ext.with_e2e(request.e2e);
     // The engine would not tell the connectivity plane its faces.
     #[cfg(feature = "connectivity")]
     if let Some(refused) = ext.face_watch_refused() {
@@ -4772,23 +4896,20 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         // `z_open` judged the form before this (`crate::key_ids::admit_at_open`), and the engine
         // judges it again with the same rule.
         OpenError::KeyWireForm(_) => crate::result::Z_EINVAL,
-        // Two groups the config states on one port over links that read no datagram's
-        // destination, refused at the later one's join: a statement the session cannot carry
-        // out, as the tokio engine answers it.
+        // Two groups the config states on one port, or one group on two interfaces, over links
+        // that cannot tell their datagrams apart (host sockets that read no destination, a
+        // program's transport whose table states no datagram fact), refused at the later one's
+        // join, by a code of its own: the program can state the fact, or give each a port.
         // Only a build that holds more than one group states them, so no other build reads the
-        // group's reason here; where one does, it is a pattern of the limits' row, which shares
-        // the row's answer where an arm of its own would make one more.
+        // group's reason here.
         #[cfg(feature = "multicast-beside-unicast")]
-        OpenError::Arena(ArenaRefused::Limit { .. })
-        | OpenError::SnResolution(_)
-        | OpenError::Group(wz_capi_coop::EndpointRefusal {
+        OpenError::Group(wz_capi_coop::EndpointRefusal {
             why:
                 wz_capi_coop::Refusal::Link(
                     wz_session_core::transport_refusal::LinkOpenError::GroupPortShared,
                 ),
             ..
-        }) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
-        #[cfg(not(feature = "multicast-beside-unicast"))]
+        }) => crate::result::ZEXT_ERR_GROUP_DESTINATION_UNKNOWN,
         OpenError::Arena(ArenaRefused::Limit { .. }) | OpenError::SnResolution(_) => {
             crate::result::Z_ERR_CONFIG_INVALID_VALUE
         }
@@ -5033,19 +5154,20 @@ mod coop_open_refusal_tests {
         }
     }
 
-    /// Two groups on one port, refused at the later group's join, are a statement of the config
-    /// the session cannot carry out, as on the tokio engine; any other refusal of a group, a
-    /// group's link the stack refused among them, is a transport that did not open. Red when the
-    /// shared port is answered as a failed transport, or another refused link as the config's.
+    /// Two groups on one port that the links cannot tell apart, refused at the later group's join,
+    /// answer the code of their own; any other refusal of a group, a group's link the stack
+    /// refused among them, is a transport that did not open. Red when the shared port is answered
+    /// as a failed transport or the config's invalid value, or another refused link as the shared
+    /// port.
     #[cfg(feature = "multicast-beside-unicast")]
     #[test]
-    fn two_groups_on_one_port_are_an_invalid_config_value() {
+    fn two_groups_on_one_port_answer_the_destination_unknown() {
         use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
         use wz_session_core::transport_refusal::LinkOpenError;
         let group = |why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(1), why));
         assert_eq!(
             coop_open_refusal(&group(Refusal::Link(LinkOpenError::GroupPortShared))),
-            Z_ERR_CONFIG_INVALID_VALUE
+            crate::result::ZEXT_ERR_GROUP_DESTINATION_UNKNOWN
         );
         assert_eq!(
             coop_open_refusal(&group(Refusal::Link(LinkOpenError::Refused))),

@@ -621,8 +621,19 @@ async fn run_group(
     // address its datagrams come from, so two members on one host sending from
     // the group's port would be read as one.
     // The node's snapshot: the two link policies of the group's sockets, and what the group's
-    // parameters carry to its loop and its session.
-    let snapshot = crate::args::resolve_policy();
+    // parameters carry to its loop and its session, governing the group where the document's
+    // `access.govern_multicast` asks.
+    #[cfg_attr(not(feature = "access-acl-multicast"), allow(unused_mut))]
+    let mut snapshot = crate::args::resolve_policy();
+    #[cfg(feature = "access-acl-multicast")]
+    if access.is_some_and(|access| access.govern_multicast) {
+        if let Err(refused) =
+            snapshot.select_govern_multicast(wz::runtime_tokio::policy::GovernMulticast::On)
+        {
+            eprintln!("wz-ap-demo session {name}: failed: govern-multicast on: {refused:?}");
+            return SessionEnd::Failed;
+        }
+    }
     let options = McastGroupOptions {
         keys: Some(read),
         ..McastGroupOptions::of_policy(&snapshot)
@@ -681,9 +692,9 @@ fn group_params(
 /// runs over so the policy's `link_protocols` and `interfaces` axes read the right one.
 ///
 /// The policy is the `--acl-deny` one (`sessions_access::deny_policy`). Whether the group obeys it
-/// is `access.govern_multicast`: left `false`, the policy is installed and the group is left
-/// alone, which is upstream's behaviour, and the line below says so, so a document that wrote a
-/// policy and sees nothing denied is told why.
+/// is the session's `govern-multicast` policy, which `access.govern_multicast` states: off, the
+/// policy is installed and the group is left alone, which is upstream's behaviour, and the line
+/// below says so, so a document that wrote a policy and sees nothing denied is told why.
 #[cfg(feature = "access-acl-multicast")]
 fn hold_to_policy(
     session: &wz::runtime_tokio::session::TokioMulticastSession,
@@ -697,16 +708,15 @@ fn hold_to_policy(
     ));
     session.set_interceptors(
         InterceptorConfig::default()
-            .with_acl(crate::sessions_access::deny_policy(&policy.access.acl_deny))
-            .with_govern_multicast(policy.access.govern_multicast),
+            .with_acl(crate::sessions_access::deny_policy(&policy.access.acl_deny)),
     );
     say(&format!(
         "access: deny {} -- {}",
         policy.access.acl_deny,
-        if policy.access.govern_multicast {
+        if session.policy().govern_multicast() {
             "the group is held to it"
         } else {
-            "installed, and the group is left alone (govern_multicast is false)"
+            "installed, and the group is left alone (govern-multicast is off)"
         }
     ));
 }
@@ -1313,13 +1323,20 @@ mod group_access_tests {
     use super::*;
     use crate::sessions_access::AccessSpec;
 
-    /// A group session over a tapped pipeline, and the tap that sees what it sends.
-    fn session_and_tap() -> (TokioMulticastSession, MulticastTxTap) {
+    /// A group session over a tapped pipeline, governing its group as `govern_multicast` says, and
+    /// the tap that sees what it sends.
+    fn session_and_tap(govern_multicast: bool) -> (TokioMulticastSession, MulticastTxTap) {
+        let mut policy = wz_runtime_tokio_test_support::fixture_policy();
+        if govern_multicast {
+            policy
+                .select_govern_multicast(wz::runtime_tokio::policy::GovernMulticast::On)
+                .expect("a build carrying access-acl-multicast admits it on");
+        }
         let params = group_params(
             SessionZid::from([0xAA, 0xBB, 0xCC, 0xDD]),
             100,
             1_000,
-            &wz_runtime_tokio_test_support::fixture_policy(),
+            &policy,
         );
         let (producer, tap) = MulticastTxTap::attach(&params);
         let session = TokioMulticastSession::new_multicast(
@@ -1342,7 +1359,7 @@ mod group_access_tests {
     }
 
     fn held_to(govern_multicast: bool) -> (TokioMulticastSession, MulticastTxTap, Vec<String>) {
-        let (session, tap) = session_and_tap();
+        let (session, tap) = session_and_tap(govern_multicast);
         let spec = AccessSpec {
             acl_deny: "admin/**".into(),
             govern_multicast,

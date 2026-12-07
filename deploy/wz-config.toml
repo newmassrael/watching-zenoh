@@ -1770,7 +1770,7 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = []
+implies = ["tls-material-at-link", "tls-empty-roots-refused"]
 provided_by = ["tls-mbedtls"]
 help = "The tls/ link, dial and accept, as zenoh-pico's Z_FEATURE_LINK_TLS names it; a secure channel provides it (tls-mbedtls)."
 
@@ -1809,7 +1809,7 @@ kconfig = "WZ_CAP_TRANSPORT_TLS"
 os_needs = ["filesystem", "wall-clock"]
 upstream_on = ["zenoh", "zenoh-c"]
 abis = ["core", "c"]
-implies = []
+implies = ["tls-material-at-link", "tls-empty-roots-refused"]
 help = "The tls/ link, dial and accept, with the certificate material of transport/link/tls."
 
 [[capability]]
@@ -1818,8 +1818,39 @@ kconfig = "WZ_CAP_TRANSPORT_QUIC"
 os_needs = ["sockets-udp", "filesystem", "wall-clock"]
 upstream_on = ["zenoh", "zenoh-c"]
 abis = ["core", "c"]
-implies = []
+implies = ["tls-material-at-link", "tls-empty-roots-refused"]
 help = "The quic/ link, dial and accept, with the certificate material of transport/link/tls."
+
+# The certificate material of the tls/ and quic/ links, read from the files transport/link/tls
+# names, as the session's policies of the same names decide: when the files are read, and whether
+# a dial refuses roots that hold no certificate. Neither has code of its own: a TLS link provides
+# both, so a build with no such link carries neither policy and the zenoh-pico default build has
+# none of their rows. Off by default, as a capability a provider brings is: a build has them where
+# its tls/ or quic/ link is, so a zenoh-c ABI build that names nothing has both, as zenoh's and
+# zenoh-c's default builds do, and a pico ABI build that names nothing has neither.
+[[capability]]
+id = "tls-material-at-link"
+kconfig = "WZ_CAP_TLS_MATERIAL_AT_LINK"
+default = "off"
+os_needs = []
+upstream_on = ["zenoh", "zenoh-c"]
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico", "c"]
+implies = []
+provided_by = ["link-tls", "transport_tls", "transport_quic"]
+help = "A TLS link's certificate files read where the link is made, as the session's tls-material-at-link policy decides; no code of its own, a TLS link provides it (link-tls, transport_tls, transport_quic)."
+
+[[capability]]
+id = "tls-empty-roots-refused"
+kconfig = "WZ_CAP_TLS_EMPTY_ROOTS_REFUSED"
+default = "off"
+os_needs = []
+upstream_on = ["zenoh", "zenoh-c"]
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico", "c"]
+implies = []
+provided_by = ["link-tls", "transport_tls", "transport_quic"]
+help = "A dial's roots that hold no certificate refused, as the session's tls-empty-roots-refused policy decides; no code of its own, a TLS link provides it (link-tls, transport_tls, transport_quic)."
 
 [[capability]]
 id = "transport_quic_datagram"
@@ -2412,6 +2443,22 @@ implies = ["config-policy"]
 help = "zext_config_apply_document and, on a host, zext_config_apply_file: a pico config is handed the zenoh JSON5 document the zenoh-c ABI reads, as text or as a file; its mode, endpoints, scouting and timestamping go to pico's config keys and its zext member states the session's profile and policies (wz-own)."
 
 [[capability]]
+id = "config-e2e"
+kconfig = "WZ_CAP_CONFIG_E2E"
+# Off by default: zenoh-pico's config states no protection. A pico config's document states the
+# deployment's message catalog and the node the program runs as (zext/e2e), and every session the
+# config opens protects its puts on the node's protected messages and judges what it receives on
+# them, with the sender and the judge the e2e doors make from the same catalog, so it implies
+# config-document, message-catalog, e2e-sender and e2e-receiver. Without it a document that
+# states zext/e2e is refused by name.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["config-document", "message-catalog", "e2e-sender", "e2e-receiver"]
+help = "zext/e2e of a pico config's document: the message catalog and the node, from which each session the config opens protects its puts on the node's protected messages and judges its receptions on them, the verdict read with zext_sample_get_e2e_verdict (wz-own)."
+
+[[capability]]
 id = "device-requires"
 kconfig = "WZ_CAP_DEVICE_REQUIRES"
 default = "off"
@@ -2621,6 +2668,18 @@ abis = ["core", "c"]
 implies = []
 help = "The traffic policy a node's config states: access_control, low_pass_filter, downsampling and the qos/network overwrite, enforced on every face; a build without it refuses a config that states one, by its key."
 
+# Off in every original: no upstream installs a traffic policy on a multicast group
+# (`zenoh/src/net/routing/interceptor/access_control.rs` @ `fn new_transport_multicast`).
+[[capability]]
+id = "access-acl-multicast"
+kconfig = "WZ_CAP_ACCESS_ACL_MULTICAST"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh", "zenoh-c"]
+abis = ["core", "c"]
+implies = ["interceptors", "multicast-transport"]
+help = "The traffic policy held to a session's multicast groups too, by the link a group runs over and its keys, when the govern-multicast policy is on (wz-own). Without it a group's traffic is judged by no rule, as upstream's."
+
 [[capability]]
 id = "multicast-locator-keys"
 kconfig = "WZ_CAP_MULTICAST_LOCATOR_KEYS"
@@ -2699,6 +2758,20 @@ default = "off"
 abis = ["core", "pico"]
 implies = ["multicast-beside-unicast"]
 help = "Two groups of a session on one port, each group's link keeping the datagrams sent to its own group by the address the host tells it each was sent to (wz-own). Off, a group on the port of an earlier group of the session is refused by its row before it is joined, and no reading of a datagram's destination is linked."
+
+# One pico session in several groups, each a row of the config beside the group its listen key
+# names (docs/design/pico-session-groups.md). wz's own, off in the zenoh-pico preset, whose session
+# holds one transport: a config that states no row opens as it always has. The engine holds the
+# groups beside the session's unicast links, which multicast-beside-unicast selects.
+[[capability]]
+id = "session-groups"
+kconfig = "WZ_CAP_SESSION_GROUPS"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+default = "off"
+abis = ["core", "pico"]
+implies = ["unstable-api", "multicast-transport", "multicast-beside-unicast"]
+help = "One session in several multicast groups: each a row of the config, with its own loopback, member cap and batch, beside the group the listen key names, stated by zext_config_group, the zext/groups member of the config document or a group entry of its listen/endpoints (zext_config_group and zext_group_options_default, wz-own doors)."
 [[capability]]
 id = "udp-listen"
 kconfig = "WZ_CAP_UDP_LISTEN"
@@ -5225,6 +5298,32 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds the rows of a group's members: its multicast transport keeps each peer on the heap, and the count a profile states for a group's sessions is a quota within these rows, not their capacity; the default is the member table the cooperative engine's group session already held."
 
 [[limit]]
+id = "MAX_SESSION_GROUPS"
+kconfig = "WZ_LIMIT_MAX_SESSION_GROUPS"
+kind = "bound"
+open_count = true
+driven = "local"
+on_heap = "advisory"
+default = 4
+storage = "both"
+scope = "session"
+binding_heap = "open"
+binding_fixed = "open"
+read = "snapshot"
+wire = "none"
+help = '''
+The multicast groups a session joins at once: the group its listen key
+names and the rows its config states beside it (the pico ABI's
+zext_config_group, zext/groups and the group entries of listen/endpoints).
+An open whose groups are more is refused before anything is joined. At most
+32, the group slots of a set of links, whatever the build's value.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds the groups a session joins: zenoh opens a multicast transport for each multicast endpoint of its listen list, and zenoh-pico's session holds one transport, a group or its unicast links. The default holds four, a session's group beside three more."
+
+[[limit]]
 id = "MAX_MEMBER_KEYEXPRS"
 kconfig = "WZ_LIMIT_MAX_MEMBER_KEYEXPRS"
 kind = "bound"
@@ -5488,16 +5587,21 @@ read = "snapshot"
 # whole, so a peer reads the same frames, sent earlier.
 wire = "none"
 help = '''
-How many outbound slots, each of the batch a session advertises, the links of a
-session share when its engine lends their buffers from the session's memory at
-open. A link holds one from the moment it encodes a frame until the frame is
-written; a frame the stream took in part keeps it until the link's later steps
-have written the rest. A batch frame left open for later messages keeps one only
-while the pool keeps another free, and is sent with the messages it holds
-otherwise. A link that finds every slot held is congested, as one whose stream
-takes nothing is: a droppable message is dropped. A pool as large as the links a
-session may hold keeps every link's slot its own, and is held to them. At least
-1; a session may lower it and never raise it.
+How many spare outbound slots, each of the batch a session advertises, the links
+of a session share beyond the place each link holds of its own, when its engine
+lends their buffers from the session's memory at open: the pool is the links and
+the fewer of this and the links, as a spare slot no link can borrow is memory
+nothing uses. A link claims its place as it opens, and a session with no place
+left refuses the link. A link borrows a spare slot from the moment it encodes a
+frame until the frame is written; the rest of a frame the stream took in part
+moves into the link's place and the spare slot is given back, and the link
+borrows none until its later steps have written the rest, so a peer that reads
+slowly holds no slot the other links send from. A batch frame left open for
+later messages keeps one only while the pool keeps another free, and is sent
+with the messages it holds otherwise. A link that finds every spare slot held,
+or still owes the rest of a frame, is congested, as one whose stream takes
+nothing is: a droppable message is dropped. At least 1; a session may lower it
+and never raise it.
 '''
 
 [limit.upstream]
@@ -5506,7 +5610,7 @@ reason = "No key of upstream's configuration states it: a zenoh transport builds
 
 [limit.pico_preset]
 value = 2
-reason = "zenoh-pico encodes every message of a unicast transport into the transport's one write buffer and writes it to its peers before it takes the next (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._wbuf = _z_wbuf_make(wbuf_size, false);`, `vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`): one slot written into and one held by a frame a stream took in part."
+reason = "zenoh-pico encodes every message of a unicast transport into the transport's one write buffer and writes it to its peers before it takes the next (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._wbuf = _z_wbuf_make(wbuf_size, false);`, `vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`): one slot written into, and one a batch frame left open for later messages keeps, which a link keeps only while another is free, so the one written into is never waited on. The rest of a frame a stream took in part waits in its link's own place, which this count leaves out."
 
 [[limit]]
 id = "REASSEMBLY_CHAINS"
@@ -7035,7 +7139,9 @@ interface that can carry multicast. On, it is refused before any socket
 exists, and so is a link whose iface key this build cannot honour, so a node
 never joins a group or sends to it on an interface nobody named. The refusal
 is an invalid-input error from the link's open. Scouting is not a link and is
-not refused. Only the tokio engine reads this policy.
+not refused. The tokio engine reads this policy, and so does the cooperative
+engine for a group it joins on the host's sockets; a group an image joins on its
+own stack does not read it.
 '''
 
 [[policy]]
@@ -8410,6 +8516,30 @@ the wait ends. A build without the multicast-send-hold capability has only off.
 '''
 
 [[policy]]
+id = "govern-multicast"
+kind = "bool"
+kconfig = "WZ_POLICY_GOVERN_MULTICAST"
+default = "off"
+capability = "access-acl-multicast"
+upstream = "Installs no access control, downsampling, low-pass or QoS overwrite on a multicast group, in either direction (`zenoh/src/net/routing/interceptor/access_control.rs` @ `fn new_transport_multicast`), so a policy written for a node's unicast sessions leaves its groups alone."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "visible"
+since = 2
+help = '''
+Whether the session's traffic policy holds its multicast groups too. Off, as
+upstream, a group's records are handed unjudged and what the session sends to a
+group asks no rule. On, the access control, the rate and size limits and the
+QoS overwrite judge a group's traffic in both directions, with the link the
+group runs over as its subject: its protocol, and the interface its iface key
+names. A rule scoped by a zid, a user or a certificate never matches a group,
+whose members are not authenticated. A node refuses to open with it on and a
+group until its router holds group faces. A build without the
+access-acl-multicast capability has only off.
+'''
+
+[[policy]]
 id = "link-admission"
 kind = "bool"
 kconfig = "WZ_POLICY_LINK_ADMISSION"
@@ -8504,6 +8634,71 @@ it. On, a key not in canon form is refused, as zenoh refuses one where a key is
 made, and so is a key a zenoh-pico peer's canonizer aborts on, before anything
 is declared. A build without the outbound-key-canon capability has only off.
 '''
+
+[[policy]]
+id = "tls-material-at-link"
+kind = "bool"
+kconfig = "WZ_POLICY_TLS_MATERIAL_AT_LINK"
+# Off is the behaviour the zenoh-pico ABI was made with, which no original has: each reads a link's
+# certificate files as it makes the link. Turning it on for that ABI changes what its open answers,
+# which waits on the owner's approval; the zenoh and zenoh-c presets turn it on below.
+default = "off"
+capability = "tls-material-at-link"
+upstream = "zenoh reads a TLS link's files as it makes the link: a listener's as it is added, failing the open where the listener must be added (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `let tls_server_config = TlsServerConfig::new(&epconf)`), a dial's as it dials, failing that dial alone (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `let client_config = TlsClientConfig::new(&epconf)`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: it decides when the open reads the files and what it answers, not the bytes sent.
+wire = "none"
+since = 2
+help = '''
+When the certificate files of the tls/ and quic/ links are read. Off, the open
+reads every file the config names, and a file it cannot read fails the open,
+whichever link would have used it. On, as zenoh, a file is read where its link
+is made: a listener's files fail the open where the listener is required to be
+added, in zenoh's words, and a dial's files fail that dial alone, so a peer
+whose roots cannot be read opens and its tls/ dials are refused. A file that is
+read and holds what no channel can be made of fails the open either way. A
+build without the tls-material-at-link capability has only off.
+'''
+
+[policy.original_default]
+# zenoh reads a TLS link's files as it makes the link
+# (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `.map_err(|e| zerror!("Invalid TLS private key file: {}", e))?)`).
+zenoh = "on"
+# zenoh-c's open is zenoh's (zenoh-c `src/session.rs` @ `match zenoh::open(config).wait() {`).
+zenoh-c = "on"
+
+[[policy]]
+id = "tls-empty-roots-refused"
+kind = "bool"
+kconfig = "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED"
+# Off is zenoh's, and zenoh-c's, whose TLS link is zenoh's; zenoh-pico's own refuses, below.
+default = "off"
+capability = "tls-empty-roots-refused"
+upstream = "zenoh's dial verifies a server against the public authorities and the certificates its roots hold, so roots that hold none leave it the public authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: it decides what a dial verifies a server against, not the bytes sent.
+wire = "none"
+since = 2
+help = '''
+Whether a dial refuses roots that hold no certificate: a root_ca_certificate
+file, or its base64 form, with no PEM certificate in it. Off, as zenoh, such a
+dial verifies the server against the public authorities alone, as one whose
+config names no roots does. On, as zenoh-pico, each such dial is refused: roots
+named and none got are taken for a mistake. A listener under mutual TLS refuses
+such roots either way, as it has nothing to verify a client by. A build
+without the tls-empty-roots-refused capability has only off.
+'''
+
+[policy.original_default]
+# zenoh-pico reads the roots with Mbed TLS, which makes nothing of a file that holds no
+# certificate and fails the link
+# (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+# `int ret = mbedtls_x509_crt_parse_file(&ctx->_ca_cert, ca_cert_str);`).
+zenoh-pico = "on"
 
 [[policy]]
 id = "declare-qos-ext"
@@ -8615,11 +8810,14 @@ accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
 multicast-send-hold = "off"
+govern-multicast = "off"
 reassembly-router = "off"
 link-admission = "off"
 handshake-regions = "off"
 ext-body-rules = "off"
 outbound-key-canon = "off"
+tls-material-at-link = "off"
+tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
@@ -8695,11 +8893,14 @@ accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
 multicast-send-hold = "off"
+govern-multicast = "off"
 reassembly-router = "off"
 link-admission = "off"
 handshake-regions = "off"
 ext-body-rules = "off"
 outbound-key-canon = "off"
+tls-material-at-link = "off"
+tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
@@ -8772,11 +8973,14 @@ accept-pending-close = "on"
 concurrent-reads = "on"
 query-replies-with-final = "on"
 multicast-send-hold = "on"
+govern-multicast = "on"
 reassembly-router = "on"
 link-admission = "on"
 handshake-regions = "on"
 ext-body-rules = "on"
 outbound-key-canon = "on"
+tls-material-at-link = "off"
+tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────

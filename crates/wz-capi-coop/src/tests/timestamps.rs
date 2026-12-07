@@ -10,8 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::tests::host_links;
 use wz_capi_port::{SubscriberSink, WireKey};
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_posix::host;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{EntityTimestampOptIn, SessionPolicy};
 use wz_session_core::sink::SampleRef;
@@ -33,9 +32,9 @@ fn opened_under(router: &Router, opt_in: EntityTimestampOptIn) -> Option<EngineH
     policy.select_entity_timestamp_opt_in(opt_in).ok()?;
     Some(
         Engine::open_with_policy(
-            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
             config(router),
             policy,
         )
@@ -163,14 +162,15 @@ fn a_bare_put_received_is_stamped_where_the_sessions_role_stamps() {
         }
         let router = Router::start(CatchAll::None);
         let engine = Engine::open_with_policy(
-            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
             crate::CoopConfig {
                 node_clock: Some(crate::NodeClockAsk {
                     enabled,
                     limits: NodeClockLimits::BUILD,
                     max_delta_ms: None,
+                    drop_future_timestamp: false,
                 }),
                 ..config(&router)
             },

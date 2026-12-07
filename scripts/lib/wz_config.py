@@ -1548,10 +1548,13 @@ def on_off(value: bool) -> str:
 
 def upstream_default_findings(data: dict) -> list[str]:
     """Where a build that names nothing departs from its original's own default build: a capability
-    of an ABI of `UPSTREAM_DEFAULT_ABIS` whose `default` is not what `upstream_on` says of that ABI's
-    original, a core default that is not what any ABI exporting the capability has by default, and a
-    global axis whose `default` is not the option the Kconfig ABI's original takes."""
+    of an ABI of `UPSTREAM_DEFAULT_ABIS` that such a build has or lacks (`abi_default_caps`, which
+    holds a capability a provider brings where the provider is) against what `upstream_on` says of
+    that ABI's original, a core default that is not what any ABI exporting the capability has by
+    default, and a global axis whose `default` is not the option the Kconfig ABI's original takes."""
     out: list[str] = []
+    caps = {cap["id"]: cap for cap in data["capability"]}
+    built = {abi: abi_default_caps(caps, abi) for abi in UPSTREAM_DEFAULT_ABIS}
     for cap in data["capability"]:
         for abi in UPSTREAM_DEFAULT_ABIS:
             if abi not in cap["abis"]:
@@ -1561,7 +1564,7 @@ def upstream_default_findings(data: dict) -> list[str]:
             if want is None:
                 # Not judged against the original: `validate_upstream_defaults` names that.
                 continue
-            have = default_on(cap, abi)
+            have = cap["id"] in built[abi]
             if have != want:
                 out.append(f"{cap['id']}: a {abi} build that names nothing has it {on_off(have)}, and "
                            f"{original}'s own default build has it {on_off(want)}: a build that names "
@@ -1594,7 +1597,7 @@ def kconfig_policy_findings(data: dict) -> list[str]:
     original = kconfig_original()
     caps_on = {cap["id"] for cap in data["capability"] if kconfig_default_on(cap)}
     for pol in data.get("policy", []):
-        have, own = kconfig_policy_default(pol, caps_on), original_policy_default(pol, original)
+        have, own = kconfig_policy_default(pol, caps_on), own_build_policy_value(pol, original, caps_on)
         if have != own:
             out.append(f"policy {pol['id']}: a Kconfig build that names nothing runs it {have}, and "
                        f"{original}'s own build runs it {own}: every default of the Kconfig is the "
@@ -2796,6 +2799,17 @@ def original_policy_default(pol: dict, original: str) -> str:
     return (pol.get(ORIGINAL_DEFAULT_KEY) or {}).get(original, pol["default"])
 
 
+def own_build_policy_value(pol: dict, original: str, caps_on: set[str]) -> str:
+    """The value a build of `original`'s own, whose capabilities on are `caps_on`, runs `pol` at:
+    its own value (`original_policy_default`), except a policy carried by a capability the build
+    lacks, which has only its `default` there. zenoh-pico refuses empty TLS roots, and its default
+    build, which has no TLS link, runs no such refusal."""
+    cap = pol.get("capability")
+    if cap is not None and cap not in caps_on:
+        return pol["default"]
+    return original_policy_default(pol, original)
+
+
 def header_policy_value(pol: dict, features: list[str]) -> str:
     """The value the pico drop-in built from a zenoh-pico header runs `pol` at, the build's
     `features` read from the header: a carried policy is on where the header turns its
@@ -3108,6 +3122,22 @@ def default_on(cap: dict, abi: str) -> bool:
     if abi in cap.get("default_off_abis", []):
         return False
     return cap.get("default", "on") == "on"
+
+
+def abi_default_caps(caps: dict, abi: str) -> set[str]:
+    """The capabilities a build of `abi` that names nothing has: those on by default there
+    (`default_on`) and what they imply. A capability a provider brings is off by default
+    (`provider_findings`) and is on there exactly where a provider of it is. A row the
+    validation refuses for its keys (`implies` missing, an id not declared) is read as far as it
+    goes, so that refusal is the one reported."""
+    out = {cid for cid, cap in caps.items() if abi in cap.get("abis", []) and default_on(cap, abi)}
+    stack = list(out)
+    while stack:
+        for dep in caps[stack.pop()].get("implies", []):
+            if dep in caps and dep not in out:
+                out.add(dep)
+                stack.append(dep)
+    return out
 
 
 # The ABI whose default a generated Kconfig file states. A Zephyr or Linux image built from the
@@ -4983,6 +5013,23 @@ def emit_config_schema(decl: dict) -> str:
                 "additionalProperties": False,
             },
         }
+    # `zext/e2e`, read by the pico ABI's document door in a build with the `config-e2e` capability:
+    # the node the program runs as and the deployment's message catalog, which the door reads by the
+    # catalog's own rules, so the schema states the catalog's shape no further than an object.
+    members["e2e"] = {
+        "description": ("End-to-end protection of the node's messages: the node the program runs "
+                        "as, and the message catalog of its deployment, by which each session "
+                        "protects what it puts on a protected message the node publishes and "
+                        "judges what it receives on one it subscribes to (the config-e2e "
+                        "capability of the pico ABI)."),
+        "type": "object",
+        "properties": {
+            "node": {"type": "string", "minLength": 1},
+            "catalog": {"type": "object"},
+        },
+        "required": ["node", "catalog"],
+        "additionalProperties": False,
+    }
     # `zext/owned-address`, read by every build: the reader refuses text that is no IPv4 address of
     # a node (the unspecified, a multicast and the broadcast address), which `format` does not say.
     members["owned-address"] = {
@@ -6482,11 +6529,12 @@ def emit_defconfig(decl: dict, original: str) -> str:
     caps_on = {cid for cid, cap in decl["caps"].items()
                if values.get(cid, kconfig_default_on(cap))}
     own = [pol for pol in decl.get("policies", [])
-           if original_policy_default(pol, original) != kconfig_policy_default(pol, caps_on)]
+           if own_build_policy_value(pol, original, caps_on) != kconfig_policy_default(pol, caps_on)]
     if own:
         out.append(f"# The policies whose behaviour in {original}'s own build is not the value the")
         out.append("# Kconfig gives them with nothing assigned.")
-        out += [policy_kconfig_line(pol, original_policy_default(pol, original)) for pol in own]
+        out += [policy_kconfig_line(pol, own_build_policy_value(pol, original, caps_on))
+                for pol in own]
     return "\n".join(out) + "\n"
 
 
@@ -7488,7 +7536,7 @@ def original_differences(decl: dict, original: str, kconf) -> list[str]:
     # C2: an original's own build departs from itself nowhere: each policy is at its own value.
     for pol in decl["policies"]:
         value = resolved_policy(kconf, pol)
-        own = original_policy_default(pol, original)
+        own = own_build_policy_value(pol, original, have)
         if value != own:
             out.append(f"policy {pol['id']} resolves {value}, and {original}'s own build has "
                        f"upstream's behaviour, {own}")
@@ -8450,12 +8498,13 @@ def cmd_selftest() -> int:
            and crate_refused(["b", "c"], {"b": [], "c": []}, ["b"], tuple(told)) == []
            and crate_refused(["os-host", "a"], {"os-host": [], "a": []}, ["os-host"], tuple(told)) == [])
     # The shipped crate: each feature alone on its engine, and what its source refuses there
-    # (`link-tls` with no secure channel under it). Turned red by a refusal the generator misses
-    # or one it makes up.
+    # (`link-tls` with no secure channel under it, and the TLS material policies with no TLS link).
+    # Turned red by a refusal the generator misses or one it makes up.
     alone_coop = {f for f in good if f != "default"
                   and crate_refused([BASE_ENGINE_FEATURE, f], good, [BASE_ENGINE_FEATURE])}
     expect("the engine is refused what the pico crate's source refuses it, and no more",
-           alone_coop == {"transport-link-quic", "link-tls", "os-zephyr", "pinning-lock"})
+           alone_coop == {"transport-link-quic", "link-tls", "os-zephyr", "pinning-lock",
+                          "tls-material-at-link", "tls-empty-roots-refused"})
     expect("a feature the crate refuses on the cooperative engine is refused by name there, and "
            "built with what it asks for",
            "transport-link-quic"
@@ -9276,6 +9325,12 @@ Close early.
            and kconfig_policy_default(kbool, set()) == "off"
            and kconfig_policy_default({**kbool, "capability": None}, {"a"}) == "off"
            and kconfig_policy_default(omode, set()) == "off" != omode["default"])
+    owned = {**kbool, ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "on"}}
+    expect("an original's own build runs a carried policy at its own value only where the build has "
+           "the capability, and at the default where it lacks it",
+           own_build_policy_value(owned, "zenoh-pico", {"a"}) == "on"
+           and own_build_policy_value(owned, "zenoh-pico", set()) == "off"
+           and own_build_policy_value({**owned, "capability": None}, "zenoh-pico", set()) == "on")
     expect("a carried policy is on in an original's own build where its capability reaches that "
            "original's ABI, and refused where it does not",
            validate_decl(with_own(carried_text, "eager-flush",
@@ -9762,7 +9817,7 @@ Close early.
     pschema = json.loads(emit_config_schema(dict(profile_decl, limits=sdecl["limits"])))
     expect("the schema names the profiles a document may start from, before its policies",
            list(pschema["properties"]["zext"]["properties"])
-           == ["version", "profile", "policies", "limits", "owned-address", "transport"]
+           == ["version", "profile", "policies", "limits", "e2e", "owned-address", "transport"]
            and pschema["properties"]["zext"]["properties"]["profile"]["enum"] == ["standard", "quiet"])
     expect("the schema names the node's own address as a dotted IPv4 string",
            pschema["properties"]["zext"]["properties"]["owned-address"]["format"] == "ipv4"
@@ -10858,11 +10913,19 @@ Close early.
     provided = SAMPLE.replace('implies = []\nos_needs = ["sockets-udp"]',
                               'implies = ["b"]\nos_needs = ["sockets-udp"]', 1).replace(
         "[[platform]]", '[[capability]]\nid = "b"\nkconfig = "WZ_CAP_B"\ndefault = "off"\n'
-        'abis = ["core", "pico"]\nupstream_off = ["zenoh-pico"]\nimplies = []\nos_needs = []\n'
+        'abis = ["core", "pico"]\nupstream_on = ["zenoh-pico"]\nimplies = []\nos_needs = []\n'
         'provided_by = ["a"]\nhelp = "B."\n\n[[platform]]', 1)
     expect("a capability provided by one that implies it validates, and Kconfig holds it to its "
            "providers", validate_decl(read_decl_toml(provided)) == []
            and "\tdepends on WZ_CAP_A\n" in emit_kconfig_capabilities(decl_of(read_decl_toml(provided))))
+    expect("a provided capability is in a build that names nothing where its provider is: one its "
+           "original lacks while a provider on by default brings it is refused",
+           row_refused(provided.replace('upstream_on = ["zenoh-pico"]\nimplies = []\nos_needs = []\n'
+                                        'provided_by',
+                                        'upstream_off = ["zenoh-pico"]\nimplies = []\nos_needs = []\n'
+                                        'provided_by', 1),
+                       "zenoh-pico's own default build has it off")
+           and abi_default_caps(decl_of(read_decl_toml(provided))["caps"], "pico") >= {"a", "b"})
     expect("a provider that does not imply it, one not declared, and a provided capability on by "
            "default are refused",
            row_refused(provided.replace('implies = ["b"]', "implies = []"), "does not imply it")

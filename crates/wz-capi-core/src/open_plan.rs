@@ -40,10 +40,23 @@ impl EngineBuild for TokioEngine {
         namespace: cfg!(feature = "routing-namespace"),
         multicast_compression: cfg!(feature = "transport_compression"),
         tls: cfg!(any(feature = "transport_tls", feature = "transport_quic")),
+        // The runtime's TLS configs are made of the material at the open.
+        tls_at_link: false,
         auth_usrpwd: cfg!(feature = "auth_usrpwd"),
         auth_pubkey: cfg!(feature = "auth_pubkey"),
         interceptors: cfg!(feature = "interceptors"),
         shared_memory: cfg!(feature = "transport-shm"),
+        // The runtime lays a link kind's keys under its locators where its session's config is
+        // given them (`LinkDefaults`), and the arguments of an open give it none.
+        link_expiry: false,
+        unixpipe_mode: false,
+        // Stated as this engine was read before they were named, and not checked against its
+        // open: no plan check runs for this engine, which is leaving
+        // (docs/design/tokio-engine-exit.md).
+        interest_timeout: true,
+        link_weights: true,
+        peer_linkstate: true,
+        plugin_host: true,
         // The open lays the plan's buffers of each stream kind under every endpoint of the kind it
         // dials and binds (`OpenStance::link_defaults`).
         link_socket_buffers: true,
@@ -1316,6 +1329,38 @@ mod tests {
         };
         assert!(plan(abi(true))[0].is_shm);
         assert!(!plan(abi(false))[0].is_shm);
+    }
+
+    /// Each group of the listen list is named in a set of links by the group slot of its place
+    /// among the list's groups, whatever unicast entries lie between them, and takes the
+    /// session's loopback. Red when the plan numbers the groups by their place in the whole list.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn each_listened_group_takes_the_slot_of_its_place_among_the_groups() {
+        use wz_session_core::link_restriction::LinkSlot;
+        let (first, second) = (
+            "udp/224.0.0.224:7446#iface=lo",
+            "udp/239.10.0.1:7450#iface=lo",
+        );
+        let plan = plan_of(
+            WhatAmI::Peer,
+            &[],
+            &[first, "tcp/127.0.0.1:0", second],
+            "{}",
+        )
+        .expect("opens");
+        let slots: Vec<_> = plan
+            .groups
+            .iter()
+            .map(|group| (group.endpoint.as_str(), group.slot, group.loopback))
+            .collect();
+        assert_eq!(
+            slots,
+            [
+                (first, LinkSlot::group(0), None),
+                (second, LinkSlot::group(1), None),
+            ]
+        );
     }
 
     /// Every refusal is reachable from a document, and each names the key it is about.
