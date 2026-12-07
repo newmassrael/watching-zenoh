@@ -2356,9 +2356,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<wz_session_core::ts_stack::TsStack> {
         // A reply that carries no stack names no row to look at.
-        if reply.ts_stack.is_none() {
-            return None;
-        }
+        reply.ts_stack?;
         let (_, row) = self.state.app.tables.pending_get(reply.rid)?;
         row.callback().shown.arrival()?.arrived(reply)
     }
