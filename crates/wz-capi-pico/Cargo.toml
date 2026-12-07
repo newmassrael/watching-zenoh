@@ -1517,9 +1517,17 @@ path = "tests/it/main.rs"
 required-features = ["object-pool"]
 
 # The object pools driven through their doors: a process of its own, as the pools are the
-# process's.
+# process's. Each open's config states the held values the program reserved through the limits key,
+# which a build reads only with `config-limits`.
 [[test]]
 name = "object_pool_doors"
+required-features = ["object-pool", "peer", "config-limits"]
+
+# The same pools where the key is unread (no `config-limits`): an open asks the build's held values
+# and is refused by pools reserved below them. A process of its own for the same reason; the file is
+# empty in a build that reads the key.
+[[test]]
+name = "object_pool_unread_limits"
 required-features = ["object-pool", "peer"]
 
 # The stress run of Layer S: threads calling while sessions close and open again, over a transport
