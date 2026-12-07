@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! One transport to a node on the cooperative engine, as upstream's transport manager holds one
+//! for each zid (`io/zenoh-transport/src/unicast/manager.rs` @
+//! `self.init_existing_transport_unicast(`), and refuses a link past it with MAX_LINKS where no
+//! multilink runs (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+//! `close::reason::MAX_LINKS`): a second link to a node the session holds is no transport of its own.
+
+use std::time::{Duration, Instant};
+
+use zenoh_core::Wait;
+
+use super::{free_port, heard, put_until_heard};
+use crate::api::config::Config;
+
+/// A peer that looks for nobody, listening on `listen` and dialling `connect`.
+fn peer(listen: &str, connect: &str) -> Config {
+    Config::from_json5(&format!(
+        r#"{{ mode: "peer",
+              listen: {{ endpoints: [{listen}] }},
+              connect: {{ endpoints: [{connect}] }},
+              scouting: {{ multicast: {{ enabled: false }} }} }}"#
+    ))
+    .expect("a configuration zenoh reads")
+}
+
+/// The transports and the links `session` holds once they have stayed the same for half a second,
+/// or after five seconds: a link a node refuses is closed a little after its handshake.
+fn settled(session: &crate::Session) -> (usize, usize) {
+    let held = || {
+        (
+            session.info().transports().wait().count(),
+            session.info().links().wait().count(),
+        )
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut last = held();
+    let mut since = Instant::now();
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        let now = held();
+        if now != last {
+            (last, since) = (now, Instant::now());
+        } else if since.elapsed() >= Duration::from_millis(500) {
+            break;
+        }
+    }
+    last
+}
+
+/// What `from` puts on `key` reaches `to`'s subscriber.
+fn crosses(from: &crate::Session, to: &crate::Session, key: &str) -> bool {
+    let (callback, received) = heard();
+    let _subscriber = to
+        .declare_subscriber(key)
+        .callback(callback)
+        .wait()
+        .expect("declares");
+    put_until_heard(from, key, "in", &received).is_some()
+}
+
+/// A peer that dials two ports of one listener, upstream's one link to a node, holds one
+/// transport of one link to it: the second link is refused, the first kept, and the transport
+/// carries a put each way. Turned red by a second link brought up as a transport of its own, which
+/// the session without its link admission makes of it.
+#[test]
+fn a_peer_that_dials_two_ports_of_one_listener_holds_one_transport_to_it() {
+    let both = format!(
+        r#""tcp/127.0.0.1:{}", "tcp/127.0.0.1:{}""#,
+        free_port(),
+        free_port()
+    );
+    let listener = crate::open(peer(&both, ""))
+        .wait()
+        .expect("the listener opens");
+    let dialler = crate::open(peer("", &both))
+        .wait()
+        .expect("the dialler opens");
+    assert_eq!(settled(&dialler), (1, 1), "the dialler");
+    assert_eq!(settled(&listener), (1, 1), "the listener");
+    assert!(crosses(&dialler, &listener, "lab/coop/links/in"));
+    assert!(crosses(&listener, &dialler, "lab/coop/links/out"));
+}

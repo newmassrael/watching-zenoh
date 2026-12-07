@@ -8208,6 +8208,28 @@ impl LinkAdmission {
     );
 }
 
+impl LinkAdmission {
+    /// Whether the build's environment states `link-admission` (`WZ_POLICY_LINK_ADMISSION`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LINK_ADMISSION").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+}
+
 const _: () = assert!(
     LinkAdmission::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"

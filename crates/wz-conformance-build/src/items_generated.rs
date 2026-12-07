@@ -139,7 +139,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("multicast-beside-unicast", &["core", "pico"]),
     ("group-shared-port", &["core", "pico"]),
     ("udp-listen", &["core", "pico"]),
-    ("link-admission", &["core", "pico"]),
+    ("link-admission", &["core", "pico", "c"]),
     ("accept-cookie", &["core", "pico"]),
     ("face-send-places", &["core", "pico"]),
     ("concurrent-reads", &["core", "pico"]),
