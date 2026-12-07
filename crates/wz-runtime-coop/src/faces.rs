@@ -9639,6 +9639,140 @@ mod tests {
         }
     }
 
+    /// The dial role standing by with `life`, its handshake cut at `node` beside the face taken
+    /// for a link that node dialled, which is still in its own handshake.
+    #[cfg(feature = "listen")]
+    fn standing_by_beside_a_handshake(
+        local: &CoopLocalSet<Still>,
+        node: &[u8],
+        life: UnicastLink,
+        admits: Option<bool>,
+    ) -> Supervised<Net> {
+        let mut faces = supervisor(
+            Link::Placed(wire(
+                local,
+                dialled(session(false, Some(node))),
+                false,
+                true,
+            )),
+            2,
+        );
+        set_life(&mut faces, life);
+        if let Some(admits) = admits {
+            faces.links.admit_links(admits);
+        }
+        assert!(faces
+            .place_face(1, taken_in_its_handshake(local, node))
+            .is_ok());
+        let read = faces.read_face(&(), 0, 100, 0, &mut None, &mut None);
+        assert_eq!(
+            read.input,
+            LinkInput::HeldElsewhere,
+            "admitting {admits:?}: cut beside a link in its handshake"
+        );
+        let face = faces.face_mut(0).expect("the dial role's face");
+        let _ = face.life.input(read.input, 0);
+        assert_eq!(face.life.phase(), LinkPhase::Held);
+        faces.put_link(0, Link::Idle);
+        faces
+    }
+
+    /// A stand-by the dial role began where its handshake was cut, beside a link still in its own
+    /// handshake, is over once that link goes without coming up, and neither reached the node:
+    /// the walk goes on from the endpoint the cut was at, as it does past a handshake that ended.
+    /// The next endpoint is dialled; past the last, an open tried once ends the session, and one
+    /// whose retry lasts waits its pace's first wait before any endpoint is dialled again. The
+    /// session's `link-admission` policy changes none of it. CONTROL: once the link stood by for
+    /// came up, its loss leaves the node free, and the first endpoint is dialled at once. Turned
+    /// red by a stand-by that reads every node no face holds as free
+    /// (`LinkSupervisor::read_node`), which dials the first endpoint at once, as often as the
+    /// node cuts it, and counts no try of the open.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_stand_by_for_a_link_that_never_came_up_goes_on_by_the_walk_and_its_retry() {
+        use wz_session_core::link_life::{OpenRetry, RetryPace};
+
+        const NOW_US: u64 = 3_000;
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let node = [7u8, 1];
+        // What the dial role's life answers once the face it stood by for is gone, its link come
+        // up first when `came_up`, and where the life stands then.
+        let after = |life: UnicastLink, admits: Option<bool>, came_up: bool| {
+            let mut faces = standing_by_beside_a_handshake(&local, &node, life, admits);
+            if came_up {
+                let handshaking = LinkPhase::Handshaking {
+                    row: 0,
+                    deadline_us: 0,
+                };
+                assert_eq!(
+                    faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Established, false),
+                    LinkInput::Established,
+                    "admitting {admits:?}: the link stood by for comes up"
+                );
+            }
+            assert!(faces.drop_face(&(), 1).is_some());
+            let read = faces.read_face(&(), 0, 100, NOW_US, &mut None, &mut None);
+            let face = faces.face_mut(0).expect("the dial role's face");
+            let answered = face.life.input(read.input, NOW_US);
+            (answered, face.life.phase())
+        };
+        let at_the_first = || {
+            life_in(&[
+                LinkInput::Open,
+                LinkInput::DialMade,
+                LinkInput::HandshakeBegun,
+            ])
+        };
+
+        for admits in [None, Some(true), Some(false)] {
+            let (free, _) = after(handshaking_at_the_last(OpenRetry::Once), admits, true);
+            assert_eq!(
+                free.dial(),
+                Some(0),
+                "CONTROL, admitting {admits:?}: a node a link reached and lost is dialled at once"
+            );
+
+            let (on, phase) = after(at_the_first(), admits, false);
+            assert_eq!(
+                on.dial(),
+                Some(1),
+                "admitting {admits:?}: the walk goes on to the next endpoint"
+            );
+            assert_eq!(phase, LinkPhase::Dialing { row: 1 });
+
+            let (once, phase) = after(handshaking_at_the_last(OpenRetry::Once), admits, false);
+            assert_eq!(
+                once.dial(),
+                None,
+                "admitting {admits:?}: an open tried once dials no endpoint again"
+            );
+            assert!(
+                once.ends_session(),
+                "admitting {admits:?}: and ends the session, its one try counted"
+            );
+            assert_eq!(phase, LinkPhase::Closed);
+
+            let (paced, phase) = after(handshaking_at_the_last(OpenRetry::Endless), admits, false);
+            assert_eq!(
+                paced.dial(),
+                None,
+                "admitting {admits:?}: no endpoint is dialled before the pace's wait"
+            );
+            assert!(
+                paced.backs_off() && !paced.ends_session(),
+                "admitting {admits:?}: a retry that lasts waits"
+            );
+            assert_eq!(
+                phase,
+                LinkPhase::Backoff {
+                    until_us: NOW_US + u64::from(RetryPace::FIRST_MS) * 1000,
+                },
+                "admitting {admits:?}: its pace's first wait, from when the node was read"
+            );
+        }
+    }
+
     /// A handshake that ended names the Close this end staged, else the end of its task, else
     /// the deadline it is given up at; ending the link's task is what makes it the second.
     #[test]
