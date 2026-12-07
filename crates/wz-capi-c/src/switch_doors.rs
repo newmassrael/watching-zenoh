@@ -1383,7 +1383,7 @@ mod tests {
 /// statement, so a call that states one is not carried, whatever the build's policy says. The
 /// doors cannot reach these arms in a build whose policy is off (they refuse first), so the test
 /// hands the bodies a statement the policy has already admitted.
-#[cfg(all(test, feature = "router-node"))]
+#[cfg(all(test, wz_tokio_node))]
 mod node_tests {
     use super::*;
     use std::ffi::CString;

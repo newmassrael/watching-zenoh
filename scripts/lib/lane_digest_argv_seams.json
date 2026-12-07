@@ -1,0 +1,163 @@
+{
+ "about": "Scripts that parse a list a parameter hands them, each read by lane_digest.py (selftest) and by its port tools/wz-verify/wz-plan/src/pyrefs.rs (test pyrefs_argv_seams_read_as_the_python_reader_does): each case edits the base text (each old text found once), and the reader must give the case's options (whether its modes are read) and the paths a run given the case's options reads.",
+ "base": "import argparse\n\n\ndef parse(argv=None):\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--read\", action=\"store_true\")\n    ap.add_argument(\"--audit\", action=\"store_true\")\n    args = ap.parse_args(argv)\n    return args\n\n\ndef checked(words):\n    return parse(list(words))\n\n\ndef main(argv=None):\n    args = parse(argv)\n    if args.read:\n        print(\"docs/read.md\")\n    elif args.audit:\n        checked([\"x\"])\n        print(\"docs/audit.md\")\n    else:\n        print(\"docs/neither.md\")\n    return 0\n\n\nif __name__ == \"__main__\":\n    raise SystemExit(main())\n",
+ "cases": [
+  {
+   "case": "a run given an option a seam hands on reaches that option's branch alone",
+   "edit": [],
+   "given": [
+    "read"
+   ],
+   "options": true,
+   "reads": [
+    "docs/read.md"
+   ]
+  },
+  {
+   "case": "a run given no option reaches the branch no option takes",
+   "edit": [],
+   "given": [],
+   "options": true,
+   "reads": [
+    "docs/neither.md"
+   ]
+  },
+  {
+   "case": "a run that reaches a call handing a parse a list made elsewhere reaches every branch",
+   "edit": [],
+   "given": [
+    "audit"
+   ],
+   "options": true,
+   "reads": [
+    "docs/audit.md",
+    "docs/neither.md",
+    "docs/read.md"
+   ]
+  },
+  {
+   "case": "a call that passes None hands on the command line",
+   "edit": [
+    [
+     "        checked([\"x\"])\n",
+     "        parse(None)\n"
+    ]
+   ],
+   "given": [
+    "audit"
+   ],
+   "options": true,
+   "reads": [
+    "docs/audit.md"
+   ]
+  },
+  {
+   "case": "a caller whose own parameter defaults to another value hands a list wherever it runs",
+   "edit": [
+    [
+     "def main(argv=None):",
+     "def main(argv=()):"
+    ]
+   ],
+   "given": [
+    "read"
+   ],
+   "options": true,
+   "reads": [
+    "docs/audit.md",
+    "docs/neither.md",
+    "docs/read.md"
+   ]
+  },
+  {
+   "case": "a parse given a parameter that defaults to another value is not read",
+   "edit": [
+    [
+     "def parse(argv=None):",
+     "def parse(argv=()):"
+    ]
+   ],
+   "given": [
+    "read"
+   ],
+   "options": false,
+   "reads": [
+    "docs/audit.md",
+    "docs/neither.md",
+    "docs/read.md"
+   ]
+  },
+  {
+   "case": "a parse given a parameter its function binds is not read",
+   "edit": [
+    [
+     "    ap = argparse.ArgumentParser()\n",
+     "    argv = argv or []\n    ap = argparse.ArgumentParser()\n"
+    ]
+   ],
+   "given": [
+    "read"
+   ],
+   "options": false,
+   "reads": [
+    "docs/audit.md",
+    "docs/neither.md",
+    "docs/read.md"
+   ]
+  },
+  {
+   "case": "a parse given a list its function builds is not read",
+   "edit": [
+    [
+     "ap.parse_args(argv)",
+     "ap.parse_args([\"--read\"])"
+    ]
+   ],
+   "given": [
+    "read"
+   ],
+   "options": false,
+   "reads": [
+    "docs/audit.md",
+    "docs/neither.md",
+    "docs/read.md"
+   ]
+  },
+  {
+   "case": "a seam function named as a value is not read",
+   "edit": [
+    [
+     "if __name__ == \"__main__\":",
+     "HOOK = parse\n\n\nif __name__ == \"__main__\":"
+    ]
+   ],
+   "given": [
+    "read"
+   ],
+   "options": false,
+   "reads": [
+    "docs/audit.md",
+    "docs/neither.md",
+    "docs/read.md"
+   ]
+  },
+  {
+   "case": "a seam function's name bound by an import too is not read",
+   "edit": [
+    [
+     "import argparse\n",
+     "import argparse\nfrom shlex import split as parse\n"
+    ]
+   ],
+   "given": [
+    "read"
+   ],
+   "options": false,
+   "reads": [
+    "docs/audit.md",
+    "docs/neither.md",
+    "docs/read.md"
+   ]
+  }
+ ]
+}

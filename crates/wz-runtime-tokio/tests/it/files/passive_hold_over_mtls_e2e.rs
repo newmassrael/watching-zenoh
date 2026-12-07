@@ -46,7 +46,7 @@ use wz_runtime_tokio::link_pipeline::bind_tcp;
 use wz_runtime_tokio::link_socket::LinkSocket;
 use wz_runtime_tokio::peer_board::{BoardRow, PeerBoard};
 use wz_runtime_tokio::retry_period::RetryPolicy;
-use wz_runtime_tokio::router_forward::{RouterForwarder, RouterSessionDirectory, TokioFace};
+use wz_runtime_tokio::router_forward::{RouterSessionDirectory, TokioFace, TokioRouter};
 use wz_runtime_tokio::routing_policy::Zid;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_lifecycle_open::LinkstateOpener;
@@ -325,7 +325,7 @@ where
     let (shut_tx, shut_rx) = watch::channel(false);
 
     // The waiting node, and the lifecycle queries it hosts, made of what a node makes them of.
-    let a_router = RouterForwarder::new(Zid::from_slice(&a_zid));
+    let a_router = TokioRouter::new(Zid::from_slice(&a_zid));
     let board = PeerBoard::new();
     let (a_tx, a_rx) = tokio::sync::mpsc::unbounded_channel();
     let queries = LifecycleQueries::new(

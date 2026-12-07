@@ -292,7 +292,7 @@ comes from the brk heap, where a reused chunk is zeroed by `calloc` and so writt
   threshold, `calloc` served each later open from the chunk the last close freed and zeroed all of
   it with `memset`, which raised the open and close from 0.82 of pico's instructions to 1.37 and
   wrote every page of the arena. The lane rss-zero (`7a6292658`) maps the arena's block itself
-  (`wz_host_sync::pages::reserve` over `mmap` and `VirtualAlloc`, `wz_capi_pico::os::HostPages`),
+  (`wz_host_sync::pages::reserve` over `mmap` and `VirtualAlloc`, `wz_capi_coop::arena::HostPages`),
   tells the arena its memory is zero (`ArenaMemory::reserves_zeroed`, `Arena::over_zeroed`), so
   an empty row is written by no one, and keeps the allocator's block only where the build has no page mapping (an image keeps its
   heap, and its static region is `.bss`, already zero).

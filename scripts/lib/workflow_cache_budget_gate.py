@@ -524,7 +524,10 @@ def check_prune(doc: dict | None) -> list[str]:
 
 
 EVICT_JOB = "evict-superseded"
-EVICTING_WORKFLOWS = ("ci.yml", "platform.yml")
+EVICTING_WORKFLOWS = ("ci.yml", "nightly.yml", "platform.yml")
+#: The events whose run on the default branch the eviction job may take: a push, or a workflow's
+#: schedule (nightly.yml and platform.yml run on a schedule alone). Neither reaches a pull request.
+MAIN_EVENTS = ("push", "schedule")
 SPEC_OUTPUT = "${{ steps.cache-series.outputs.spec }}"
 
 
@@ -533,7 +536,7 @@ def check_evict(docs: dict[str, dict], rows: list[dict]) -> list[str]:
 
     It is the one job of its workflow holding `actions: write`, so what makes that
     safe is held here rather than in a comment: it waits for exactly the jobs that
-    save, runs only for a push to the default branch, checks out and runs nothing
+    save, runs only for a push or a scheduled run on the default branch, checks out and runs nothing
     of the repository (no `uses`, one inline script), and that script is the same
     in every workflow that carries the job. Each saver names its series through
     `cache_prune.py --saver-spec`, the pruner's own definition.
@@ -568,10 +571,11 @@ def check_evict(docs: dict[str, dict], rows: list[dict]) -> list[str]:
                 f"found {job.get('permissions')!r}"
             )
         cond = str(job.get("if") or "")
-        if "github.event_name == 'push'" not in cond or MAIN_ONLY not in cond:
+        if not any(f"github.event_name == '{e}'" in cond for e in MAIN_EVENTS) or MAIN_ONLY not in cond:
             fails.append(
-                f"{path} [{EVICT_JOB}]: `if` must require `github.event_name == 'push'` and "
-                f"`{MAIN_ONLY}`; a pull request, a fork's included, must never get this token"
+                f"{path} [{EVICT_JOB}]: `if` must require `github.event_name == 'push'` or "
+                f"`== 'schedule'`, and `{MAIN_ONLY}`; a pull request, a fork's included, must "
+                "never get this token"
             )
         steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
         if len(steps) != 1 or "uses" in steps[0] or not steps[0].get("run"):
@@ -893,7 +897,7 @@ def selftest() -> int:
         bad += 1
     else:
         print("  ok   an empty population is seen as zero (main() FAILs on it)")
-    # Rule 8 over two workflows that each carry the eviction job.
+    # Rule 8 over the workflows that each carry the eviction job.
     def evict_docs() -> dict[str, dict]:
         def saver(base: str) -> dict:
             return {
@@ -921,6 +925,7 @@ def selftest() -> int:
 
         return {
             ".github/workflows/ci.yml": {"jobs": {"j": saver("ci.yml"), EVICT_JOB: evict(["j"])}},
+            ".github/workflows/nightly.yml": {"jobs": {"n": saver("nightly.yml"), EVICT_JOB: evict(["n"])}},
             ".github/workflows/platform.yml": {
                 "jobs": {"leg": saver("platform.yml"), EVICT_JOB: evict(["leg"])}
             },
@@ -948,6 +953,20 @@ def selftest() -> int:
             "must never get this token",
         ),
         (
+            "an eviction job that takes its workflow's scheduled run on the default branch",
+            lambda d: d[".github/workflows/platform.yml"]["jobs"][EVICT_JOB].update(
+                **{"if": "always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'"}
+            ),
+            None,
+        ),
+        (
+            "an eviction job that takes a manual dispatch",
+            lambda d: d[".github/workflows/platform.yml"]["jobs"][EVICT_JOB].update(
+                **{"if": "always() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"}
+            ),
+            "must never get this token",
+        ),
+        (
             "an eviction job that checks the repository out",
             lambda d: d[".github/workflows/ci.yml"]["jobs"][EVICT_JOB]["steps"].insert(
                 0, {"uses": "actions/checkout@v4"}
@@ -970,6 +989,11 @@ def selftest() -> int:
             "a workflow with savers and no eviction job",
             lambda d: d[".github/workflows/platform.yml"]["jobs"].pop(EVICT_JOB),
             "no `evict-superseded` job",
+        ),
+        (
+            "an evicting workflow that is not read",
+            lambda d: d.pop(".github/workflows/nightly.yml"),
+            "nightly.yml: not read",
         ),
     ]
     for label, mutate, want in evict_cases:

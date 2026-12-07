@@ -46,8 +46,9 @@ pub struct HostGroups<S> {
     /// The port each group was joined on at its first join: a join again after the link was lost
     /// binds the same one, so a group named on port 0 is addressed by one port for as long as the
     /// session holds it, as the tokio runtime's group face keeps it; and a group on the port of
-    /// another is refused where the sockets tell no groups apart.
-    ports: JoinedPorts,
+    /// another is refused where the sockets tell no groups apart. A place for each group a
+    /// session's plan counts (`arena::GROUP_FACES`), which refuses a group past them before this.
+    ports: JoinedPorts<{ crate::arena::GROUP_FACES }>,
     sockets: PhantomData<fn() -> S>,
 }
 

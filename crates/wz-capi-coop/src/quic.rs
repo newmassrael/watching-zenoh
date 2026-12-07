@@ -18,6 +18,24 @@ use crate::tls::{HostChannel, HostTlsError, RustlsTls};
 pub use wz_link_quic::{QuicConnection, QuicHost, QuicTls};
 pub use wz_runtime_coop::quic_link::QuicLinks;
 
+use wz_runtime_coop::udp_link::DatagramSocket;
+
+/// The links `S` with `quic/` links over the host's datagram sockets `U` beside them, counted as
+/// the engine's sessions count the parts of a link: what every ABI over this engine opens a host's
+/// QUIC connections with ([`with_quic`]).
+pub type WithQuic<S, U> = QuicLinks<S, QuicHost<U>, crate::LinkCount>;
+
+/// `links`, and `quic/` links over the datagram sockets `U` binds in `net` beside them, dialled
+/// and listened on under `tls` ([`quic_tls`]). Each is placed by `links` as its own stream link,
+/// so `links` hold their sockets in a place that holds a [`QuicConnection`] of `U` too.
+pub fn with_quic<S, U: DatagramSocket + 'static>(
+    links: S,
+    net: U::Net,
+    tls: QuicTls,
+) -> WithQuic<S, U> {
+    QuicLinks::new((), QuicHost::new(net, tls)).counted_by::<crate::LinkCount, S>(links)
+}
+
 /// The TLS of a host's `quic/` links, made from `config` as the `tls/` link's dial and listen
 /// are (`crate::tls::HostTls`): the dial's half from the roots the config names, or the public
 /// authorities where it names none, presenting the `connect_*` pair under mutual TLS; the

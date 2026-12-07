@@ -69,23 +69,8 @@ compile_error!(
 // A library has one engine (docs/c-abi-engine-and-memory.md, E1 and E3).
 #[cfg(all(feature = "engine-tokio", feature = "os-host"))]
 compile_error!(
-    "wz-capi-c: a build has one engine, and this one names both `engine-tokio` and `os-host`: \
-     a capability that only the tokio engine runs turns `engine-tokio` on, and is named below"
+    "wz-capi-c: a build has one engine, and this one names both `engine-tokio` and `os-host`"
 );
-// A capability only the tokio engine runs turns it on, and is named on its own, so the program is
-// told which feature to drop rather than which engine it pulled in. A capability leaves this list
-// in the commit that moves its doors onto the port.
-macro_rules! tokio_only {
-    ($($feature:tt),* $(,)?) => {$(
-        #[cfg(all(feature = $feature, feature = "os-host"))]
-        compile_error!(concat!(
-            "wz-capi-c: `", $feature, "` runs only on the tokio engine, and this build names the \
-             cooperative one (`os-host`): drop it from the cooperative library, or build the \
-             tokio engine's without `os-host`"
-        ));
-    )*};
-}
-tokio_only!("router-node",);
 // The cooperative engine's `serial/` links open the host's ttys, which `wz-runtime-posix` opens on
 // Linux and Android; on another host the build is refused by name rather than by the missing
 // opener of `src/session/coop_engine.rs`.

@@ -231,9 +231,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             });
         }
-        if dials.is_empty() {
-            return;
+        if !dials.is_empty() {
+            self.dial_gossip_named(dials);
         }
+    }
+
+    /// Dial each node `dials` names that no face holds and no dial of the session's gossip is
+    /// under way to, at the first of its locators the session begins a dial to, as a face of its
+    /// own beside the dial role's: what the session's gossip names, and on a node what its
+    /// router's link-state names. Called with the session's lock let go of.
+    pub(super) fn dial_gossip_named(&self, dials: Vec<GossipDial>) {
         let Some(mut live) = self.live() else {
             return;
         };

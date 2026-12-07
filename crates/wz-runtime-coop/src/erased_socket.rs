@@ -119,6 +119,12 @@ pub struct SocketOps {
     completes_into_buffer: bool,
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     input_wait: unsafe fn(&SocketPlace) -> Option<WaitOn>,
+    #[cfg(all(
+        feature = "secure-stream",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    holds_unread: unsafe fn(&SocketPlace) -> bool,
     // A stream's.
     write: unsafe fn(&SocketPlace, &[u8]) -> Result<usize, SocketFault>,
     // A frame written where its priority goes, for a stream that carries each apart; a build with
@@ -157,6 +163,8 @@ pub struct SocketOps {
     #[cfg(feature = "posted-reads")]
     recv_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
     holds_datagram: unsafe fn(&SocketPlace) -> bool,
+    #[cfg(feature = "udp-listen")]
+    holds_port_source: unsafe fn(&SocketPlace) -> bool,
     can_set_receive_timeout: bool,
     /// The longest datagram the socket lends where it queued it, `0` for a socket that does not
     /// lend (`DatagramSocket::LENT_CAPACITY`).
@@ -215,6 +223,12 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             completes_into_buffer: S::COMPLETES_INTO_BUFFER,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             input_wait: stream_input_wait::<S>,
+            #[cfg(all(
+                feature = "secure-stream",
+                feature = "alloc",
+                not(feature = "session-slot")
+            ))]
+            holds_unread: stream_holds_unread::<S>,
             write: stream_write::<S>,
             #[cfg(feature = "quic")]
             write_lane: stream_write_lane::<S>,
@@ -248,6 +262,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(feature = "posted-reads")]
             recv_posted: no_recv,
             holds_datagram: no_answer,
+            #[cfg(feature = "udp-listen")]
+            holds_port_source: no_answer,
             can_set_receive_timeout: false,
             lent_capacity: 0,
             lend_recv: no_lend,
@@ -278,6 +294,12 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             completes_into_buffer: S::COMPLETES_INTO_BUFFER,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             input_wait: datagram_input_wait::<S>,
+            #[cfg(all(
+                feature = "secure-stream",
+                feature = "alloc",
+                not(feature = "session-slot")
+            ))]
+            holds_unread: no_holds_unread,
             write: no_write,
             #[cfg(feature = "quic")]
             write_lane: no_write_lane,
@@ -311,6 +333,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             #[cfg(feature = "posted-reads")]
             recv_posted: datagram_recv_posted::<S>,
             holds_datagram: datagram_holds_datagram::<S>,
+            #[cfg(feature = "udp-listen")]
+            holds_port_source: datagram_holds_port_source::<S>,
             can_set_receive_timeout: S::CAN_SET_RECEIVE_TIMEOUT,
             lent_capacity: match S::LENT_CAPACITY {
                 Some(len) => len,
@@ -344,6 +368,12 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         completes_into_buffer: false,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         input_wait: line_input_wait::<S>,
+        #[cfg(all(
+            feature = "secure-stream",
+            feature = "alloc",
+            not(feature = "session-slot")
+        ))]
+        holds_unread: no_holds_unread,
         write: line_write::<S>,
         #[cfg(feature = "quic")]
         write_lane: line_write_lane::<S>,
@@ -379,6 +409,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         #[cfg(feature = "posted-reads")]
         recv_posted: no_recv,
         holds_datagram: no_answer,
+        #[cfg(feature = "udp-listen")]
+        holds_port_source: no_answer,
         can_set_receive_timeout: false,
         lent_capacity: 0,
         lend_recv: no_lend,
@@ -573,6 +605,17 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
         unsafe { (self.ops.input_wait)(self.place()) }
     }
 
+    /// Whether the socket holds input no wait on it finds (`StreamSocket::holds_unread`).
+    #[cfg(all(
+        feature = "secure-stream",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    pub fn holds_unread(&self) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.holds_unread)(self.place()) }
+    }
+
     /// Write as much of `bytes` as the stream takes (`StreamSocket::write`).
     pub fn write(&self, bytes: &[u8]) -> Result<usize, SocketFault> {
         // SAFETY: as in `Self::wait_readable`.
@@ -760,6 +803,14 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
         unsafe { (self.ops.holds_datagram)(self.place()) }
     }
 
+    /// Whether a read of the link took a new source off a socket it shares with its port, which
+    /// waits for the port (`DatagramSocket::holds_port_source`).
+    #[cfg(feature = "udp-listen")]
+    pub fn holds_port_source(&self) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.holds_port_source)(self.place()) }
+    }
+
     /// Whether the socket lends each datagram where it queued it
     /// (`DatagramSocket::LENT_CAPACITY`).
     pub fn lends_in_place(&self) -> bool {
@@ -830,6 +881,25 @@ unsafe fn stream_posted_read<S: StreamSocket>(place: &SocketPlace) -> PostedRead
 unsafe fn stream_input_wait<S: StreamSocket>(place: &SocketPlace) -> Option<WaitOn> {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.input_wait()
+}
+
+#[cfg(all(
+    feature = "secure-stream",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+unsafe fn stream_holds_unread<S: StreamSocket>(place: &SocketPlace) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.holds_unread()
+}
+
+#[cfg(all(
+    feature = "secure-stream",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+unsafe fn no_holds_unread(_: &SocketPlace) -> bool {
+    false
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -1094,6 +1164,12 @@ unsafe fn datagram_recv_posted<S: DatagramSocket>(
 unsafe fn datagram_holds_datagram<S: DatagramSocket>(place: &SocketPlace) -> bool {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.holds_datagram()
+}
+
+#[cfg(feature = "udp-listen")]
+unsafe fn datagram_holds_port_source<S: DatagramSocket>(place: &SocketPlace) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.holds_port_source()
 }
 
 unsafe fn datagram_lend_recv<S: DatagramSocket>(

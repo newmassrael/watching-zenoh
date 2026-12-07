@@ -1116,7 +1116,9 @@ metric for another states both readings (text O2).
 - A configuration that states no quota gets a small default, written in the preset's contract,
   not the capacity.
 - No heap after the open holds: the quota is reserved once at the open, and a declaration past
-  it is refused with the error code zenoh-pico gives when its allocation fails.
+  it is refused with the error code zenoh-pico gives when its allocation fails. On a host the
+  reservation is fresh pages of the system: its address space and bounds are taken at the open,
+  and only the pages the session writes become resident, as it writes them.
 - The process pools (one per process, `process_limits.rs`) take their quotas from the first
   open's configuration or from a configuration given to the process's initialisation.
 - Smaller rows and nothing reserved twice go on apart from this: they lower each quota's bytes.

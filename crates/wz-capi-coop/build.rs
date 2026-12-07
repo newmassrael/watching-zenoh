@@ -137,7 +137,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_alone)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
-    println!("cargo:rustc-check-cfg=cfg(wz_watches)");
+    println!("cargo:rustc-check-cfg=cfg(wz_owners)");
     println!("cargo:rustc-check-cfg=cfg(wz_pushes_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
@@ -244,11 +244,11 @@ fn main() {
     // steps every face under the session's lock, so its reads wait for the seat as one reader's do.
     if set("CARGO_FEATURE_CONCURRENT_READS") && !one_lock {
         println!("cargo:rustc-cfg=wz_leaders");
-        // A thread of a read team that stepped a quiet face while another read sat in the seat
-        // waits on that face itself (`src/engine/watch.rs`): only a session that takes faces has
-        // faces of its own to watch.
+        // The threads of a read team past its first own faces, each waiting on its own in a
+        // readiness set of its stack's (`src/engine/owners.rs`): only a session that takes faces
+        // has faces of its own to give them.
         if set("CARGO_FEATURE_READ_TEAM") && takes_faces && threads {
-            println!("cargo:rustc-cfg=wz_watches");
+            println!("cargo:rustc-cfg=wz_owners");
         }
         // A read team's threads hand a link's Pushes with nothing of the session held, over the
         // subscribers' rows the tables publish (`src/engine/published.rs`): the team steps faces

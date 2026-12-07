@@ -12,6 +12,14 @@ use crate::text::fnmatch;
 
 pub use wz_corpus::argparse::{Arg, Cli, Exit};
 
+/// Every workflow whose steps wire a lane, the push gate first: `runci_plan.HOSTED_WORKFLOWS` of
+/// the scripts, read by every gate that reads a lane's hosted job.
+pub const HOSTED_WORKFLOWS: [&str; 3] = [
+    ".github/workflows/ci.yml",
+    ".github/workflows/nightly.yml",
+    ".github/workflows/mutation.yml",
+];
+
 /// A static gate: the port of one Python gate script. Each lives in `src/gates/<module>.rs`,
 /// where `<module>` is the Python module's name, and exposes `pub const GATE: &dyn Gate`;
 /// `build.rs` finds it there, so adding a gate edits no list.

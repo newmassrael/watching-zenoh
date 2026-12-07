@@ -182,7 +182,9 @@ impl<'a> SharedCarrier<'a> {
             on_copy();
             let made = self.relay.to_push();
             if let Err(err) = &made {
-                log::debug!("forward: DROP a Push for a client face, its copy failed: {err:?}");
+                wz_session_core::diag_debug!(
+                    "forward: DROP a Push for a client face, its copy failed: {err:?}"
+                );
             }
             LiteralPush::new(made.ok()?)
         });

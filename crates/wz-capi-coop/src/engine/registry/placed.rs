@@ -14,7 +14,7 @@
 //!
 //! The half lies in a `MaybeUninit` field: the region's drop does not drop it. Its handle
 //! ([`RegionField`]) does, so the session state that holds the handles lets each go in the state's
-//! order, before the round the session delivers to, as values it held by value would go.
+//! order, as values it held by value would go.
 
 #[cfg(not(wz_face_spans))]
 use core::mem::size_of;

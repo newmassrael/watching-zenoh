@@ -1732,13 +1732,13 @@ mod stalled_link {
     /// Under the pico profile, a declared publisher's bare put that may be dropped, made while a
     /// declared publisher's blocking bare put waits for room on the full link, is dropped at once
     /// and its caller told, as zenoh-pico's dropping put fails on the transmit lock the blocking
-    /// send holds (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). Each
-    /// goes the plain way its filter's row keeps, planned under the take, and is judged before
-    /// anything is taken by how its caller says it rides. Held in every threaded build: the
-    /// client-only one, one with faces of its own, and the round's (`WZ_COOP_VALUE_LOCKS=off`).
-    /// Turned red by a bare put judged, before the take, as one that may not be dropped, which
-    /// waits for the face's place or the session behind the blocking put's whole wait.
+    /// send holds (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret =
+    /// _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). Each goes the
+    /// plain way its filter's row keeps, planned under the take, and is judged before anything is
+    /// taken by how its caller says it rides. Held in every threaded build: the client-only one,
+    /// one with faces of its own, and the one-lock form (`WZ_COOP_VALUE_LOCKS=off`). Turned red by
+    /// a bare put judged, before the take, as one that may not be dropped, which waits for the
+    /// face's place or the session behind the blocking put's whole wait.
     #[test]
     fn under_the_pico_profile_a_declared_publishers_droppable_put_is_dropped_at_once() {
         each_seed(|seed| {

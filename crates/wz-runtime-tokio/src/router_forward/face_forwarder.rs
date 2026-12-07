@@ -21,11 +21,11 @@ use wz_session_core::wire::{PushOwned, RequestOwned};
 
 use wz_router_core::router_inbound::RouterInbound;
 
-use super::{RouterForwarder, TokioFace};
+use super::{TokioFace, TokioRouter};
 use crate::accept_loop::{FaceForwarder, FaceId};
 use crate::session_glue::SessionLinkActions;
 
-impl FaceForwarder for RouterForwarder {
+impl FaceForwarder for TokioRouter {
     fn register(&self, id: FaceId, actions: &Arc<SessionLinkActions>) {
         RouterInbound::register(self, id, &TokioFace::new(Arc::clone(actions)));
     }
@@ -121,7 +121,7 @@ impl FaceForwarder for RouterForwarder {
 
     #[cfg(feature = "session-extauth")]
     fn session_auth(&self) -> Option<crate::accept_loop::SessionAuth> {
-        RouterForwarder::session_auth(self)
+        TokioRouter::session_auth(self)
     }
 
     #[cfg(feature = "router-multicast-faces")]
@@ -132,7 +132,7 @@ impl FaceForwarder for RouterForwarder {
         push: &PushOwned,
         from: Option<&MulticastPeerId>,
     ) {
-        RouterForwarder::route_mcast_ingress(self, priority, reliable, push, from);
+        TokioRouter::route_mcast_ingress(self, priority, reliable, push, from);
     }
 
     #[cfg(feature = "router-multicast-faces")]
@@ -142,17 +142,17 @@ impl FaceForwarder for RouterForwarder {
         request: &RequestOwned,
         from: Option<&MulticastPeerId>,
     ) {
-        RouterForwarder::route_mcast_ingress_request(self, reliable, request, from);
+        TokioRouter::route_mcast_ingress_request(self, reliable, request, from);
     }
 
     #[cfg(feature = "router-multicast-faces")]
     fn set_mcast_group_members(&self, members: &[Vec<u8>]) {
-        RouterForwarder::set_mcast_group_members(self, members);
+        TokioRouter::set_mcast_group_members(self, members);
     }
 
     #[cfg(feature = "router-multicast-faces")]
     fn set_mcast_group_subs(&self, subs: &[String]) {
-        RouterForwarder::set_mcast_group_subs(self, subs);
+        TokioRouter::set_mcast_group_subs(self, subs);
     }
 
     // A frame's records reach the router through the face's read (`Self::read_unit`); no event

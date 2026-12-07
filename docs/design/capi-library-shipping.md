@@ -365,7 +365,11 @@ takes from the configuration declaration rather than from a list of its own.
   target name from `cargo metadata` and refuses one that is not `NAME`: the name is the target's,
   never a file renamed after the link;
 - `--ext-header NAME`, default `zext.h`: the file name of wz's own header in `include/`. zenoh-pico's
-  headers are the API a program includes and keep their names.
+  headers are the API a program includes and keep their names;
+- `--profile-file PATH` in the place of `--profile ID`: the combination of extensions the library
+  turns on, a profile kept in the shipping repository (`<ID>.conf`), read and refused as a
+  registered profile is. wz's own defaults are zenoh-pico's, so which extensions a shipped library
+  carries is that repository's input, as its name is.
 
 What follows the arguments:
 

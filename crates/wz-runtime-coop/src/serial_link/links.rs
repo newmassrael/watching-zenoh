@@ -118,6 +118,9 @@ struct LineHome<D> {
     kept: Option<D>,
     out: bool,
     keep: bool,
+    /// What the line coming back wakes: the listener's owner, which no wait on the port tells
+    /// that the line is free for the next link ([`LinkListener::wake_on_progress`]).
+    waker: Option<core::task::Waker>,
 }
 
 impl<D> LineHome<D> {
@@ -128,6 +131,7 @@ impl<D> LineHome<D> {
             kept: None,
             out: false,
             keep,
+            waker: None,
         }
     }
 
@@ -234,9 +238,15 @@ impl<D, M: CountKind> Drop for LineLease<D, M> {
         // SAFETY: `drop` runs once, and nothing reads the line after it is taken here.
         let line = unsafe { ManuallyDrop::take(&mut self.line) };
         if let Some(home) = self.home.take() {
-            // A line the home does not keep is closed here, out of the home's hold.
-            let closed = M::with_local::<LineHome<D>, Option<D>>(&home, |home| home.back(line));
+            // A line the home does not keep is closed here, out of the home's hold, and the
+            // listener's owner is woken out of it too, once the line is free for the next link.
+            let (closed, waker) = M::with_local::<LineHome<D>, _>(&home, |home| {
+                (home.back(line), home.waker.clone())
+            });
             drop(closed);
+            if let Some(waker) = waker {
+                waker.wake();
+            }
         }
     }
 }
@@ -654,6 +664,34 @@ where
             .as_ref()
             .and_then(|one| one.line.input_wait())
     }
+
+    // A line waited on for the peer's `INIT` is read once a wait finds its input; one a link
+    // holds is the link's, and the listener is asked again only once the line comes back, which
+    // wakes its owner. An answer the line has taken in part, and a line not taken yet, are
+    // stepped at every step.
+    fn asked_when_ready(&self) -> bool {
+        match self.waiting.try_borrow() {
+            Ok(waiting) => match waiting.as_ref() {
+                Some(one) => one.answer.is_none(),
+                None => <N::Shared as CountKind>::with_local::<LineHome<O::Device>, _>(
+                    &self.home,
+                    |home| home.out,
+                ),
+            },
+            Err(_) => false,
+        }
+    }
+
+    // An accept begins the answer to the `INIT` it read, and hands a link the line.
+    fn accept_may_start_work(&self) -> bool {
+        true
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        <N::Shared as CountKind>::with_local::<LineHome<O::Device>, _>(&self.home, |home| {
+            home.waker = Some(waker.clone());
+        });
+    }
 }
 
 /// The links of the stack `S` and serial links beside them, over the lines `O` opens: a
@@ -853,6 +891,11 @@ where
 
     fn lend_groups(&mut self, groups: N::Groups) {
         self.links.lend_groups(groups);
+    }
+
+    #[cfg(feature = "quic")]
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        self.links.wake_on_progress(waker);
     }
 
     fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
@@ -1241,7 +1284,7 @@ mod tests {
 
     /// The batch a receive lends lies where it was lent, unwritten, until the link is next asked
     /// to receive: a service in between, with the peer's next frame waiting on the line, leaves it
-    /// as it was. What a session's round relies on to read a sample where it lies. Turned red by a
+    /// as it was. What a session's read relies on to read a sample where it lies. Turned red by a
     /// link that answers the provided `false`, or by a service that reads the line into the
     /// destuffing buffer.
     #[test]
@@ -1341,6 +1384,52 @@ mod tests {
             2,
             "the line opened again for the next link"
         );
+    }
+
+    /// A waker that counts its wakes.
+    struct Wakes(core::sync::atomic::AtomicU32);
+
+    impl alloc::task::Wake for Wakes {
+        fn wake(self: alloc::sync::Arc<Self>) {
+            self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// A listener waits on the line it opened at the listen for the peer's `INIT`, asked once a
+    /// wait finds the line's input; while a link holds the line it gives no wait and is asked once
+    /// the line comes back, which wakes its owner, and at every step from then until it waits on
+    /// the line again. Turned red by a line given back that wakes no one (`LineLease`'s drop), a
+    /// listener asked at every step while it waits on its line, or one asked at every step while a
+    /// link holds the line (`SerialListener::asked_when_ready`).
+    #[test]
+    fn a_listener_whose_line_a_link_holds_is_woken_as_it_comes_back() {
+        use core::sync::atomic::Ordering::Relaxed;
+        let open = TestOpen::new();
+        let listener = links(&open)
+            .open_listener(serial(50_000, true))
+            .expect("a listener");
+        let wakes = alloc::sync::Arc::new(Wakes(core::sync::atomic::AtomicU32::new(0)));
+        listener.wake_on_progress(&core::task::Waker::from(wakes.clone()));
+        assert!(
+            listener.asked_when_ready(),
+            "the line opened at the listen is waited on for the INIT"
+        );
+        assert!(listener.accept().expect("an open line").is_none());
+        assert!(listener.asked_when_ready(), "and still, with no INIT on it");
+        open.peer_sends(SERIAL_FLAG_INIT, &[]);
+        let link = listener
+            .accept()
+            .expect("an open line")
+            .expect("the INIT answered");
+        assert!(listener.asked_when_ready(), "the line is the link's");
+        assert!(
+            listener.input_wait().is_none(),
+            "and gives the listener no wait"
+        );
+        assert_eq!(wakes.0.load(Relaxed), 0);
+        drop(link);
+        assert_eq!(wakes.0.load(Relaxed), 1, "the line came back");
+        assert!(!listener.asked_when_ready(), "asked for the next link");
     }
 
     /// A peer that dials as soon as the listen returns has its `INIT` answered: the line was open

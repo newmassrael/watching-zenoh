@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `c1cn-part-binding`: Layer C1cn is split into a census half and a builds half in
-//! `.github/workflows/ci.yml`, and both halves run, the builds in exactly one job.
+//! `c1cn-part-binding`: Layer C1cn is split into a census half and a builds half in one hosted
+//! workflow, and both halves run, the builds in exactly one job.
 //!
 //! The port of `scripts/lib/c1cn_part_binding.py`, whose docstring states the three checks.
 //!
@@ -18,11 +18,9 @@
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Report, HOSTED_WORKFLOWS};
 use crate::text::{py_str, py_tuple};
 
-/// The workflow that runs the layer, from the root.
-pub const CI_YML: &str = ".github/workflows/ci.yml";
 pub const LAYER: &str = "--layer C1cn";
 pub const PARTS: [&str; 2] = ["census", "builds"];
 
@@ -74,6 +72,30 @@ fn layer_jobs(workflow: &Y) -> Vec<(&Y, &[(Y, Y)])> {
         .collect()
 }
 
+/// The one workflow (by path) whose jobs run the layer, and the findings when more than one does;
+/// none with no finding when no workflow runs it.
+pub fn workflow_of_layer<'w>(
+    workflows: &'w [(&'w str, Y)],
+) -> (Option<&'w (&'w str, Y)>, Vec<String>) {
+    let running: Vec<&(&str, Y)> = workflows
+        .iter()
+        .filter(|(_, doc)| !layer_jobs(doc).is_empty())
+        .collect();
+    if running.len() > 1 {
+        let paths: Vec<String> = running.iter().map(|(path, _)| path.to_string()).collect();
+        return (
+            None,
+            vec![format!(
+                "Layer C1cn runs in jobs of {} workflows {}; a join needs only jobs of its own \
+                 workflow, so every half must be in one",
+                running.len(),
+                crate::text::py_str_list(&paths)
+            )],
+        );
+    }
+    (running.first().copied(), Vec::new())
+}
+
 /// The findings over one workflow (empty when it holds).
 pub fn findings(workflow: &Y) -> Vec<String> {
     let mut out = Vec::new();
@@ -116,22 +138,40 @@ pub fn findings(workflow: &Y) -> Vec<String> {
 
 /// The check over a corpus.
 fn run(corpus: &Corpus, cx_root: &std::path::Path) -> Report {
-    let text = match corpus.text(CI_YML) {
-        Ok(Some(text)) => text,
-        Ok(None) => {
-            let shown = cx_root.join(CI_YML).display().to_string();
-            return Report::refused(format!(
-                "FileNotFoundError: [Errno 2] No such file or directory: {}",
-                py_str(&shown)
-            ));
+    let mut workflows: Vec<(&str, Y)> = Vec::new();
+    for path in HOSTED_WORKFLOWS {
+        let text = match corpus.text(path) {
+            Ok(Some(text)) => text,
+            Ok(None) => {
+                let shown = cx_root.join(path).display().to_string();
+                return Report::refused(format!(
+                    "FileNotFoundError: [Errno 2] No such file or directory: {}",
+                    py_str(&shown)
+                ));
+            }
+            Err(e) => return Report::refused(format!("c1cn-part-binding: FAIL -- {e}")),
+        };
+        match yaml::safe_load(text) {
+            Ok(doc) => workflows.push((
+                path,
+                if doc.truthy() {
+                    doc
+                } else {
+                    Y::Map(Vec::new())
+                },
+            )),
+            Err(e) => return Report::refused(format!("yaml.YAMLError: {e}")),
         }
-        Err(e) => return Report::refused(format!("c1cn-part-binding: FAIL -- {e}")),
+    }
+    let (chosen, mut problems) = workflow_of_layer(&workflows);
+    let empty = Y::Map(vec![(s("jobs"), Y::Map(Vec::new()))]);
+    let (path, workflow) = match chosen {
+        Some((path, doc)) => (*path, doc),
+        None => ("", &empty),
     };
-    let workflow = match yaml::safe_load(text) {
-        Ok(workflow) => workflow,
-        Err(e) => return Report::refused(format!("yaml.YAMLError: {e}")),
-    };
-    let problems = findings(&workflow);
+    if problems.is_empty() {
+        problems = findings(workflow);
+    }
     let mut report = Report::default();
     if !problems.is_empty() {
         for problem in problems {
@@ -140,13 +180,13 @@ fn run(corpus: &Corpus, cx_root: &std::path::Path) -> Report {
         report.code = 1;
         return report;
     }
-    let census: Vec<Y> = layer_jobs(&workflow)
+    let census: Vec<Y> = layer_jobs(workflow)
         .into_iter()
         .filter(|(_, env)| lookup(env, "WZ_C1CN_PART") == Some(&Y::Str("census".to_string())))
         .map(|(name, _)| name.clone())
         .collect();
     report.out(format!(
-        "c1cn-part-binding: OK -- census in {}, builds in one job",
+        "c1cn-part-binding: OK -- census in {}, builds in one job, all of {path}",
         Y::List(census).py_str()
     ));
     report
@@ -247,6 +287,30 @@ fn selftest_failure() -> Option<String> {
     if !findings(&other).is_empty() {
         return Some("AssertionError".to_string());
     }
+    let idle = workflow(vec![(
+        "c",
+        map(vec![(
+            "steps",
+            Y::List(vec![map(vec![("run", s("true"))])]),
+        )]),
+    )]);
+    let runs = workflow(vec![("a", job(Some("census"), SHARD))]);
+    let builds = workflow(vec![("b", job(Some("builds"), &[]))]);
+    let pair = [("p.yml", idle.clone()), ("n.yml", good)];
+    let (chosen, found) = workflow_of_layer(&pair);
+    if chosen.map(|(path, _)| *path) != Some("n.yml") || !found.is_empty() {
+        return Some("AssertionError".to_string());
+    }
+    let alone = [("p.yml", idle)];
+    let (chosen, found) = workflow_of_layer(&alone);
+    if chosen.is_some() || !found.is_empty() {
+        return Some("AssertionError".to_string());
+    }
+    let split = [("p.yml", runs), ("n.yml", builds)];
+    let (chosen, found) = workflow_of_layer(&split);
+    if chosen.is_some() || !found.iter().any(|f| f.contains("2 workflows")) {
+        return Some(format!("AssertionError: {found:?}"));
+    }
     None
 }
 
@@ -295,7 +359,7 @@ impl Gate for C1cnPartBinding {
 
 #[cfg(test)]
 mod tests {
-    use super::{findings, job, map, run, s, selftest_failure, workflow, CI_YML, Y};
+    use super::{findings, job, map, run, s, selftest_failure, workflow, Y};
     use std::path::Path;
     use wz_corpus::Corpus;
 
@@ -343,16 +407,21 @@ mod tests {
     #[test]
     fn c1cn_part_binding_reads_the_workflow() {
         let ci = "jobs:\n  census-0:\n    env:\n      WZ_C1CN_PART: census\n      WZ_CENSUS_SHARD: 0\n      WZ_CENSUS_SHARDS: 2\n    steps:\n      - run: bash scripts/run-ci.sh --layer C1cn\n  builds:\n    env: {WZ_C1CN_PART: builds}\n    steps:\n      - uses: x\n      - run: bash scripts/run-ci.sh --layer C1cn\n  other:\n    steps:\n      - run: true\n";
-        let report = run(&Corpus::in_memory(vec![(CI_YML, ci)]), Path::new("/r"));
+        let hosted = |nightly: &'static str| {
+            Corpus::in_memory(vec![
+                (".github/workflows/ci.yml", "jobs: {}\n"),
+                (".github/workflows/nightly.yml", nightly),
+                (".github/workflows/mutation.yml", "jobs: {}\n"),
+            ])
+        };
+        let report = run(&hosted(ci), Path::new("/r"));
         assert_eq!(report.code, 0, "{}", report.stderr);
         assert_eq!(
             report.stdout,
-            "c1cn-part-binding: OK -- census in ['census-0'], builds in one job\n"
+            "c1cn-part-binding: OK -- census in ['census-0'], builds in one job, all of \
+             .github/workflows/nightly.yml\n"
         );
-        let report = run(
-            &Corpus::in_memory(vec![(CI_YML, "jobs: {}\n")]),
-            Path::new("/r"),
-        );
+        let report = run(&hosted("jobs: {}\n"), Path::new("/r"));
         assert_eq!(report.code, 1);
         assert_eq!(
             report.stderr,

@@ -69,6 +69,36 @@ pub fn push_paths(text: &str) -> Vec<String> {
     out
 }
 
+/// `scheduled`: whether the workflow's `on:` block holds a `schedule:` with a `cron` entry, read
+/// as text as [`push_paths`] reads its block.
+pub fn scheduled(text: &str) -> bool {
+    let (mut in_on, mut in_schedule) = (false, false);
+    for line in py::splitlines(text) {
+        let stripped = py::strip(line);
+        if stripped.is_empty() || stripped.starts_with('#') {
+            continue;
+        }
+        if ON_LINE.match_(line).is_some() {
+            in_on = true;
+            continue;
+        }
+        if !line.starts_with(char::is_whitespace) {
+            in_on = false;
+        }
+        if !in_on {
+            continue;
+        }
+        if stripped == "schedule:" {
+            in_schedule = true;
+        } else if in_schedule && stripped.starts_with("- cron:") {
+            return true;
+        } else if !stripped.starts_with('-') {
+            in_schedule = false;
+        }
+    }
+    false
+}
+
 /// `covers`: whether some entry makes a change under `directory` trigger the lane.
 pub fn covers(entries: &[String], directory: &str) -> bool {
     entries.iter().any(|entry| {
@@ -254,6 +284,13 @@ fn check_into(cx: &Context, report: &mut Report) -> Result<u8, String> {
         Err(e) => return Err(e.to_string()),
     };
     let entries = push_paths(text);
+    if entries.is_empty() && scheduled(text) {
+        report.out(format!(
+            "platform-trigger-paths: ok -- {WORKFLOW} has no push path list and runs on a \
+             schedule, each run over the whole tree: no path list is owed"
+        ));
+        return Ok(0);
+    }
     let lane = lane_crate_dirs(&entries);
     if lane.is_empty() {
         report.err(format!(
@@ -311,7 +348,19 @@ fn check(cx: &Context) -> Report {
     report
 }
 
-pub const WORKFLOW_SAMPLE: &str = concat!(
+pub const SCHEDULED_SAMPLE: &str = concat!(
+    "name: Platform\n",
+    "on:\n",
+    "  # a night's run\n",
+    "  schedule:\n",
+    "    - cron: \"43 2 * * *\"\n",
+    "  workflow_dispatch:\n",
+    "jobs:\n",
+    "  leg:\n",
+    "    runs-on: ubuntu-22.04\n",
+);
+
+const WORKFLOW_SAMPLE: &str = concat!(
     "name: Platform\n",
     "on:\n",
     "  push:\n",
@@ -430,7 +479,27 @@ fn checks() -> Vec<(&'static str, bool, String, String)> {
             bad.iter().any(|b| b.contains("`other`")),
             true,
         ),
+        (
+            "a workflow a push starts is not read as scheduled",
+            scheduled(WORKFLOW_SAMPLE),
+            false,
+        ),
     ];
+    let scheduled_only = push_paths(SCHEDULED_SAMPLE).is_empty() && scheduled(SCHEDULED_SAMPLE);
+    out.push((
+        "a workflow that runs on a schedule alone has no path list and is read as scheduled",
+        scheduled_only,
+        if scheduled_only {
+            "[[], True]".to_string()
+        } else {
+            format!(
+                "[{}, {}]",
+                py_str_list(&push_paths(SCHEDULED_SAMPLE)),
+                py_bool(scheduled(SCHEDULED_SAMPLE))
+            )
+        },
+        "[[], True]".to_string(),
+    ));
     for (name, got, want) in flags {
         out.push((
             name,
@@ -440,7 +509,7 @@ fn checks() -> Vec<(&'static str, bool, String, String)> {
         ));
     }
     // The script's order of its checks.
-    const ORDER: [&str; 12] = [
+    const ORDER: [&str; 14] = [
         "the path list is cut at the end of its block",
         "workflow_dispatch descriptions are not paths",
         "lane crates are the crates/<dir>/** entries",
@@ -453,6 +522,8 @@ fn checks() -> Vec<(&'static str, bool, String, String)> {
         "a covered crate is not a finding",
         "an uncovered vendor path is a finding",
         "a workflow with no path list reads as empty, which the check refuses",
+        "a workflow that runs on a schedule alone has no path list and is read as scheduled",
+        "a workflow a push starts is not read as scheduled",
     ];
     out.sort_by_key(|(name, ..)| ORDER.iter().position(|o| o == name));
     out
@@ -535,7 +606,7 @@ mod tests {
         let report = selftest();
         assert_eq!(report.code, 0, "{}", report.stdout);
         let lines: Vec<&str> = report.stdout.lines().collect();
-        assert_eq!(lines.len(), 13);
+        assert_eq!(lines.len(), 15);
         assert_eq!(
             lines[0],
             "  selftest -- the path list is cut at the end of its block: ok"
@@ -544,7 +615,26 @@ mod tests {
             lines[11],
             "  selftest -- a workflow with no path list reads as empty, which the check refuses: ok"
         );
-        assert_eq!(lines[12], "platform-trigger-paths selftest: OK");
+        assert_eq!(
+            lines[12],
+            "  selftest -- a workflow that runs on a schedule alone has no path list and is read as \
+             scheduled: ok"
+        );
+        assert_eq!(lines[14], "platform-trigger-paths selftest: OK");
+    }
+
+    #[test]
+    fn platform_trigger_paths_reads_a_schedule_of_the_on_block_alone() {
+        // Red if a `schedule:` key outside `on:` (a job's input, say) is read as the trigger, or a
+        // schedule with no cron entry is read as one.
+        assert!(scheduled(SCHEDULED_SAMPLE));
+        assert!(!scheduled(
+            "on:\n  workflow_dispatch:\njobs:\n  j:\n    schedule:\n      - cron: \"1 1 * * *\"\n"
+        ));
+        assert!(!scheduled(
+            "on:\n  schedule:\n  push:\n    branches: [main]\n"
+        ));
+        assert!(!scheduled(WORKFLOW_SAMPLE));
     }
 
     #[test]

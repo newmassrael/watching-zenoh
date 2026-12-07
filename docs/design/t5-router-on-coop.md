@@ -123,7 +123,7 @@ named; the routing layers (C1w, C1x, C1y, C1ax), E18 and Z8 run as lanes on the 
 | **R5** | `FaceRouter` with its submodules and admin rows into `wz-router-core` (the move T1 (b) names), the tokio crate keeping `RouterForwarder = FaceRouter<TokioFace, ..>` and its adapter; the hosted handlers' self-echo queue moved off its thread-local (`HOSTED_ECHO`, whose fixed type is why `Hosted` keeps the tokio mutex and not the router's lock family) so that `Hosted` takes the family. Its first part (R5a) is landed: the queue keeps each refused sample as the redelivery it is owed, the owed deliveries of a route are held as `Any` as the owed sends are, and `Hosted` and the local namespace take the router's family. Its second part (R5b, first module) gives `RouterEngine` the runtime the node's link registry is kept on, the reassembly bound and the interceptors' clock, so the forwarder names none of the tokio crate's `link_registry`, `reassembly` or `interceptor_now`; the shared-memory relay is the router core's (`shm_relay`, under its `transport-shm`), over the router's locks, with the engine naming the reader it holds chunks through and handing the relay to a face as shared among threads (`RouterEngine::relay_holds`); a multicast group is held as the engine's `GroupTx` and pushed through `RouterEngine::group_push`, under the router core's `router-multicast-faces`; the CURRENT interest replies and the reading of a peer's role and name are the router core's (`linkstate_routes`). Its third part (R5c) is landed: the router and its unit tests are `wz-router-core`'s `router_forward`, over a test engine of their own (`test_engine.rs`, `test_session.rs`); the tokio crate keeps, in `router_forward/`, the adapter (`mod.rs`, `face_forwarder.rs`, `router_engine.rs`), `engine_face.rs` and the two test modules over its own write queue and links | size 0 on every case; the moved unit tests by name in `wz-router-core`; no source file under `wz-runtime-tokio/src/router_forward` but the adapter and `engine_face.rs` |
 | **R6** | the cooperative `DirectFace` implements `FaceIo` behind a `router` feature of `wz-capi-coop`, writing each leg under the face's own send lock. Decided with it: the engine the router runs on is the router core's host family (`host_router`, under its `std`: the host's locks, wake and dial queue), which the router's own tests run on too, and the cooperative engine names only its side of it (its runtime, a send run where it is asked, its reassembly bound); no lock family is written twice. A face is a handle on its row, `CoopFace`, which the engine alone makes, for the router it owns: the engine declares the router before its rows, so the drop order, not a caller's promise, keeps every handle from outliving its row. The items of the face and of its engine under a feature of the router core are written under the core's own statement of that feature (its `links` metadata, read by `wz-capi-coop`'s build script), since Cargo unifies the core's features: the face lends what each reads, the counters an interceptor's drop is charged to are lent to the charge (`FaceIo::with_transport_stats`), the face is its own close target, a group has no handle value until T4 joins it, and without this crate's `transport-shm` the relay holds no segment | the existing cases 0 (the feature is off in each); a new test in `wz-capi-coop` that installs `FaceRouter` over two cooperative faces and forwards a put from one to the other, run by name |
 | **R7** | the cooperative read hands a router face's records to the inbound seam under the session's lock, and writes the legs from the plan after letting it go (section 2.4's lock order). It also carries what R6 left: the router's reads that wait for a face's place while they hold the tables (`RouterMessagesView::reading`, the close directory's `with_links`) take their place in that order; the count of a face whose link went before the router let go of it is read as none when it is retired (`message_reading`); and the relay's reader is the process's (`RouterEngine::shm_resolver` takes no router), so a session over a storage of the program's own is relayed through the process's until the router is handed the session's reader (T4) | a new size case `capic-router-node-coop` at its reading; a test that a slow face's legs never wait behind another face's I/O. The program's own session as a face of the router (its local entities in the router's tables) and `router_node::engine::port_tests` carried to the cooperative node moved to R8, as the core of the node's composition: R7's router routes between the session's remote faces |
-| **R8** | the cooperative router node in the C ABI (the case of R7 as a library), with the program's own session as the router's local face, and the A5 reading of the router cells (`docs/router-fanout-cost.md`, the fan-in lane) on both engines | `router_node::engine::port_tests` carried to the cooperative node and run by name; the reading recorded in `deploy/engine_swap_perf.json`; the swap of `capic-router-node` waits for every router cell to hold (decision 5), otherwise for T8 |
+| **R8** | the cooperative router node in the C ABI (the case of R7 as a library), with the program's own session as the router's local face, and the A5 reading of the router cells (`docs/router-fanout-cost.md`, the fan-in lane) on both engines | `router_node::engine::port_tests` carried to the cooperative node and run by name; the reading recorded in `deploy/engine_swap_perf.json`; the swap of `capic-router-node` waits for every router cell to be won (decision 5), otherwise for T8 |
 
 R1 can start now: `routing_region` names no engine type and no seam. `route_cache` and
 `linkstate_routes` hold the engine's locks (section 1.2, item 6), so they move with the lock seam, in R2. R2 and R3 can run beside each other; R4 needs
@@ -160,18 +160,63 @@ made, since the router has one user; it is split off when a second one appears.
 | **R8b** | Queryables and gets. Each queryable of the session that answers other nodes is a queryable the router hosts; what the router hands it is a query the router keeps (`hold_current_query`), copied and handed by the session's own entry to that queryable's row with nothing held, under a generation no link takes (`ROUTED_QUERY`): its replies go through the router's hold, a keep of it is a hold more, and the router's Final follows the callback's return and the last keep's release. The session's get holds a leg on the router (`ROUTER_PLACE` of the get's column, a place only the router build has) and asks the router by `local_get` once the session is let go of; what the router tells the session's local face of it (`attach_local_face`: its replies and its end) is read as a face's reply is and handed to the get's row by the session's own entry |
 | **R8c** | Liveliness and matching: the session's tokens and liveliness subscribers through the router's local tokens, and a write filter's and a matching listener's verdict read off the router's tables |
 | **R8d** | `router_node::engine::port_tests` carried to the cooperative node, the case `capic-router-node-coop` of the C ABI, and the A5 reading of section 3's R8 row |
-| open | A write filter of the routing session addressed to one node (`publish-target`) matches nothing: the router answers what the other nodes declare together (`FaceRouter::matching`), so `Peers::declares_at` answers no face as that node's. Answering it needs the router's matching of one node's face, as `FaceRouter::local_get_to` sends a get to one; until then its verdict holds nothing back (`CoopEngine::holds_back_in`) and its matching listeners are told no match |
+| **R8e** | A write of the routing session addressed to one node (`publish-target`, by its options or its publisher's row) and a write filter addressed to one node. The router answers whether that one node declared a match (`FaceRouter::matching_to`), by what its face declared in a region the router brokers and by the entries the node declared under its own id in a mesh, as upstream's matching status counts a broker's faces one by one (`zenoh/src/net/routing/hat/broker/pubsub.rs` @ `self.face_hat(f).remote_subs.values())`) and a mesh's subscribers by the nodes that declared them (`zenoh/src/net/routing/hat/router/pubsub.rs` @ `fn remote_subscribers_matching(`); the addressed write is sent to that node's face alone, as that face's region is sent a write, when the answer holds, and to nothing otherwise (`FaceRouter::publish_to`, `FaceRouter::publish_shm_to`): the route upstream builds by destination face (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `fn get_data_route(`) narrowed to one, as `FaceRouter::local_get_to` sends a get to one. The session keeps the router's answer per node (`RoutedMatches`), which `Peers::declares_at` reads, and hands the router the node its publisher's row names (`CoopEngine::row_node`); the router's own face is no node's. Before it the router routed such a write by its key to every face and the filter matched nothing |
+| **R8f** | A `namespace` on a cooperative node. It is the router's local face's alone, as upstream decorates the session's face and no other. Upstream's runtime makes the session's face with the ingress decorator around what the router sends the session and the egress decorator around what the session hands the router (`zenoh/src/net/runtime/mod.rs` @ `.new_session(Arc::new(ENamespace::new(ns.clone(), e_primitives)));`, `(face.state.id, Arc::new(Namespace::new(ns.clone(), face)))`); they put the session's keys under the prefix (`zenoh/src/net/routing/namespace.rs` @ `fn handle_namespace_egress(`) and take it off what the session is told, dropping what lies outside it (`fn handle_namespace_ingress(`), while a face to another node carries the keys as the router names them. The node's router is made under the namespace (`FaceRouter::with_local_namespace` in `CoopEngine::router_of`, as `wz-capi-core`'s router node makes its forwarder), and a node's links carry none (`CoopConfig::link_namespace`, as `CoopConfig::link_traffic_policy` gives them no gate), so each key is decorated once, at the session's face. Before it the open refused a namespace on a node (`PlanNotOpened::NotOnNode`), since the links that carry the session's decoration carry what the router forwards for the other nodes too |
+| **R8g** | `aggregation/subscribers` and `aggregation/publishers` on the cooperative engine, a peer's, a client's and a node's. A subscriber that hears other nodes and that an aggregate includes stands on the aggregate's one declaration, as upstream's session joins it (`zenoh/src/api/session.rs` @ `.aggregated_subscribers`, `sub_state.remote_id = joined_sub.remote_id;`): the first one under it makes it and the last one retracts it (`s.origin != Locality::SessionLocal && s.remote_id == sub_state.remote_id`), as the tokio engine counts it (`crates/wz-runtime-tokio/src/session/mod.rs` @ `fn set_declaration_aggregation(`, `fn join_aggregated_subscriber(`). The declaration is a row of the session's one table of entities of its own (`ListenerKind::Aggregate`, under `wz-session-core`'s `declaration-aggregation`, which `open-plan` turns on, so a build that reads no plan carries none of it: the pico library's images (`wz-capi-pico`) turn on no `open-plan`, and their size moves by nothing): told as a subscriber on the aggregate under the id it took as it was made, calling nothing and heard by nothing, while the subscribers under it keep their rows, hear by their own keys and are told to no peer. Being a row, the replay tells it at its own place, so a face whose replay is under way is told it once whichever subscribers under it come and go, and a group, an Interest's answer and a transfer read it as they read any row. A publisher an aggregate includes asks no Interest of its own: the aggregate's Interest is a write filter of the aggregate's own, asked with the first publisher under it and ended with the last (`.aggregated_publishers`, `p.destination != Locality::SessionLocal && p.remote_id == pub_state.remote_id`), as the tokio engine's C ABI asks (`crates/wz-capi-core/src/faces.rs` @ `fn filter_ask(`), and each publisher's filter judges its matching by its own key from what the peers declare. On a node the router hosts the aggregate's row and none of the subscribers under it, and what the router hands that row goes to each subscriber under it whose key the sample's key intersects, by the session's own entry; a node's filters ask no face (R8c), so its publishers' aggregate asks nothing there. Before it a peer's or a client's plan read `aggregation/*` and declared each entity under its own key, and a node's was refused (`PlanNotOpened::NotOnNode`) |
+| open | A cooperative node's plan that states a multicast group or a `key-wire-form` other than `declared` is refused by name (`PlanNotOpened::NotOnNode`). A group face is T4's. The key-wire form is refused by both engines' nodes for one reason: the router core names a key on every face as its tables name it, so a form for each face is the router core's to carry before a node of either engine can take one (`crates/wz-capi-core/src/drive/router_node.rs:481-485`, the row below) |
+| unassigned | The router core's key form for each face: a face whose link names keys in a form other than `declared` (the key ids every node shares, or the key's text alone) is written to and read from in that form, the router's tables keeping the key as they do now, so a node of either engine opens under a `key-wire-form`. Designed before it is built: where the router core keeps a face's form, how a peer's id of a key it holds no dictionary of resolves, and what the tokio node's refusal becomes |
 
 What R8a to R8c leave: a token of the routing session reaches its own liveliness subscribers
 as without the router (`liveliness-to-self`), apart from the router's count of the other nodes'
 tokens on the same key; a token a face's peer told the session before the router was made stays
 in that face's tables; a write filter of
 the routing session holds nothing back, as the tokio router node's does, the router routing each
-write by its own tables, and one addressed to one node matches nothing, the router answering for
-the other nodes together; a put, and a get's value, that lie in shared memory are handed to the
-router as their bytes; a session's groups are told and sent what they were (the group faces are
+write by its own tables (one addressed to one node by that node's declarations, R8e); a session's groups are told and sent what they were (the group faces are
 T4's); a face's peer the session told its declarations before the router was made keeps them
 beside the router's.
+
+A put of the routing session, and a get's value, that lie in a buffer of shared memory are routed
+as the buffer (`CoopEngine::route_own_put`, `CoopEngine::route_get`): the router sends each face
+whose peer negotiated shared memory the buffer's descriptor and any other face its bytes
+(`FaceRouter::publish_shm_with`, `FaceRouter::local_get_shm`, and `FaceRouter::local_get_to_shm`
+for a get addressed to one node), as the session's own legs send them without the router. A
+build with `router` and `transport-shm` carries the router core's shared memory for it
+(`wz-router-core`'s `session-extshm`); `tests::router_role::routed_shared_memory::` runs it.
+
+R8d's second landing: the C ABI opens a router on the cooperative engine. `router-node` selects
+neither engine; on `os-host` it turns on `wz-capi-coop`'s `router`. The factory of the open plan
+states a node for a plan whose role is one (`OpenPlan::node_role`: a router, or a peer or client
+that keeps its south apart) as `CoopConfig::node` (`NodeAsk`: the south partition, the
+timestamping and the runtime limits the plan read). A session whose config states a node makes
+its router before it opens its links (`route_faces`, from `open_links_until`), built from the plan
+as the tokio node's is (`FaceRouter::for_node_with_clock` over the engine's clock, the session's
+limits, the south partition, and gossip's multi-hop where the build has gossip), so a router opened
+through `z_open` routes from its first link. A node's plan that asks its router for what it does
+not carry yet is refused by name (the two open rows above). The code of the C ABI that reaches the
+tokio engine's node behind a session handle is built under `wz_tokio_node` (`build.rs`:
+`router-node` on `engine-tokio`), and on the cooperative engine those doors reach the session as
+any session. A node's traffic policy (`access_control`, `downsampling`, `low_pass_filter`,
+`qos/network`) is its router's, both flows (`FaceRouter::set_interceptors`, from
+`CoopEngine::router_of`), as the tokio engine's node installs it on its forwarder: what a face
+reads reaches the router and not the session's receive, so the router's ingress rules judge it
+before it is routed, and the router's egress rules judge what it sends on each face, which the
+node's links then give no gate of their own (`CoopConfig::link_traffic_policy`), so a message
+leaving a node is judged once; `tests::router_role::node_traffic_policy::` runs it. A node is
+refused the key ids every node shares, and a key-wire form other than `declared`, by the engine's
+open whoever opens it (`OpenError::NodeKeyIds`, `Z_EINVAL` through `z_open`), as the tokio
+engine's node refuses them: its router resolves a key in the spaces its faces declared and holds
+no copy of the dictionary, so a peer's id of it would be routed nowhere. A node's gossip is its
+router's: its link-state names the node where its ports are reached from another host, as a
+Hello names them (`CoopEngine::advertise_ports`, before each face the router holds, so a port
+bound since rides the next list), and the nodes the router is told of that the gossip's
+autoconnect admits are dialled at the session's turn, as the session's own gossip dials
+(`RouterRole::autoconnect`, `CoopEngine::dial_router_named`), each named node ringing the
+router's wake through the host engine's dial queue (`HostDialQueue`), as the tokio engine's
+node has its forwarder's intents drained by its accept loop; `tests::router_role::node_autoconnect::`
+runs it. The size
+case `capic-router-node-coop` stands beside `capic-router-node` in the
+router's swap (`deploy/engine_swap_perf.json`, a build marked `beside`, which the swap's cells do
+not judge), under the tokio node's budget as its ceiling until it is read.
 
 R8c's first landing: the routing session's write filters read what the other nodes declare off
 the router (`FaceRouter::matching`, by the answers `RoutedMatches` keeps per filter key, asked
@@ -196,12 +241,60 @@ asks the session it is declared on (`zenoh/src/api/session.rs` @ `let known_toke
 and a key its faces told it alive then is counted and not told again (`RoutedLiveliness::heard`).
 
 The duplication is for a time. What goes when the cooperative node takes `capic-router-node`'s
-place (decision 5): `crates/wz-capi-core/src/drive/router_node.rs`, `router_node/engine.rs`,
-`router_node/local_face.rs`, and the tokio half of `router_node/engine/port_tests.rs`. Of
-`wz-capi-core`'s `column.rs`, `deliveries.rs`, `fan_undo.rs`, `held_job.rs` and
-the sinks of `faces.rs`, what the tokio router node is the last user of goes with it; each is read
-again then against its other users (at this tip `engine_port.rs` and `wz-zenoh`'s session reach some
-of them).
+place (decision 5): `crates/wz-capi-core/src/drive/router_node.rs`, `router_node/engine.rs`
+and `router_node/local_face.rs`. Of `wz-capi-core`'s `column.rs`, `deliveries.rs`,
+`fan_undo.rs`, `held_job.rs` and the sinks of `faces.rs`, what the tokio router node is the
+last user of goes with it; each is read again then against its other users (at this tip
+`engine_port.rs` and `wz-zenoh`'s session reach some of them).
+
+### R8d: the tokio node's port tests on the coop node
+
+Each test of `wz-capi-core`'s `router_node/engine/port_tests.rs`, and where the coop node's
+routing session is held to the same: **ported** (the test of `wz-capi-coop`'s
+`tests/router_role.rs` that takes it), **covered by R8a-c** or **by a shared test** (the coop
+session's own test, where the router role changes nothing of the path), or **not upstream's** (a
+limit or a policy of the tokio node alone). The tokio tests are retired, and the file with them:
+the six of shared memory went last, once the routing session routed its own buffer and a face's
+as the buffer (`tests::router_role::routed_shared_memory::`). The ported tests run in the
+router-role rows of `scripts/lib/nondefault-tests-gate.sh`, built with the planes each module needs
+(`local-queryable` for a get of the routing session's own queryables, which answers them under
+the session's `local-queryable` policy as without the router).
+
+| port test | here | where |
+|---|---|---|
+| `a_node_holds_the_snapshot_its_open_hands_it` | not upstream's | The tokio node's open plan and its `routing-face-drive` policy; the coop node has no face-drive policy to hold. |
+| `a_queryable_declared_through_the_port_answers_a_get_through_the_port` | ported | `routed_queries::the_routing_sessions_get_finds_its_own_queryable_and_another_nodes`; a face's query is R8b's `a_query_a_face_asks_reaches_the_routing_sessions_own_queryables`. |
+| `a_node_with_no_entity_id_left_refuses_a_queryable_and_a_token` | ported | `routed_entities::a_routing_session_with_no_entity_id_left_hosts_nothing_in_its_router`; the refusal itself is `entity_tables::a_subscriber_that_finds_no_id_left_is_refused_and_lets_its_sink_go`. |
+| `a_nodes_one_undeclaration_takes_the_entity_of_any_kind` | ported | `routed_entities::the_routing_sessions_one_undeclaration_takes_each_kind_from_the_router`; the tables' half is `entity_tables::one_undeclaration_takes_the_entity_of_any_kind_its_row_names`. |
+| `a_group_whose_queryable_is_refused_retracts_its_event_subscriber` | ported | `routed_entities::a_group_whose_queryable_is_refused_on_the_routing_session_retracts_its_event_subscriber` (`HostedGroup` over the coop port). |
+| `a_token_and_a_liveliness_subscription_through_the_port_tell_each_other` | covered by R8c | `routed_tokens::the_routing_sessions_liveliness_is_the_routers`; the session's own token is `liveliness::a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens`. |
+| `a_liveliness_get_through_the_port_finds_the_tokens_alive` | ported | Into `routed_tokens::the_routing_sessions_liveliness_get_is_answered_by_the_router` (a token gone is found no more); the session's own is `snapshot::a_session_that_answers_itself_hands_a_snapshot_its_own_tokens`. |
+| `a_matching_listener_through_the_port_follows_a_subscriber_of_the_other_node` | covered by R8c | `the_routing_sessions_matching_listener_follows_what_the_router_holds`. |
+| `a_node_counts_its_own_subscriber_only_under_its_local_subscriber_policy` | covered by a shared test | `local::with_the_policy_off_a_filter_and_a_listener_count_none_of_the_sessions_own`: the router is asked of the other nodes alone (`MatchPlane`, `Locality::Remote`). |
+| `a_write_filters_record_keeps_its_schema_and_words` | covered by a shared test | `entity_tables::a_filters_row_keeps_its_entitys_schema_and_words`. |
+| `a_write_filters_undeclaration_through_the_port_retires_its_listeners` | covered by a shared test | `entity_tables::a_write_filters_undeclaration_retires_its_listeners`. |
+| `a_listeners_undeclaration_through_the_port_waits_for_its_running_call` | covered by a shared test | `closure_drops::a_listeners_undeclaration_on_another_thread_waits_for_its_running_call`. |
+| `a_face_watch_through_the_port_is_told_of_a_link_coming_and_going` | ported | `routed_faces::a_face_watch_of_the_routing_session_is_told_of_a_face_coming_and_going`. |
+| `a_node_that_dials_a_node_holds_it_as_a_face` | ported | `routed_faces::a_routing_session_that_dials_a_routing_session_holds_it_as_a_face`. |
+| `a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none` | not upstream's | The tokio node's refusal of wz's own statements; the coop session takes them (`get_target`, `link_sets`), and its routed get addressed to one node is R8c's. |
+| `a_get_of_the_node_under_a_token_is_ended_by_its_cancel` | ported | `routed_queries::the_routing_sessions_get_under_a_token_is_ended_by_its_cancel`. |
+| `a_get_of_the_registry_under_a_token_is_ended_by_its_cancel` | covered by a shared test | The client's get: `get::a_get_under_a_token_is_ended_by_its_cancel_through_the_fan_in_its_row`; the hub's kept query: R8b's `a_routed_query_the_session_keeps_is_answered_and_ended_by_its_release`. |
+| `a_query_the_node_keeps_is_answered_and_ended_through_its_port` | covered by R8b | `routed_queries::a_routed_query_the_session_keeps_is_answered_and_ended_by_its_release`. |
+| `a_latest_query_the_node_keeps_is_answered_at_its_end` | covered by a shared test | The client's consolidation: `get::a_latest_get_hands_each_key_it_held_after_its_final`; the keep: R8b's, above. |
+| `a_query_the_registry_keeps_is_answered_and_ended_through_its_port` | ported | `routed_queries::a_query_a_face_keeps_answers_the_routing_sessions_get_and_ends_it`. |
+| `a_latest_query_of_the_node_the_registry_keeps_is_answered_at_its_end` | ported | `routed_queries::the_routing_sessions_latest_get_hands_a_kept_querys_reply_at_its_end`. |
+| `a_node_keeps_nothing_by_a_row_outside_a_call_and_refuses_once_closed` | covered by a shared test | `queryable::a_keep_outside_its_callback_is_refused`, `queryable::a_query_kept_past_its_session_holds_none_of_it`. |
+| `a_chunk_published_through_the_port_reaches_a_shm_peer_as_the_chunk_and_another_as_bytes` | ported | `routed_shared_memory::the_routing_sessions_buffer_put_goes_to_each_face_as_that_face_negotiated`. |
+| `a_get_of_the_node_sends_its_chunk_as_a_descriptor_to_a_shm_peer_and_as_bytes_to_another` | ported | `routed_shared_memory::the_routing_sessions_get_with_a_buffer_goes_to_each_face_as_that_face_negotiated`; a get addressed to one node is `the_routing_sessions_get_with_a_buffer_addressed_to_one_node_goes_as_its_face_negotiated`. |
+| `a_get_with_a_chunk_is_ended_by_its_owner` | ported | `routed_shared_memory::a_get_with_a_buffer_is_ended_by_its_owner_whichever_side_asks` (the routing session asking, and a face asking the routing session's own queryable). |
+| `a_queryable_and_a_subscriber_of_the_node_read_the_chunks_a_shm_peer_sends` | ported | `routed_shared_memory::a_faces_buffer_put_reaches_the_routing_sessions_subscriber_as_the_buffer`, `a_faces_get_with_a_buffer_reaches_the_routing_sessions_queryable_as_the_buffer`. |
+| `a_get_of_the_node_reads_the_chunk_a_shm_peer_replies_with` | ported | `routed_shared_memory::a_faces_reply_with_a_buffer_reaches_the_routing_sessions_get_as_the_buffer`. |
+| `a_reply_of_the_nodes_queryable_in_a_chunk_reaches_a_shm_peer_as_the_chunk_and_another_as_bytes` | ported | `routed_shared_memory::the_routing_sessions_reply_with_a_buffer_goes_to_each_face_as_that_face_negotiated`. |
+| `a_nodes_undeclare_returns_with_the_callback_let_go_of` | covered by a shared test | `local::an_undeclare_returns_after_its_call_on_another_thread_and_the_drop`. |
+| `an_undeclare_inside_a_delivery_of_the_node_returns_at_once` | ported | `routed_entities::an_undeclare_inside_a_routed_delivery_returns_at_once`; a delivery of the session's own is `closure_drops::an_undeclaration_inside_a_callback_returns_at_once_and_the_running_call_lets_go`. |
+| `an_undeclare_inside_another_sessions_callback_waits_for_the_call` | covered by a shared test | `local::an_undeclare_inside_another_sessions_callback_waits_for_the_call`. |
+| `the_node_lends_a_subscriptions_key_as_its_own_literal_until_it_is_retracted` | covered by a shared test | `entity_tables::a_key_handed_as_a_borrow_is_kept_in_the_sessions_own_row`, `held_keys::a_subscribers_row_is_the_one_holder_of_the_declaration_its_key_is_named_by`. |
+| `the_node_lends_a_queryables_key_as_its_own_literal_until_it_is_retracted` | covered by a shared test | `entity_tables::a_key_handed_as_a_borrow_is_kept_in_the_sessions_own_row`, `held_keys::a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by`. |
 
 ## 4. Open questions
 

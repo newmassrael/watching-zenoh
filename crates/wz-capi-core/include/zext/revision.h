@@ -17,7 +17,7 @@
 #define INCLUDE_ZEXT_REVISION_H
 
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 25
+#define ZEXT_ABI_REVISION 27
 
 /* The retired capability ids, each with the revision that retired it:
  *   79  tx-probe, revision 18

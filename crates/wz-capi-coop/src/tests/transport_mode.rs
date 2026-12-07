@@ -27,9 +27,10 @@ use wz_session_core::{
     locality::Locality, publish_options::PublishOptions, qos::Priority, sink::SampleRef, WhatAmI,
 };
 
+use super::client_config;
+use super::sim::{each_seed, Sim};
 #[cfg(all(feature = "listen", feature = "connectivity"))]
-use super::sim::{each_seed, HandedSession, Sim, SESSION_HOST};
-use super::{client_config, open_with_result};
+use super::sim::{HandedSession, SESSION_HOST};
 use crate::{CoopConfig, SessionTransport};
 
 /// The client's config, offering `mode`.
@@ -45,16 +46,18 @@ fn offering(mode: Option<SessionTransport>) -> CoopConfig {
 /// admission that refuses it.
 #[test]
 fn every_build_admits_a_session_on_the_universal_transport() {
-    assert!(matches!(
-        open_with_result(offering(None)),
-        Some(crate::OpenError::NoEndpoint)
-    ));
+    each_seed(|seed| {
+        assert!(matches!(
+            Sim::new(seed).refusal_of(offering(None)),
+            Some(crate::OpenError::NoEndpoint)
+        ));
+    });
 }
 
-/// What the open of `config` was refused with for its transport mode.
+/// What the open of `config` in `sim` was refused with for its transport mode.
 #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
-fn refused_for_its_mode(config: CoopConfig) -> Option<UnsupportedCapability> {
-    match open_with_result(config) {
+fn refused_for_its_mode(sim: &Sim, config: CoopConfig) -> Option<UnsupportedCapability> {
+    match sim.refusal_of(config) {
         Some(crate::OpenError::TransportMode(unsupported)) => Some(unsupported),
         _ => None,
     }
@@ -65,14 +68,17 @@ fn refused_for_its_mode(config: CoopConfig) -> Option<UnsupportedCapability> {
 #[cfg(feature = "transport-qos")]
 #[test]
 fn a_build_with_the_qos_transport_admits_a_session_that_asks_for_it() {
-    assert_eq!(
-        refused_for_its_mode(offering(Some(TransportMode::Qos))),
-        None
-    );
-    assert_eq!(
-        refused_for_its_mode(offering(Some(TransportMode::Universal))),
-        None
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        assert_eq!(
+            refused_for_its_mode(&sim, offering(Some(TransportMode::Qos))),
+            None
+        );
+        assert_eq!(
+            refused_for_its_mode(&sim, offering(Some(TransportMode::Universal))),
+            None
+        );
+    });
 }
 
 /// A build with `transport-qos` and without `transport-lowlatency` refuses a session that asks
@@ -81,13 +87,16 @@ fn a_build_with_the_qos_transport_admits_a_session_that_asks_for_it() {
 #[cfg(all(feature = "transport-qos", not(feature = "transport-lowlatency")))]
 #[test]
 fn a_build_without_the_lean_transport_refuses_a_session_that_asks_for_it() {
-    assert_eq!(
-        refused_for_its_mode(offering(Some(TransportMode::LowLatency))),
-        Some(UnsupportedCapability {
-            capability: "TransportMode::LowLatency",
-            feature: "transport-lowlatency",
-        })
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        assert_eq!(
+            refused_for_its_mode(&sim, offering(Some(TransportMode::LowLatency))),
+            Some(UnsupportedCapability {
+                capability: "TransportMode::LowLatency",
+                feature: "transport-lowlatency",
+            })
+        );
+    });
 }
 
 /// A build with `transport-lowlatency` admits a session that asks for the lean transport or names
@@ -95,14 +104,17 @@ fn a_build_without_the_lean_transport_refuses_a_session_that_asks_for_it() {
 #[cfg(feature = "transport-lowlatency")]
 #[test]
 fn a_build_with_the_lean_transport_admits_a_session_that_asks_for_it() {
-    assert_eq!(
-        refused_for_its_mode(offering(Some(TransportMode::LowLatency))),
-        None
-    );
-    assert_eq!(
-        refused_for_its_mode(offering(Some(TransportMode::Universal))),
-        None
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        assert_eq!(
+            refused_for_its_mode(&sim, offering(Some(TransportMode::LowLatency))),
+            None
+        );
+        assert_eq!(
+            refused_for_its_mode(&sim, offering(Some(TransportMode::Universal))),
+            None
+        );
+    });
 }
 
 /// A build with `transport-lowlatency` and without `transport-qos` refuses a session that asks
@@ -111,13 +123,16 @@ fn a_build_with_the_lean_transport_admits_a_session_that_asks_for_it() {
 #[cfg(all(feature = "transport-lowlatency", not(feature = "transport-qos")))]
 #[test]
 fn a_build_without_the_qos_transport_refuses_a_session_that_asks_for_it() {
-    assert_eq!(
-        refused_for_its_mode(offering(Some(TransportMode::Qos))),
-        Some(UnsupportedCapability {
-            capability: "TransportMode::Qos",
-            feature: "transport-qos",
-        })
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        assert_eq!(
+            refused_for_its_mode(&sim, offering(Some(TransportMode::Qos))),
+            Some(UnsupportedCapability {
+                capability: "TransportMode::Qos",
+                feature: "transport-qos",
+            })
+        );
+    });
 }
 
 /// A peer offering what `offers` does, listening on a port the world's stack picks on the

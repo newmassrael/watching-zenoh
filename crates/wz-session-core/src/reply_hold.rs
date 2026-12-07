@@ -183,6 +183,14 @@ pub struct HeldReply<P: Storage> {
     routed: bool,
     #[cfg(feature = "link-peer")]
     link_peer: Option<crate::session_zid::SessionZid>,
+    /// The chunk of shared memory a whole reply's payload lies in, held by a reference of the row's
+    /// own and not copied into `bytes`: zenoh holds the reply whole, its buffer with it
+    /// (`zenoh/src/api/session.rs` @
+    /// `ConsolidationMode::Auto | ConsolidationMode::Latest => {`), so the getter is handed
+    /// the buffer at the end of the get, and a chunk of any size is held where the row's room
+    /// would refuse its bytes. Let go of with the row.
+    #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
+    shared: Option<crate::link::RxBytes>,
     bytes: BoundedVec<u8, HOLD_ROW_BYTES, P::Scratch>,
 }
 
@@ -215,7 +223,18 @@ impl<P: Storage> HeldReply<P> {
             routed: false,
             #[cfg(feature = "link-peer")]
             link_peer: None,
+            #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
+            shared: None,
             bytes: BoundedVec::default(),
+        }
+    }
+
+    /// Let go of the reference the row holds to a chunk of shared memory, for a row that is freed:
+    /// the chunk is the sender's again once no reader holds it.
+    fn release(&mut self) {
+        #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
+        {
+            self.shared = None;
         }
     }
 
@@ -228,7 +247,14 @@ impl<P: Storage> HeldReply<P> {
         let encoding = reply.encoding;
         let schema = encoding.and_then(|(_, schema)| schema);
         let payload = if whole { reply.payload } else { &[] };
+        #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
+        let shared = reply
+            .payload_shared
+            .filter(|bytes| whole && bytes.is_shared_memory());
+        #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
+        let payload = if shared.is_some() { &[][..] } else { payload };
         let attachment = if whole { reply.attachment } else { None };
+        self.release();
         self.bytes.clear();
         // The row holds no key until the key is copied whole, so a refused fill leaves none.
         self.key_len = 0;
@@ -269,7 +295,21 @@ impl<P: Storage> HeldReply<P> {
         {
             self.link_peer = reply.link_peer;
         }
+        #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
+        {
+            self.shared = shared.cloned();
+        }
         Ok(())
+    }
+
+    /// The payload of the reply the row holds: the chunk it holds a reference to, else its bytes
+    /// in the row.
+    fn payload(&self) -> &[u8] {
+        #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
+        if let Some(shared) = &self.shared {
+            return shared.as_slice();
+        }
+        self.part(self.after_key(), self.payload_len)
     }
 
     /// The bytes of the row from `start`, `len` long; none past what the row holds.
@@ -335,12 +375,9 @@ impl<P: Storage> HeldReply<P> {
             routed: self.routed,
             #[cfg(feature = "link-peer")]
             link_peer: self.link_peer,
-            ..ReplyRef::new(
-                self.rid,
-                self.key(),
-                self.kind,
-                self.part(self.after_key(), self.payload_len),
-            )
+            #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
+            payload_shared: self.shared.as_ref(),
+            ..ReplyRef::new(self.rid, self.key(), self.kind, self.payload())
         }
     }
 }
@@ -529,6 +566,16 @@ impl<'h, P: Storage> HeldView<'h, P> {
     /// to the free rows whole, where they lie, in one step, and the chain is left holding none.
     pub fn let_go(&mut self, chain: &mut HeldChain) {
         let taken = core::mem::take(chain);
+        // A row that holds a chunk of shared memory lets go of it now, not when it is filled
+        // again: the chunk stays the sender's until its last reader drops it.
+        #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
+        {
+            let mut at = taken.first;
+            while let Some(row) = self.row_mut(at) {
+                row.release();
+                at = row.next;
+            }
+        }
         let free = *self.free;
         if let Some(last) = self.row_mut(taken.last) {
             last.next = free;
@@ -582,6 +629,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
     fn free_row(&mut self, at: u16) {
         let free = *self.free;
         if let Some(row) = self.row_mut(at) {
+            row.release();
             row.next = free;
             *self.free = at;
         }
@@ -1126,5 +1174,99 @@ mod link_peer_tests {
         let mut room = HeldReply::room();
         assert!(hold.take_into(&mut get, &mut room), "the reply held");
         assert_eq!(room.record().link_peer, Some(peer));
+    }
+}
+
+#[cfg(all(test, feature = "transport-shm", feature = "rx-shared-bytes"))]
+mod shared_memory_tests {
+    use super::*;
+    use crate::bounded::Static;
+    use crate::link::{RxBytes, RxStorage, ShmChunkView};
+    use alloc::sync::Arc;
+
+    /// A storage that is a chunk of shared memory, or, `shm` false, a frame that is not one.
+    struct Chunk {
+        bytes: std::vec::Vec<u8>,
+        shm: bool,
+    }
+
+    impl ShmChunkView for Chunk {
+        fn is_unique(&self) -> bool {
+            false
+        }
+        fn writable_ptr(&self) -> Option<*mut u8> {
+            None
+        }
+    }
+
+    impl RxStorage for Chunk {
+        fn as_slice(&self) -> &[u8] {
+            &self.bytes
+        }
+        fn shm_chunk(&self) -> Option<&dyn ShmChunkView> {
+            self.shm.then_some(self as &dyn ShmChunkView)
+        }
+    }
+
+    /// A storage of `len` bytes, and the whole of it as a payload.
+    fn lying_in(len: usize, shm: bool) -> (Arc<Chunk>, RxBytes) {
+        let bytes = (0..len).map(|at| (at % 251) as u8).collect();
+        let chunk = Arc::new(Chunk { bytes, shm });
+        let storage: Arc<dyn RxStorage> = chunk.clone();
+        let payload = RxBytes::shared(storage, 0..len).expect("the whole storage");
+        (chunk, payload)
+    }
+
+    /// The Put `payload` on `key`, lying in its storage.
+    fn put<'a>(key: &'a str, payload: &'a RxBytes) -> ReplyRef<'a> {
+        ReplyRef {
+            payload_shared: Some(payload),
+            ..ReplyRef::new(7, key, ReplyKind::Put, payload.as_slice())
+        }
+    }
+
+    fn hold(hold: &mut HeldReplies<Static>, get: &mut HeldChain, reply: &ReplyRef<'_>) {
+        let done = consolidate(
+            ConsolidationMode::Latest,
+            &mut hold.of(get),
+            reply,
+            &mut |_| panic!("a held reply is not forwarded"),
+        );
+        assert_eq!(done, Consolidated::Held);
+    }
+
+    /// A reply whose payload lies in a chunk of shared memory is held by a reference to the
+    /// chunk, whatever its size past a row's room, and handed out as the chunk; the row lets go
+    /// of its reference when it is taken out or let go of, and a room when it is filled again.
+    /// CONTROL: a payload that lies in a frame that is not shared memory is copied into the row
+    /// and handed out as its bytes alone. Turned red by a fill that copies the chunk (a row's room
+    /// refuses it, or it is handed out as bytes) or a free or a let go that keeps the reference.
+    #[test]
+    fn a_held_reply_in_shared_memory_keeps_its_chunk_until_its_row_is_freed() {
+        let mut held = HeldReplies::<Static>::default();
+        let (mut one, mut two) = (HeldChain::default(), HeldChain::default());
+        let (chunk, payload) = lying_in(HOLD_ROW_BYTES + 1, true);
+        hold(&mut held, &mut one, &put("a/shm", &payload));
+        assert_eq!(Arc::strong_count(&chunk), 3, "the row holds a reference");
+        let mut room = HeldReply::room();
+        assert!(held.take_into(&mut one, &mut room));
+        let got = room.record();
+        assert_eq!(got.payload, payload.as_slice());
+        assert!(
+            got.payload_shared.is_some_and(RxBytes::is_shared_memory),
+            "handed out as the chunk"
+        );
+        assert_eq!(Arc::strong_count(&chunk), 3, "the room's, the row's let go");
+        hold(&mut held, &mut two, &put("a/shm", &payload));
+        held.let_go(&mut two);
+        assert_eq!(Arc::strong_count(&chunk), 3, "a row let go of holds none");
+        let (frame, plain) = lying_in(8, false);
+        hold(&mut held, &mut one, &put("a/frame", &plain));
+        assert_eq!(Arc::strong_count(&frame), 2, "CONTROL: a frame is copied");
+        assert!(held.take_into(&mut one, &mut room));
+        assert_eq!(Arc::strong_count(&chunk), 2, "a room filled again lets go");
+        let got = room.record();
+        assert_eq!(got.payload, plain.as_slice());
+        assert!(got.payload_shared.is_none(), "CONTROL: handed out as bytes");
     }
 }

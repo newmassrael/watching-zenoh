@@ -540,7 +540,11 @@ pub(crate) fn sleep_us(us: u64) {
 }
 
 /// `bytes` bytes of an anonymous private mapping, which the system hands zero and makes resident a
-/// page at a time as each is first touched; `None` when it has none to map.
+/// page at a time as each is first touched; `None` when it has none to map. On Linux and Android
+/// the mapping is advised to take no transparent huge page (`MADV_NOHUGEPAGE`): where the
+/// system's setting is `always`, a first write would otherwise make a whole huge page resident
+/// around it, and a block whose rows are written sparsely would be resident by the huge pages
+/// those writes fall in rather than by the pages written.
 // One body for every table that reserves its pages.
 #[inline(never)]
 pub(crate) fn map_pages(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
@@ -557,10 +561,16 @@ pub(crate) fn map_pages(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
         )
     };
     if at == libc::MAP_FAILED {
-        None
-    } else {
-        core::ptr::NonNull::new(at.cast::<u8>())
+        return None;
     }
+    // A kernel built without transparent huge pages refuses the advice, and then has none to give
+    // the block: the answer changes nothing the block is.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: the range is the mapping just made, this call's alone; the advice writes no byte.
+    unsafe {
+        libc::madvise(at, bytes, libc::MADV_NOHUGEPAGE)
+    };
+    core::ptr::NonNull::new(at.cast::<u8>())
 }
 
 /// Unmap what [`map_pages`] mapped; its pages go back to the system at once.
@@ -571,4 +581,48 @@ pub(crate) fn map_pages(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
 pub(crate) unsafe fn unmap_pages(base: core::ptr::NonNull<u8>, bytes: usize) {
     // A whole mapping of this process is never refused, so the call's answer says nothing.
     unsafe { libc::munmap(base.as_ptr().cast::<c_void>(), bytes) };
+}
+
+/// The bytes of the host's page, as the system states it.
+pub(crate) fn page_bytes() -> usize {
+    // SAFETY: `sysconf` reads a value of the system and writes nothing.
+    let bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    usize::try_from(bytes)
+        .ok()
+        .filter(|bytes| *bytes > 0)
+        .unwrap_or(4096)
+}
+
+/// The bytes of the `bytes` at `base` resident now, in whole pages, read with `mincore`, which a
+/// process asks of its own mappings with no privilege, a batch of pages at a time into a table of
+/// the caller's frame. `None` when the system refuses the range.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn resident_bytes(base: core::ptr::NonNull<u8>, bytes: usize) -> Option<usize> {
+    const BATCH: usize = 256;
+    let page = page_bytes();
+    let pages = bytes.div_ceil(page);
+    let mut states = [0_u8; BATCH];
+    let (mut read, mut resident) = (0_usize, 0_usize);
+    while read < pages {
+        let now = (pages - read).min(BATCH);
+        let at = base.as_ptr().wrapping_add(read.wrapping_mul(page));
+        // SAFETY: the call reads which of `now` pages from `at` are resident and writes a byte
+        // for each into `states`, which holds at least `now`; a range not mapped is refused,
+        // not read.
+        if unsafe { libc::mincore(at.cast::<c_void>(), now * page, states.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        resident += states[..now]
+            .iter()
+            .filter(|state| **state & 1 == 1)
+            .count();
+        read += now;
+    }
+    Some(resident.saturating_mul(page))
+}
+
+/// A POSIX host that states no residency of a page this crate reads.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub(crate) fn resident_bytes(_base: core::ptr::NonNull<u8>, _bytes: usize) -> Option<usize> {
+    None
 }

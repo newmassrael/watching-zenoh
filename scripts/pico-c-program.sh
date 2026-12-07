@@ -35,7 +35,10 @@
 #
 # The library runs its sessions on the cooperative engine, the pico ABI's one
 # (`--no-default-features` with `os-host` and the feature list), whose header arm is rendered with
-# `--engine coop`. The library is the C library's crate, `wz-capi-pico-lib`, each feature named
+# `--engine coop`. A list naming `default` is the crate's default build, the zenoh-pico preset its
+# manifest declares (`[features] default` of crates/wz-capi-pico/Cargo.toml), and the rest of the
+# list over it; an empty list is `default` alone. Any other list is the whole of the build's
+# capabilities, as a profile resolves them, over `os-host`. The library is the C library's crate, `wz-capi-pico-lib`, each feature named
 # through its dependency on the ABI crate (`abi/`). It has no `std` form
 # (docs/win-budget/std-heap.md, S1), so it is built as the host library without `std` is: the
 # `capi-nostd` profile and its configuration (`crates/.cargo/capi-nostd.toml`), for the host's
@@ -82,7 +85,9 @@
 # PICO_C_PROGRAM_OUT=<path> builds the program to <path> and does not run it, on Linux and
 # macOS: for a caller that runs it itself, with arguments (scripts/app-plane-oracle.sh). The
 # header tree of the library's arm is left beside it, as <dir>/pico-arm-include-<name>, so
-# that caller can compile other programs against the same arm.
+# that caller can compile other programs against the same arm, and so is a copy of the library it
+# links (<dir>/libwz_capi_pico.so, .dylib on macOS): the next build replaces the one in the target
+# directory, and where that directory is stays this script's.
 
 set -u
 
@@ -92,9 +97,12 @@ if [ "$#" -lt 2 ]; then
 fi
 src="$1"
 what="$2"
-# The capabilities beyond the default build that the program's doors need (a comma list of
-# wz-capi-pico features); none for a program of the default build.
+# The program's capabilities (a comma list of wz-capi-pico features): `default` and the ones beyond
+# it its doors need, or a build's whole list; none for a program of the default build.
 features="${3:-}"
+if [ -z "$features" ]; then
+    features=default
+fi
 program_args=("${@:4}")
 if [ "${WZ_PICO_ENGINE:-coop}" != coop ]; then
     echo "pico-c-program: the pico library's one engine is \`coop\`, not \`$WZ_PICO_ENGINE\`" >&2
@@ -330,7 +338,15 @@ if [ "$compiled" != PASS ]; then
 fi
 
 if [ -n "$out_exe" ]; then
-    say "pico-program-probe on ${os} (${compiler}): ${what}: built ${exe} against ${lib_dir}"
+    lib_file=libwz_capi_pico.so
+    if [ "$os" = macOS ]; then
+        lib_file=libwz_capi_pico.dylib
+    fi
+    if ! cp "$lib_dir/$lib_file" "$temp/"; then
+        say "pico-program-probe on ${os} (${compiler}): ${what}: the library did not copy beside the program NOT-MEASURED"
+        exit 1
+    fi
+    say "pico-program-probe on ${os} (${compiler}): ${what}: built ${exe} against ${lib_dir}, the library copied beside it"
     exit 0
 fi
 

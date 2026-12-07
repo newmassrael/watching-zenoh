@@ -29,5 +29,11 @@ capic-peer 33
 capic-router-node 107
 capic-default 161
 capic-default-lean 93
+# The cooperative twins: their partners' seconds until a shard's lines are read.
+capic-client-coop 54
+capic-client-small-coop 52
+capic-scout-coop 55
+capic-peer-coop 33
+capic-default-lean-coop 93
 statement-pico-stated 11
 statement-capic-shm-arm 34
