@@ -153,6 +153,10 @@ serial = ["alloc", "wz-runtime-coop/serial"]
 # with (`ws`: `PosixWsOpen` on a POSIX host, `windows::ws::WindowsWsOpen` on Windows). The heap
 # profile's, as the engine's WebSocket links are.
 ws = ["alloc", "wz-runtime-coop/ws"]
+# The two buffers of a stream socket a `tcp/` or `tls/` endpoint's `#config` states
+# (`so_sndbuf`, `so_rcvbuf`): the host's TCP dial and listener size each socket so before it
+# connects or binds (`stream`, `windows::stream`), as upstream's tcp link sizes its own.
+stream-socket-buffers = ["wz-runtime-coop/stream-socket-buffers"]
 
 # The host's named FIFOs as the ends of the cooperative engine's `unixpipe/` links (`unixpipe`:
 # `PosixFifo`, opened and locked as zenoh's unixpipe link opens its own, on Linux, Android and

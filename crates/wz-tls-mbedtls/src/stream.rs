@@ -562,6 +562,15 @@ where
         ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
             self.0.listen(at)
         }
+
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        fn listen_for(
+            &self,
+            at: SocketAddr,
+            endpoint: &str,
+        ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+            self.0.listen_for(at, endpoint)
+        }
     }
 }
 
@@ -583,6 +592,16 @@ where
         at: SocketAddr,
     ) -> Result<CountedTlsListener<D::Stream, A>, LinkOpenError> {
         self.0.listen_counted(at)
+    }
+
+    /// [`Self::listen_counted`] for `endpoint`, the port listened over handed it
+    /// (`StreamDial::listen_for`).
+    pub fn listen_counted_for(
+        &self,
+        at: SocketAddr,
+        endpoint: &str,
+    ) -> Result<CountedTlsListener<D::Stream, A>, LinkOpenError> {
+        self.0.listen_counted_for(at, endpoint)
     }
 }
 

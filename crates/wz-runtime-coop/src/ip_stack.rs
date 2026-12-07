@@ -989,11 +989,21 @@ where
         self.begin_initiator_for(to, DialPeer::NONE)
     }
 
+    /// [`Self::open_listener_for`] of a port no endpoint's text names.
+    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
+        self.open_listener_for(at, "")
+    }
+
     /// A `tcp/` listener over the stack's stream dial, a `tls/` one over its secure channel's
     /// (the channel's own listening half, which completes each handshake before the link sees the
-    /// connection), or, with `udp-listen`, a `udp/` one over one datagram socket, whose peers are
-    /// told apart by the address each datagram came from (`UdpPort`).
-    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
+    /// connection), each handed `endpoint` (`StreamDial::listen_for`), or, with `udp-listen`, a
+    /// `udp/` one over one datagram socket, whose peers are told apart by the address each
+    /// datagram came from (`UdpPort`).
+    fn open_listener_for(
+        &self,
+        at: Locator,
+        endpoint: &str,
+    ) -> Result<Self::Listener, LinkOpenError> {
         let Some(ip) = at.as_ip() else {
             return Err(LinkOpenError::Unsupported);
         };
@@ -1014,8 +1024,12 @@ where
                     added: core::marker::PhantomData,
                 }));
             }
-            LinkProto::Tcp if D::CARRIED => PortListener::Tcp(self.dial.listen(ip.at)?),
-            LinkProto::Tls if L::CARRIED => PortListener::Tls(self.tls.listen(ip.at)?),
+            LinkProto::Tcp if D::CARRIED => {
+                PortListener::Tcp(self.dial.listen_for(ip.at, endpoint)?)
+            }
+            LinkProto::Tls if L::CARRIED => {
+                PortListener::Tls(self.tls.listen_for(ip.at, endpoint)?)
+            }
             _ => return Err(LinkOpenError::Unsupported),
         };
         let port = StreamPort {
@@ -5139,6 +5153,35 @@ mod tests {
     /// red by a port that answers the protocol of another (`StreamPort::local`,
     /// `asked_when_ready`), or an accept that claims the buffers before it takes the connection
     /// off the port.
+    /// A stack whose dial sizes no socket refuses to listen on a `tcp/` or `tls/` endpoint that
+    /// states a buffer, handing the text to the dial and the channel it listens over, and listens
+    /// on one that states none. Turned red by a stack that listens with `StreamDial::listen`,
+    /// which drops the endpoint.
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "stream-socket-buffers"
+    ))]
+    #[test]
+    fn a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer() {
+        let links =
+            IpLinks::<Datagrams, QueuedStreams>::new(NODE, QueuedStreams).with_tls(QueuedChannels);
+        assert!(matches!(
+            links.open_listener_for(Locator::tcp(LISTENING), "tcp/127.0.0.1:7447#so_rcvbuf=1"),
+            Err(LinkOpenError::Unsupported)
+        ));
+        assert!(matches!(
+            links.open_listener_for(Locator::tls(LISTENING), "tls/127.0.0.1:7447#so_sndbuf=1"),
+            Err(LinkOpenError::Unsupported)
+        ));
+        assert!(
+            links
+                .open_listener_for(Locator::tcp(LISTENING), "tcp/127.0.0.1:7447")
+                .is_ok(),
+            "CONTROL: a port whose endpoint states no buffer"
+        );
+    }
+
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_stream_port_accepts_the_link_of_the_protocol_its_locator_names() {
