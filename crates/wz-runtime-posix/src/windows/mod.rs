@@ -1036,9 +1036,12 @@ mod tests {
         }
 
         /// A wait over a face, its port and the session's wake names two sockets and the port's
-        /// wake, and sleeps its time in one dequeue while nothing completes. Turned red by a wait
-        /// that names an event object (`WaitOn::Event`), or one that wakes to look before its time
-        /// (a dequeue bounded below the wait's).
+        /// wake, and sleeps its time in one dequeue asked for all of it while nothing completes.
+        /// The system's timer may end that dequeue before the time has passed on the performance
+        /// counter, by part of a tick, and the wait then dequeues once more for what is left: the
+        /// second is counted as that and nothing else. Turned red by a wait that names an event
+        /// object (`WaitOn::Event`), or one that wakes to look before its time (a dequeue bounded
+        /// below the wait's, which the first is then asked for).
         #[test]
         fn a_quiet_wait_over_a_face_its_port_and_the_wake_is_one_dequeue() {
             let waits = WindowsWaits::default();
@@ -1056,7 +1059,17 @@ mod tests {
                 started.elapsed() >= Duration::from_millis(40),
                 "the wait slept its time"
             );
-            assert_eq!(completion::dequeues() - before, 1, "in one dequeue");
+            let asked = completion::asked_since(before);
+            assert_eq!(
+                asked.first(),
+                Some(&50),
+                "one dequeue asked for the wait's whole time: {asked:?}"
+            );
+            // The longest tick a host's timer runs at is 15.625 ms.
+            assert!(
+                asked.len() <= 2 && asked.iter().skip(1).all(|&left| left <= 16),
+                "and at most one more, for the part of a tick the first ended early by: {asked:?}"
+            );
         }
 
         /// A wake from another thread ends a wait over a quiet face and its port at once, is the

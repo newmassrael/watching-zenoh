@@ -779,7 +779,10 @@ impl Port {
     /// Wait up to `timeout_ms` for `found` to answer yes of what the port knows: at once when it
     /// does already. The thread dequeues the port while no other does, and sleeps on the port's
     /// condition while one does, so each completion is put in the ready set by whichever thread took
-    /// it. A wait of no time still takes what is queued.
+    /// it. A wait of no time still takes what is queued. The time is read on the performance
+    /// counter, as the session's timers are, and the system's timer may end a dequeue before it has
+    /// passed there, by part of a tick: the wait then dequeues again for what is left, so a wait
+    /// that found nothing has lasted the time it was asked for on the clock the session reads.
     pub(crate) fn wait_for(&self, timeout_ms: u32, found: impl Fn(&Ready) -> bool) {
         let deadline = wz_host_sync::monotonic_ns()
             .saturating_add(u64::from(timeout_ms).saturating_mul(1_000_000));

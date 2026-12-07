@@ -125,7 +125,7 @@ impl CompletionPort {
         timeout_ms: u32,
     ) -> &'e [OVERLAPPED_ENTRY] {
         #[cfg(test)]
-        DEQUEUES.with(|dequeues| dequeues.set(dequeues.get() + 1));
+        DEQUEUES.with(|dequeues| dequeues.borrow_mut().push(timeout_ms));
         let asked = u32::try_from(into.len()).unwrap_or(u32::MAX);
         let mut removed: u32 = 0;
         // SAFETY: `into` is live and writable for `asked` entries, and `removed` is a live `u32`
@@ -158,12 +158,21 @@ impl Drop for CompletionPort {
 /// The dequeues [`CompletionPort::dequeue`] made on this thread, which the tests count.
 #[cfg(test)]
 pub(crate) fn dequeues() -> usize {
-    DEQUEUES.with(core::cell::Cell::get)
+    DEQUEUES.with(|dequeues| dequeues.borrow().len())
+}
+
+/// The milliseconds each dequeue of this thread after its first `before` was asked to wait, in
+/// their order.
+#[cfg(test)]
+pub(crate) fn asked_since(before: usize) -> std::vec::Vec<u32> {
+    DEQUEUES.with(|dequeues| dequeues.borrow().get(before..).unwrap_or_default().to_vec())
 }
 
 #[cfg(test)]
 std::thread_local! {
-    static DEQUEUES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// What each dequeue of the thread was asked to wait.
+    static DEQUEUES: core::cell::RefCell<std::vec::Vec<u32>> =
+        const { core::cell::RefCell::new(std::vec::Vec::new()) };
 }
 
 /// Whether the providers of a protocol have not been asked yet, all allow the skip, or not all do.

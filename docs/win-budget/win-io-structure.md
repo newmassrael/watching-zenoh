@@ -258,7 +258,10 @@ poll before the read.
 - **Locks.** `RawLock` stays. After W1, W3 and W7 the session's lock is taken by the read task once a
   record it hands out and by a put once to decide: no path takes it once a datagram or once a wake.
 - **Timers.** No change: the dequeue's timeout is the rows' earliest due time in milliseconds,
-  rounded up as the wait rounds it now.
+  rounded up as the wait rounds it now. The wait reads its time on the performance counter, as the
+  rows' due times are read; a dequeue the system's timer ends before that time, by part of a tick,
+  is followed by one for what is left, so a wait that ran out has lasted the time it was asked for
+  on that counter.
 
 ### 4.4 Per message after the structure (estimates, R for the calls, M for the time)
 
