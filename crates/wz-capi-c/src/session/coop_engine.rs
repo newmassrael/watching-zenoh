@@ -1306,6 +1306,8 @@ fn open_planned(
         // zenoh-c's peer ends what it sends a new peer with the initial interest's Final.
         initial_interest: true,
         reply_keys: ReplyKeyDialect::Zenoh,
+        // zenoh's wire, where zenoh and zenoh-pico write an act apart.
+        wire_dialect: wz_session_core::wire_dialect::WireDialect::Zenoh,
         // zenoh's session tells its own liveliness subscribers its own tokens and answers its own
         // liveliness gets with them, as the tokio engine's open states it; a build without the
         // liveliness plane has no token to tell.

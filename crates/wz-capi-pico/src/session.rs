@@ -2799,8 +2799,10 @@ pub(crate) struct OpenRequest {
 /// as a peer, accepted or opened, with that Final
 /// (`vendor/zenoh-pico/src/session/interest.c` @
 /// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`), and sends none in client
-/// mode, which the rule the flag turns on does not either. One value for both engines, so a
-/// session answers a peer alike whichever engine the build opens it on.
+/// mode, which the rule the flag turns on does not either. Its first transport, to which it
+/// pushes nothing, is told none by the session's wire dialect
+/// (`WireDialect::ends_a_push_with_the_initial_final`). The cooperative engine alone reads it:
+/// the tokio engine's runtime holds no wire dialect and tells every peer link the Final.
 const ENDS_PEER_PUSH_WITH_INITIAL_FINAL: bool = true;
 
 /// `links` whose opens wait on the clock of the session they are for: its time base's, for a
@@ -4521,11 +4523,16 @@ unsafe fn open_on_coop(
                 // The session limits the config states, which the engine's tables are held to.
                 limits,
                 // A peer this session meets as a peer is told the Final of the initial interest
-                // after its replay, as on the tokio engine.
+                // after its replay, but over its first transport (see the flag).
                 initial_interest: ENDS_PEER_PUSH_WITH_INITIAL_FINAL,
                 // The pico ABI reads which reply keys a query accepts as zenoh-pico does: only a
                 // bare `_anyke`, and each token of a liveliness get judged against its key.
                 reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
+                // zenoh-pico's wire where it and zenoh write an act apart: a get's consolidation
+                // in pico's numbers, a query's Final with no QoS of its query's, nothing asked of
+                // a peer's new link for its liveliness subscribers, and a close that tells the
+                // peers of its links nothing.
+                wire_dialect: wz_session_core::wire_dialect::WireDialect::Pico,
                 // A snapshot asks the session's peers alone, as zenoh-pico's get sends its
                 // Interest and reads no token of its own
                 // (`vendor/zenoh-pico/src/net/liveliness.c` @

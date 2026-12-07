@@ -480,3 +480,30 @@ fn the_counts_of_the_rows_hold_at_their_most() {
         (u32::from(u16::MAX), u32::from(u16::MAX))
     );
 }
+
+/// A table that owes its Finals in zenoh-pico's dialect owes each with the default QoS whatever
+/// its query's, held in a row or owed at once for a query that holds none; in zenoh's, with the
+/// query's. The CONTROL is zenoh's, which keeps the query's QoS. Turned red by an `owe` or an
+/// `end_owing` that writes the query's QoS past the table's dialect.
+#[test]
+fn a_final_owed_in_picos_dialect_carries_no_qos_of_its_query() {
+    let block = crate::declare_ext_qos::QOS_DECLARE;
+    for (dialect, written) in [
+        (WireDialect::Zenoh, block),
+        (WireDialect::Pico, QosLevel::DEFAULT),
+    ] {
+        let mut holds = holds(1);
+        holds.write_finals_in(dialect);
+        assert!(holds.arrive(1, 7, 0), "the one row holds the query");
+        assert_eq!(
+            holds.end_owing(1, 7, block),
+            Some(written),
+            "{dialect:?}: the Final its row owes"
+        );
+        assert_eq!(
+            holds.end_owing(1, 8, block),
+            Some(written),
+            "{dialect:?}: the Final of a query that holds no row"
+        );
+    }
+}

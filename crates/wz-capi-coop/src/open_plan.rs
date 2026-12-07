@@ -23,6 +23,7 @@ use wz_session_core::retry_period::RetryPolicy;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::transport_mode::UnsupportedCapability;
+use wz_session_core::wire_dialect::WireDialect;
 use wz_session_core::WhatAmI;
 
 use crate::arena::{admitted_faces, admitted_handshakes, ArenaRefused};
@@ -85,6 +86,9 @@ pub struct CoopChoices {
     pub initial_interest: bool,
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     pub reply_keys: ReplyKeyDialect,
+    /// The wire the session writes where zenoh and zenoh-pico write the same act apart
+    /// ([`CoopConfig::wire_dialect`]).
+    pub wire_dialect: WireDialect,
     /// Whether the session's own tokens answer its own liveliness gets
     /// ([`CoopConfig::liveliness_to_self`]).
     pub liveliness_to_self: Option<crate::LivelinessToSelf>,
@@ -272,6 +276,7 @@ impl PlannedOpen {
             limits: plan.session_limits,
             initial_interest: choices.initial_interest,
             reply_keys: choices.reply_keys,
+            wire_dialect: choices.wire_dialect,
             liveliness_to_self: choices.liveliness_to_self,
             namespace,
             #[cfg(feature = "gossip")]
@@ -571,6 +576,7 @@ mod tests {
             idle_wait_ms: 7,
             initial_interest: true,
             reply_keys: ReplyKeyDialect::Zenoh,
+            wire_dialect: WireDialect::Zenoh,
             #[cfg(feature = "liveliness-to-self")]
             liveliness_to_self: Some(crate::LivelinessToSelf),
             #[cfg(not(feature = "liveliness-to-self"))]

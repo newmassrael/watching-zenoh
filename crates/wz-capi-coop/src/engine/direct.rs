@@ -3726,8 +3726,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What the node the face reached makes of `input`, read off its link (`over` once its
     /// handshake is over): a handshake over at a node another face holds stands the face by for it,
     /// and a face that stands by dials again once no face holds the node, as the supervisor's read
-    /// of a dialled node reads it (`LinkSupervisor::read_dial_node`). A taken face's input is as it
-    /// came.
+    /// of a dialled node reads it (`LinkSupervisor::read_dial_node`). A face beside the dial role's
+    /// whose handshake is over at such a node is held elsewhere as well, and goes with its link.
     #[cfg(feature = "listen")]
     fn read_node(&self, core: &mut Core<L, C, Abi>, input: LinkInput, over: bool) -> LinkInput {
         let at = self.at();

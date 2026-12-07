@@ -300,6 +300,13 @@ enum Command {
     Close,
     /// Ask a query of request id `.0` on the key.
     Query(wz_session_core::wire_id::RequestId, &'static str),
+    /// Ask a query of request id `.0` on the key `.1`, of the QoS `.2`.
+    #[cfg(feature = "queryable")]
+    QueryOf(
+        wz_session_core::wire_id::RequestId,
+        &'static str,
+        wz_session_core::sample::QosLevel,
+    ),
     /// In one batch window, so that one frame carries all three: push on the key `.0`, ask a
     /// query of request id `.1` on the key `.2`, and push on `.0` again.
     #[cfg(feature = "queryable")]
@@ -467,6 +474,10 @@ struct Seen {
     /// `final` for a ResponseFinal.
     #[cfg(feature = "queryable")]
     answers: Vec<&'static str>,
+    /// The header of each ResponseFinal, in the order they arrived: its Z flag says whether an
+    /// extension, the QoS of the query it ends, follows.
+    #[cfg(feature = "queryable")]
+    final_headers: Vec<u8>,
     /// How each Response named its key on the wire: its id, the rest after it and the mapping bit
     /// (`true` is the sender's space).
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
@@ -486,6 +497,10 @@ struct Seen {
     /// The request id each query the session asked carried, in the order they arrived.
     #[cfg(feature = "query")]
     request_ids: Vec<wz_session_core::wire_id::RequestId>,
+    /// The consolidation byte each query the session asked carried, none where it left the field
+    /// out, in the order they arrived.
+    #[cfg(feature = "query")]
+    consolidations: Vec<Option<u64>>,
     /// The parameters of each query the held cache was asked, in the order they arrived.
     #[cfg(all(
         feature = "advanced",
@@ -1012,13 +1027,20 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         }
                     }
                     #[cfg(feature = "queryable")]
-                    if record.response_final().is_some() {
+                    if let Some(response_final) = record.response_final() {
                         seen.answers.push("final");
+                        seen.final_headers.push(response_final.header);
                     }
                     #[cfg(feature = "query")]
                     if let Some(request) = record.request() {
                         seen.queries += 1;
                         seen.request_ids.push(request.rid);
+                        if let wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) =
+                            &request.body
+                        {
+                            seen.consolidations
+                                .push(query.consolidation.as_option().copied());
+                        }
                         #[cfg(feature = "routing-namespace")]
                         if let (0, Some(whole), _) =
                             wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
@@ -1317,6 +1339,21 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self.actions.send_request_query(rid, 0, Some(key));
             }
             #[cfg(feature = "queryable")]
+            Command::QueryOf(rid, key, qos) => {
+                if let Some(key) = wz_session_core::wire_key::WireKey::from_parts(0, Some(key)) {
+                    let _ = self
+                        .actions
+                        .send_get_parts(wz_session_core::query_parts::GetParts {
+                            rid,
+                            key,
+                            query: wz_session_core::query_parts::QueryParts {
+                                qos,
+                                ..wz_session_core::query_parts::QueryParts::PLAIN
+                            },
+                        });
+                }
+            }
+            #[cfg(feature = "queryable")]
             Command::QueryBetweenPushes(pushed, rid, asked) => {
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_push_literal(pushed, b"before", true);
@@ -1574,6 +1611,7 @@ fn client_config() -> CoopConfig {
         limits: wz_session_core::limits::SessionLimits::defaults(),
         initial_interest: false,
         reply_keys: Default::default(),
+        wire_dialect: Default::default(),
         liveliness_to_self: None,
         namespace: None,
         gossip: None,
@@ -5734,6 +5772,8 @@ mod listen;
 // A session's ports end at its close, not with its engine.
 #[cfg(all(feature = "listen", feature = "std"))]
 mod close_ports;
+// What a session's close tells the peer of each of its links.
+mod close_tells;
 // The locators a listening session's ports are reached at.
 #[cfg(feature = "host-locators")]
 mod listen_locators;

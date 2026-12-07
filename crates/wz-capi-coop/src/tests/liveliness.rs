@@ -497,6 +497,74 @@ fn a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions() {
     SessionDrive::close(&*engine);
 }
 
+/// A link that comes up after a liveliness subscriber was declared is asked again for what the
+/// subscriber hears in zenoh's dialect, and in zenoh-pico's only by a client, whose reopen sends its
+/// Interests again: a pico peer tells a new peer its declarations alone. The session's token tells
+/// when the new link's replay has run. The CONTROL is the first router, up when the subscriber
+/// was declared, which hears its Interest in every case. Turned red by a transfer that asks past
+/// the dialect (`TransferTo::asks` in `replay.rs`), or one that does not ask where it does.
+#[test]
+fn a_new_link_is_asked_again_for_a_liveliness_subscriber_as_the_dialect_says() {
+    use wz_capi_port::PeerLists;
+    use wz_session_core::wire_dialect::WireDialect;
+    use wz_session_core::WhatAmI;
+    let cases = [
+        (WireDialect::Zenoh, WhatAmI::Peer, 1),
+        (WireDialect::Pico, WhatAmI::Peer, 0),
+        (WireDialect::Pico, WhatAmI::Client, 1),
+    ];
+    for (dialect, whatami, asked) in cases {
+        let router = Router::start(CatchAll::None);
+        let port = router.port;
+        let engine = open_with(CoopConfig {
+            whatami,
+            wire_dialect: dialect,
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            ..config(&router)
+        });
+        let _subscriber = subscribe(&engine, "demo/**", false);
+        let token = engine
+            .declare_entity_on_wire(
+                "demo/mine",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Token,
+            )
+            .map(|declared| declared.id)
+            .expect("the engine has liveliness");
+        let token = on_wire(&engine, token);
+        until(
+            &engine,
+            "CONTROL: the first router to hear the subscriber's Interest",
+            || router.seen(|s| s.interests == 1),
+        );
+        router.send(Command::Close);
+        drop(router);
+        until(&engine, "the link to be lost", || {
+            engine.peer_identities().is_empty()
+        });
+        let router = Router::start_on(port, CatchAll::None);
+        until(
+            &engine,
+            "the new router to be told the session's token",
+            || router.seen(|s| s.tokens == [(token, "demo/mine".to_owned())]),
+        );
+        // What the replay sends is sent by the turn that told the token; a later read sends no
+        // more of it.
+        let settle = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        while std::time::Instant::now() < settle {
+            let _ = SessionDrive::read(&*engine, false);
+        }
+        assert_eq!(
+            router.seen(|s| s.interests),
+            asked,
+            "{dialect:?} as {whatami:?}: the Interests the new link was sent"
+        );
+        SessionDrive::close(&*engine);
+    }
+}
+
 /// A token that answers a pending snapshot is the snapshot's alone, and a token announced after it
 /// is the liveliness subscribers': the read lends a declaration once, asking the snapshots first,
 /// and the subscribers' table binds only a token no pending snapshot names. The CONTROL is the
