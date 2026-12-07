@@ -179,7 +179,7 @@ mod unixsock {
     /// The open of a session over the host's links and their Unix-domain stream links.
     fn open_on(config: CoopConfig) -> EngineHold<Over<Links>> {
         let policy = crate::engine::resolve_policy(&config);
-        let links = host_links(LOOPBACK, PosixTcpDial)
+        let links = host_links(LOOPBACK, PosixTcpDial::DEFAULT)
             .waited_by_owner()
             .placed_in::<Place>();
         let links = PosixUnixsockLinks::<()>::new((), PosixUnixsockOpen)
@@ -232,7 +232,7 @@ mod quic {
     /// `material`.
     fn open_on(config: CoopConfig, material: &CapiTlsConfig) -> EngineHold<Over<Links>> {
         let policy = crate::engine::resolve_policy(&config);
-        let links = host_links(Ipv4Addr::LOCALHOST, PosixTcpDial)
+        let links = host_links(Ipv4Addr::LOCALHOST, PosixTcpDial::DEFAULT)
             .waited_by_owner()
             .placed_in::<Place>();
         let host = QuicHost::new((), quic_tls(material).expect("the config's TLS"));

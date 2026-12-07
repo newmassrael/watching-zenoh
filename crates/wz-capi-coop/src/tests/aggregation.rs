@@ -83,7 +83,7 @@ fn publish(engine: &EngineHold<SimEngine>, keyexpr: &str) -> wz_capi_port::Filte
                 suffix: Some(keyexpr),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a row is free")

@@ -91,7 +91,7 @@ fn read_exactly<S: StreamSocket>(stream: &S, len: usize) -> Vec<u8> {
 }
 
 fn provider(config: &CapiTlsConfig) -> Provider {
-    Provider::from_config(PosixTcpDial, config, ACCEPT_MS, &PosixClock)
+    Provider::from_config(PosixTcpDial::DEFAULT, config, ACCEPT_MS, &PosixClock)
         .unwrap_or_else(|e| panic!("the config makes a provider: {e}"))
 }
 

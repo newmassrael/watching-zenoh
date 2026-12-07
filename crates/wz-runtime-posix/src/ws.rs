@@ -21,7 +21,7 @@ wz_runtime_coop::with_heap_link_seams! {
         type Dial = PosixTcpDial;
 
         fn stream_dial(&self) -> &PosixTcpDial {
-            &PosixTcpDial
+            &PosixTcpDial::DEFAULT
         }
     }
 
@@ -63,7 +63,7 @@ wz_runtime_coop::with_heap_link_seams! {
         /// no time, or by a listener the dial cannot reach.
         #[test]
         fn a_dial_and_a_listener_upgrade_a_loopback_connection() {
-            let links = PosixWsLinks::new(PosixLinks::new(LOOPBACK, PosixTcpDial), PosixWsOpen, 1);
+            let links = PosixWsLinks::new(PosixLinks::new(LOOPBACK, PosixTcpDial::DEFAULT), PosixWsOpen, 1);
             let listener = links
                 .open_listener(Locator::ws(SocketAddr::new(LOOPBACK, 0)))
                 .expect("a listener");

@@ -233,7 +233,8 @@ pub(super) type Links = Pipe;
 
 /// The links a session of `plan` opens over, whose timers read `clock`: the host's, over the
 /// secure channel and beside the links of other families and the QUIC connections the build
-/// carries, made of the plan's certificate material. An inbound `tls/` handshake is given the time
+/// carries, made of the plan's certificate material and of the socket buffers it states for each
+/// stream kind. An inbound `tls/` handshake is given the time
 /// the plan gives an accepted link's (`transport/unicast/accept_timeout`), as the session's own
 /// handshake is.
 ///
@@ -246,7 +247,7 @@ pub(super) type Links = Pipe;
 /// A `ws/` listener answers as many opening requests at once as the session admits handshakes
 /// (`transport/unicast/accept_pending`), read as the open's config reads it.
 pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
-    let links = host::links(&plan.session_policy);
+    let links = host::links(&plan.session_policy, plan.link_socket_buffers.tcp());
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     let material = material(plan)?;
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
@@ -256,14 +257,19 @@ pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
         let timeout_ms = plan.accept.timeout_ms;
         let made = if at_link {
             SecureChannel::from_config_at_link(
-                TcpDial,
+                TcpDial::of_layer(plan.link_socket_buffers.tls()),
                 &material.tls,
                 timeout_ms,
                 clock,
                 material.dials,
             )
         } else {
-            SecureChannel::from_config(TcpDial, &material.tls, timeout_ms, clock)
+            SecureChannel::from_config(
+                TcpDial::of_layer(plan.link_socket_buffers.tls()),
+                &material.tls,
+                timeout_ms,
+                clock,
+            )
         };
         links.with_tls(made.map_err(|refused| {
             in_upstreams_words(&material, at_link, refused).unwrap_or_else(|refused| {

@@ -142,7 +142,7 @@ fn a_routing_sessions_write_goes_to_the_router_before_its_filter_is_answered() {
                     suffix: Some(KEY),
                     aggregate: false,
                 }),
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("the hub declares the filter")
@@ -561,7 +561,7 @@ fn a_routing_sessions_filtered_write_goes_to_the_router() {
                     suffix: Some(KEY),
                     aggregate: false,
                 }),
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("the hub declares the filter")
@@ -659,7 +659,7 @@ fn the_routing_sessions_put_addressed_to_one_node_reaches_that_nodes_face_alone(
                         suffix: Some(KEY),
                         aggregate: false,
                     }),
-                    false,
+                    Locality::Remote,
                     None,
                 )
                 .expect("the hub declares the filter")

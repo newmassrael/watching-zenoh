@@ -276,11 +276,13 @@ typedef struct zext_qos_t {
 /* A bounded retry of a write no link has room for (policy
  * publisher-admission-retry): a bundle of every write's options, with no
  * struct_size of its own. The frame is offered to the links without waiting
- * for room, and when none took it the write waits delay_ms and offers it
- * again to the links that had none, up to attempts further passes; a write
- * that found no room on its last pass reached no link and answers Z_OK, as a
- * congestion drop does. All zero states none; otherwise a member zero or past
- * its range is Z_EINVAL.
+ * for room, and when some link had none the write waits delay_ms and offers
+ * it again to the links that had none and to no other, up to attempts
+ * further passes: each link on its own, so a link that took it is not offered
+ * it again and does not end the retry of one that had no room. A link that
+ * found no room on the last pass is not sent the frame, and the write answers
+ * Z_OK, as a congestion drop does. All zero states none; otherwise a member
+ * zero or past its range is Z_EINVAL.
  *
  * A put that would leave as a chain of fragments longer than a link's queue
  * is one no send that does not wait begins, so a retry could reach that link

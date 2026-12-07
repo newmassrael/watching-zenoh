@@ -31,8 +31,14 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::get::{ask, remote_get};
+#[cfg(any(wz_leaders, feature = "reassembly-router"))]
+use super::open_with_policy;
 use super::{client_config, config_zid, open_with, Engine};
 use crate::{CoopConfig, EngineHold};
+#[cfg(wz_leaders)]
+use wz_session_core::policy::ConcurrentReads;
+#[cfg(any(wz_leaders, feature = "reassembly-router"))]
+use wz_session_core::policy::SessionPolicy;
 
 /// A session whose read task is running, closed when it is let go of: a test's session is stepped
 /// by a thread of its own, and one never closed would keep its port and its task.
@@ -188,7 +194,7 @@ fn until_known_on(peer: &Engine, key: &str) {
                 suffix: Some(key),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("the peer declares a write filter")
@@ -233,6 +239,45 @@ fn keep_alives(session: &Engine) -> usize {
 /// A session that listens on a loopback port the kernel picks and dials nothing, stepped by its
 /// read task, with the endpoint it is bound to. `tune` states what a test changes.
 fn listening(tune: impl FnOnce(&mut CoopConfig)) -> (Stepped, String) {
+    stepped_listener(open_with(listener_config(tune)))
+}
+
+/// [`listening`] under `policy`, the snapshot of the session's policies a test selected.
+#[cfg(any(wz_leaders, feature = "reassembly-router"))]
+fn listening_under(policy: SessionPolicy, tune: impl FnOnce(&mut CoopConfig)) -> (Stepped, String) {
+    stepped_listener(open_with_policy(listener_config(tune), policy))
+}
+
+/// [`listening`], under the policies whose reads lead and follow each other where the faces go
+/// to the pool's owners (`owners`): an owner reads a face beside the seat, which a session that
+/// has one reader, its `concurrent-reads` policy off as upstream leaves it, does not admit.
+fn listening_to_own(tune: impl FnOnce(&mut CoopConfig)) -> (Stepped, String) {
+    #[cfg(wz_owners)]
+    {
+        listening_under(reading_concurrently(), tune)
+    }
+    #[cfg(not(wz_owners))]
+    {
+        listening(tune)
+    }
+}
+
+/// A client session that dials `endpoint` under the policies whose reads lead and follow each
+/// other, so its faces go to the pool's owners ([`listening_to_own`]).
+#[cfg(wz_owners)]
+fn client_to_own(endpoint: &str, id: u8) -> Stepped {
+    Stepped::new(open_with_policy(
+        CoopConfig {
+            endpoints: vec![endpoint.to_owned()],
+            zid: config_zid(id),
+            ..client_config()
+        },
+        reading_concurrently(),
+    ))
+}
+
+/// The config of [`listening`]'s session, `tune` stating what a test changes.
+fn listener_config(tune: impl FnOnce(&mut CoopConfig)) -> CoopConfig {
     let mut config = CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(0xa1),
@@ -240,13 +285,28 @@ fn listening(tune: impl FnOnce(&mut CoopConfig)) -> (Stepped, String) {
         ..client_config()
     };
     tune(&mut config);
-    let engine = open_with(config);
+    config
+}
+
+/// The listening `engine` stepped by its read task, with the endpoint it is bound to.
+fn stepped_listener(engine: EngineHold<Engine>) -> (Stepped, String) {
     // The process's pool is shared by the tests that run at once: a listener's owners are its own,
     // so what a test reads of them is its session's alone.
     #[cfg(wz_owners)]
     engine.use_pool(pool_of(2));
     let endpoint = engine.listening().pop().expect("one port is bound");
     (Stepped::new(engine), endpoint)
+}
+
+/// The policies of a session whose reads lead and follow each other (`concurrent-reads` on),
+/// which upstream leaves off.
+#[cfg(wz_leaders)]
+fn reading_concurrently() -> SessionPolicy {
+    let mut policy = SessionPolicy::defaults();
+    policy
+        .select_concurrent_reads(ConcurrentReads::On)
+        .expect("a build carrying concurrent-reads admits it on");
+    policy
 }
 
 /// A client session that dials `endpoint`, stepped by its read task.
@@ -384,10 +444,11 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
     use wz_session_core::reassembly_dispatch::Fragment;
 
     const PUTS: usize = 40;
-    let (listener, endpoint) = listening(|config| {
-        config.idle_wait_ms = 1_000;
-        config.lease_ms = 60_000;
-    });
+    let (listener, endpoint) =
+        listening_under(super::in_routers(SessionPolicy::defaults()), |config| {
+            config.idle_wait_ms = 1_000;
+            config.lease_ms = 60_000;
+        });
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     listener
@@ -473,10 +534,11 @@ fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
     use wz_session_core::qos::Priority;
     use wz_session_core::reassembly_dispatch::{Fragment, IngestOutcome};
 
-    let (listener, endpoint) = listening(|config| {
-        config.idle_wait_ms = 1_000;
-        config.lease_ms = 60_000;
-    });
+    let (listener, endpoint) =
+        listening_under(super::in_routers(SessionPolicy::defaults()), |config| {
+            config.idle_wait_ms = 1_000;
+            config.lease_ms = 60_000;
+        });
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     listener
@@ -1482,7 +1544,7 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
 /// and the CONTROL by a word no hold writes, which stays to be looked at from the open.
 #[test]
 fn each_hold_leaves_the_sessions_next_due_for_the_read_task() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });
@@ -1558,13 +1620,14 @@ fn a_link_a_step_ends_is_looked_at_in_that_turn() {
 /// may be the one that reads the put. CONTROL: the program's read leads, the one reader inside a
 /// pass, while the callback holds the task. Turned red by a give-back that rings no wake
 /// (`CoopEngine::give_back`), which leaves the program's read asleep for its bound, or by a wait
-/// on the lent face, whose input ends it at once and again.
+/// on the lent face, whose input ends it at once and again. The session's `concurrent-reads`
+/// policy is on, under which a program's read beside the task leads and follows.
 // The seat's quiet read of an established face, which no read makes where the team's threads
 // own the faces (`owners`).
 #[cfg(all(wz_leaders, not(wz_owners)))]
 #[test]
 fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_under(reading_concurrently(), |config| {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });
@@ -1634,10 +1697,13 @@ fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
 
 /// A program's read made while the read task sits in the reader's seat reads nothing and answers
 /// at once: it waits neither on the links nor for the seat, however long the session's wait bound.
-/// CONTROL: the read task waits in a quiet read, so it sits in the seat. Turned red by a read that
-/// waits on the links beside the task (`seat_refusals` unmoved, `readers_most` past one), or one
-/// that waits for the seat (its bound, which is long).
-#[cfg(not(wz_leaders))]
+/// Where reads lead and follow each other it is so while the session's `concurrent-reads` policy
+/// is off, its default and upstream's, the task being the session's one reader
+/// (`seat::SoleRead`). CONTROL: the read task waits in a quiet read, so it sits in the seat.
+/// Turned red by a read that waits on the links beside the task (`seat_refusals` unmoved,
+/// `readers_most` past one), or one that waits for the seat (its bound, which is long).
+// The task's quiet read, which no read makes where the team's threads own the faces (`owners`).
+#[cfg(not(wz_owners))]
 #[test]
 fn a_program_read_beside_the_read_task_reads_nothing_and_answers_at_once() {
     const BOUND_MS: u32 = 5_000;
@@ -1672,6 +1738,45 @@ fn a_program_read_beside_the_read_task_reads_nothing_and_answers_at_once() {
     drop(peer);
 }
 
+/// Where reads lead and follow each other, a program's read made while the read task sits in the
+/// reader's seat is admitted under the session's `concurrent-reads` policy: it follows the task
+/// and leads a pass once the task stood up, and is not refused. CONTROL: the read task waits in a
+/// quiet read, so it sits in the seat; the read answers the session open. Turned red by a gate
+/// that refuses a read beside the task whatever the policy (`seat_refusals` moved), or one that
+/// holds the read past the task's passes.
+#[cfg(all(wz_leaders, not(wz_owners)))]
+#[test]
+fn a_program_read_beside_the_read_task_follows_it_under_the_concurrent_reads_policy() {
+    const BOUND_MS: u32 = 200;
+    let (listener, endpoint) = listening_under(reading_concurrently(), |config| {
+        config.idle_wait_ms = BOUND_MS;
+        config.lease_ms = 60_000;
+    });
+    let peer = client(&endpoint, 0xc3);
+    until("the client's face", || listener.faces_up() == 1);
+    until("CONTROL: the read task waiting", || {
+        in_quiet_wait(&listener)
+    });
+    let refused = listener.takes.seat_refusals.load(Ordering::SeqCst);
+    let started = Instant::now();
+    let read = SessionDrive::read(&*listener, false);
+    let took = started.elapsed();
+    assert!(
+        read.is_ok(),
+        "CONTROL: the program's read answers the session open"
+    );
+    assert_eq!(
+        listener.takes.seat_refusals.load(Ordering::SeqCst),
+        refused,
+        "the program's read was admitted beside the task, not refused"
+    );
+    assert!(
+        took < STALL,
+        "the program's read led a pass once the task stood up ({took:?})"
+    );
+    drop(peer);
+}
+
 /// Sets `stop` as it drops, so the threads a test spawns end even where the test fails first.
 struct StopOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
 
@@ -1684,16 +1789,28 @@ impl Drop for StopOnDrop<'_> {
 /// Two program threads read a listening session of two client links, each in a loop, with no read
 /// task: every put each client sends is handed out once, in the order it was sent, one reader
 /// at most is ever inside a pass, and every read returns within the session's wait bound, the
-/// one that found the seat taken as well. Where reads do not run beside each other a read is
-/// refused the seat; where they lead and follow each other it follows, and no face is stepped by
-/// two reads at once. CONTROL: both threads read, and, with one reader, a read found the seat
-/// taken. Turned red by a read that reads beside another (a face handed between readers, or two
-/// readers' records counted twice), or one that waits for the seat past its bound.
+/// one that found the seat taken as well. Where reads do not lead and follow each other, or the
+/// session's `concurrent-reads` policy is off, a read is refused the seat; where they lead and
+/// follow each other under the policy it follows, and no face is stepped by two reads at once.
+/// CONTROL: both threads read, and, with one reader, a read found the seat taken. Turned red by a
+/// read that reads beside another (a face handed between readers, or two readers' records counted
+/// twice), or one that waits for the seat past its bound.
 #[test]
 fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
+    two_program_threads_read(open_with, false);
+    #[cfg(wz_leaders)]
+    two_program_threads_read(
+        |config| open_with_policy(config, reading_concurrently()),
+        true,
+    );
+}
+
+/// [`two_program_threads_read_a_two_link_session_one_reader_at_a_time`] of a session `open`
+/// opens, whose reads lead and follow each other where `concurrent`.
+fn two_program_threads_read(open: impl FnOnce(CoopConfig) -> EngineHold<Engine>, concurrent: bool) {
     const PUTS: u16 = 40;
     const BOUND_MS: u32 = 200;
-    let listener = open_with(CoopConfig {
+    let listener = open(CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(0xa2),
         listen: vec!["tcp/127.0.0.1:0".to_owned()],
@@ -1725,9 +1842,7 @@ fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
         )
         .expect("the listener declares the subscriber");
     let count = || heard.lock().unwrap().len();
-    #[cfg(not(wz_leaders))]
     let found_taken = || listener.takes.seat_refusals.load(Ordering::SeqCst);
-    #[cfg(not(wz_leaders))]
     let refused = found_taken();
     let stop = std::sync::atomic::AtomicBool::new(false);
     let reads = std::thread::scope(|scope| {
@@ -1775,11 +1890,12 @@ fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
             "thread {reader}'s read outlived the bound of {BOUND_MS} ms ({longest:?})"
         );
     }
-    #[cfg(not(wz_leaders))]
-    assert!(
-        found_taken() > refused,
-        "CONTROL: a read found the seat taken"
-    );
+    if !concurrent {
+        assert!(
+            found_taken() > refused,
+            "CONTROL: a read found the seat taken"
+        );
+    }
     #[cfg(wz_leaders)]
     assert_eq!(
         listener.takes.rows_stepped_twice.load(Ordering::SeqCst),
@@ -1810,7 +1926,8 @@ fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
 /// read stepping one face stands up from the reader's seat before its step, so the other read leads
 /// the next pass, claims the second face and steps it while the first step runs. Each put's
 /// callback waits for the other's to begin; the second put is sent once the first callback runs.
-/// Two program threads read in a loop, with no read task. CONTROL: both puts heard. Turned red by
+/// Two program threads read in a loop, with no read task, under the session's `concurrent-reads`
+/// policy. CONTROL: both puts heard. Turned red by
 /// a read that steps the faces it claimed while it sits in the seat (`CoopEngine::lead`), whose
 /// callbacks then run one after the other, each waiting out its bound, or by a face stepped by two
 /// reads at once (`Takes::rows_stepped_twice`).
@@ -1818,15 +1935,18 @@ fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
 #[test]
 fn two_faces_are_processed_in_parallel() {
     const BOUND_MS: u32 = 200;
-    let listener = open_with(CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa3),
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        max_faces: 2,
-        idle_wait_ms: BOUND_MS,
-        lease_ms: 60_000,
-        ..client_config()
-    });
+    let listener = open_with_policy(
+        CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa3),
+            listen: vec!["tcp/127.0.0.1:0".to_owned()],
+            max_faces: 2,
+            idle_wait_ms: BOUND_MS,
+            lease_ms: 60_000,
+            ..client_config()
+        },
+        reading_concurrently(),
+    );
     let endpoint = listener.listening().pop().expect("one port is bound");
     let inside = Arc::new(AtomicUsize::new(0));
     let (most, heard) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -1956,7 +2076,7 @@ fn the_threads_of_many_sessions_are_their_seats_and_the_pools_width() {
     let mut listeners = Vec::new();
     let mut clients = Vec::new();
     for n in 0..LISTENERS {
-        let (listener, endpoint) = listening(|config| {
+        let (listener, endpoint) = listening_to_own(|config| {
             config.zid = config_zid(0xa1 + n);
             config.lease_ms = 60_000;
         });
@@ -1978,7 +2098,7 @@ fn the_threads_of_many_sessions_are_their_seats_and_the_pools_width() {
             )
             .expect("the listener declares the subscriber");
         for k in 0..CLIENTS {
-            let peer = client(&endpoint, 0xc0 + n * CLIENTS + k);
+            let peer = client_to_own(&endpoint, 0xc0 + n * CLIENTS + k);
             in_pool(&peer, pool);
             until_known(&peer);
             clients.push((peer, heard.clone()));
@@ -2066,8 +2186,9 @@ struct Churned {
 }
 
 /// Every put of two peers is heard once, in each peer's order, by a listener's steady subscriber,
-/// read by `readers` program threads at once, while another subscriber on the same key is declared
-/// and undeclared over and over from a thread of the test's: what the run came to.
+/// read by `readers` program threads at once under the session's `concurrent-reads` policy, while
+/// another subscriber on the same key is declared and undeclared over and over from a thread of
+/// the test's: what the run came to.
 #[cfg(wz_pushes_apart)]
 fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
     use std::sync::atomic::AtomicBool;
@@ -2075,14 +2196,17 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
     use wz_session_core::driver_loop::RecordKind;
 
     const PUTS: u16 = 400;
-    let listener = open_with(CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa4),
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        max_faces: 2,
-        lease_ms: 60_000,
-        ..client_config()
-    });
+    let listener = open_with_policy(
+        CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa4),
+            listen: vec!["tcp/127.0.0.1:0".to_owned()],
+            max_faces: 2,
+            lease_ms: 60_000,
+            ..client_config()
+        },
+        reading_concurrently(),
+    );
     let endpoint = listener.listening().pop().expect("one port is bound");
     let heard = Arc::new(Mutex::new(Vec::<(u8, u16)>::new()));
     let into = heard.clone();
@@ -2264,7 +2388,7 @@ fn puts_from_two_links_are_each_heard_once_apart_from_the_lock_while_subscribers
 #[cfg(all(wz_leaders, feature = "read-team"))]
 #[test]
 fn a_read_teams_threads_run_two_peers_callbacks_at_once() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.max_faces = 2;
         config.lease_ms = 60_000;
     });
@@ -2547,7 +2671,7 @@ fn two_peers_puts_take_the_session_at_no_site_once_a_put() {
 #[test]
 fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
     const BOUND: Duration = Duration::from_secs(5);
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.max_faces = 2;
         config.lease_ms = 60_000;
     });
@@ -2652,7 +2776,7 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
 #[test]
 fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
     const PUTS: u16 = 200;
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.max_faces = 3;
         config.lease_ms = 60_000;
     });
@@ -2999,8 +3123,9 @@ impl OwnedWork {
 }
 
 /// A steady round trip where the team's threads own the faces costs each side one wait of the
-/// owner of its face on its set, two takes of the session's lock (the sample's dispatch and the
-/// put's decision, as zenoh-pico's two takes of its session's mutexes), and one read, one write
+/// owner of its face on its set, one take of the session's lock (the put's decision: the owner
+/// hands the sample with nothing of the session held, where zenoh-pico takes its session's mutexes
+/// for the dispatch as well), and one read, one write
 /// and one try of the face's read slot, with no walk of the rows and no reading of the faces' dues
 /// for a gathered wait, and neither owner takes the lock after its callback returned, as
 /// upstream's receive task of a link reads it with one wait and one read
@@ -3020,7 +3145,7 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
     const SETTLING: usize = 16;
     const TRIPS: usize = 8;
     const ONE_OWNED_TRIP: OwnedWork = OwnedWork {
-        takes: 2,
+        takes: 1,
         waits: 1,
         seat_waits: 0,
         reads: 1,
@@ -3031,17 +3156,20 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         face_dues: 0,
         dues: 0,
     };
-    let (pong, endpoint) = listening(|config| {
+    let (pong, endpoint) = listening_to_own(|config| {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });
-    let ping = Stepped::new(open_with(CoopConfig {
-        endpoints: vec![endpoint],
-        zid: config_zid(0xc1),
-        idle_wait_ms: 60_000,
-        lease_ms: 60_000,
-        ..client_config()
-    }));
+    let ping = Stepped::new(open_with_policy(
+        CoopConfig {
+            endpoints: vec![endpoint],
+            zid: config_zid(0xc1),
+            idle_wait_ms: 60_000,
+            lease_ms: 60_000,
+            ..client_config()
+        },
+        reading_concurrently(),
+    ));
     // An owner a face of each side, shared with no other test: an owner's waits are its faces'.
     let pool = pool_of(2);
     in_pool(&pong, pool);
@@ -3166,7 +3294,7 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
 #[cfg(wz_owners)]
 #[test]
 fn an_owned_faces_keep_alives_are_sent_at_their_due() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.idle_wait_ms = 10_000;
         config.lease_ms = 1_000;
     });
@@ -3194,6 +3322,41 @@ fn an_owned_faces_keep_alives_are_sent_at_their_due() {
     );
 }
 
+/// A session whose `concurrent-reads` policy is off, as upstream leaves it, has one reader: its
+/// stack makes sets and the pool has owners, yet no face goes to an owner, each put read in the
+/// seat. CONTROL: every put heard. Turned red by a give that does not ask whether the session has
+/// one reader (`CoopEngine::give_owner`), which hands the face to an owner reading beside the seat.
+#[cfg(wz_owners)]
+#[test]
+fn a_session_that_has_one_reader_gives_no_face_to_an_owner() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = hearing(&listener);
+    let peer = client(&endpoint, 0xc1);
+    until_known(&peer);
+    for _ in 0..20 {
+        let before = heard.load(Ordering::SeqCst);
+        put(&peer);
+        until("CONTROL: the put heard", || {
+            heard.load(Ordering::SeqCst) > before
+        });
+        // The time `until_owned` looks for a give after each put.
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            !owning(&listener),
+            "an owner holds the face of a sole reader"
+        );
+    }
+    assert_eq!(
+        listener.takes.faces_owned.load(Ordering::SeqCst),
+        0,
+        "a face was given to an owner"
+    );
+    assert_eq!(listener.owners_holding(), 0, "an owner holds a face");
+}
+
 /// The stop of the read task ends every owner's wait at once and gives its faces back to the
 /// seat: the stop returns long before the wait bound, no face is owned once it returned, and the
 /// team started again hears the face's next put. CONTROL: a thread owned the face as the stop
@@ -3203,7 +3366,7 @@ fn an_owned_faces_keep_alives_are_sent_at_their_due() {
 #[cfg(wz_owners)]
 #[test]
 fn the_read_tasks_stop_gives_every_owned_face_back() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });
@@ -3239,7 +3402,7 @@ fn the_read_tasks_stop_gives_every_owned_face_back() {
 #[cfg(wz_owners)]
 #[test]
 fn a_close_ends_an_owners_wait_at_once() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });
@@ -3267,7 +3430,7 @@ fn a_close_ends_an_owners_wait_at_once() {
 #[cfg(wz_owners)]
 #[test]
 fn a_connection_arriving_while_the_faces_are_owned_is_taken_at_once() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.max_faces = 2;
         config.idle_wait_ms = 30_000;
         config.lease_ms = 60_000;
@@ -3303,7 +3466,7 @@ fn a_connection_arriving_while_the_faces_are_owned_is_taken_at_once() {
 #[cfg(wz_owners)]
 #[test]
 fn a_face_whose_link_ends_under_its_owner_goes_down_at_once_and_back_to_the_seat() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.idle_wait_ms = 30_000;
         config.lease_ms = 60_000;
     });
@@ -3338,7 +3501,7 @@ fn a_face_whose_link_ends_under_its_owner_goes_down_at_once_and_back_to_the_seat
 fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
     use wz_capi_port::ReadTaskStartRefused;
 
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.lease_ms = 60_000;
     });
     #[cfg(wz_owners)]
@@ -3408,7 +3571,7 @@ fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
 #[test]
 fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
     const BOUND: Duration = Duration::from_secs(5);
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.max_faces = 2;
         config.lease_ms = 60_000;
     });
@@ -4005,7 +4168,7 @@ fn filter_on(peer: &Engine, key: &str) -> wz_capi_port::FilterId {
             suffix: Some(key),
             aggregate: false,
         }),
-        false,
+        Locality::Remote,
         None,
     )
     .expect("the peer declares a write filter")
@@ -4167,7 +4330,7 @@ fn the_programs_steps_keep_the_wait_set_across_reads() {
 #[cfg(any(feature = "time-base", feature = "query"))]
 #[test]
 fn a_reach_of_a_faces_slot_beside_the_read_task_is_not_held_by_its_wait() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });
