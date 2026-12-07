@@ -1059,6 +1059,39 @@ fn a_cache_never_loses_a_sample_to_another_caches_put() {
     assert_eq!(sns(&rows_answered(&second, &mut span, None)), vec![10]);
 }
 
+/// A cache answers the newest samples of its own depth whatever another cache of the session
+/// puts, as each upstream cache owns its queue: here the table holds exactly the samples both
+/// depths promise, and a busy cache past its depth lets go of its own oldest sample, not the other
+/// cache's. A subscriber recovering the quiet cache's first sample asks for it by number. Red on a
+/// store that makes room from its oldest sample whichever cache kept it.
+#[test]
+fn a_busy_cache_lets_go_of_no_sample_another_cache_keeps_within_its_depth() {
+    // Two queues and four samples of one chunk each: both depths, whole.
+    let mut span = Span::of(6);
+    let (quiet, busy) = (declared(&mut span, 2), declared(&mut span, 2));
+    for sn in 0..2 {
+        assert_eq!(rows_put(&quiet, &mut span, sn, plain_body(sn)), Ok(()));
+    }
+    for sn in 10..14 {
+        assert_eq!(rows_put(&busy, &mut span, sn, plain_body(sn)), Ok(()));
+    }
+    assert_eq!(
+        sns(&rows_answered(&busy, &mut span, None)),
+        vec![12, 13],
+        "the busy cache's own depth"
+    );
+    assert_eq!(
+        sns(&rows_answered(&quiet, &mut span, Some(b"_sn=0..0"))),
+        vec![0],
+        "the recovering subscriber gets the sample the quiet cache promised"
+    );
+    assert_eq!(
+        sns(&rows_answered(&quiet, &mut span, None)),
+        vec![0, 1],
+        "the quiet cache's whole depth"
+    );
+}
+
 /// A put's admission takes the room its sample will be kept in, so another cache's put admitted
 /// after it finds the chunks taken; withdrawn, the room comes back. Turned red by an admission that
 /// only counts the chunks free, or a withdrawal that keeps them.
