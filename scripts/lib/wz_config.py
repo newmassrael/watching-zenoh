@@ -3193,19 +3193,33 @@ RELEASE_PICO_PROFILES = ("host-peer-ext-admin", "host-peer-ext-admin-st", "host-
                          "host-peer-admin-st")
 
 
-def release_policy_findings(decl: dict, kconf, features: list[str]) -> list[str]:
-    """Each policy a release library of the pico ABI, configured as `kconf` and built with
-    `features`, carries at another value than zenoh-pico's own (`own_build_policy_value`): a
-    session of the release behaves as zenoh-pico's does until the program states otherwise (owner,
-    2026-12-03), so its build runs, and its statement names, zenoh-pico's own value of each, a
-    policy whose code the build lacks at its default."""
+#: The capability every secure link provides (its row's `provided_by`): a library whose features
+#: have it carries TLS.
+SECURE_LINK_CAPABILITY = "tls-empty-roots-refused"
+
+
+def holds_pico_own_policies(name: str, features: list[str]) -> bool:
+    """Whether the pico library of the profile `name`, built with `features`, runs every policy
+    it carries at zenoh-pico's own value (`pico_own_policy_findings`): a library a release ships
+    or its twin (`RELEASE_PICO_PROFILES`), and every library that carries TLS
+    (`SECURE_LINK_CAPABILITY`), whose secure link keeps the safe side zenoh-pico's preset takes."""
+    return name in RELEASE_PICO_PROFILES or SECURE_LINK_CAPABILITY in features
+
+
+def pico_own_policy_findings(decl: dict, kconf, features: list[str]) -> list[str]:
+    """Each policy a library of the pico ABI that holds zenoh-pico's own values
+    (`holds_pico_own_policies`), configured as `kconf` and built with `features`, carries at
+    another value than zenoh-pico's own (`own_build_policy_value`): a session of such a library
+    behaves as zenoh-pico's does until the program states otherwise (owner, 2026-12-03), so its
+    build runs, and its statement names, zenoh-pico's own value of each, a policy whose code the
+    build lacks at its default."""
     have = set(features)
     out: list[str] = []
     for pol in decl["policies"]:
         own = own_build_policy_value(pol, "zenoh-pico", have)
         value = resolved_policy(kconf, pol)
         if value != own:
-            out.append(f"policy {pol['id']} is {value} in a release library and {own} in "
+            out.append(f"policy {pol['id']} is {value} in this library and {own} in "
                        "zenoh-pico's own build")
     return out
 
@@ -7600,7 +7614,8 @@ def cmd_check_presets() -> int:
             continue
         if abi == "pico" and profile.stem in RELEASE_PICO_PROFILES:
             released[profile.stem] = feats
-            for finding in release_policy_findings(decl, kconf, feats):
+        if abi == "pico" and holds_pico_own_policies(profile.stem, feats):
+            for finding in pico_own_policy_findings(decl, kconf, feats):
                 print(f"  wz-config presets FAIL: {profile.name}: {finding}", file=sys.stderr)
                 bad += 1
         routes = statement_route_findings(decl, abi, feats, kconf,
@@ -11451,21 +11466,33 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
             release = PROFILES / "host-peer-ext-admin.conf"
             release_kconf = resolve([release])
             release_feats = resolved_features(decl, "pico", release_kconf)
-            expect("a release library runs every policy it carries at zenoh-pico's own value, and its "
-                   "build is told the TLS one, which its defconfig leaves off",
-                   all(release_policy_findings(decl, kconf, resolved_features(decl, "pico", kconf)) == []
-                       for kconf in [resolve([PROFILES / f"{name}.conf"])
-                                     for name in RELEASE_PICO_PROFILES])
-                   and "tls-empty-roots-refused" in release_feats
+            pico_profiles = [p for p in sorted(PROFILES.glob("*.conf"))
+                             if BASE_ABI[preset_header(p.read_text(encoding="utf-8"))["base"]] == "pico"]
+            holding = {}
+            for path in pico_profiles:
+                kconf = resolve([path])
+                feats = resolved_features(decl, "pico", kconf)
+                if holds_pico_own_policies(path.stem, feats):
+                    holding[path.stem] = pico_own_policy_findings(decl, kconf, feats)
+            expect("every release library and every pico library that carries TLS runs each policy it "
+                   "carries at zenoh-pico's own value, and the release's build is told the TLS one, "
+                   "which its defconfig leaves off",
+                   set(RELEASE_PICO_PROFILES) < set(holding)
+                   and {"host-peer-ext", "host-peer-all", "host-peer-all-st"} <= set(holding)
+                   and all(found == [] for found in holding.values())
+                   and SECURE_LINK_CAPABILITY in release_feats
+                   and decl["caps"][SECURE_LINK_CAPABILITY].get("provided_by")
                    and "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED=on"
                    in resolved_build(decl, "pico", release_kconf)[1])
             unrefusing = preset(d, "unrefusing.conf", release.read_text(encoding="utf-8").replace(
                 "CONFIG_WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED=y\n", ""), "")
-            expect("a release library that takes a dial's empty roots for the public authorities is "
-                   "found",
-                   release_policy_findings(decl, resolve([unrefusing]), release_feats)
-                   == ["policy tls-empty-roots-refused is off in a release library and on in "
-                       "zenoh-pico's own build"])
+            expect("a library that carries TLS and takes a dial's empty roots for the public "
+                   "authorities is found, a release's or not",
+                   pico_own_policy_findings(decl, resolve([unrefusing]), release_feats)
+                   == ["policy tls-empty-roots-refused is off in this library and on in "
+                       "zenoh-pico's own build"]
+                   and holds_pico_own_policies("unrefusing", release_feats)
+                   and not holds_pico_own_policies("host-peer", ["peer"]))
             shipped_args, shipped_env = build_of(decl, "pico", [])
             expect("a build of the pico ABI that names no preset is its defconfig's: the "
                    "arguments --resolve-features gives it and every pico preset limit",
