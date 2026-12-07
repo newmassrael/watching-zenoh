@@ -3151,6 +3151,14 @@ pub(crate) struct Takes {
     /// The steps of a face begun while another thread stepped it.
     #[cfg(wz_leaders)]
     pub(crate) rows_stepped_twice: core::sync::atomic::AtomicUsize,
+    /// The faces a pass owed a turn and left to a read of a team that leads and follows
+    /// (`CoopEngine::leaves_to_follower`).
+    #[cfg(all(
+        wz_leaders,
+        feature = "read-team",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) faces_left_to_followers: core::sync::atomic::AtomicUsize,
     /// The faces the seat gave to a thread of the read team (`owners`).
     #[cfg(wz_owners)]
     pub(crate) faces_owned: core::sync::atomic::AtomicUsize,
@@ -3173,6 +3181,14 @@ pub(crate) struct Takes {
     /// The Pushes a record's dispatch handed to their subscribers, each under a take of the
     /// session's lock of its own (`DirectSink`).
     pub(crate) pushes_handed: core::sync::atomic::AtomicUsize,
+    /// Set by a test for the stack to make the read team no readiness set
+    /// (`CoopEngine::makes_owner_sets`), as a host whose waits make none: the team's threads then
+    /// own no face and lead and follow each other.
+    #[cfg(wz_owners)]
+    pub(crate) no_owner_sets: core::sync::atomic::AtomicBool,
+    /// The links taken on a port and placed in a face (`direct`'s `take_link`).
+    #[cfg(all(wz_owners, feature = "listen"))]
+    pub(crate) links_taken: core::sync::atomic::AtomicUsize,
     /// The faces stepped now, on every thread.
     #[cfg(wz_leaders)]
     pub(crate) steps_inside: core::sync::atomic::AtomicUsize,
@@ -19550,12 +19566,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // is up, and the task is the seat alone, which serves the ports and the session's own entry
         // (`owners`); elsewhere the rest of a team of reads that lead and follow each other.
         #[cfg(wz_owners)]
-        let members =
+        let owning =
             if wz_runtime_coop::session_drive::LinkWaits::makes_ready_sets(self.rooms.waits()) {
-                0
+                self.pool().width()
             } else {
-                READ_TEAM - 1
+                0
             };
+        // Written under the reader's lock, which the stop clears it under: a pass of the seat
+        // reads whether the team leads and follows by it (`CoopEngine::team_follows`).
+        #[cfg(wz_owners)]
+        self.owners.set_width(owning);
+        #[cfg(wz_owners)]
+        let members = if owning == 0 { READ_TEAM - 1 } else { 0 };
         #[cfg(all(feature = "read-team", not(wz_owners)))]
         let members = READ_TEAM - 1;
         #[cfg(feature = "read-team")]
@@ -19621,6 +19643,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             {
                                 team = members;
                             }
+                            #[cfg(wz_owners)]
+                            self.owners.set_width(0);
                             (Some(thread), stopped)
                         }
                         program => {
@@ -20226,6 +20250,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             own || (locality.allows_remote()
                 && core.peers().matching_declares(plane_of(plane), keyexpr)),
         )
+    }
+
+    /// Whether a querier's matching status counts a peer's queryable only where its key includes
+    /// the querier's, as the session's `querier-matching-includes` says, and not wherever the two
+    /// keys meet, which is what a write filter's answer counts: so whether an ABI may read a
+    /// querier's status off the querier's own filter. A closed session answers no.
+    pub fn counts_querier_matches_by_inclusion(&self) -> bool {
+        self.live()
+            .is_some_and(|core| core.0.engine.policy.querier_matching_includes())
     }
 
     /// The session's [`SessionApi::declare_filter_matching_listener`].

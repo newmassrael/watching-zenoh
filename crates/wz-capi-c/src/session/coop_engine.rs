@@ -7318,6 +7318,134 @@ mod tests {
         }
     }
 
+    /// A querier to the peers alone counts a peer's queryable as the session's
+    /// `querier-matching-includes` says: under zenoh-c's own value, on, a queryable narrower than
+    /// the querier's key does not match it, and under the policy stated off, the CONTROL, it does,
+    /// as the querier's own write filter counts every queryable whose key meets the querier's. A
+    /// querier on the narrower key itself matches under either value, which says the queryable
+    /// reached the peer. Turned red by a querier to the peers alone that reads its status off its
+    /// write filter whatever the policy (`MatchSubject::answering_filter`).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_remote_queriers_matching_counts_a_peers_queryable_as_the_policy_says() {
+        use crate::abi::{
+            z_moved_querier_t, z_moved_queryable_t, z_moved_session_t, z_owned_querier_t,
+            z_owned_queryable_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::matching::z_matching_status_t;
+        use crate::querier::{z_querier_loan, z_querier_options_default, z_querier_options_t};
+
+        /// A querier of `ke` on `session` that asks the peers alone.
+        unsafe fn remote_querier(
+            session: &z_owned_session_t,
+            ke: *const crate::abi::z_loaned_keyexpr_t,
+        ) -> z_owned_querier_t {
+            // SAFETY: the options and the querier are locals handed on.
+            unsafe {
+                let mut options: z_querier_options_t = std::mem::zeroed();
+                z_querier_options_default(&mut options);
+                options.allowed_destination = crate::publisher::ZC_LOCALITY_REMOTE;
+                let mut querier: z_owned_querier_t = std::mem::zeroed();
+                assert_eq!(
+                    crate::querier::z_declare_querier(
+                        z_session_loan(session),
+                        &mut querier,
+                        ke,
+                        &mut options
+                    ),
+                    Z_OK
+                );
+                querier
+            }
+        }
+
+        /// Whether `querier` matches now.
+        unsafe fn matches(querier: &z_owned_querier_t) -> bool {
+            let mut status = z_matching_status_t { matching: false };
+            // SAFETY: the querier is the test's, loaned for the call.
+            unsafe {
+                assert_eq!(
+                    crate::matching::z_querier_get_matching_status(
+                        z_querier_loan(querier),
+                        &mut status
+                    ),
+                    Z_OK
+                );
+            }
+            status.matching
+        }
+
+        static LEN: usize = 3;
+        let wide = CString::new("wz/coop/includes/**").unwrap();
+        let part = CString::new("wz/coop/includes/part").unwrap();
+        for (stated, wide_matches) in [
+            (None, false),
+            (
+                Some(r#"{ policies: { "querier-matching-includes": "off" } }"#),
+                true,
+            ),
+        ] {
+            let endpoint = format!(
+                "[\"tcp/127.0.0.1:{}\"]",
+                wz_runtime_tokio_test_support::free_port()
+            );
+            let mut entries = vec![
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ];
+            if let Some(object) = stated {
+                entries.push(("zext", object.to_owned()));
+            }
+            // SAFETY: every handle is a local of the test's, used on this thread and dropped by
+            // move.
+            unsafe {
+                let (code, mut peer) = open_stating(&entries);
+                assert_eq!(code, Z_OK, "{stated:?}: the peer listens");
+                let (code, mut client) = open_stating(&[
+                    ("mode", "\"client\"".to_owned()),
+                    ("connect/endpoints", endpoint),
+                ]);
+                assert_eq!(code, Z_OK, "{stated:?}: the client reaches the peer");
+                let mut wide_view: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut wide_view, wide.as_ptr()), Z_OK);
+                let mut part_view: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut part_view, part.as_ptr()), Z_OK);
+
+                let mut on_wide = remote_querier(&peer, z_view_keyexpr_loan(&wide_view));
+                let mut on_part = remote_querier(&peer, z_view_keyexpr_loan(&part_view));
+                let mut queryable: z_owned_queryable_t =
+                    answer_on(&client, z_view_keyexpr_loan(&part_view), &LEN);
+                assert!(
+                    settle_until(|| matches(&on_part)),
+                    "{stated:?}: control: the client's queryable reached the peer"
+                );
+                if wide_matches {
+                    assert!(settle_until(|| matches(&on_wide)), "{stated:?}");
+                } else {
+                    assert!(!matches(&on_wide), "{stated:?}");
+                }
+
+                assert_eq!(
+                    crate::query::z_undeclare_queryable(
+                        (&mut queryable as *mut z_owned_queryable_t).cast::<z_moved_queryable_t>()
+                    ),
+                    Z_OK
+                );
+                for querier in [&mut on_wide, &mut on_part] {
+                    assert_eq!(
+                        crate::querier::z_undeclare_querier(
+                            (querier as *mut z_owned_querier_t).cast::<z_moved_querier_t>()
+                        ),
+                        Z_OK
+                    );
+                }
+                z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+                z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            }
+        }
+    }
+
     /// A query callback that counts the queries it is handed and answers none.
     #[cfg(all(
         feature = "advanced",

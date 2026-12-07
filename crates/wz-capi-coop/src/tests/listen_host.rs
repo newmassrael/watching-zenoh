@@ -2646,7 +2646,8 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
 /// by the seat to the thread that owns it as its link is up. CONTROL: the seat gave faces to the
 /// team's owners, so the order is read across the gift. Turned red by a face stepped by two reads
 /// at once, or a face given whose input its owner does not wait on (`CoopEngine::give_owner`,
-/// the set's hold), which stalls or drops the puts behind it.
+/// the set's hold), which stalls or drops the puts behind it, and, with owners, by a seat that
+/// leaves a face to a thread that never comes to it (`CoopEngine::team_follows`).
 #[cfg(all(wz_leaders, feature = "read-team"))]
 #[test]
 fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
@@ -2706,6 +2707,16 @@ fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
         listener.takes.faces_owned.load(Ordering::SeqCst) > 0,
         "CONTROL: the seat gave faces to the team's owners"
     );
+    // A team whose threads own faces has no thread that follows on the seat to leave a face to.
+    #[cfg(wz_owners)]
+    assert_eq!(
+        listener
+            .takes
+            .faces_left_to_followers
+            .load(Ordering::SeqCst),
+        0,
+        "the seat of a team of owners left no face to a follower"
+    );
     assert_eq!(
         listener.takes.rows_stepped_twice.load(Ordering::SeqCst),
         0,
@@ -2758,6 +2769,109 @@ fn a_read_teams_stop_ends_every_thread_at_once() {
         SessionDrive::start_read_task(&*listener).expect("the team starts again");
     }
     drop(peers);
+}
+
+/// A read team whose stack makes it no readiness set owns no face (a host whose waits make none;
+/// here the test has the listener's make none), so its two threads lead and follow each other,
+/// and a link in its handshake opens while a callback of another face blocks one of them: the
+/// thread left free reads the handshake. The listener's read is stopped while the first peer's
+/// put and the second peer's first message come to lie in its links, the second link taken by a
+/// read of the test's, so the team's first pass finds both faces owed a turn. CONTROL: the team
+/// owned no face, and the callback blocked from before the open was looked for until after.
+/// Turned red by a pass that claims both faces, whose one thread turns the second only once the
+/// first's callback returned: the second peer's open then waits for the callback, and its
+/// deadline ends it where the callback outlasts that.
+#[cfg(wz_owners)]
+#[test]
+fn a_team_that_owns_no_face_opens_a_link_while_another_faces_callback_blocks() {
+    /// How long the second peer's open may take once the callback blocks: its handshake is a few
+    /// reads of a loopback link, and the callback blocks until the test lets it go.
+    const OPENS: Duration = Duration::from_secs(3);
+    let engine = open_with(CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(0xa5),
+        listen: vec!["tcp/127.0.0.1:0".to_owned()],
+        lease_ms: 60_000,
+        ..client_config()
+    });
+    engine.takes.no_owner_sets.store(true, Ordering::SeqCst);
+    let endpoint = engine.listening().pop().expect("one port is bound");
+    let listener = Stepped::new(engine);
+    let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (into, held) = (entered.clone(), release.clone());
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        into.store(true, Ordering::SeqCst);
+                        let stalled = Instant::now() + STALL;
+                        while !held.load(Ordering::SeqCst) && Instant::now() < stalled {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let first = client(&endpoint, 0xc1);
+    until_known(&first);
+    SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+    let taken = listener.takes.links_taken.load(Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        // Let go of at the scope's end, an unwind among the ways, so the callback returns.
+        let releasing = Ending(&release);
+        let second = scope.spawn(|| client(&endpoint, 0xc2));
+        // A pass takes a link after it claimed its faces, so the read that takes the second
+        // link reads nothing of it: its first message is left for the team.
+        until("the listener to take the second link", || {
+            SessionDrive::read(&*listener, false).expect("the session stays open");
+            listener.takes.links_taken.load(Ordering::SeqCst) > taken
+        });
+        put(&first);
+        // The margin lets the put and the second link's first message reach the listener's
+        // sockets: a pass that found one of them alone would claim one face in any build.
+        std::thread::sleep(Duration::from_millis(100));
+        SessionDrive::start_read_task(&*listener).expect("the read task starts");
+        until("the put's callback entered", || {
+            entered.load(Ordering::SeqCst)
+        });
+        let bound = Instant::now() + OPENS;
+        while !second.is_finished() && Instant::now() < bound {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let opened = second.is_finished();
+        assert!(
+            !release.load(Ordering::SeqCst),
+            "CONTROL: the callback blocked until the open was looked for"
+        );
+        drop(releasing);
+        let second = second.join().expect("the second peer's open");
+        assert!(
+            opened,
+            "the second peer's open waited for the first peer's callback to return"
+        );
+        drop(second);
+    });
+    drop(first);
+    assert_eq!(
+        listener.takes.faces_owned.load(Ordering::SeqCst),
+        0,
+        "CONTROL: the team owned no face"
+    );
+    assert!(
+        listener
+            .takes
+            .faces_left_to_followers
+            .load(Ordering::SeqCst)
+            > 0,
+        "a pass left a face it owed a turn to the team's other thread"
+    );
 }
 
 /// A subscriber of the listener's on [`QUIET`] that counts what it hears, its count returned.
