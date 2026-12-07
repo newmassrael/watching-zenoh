@@ -1588,7 +1588,8 @@ mod tests {
     /// taken without its defaults, so its reads lead and follow each other only where the library
     /// names them. Turned red by a zenoh-c own value of the policy that is not on, a document's off
     /// that does not reach the session, or an engine whose defaults carry the reads whatever the
-    /// library names.
+    /// library names. A library without the feature refuses a document that states the policy,
+    /// which only its build decides there.
     #[test]
     fn a_session_of_the_zenoh_c_preset_reads_its_faces_from_several_threads() {
         use wz_session_core::policy::{ConcurrentReads, Original};
@@ -1611,7 +1612,7 @@ mod tests {
                 )
                 .expect("the config is taken")
             };
-            plan_of(&cfg).expect("the document plans").session_policy
+            plan_of(&cfg)
         };
         let carried = cfg!(feature = "concurrent-reads");
         let unstated =
@@ -1622,14 +1623,26 @@ mod tests {
                 carried,
                 "the library carries reads that lead and follow each other with its feature alone"
             );
-            assert_eq!(planned(&client).concurrent_reads(), carried);
+            let policy = planned(&client).expect("the document plans").session_policy;
+            assert_eq!(policy.concurrent_reads(), carried);
         }
         let mut one_reader = client.clone();
         one_reader.push((
             "zext",
             r#"{ policies: { "concurrent-reads": "off" } }"#.to_owned(),
         ));
-        assert!(!planned(&one_reader).concurrent_reads());
+        if carried {
+            let policy = planned(&one_reader)
+                .expect("the document plans")
+                .session_policy;
+            assert!(!policy.concurrent_reads());
+        } else {
+            // A build whose domain is the one reader decides the policy itself.
+            assert!(
+                matches!(planned(&one_reader), Err(OpenRefusal::Policies)),
+                "a statement of a policy only the build decides is refused"
+            );
+        }
     }
 
     /// The session machine under this library's engine closes on a peer's expired lease with a
