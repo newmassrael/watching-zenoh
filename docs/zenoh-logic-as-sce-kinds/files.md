@@ -578,6 +578,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-eth-mac-cyt4bf/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-eth-mac-lan9118/src/lib.rs` | S9 | |
 | `crates/wz-ext-pubsub/src/advanced_cache.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/advanced_cache/chunks.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/advanced_cache/chunks/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_cache/lent.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_cache/ring.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_cache/tests.rs` | excluded: test | Test-only file by its name. |
