@@ -435,6 +435,9 @@ pub use lease_turn::{LeaseTurn, LeaseTurnRefused};
 // The thread an ABI runs those turns on, where the host has `std`'s threads.
 #[cfg(all(feature = "lease-beside-read", feature = "std"))]
 mod lease_task;
+// The read a driver of the program's executor makes, turn by turn, in place of a read task.
+#[cfg(feature = "driven-reader")]
+mod driven;
 #[cfg(all(feature = "lease-beside-read", feature = "std"))]
 pub use lease_task::LeaseTask;
 
@@ -739,10 +742,10 @@ pub struct CoopConfig<E = Vec<String>> {
     /// The node the session is (`router`): a session that holds one routes between its faces as
     /// a node of its role (`whatami`), its router made by the open before anything is bound,
     /// joined or dialled, so that the router speaks for the session on every face it ever holds
-    /// (`CoopEngine::route_faces`). A session handed key ids every node shares, or a key-wire form
-    /// other than `declared`, is refused one (`OpenError::NodeKeyIds`). `None` for a session
-    /// that routes between none of its faces, and always in a build without `router`, whose
-    /// [`NodeAsk`] has no value.
+    /// (`CoopEngine::route_faces`), and naming each key it sends a face as that face's link names
+    /// keys, by the key ids every node shares where the link's form is `shared`. `None` for a
+    /// session that routes between none of its faces, and always in a build without `router`,
+    /// whose [`NodeAsk`] has no value.
     pub node: Option<NodeAsk>,
     /// The unicast transport every link of the session offers in its handshake, `None` for the
     /// universal one: the QoS transport (zenoh's `transport/unicast/qos/enabled`, a conduit for
@@ -982,18 +985,20 @@ enum Without {
     Dial,
 }
 
-/// What a session opened with [`OpenUntil::DialBegun`] keeps of its writes made while no link is
-/// up: that such a write is refused, and how many were since the program last asked.
-struct UnlinkedWrites {
-    refused: AtomicBool,
-    not_sent: core::sync::atomic::AtomicU32,
+/// What a session its program drives (opened with [`OpenUntil::DialBegun`]) keeps of that drive:
+/// that the program drives it, so a write made while no link is up is refused and, over the
+/// program's own transport, no call of it waits for room on its links
+/// (`CoopEngine::waits_for_no_room`), and how many such writes were since the program last asked.
+struct ProgramDrive {
+    drives: AtomicBool,
+    writes_not_sent: core::sync::atomic::AtomicU32,
 }
 
-impl UnlinkedWrites {
+impl ProgramDrive {
     const fn new() -> Self {
         Self {
-            refused: AtomicBool::new(false),
-            not_sent: core::sync::atomic::AtomicU32::new(0),
+            drives: AtomicBool::new(false),
+            writes_not_sent: core::sync::atomic::AtomicU32::new(0),
         }
     }
 }
@@ -1550,14 +1555,6 @@ pub enum OpenError {
     /// a peer's id of the dictionary for a key inside it.
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
     NamespaceKeyIds,
-    /// A session that states a node ([`CoopConfig::node`]) handed key ids every node of the
-    /// deployment shares or a key-wire form other than `declared` ([`OpenKeyIds`], the policy's
-    /// `key-wire-form`). A node's faces are read and written by its router, which resolves a key
-    /// in the spaces its faces declared and names a key as upstream does: an id of the dictionary
-    /// a peer sent would be routed nowhere, and a form the session asked for would not be the
-    /// one its faces send. The tokio engine's node refuses the same.
-    #[cfg(all(feature = "router", feature = "shared-key-ids"))]
-    NodeKeyIds,
     /// The config's transport mode ([`CoopConfig::transport_mode`]) is one this build of the
     /// engine does not carry, named with the feature that would carry it.
     #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
@@ -1702,12 +1699,6 @@ impl OpenKeyIds {
     #[cfg(all(feature = "shared-key-ids", feature = "routing-namespace"))]
     fn holds_dictionary(&self) -> bool {
         self.at_open.ids.is_some()
-    }
-
-    /// Whether the open states anything of the key ids, a dictionary or an endpoint's own form.
-    #[cfg(all(feature = "shared-key-ids", feature = "router"))]
-    fn states_any(&self) -> bool {
-        self.at_open != KeyIdsAtOpen::default()
     }
 
     /// Whether a session may open under `policy`'s key-wire form: only `declared`, which names a
@@ -2726,9 +2717,10 @@ pub struct CoopEngine<
     /// read, which looks at it as its pass ends ([`Self::send_handed_owed`]).
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     owed: AtomicBool,
-    /// Whether a write is refused while no link is up, and how many were since the last take: the
-    /// state of a session opened with [`OpenUntil::DialBegun`] ([`CoopEngine::write_unlinked`]).
-    unlinked_writes: UnlinkedWrites,
+    /// Whether the program drives the session, which a session opened with
+    /// [`OpenUntil::DialBegun`] is, and how many writes it refused while no link was up since the
+    /// last take ([`CoopEngine::write_unlinked`]).
+    program_drive: ProgramDrive,
     /// The seat of the session's one reader ([`seat`]): the read task's for its run, a program's
     /// read's for one read, the open's for its handshake's turns. A read that finds it taken reads
     /// nothing. Its mark lies in the session's state, under the session's lock (`EngineHalf::seat`).
@@ -5223,18 +5215,21 @@ impl LinkLeg<'_> {
         how: FaceSend,
         sender: u64,
     ) -> LegSent {
-        if sender == 0 {
-            return self.send_as(actions, how);
-        }
-        let named = actions.set_chain_sender(sender);
+        // One send in either case: two would each inline the whole of it.
+        let named = (sender != 0).then(|| actions.set_chain_sender(sender));
         let sent = self.send_as(actions, how);
-        actions.set_chain_sender(named);
+        if let Some(named) = named {
+            actions.set_chain_sender(named);
+        }
         sent
     }
 
     /// [`Self::send_to`] under the name the link's sends are made under. A link that does not
     /// take the plain form (one that rewrites the keys the session originates) is sent the owned
     /// message in its place.
+    // Out of line: the session's sends are inlined into this one body, and each caller pays only
+    // the call and the name set around it.
+    #[inline(never)]
     fn send_as<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,
@@ -5994,6 +5989,12 @@ enum ReadTask {
     Armed { run: usize },
     /// Running on the program's thread `id`.
     Running { run: usize, id: ThreadId },
+    /// Made by a driver of the program's executor, turn by turn ([`CoopEngine::arm_driven_reader`]),
+    /// in the run current when it was armed: a stop waits until the driver ends it. `on` is the
+    /// thread a turn runs on while one runs, so a stop or a close from a callback of the turn is
+    /// told it was made from the read task, as one from the library's thread is.
+    #[cfg(feature = "driven-reader")]
+    Driven { run: usize, on: Option<ThreadId> },
 }
 
 #[cfg(feature = "threads")]
@@ -6003,6 +6004,8 @@ impl ReadTask {
         match self {
             Self::Own { id, .. } | Self::Running { id, .. } => Some(*id),
             Self::Armed { .. } => None,
+            #[cfg(feature = "driven-reader")]
+            Self::Driven { on, .. } => *on,
         }
     }
 
@@ -6013,13 +6016,17 @@ impl ReadTask {
         match self {
             Self::Own { team, .. } => team.iter().flatten().any(|(_, id)| *id == here),
             Self::Armed { .. } | Self::Running { .. } => false,
+            #[cfg(feature = "driven-reader")]
+            Self::Driven { .. } => false,
         }
     }
 
-    /// The run of a task of the program's.
+    /// The run of a task of the program's, a driven one among them.
     fn program_run(&self) -> Option<usize> {
         match self {
             Self::Armed { run } | Self::Running { run, .. } => Some(*run),
+            #[cfg(feature = "driven-reader")]
+            Self::Driven { run, .. } => Some(*run),
             Self::Own { .. } => None,
         }
     }
@@ -11319,9 +11326,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let told = facts.row.is_some() && session.faces_watched();
         #[cfg(wz_initial_final)]
         let peer_hat = facts.peer_hat;
-        // What the gossip of the session is told of the face, read before the facts are kept.
+        // What the gossip of the session is told of the face, read before the facts are kept:
+        // nothing for a session that does not gossip or a face its gossip does not take.
         #[cfg(feature = "gossip")]
-        let gossip_identity = facts.gossip_identity();
+        let gossip_identity = self.gossip.as_ref().and_then(|_| facts.gossip_identity());
         if let Some(place) = self.transport.links.place_mut(&mut session.faces, at) {
             // The names the row names are the face's from here on, kept with its place.
             #[cfg(feature = "connectivity")]
@@ -11335,8 +11343,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "listen")]
         self.note_besides_up(session, at);
         #[cfg(feature = "gossip")]
-        if let Some(id) = session.faces.get(at).map(|place| place.row.id) {
-            self.gossip_face_up(id, &gossip_identity);
+        if let (Some(id), Some(who)) = (
+            session.faces.get(at).map(|place| place.row.id),
+            gossip_identity,
+        ) {
+            self.gossip_face_up(id, &who);
         }
         #[cfg(wz_initial_final)]
         self.owe_link_initial_final(session, at, peer_hat);
@@ -11690,9 +11701,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::open_assembled_until`] and [`CoopDrive::open_links`] share.
     fn open_links_until(&self, until: OpenUntil) -> Result<(), OpenError> {
         // Nothing holds the link up while the program's steps bring it up, so a write made
-        // meanwhile goes nowhere: it is refused and counted rather than dropped unseen.
+        // meanwhile goes nowhere: it is refused and counted rather than dropped unseen. Nor does
+        // anything give a link room but those steps, so no send waits for room.
         if until == OpenUntil::DialBegun {
-            self.unlinked_writes.refused.store(true, Ordering::Relaxed);
+            self.program_drive.drives.store(true, Ordering::Relaxed);
         }
         // A node's router is made before its first face comes up, so that no face is told
         // anything by the session itself.
@@ -11794,12 +11806,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         admit_carrier(&config)?;
-        #[cfg(all(feature = "router", feature = "shared-key-ids"))]
-        if config.node.is_some()
-            && (key_ids.states_any() || policy.key_wire_form() != KeyWireForm::Declared)
-        {
-            return Err(OpenError::NodeKeyIds);
-        }
         #[cfg(feature = "shared-key-ids")]
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
         #[cfg(not(feature = "shared-key-ids"))]
@@ -12693,7 +12699,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).owed).write(AtomicBool::new(false));
-            addr_of_mut!((*at).unlinked_writes).write(UnlinkedWrites::new());
+            addr_of_mut!((*at).program_drive).write(ProgramDrive::new());
             seat::ReaderSeat::init_at(NonNull::new_unchecked(addr_of_mut!((*at).seat)), reader_own);
             #[cfg(wz_plans)]
             plan::PlanRoom::init_at(
@@ -12808,7 +12814,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     handed: _,
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
                     owed: _,
-                unlinked_writes: _,
+                program_drive: _,
                 seat: _,
                 #[cfg(wz_plans)]
                     plans: _,
@@ -13175,11 +13181,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// not a write: the session's tables keep it, and the link that comes up is told it as a link
     /// that comes up again is. `false` in any other session.
     pub fn write_unlinked(&self) -> bool {
-        if !self.unlinked_writes.refused.load(Ordering::Relaxed) || self.has_transport() {
+        if !self.program_drive.drives.load(Ordering::Relaxed) || self.has_transport() {
             return false;
         }
-        self.unlinked_writes
-            .not_sent
+        self.program_drive
+            .writes_not_sent
             .fetch_add(1, Ordering::Relaxed);
         true
     }
@@ -13187,7 +13193,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How many writes [`Self::write_unlinked`] refused since the last take, counted anew from
     /// here.
     pub fn take_writes_not_sent(&self) -> u32 {
-        self.unlinked_writes.not_sent.swap(0, Ordering::Relaxed)
+        self.program_drive
+            .writes_not_sent
+            .swap(0, Ordering::Relaxed)
     }
 
     /// [`SessionDrive::step_once`], answered with what the step left: when the session is next
@@ -14556,8 +14564,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // may be dropped is not held behind another holder of a face's place (`direct`), nor behind
         // a holder of the session. A plain put is judged by how its caller says it rides, so a
         // bare put that may be dropped is dropped as one by options is, before anything it would
-        // wait for is taken.
-        let droppable = put.by.droppable();
+        // wait for is taken. A session that drops nothing for room sends it as one that may not be
+        // dropped (`Self::drops_for_room`).
+        let droppable = put.by.droppable() && self.drops_for_room();
         let remote = match put.by {
             PutBy::Options(opts) => opts.allowed_destination.allows_remote(),
             PutBy::Plain { given, .. } => {
@@ -15072,7 +15081,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutBy::Options(opts) => Some((opts, opts.push_metadata())),
             PutBy::Plain { .. } => None,
         };
-        let droppable = put.by.droppable();
+        let droppable = put.by.droppable() && self.drops_for_room();
         let leg = tx.leg_place();
         let mut core = match self.live_to_publish(droppable, leg) {
             ToPublish::Live(core) => core,
@@ -15471,11 +15480,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::keep_plan(&core.0, put, epoch, leg.named, deciding);
         }
         // A put that may not be dropped sends without waiting for room and waits for it with
-        // nothing held (`Self::legs_unheld`).
-        let blocking = !face_send::droppable(
-            send.reliable,
-            meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
-        );
+        // nothing held (`Self::legs_unheld`), and so does any put where none is dropped for room.
+        let blocking = !self.drops_for_room()
+            || !face_send::droppable(
+                send.reliable,
+                meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
+            );
         drop(core);
         // Where groups lie beside the links, each group's row is sent its leg on the row's own
         // place, after the take that decided the put, as each face is (`Self::put_on_group_rows`),
@@ -15545,8 +15555,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// place to answer its peer, and a peer whose read is so held stops reading too: two such
     /// peers would wait on each other until a lease ended. Once the wait is spent each of those
     /// faces is sent the leg by a send that has spent it (`FaceSend::Spent`). What the last leg
-    /// that failed came to, else `Ok(0)`. The session's reader, a callback's put on it among
-    /// them, is refused the put by a face that had no room (`FanoutError::NoRoom`).
+    /// that failed came to, else `Ok(0)`. A sender that waits for no room
+    /// (`Self::waits_for_no_room`), a callback's put on the session's reader among them, is
+    /// refused the put by a face that had no room (`FanoutError::NoRoom`).
     #[cfg(wz_face_places)]
     fn legs_unheld(&self, leg: &LinkLeg<'_>, take: u64) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
@@ -15803,8 +15814,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the put's key afresh (`Self::leg_of`), as the session was let go of between them. What was
     /// handed to the session meanwhile is sent around each pass, and a bare put's first at a send
     /// epoch (`plan`) plans its way on the first. What the last leg that failed came to, else
-    /// `Ok(0)`; the session's reader, a callback's put among them, is refused the put by a face
-    /// that had no room (`FanoutError::NoRoom`).
+    /// `Ok(0)`; a sender that waits for no room (`Self::waits_for_no_room`), a callback's put on
+    /// the session's reader among them, is refused the put by a face that had no room
+    /// (`FanoutError::NoRoom`).
     // Out of line: only a put that may not be dropped is sent by passes.
     #[cfg(not(any(wz_face_places, wz_dial_alone)))]
     #[inline(never)]
@@ -18232,11 +18244,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // face as they lie.
         let hold = !raised.get();
         let held = core::cell::Cell::new(false);
-        // The session's reader waits for no room (`Self::write_plan`): a reply it makes, in a
-        // callback of a query it read, that its link has no room for is not sent, and the callback
-        // is told, while the query's Final still leaves (`Self::answer`).
+        // The session's reader, and every caller of a session its program drives, waits for no
+        // room (`Self::write_plan`): a reply it makes that its link has no room for is not sent,
+        // and the callback is told, while the query's Final still leaves (`Self::answer`).
         #[cfg(wz_finals_kept)]
-        let reads = self.reads_here();
+        let reads = self.waits_for_no_room();
         #[cfg(wz_finals_kept)]
         let unsent = core::cell::Cell::new(false);
         let reply = |actions: &LinkActions<C, SinkOf<L>>| {
@@ -20448,6 +20460,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         lock(&self.reader).as_ref().is_some_and(|task| match task {
             ReadTask::Own { thread, .. } => !thread.is_finished(),
             ReadTask::Armed { .. } | ReadTask::Running { .. } => true,
+            #[cfg(feature = "driven-reader")]
+            ReadTask::Driven { .. } => true,
         })
     }
 
@@ -20457,8 +20471,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         false
     }
 
-    /// The session's [`SessionDrive::read`].
+    /// The session's [`SessionDrive::read`]. Beside a driven read it reads nothing, as a read that
+    /// finds the reader's seat taken does: the driven read is the session's only one, so no link
+    /// goes between two of its turns while its driver waits on the link's handle
+    /// (`wz_capi_port::DrivenSession::turn`).
     pub fn read(&self, _single: bool) -> Result<(), SessionClosed> {
+        #[cfg(feature = "driven-reader")]
+        if self.driven_read_armed() {
+            return if CoopEngine::is_closed(self) {
+                Err(SessionClosed)
+            } else {
+                Ok(())
+            };
+        }
         self.read_within(NO_STEP_BOUND_MS)
     }
 

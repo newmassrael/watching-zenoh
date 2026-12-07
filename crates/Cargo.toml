@@ -74,6 +74,10 @@ members = [
     # The cooperative engine behind the port: one session-core session the program steps, as
     # zenoh-pico's single-threaded arm does, with no runtime thread of its own.
     "wz-capi-coop",
+    # The cooperative engine's read made by tasks of a tokio runtime (driver form C,
+    # docs/design/tokio-engine-exit.md 2.5): a session's turns waited on with the reactor's
+    # readiness, for a program that runs tokio and wants no read thread of the library's.
+    "wz-driver-tokio",
     # Inventory atom `api-compat-rust` (open-debt item 910, the zenoh family's Rust API): the
     # zenoh crate's public Rust API at the pin, its library named `zenoh` and versioned as the
     # pinned zenoh, so a Rust user replaces zenoh by changing one dependency line.

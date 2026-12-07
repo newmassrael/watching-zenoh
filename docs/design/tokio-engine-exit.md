@@ -190,7 +190,9 @@ ratchet counts them (A6); the tables above do not.
     `transport-link-quic`, `transport-link-tls`, `pinning-lock`), and 111 more that forward to it
     weakly (`wz-capi-core?/<feature>`);
   - `wz-capi-c`: 49 of 50 (all but `zenoh-c-no-unstable-api`), and the crate itself without any
-    feature;
+    feature. Read again at `d732dd87fb`: 53 features, `engine-tokio` the one that activates the
+    tokio crates, 50 that forward to them weakly; each has a cooperative or an engine-neutral
+    body but for three parts (`docs/design/t6-capic-on-coop.md`, sections 1 and 2);
   - `wz-zenoh`: 14 of 17 (8 select `engine-tokio`, 6 forward to it weakly).
 - Members with `wz-runtime-tokio` among their dependencies: 10; with `wz-capi-core`: 3.
 
@@ -275,11 +277,17 @@ met when the reply arrives on a face of another partition. A wait whose reply ca
 own partition, and every wait in a build with one reader, is refused with a named error, as D4
 already requires.
 
-T7 starts on form B: `wz-zenoh`'s `engine-coop` opens a session with the read task and the
+T7 started on form B: `wz-zenoh`'s `engine-coop` opened a session with the read task and the
 keep-alive thread `wz-capi-coop` runs beside it, and the API's futures are completed by callbacks
-and channels as they are on the tokio arm. Form C is a remaining step of T7: the engine hands out the
-handles a driver waits on (each face's readiness and the next timer), so that a task of the program's
-executor, or the `wz-driver-tokio` crate of 2.5, steps the session in place of the read task.
+and channels as they are on the tokio arm. Form C is in on a POSIX host. The engine arms its read for
+a driver in the read task's place (`driven-reader`, `crates/wz-capi-coop/src/engine/driven.rs`). A
+turn steps the session with no wait and hands out the handles its read would wait on next, with the
+bound of that wait (`DrivenSession`, `crates/wz-capi-port/src/drive.rs`). `wz-driver-tokio` waits
+on those handles with `AsyncFd` and turns again (`read_turns`, `lease_turns`). `wz-zenoh` runs the
+read on the receive runtime and the keep-alives on the transmit runtime, as upstream's receive and
+transmit tasks run there (`start_turns` in `crates/wz-zenoh/src/api/session/coop_engine.rs`). A
+stop or a close waits for the driver to end the run; one made from a callback of a turn waits for
+nothing. Windows keeps form B.
 
 tokio stays in the graph through the family crates whose upstream surface names tokio: `wz-zenoh-runtime`,
 `-task`, `-sync`, `-util`, `-core` and `-shm` each depend on `tokio`. That is the drop-in's API, not an
@@ -306,7 +314,7 @@ At most one small crate survives: the driver form C over tokio, for a program th
 wants no driver thread. On Unix it registers the engine's wait handles with tokio's reactor
 (`AsyncFd`), calls the engine's step on readiness and at the engine's due time, and wakes nothing
 itself: the wakers are L3's. `AsyncFd` is Unix-only, so on Windows the driver is form B. Its proposed
-name is `wz-driver-tokio`.
+name is `wz-driver-tokio`, and the crate is in (`crates/wz-driver-tokio`, 2.3).
 
 Everything else goes:
 
@@ -560,9 +568,9 @@ of the links that joined it. No link moves between rows, which its pinned cell a
 - **e2b and e2c land together.** Between them, a face whose first link is lost would close its
   joined links rather than go on over them. They are two commits on one branch: e2b the decision
   and the join, e2c the carriage over the joined links and the departure with the last.
-- **Not done here:** a send pinned to a priority goes on the link whose band holds it only where
-  an endpoint states a band (`?prio=`), which every reader of an endpoint in the coop engine
-  refuses today; the test of it waits on that reading.
+- **A send pinned to a priority** goes on the link whose band holds it where an endpoint states a
+  band (`?prio=`): `a_send_at_a_priority_rides_the_link_whose_band_holds_it`
+  (`crates/wz-capi-coop/src/tests/multilink_join.rs:336`).
 - **Not with the router role (a parity gap: upstream's router holds several links to a peer).** A
   build of `wz-capi-coop` with `router` makes no face joins (`build.rs`: `wz_face_joins` needs
   `router` off), and its open refuses a `max_links` above one by name
@@ -575,17 +583,31 @@ cooperative engine's `SessionEngine` and `SessionDrive` impls go, and with U1 S3
 `CoreLock` become one, `docs/design/u1-one-session-core.md` section 5, S3) rewrites the same seats:
 who owns the face's row and the session's core. On main `7f4d7144cd` its trait steps are in, and
 the core e2a moves is the link kernel, not the engine's `Core` (above), so e2a is written on that
-tree and is the move of the kernel into the row alone. Until e2b lands e1's
-extension stands on its own: a second link a peer opens to a cooperative session is taken as it was
-before e1, as its own face, or refused with `MaxLinks` under `link-admission`.
+tree and is the move of the kernel into the row alone.
+
+**State: e2a, e2b and e2c are in.** The decision is `DirectIo::join_held_face`
+(`crates/wz-capi-coop/src/engine/direct.rs:5046`), the carriage over the joined links
+`DirectFace::carry_over` (`:3922`), held by `kernel_holds` (`:3851`); the router build refuses a
+count above one (`OpenError::RouterMultiLink`, `crates/wz-capi-coop/src/engine.rs:11427`). The
+tests of e2b and e2c are `crates/wz-capi-coop/src/tests/multilink_join.rs:91-557`, the band test
+of the bullet above among them (`:336`, under `session-extqos`). `transport_multilink` is in the
+ratchet's `forward` for `wz-capi-c` (`deploy/tokio_exit_ratchet.json`).
 
 ### 3.4 T4g, interceptors on the cooperative engine
 
-A design note: the code waits on D3-8g (below). The traffic policy of a document (`access_control`,
-`downsampling`, `low_pass_filter`, `qos/network`) is refused by the cooperative engine today
-(`wz-capi-coop/src/open_plan.rs` @ `interceptors: false,`; `wz-open-plan/src/open_plan.rs` @
-`return Err(OpenRefusal::Security);`), and its receive walk judges nothing (`DirectSink` keeps
-`EventSink::judges`' provided `false`).
+**State: g1, g2 and g3 are in.** The cooperative engine carries the traffic policy of a
+document (`access_control`, `downsampling`, `low_pass_filter`, `qos/network`):
+`CoopBuild::CARRIES.interceptors` is the feature's (`crates/wz-capi-coop/src/open_plan.rs:63`), `DirectSink` judges and admits
+(`crates/wz-capi-coop/src/engine/direct.rs:1226`, `:1237`), and the kinds past the ACL are
+`access-downsampling`, `access-quota` (the low-pass filter) and `access-qos-overwrite`
+(`crates/wz-capi-coop/Cargo.toml:1056`, `:1064`, `:1073`), each refused by `Security` in a build
+without it (`crates/wz-open-plan/src/open_plan.rs:871`). Tests:
+`a_low_pass_filter_drops_a_payload_past_its_limit_on_both_paths` and
+`a_downsampling_rule_thins_a_burst_on_both_paths`
+(`crates/wz-capi-c/tests/it/files/interceptors.rs:359`, `:425`),
+`a_put_the_overwrite_rules_govern_is_heard_on_the_band_they_give_both_ways`
+(`crates/wz-capi-coop/src/tests/traffic_rules.rs:416`). What follows is the design they were
+written to.
 
 **What upstream does (1.10.2).**
 
@@ -1007,7 +1029,17 @@ Debts the rows above found and left unassigned:
 | debt | where | what it leaves |
 |---|---|---|
 | `quic/` on an image | `quic_link` is built without `session-slot` alone (`crates/wz-runtime-coop/src/lib.rs:219`), `quic` takes `alloc` (`crates/wz-runtime-coop/Cargo.toml:308`), and the connections are quinn-proto's over `std` (`crates/wz-capi-coop/src/quic.rs:11`, `crates/wz-link-quic/Cargo.toml:16`) | an image of the slot profile, and an MCU image, carry no `quic/` link |
-| a `ws/` open that is not asked again | `crates/wz-runtime-coop/src/ws_link/links.rs:626-634`: the dial's own wait loop holds the caller until the server answers | a caller's thread held through a handshake, where a `quic/` open is refused instead (`QuicLinks::open_initiator`) |
+| a `ws/` open that is not asked again | paid: `WsLinks::open_initiator` refuses `ws/` as `Unsupported` and begins no connection, as `QuicLinks::open_initiator` refuses `quic/`; the dial's own wait loop is gone, and every `ws/` dial is begun and polled on the session's turns, bounded by its open deadline (`crates/wz-runtime-coop/src/ws_link/links.rs`, `an_open_of_a_ws_link_not_asked_again_is_refused`) | nothing on the heap profile; the slot profile's `WsStack` still waits out a dial's handshake inside its bind (`crates/wz-runtime-coop/src/ws_link/slot.rs`, `dial_ws_in`) |
+
+### 3.9 T8, the rows it is done by
+
+T8 is done when each row below holds on the build T8 lands. A row names the test that judges it;
+the test builds the cells the row speaks of and leaves them out of its matrix until T8 lands, when
+the step turns them on in the same commit series.
+
+| # | row | judged by |
+|---|---|---|
+| 1 | the routed differential's four combinations with a wz router, of clients and of peers, give the lines two upstream nodes give through an upstream router | `conformance/differential-coop/tests/routed/mod.rs` (`ROUTERS`), run by `zenoh_routed` and `zenoh_routed_peers` |
 
 ## 4. Interlocks: rows of other lanes that close by deletion
 
@@ -1068,11 +1100,16 @@ The steps the exit waits on:
 
 ### 5.2 Windows
 
-- **The host layer waits on Winsock with `WSAPoll`** (`docs/c-abi-engine-and-memory.md:264-267`). The
-  pico DLL ships on it. A wait is linear in the faces, where the tokio engine waits through mio on IOCP.
-  A router or a zenoh-c node with many faces on Windows is the cell most likely to lose, and only
-  pico's cells are measured on Windows today (`deploy/pico_perf_ceiling_windows.json`,
-  `deploy/pico_perf_ceiling_windows_x86.json`).
+- **The host layer waits on a session's I/O completion port** (`crates/wz-runtime-posix/src/windows/posted.rs`,
+  `docs/win-budget/win-io-structure.md` step W5). Each socket a session's waits hold is associated
+  with the port once and keeps one overlapped operation standing: a receive into its link's buffer,
+  a listener's `AcceptEx`, or a receive of no bytes behind a read made in the call. The wait is one
+  dequeue whatever the count of faces, with no 64-socket set, and the wake is a posted packet, as the
+  tokio engine waits through mio on IOCP. A thread's own wait on one socket still polls it
+  (`WSAPoll`), and a wait for room on a link that owes its stack the rest of a frame bounds the
+  dequeue at a look of a millisecond until W8 posts the send. The faces-scaling cells are to measure
+  on pc3-win (`win-io-structure.md` section 6); only pico's cells are measured on Windows today
+  (`deploy/pico_perf_ceiling_windows.json`, `deploy/pico_perf_ceiling_windows_x86.json`).
 - **zenoh-c's shared-memory arm is built and tested on Windows** (`platform.yml:792-809`). T4's shared
   memory must map on Windows before T6.
 - **Links with no Windows form.** Unix sockets, vsock and unixpipe have none. Their zenoh-c features

@@ -895,6 +895,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "queryable")]
             RecordKind::Request => {
                 self.request(held, record);
+                // The Final the Request owes, left in its row under the session's lock, leaves
+                // before the next record is read: left there for the end of the step, the rows of
+                // the Requests read so far would be taken when the step's next one arrives, and
+                // a step that reads more of them than the session holds Finals would refuse the
+                // rest.
+                #[cfg(wz_finals_kept)]
+                self.engine.send_finals_owed();
                 AfterRecord::NOTHING
             }
             #[cfg(feature = "query")]
@@ -5428,7 +5435,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The handshake is read by a program's reads (`Self::open_read`), so a port the open bound
         // takes a connection meanwhile, as upstream zenoh's runtime accepts on its listeners while
         // its open dials. The open returns once the dial role's face came to what it waits for
-        // (`LinkTurn::opens`), or with why the session ended.
+        // (`Self::look`'s `opened`), or with why the session ended.
         #[cfg(not(wz_leaders))]
         let mut seat = seat;
         #[cfg(wz_leaders)]
@@ -8824,14 +8831,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "router")]
             up: core::cell::Cell::new(Self::link_up(core, face)),
         };
-        // Whether the dial role's life is past its open's first walk with no link, where the
-        // session goes on without it (`UnicastLink::open_settled`): what an open that listens
-        // returns at.
+        // Whether the dial role's life settled with no link of its own
+        // (`UnicastLink::open_settled`): past its open's first walk, where the session goes on
+        // without it, or standing by because another face holds its node, which a link the open's
+        // port took from that node makes so before the dial's handshake ends. What an open that
+        // listens returns at; a link up is returned at once it stands (`Self::carry_look`).
         #[cfg(feature = "listen")]
-        let rested = dials
+        let settled = dials
             && core.session.faces.get(face.at()).is_some_and(|place| {
                 let life = &place.row.life;
-                life.open_settled() && !matches!(life.phase(), LinkPhase::Up | LinkPhase::Held)
+                life.open_settled() && life.phase() != LinkPhase::Up
             });
         // A placing this look owed is made by the next, at once, after the life's own time the look
         // armed (`Self::owe_placing`).
@@ -8851,9 +8860,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")]
         self.hold_in_router(face, turn.up.get(), turn.brought_up);
         // What the open waits for (`Self::open_links`): the dial role's link standing past its
-        // replay's first turn, or, where the open listens, its life at rest with no link.
+        // replay's first turn, or, where the open listens, its life settled with no link.
         #[cfg(feature = "listen")]
-        let opened = stands || rested;
+        let opened = stands || settled;
         #[cfg(not(feature = "listen"))]
         let opened = stands;
         if dials && opened {
@@ -9219,6 +9228,68 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(wait)
     }
 
+    /// What a driven read's driver waits on before its next turn (`driven-reader`): the wait the
+    /// read would make now over every face and port, for at most `most_ms` milliseconds, gathered
+    /// as the read gathers it and handed to `each`, entry by entry, rather than made; the bound of
+    /// that wait. `0` where a link holds input already, so the driver turns again at once, and a
+    /// millisecond where a read beside the driver holds the reader's seat or a group's receive is
+    /// what the read would wait in, which no handle names. `Err` once the session is closed.
+    ///
+    /// The buffer the reader kept across its steady passes goes back to the room before the wait is
+    /// gathered in it, so the next pass gathers its wait whole: what the driver waited on is not
+    /// the kept set's to know.
+    #[cfg(feature = "driven-reader")]
+    pub(super) fn driven_waits(
+        &self,
+        most_ms: u32,
+        mut each: impl FnMut(LinkWait),
+    ) -> Result<u32, SessionClosed> {
+        let Some(mut seat) = self.sit_to_read(0) else {
+            return self.read_nothing().map(|()| most_ms.min(1));
+        };
+        let own: &mut ReaderOwn = &mut seat;
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let mut back = own.kept.set.take();
+        #[cfg(feature = "group")]
+        let mut awaits = None;
+        let rows = WaitedRows {
+            due_us: self.pass_wait_due(NONE_LENT),
+            lent: NONE_LENT,
+        };
+        let gathered = self.link_wait(
+            &mut own.room,
+            rows,
+            most_ms,
+            #[cfg(feature = "group")]
+            &mut awaits,
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+            &mut back,
+        );
+        // A kept buffer the gather answered with no take is still the reader's.
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        if back.is_some() {
+            own.kept.set = back;
+        }
+        let Some(gathered) = gathered else {
+            return Err(SessionClosed);
+        };
+        #[cfg(feature = "group")]
+        if awaits.is_some() {
+            own.room.put_back(gathered);
+            return Ok(most_ms.min(1));
+        }
+        let ms = match &gathered {
+            IdleWait::None => 0,
+            IdleWait::Input { on, ms, .. } => {
+                on.iter().copied().for_each(&mut each);
+                *ms
+            }
+            IdleWait::Sleep(ms) => *ms,
+        };
+        own.room.put_back(gathered);
+        Ok(ms)
+    }
+
     /// Whether a face the read may turn holds input its link already took from its stack, as the
     /// face's read last told it (`DirectFace::tell_facts`), read with nothing of the session
     /// held, a face whose row is `lent` to another read's step passed over. A test may have every
@@ -9428,9 +9499,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read that the place still holds the session the query came on. A Final whose place holds
     /// another session since is let go of and counted as dropped (`QueryPlane::note_stale`), as
     /// a reply there is; one its link still has no room for stays for the next walk, made after
-    /// the next step of a face or look at its life. The walk takes the plane's holds once for each
-    /// Final and once more, and reads nothing where no Final was left unsent since the last walk
-    /// (`QueryPlane::send_unsent`).
+    /// the next Request a read hands out, step of a face or look at its life. The walk takes the
+    /// plane's holds once for each Final and once more, and reads nothing where no Final was left
+    /// unsent since the last walk (`QueryPlane::send_unsent`).
     #[cfg(wz_finals_kept)]
     #[inline(never)]
     pub(super) fn send_finals_owed(&self) {
@@ -10353,8 +10424,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// object until a ticket advances (`plan::PlanRoom::wait_moved`). A face whose link had no
     /// room for the rest of its leg has the leg step aside, its turn passed on
     /// (`plan::FaceLegs::step_aside`), and is waited for with every place let go of, as every
-    /// send that may not be dropped waits (`Self::until_room`), and written again. The session's
-    /// reader waits for no room: its write gives up what its links had none for
+    /// send that may not be dropped waits (`Self::until_room`), and written again. A writer that
+    /// waits for no room (`Self::waits_for_no_room`) gives up what its links had none for
     /// (`Self::write_leg_on`), so no leg of it is left. Returns once every leg is written.
     #[cfg(wz_plans)]
     #[inline(never)]
@@ -10567,9 +10638,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
             // The leg's sends are named by its plan's slot and its ticket, which no other writer
             // holds while this one writes the plan, and which this writer comes back with once
-            // it waited for room (`SessionLinkActions::set_chain_sender`). The reader, which
-            // does not come back, names none.
-            let sender = if self.reads_here() {
+            // it waited for room (`SessionLinkActions::set_chain_sender`). A writer that waits for
+            // no room (`Self::waits_for_no_room`) does not come back, and names none.
+            let reader = self.waits_for_no_room();
+            let sender = if reader {
                 0
             } else {
                 ((slot.at() as u64).saturating_add(1) << 32) | u64::from(leg.ticket)
@@ -10583,11 +10655,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wire.actions.set_chain_sender(named);
             wire.actions.set_room_ask(before);
             left = stopped;
-            // The session's reader waits for no room, as the room its links lack is made by the
-            // reads of peers that may be waiting for this reader's own: what the link had no room
-            // for is refused as a link refuses it, the face's replay telling its declarations
+            // A writer that waits for no room (`Self::waits_for_no_room`) has what the link had no
+            // room for refused as a link refuses it, the face's replay telling its declarations
             // again, and no leg is left to wait for. The session is kept.
-            let for_room = if left != 0 && self.reads_here() {
+            let for_room = if left != 0 && reader {
                 let gave_up = if refused.is_none() {
                     refused_for_room(slot.plan(), leg.entries, left)
                 } else {
@@ -11377,10 +11448,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// place, its link asked for room once with no wait (`RoomAsk::Tries`), the place let go of
     /// before a wait for the room the link had none of, and the leg made again once the wait is
     /// spent, the link then asked as one whose wait was spent (`RoomAsk::Spent`). A refusal for
-    /// want of room is no outcome of the leg's, which the next pass makes; the session's reader,
-    /// which waits for no room, is refused the put (`FanoutError::NoRoom`). What the last leg
-    /// came to. A place that holds no link sends nothing, and a face whose place holds no wire is
-    /// handed `leg` as it is, which answers for itself.
+    /// want of room is no outcome of the leg's, which the next pass makes; a sender that waits for
+    /// no room (`Self::waits_for_no_room`) is refused the put (`FanoutError::NoRoom`). What the
+    /// last leg came to. A place that holds no link sends nothing, and a face whose place holds no
+    /// wire is handed `leg` as it is, which answers for itself.
     #[cfg(wz_dial_alone)]
     pub(super) fn on_dial_unheld(
         &self,
