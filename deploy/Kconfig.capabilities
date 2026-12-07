@@ -298,6 +298,14 @@ config WZ_CAP_LINK_EVENT_CAUSE
 	  A link events listener whose events tell why a link left, kind and number (zext_declare_link_events_listener, zext_link_event_*, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_LOG_SINK
+	bool "log-sink"
+	default n
+	select WZ_CAP_UNSTABLE_API
+	help
+	  Hand the library's own log to a sink the program sets, at a level it sets, with no heap (zext_log_set_callback, zext_log_set_level, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_LINK_FACTS
 	bool "link-facts"
 	default n
