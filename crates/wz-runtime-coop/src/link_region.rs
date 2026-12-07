@@ -105,7 +105,9 @@ impl<F: CellFlag> TxRegion<F> {
 
 impl<F: CellFlag> TxRegion<F> {
     /// A ring over `buf`, a buffer of a table, of frames of up to `slot_len` bytes: none with a
-    /// `slot_len` of 0 or one past the buffer, which lends nothing.
+    /// `slot_len` of 0 or one past the buffer, which lends nothing. Out of line: every link a
+    /// session's tables give a buffer lays its ring here, one body for all of them.
+    #[inline(never)]
     pub fn slotted(buf: ByteBuf<F>, slot_len: usize) -> Self {
         let (base, len) = buf.raw();
         let record_len = if slot_len <= len { slot_len } else { 0 };
@@ -159,8 +161,8 @@ impl<F: CellFlag> TxRegion<F> {
         if room <= headroom {
             return None;
         }
-        let mut reserved = self.ring.reserve(room)?;
-        let base = self.ring.bytes_mut(&mut reserved).as_mut_ptr();
+        let reserved = self.ring.reserve(room)?;
+        let base = self.ring.start(&reserved);
         Some(TxLent {
             grant: TxSlotGrant {
                 slot: slot_name(reserved.index()),
