@@ -3679,9 +3679,9 @@ fn the_seat_makes_no_program_call() {
 }
 
 /// The dialling side's measure of a face that comes up in a turn of the seat (4.6.2 of the
-/// Windows I/O note): a client whose link is lost dials again in a turn of its seat, and the peer
-/// it reaches puts without a pause from the moment its face is up, so what the peer sent right
-/// after its OpenAck may lie in the read that took the OpenAck. Whatever the seat's turn read past
+/// Windows I/O note): a client whose link is lost dials again in a turn of its seat, eight times,
+/// and the peer it reaches puts without a pause from the moment its face is up, so what the peer
+/// sent right after its OpenAck may lie in the read that took the OpenAck. Whatever the seat's turn read past
 /// the handshake is handed out by an owner, none on the read task's thread
 /// (`Deliveries::seat_calls`). CONTROL: the first listener's put heard, the link lost and the
 /// client's face owned before and after. Turned red by a turn of the seat that hands out what its
@@ -3694,6 +3694,8 @@ fn the_seat_makes_no_program_call() {
 ))]
 #[test]
 fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
+    /// Redials made, each a race of the peer's first puts with the seat's turn.
+    const REDIALS: u8 = 8;
     let (first, endpoint) = listening_to_own(|config| config.lease_ms = 60_000);
     let dialler = Stepped::new(open_with_policy(
         CoopConfig {
@@ -3715,39 +3717,47 @@ fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
         put(&first);
         std::thread::sleep(Duration::from_millis(5));
     }
-    let given = dialler.takes.faces_owned.load(Ordering::SeqCst);
-    assert!(given >= 1, "CONTROL: the client's face owned");
+    assert!(
+        dialler.takes.faces_owned.load(Ordering::SeqCst) >= 1,
+        "CONTROL: the client's face owned"
+    );
     let before = dialler.seat_calls();
-    drop(first);
-    until("CONTROL: the client's link lost", || {
-        dialler.faces_up() == 0
-    });
-    let second = Stepped::new(open_with(listener_config(|config| {
-        config.listen = vec![endpoint.clone()];
-        config.zid = config_zid(0xa7);
-        config.lease_ms = 60_000;
-    })));
-    let from = heard.load(Ordering::SeqCst);
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        let _ending = Ending(&stop);
-        scope.spawn(|| {
-            while !stop.load(Ordering::SeqCst) {
-                let _ = second.publish_on_wire_all(QUIET, &WireKey::literal(), b"q", &remote());
-                std::thread::yield_now();
-            }
+    let mut peer = first;
+    for round in 0..REDIALS {
+        let given = dialler.takes.faces_owned.load(Ordering::SeqCst);
+        drop(peer);
+        until("CONTROL: the client's link lost", || {
+            dialler.faces_up() == 0
         });
-        until("a put of the second listener heard", || {
-            heard.load(Ordering::SeqCst) > from
+        peer = Stepped::new(open_with(listener_config(|config| {
+            config.listen = vec![endpoint.clone()];
+            config.zid = config_zid(0xa7 + round);
+            config.lease_ms = 60_000;
+        })));
+        let from = heard.load(Ordering::SeqCst);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let _ending = Ending(&stop);
+            let putting = &peer;
+            scope.spawn(|| {
+                while !stop.load(Ordering::SeqCst) {
+                    let _ =
+                        putting.publish_on_wire_all(QUIET, &WireKey::literal(), b"q", &remote());
+                    std::thread::yield_now();
+                }
+            });
+            until("a put of the listener reached again heard", || {
+                heard.load(Ordering::SeqCst) > from
+            });
         });
-    });
-    until("CONTROL: the client's face owned again", || {
-        dialler.takes.faces_owned.load(Ordering::SeqCst) > given
-    });
+        until("CONTROL: the client's face owned again", || {
+            dialler.takes.faces_owned.load(Ordering::SeqCst) > given
+        });
+    }
     assert_eq!(
         dialler.seat_calls() - before,
         0,
-        "the seat's turn of the redial handed out what the peer sent past the handshake"
+        "the seat's turns of {REDIALS} redials handed out what the peer sent past the handshake"
     );
 }
 
