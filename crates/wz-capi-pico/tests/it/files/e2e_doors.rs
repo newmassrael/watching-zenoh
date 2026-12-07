@@ -487,6 +487,69 @@ fn a_preset_counter_judges_its_stream_s_first_frame_as_a_step() {
     }
 }
 
+/// A cycle with no frame is `ZEXT_E2E_NO_NEW_DATA` through its door, with the timeout at that
+/// instant, and moves nothing. Turned red by a door that answers an integrity status, writes a
+/// counter it does not have, or moves the stream's baseline.
+#[test]
+fn a_cycle_with_no_frame_is_no_new_data_through_its_door() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let mut tx = sender(PROFILE, &values_text(ADDRESS_A), None).expect("made");
+        let mut rx = receiver(Some(&values_text(ADDRESS_A)), &indexed(1)).expect("made");
+        let no_data = |stream: usize, now: u64| {
+            let mut v = zext_e2e_verdict_t {
+                status: 0xEE,
+                ..zext_e2e_verdict_t::default()
+            };
+            let rc =
+                zext_e2e_receiver_judge_no_data(zext_e2e_receiver_loan(&rx), stream, now, &mut v);
+            (rc, v)
+        };
+        let (rc, v) = no_data(0, 0);
+        assert_eq!((rc, v.status, v.failed), (Z_OK, ZEXT_E2E_NO_NEW_DATA, 0));
+        assert_eq!(v.has, ZEXT_E2E_HAS_STREAM, "a stream and nothing else");
+        let (_, frame, _, _) = protect(&tx, 0, b"p", 64);
+        assert_eq!(judge(&rx, 0, &frame, 0).1.status, ZEXT_E2E_FIRST);
+        let (rc, v) = no_data(0, 51);
+        assert_eq!(
+            (rc, v.status, v.timeout),
+            (Z_OK, ZEXT_E2E_NO_NEW_DATA, true)
+        );
+        assert_eq!(v.has, ZEXT_E2E_HAS_STREAM | ZEXT_E2E_HAS_SILENCE);
+        assert_eq!((v.silence_ms, v.counter, v.payload_len), (51, 0, 0));
+        let (_, frame, _, _) = protect(&tx, 0, b"p", 64);
+        let (_, v) = judge(&rx, 0, &frame, 60);
+        assert_eq!(
+            (v.status, v.step),
+            (ZEXT_E2E_OK, 1),
+            "the baseline did not move"
+        );
+
+        let (rc, v) = no_data(1, 0);
+        assert_eq!(
+            (rc, v.status, v.has),
+            (Z_EINVAL, 0, 0),
+            "no such stream, out zeroed"
+        );
+        assert_eq!(
+            zext_e2e_receiver_judge_no_data(
+                zext_e2e_receiver_loan(&rx),
+                0,
+                0,
+                std::ptr::null_mut()
+            ),
+            Z_ERR_NULL
+        );
+        let mut v = zext_e2e_verdict_t::default();
+        assert_eq!(
+            zext_e2e_receiver_judge_no_data(std::ptr::null(), 0, 0, &mut v),
+            Z_ERR_NULL
+        );
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+        zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx));
+    }
+}
+
 #[test]
 fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
     let _program = crate::programs::admit();

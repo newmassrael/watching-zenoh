@@ -75,6 +75,9 @@ typedef uint8_t zext_e2e_status_t;
 #define ZEXT_E2E_INTEGRITY ((zext_e2e_status_t)5)
 /* of a sender no slot holds */
 #define ZEXT_E2E_UNSLOTTED ((zext_e2e_status_t)6)
+/* no frame in the cycle (zext_e2e_receiver_judge_no_data). Since revision
+ * @abi-revision. */
+#define ZEXT_E2E_NO_NEW_DATA ((zext_e2e_status_t)7)
 
 /* The bits of a verdict's failed. */
 typedef uint8_t zext_e2e_failed_t;
@@ -496,7 +499,7 @@ typedef struct zext_e2e_verdict_t {
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
-  zext_e2e_status_t status;       /* ZEXT_E2E_OK ... _UNSLOTTED */
+  zext_e2e_status_t status;       /* ZEXT_E2E_OK ... _NO_NEW_DATA */
   zext_e2e_failed_t failed;       /* ZEXT_E2E_FAILED_* bits */
   zext_e2e_has_t has;             /* ZEXT_E2E_HAS_* bits */
   bool timeout;                   /* the silence before it exceeded the
@@ -558,6 +561,16 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_e2e_receiver_judge(const zext_loaned_e2e_receiver_t *this_, size_t stream,
                         const uint8_t *frame, size_t len, uint64_t now_ms,
                         zext_e2e_verdict_t *out);
+
+/* The verdict on a cycle in which stream received no frame, at now_ms:
+ * ZEXT_E2E_NO_NEW_DATA, with the stream's timeout and silence then; it moves
+ * nothing. Under sender keying stream is a slot. Z_OK; Z_EINVAL for no such
+ * stream (out zeroed); ZEXT_ERR_NULL for a NULL receiver or out. Since
+ * revision @abi-revision. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_e2e_receiver_judge_no_data(const zext_loaned_e2e_receiver_t *this_,
+                                size_t stream, uint64_t now_ms,
+                                zext_e2e_verdict_t *out);
 
 /* Hold counter as the last counter stream accepted, so its next intact frame
  * is judged as a step from it rather than becoming the baseline: a stream that
@@ -688,6 +701,9 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_new_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_judge_t)(
     const zext_loaned_e2e_receiver_t *this_, size_t stream,
     const uint8_t *frame, size_t len, uint64_t now_ms, zext_e2e_verdict_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_judge_no_data_t)(
+    const zext_loaned_e2e_receiver_t *this_, size_t stream, uint64_t now_ms,
+    zext_e2e_verdict_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_preset_counter_t)(
     const zext_loaned_e2e_receiver_t *this_, size_t stream, uint64_t counter);
 typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_get_counts_t)(

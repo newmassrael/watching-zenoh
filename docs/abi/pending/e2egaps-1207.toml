@@ -5,7 +5,8 @@ what they had, each off unless a program asks for it: `zext_e2e_sender_protect_c
 profile's message cell for itself and takes the stream's one counter, so a node that answers
 several peers keeps one counter for all its answers; `zext_e2e_receiver_preset_counter`, the
 counter a stream holds as accepted before its first frame, so that frame is judged as a step from
-it, as a profile's `counter.baseline` does for every stream. No door or type a program built against the
+it, as a profile's `counter.baseline` does for every stream; `zext_e2e_receiver_judge_no_data` and
+`ZEXT_E2E_NO_NEW_DATA`, the verdict on a cycle with no frame, which moves nothing. No door or type a program built against the
 revision before calls changes.
 '''
 change = "addition"

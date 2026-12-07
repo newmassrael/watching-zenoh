@@ -37,6 +37,13 @@
 //!    [`Receiver::preset_counter`], judges its first frame as a step from it
 //!    too, so it is never `First`.
 //!
+//! # A cycle with no frame
+//!
+//! A caller that judges on a cycle of its own, and has no frame for a stream in
+//! one, asks [`Receiver::no_data`]: [`Status::NoNewData`], with the stream's
+//! timeout judged at that instant, and no state moved. It is not a frame, so
+//! it is not an integrity error, as an empty frame would be.
+//!
 //! # Storage
 //!
 //! The streams are allocated once, by [`Receiver::new`], at the count the caller
@@ -77,6 +84,10 @@ pub enum Status {
     Integrity,
     /// Intact or not, of a sender no slot holds, so judged in no stream.
     Unslotted,
+    /// No frame: a cycle in which the stream received nothing
+    /// ([`Receiver::no_data`]). It moves nothing; [`Verdict::timeout`] says
+    /// whether the silence exceeds the limit.
+    NoNewData,
 }
 
 /// Why a frame of a sender was judged in no slot.
@@ -451,6 +462,37 @@ impl Receiver {
             held.baseline_crc = None;
         }
         Ok(())
+    }
+
+    /// The verdict on a cycle in which `stream` received no frame, at `now_ms`:
+    /// [`Status::NoNewData`], its timeout and silence judged as
+    /// [`Judge::poll`] judges them. It moves nothing: no baseline, no instant,
+    /// no slot. Under sender keying `stream` is a slot, `0..streams()`.
+    ///
+    /// Fails for a stream the receiver does not have.
+    pub fn no_data(&self, stream: usize, now_ms: u64) -> Result<Verdict, ReceiveError> {
+        let Some(held) = self.streams.get(stream) else {
+            return Err(ReceiveError::NoSuchStream {
+                stream,
+                streams: self.streams.len(),
+            });
+        };
+        let judgment = held.judge.poll(now_ms);
+        Ok(Verdict {
+            status: Status::NoNewData,
+            failed: 0,
+            unslotted: None,
+            stream: Some(stream),
+            counter: None,
+            step: None,
+            kind: None,
+            result: None,
+            sender: None,
+            timeout: judgment.timeout_error,
+            silence_ms: judgment.silence_ms,
+            payload_offset: 0,
+            payload_bytes: 0,
+        })
     }
 
     /// Judge `frame`, which arrived at `now_ms` on `stream`. Under sender

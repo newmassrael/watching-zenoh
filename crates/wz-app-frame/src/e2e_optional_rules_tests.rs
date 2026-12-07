@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! Model tests of the rules a profile or a caller turns on, each off by default: a message cell a
-//! frame states for itself on its stream's one counter, and a counter baseline a stream starts
-//! from, on a synthetic profile.
+//! frame states for itself on its stream's one counter, a counter baseline a stream starts from,
+//! and a cycle with no frame, on a synthetic profile.
 //!
 //! The profile's widths, orders, masks and names are made up, deliberately unlike any deployed
 //! one; its CRC is the published CRC-16 with the CCITT polynomial and an all-ones start.
@@ -358,6 +358,81 @@ fn a_preset_counter_is_one_stream_s_and_refused_outside_its_streams_and_width() 
     assert_eq!((v.status, v.stream, v.step), (Status::Ok, Some(1), Some(1)));
     assert_eq!(
         rx.preset_counter(2, 0),
+        Err(ReceiveError::NoSuchStream {
+            stream: 2,
+            streams: 2
+        })
+    );
+}
+
+// ---------------------------------------------------------------- a cycle with no frame
+
+/// A cycle with no frame is no new data, with the stream's timeout judged at that instant, and
+/// moves nothing: the next frame is judged from the baseline the last frame left. Turned red by a
+/// cycle that reads as an integrity failure, starts or moves the silence clock, or moves the
+/// baseline.
+#[test]
+fn a_cycle_with_no_frame_is_no_new_data_and_moves_nothing() {
+    let p = opt();
+    let mut rx = indexed(p.clone(), 2);
+    let v = rx.no_data(0, 0).expect("judged");
+    assert_eq!(
+        (v.status, v.failed, v.stream, v.timeout, v.silence_ms),
+        (Status::NoNewData, 0, Some(0), false, None),
+        "nothing to measure a silence from yet"
+    );
+    assert_eq!((v.counter, v.step, v.payload_bytes), (None, None, 0));
+
+    let v = rx.receive(0, &frame_of(&p, 1, 7), 0).expect("judged");
+    assert_eq!(v.status, Status::First);
+    let v = rx.no_data(0, 30).expect("judged");
+    assert_eq!(
+        (v.status, v.timeout, v.silence_ms),
+        (Status::NoNewData, false, Some(30))
+    );
+    let v = rx.no_data(0, 51).expect("judged");
+    assert_eq!(
+        (v.status, v.timeout, v.silence_ms),
+        (Status::NoNewData, true, Some(51)),
+        "51 ms is above the profile's 50"
+    );
+    // The silence was measured from the frame, not from a cycle with none.
+    let v = rx.no_data(0, 52).expect("judged");
+    assert_eq!(v.silence_ms, Some(52));
+    let v = rx.receive(0, &frame_of(&p, 1, 8), 60).expect("judged");
+    assert_eq!(
+        (v.status, v.step, v.silence_ms),
+        (Status::Ok, Some(1), Some(60))
+    );
+    // Another stream's cycle is its own.
+    assert_eq!(rx.no_data(1, 60).expect("judged").silence_ms, None);
+
+    assert_eq!(
+        rx.no_data(2, 0),
+        Err(ReceiveError::NoSuchStream {
+            stream: 2,
+            streams: 2
+        })
+    );
+
+    // Under sender keying the stream is a slot.
+    let rx = Receiver::new(
+        p,
+        &Values::new().whole("tag", TAG),
+        Keying::Senders {
+            slots: 2,
+            bound: None,
+        },
+        None,
+        8,
+    )
+    .expect("made");
+    assert_eq!(
+        rx.no_data(1, 0).map(|v| (v.status, v.stream)),
+        Ok((Status::NoNewData, Some(1)))
+    );
+    assert_eq!(
+        rx.no_data(2, 0),
         Err(ReceiveError::NoSuchStream {
             stream: 2,
             streams: 2
