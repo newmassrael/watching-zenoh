@@ -31,8 +31,11 @@ use super::{bare, open, CatchAll, Command, Engine, Router};
 const PING: &str = "test/ping";
 /// The key the client hears its answers on.
 const PONG: &str = "test/pong";
-/// The rounds of one run.
+/// The rounds of one session.
 const ROUNDS: usize = 20;
+/// The sessions of a run whose answers come at once: each session's first put is the one that
+/// names its key and plans the puts after it, and the longest to return.
+const SESSIONS: usize = 20;
 /// How long a step of a round may take before the run is given up.
 const WITHIN: Duration = Duration::from_secs(5);
 
@@ -46,6 +49,7 @@ fn within(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// How the router tells the client of the subscriber its puts are for.
+#[derive(Clone, Copy)]
 enum Told {
     /// A declaration of its own on the key's text, with no Interest named.
     Unasked,
@@ -53,6 +57,15 @@ enum Told {
     /// declared, stamped with the Interest, then the Interest's final.
     #[cfg(feature = "liveliness-get")]
     Answered,
+}
+
+/// When the router answers a put.
+#[derive(Clone, Copy)]
+enum Answers {
+    /// Once the test read that the router heard the put, which has returned by then.
+    OnceHeard,
+    /// In the stand-in's turn that read the put, which the put may not have returned from yet.
+    AtOnce,
 }
 
 /// The client's side of the rounds on `engine`: its publisher's write filter, the id it
@@ -129,11 +142,13 @@ fn declare(engine: &Engine) -> Ping {
     }
 }
 
-/// The rounds of a client told of its puts' subscriber as `told` says. Each round: one put with
-/// no options, which the router must hear; the router's answer on the id the client declared for
-/// [`PONG`]; and the program's wait, a spin on the count with no call into the engine, as a
-/// program that counts in its callback waits. The next round's put follows the count at once.
-fn rounds(told: Told) {
+/// The rounds of one session of a client told of its puts' subscriber as `told` says and
+/// answered as `answers` says. Each round: one put with no options, which the router must hear;
+/// the router's answer on the id the client declared for [`PONG`]; and the program's wait, a
+/// spin on the count with no call into the engine, as a program that counts in its callback
+/// waits, which ends only on the round's exact count. The next round's put follows the count at
+/// once.
+fn rounds(told: Told, answers: Answers) {
     let router = Router::start(CatchAll::None);
     match told {
         Told::Unasked => {}
@@ -153,6 +168,11 @@ fn rounds(told: Told) {
         engine.write_filter_active(client.filter),
         "CONTROL: nothing matches the publisher yet"
     );
+    // The stand-in takes its commands in order, so it answers puts at once from before the
+    // declaration that lets the first put through.
+    if matches!(answers, Answers::AtOnce) {
+        router.send(Command::AnswerPushes(client.pong));
+    }
     match told {
         Told::Unasked => router.send(Command::DeclareSubscriber(7, PING)),
         #[cfg(feature = "liveliness-get")]
@@ -171,18 +191,18 @@ fn rounds(told: Told) {
             matches!(put, FilteredPut::Sent(Ok(_))),
             "round {round}: the put is answered as sent: {put:?}"
         );
-        let deadline = Instant::now() + WITHIN;
-        while router.seen(|s| s.pushes) != round && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(1));
+        if matches!(answers, Answers::OnceHeard) {
+            let deadline = Instant::now() + WITHIN;
+            while router.seen(|s| s.pushes) != round && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(
+                router.seen(|s| s.pushes),
+                round,
+                "round {round}: the router heard this many puts"
+            );
+            router.send(Command::PushReceiverAlias(client.pong, b"pong"));
         }
-        assert_eq!(
-            router.seen(|s| s.pushes),
-            round,
-            "round {round}: the router heard this many puts; the publisher's write filter holds \
-             its writes back: {}",
-            engine.write_filter_active(client.filter),
-        );
-        router.send(Command::PushReceiverAlias(client.pong, b"pong"));
         // The program's wait: a spin on the count, with no call into the engine.
         let deadline = Instant::now() + WITHIN;
         while client.heard.load(Ordering::SeqCst) != round && Instant::now() < deadline {
@@ -191,18 +211,24 @@ fn rounds(told: Told) {
         assert_eq!(
             client.heard.load(Ordering::SeqCst),
             round,
-            "round {round}: the callback heard this many answers"
+            "round {round}: the callback heard this many answers; the router heard {} puts",
+            router.seen(|s| s.pushes),
         );
     }
+    assert_eq!(
+        router.seen(|s| s.pushes),
+        ROUNDS,
+        "the router heard each round's put once"
+    );
     SessionDrive::close(&*engine);
 }
 
 /// Turned red by a put of the program's thread that is answered as sent and does not reach the
-/// router while the read task is still in the step that handed its callback the last answer, and
-/// by an answer naming the id the client declared that the read task does not hand its callback.
+/// router, and by an answer naming the id the client declared that the read task does not hand
+/// its callback, or hands it twice.
 #[test]
-fn a_client_puts_each_round_as_its_read_task_counts_the_last_answer() {
-    rounds(Told::Unasked);
+fn a_client_puts_each_round_once_its_read_task_counted_the_last_answer() {
+    rounds(Told::Unasked, Answers::OnceHeard);
 }
 
 /// The same rounds where the publisher's write filter was opened by the answer a zenoh router
@@ -211,5 +237,27 @@ fn a_client_puts_each_round_as_its_read_task_counts_the_last_answer() {
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn a_client_puts_each_round_through_the_filter_its_routers_answer_opened() {
-    rounds(Told::Answered);
+    rounds(Told::Answered, Answers::OnceHeard);
+}
+
+/// The rounds where each answer comes in the turn the router read the put in, session after
+/// session: the read task may read a round's answer, and count it, before the put it answers
+/// has returned to the program's thread, and the program's next put may begin while the read
+/// task is still in the step that counted. Turned red by an answer read beside a put in flight
+/// that is not handed to the callback, and by a put begun beside the read task's step that is
+/// answered as sent and written nowhere.
+#[test]
+fn a_client_puts_each_round_whose_answer_came_before_its_put_returned() {
+    for _ in 0..SESSIONS {
+        rounds(Told::Unasked, Answers::AtOnce);
+    }
+}
+
+/// The same, through the filter a zenoh router's answer to its Interest opened.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_client_puts_each_round_answered_at_once_through_the_filter_its_router_opened() {
+    for _ in 0..SESSIONS {
+        rounds(Told::Answered, Answers::AtOnce);
+    }
 }
