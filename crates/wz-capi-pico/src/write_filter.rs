@@ -427,7 +427,7 @@ mod tests {
             FilterPlane::Subscribers,
             "demo/filtered",
             None,
-            false,
+            wz_session_core::locality::Locality::Remote,
             None,
             wz_session_core::link_restriction::LinkRestriction::Any,
             None,
