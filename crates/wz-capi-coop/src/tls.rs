@@ -28,6 +28,8 @@ use alloc::vec::Vec;
 use wz_platform::tls_material::{CapiTlsConfig, SessionTls, TlsRole};
 use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_runtime_coop::session_drive::{Locator, WaitOn};
+#[cfg(feature = "link-expiry")]
+use wz_runtime_coop::stream_link::WallClock;
 use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen, StreamSocket};
 use wz_runtime_coop::tls_stream::{ChannelPolicy, ClockedAccept, TlsDial, TlsListener, TlsStream};
 use wz_runtime_coop::ClockSource;
@@ -53,6 +55,15 @@ pub type DefaultChannel = MbedTls;
 /// The channel a [`HostTls`] names when it is not told one: rustls, the build's one.
 #[cfg(all(feature = "tls-rustls", not(feature = "tls-mbedtls")))]
 pub type DefaultChannel = RustlsTls;
+
+/// The wall clock a link of `config` reads its peer's expiry against, for a config that closes its
+/// links at it (`CapiTlsConfig::close_link_on_expiration`): the host's, which each channel verifies
+/// its certificates' dates on. None for a config that does not, whose links keep no date.
+#[cfg(feature = "link-expiry")]
+fn expiry_clock(config: &CapiTlsConfig) -> Option<WallClock> {
+    let host: WallClock = wz_host_sync::wall_clock;
+    config.close_link_on_expiration.then_some(host)
+}
 
 /// Why a [`HostTls`] could not be made: `E` the library's error, `M` why a PEM made nothing where
 /// the library says so apart from `E` ([`HostChannel::Material`]).
@@ -397,6 +408,8 @@ where
             inner,
             H::chain(own, Some(roots), mutual, config.verify_name_on_connect)?,
         );
+        #[cfg(feature = "link-expiry")]
+        let dial = dial.closing_at_expiry(expiry_clock(config));
         Ok((Some(dial), Some(roots)))
     }
 
@@ -432,6 +445,8 @@ where
                     clock: clock.clone(),
                     timeout_ms: accept_timeout_ms,
                 });
+                #[cfg(feature = "link-expiry")]
+                let dial = dial.closing_at_expiry(expiry_clock(config));
                 Ok(Some((dial, roots)))
             }
             _ => Err(HostTlsError::Config(

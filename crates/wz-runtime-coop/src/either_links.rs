@@ -463,6 +463,11 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
     fn step_due_ms(&self) -> Option<u64> {
         on_side!(EitherPump, self, link => link.step_due_ms())
     }
+
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn expiry_left_ms(&self) -> Option<u64> {
+        on_side!(EitherPump, self, link => link.expiry_left_ms())
+    }
 }
 
 /// A link of either stack is shared as its own stack shares it, and read and sent through behind

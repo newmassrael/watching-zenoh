@@ -146,6 +146,12 @@
 "axis_reachable wz-runtime-coop group" = ""
 "axis_reachable wz-runtime-coop growing-chains" = ""
 "axis_reachable wz-runtime-coop held-sessions" = ""
+
+# `link-expiry` joins with its OFF_AXIS row: its sites are methods
+# (`TlsDial::closing_at_expiry`, `ErasedSocket::expiry_left_ms`), nested, and
+# `session_drive::EXPIRY_LOOK_MAX_MS`, behind an `all(..)` with `not(session-slot)`, a
+# compound, which the second clause reads.
+"axis_reachable wz-runtime-coop link-expiry" = ""
 "axis_reachable wz-runtime-coop link-loss-count" = ""
 
 # `link-settings` joins with its OFF_AXIS row: its module-level sites (`BothStacks`,
@@ -945,6 +951,12 @@
 # inside a `pub mod` or an `impl`, the shape `udp-listen`'s have.
 "off_axis wz-runtime-coop growing-chains" = ""
 "off_axis wz-runtime-coop held-sessions" = ""
+
+# `link-expiry` joins: the close of a link when the certificate chain its peer presented
+# expires (`TlsDial::closing_at_expiry`, `session_drive::EXPIRY_LOOK_MAX_MS`), selected by
+# `wz-capi-coop`'s `link-expiry`, which the zenoh-c ABI's `transport_tls` and
+# `transport_quic` take; sites inside an `impl` or behind a compound.
+"off_axis wz-runtime-coop link-expiry" = ""
 "off_axis wz-runtime-coop link-loss-count" = ""
 "off_axis wz-runtime-coop link-settings" = ""
 "off_axis wz-runtime-coop listen" = ""

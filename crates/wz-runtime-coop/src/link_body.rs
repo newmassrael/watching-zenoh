@@ -547,6 +547,16 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> Session
             LinkBody::Added(link) => link.step_due_ms(),
         }
     }
+
+    // A datagram link's socket is no secure channel's.
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn expiry_left_ms(&self) -> Option<u64> {
+        match self {
+            LinkBody::Datagram(_) => None,
+            LinkBody::Stream(flow) => flow.expiry_left_ms(),
+            LinkBody::Added(link) => link.expiry_left_ms(),
+        }
+    }
 }
 
 #[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]

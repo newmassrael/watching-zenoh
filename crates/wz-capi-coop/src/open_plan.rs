@@ -81,9 +81,11 @@ impl EngineBuild for CoopBuild {
         // profile say so (`GroupProfile::compression`), and the session wraps each of its batches
         // in the lz4 batch codec the unicast links use, the JOIN and the Close among them.
         multicast_compression: cfg!(feature = "transport-compression"),
-        // What follows is the zenoh-c ABI's default the engine does not take from a document yet
-        // (docs/design/tokio-engine-exit.md, T4): it is refused by the key that asks for it.
-        link_expiry: false,
+        // A `tls/` or `quic/` link an ABI lays over rustls says how long its peer's chain has
+        // left, and its session ends it there (`wz_runtime_coop`'s `link-expiry`). The Mbed TLS
+        // channel reads no date, and a build with it names it for its `tls/` links unless told
+        // (`tls::DefaultChannel`), so such a build leaves the key unread.
+        link_expiry: cfg!(all(feature = "link-expiry", not(feature = "tls-mbedtls"))),
         // What the engine has no part for: it waits on no interest's answers, its router keeps no
         // weights of its links and routes a peer peer-to-peer, and it hosts no plugin.
         interest_timeout: false,

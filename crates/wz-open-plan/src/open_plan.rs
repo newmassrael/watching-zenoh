@@ -1187,6 +1187,10 @@ fn tls_of<E: EngineBuild>(
         require_client_auth: node.tls_enable_mtls.unwrap_or(false),
         // The session's policy, not the document's material: the open states it over this.
         refuse_empty_roots: false,
+        // Stated only to an engine that closes a link at its peer's expiry: for any other the key
+        // is one it leaves unread (`engine_key_state`), and its links are told nothing.
+        close_link_on_expiration: E::CARRIES.link_expiry
+            && node.tls_close_link_on_expiration.unwrap_or(false),
     };
     Ok((tls, unread))
 }
@@ -2257,6 +2261,18 @@ mod tests {
     impl EngineBuild for NoTlsAtLink {
         const CARRIES: EngineCarries = EngineCarries {
             tls_at_link: false,
+            ..EngineCarries::EVERYTHING
+        };
+    }
+
+    /// An engine that carries everything but the close of a link at its peer's expiry.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    enum NoLinkExpiry {}
+
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    impl EngineBuild for NoLinkExpiry {
+        const CARRIES: EngineCarries = EngineCarries {
+            link_expiry: false,
             ..EngineCarries::EVERYTHING
         };
     }
@@ -3394,6 +3410,41 @@ mod tests {
                 original.id()
             );
         }
+    }
+
+    /// The close of a link at its peer's expiry is stated to the links of an engine that carries
+    /// it, by a document that says so and by no other; an engine that does not carry it is told
+    /// nothing whatever the document says, and the key is among what its plan ignored. CONTROL:
+    /// a document that leaves the key out, which upstream reads as off. Turned red by a `tls_of`
+    /// that leaves the key out of the material of an engine that acts on it, or states it to the
+    /// links of one that does not.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn the_close_at_expiry_is_stated_to_the_links_of_an_engine_that_carries_it() {
+        const KEY: &str = "transport/link/tls/close_link_on_expiration";
+        let stated = |value: bool| {
+            format!(
+                "{{ {OFF}, transport: {{ link: {{ tls: {{ close_link_on_expiration: {value} }} }} }} }}"
+            )
+        };
+        let carried = |document: &str| {
+            plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], document).expect("a plan")
+        };
+        assert!(
+            !carried(&format!("{{ {OFF} }}"))
+                .tls
+                .close_link_on_expiration,
+            "CONTROL: a document that leaves the key out"
+        );
+        assert!(!carried(&stated(false)).tls.close_link_on_expiration);
+        let on = carried(&stated(true));
+        assert!(on.tls.close_link_on_expiration);
+        assert!(on.ignored.is_empty(), "{:?}", on.ignored);
+
+        let dropped =
+            plan_of::<NoLinkExpiry>(WhatAmI::Client, &[DIAL], &[], &stated(true)).expect("a plan");
+        assert!(!dropped.tls.close_link_on_expiration);
+        assert_eq!(dropped.ignored, vec![KEY.to_owned()]);
     }
 
     /// A config naming a pubkey file pair that cannot be loaded is refused: by the loader where the

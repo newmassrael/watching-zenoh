@@ -433,6 +433,9 @@ transport_tls = [
     "wz-capi-core?/transport_tls",
     "wz-runtime-tokio?/transport-link-tls",
     "wz-capi-coop?/tls-rustls",
+    # `transport/link/tls/close_link_on_expiration` on the cooperative engine: a link closes when
+    # its peer's certificate chain expires.
+    "wz-capi-coop?/link-expiry",
 ]
 # `wz_capi_c_identity_make` (`src/identity.rs`): the identity a client presents over TLS, made on
 # the computer it runs on by the contract of a declared node's `--make-identity`, answering the
@@ -510,6 +513,8 @@ transport_quic = [
     "wz-capi-core?/transport_quic",
     "wz-runtime-tokio?/transport-link-quic",
     "wz-capi-coop?/quic",
+    # As `transport_tls` names it: the one key closes a `quic/` link at its peer's expiry too.
+    "wz-capi-coop?/link-expiry",
 ]
 # The link of QUIC datagrams alone (`quic/...?rel=0`, `quic-datagram/`), on the `quic/` link's
 # connections and material; on the cooperative engine `wz-capi-coop`'s `quic-datagram`. Without
