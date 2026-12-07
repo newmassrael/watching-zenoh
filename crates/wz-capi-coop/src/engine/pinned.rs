@@ -639,8 +639,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// reads, each written by a Push the read handed with the session held
 /// ([`CoopEngine::hand_lent_push_held`]) and forgotten at every record or event of the link that
 /// is no Push ([`Self::forget`]). Only the link's own records write its peer's naming, and the read
-/// that keeps this reads them in their order: no face joins a second link in a build whose reads
-/// lead each other (`build.rs`), so no other link writes it.
+/// that keeps this reads them in their order: a face that holds a link of another row beside its
+/// own, whose peer may name over either, keeps none (`DirectSink::one_link`).
 #[cfg(wz_pushes_apart)]
 pub(crate) struct PushApart {
     naming: KeptNaming,
