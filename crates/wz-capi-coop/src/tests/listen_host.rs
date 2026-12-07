@@ -194,7 +194,7 @@ fn until_known_on(peer: &Engine, key: &str) {
                 suffix: Some(key),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("the peer declares a write filter")
@@ -243,9 +243,37 @@ fn listening(tune: impl FnOnce(&mut CoopConfig)) -> (Stepped, String) {
 }
 
 /// [`listening`] under `policy`, the snapshot of the session's policies a test selected.
-#[cfg(any(all(wz_leaders, not(wz_owners)), feature = "reassembly-router"))]
+#[cfg(any(wz_leaders, feature = "reassembly-router"))]
 fn listening_under(policy: SessionPolicy, tune: impl FnOnce(&mut CoopConfig)) -> (Stepped, String) {
     stepped_listener(open_with_policy(listener_config(tune), policy))
+}
+
+/// [`listening`], under the policies whose reads lead and follow each other where the faces go
+/// to the pool's owners (`owners`): an owner reads a face beside the seat, which a session that
+/// has one reader, its `concurrent-reads` policy off as upstream leaves it, does not admit.
+fn listening_to_own(tune: impl FnOnce(&mut CoopConfig)) -> (Stepped, String) {
+    #[cfg(wz_owners)]
+    {
+        listening_under(reading_concurrently(), tune)
+    }
+    #[cfg(not(wz_owners))]
+    {
+        listening(tune)
+    }
+}
+
+/// A client session that dials `endpoint` under the policies whose reads lead and follow each
+/// other, so its faces go to the pool's owners ([`listening_to_own`]).
+#[cfg(wz_owners)]
+fn client_to_own(endpoint: &str, id: u8) -> Stepped {
+    Stepped::new(open_with_policy(
+        CoopConfig {
+            endpoints: vec![endpoint.to_owned()],
+            zid: config_zid(id),
+            ..client_config()
+        },
+        reading_concurrently(),
+    ))
 }
 
 /// The config of [`listening`]'s session, `tune` stating what a test changes.
@@ -1516,7 +1544,7 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
 /// and the CONTROL by a word no hold writes, which stays to be looked at from the open.
 #[test]
 fn each_hold_leaves_the_sessions_next_due_for_the_read_task() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });
@@ -2048,7 +2076,7 @@ fn the_threads_of_many_sessions_are_their_seats_and_the_pools_width() {
     let mut listeners = Vec::new();
     let mut clients = Vec::new();
     for n in 0..LISTENERS {
-        let (listener, endpoint) = listening(|config| {
+        let (listener, endpoint) = listening_to_own(|config| {
             config.zid = config_zid(0xa1 + n);
             config.lease_ms = 60_000;
         });
@@ -2070,7 +2098,7 @@ fn the_threads_of_many_sessions_are_their_seats_and_the_pools_width() {
             )
             .expect("the listener declares the subscriber");
         for k in 0..CLIENTS {
-            let peer = client(&endpoint, 0xc0 + n * CLIENTS + k);
+            let peer = client_to_own(&endpoint, 0xc0 + n * CLIENTS + k);
             in_pool(&peer, pool);
             until_known(&peer);
             clients.push((peer, heard.clone()));
@@ -2360,7 +2388,7 @@ fn puts_from_two_links_are_each_heard_once_apart_from_the_lock_while_subscribers
 #[cfg(all(wz_leaders, feature = "read-team"))]
 #[test]
 fn a_read_teams_threads_run_two_peers_callbacks_at_once() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.max_faces = 2;
         config.lease_ms = 60_000;
     });
@@ -2643,7 +2671,7 @@ fn two_peers_puts_take_the_session_at_no_site_once_a_put() {
 #[test]
 fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
     const BOUND: Duration = Duration::from_secs(5);
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.max_faces = 2;
         config.lease_ms = 60_000;
     });
@@ -2748,7 +2776,7 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
 #[test]
 fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
     const PUTS: u16 = 200;
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.max_faces = 3;
         config.lease_ms = 60_000;
     });
@@ -3127,17 +3155,20 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         face_dues: 0,
         dues: 0,
     };
-    let (pong, endpoint) = listening(|config| {
+    let (pong, endpoint) = listening_to_own(|config| {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });
-    let ping = Stepped::new(open_with(CoopConfig {
-        endpoints: vec![endpoint],
-        zid: config_zid(0xc1),
-        idle_wait_ms: 60_000,
-        lease_ms: 60_000,
-        ..client_config()
-    }));
+    let ping = Stepped::new(open_with_policy(
+        CoopConfig {
+            endpoints: vec![endpoint],
+            zid: config_zid(0xc1),
+            idle_wait_ms: 60_000,
+            lease_ms: 60_000,
+            ..client_config()
+        },
+        reading_concurrently(),
+    ));
     // An owner a face of each side, shared with no other test: an owner's waits are its faces'.
     let pool = pool_of(2);
     in_pool(&pong, pool);
@@ -3262,7 +3293,7 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
 #[cfg(wz_owners)]
 #[test]
 fn an_owned_faces_keep_alives_are_sent_at_their_due() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.idle_wait_ms = 10_000;
         config.lease_ms = 1_000;
     });
@@ -3290,6 +3321,41 @@ fn an_owned_faces_keep_alives_are_sent_at_their_due() {
     );
 }
 
+/// A session whose `concurrent-reads` policy is off, as upstream leaves it, has one reader: its
+/// stack makes sets and the pool has owners, yet no face goes to an owner, each put read in the
+/// seat. CONTROL: every put heard. Turned red by a give that does not ask whether the session has
+/// one reader (`CoopEngine::give_owner`), which hands the face to an owner reading beside the seat.
+#[cfg(wz_owners)]
+#[test]
+fn a_session_that_has_one_reader_gives_no_face_to_an_owner() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = hearing(&listener);
+    let peer = client(&endpoint, 0xc1);
+    until_known(&peer);
+    for _ in 0..20 {
+        let before = heard.load(Ordering::SeqCst);
+        put(&peer);
+        until("CONTROL: the put heard", || {
+            heard.load(Ordering::SeqCst) > before
+        });
+        // The time `until_owned` looks for a give after each put.
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            !owning(&listener),
+            "an owner holds the face of a sole reader"
+        );
+    }
+    assert_eq!(
+        listener.takes.faces_owned.load(Ordering::SeqCst),
+        0,
+        "a face was given to an owner"
+    );
+    assert_eq!(listener.owners_holding(), 0, "an owner holds a face");
+}
+
 /// The stop of the read task ends every owner's wait at once and gives its faces back to the
 /// seat: the stop returns long before the wait bound, no face is owned once it returned, and the
 /// team started again hears the face's next put. CONTROL: a thread owned the face as the stop
@@ -3299,7 +3365,7 @@ fn an_owned_faces_keep_alives_are_sent_at_their_due() {
 #[cfg(wz_owners)]
 #[test]
 fn the_read_tasks_stop_gives_every_owned_face_back() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });
@@ -3335,7 +3401,7 @@ fn the_read_tasks_stop_gives_every_owned_face_back() {
 #[cfg(wz_owners)]
 #[test]
 fn a_close_ends_an_owners_wait_at_once() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });
@@ -3363,7 +3429,7 @@ fn a_close_ends_an_owners_wait_at_once() {
 #[cfg(wz_owners)]
 #[test]
 fn a_connection_arriving_while_the_faces_are_owned_is_taken_at_once() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.max_faces = 2;
         config.idle_wait_ms = 30_000;
         config.lease_ms = 60_000;
@@ -3399,7 +3465,7 @@ fn a_connection_arriving_while_the_faces_are_owned_is_taken_at_once() {
 #[cfg(wz_owners)]
 #[test]
 fn a_face_whose_link_ends_under_its_owner_goes_down_at_once_and_back_to_the_seat() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.idle_wait_ms = 30_000;
         config.lease_ms = 60_000;
     });
@@ -3434,7 +3500,7 @@ fn a_face_whose_link_ends_under_its_owner_goes_down_at_once_and_back_to_the_seat
 fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
     use wz_capi_port::ReadTaskStartRefused;
 
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.lease_ms = 60_000;
     });
     #[cfg(wz_owners)]
@@ -3504,7 +3570,7 @@ fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
 #[test]
 fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
     const BOUND: Duration = Duration::from_secs(5);
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.max_faces = 2;
         config.lease_ms = 60_000;
     });
@@ -4101,7 +4167,7 @@ fn filter_on(peer: &Engine, key: &str) -> wz_capi_port::FilterId {
             suffix: Some(key),
             aggregate: false,
         }),
-        false,
+        Locality::Remote,
         None,
     )
     .expect("the peer declares a write filter")
@@ -4263,7 +4329,7 @@ fn the_programs_steps_keep_the_wait_set_across_reads() {
 #[cfg(any(feature = "time-base", feature = "query"))]
 #[test]
 fn a_reach_of_a_faces_slot_beside_the_read_task_is_not_held_by_its_wait() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });

@@ -1430,7 +1430,7 @@ fn a_filter_refused_for_want_of_an_id_leaves_a_handed_hold_with_its_caller() {
             "demo/pub/n",
             &wire,
             None,
-            false,
+            Locality::Remote,
             None,
         );
         assert_eq!(refused.err(), Some(Refusal::NoEntityId));
@@ -1452,7 +1452,7 @@ fn publisher_request(keyexpr: &str, held: Option<HeldDeclaration>) -> FilteredRe
         held,
         plane: FilterPlane::Subscribers,
         interest: InterestRule::Aggregated,
-        count_local: false,
+        destination: Locality::Remote,
         schema: None,
         links: wz_session_core::link_restriction::LinkRestriction::Any,
         node: None,

@@ -161,7 +161,8 @@ lock gains a second word, `taken`, the count of handed words taken while a threa
 The uncontended take and release are the same instructions as today's. The one typed shell is
 `wz_host_sync::in_place::Mutex<T, R: RawMutex = HostLock>`; `Condvar` waits over `HostLock`.
 
-- `Flag` behaves as `OneThreadLock` does today: a take is a load and a store in line, a take on the
+- `Flag` behaves as `OneThreadLock` does today: a take is a load and a store in one out-of-line
+  body (a call at each site, as a host lock's take is), a take on the
   thread that holds it fails a debug build at once (and in a release build waits on itself, as a
   host lock's does), a debug build takes it with an exchange so a second thread that enters beside
   the first fails, and a release build calls nothing.

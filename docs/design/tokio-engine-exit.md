@@ -292,6 +292,15 @@ transmit tasks run there (`start_turns` in `crates/wz-zenoh/src/api/session/coop
 stop or a close waits for the driver to end the run; one made from a callback of a turn waits for
 nothing. Windows keeps form B.
 
+The read team is driven too. `wz-zenoh` arms its read for the library's driver as a team
+(`arm_driven_team`): the faces the read establishes go to the process's owners as the read task's
+do, so the callbacks of two links run at once. On a POSIX host each owner is a task of the receive
+runtime (`drive_read_team`, `owner_turns`), turned on its readiness set's descriptor, and each face
+an owner of its own, as each link's receive task is upstream: the callbacks run on the runtime's
+workers (2 unless `ZENOH_RUNTIME` names them, whatever the host's CPUs), any two links' at once.
+On Windows the owners are the pool's threads, max(CPUs, 2) of them. A read armed for a program's own
+driver gives no face to the pool: the program's driver reads the whole session.
+
 The door for a driver of the program's own (`program-driver`, a wz-only door of `wz-zenoh`, off by
 default; it names the cooperative engine, so it turns `engine-coop` on) hands the same run to the
 program. `open(config).for_driver()` resolves to the session and its `SessionDriver`, the session
@@ -1106,12 +1115,43 @@ which another lane takes in parallel (`scripts/lib/doc_rows.py`).
 | 16 | compression (`transport/unicast/compression/enabled`) | refused at the open, naming `transport-compression` (`wz-capi-coop`'s `PlannedOpen::of`) | this lane | done: `engine-coop` turns on `wz-capi-coop`'s `transport-compression`; `api::session::coop_engine::tests::compression::` holds a put across a link that one or both ends compress |
 | 17 | multilink (`transport/unicast/max_links` above one) | refused at the open, naming `transport-multilink` (`wz-capi-coop`'s `PlannedOpen::of`) | this lane | waits for 4.1 (a950): after its lock structure, in a form whose join does not make the session's lock hold every face (`wz_face_joins` makes a threads build `wz_one_lock` today, `wz-capi-coop/build.rs`); a session that admits one link to a node already keeps one transport to it, by its `link-admission` policy, which the zenoh and zenoh-c originals turn on |
 | 18 | gossip (`scouting/gossip`) | a document that states it is refused (`OpenRefusal::GossipNotInBuild`); decision Q7 makes it an opt-in the engine starts | a651 | done: `engine-coop` turns on `wz-capi-coop`'s `gossip`; `api::session::coop_engine::tests::gossip::` holds two peers of one hub introduced by it, none with the hub's gossip off, and a target that names clients refused in upstream's words |
-| 19 | the interceptors: access control, downsampling, quota and the QoS overwrite of `qos/network` | a document that states a traffic policy is refused (`EngineCarries::interceptors`) | unassigned | |
+| 19 | the interceptors: access control, downsampling, quota and the QoS overwrite of `qos/network` | a document that states a traffic policy is refused (`EngineCarries::interceptors`) | af70 | carried: `engine-coop` turns on `wz-capi-coop`'s `interceptors`, `access-downsampling`, `access-quota` and `access-qos-overwrite` (`crates/wz-zenoh/Cargo.toml`), one test of each against upstream's behaviour (`coop_engine/tests/interceptors.rs`); the all-or-none promise is made through each face's egress gate (below), so the interceptors no longer take `wz_atomic_tx` out of a build (`crates/wz-capi-coop/build.rs` @ `if set("CARGO_FEATURE_ATOMIC_TX") && face_places && set("CARGO_FEATURE_LISTEN") {`); the lock form does not move |
 | 21 | the NICs a link's local address sits on (`LinkSubject::interfaces`), which a rule narrowed by `interfaces` and a link's facts read | `None` on every link, and no group subject: a rule narrowed to one NIC applies on all of them | this lane | designed: `docs/design/coop-link-interfaces.md` (the socket answers its NICs, the link keeps its subject from its making, the addressless families state upstream's answers) |
 | 22 | the socket keys of an endpoint and of a link kind (`tcp/...#so_sndbuf=...;so_rcvbuf=...`, which `DEFAULT_CONFIG.json5` documents; `transport/link/tcp/so_sndbuf`) | the endpoint is refused by its `#config` part, and the document's keys are read and applied nowhere | the socket keys lane | designed, 3.10: the two buffers of a `tcp/` and a `tls/` link in steps r1 to r4; `iface`, `bind`, `dscp` and the QUIC keys are rows of its table |
 | 23 | zenoh-ext's advanced publisher and subscriber (the `zenoh-ext` crate) | `crates/wz-zenoh-ext` carries both over this arm, re-exported as `wz::zenoh_family::zenoh_ext` (`zenoh-ext-advanced`), and the demo's `advanced_publish` and `advanced_subscribe` play on it | af33 | done but for the items section 5 of `docs/design/zenoh-ext-on-the-session-engine.md` leaves out |
 | 24 | the `ws`, `serial` and `unixpipe` links | the host links carry `tcp` and, with `transport_udp`, `udp` (`api::session::coop_engine`, `mod host`) | af70 | the seam row 2 opens for TLS and QUIC |
 | 25 | a multicast group session, and zenoh-ext's group | refused at the open | a6f3 | |
+
+**Row 19, the all-or-none promise through the egress gate.** Upstream has no all-or-none
+publish (`crates/wz-capi-coop/src/engine/atomic.rs`: the form is wz's, under the policy
+`multi-route-atomic-tx`), so no upstream line counts a face an interceptor refused inside such a
+promise. What upstream fixes is how a refusal stands beside the other faces. Each face's egress
+interceptors are asked before its transport takes the message, and a face they refuse is not
+scheduled, while the route goes on to the next face (`zenoh/src/net/primitives/mux.rs` @
+`self.can_schedule(&mut msg) && self.handler.schedule(msg).unwrap_or(false)`, called for each face
+from `zenoh/src/net/routing/dispatcher/pubsub.rs` @
+`if dst_face.primitives.send_push(msg, reliability) {`). A rule that keeps state counts the message
+when it admits it, whether or not the transport then takes it (`zenoh/src/net/routing/interceptor/downsampling.rs` @
+`*latest_message_timestamp = timestamp;`). The engine follows both points:
+
+- In phase one, each face's Push is asked of the face's gate first, as a first offer
+  (`EgressAsk::Admission`), and only then asked for room.
+  - A face the gate admits is asked for room for the Push as the gate leaves it. If the gate
+    gives the Push a QoS of its own, the room is asked on that QoS's band, and the Push is later
+    sent with that QoS and its express flag.
+  - A face the gate refuses takes no part in the promise (`LegRoom::Absent`), as a face that is
+    down takes none. It is not short of room, so it neither aborts the publish nor counts as a
+    face the publish reached.
+  - A refusal the sender is told (`SendWireError::EgressRefused`) ends the publish with it, as
+    any refused send does.
+- A further pass of a stated retry does not ask the gate whether the Push leaves. The faces it
+  refused stay out. The faces it admitted are asked their QoS alone (`EgressAsk::Qos`), as a send
+  that offers a message again after the link had no room for it is.
+- In phase two, the Push goes under each face's promise as the gate left it, and nothing asks the
+  gate again.
+- A pass that ends short of room gives every promise back. A rate limit that admitted the Push
+  has counted it all the same, as upstream's downsampler counts a message the transport then
+  drops.
 
 Debts the rows above found and left unassigned:
 
@@ -1223,10 +1263,12 @@ is opened.
   reads the host it checks. The dial reads the buffers off that text. A listener's open carries
   its endpoint's text to `StreamDial::listen` the same way; today it carries the address alone
   (`wz-runtime-coop/src/ip_stack.rs` @ `LinkProto::Tcp if D::CARRIED => PortListener::Tcp(self.dial.listen(ip.at)?),`).
-- **A stack says whether it sizes a stream.** `StreamDial` gains a constant beside `CARRIED` and
-  `IPV6`, false as provided. The IP stack refuses, as `LinkOpenError::Unsupported`, a dial or a
-  listener whose endpoint states a buffer over a stream dial that does not size one, so no stack
-  can open a link and leave the key unapplied. The MCU stacks keep the provided answer.
+- **A dial that sizes nothing refuses the key.** `StreamDial::dial_for`, `dial_started_for` and
+  `listen_for`, as the trait provides them, refuse an endpoint that states a buffer as
+  `LinkOpenError::Unsupported` (`wz-runtime-coop/src/stream_link.rs` @ `pub fn refuse_stated_buffers(`),
+  so no stack opens a link and leaves the key unapplied, and no constant beside `CARRIED` is
+  needed: a dial says it sizes a stream by overriding the three. The MCU stacks keep the provided
+  answer.
 - **The reader takes the part where the build sizes streams.** In a build with the feature below,
   a `tcp/` or `tls/` endpoint whose `#config` holds the two keys alone leaves no part to refuse,
   as a `?metadata` span of `prio` and `rel` leaves none under `session-extqos`
@@ -1234,32 +1276,41 @@ is opened.
   A value the grammar refuses is `DialRefused::BadAddress`, the text naming no link, as a bad
   `prio` is. Any other key, and the two keys on another scheme, stay `Unsupported`. All three
   readings take it: an address, a dial's host, a listener.
-- **The host's stream dial holds the kind's layer and applies both.** `wz-runtime-posix` gains a
-  stream dial that holds a kind's two buffers, for POSIX and for Windows, beside `PosixTcpDial` and
-  `WindowsTcpDial`, which stay the unit dials that size nothing. It lays the endpoint's own over
-  its layer, key by key, and sets what results with `SO_SNDBUF` and `SO_RCVBUF` before the
-  connect is begun or the port is bound: set before a connect, the receive buffer bounds the
-  window the connection offers, and upstream relies on an accepted connection starting with its
-  listener's sizes, which r2's test reads back on each host it runs on. A dial no endpoint names (`DialPeer::NONE`) and one found by scouting or gossip
-  take the layer alone, as upstream's manager gives it to every dial. A `tls/` link is sized by
-  the dial its channel runs over (`wz-capi-coop/src/tls.rs` @ `dialer.dial_for(to, peer)`), which holds the
-  tls kind's layer. A `setsockopt` the kernel refuses refuses the link, as upstream's `?` does.
-- **The plan carries the layer, and says who acts on it.** `OpenPlan` gains the reader's
-  `LinkSocketBuffers`, and `EngineCarries` a field for the sizing of a stream. `key_state` answers
-  `Mapped` for the four keys only for an engine that carries it, and `Unmapped` otherwise, so an
-  open that sets no buffer reports the key among `OpenPlan::ignored` as every unmapped key is.
-  Each client that opens from a plan makes its host dial of the plan's layer where it makes its
-  links today (`wz-zenoh/src/api/session/coop_engine/links.rs` @ `pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {`,
-  and `wz-capi-c`'s `session/coop_engine.rs`). The tokio engine's open takes the same field into
-  `DialConfig::with_link_defaults` and `AcceptConfig::with_link_defaults`, which it has and does not
-  call, so the two engines are held to one witness until that engine is deleted.
+- **The host's unit dial sizes its socket, and holds its kind's layer.** `PosixTcpDial` and
+  `WindowsTcpDial` override the three and set `SO_SNDBUF` and `SO_RCVBUF` before the connect is
+  begun or the port is bound (`wz-runtime-posix/src/stream.rs` @ `pub fn connect_sized(`): set
+  before a connect, the receive buffer bounds the window the connection offers, and upstream
+  relies on an accepted connection starting with its listener's sizes, which r2's test reads back
+  on each host it runs on. No second dial type stands beside them: the endpoint travels to the dial
+  through `DialPeer` and `listen_for`, and the kind's layer from the document is a
+  `StreamBuffers` value the same dial holds, `NONE` where nothing states one, the endpoint's own
+  laid over it key by key (`StreamBuffers::over`). A dial no endpoint names (`DialPeer::NONE`) and
+  one found by scouting or gossip take the layer alone, as upstream's manager gives it to every
+  dial. A `tls/` link is sized by the dial its channel runs over
+  (`wz-capi-coop/src/tls.rs` @ `dialer.dial_for(to, peer)`), which holds the tls kind's layer. A
+  `setsockopt` the kernel refuses refuses the link, as upstream's `?` does.
+- **The plan carries the layer, and says who acts on it.** `OpenPlan::link_socket_buffers` holds
+  the reader's `LinkSocketBuffers`, and `EngineCarries::link_socket_buffers` says whether the
+  engine sizes a stream (`wz-open-plan/src/open_plan.rs` @ `pub fn engine_acts_on<`). `key_state`
+  answers `Mapped` for the four keys only for an engine that carries it, and `Unmapped` otherwise,
+  so an open that sets no buffer reports the key among `OpenPlan::ignored`, and the Rust API's
+  open refuses a document that states one, as it refuses every unmapped key it is given; an
+  engine that does not carry it is handed the reader's default. Each client that opens from a plan
+  makes its host dial of the plan's layer where it makes its links today
+  (`wz-zenoh/src/api/session/coop_engine/links.rs` @ `pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {`,
+  and `wz-capi-c`'s `session/coop_engine.rs`). The tokio engine's open hands the layer to the
+  session as `OpenStance::link_defaults` (`LinkDefaults::of_stream_buffers`), which travels with
+  each link's certificate material as one `SessionLinks` (`wz-capi-core/src/drive.rs`), so no
+  dial, scouted dial or listener's config is built from the material without the layer; the two
+  engines are held to one witness until that engine is deleted.
 
 **The feature boundary.** One feature, `stream-socket-buffers` (the name is fixed with the code,
 against the census and the prose-name gates):
 
 - in `wz-runtime-coop`, the reader's acceptance and the listener's endpoint; without it the reader
   is today's, to the byte of its refusal;
-- in `wz-runtime-posix`, the sizing dials and the two `setsockopt` calls, each under the same `cfg`;
+- in `wz-runtime-posix`, the unit dials' sizing and the two `setsockopt` calls, each under the same
+  `cfg`;
 - in `wz-capi-coop`, a forward, and `CoopBuild::CARRIES` reads it;
 - turned on by `wz-zenoh`'s `engine-coop` and by `wz-capi-c`'s `os-host`, the two zenoh presets.
 
@@ -1275,9 +1326,9 @@ Kconfig switch over the same seam, added when one asks.
 | step | what | judged by |
 |---|---|---|
 | r1 | the grammar's reading of the two buffers; `parse_socket_options` reads through it | unit tests of the reading and of each refused value; the tokio locator tests unchanged |
-| r2 | the feature in the two runtimes: the reader's acceptance, the listener's endpoint, the stack's constant, the sizing dials on POSIX and on Windows | the reader's table with and without the feature (a key alone, both, with `prio`, a bad value, another key, another scheme, a dial's host, a listener); a dialled and an accepted socket's two sizes read back from the kernel against a socket set directly; the endpoint's over the layer; a dial that sizes nothing refusing the key |
-| r3 | the plan's field, `EngineCarries`, `key_state`; the tokio open's two `with_link_defaults` | the plan's tests per engine build; `config-key-effect-witnesses.tsv` unchanged |
-| r4 | `wz-zenoh`'s and `wz-capi-c`'s cooperative opens make their dials of the plan; the forwards; row 21 of 1.2 and row 22 of 3.8 close | a session of each opened with an endpoint's keys, with the document's, and with both, its socket's sizes read from the kernel; a build without the feature refusing the endpoint |
+| r2 | the feature in the two runtimes: the reader's acceptance, the listener's endpoint, the provided refusal, the unit dials' sizing on POSIX and on Windows | the reader's table with and without the feature (a key alone, both, with `prio`, a bad value, another key, another scheme, a dial's host, a listener); a dialled and an accepted socket's two sizes read back from the kernel against a socket set directly; a dial that sizes nothing refusing the key |
+| r3 | the plan's field, `EngineCarries`, `key_state`; the tokio open's layer through `OpenStance` and `SessionLinks` | the plan's tests per engine build (`a_link_kinds_key_is_acted_on_only_by_an_engine_that_carries_it`); the stance's layer of a document's buffers; a dial's and a listener's config carrying it; the cooperative open refusing the key it does not act on; `config-key-effect-witnesses.tsv` unchanged |
+| r4 | the unit dials hold the kind's layer; `wz-zenoh`'s and `wz-capi-c`'s cooperative opens make their dials of the plan; the forwards; `CoopBuild` carries it; row 21 of 1.2 and row 22 of 3.8 close | a session of each opened with an endpoint's keys, with the document's, and with both, its socket's sizes read from the kernel; the endpoint's over the layer; a build without the feature refusing the endpoint; the cooperative open's refusal test turned to its open |
 
 **Left after r4**, each a row of the table above: the demo's cooperative run writing
 `--link-config` into its configuration, with the differential's cooperative leg (section 3, the list of what that run refuses);
@@ -1429,6 +1480,9 @@ to it.
      T4 restates the test to the partitioned contract in the commit that builds the pool.
    - D4's blocking wait inside a callback is met when the reply arrives on another partition and
      refused with a named error otherwise (2.3).
+   - Width (2026-12-07): max(the CPUs, 2) where nothing is named, a named width as it is, because
+     upstream's receive runtime has two workers on any host, one CPU included; read-team presets only,
+     an MCU's and pico's have no pool.
 5. **A default moves only when the cooperative engine wins every measured cell** (owner, 2026-12-06,
    in place of "no worse within the tolerance"). A cell is won when the 95% bootstrap interval of the
    cooperative engine's ratio to the tokio engine over the run's alternating boots lies wholly on the

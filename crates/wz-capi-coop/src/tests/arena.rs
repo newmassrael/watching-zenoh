@@ -2850,7 +2850,8 @@ fn an_events_listener_keeps_no_place_beside_its_hubs_row() {
 /// that puts a row it does not count, or counts one it does not put, turns this red. A build that
 /// joins groups names one, since a config that names none plans no group receive table, and a build
 /// that listens listens on a `udp/` endpoint, since a session with no port plans none of the
-/// ports' rows. Each of
+/// ports' rows, and a build that gossips opens a peer that does, since a client lays out none of
+/// the gossip's rows. Each of
 /// those rows names a part of its own, which a report finds it by: a part named as another, or a
 /// table laid out under the part of its flags twice, turns this red too.
 #[test]
@@ -2893,6 +2894,14 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
             max_faces: BESIDE_DIAL,
             groups: vec![join; groups],
             listen,
+            // A session that gossips, whose gossip takes rows of the arena where it is held in
+            // rows (`wz_gossip_rows`).
+            #[cfg(feature = "gossip")]
+            whatami: wz_session_core::WhatAmI::Peer,
+            #[cfg(feature = "gossip")]
+            gossip: Some(wz_router_core::gossip::GossipPolicy::shipped(
+                wz_session_core::WhatAmI::Peer,
+            )),
             ..client_config()
         },
         &SessionLimits::defaults(),

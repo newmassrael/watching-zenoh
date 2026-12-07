@@ -6541,21 +6541,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// holding the fewest faces (`owners`): that owner's set holds the link from here on, and the
     /// owner is woken to take the face. Made under the read task's lock, which a stop moves the run
     /// under, so a face is given in the run the stop takes back. `false` where the stack makes
-    /// no set, the task is not the library's, the session closed, or the pool has no owner for the face: it stays with the
-    /// seat.
+    /// no set, the session has one reader (its `concurrent-reads` policy off), the read gives no
+    /// face (`ReadTask::gives_faces`), the session closed, or the pool has no owner for the face:
+    /// it stays with the seat.
     #[cfg(wz_owners)]
     fn give_owner(&self, at: usize, on: wz_runtime_coop::session_drive::WaitOn) -> bool {
         // A stack that makes no set has its faces read by a team of leaders (`start_reader`).
         if !self.makes_owner_sets() {
             return false;
         }
+        // An owner reads its faces beside the seat, which a session that has one reader
+        // (`seat::SoleRead`) does not admit.
+        if self.sole_reader {
+            return false;
+        }
         let reader = super::lock(&self.reader);
-        if !matches!(reader.as_ref(), Some(super::ReadTask::Own { .. }))
+        let run = self.reader_run.load(Ordering::Acquire);
+        if !reader.as_ref().is_some_and(|task| task.gives_faces(run))
             || self.closed.load(Ordering::Acquire)
         {
             return false;
         }
-        let run = self.reader_run.load(Ordering::Acquire);
         let given = self.pool().give(
             self.pooled_at(),
             run,
@@ -6608,7 +6614,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Give the session's faces to `pool` from the next start of its read task on, not the
     /// process's: a test that counts an owner's work alone, or names a width of its own.
-    #[cfg(all(test, wz_owners))]
+    #[cfg(all(
+        test,
+        wz_owners,
+        feature = "listen",
+        any(
+            all(feature = "query", feature = "queryable", feature = "threads"),
+            feature = "driven-reader"
+        )
+    ))]
     pub(crate) fn use_pool(&self, pool: &'static super::owners::OwnerPool) {
         self.test_pool
             .store(core::ptr::from_ref(pool).cast_mut(), Ordering::Release);
@@ -6663,7 +6677,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many owners hold a face of the session now.
-    #[cfg(all(test, wz_owners))]
+    // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
+    #[cfg(all(
+        test,
+        wz_owners,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
     pub(crate) fn owners_holding(&self) -> usize {
         self.pool().holding(self.pooled_at())
     }

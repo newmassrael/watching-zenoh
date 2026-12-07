@@ -44,6 +44,9 @@ impl EngineBuild for TokioEngine {
         auth_pubkey: cfg!(feature = "auth_pubkey"),
         interceptors: cfg!(feature = "interceptors"),
         shared_memory: cfg!(feature = "transport-shm"),
+        // The open lays the plan's buffers of each stream kind under every endpoint of the kind it
+        // dials and binds (`OpenStance::link_defaults`).
+        link_socket_buffers: true,
     };
 }
 
@@ -127,6 +130,10 @@ impl IntoArguments for OpenPlan {
                 // program's.
                 #[cfg(feature = "app-transport")]
                 app_transport: None,
+                link_defaults: wz_runtime_tokio::link_socket::LinkDefaults::of_stream_buffers(
+                    self.link_socket_buffers.tcp(),
+                    self.link_socket_buffers.tls(),
+                ),
             },
         }
     }
@@ -809,6 +816,49 @@ mod tests {
             assert!(plan(true).into_arguments(abi(true)).stance.offer.shm);
             assert!(!plan(false).into_arguments(abi(true)).stance.offer.shm);
         }
+    }
+
+    /// The buffers a document states for each stream kind reach the open as the layer of that
+    /// kind (`OpenStance::link_defaults`), and a document that states none hands an empty layer
+    /// (the CONTROL). Turned red by arguments that leave the plan's buffers out or cross the two
+    /// kinds.
+    #[test]
+    fn the_documents_stream_buffers_reach_the_stance_as_each_kinds_layer() {
+        use wz_runtime_tokio::link_socket::LinkDefaults;
+        use wz_session_core::locator_grammar::StreamBuffers;
+
+        let layer = |document: &str| {
+            plan_of(WhatAmI::Client, &["tcp/127.0.0.1:7447"], &[], document)
+                .expect("a client with an endpoint opens")
+                .into_arguments(AbiChoices {
+                    tx_queue: TxQueueConf::of_snapshot(
+                        &SessionPolicy::defaults(),
+                        &wz_session_core::limits::SessionLimits::BUILD,
+                    ),
+                    start_read_task: true,
+                    local_delivery: LocalDeliveryDrain::Caller,
+                    liveliness_to_self: true,
+                    initial_interest: true,
+                    reply_keys: Default::default(),
+                    face_drive: FaceDrive::PerFace,
+                    shm_clients: crate::faces::no_shm_clients(),
+                    offer_shm: false,
+                    groups_report_shm: false,
+                })
+                .stance
+                .link_defaults
+        };
+        assert_eq!(layer("{}"), LinkDefaults::default(), "CONTROL");
+        assert_eq!(
+            layer(r#"{ transport: { link: { tcp: { so_rcvbuf: 4096, so_sndbuf: 8192 } } } }"#),
+            LinkDefaults::of_stream_buffers(
+                StreamBuffers {
+                    send: Some(8192),
+                    receive: Some(4096),
+                },
+                StreamBuffers::NONE,
+            )
+        );
     }
 
     /// The lease and the largest rejoined message a document states reach the session's stance,

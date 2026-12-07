@@ -169,7 +169,7 @@ fn filter(engine: &SimEngine, plane: FilterPlane, key: &str) -> Result<FilterId,
                 suffix: Some(key),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .map(|declared| declared.id)
@@ -560,7 +560,7 @@ fn a_filter_that_finds_no_id_left_gives_its_row_back() {
                     "demo/quiet/1",
                     &WireKey::literal(),
                     None,
-                    false,
+                    Locality::Remote,
                     None,
                 )
                 .map(|declared| declared.id)
@@ -1792,7 +1792,7 @@ fn a_filter_that_asks_nothing_holds_its_place_and_is_told_nothing() {
                 "demo/quiet",
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a row is free")
@@ -1829,6 +1829,47 @@ fn a_filter_that_asks_nothing_holds_its_place_and_is_told_nothing() {
         sim.reads_until(&engine, "the asking filter's Final", || {
             router.seen(|s| s.interests) == asked + 2
         });
+    });
+}
+
+/// A write filter of an entity that sends to its own session alone is taken only by a build whose
+/// filter rows keep that it counts no peer (`WRITE_FILTERS_KEEP_PEERS`); any other refuses it
+/// with `Refusal::NotBuilt`, keeping no row, since there it would count the peers. The CONTROL is
+/// the same filter for the peers, which every build takes. Turned red by a build that takes the
+/// filter where its row would count the peers (`declare_filter_on`).
+#[test]
+fn a_filter_for_the_sessions_own_alone_is_refused_where_no_row_keeps_it() {
+    use wz_session_core::session_tables::WRITE_FILTERS_KEEP_PEERS;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let rows = || engine.read_tables(|tables| tables.write_filters().iter().count());
+        let declare = |destination: Locality| {
+            engine
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "demo/own/alone",
+                    &WireKey::literal(),
+                    None,
+                    destination,
+                    None,
+                )
+                .map(|declared| declared.id)
+        };
+        let for_peers = declare(Locality::Remote).expect("CONTROL: every build takes it");
+        assert_eq!(rows(), 1);
+        let own = declare(Locality::SessionLocal);
+        if WRITE_FILTERS_KEEP_PEERS {
+            let own = own.expect("a build whose rows keep the column takes it");
+            assert_eq!(rows(), 2);
+            engine.undeclare_write_filter(own);
+        } else {
+            assert_eq!(own, Err(Refusal::NotBuilt));
+            assert_eq!(rows(), 1, "no row is kept");
+        }
+        engine.undeclare_write_filter(for_peers);
     });
 }
 
@@ -1916,7 +1957,7 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
                     key,
                     &WireKey::literal(),
                     None,
-                    false,
+                    Locality::Remote,
                     schema,
                 )
                 .expect("a session with ids left declares")

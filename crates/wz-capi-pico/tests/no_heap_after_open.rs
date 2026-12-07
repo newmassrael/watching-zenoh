@@ -2712,7 +2712,8 @@ unsafe fn config_clone() {
     z_config_drop(z_config_move(&mut config));
 }
 
-/// A document the zenoh-c ABI reads too, of which this ABI reads the `zext` member. Synthetic.
+/// A document the zenoh-c ABI reads too, whose `mode` this ABI writes to the config's key: the
+/// config is dropped unopened, so the mode it states opens nothing. Synthetic.
 #[cfg(feature = "config-document")]
 const DOCUMENT: &CStr = c"{ mode: \"peer\" }";
 
