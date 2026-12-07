@@ -32,7 +32,10 @@ shape is a missing gate, not five separate mistakes, so this is the gate.
 3. The `wz-ap-demo` `preset-ap-full` closure covers every non-preset feature that
    manifest declares -- the demo's own "held back" rule, mechanised. A demo key
    whose atom the preset carries may not sit unreachable, and a demo key added
-   ahead of its atom fails on assertion 1.
+   ahead of its atom fails on assertion 1. A key the preset's binary could not
+   reach from argv even with it compiled in is DECLARED in DEMO_HELD_BACK, by a
+   category whose predicate is re-read from the manifests on every run, as an
+   exclusion is by assertion 2.
 
 ## What it does NOT assert
 
@@ -45,6 +48,7 @@ over-claim R311y493 had to correct by appending a round.
 Usage:
     python3 scripts/lib/apfull_membership.py            # gate; non-zero on violation
     python3 scripts/lib/apfull_membership.py --report   # print the membership, always 0
+    python3 scripts/lib/apfull_membership.py --selftest # the held-back table's judgment
 """
 
 import json
@@ -57,6 +61,7 @@ import sys
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WZ_MANIFEST = os.path.join(REPO_ROOT, "crates", "wz", "Cargo.toml")
 DEMO_MANIFEST = os.path.join(REPO_ROOT, "crates", "wz-ap-demo", "Cargo.toml")
+ZENOH_MANIFEST = os.path.join(REPO_ROOT, "crates", "wz-zenoh", "Cargo.toml")
 PRESET = "preset-ap-full"
 
 # ── The exclusion table ───────────────────────────────────────────────────────
@@ -136,6 +141,26 @@ EXCLUSIONS = {
     # left: by being built. R3416 had it here, an UNBUILT reserved feature with nothing behind
     # it, and said it would come in with its first slice; `zenoh-result`, the first crate of
     # the family, is that slice, so the atom is a MEMBER of the preset with the crate behind it.
+}
+
+
+# ── The demo's held-back keys ─────────────────────────────────────────────────
+#
+# Assertion 3's side of the exclusion table. Each entry: demo key -> (category,
+# why). A key is held back from the demo's preset only while the preset's binary
+# could not reach what the key compiles in, which the category's predicate reads
+# from the manifests on every run: an entry expires with the fact behind it, and
+# the key is then a member of the demo's preset.
+DEMO_HELD_BACK = {
+    # `--coop-engine` runs the demo's sessions on the zenoh API over the
+    # cooperative engine. The preset's `api-compat-rust` asks the zenoh crate for
+    # its default engine, the tokio one, and a build that selects both runs the
+    # tokio engine (`crates/wz-zenoh/build.rs`), where the demo refuses the flag
+    # (`coop_demo::tokio_engine_refusal`). In the preset the key would compile
+    # the cooperative engine in and leave it unreachable from argv, which is what
+    # assertion 3 refuses. The key joins the preset when the preset's zenoh crate
+    # stops naming the tokio engine (docs/design/tokio-engine-exit.md, T9).
+    "engine-coop": ("alt-engine", "the preset's zenoh crate runs the tokio engine"),
 }
 
 
@@ -253,7 +278,67 @@ PREDICATES = {
 }
 
 
-def cargo_features(manifest):
+_ZENOH_FEATURES = None
+
+
+def _zenoh_features():
+    """The zenoh crate's `[features]`, read once for the predicate that reads its manifest."""
+    global _ZENOH_FEATURES
+    if _ZENOH_FEATURES is None:
+        _ZENOH_FEATURES = cargo_features(ZENOH_MANIFEST, package="zenoh")
+    return _ZENOH_FEATURES
+
+
+def zenoh_features_named(facade_features, wz_features, zenoh_features):
+    """The zenoh crate's features that the facade features `facade_features` turn on.
+
+    Each `zenoh/<feature>` edge of the facade's manifest, closed over the zenoh
+    crate's own table, so that `zenoh/default` names the engine its `default` lists.
+    """
+    named = set()
+    for feature in facade_features:
+        for edge in wz_features.get(feature, []):
+            if edge.startswith("zenoh/"):
+                named |= closure(zenoh_features, edge.split("/", 1)[1])
+    return named
+
+
+def alt_engine(key, demo_features, wz_features, zenoh_features):
+    """Whether demo key `key` names the zenoh crate's `engine-coop` while the facade's
+    preset names its `engine-tokio`, over the three manifests' feature tables."""
+    facade = set()
+    for edge in demo_features.get(key, []):
+        if edge.startswith("wz/"):
+            facade |= closure(wz_features, edge.split("/", 1)[1])
+    preset = closure(wz_features, PRESET)
+    return "engine-coop" in zenoh_features_named(
+        facade, wz_features, zenoh_features
+    ) and "engine-tokio" in zenoh_features_named(preset, wz_features, zenoh_features)
+
+
+def _predicate_alt_engine(key, demo_features):
+    """A demo key that asks the zenoh crate for the cooperative engine, in a preset
+    that asks it for the tokio one.
+
+    A build with both runs the tokio engine, so the preset's binary would carry the
+    cooperative one and refuse the flag that runs on it. Read from the three
+    manifests: a key that stops naming the cooperative engine, or a preset that
+    stops naming the tokio one, stops qualifying, and the key is then a member.
+    """
+    return alt_engine(key, demo_features, _wz_features(), _zenoh_features())
+
+
+# The predicates of DEMO_HELD_BACK, each over (demo key, the demo's features).
+DEMO_PREDICATES = {
+    "alt-engine": (
+        _predicate_alt_engine,
+        "a demo key that names the zenoh crate's `engine-coop` while the preset names "
+        "its `engine-tokio`",
+    ),
+}
+
+
+def cargo_features(manifest, package=None):
     """The package's declared `[features]` table, as cargo resolves it.
 
     Asks cargo rather than parsing the manifest: a regex over quoted strings
@@ -268,7 +353,8 @@ def cargo_features(manifest):
         check=True,
     ).stdout
     meta = json.loads(out)
-    name = os.path.basename(os.path.dirname(manifest))
+    # A crate that carries upstream's package name is in a directory of another name.
+    name = package or os.path.basename(os.path.dirname(manifest))
     pkg = next(p for p in meta["packages"] if p["name"] == name)
     return pkg["features"]
 
@@ -306,6 +392,126 @@ def inventory():
     }
 
 
+def demo_held_back(demo_features, declared, predicates):
+    """Assertion 3 over the demo's feature table: (the keys its preset does not reach, failures).
+
+    A key the preset does not reach is a failure unless `declared` holds it, and a
+    declaration is one unless its key is real, still unreached, and justified by its
+    category's predicate in `predicates`.
+    """
+    failures = []
+    demo_members = closure(demo_features, PRESET)
+    held_back = sorted(
+        k for k in demo_features
+        if k not in demo_members and k != "default" and not k.startswith("preset-")
+    )
+    for k in held_back:
+        if k in declared:
+            continue
+        failures.append(
+            f"wz-ap-demo declares `{k}` but `{PRESET}` does not reach it, so the AP-full "
+            f"BINARY compiles the capability in and cannot reach it from argv. Either add "
+            f"the key to the demo's preset-ap-full, or (if its atom is genuinely absent) "
+            f"say so in DEMO_HELD_BACK in scripts/lib/apfull_membership.py, under a category "
+            f"whose predicate the manifests support — the demo manifest's own held-back rule "
+            f"is what this checks."
+        )
+    for k, (category, why) in sorted(declared.items()):
+        if k not in demo_features:
+            failures.append(
+                f"DEMO_HELD_BACK names `{k}`, which is no feature of wz-ap-demo "
+                f"(renamed or removed?)"
+            )
+            continue
+        if k in demo_members:
+            failures.append(
+                f"DEMO_HELD_BACK entry `{k}` is STALE: the demo's {PRESET} reaches the key. "
+                f"Remove the entry — a key that is not held back is misdescribed by it."
+            )
+            continue
+        predicate, expected = predicates.get(category, (None, None))
+        if predicate is None:
+            failures.append(f"DEMO_HELD_BACK entry `{k}` has unknown category `{category}`")
+            continue
+        if not predicate(k, demo_features):
+            failures.append(
+                f"DEMO_HELD_BACK entry `{k}` claims category `{category}`, which requires "
+                f"{expected}, and the manifests no longer say so. Add the key to the demo's "
+                f"{PRESET} and remove the entry."
+            )
+    return held_back, failures
+
+
+def selftest():
+    """`--selftest` — the held-back table's judgment and its predicate, over feature tables
+    written here: no cargo and no inventory is read."""
+    wz = {
+        PRESET: ["api-compat-rust", "routing-peer"],
+        "api-compat-rust": ["dep:zenoh", "zenoh/default"],
+        "routing-peer": [],
+        "zenoh-engine-coop": ["dep:zenoh", "zenoh/engine-coop"],
+        "zenoh-unstable": ["zenoh?/unstable"],
+    }
+    zenoh = {
+        "default": ["engine-tokio", "transport_tcp"],
+        "engine-tokio": ["dep:wz-runtime-tokio"],
+        "engine-coop": ["dep:wz-capi-coop"],
+        "transport_tcp": [],
+    }
+    demo = {
+        "default": [PRESET],
+        PRESET: ["wz/preset-ap-full", "routing-peer"],
+        "routing-peer": ["wz/routing-peer"],
+        "engine-coop": ["wz/zenoh-engine-coop", "wz/zenoh-unstable"],
+    }
+    predicates = {
+        "alt-engine": (lambda key, features: alt_engine(key, features, wz, zenoh), "alt"),
+    }
+    declared = {"engine-coop": ("alt-engine", "why")}
+    checks = []
+
+    def check(name, ok):
+        checks.append((name, ok))
+
+    check("the key names the cooperative engine beside a tokio preset",
+          alt_engine("engine-coop", demo, wz, zenoh))
+    check("a key that names no engine is not an alternative",
+          not alt_engine("routing-peer", demo, wz, zenoh))
+    coop_preset = dict(wz, **{"api-compat-rust": ["dep:zenoh", "zenoh/engine-coop"]})
+    check("a preset that stops naming the tokio engine ends the alternative",
+          not alt_engine("engine-coop", demo, coop_preset, zenoh))
+
+    held, failures = demo_held_back(demo, declared, predicates)
+    check("a declared key is held back with no failure",
+          held == ["engine-coop"] and failures == [])
+    held, failures = demo_held_back(demo, {}, predicates)
+    check("an undeclared key the preset does not reach is refused",
+          held == ["engine-coop"] and len(failures) == 1
+          and "does not reach it" in failures[0])
+    reached = dict(demo, **{PRESET: demo[PRESET] + ["engine-coop"]})
+    held, failures = demo_held_back(reached, declared, predicates)
+    check("a declaration of a key the preset reaches is stale",
+          held == [] and len(failures) == 1 and "STALE" in failures[0])
+    held, failures = demo_held_back(demo, dict(declared, gone=("alt-engine", "why")), predicates)
+    check("a declaration of no feature is refused",
+          len(failures) == 1 and "no feature of wz-ap-demo" in failures[0])
+    held, failures = demo_held_back(demo, {"engine-coop": ("no-such", "why")}, predicates)
+    check("a declaration under an unknown category is refused",
+          len(failures) == 1 and "unknown category" in failures[0])
+    expired = {"alt-engine": (lambda key, features: False, "alt")}
+    held, failures = demo_held_back(demo, declared, expired)
+    check("a declaration whose predicate no longer holds is refused",
+          len(failures) == 1 and "no longer say so" in failures[0])
+
+    failed = [name for name, ok in checks if not ok]
+    for name in failed:
+        print(f"apfull-membership selftest FAIL: {name}", file=sys.stderr)
+    if failed:
+        return 1
+    print(f"apfull-membership selftest OK ({len(checks)} checks)")
+    return 0
+
+
 def classify_reason(argv):
     """`--classify-reason <category> <atom> <reason>` — exit 0 iff the predicate holds.
 
@@ -324,6 +530,10 @@ def classify_reason(argv):
         print("usage: --classify-reason <category> <atom> <reason>", file=sys.stderr)
         return 2
     category, atom, reason = argv
+    # A category of DEMO_HELD_BACK is asked about a demo key, over the demo's manifest.
+    if category in DEMO_PREDICATES:
+        predicate, expected = DEMO_PREDICATES[category]
+        return 0 if predicate(atom, cargo_features(DEMO_MANIFEST)) else 1
     predicate, expected = PREDICATES.get(category, (None, None))
     if predicate is None:
         print(f"unknown category `{category}`", file=sys.stderr)
@@ -332,6 +542,8 @@ def classify_reason(argv):
 
 
 def main():
+    if "--selftest" in sys.argv:
+        return selftest()
     if "--classify-reason" in sys.argv:
         i = sys.argv.index("--classify-reason")
         return classify_reason(sys.argv[i + 1:])
@@ -381,18 +593,8 @@ def main():
 
     # (3) the demo binary must be able to reach everything the preset claims.
     demo_features = cargo_features(DEMO_MANIFEST)
-    demo_members = closure(demo_features, PRESET)
-    held_back = sorted(
-        k for k in demo_features
-        if k not in demo_members and k != "default" and not k.startswith("preset-")
-    )
-    for k in held_back:
-        failures.append(
-            f"wz-ap-demo declares `{k}` but `{PRESET}` does not reach it, so the AP-full "
-            f"BINARY compiles the capability in and cannot reach it from argv. Either add "
-            f"the key to the demo's preset-ap-full, or (if its atom is genuinely absent) "
-            f"say so — the demo manifest's own held-back rule is what this checks."
-        )
+    held_back, demo_failures = demo_held_back(demo_features, DEMO_HELD_BACK, DEMO_PREDICATES)
+    failures.extend(demo_failures)
 
     # (4) INERT MEMBERS — a member the preset counts as covered while the
     # inventory calls it UNBUILT. See the INERT_MEMBERS comment for why this is
@@ -431,6 +633,9 @@ def main():
     print(f"  (so the {len(atom_members)}-of-{len(atoms)} headline above is "
           f"{len(atom_members) - len(inert)} BUILT + {len(inert)} inert)")
     print(f"wz-ap-demo held-back keys: {len(held_back)}")
+    for k in held_back:
+        category, why = DEMO_HELD_BACK.get(k, ("UNDECLARED", ""))
+        print(f"       - {k}  [{category}] {why}")
 
     if failures and not report_only:
         print()

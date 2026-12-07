@@ -195,8 +195,8 @@ fn an_unreadable_file_exits_three() {
     );
 }
 
-/// The flag takes a file and nothing beside it, and a command line carrying both
-/// document flags is refused rather than reading one of them.
+/// The flag takes a file and nothing beside it but the engine's flag, which the refusal names, and
+/// a command line carrying both document flags is refused rather than reading one of them.
 #[test]
 fn the_flag_stands_alone() {
     let dir = Dir::new("alone");
@@ -204,7 +204,7 @@ fn the_flag_stands_alone() {
     let (code, stderr) = run(&["--check-sessions", &path, "--key", "demo/**"]);
     assert_eq!(code, Some(2), "{stderr}");
     assert!(
-        stderr.contains("takes no other argument (also given: --key demo/**)"),
+        stderr.contains("takes no other argument but --coop-engine (also given: --key demo/**)"),
         "{stderr}"
     );
     let (code, stderr) = run(&["--check-sessions"]);

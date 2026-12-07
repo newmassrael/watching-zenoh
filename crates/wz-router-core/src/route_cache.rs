@@ -458,6 +458,9 @@ impl<T: Clone, S: Clone + Eq + Hash> Kept<T, S> {
     }
 }
 
+/// The routes a draft computed at the inputs it was last asked at, with those inputs.
+type KeptAt<T, S> = (RouteInputs, Kept<T, S>);
+
 /// The memo of a write's draft, while the write moves the inputs of the memo it was opened over.
 struct Draft<T, S, L: RwLockFamily> {
     /// The memo of the version the draft was copied from. A route asked at its inputs (the draft
@@ -470,7 +473,7 @@ struct Draft<T, S, L: RwLockFamily> {
     /// The routes computed at the inputs the draft was last asked at, and those inputs. One set:
     /// the draft's inputs only move forward, so the routes of the inputs it left are never asked
     /// for again.
-    at: L::Lock<Option<(RouteInputs, Kept<T, S>)>>,
+    at: L::Lock<Option<KeptAt<T, S>>>,
 }
 
 impl<T: Clone, S: Clone + Eq + Hash, L: RwLockFamily> Draft<T, S, L> {
@@ -726,7 +729,7 @@ impl<T: Clone, S: Clone + Eq + Hash, L: RwLockFamily> RouteCache<T, S, L> {
 
     /// `memo` as the memo it was opened over, and what its draft kept at the draft's inputs. A
     /// draft's memo is never published.
-    fn close_draft(memo: &mut Arc<Self>) -> Option<(RouteInputs, Kept<T, S>)> {
+    fn close_draft(memo: &mut Arc<Self>) -> Option<KeptAt<T, S>> {
         let (base, drafted) = {
             let draft = memo.draft.as_ref()?;
             (Arc::clone(&draft.base), L::with(&draft.at, Option::take))
