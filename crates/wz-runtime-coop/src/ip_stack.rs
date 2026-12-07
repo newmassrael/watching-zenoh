@@ -46,6 +46,8 @@ use crate::link_cells::{CellClaim, CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxAsk, TxOf};
 #[cfg(feature = "session-slot")]
 use crate::link_storage::{RxRegion, TxRegion};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::session_drive::IpLocator;
 #[cfg(all(
     feature = "alloc",
     not(feature = "session-slot"),
@@ -772,16 +774,33 @@ where
         let Some(ip) = to.as_ip() else {
             return Err(LinkOpenError::Unsupported);
         };
-        // An uncarried protocol is refused before any claim, and a stream's buffers are claimed at
-        // one site for both stream protocols, not once in each arm.
-        if !Self::carries(ip.proto) {
+        let buffers = self.dial_buffers(ip.proto)?;
+        self.made_now(ip, peer, buffers)
+    }
+
+    /// The buffers of a dial of `proto`, claimed at this one site for every protocol and every
+    /// dial, made now or left under way: refused as unsupported before any claim when the links
+    /// do not carry `proto`.
+    fn dial_buffers(&self, proto: LinkProto) -> Result<LinkBuffers<N>, LinkOpenError> {
+        if !Self::carries(proto) {
             return Err(LinkOpenError::Unsupported);
         }
-        let (rx, tx) = if matches!(ip.proto, LinkProto::Udp) {
-            self.shape.datagram_buffers::<U>()?
-        } else {
-            self.shape.buffers(STREAM_RX_CAPACITY)?
-        };
+        match proto {
+            LinkProto::Udp => self.shape.datagram_buffers::<U>(),
+            LinkProto::Tcp | LinkProto::Tls => self.shape.buffers(STREAM_RX_CAPACITY),
+        }
+    }
+
+    /// The link of a dial to `ip` over the buffers claimed for it, made before this returns: a
+    /// `udp/` socket bound, a `tcp/` or `tls/` stream connected and waited for. Every link a
+    /// dial makes in its call is made by this one body, whether the build leaves stream dials under
+    /// way or not.
+    fn made_now(
+        &self,
+        ip: IpLocator,
+        peer: DialPeer<'_>,
+        (rx, tx): LinkBuffers<N>,
+    ) -> IpOpened<N, P, X> {
         let stream = match ip.proto {
             LinkProto::Udp => {
                 // Port 0 has the stack choose a free one, one per initiator session.
@@ -936,10 +955,13 @@ where
     /// ([`SessionLinks::dial_in_flight`]) make each as a build without `dial-in-flight` does,
     /// waiting for its connection here, so a refused one is refused here and the walk over a
     /// host's addresses passes on at once. A protocol the links do not carry is refused
-    /// before any buffer is claimed, and every protocol's buffers are claimed in this one place,
-    /// before its socket is opened, and held by a stream's dial until its link is made: a refused
-    /// or abandoned dial gives them back. Out of line: every address a dial begins at, the one an
-    /// endpoint's text names and each of a host's (`crate::dial`), is begun by this one body.
+    /// before any buffer is claimed, and every protocol's buffers are claimed in one place
+    /// (`IpLinks::dial_buffers`), before its socket is opened, and held by a stream's dial until
+    /// its link is made: a refused or abandoned dial gives them back. Out of line: every address a
+    /// dial begins at, the one an endpoint's text names and each of a host's (`crate::dial`), is
+    /// begun by this one body, and a link it makes in the call is made by `IpLinks::made_now`,
+    /// the body of the dial that waits, so the datagram link and the claim have one copy here and
+    /// only the stream's wait is chosen by the policy.
     #[cfg(feature = "dial-in-flight")]
     #[inline(never)]
     fn begin_initiator_for(
@@ -947,40 +969,30 @@ where
         to: Locator,
         peer: DialPeer<'_>,
     ) -> Result<Self::Dial, LinkOpenError> {
-        if !self.shape.dials_in_flight {
-            return self.dial(to, peer).map(LinkDial::from);
-        }
         let Some(ip) = to.as_ip() else {
             return Err(LinkOpenError::Unsupported);
         };
-        let buffers = match ip.proto {
-            LinkProto::Udp if U::CARRIED => self.shape.datagram_buffers::<U>()?,
-            LinkProto::Tcp if D::CARRIED => self.shape.buffers(STREAM_RX_CAPACITY)?,
-            LinkProto::Tls if L::CARRIED => self.shape.buffers(STREAM_RX_CAPACITY)?,
-            _ => return Err(LinkOpenError::Unsupported),
-        };
-        match ip.proto {
-            LinkProto::Udp => {
-                let (rx, tx) = buffers;
-                // Port 0 has the stack choose a free one, one per initiator session.
-                let socket =
-                    U::bind(&self.net, dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
-                self.shape
-                    .place
-                    .udp::<U, P, X>(socket, Some(ip.at), rx, tx)
-                    .map(LinkDial::from)
+        let buffers = self.dial_buffers(ip.proto)?;
+        if self.shape.dials_in_flight {
+            match ip.proto {
+                LinkProto::Tcp => {
+                    return Ok(LinkDial(Dialing::Tcp(PendingStream {
+                        socket: Some(self.dial.dial_started_for(ip.at, peer)?),
+                        buffers: Some(buffers),
+                        place: self.shape.place,
+                    })))
+                }
+                LinkProto::Tls => {
+                    return Ok(LinkDial(Dialing::Tls(PendingStream {
+                        socket: Some(self.tls.dial_started_for(ip.at, peer)?),
+                        buffers: Some(buffers),
+                        place: self.shape.place,
+                    })))
+                }
+                LinkProto::Udp => {}
             }
-            LinkProto::Tcp => Ok(LinkDial(Dialing::Tcp(PendingStream {
-                socket: Some(self.dial.dial_started_for(ip.at, peer)?),
-                buffers: Some(buffers),
-                place: self.shape.place,
-            }))),
-            LinkProto::Tls => Ok(LinkDial(Dialing::Tls(PendingStream {
-                socket: Some(self.tls.dial_started_for(ip.at, peer)?),
-                buffers: Some(buffers),
-                place: self.shape.place,
-            }))),
         }
+        self.made_now(ip, peer, buffers).map(LinkDial::from)
     }
 
     /// The link of a dial to `to`, made before this returns (`Self::dial`): a `tcp/` or `tls/`
@@ -4541,6 +4553,87 @@ mod tests {
             (2, 0),
             "every channel was waited for"
         );
+    }
+
+    /// Every dial a stack begins claims its link's buffers at one site, after the protocol is
+    /// checked, whether its stream is left under way or made in the call: while another link holds
+    /// the only buffers of the tables the links were lent, a dial of a protocol they do not carry
+    /// is refused as unsupported, for good, and a dial of one they carry, datagram or stream, as
+    /// exhausted; once that link is gone a datagram dial is made in its call and takes them. Turned
+    /// red by a claim made before the protocol is checked, or by a dial path of either policy that
+    /// does not claim from the tables.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn every_dial_claims_its_buffers_at_one_site_after_its_protocol_is_checked() {
+        #[cfg(not(feature = "dial-in-flight"))]
+        use crate::session_drive::PendingDial;
+        use wz_session_core::bounded::{Arena, ARENA_ALIGN};
+
+        #[derive(Clone, Copy)]
+        #[repr(C, align(16))]
+        struct Block([u8; ARENA_ALIGN]);
+
+        let in_flight: &[bool] = if cfg!(feature = "dial-in-flight") {
+            &[true, false]
+        } else {
+            &[false]
+        };
+        for &leaves_under_way in in_flight {
+            let (rx_len, slot_len) = (66, 34);
+            let bytes = Arena::counted_cells_bytes(rx_len, 1)
+                .and_then(|rx| Arena::byte_cells_bytes(2 * slot_len, 1).map(|tx| rx + tx))
+                .expect("within the address space");
+            let region: &'static mut [Block] =
+                alloc::vec![Block([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
+            // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` bytes, and is
+            // leaked, so nothing else uses it and it outlives every link that claims from it.
+            let mut arena =
+                unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
+            let tables = LinkTables::new(
+                arena
+                    .lend_counted_cells_of(rx_len, 1)
+                    .expect("the receive table"),
+                arena
+                    .lend_byte_cells(2 * slot_len, 1)
+                    .expect("the outbound table"),
+                slot_len,
+            );
+            let mut links = IpLinks::<Datagrams, Dial>::new(NODE, Dial);
+            links.lend_buffers(Some(tables));
+            #[cfg(feature = "dial-in-flight")]
+            links.dial_in_flight(leaves_under_way);
+            let held = links
+                .open_initiator(Locator::tcp(ROUTER))
+                .expect("a stream link over the tables' buffers");
+            assert_eq!(tables.in_use(), 1, "{leaves_under_way}");
+            assert!(
+                matches!(
+                    links.begin_initiator(Locator::tls(ROUTER)),
+                    Err(LinkOpenError::Unsupported)
+                ),
+                "an uncarried protocol is refused before any claim ({leaves_under_way})"
+            );
+            for to in [Locator::udp(ROUTER), Locator::tcp(ROUTER)] {
+                assert!(
+                    matches!(links.begin_initiator(to), Err(LinkOpenError::Exhausted)),
+                    "a dial past the tables is refused as it begins ({leaves_under_way})"
+                );
+            }
+            drop(held);
+            assert_eq!(tables.in_use(), 0, "{leaves_under_way}");
+            let mut datagram = links
+                .begin_initiator(Locator::udp(ROUTER))
+                .expect("a datagram dial once the buffers are back");
+            assert_eq!(
+                tables.in_use(),
+                1,
+                "a datagram dial claims as it begins ({leaves_under_way})"
+            );
+            assert!(
+                matches!(datagram.poll(), Some(Ok(_))),
+                "a datagram dial is made in its call ({leaves_under_way})"
+            );
+        }
     }
 
     /// Links told nothing, or told to leave their dials under way (the `dial-in-flight` policy

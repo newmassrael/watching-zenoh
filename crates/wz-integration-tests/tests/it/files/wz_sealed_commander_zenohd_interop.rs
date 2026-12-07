@@ -841,8 +841,9 @@ impl HeapRun {
                 .arg("--session-lifecycle")
                 .arg("--node-declaration")
                 .arg(&declared)
-                // The decision record of a heap node is its log, a permit as a debug note.
-                .env("RUST_LOG", "info,wz_session_core::lifecycle_monitor=debug")
+                // The decision record of a heap node is its log, a permit as a debug note of the
+                // session's target.
+                .env("RUST_LOG", "info,session=debug")
                 .stdout(Stdio::null())
                 .stderr(Stdio::from(log.try_clone().expect("dup capture")))
                 .spawn()

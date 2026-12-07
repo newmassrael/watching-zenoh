@@ -6701,7 +6701,23 @@ async fn run_router_hat_until(
         dials.len()
     );
 
-    let params = demo_session_init_params(NodeKind::RouterHat, node_zid, &opts.tuning)?;
+    #[cfg_attr(not(feature = "access-acl-multicast"), allow(unused_mut))]
+    let mut params = demo_session_init_params(NodeKind::RouterHat, node_zid, &opts.tuning)?;
+    // `--govern-multicast` states the node's `govern-multicast` policy, which its router reads
+    // for the group: a wz switch with no key in the zenoh document, so the same file still starts
+    // a stock zenohd.
+    #[cfg(feature = "access-acl-multicast")]
+    if opts.govern_multicast {
+        params
+            .policy
+            .select_govern_multicast(wz::runtime_tokio::policy::GovernMulticast::On)
+            .map_err(|refused| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("--govern-multicast: {refused:?}"),
+                )
+            })?;
+    }
 
     // The dual-mesh router forwarder. Self is a WhatAmI::Router in BOTH meshes
     // (the ctor seeds both nets with Router); its zid is this node's own trusted
@@ -6773,10 +6789,6 @@ async fn run_router_hat_until(
                 admitted.limit, cfg.max_sessions, admitted.limiter
             );
         }
-        // Whether the group is part of the policy: a wz switch carried on the config object
-        // and not in the zenoh document, so the same file still starts a stock zenohd.
-        #[cfg(feature = "access-acl-multicast")]
-        let cfg = cfg.with_govern_multicast(opts.govern_multicast);
         // Gated on the DEMO's admin feature (this crate has no `adminspace-core`
         // of its own; that is the wz-side name the permit type lives behind), so
         // the arm is present exactly where the admin host below is.

@@ -15,8 +15,9 @@
 //! (`zenoh/src/net/primitives/mux.rs` @
 //! `pub(crate) fn new(handler: TransportUnicast, interceptor: InterceptorsChain) -> Mux {`); here
 //! the chain reads the link's peer as the ingress rules read a face's (`super::ingress`), as it
-//! stands when the message leaves. A group's member is given no gate, as upstream installs no
-//! interceptor on a multicast transport.
+//! stands when the message leaves. A group is given no gate, as upstream installs no interceptor on
+//! a multicast transport, unless the session governs its groups (`govern-multicast`): then each send
+//! of the group asks a chain of the group's own (`group_verdict`), the group's link its subject.
 
 use super::ingress::PeerContext;
 use super::*;
@@ -57,6 +58,41 @@ fn verdict<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     ask: EgressAsk,
 ) -> EgressVerdict {
+    let now = Duration::from_micros(actions.core.clock.now_monotonic_us());
+    judge(chain, facts, actions, now, ask)
+}
+
+/// What the egress rules of the group `peer` governs answer of the message of `facts` the group
+/// is about to send at `now_us` on the group's clock: admitted where no rule judges what the
+/// session sends, else as a link's gate answers (`verdict`), the message handed with the key it
+/// names as a literal.
+#[cfg(feature = "access-acl-multicast")]
+pub(super) fn group_verdict(
+    peer: &super::ingress::GroupPeer,
+    facts: &JudgedFacts<'_>,
+    now_us: u64,
+) -> EgressVerdict {
+    match peer.egress() {
+        Some(chain) => judge(
+            chain,
+            facts,
+            peer,
+            Duration::from_micros(now_us),
+            EgressAsk::Admission,
+        ),
+        None => EgressVerdict::Admit,
+    }
+}
+
+/// What the rules `chain` answer of the message of `facts` that `peer`'s face sends at `now`, asked
+/// as `ask` says.
+fn judge(
+    chain: &InterceptorChain,
+    facts: &JudgedFacts<'_>,
+    peer: &dyn super::ingress::FacePeer,
+    now: Duration,
+    ask: EgressAsk,
+) -> EgressVerdict {
     let keyexpr = match facts.key() {
         Some(JudgedKey::Wire {
             id: 0,
@@ -65,12 +101,7 @@ fn verdict<C: ClockSource + 'static, D: ?Sized + DynSink>(
         }) => Some(String::from(literal)),
         _ => None,
     };
-    let now = Duration::from_micros(actions.core.clock.now_monotonic_us());
-    let context = PeerContext {
-        peer: actions,
-        keyexpr,
-        now,
-    };
+    let context = PeerContext { peer, keyexpr, now };
     if ask == EgressAsk::Admission && !chain.admit(&context, facts).is_admitted() {
         return EgressVerdict::Refuse;
     }

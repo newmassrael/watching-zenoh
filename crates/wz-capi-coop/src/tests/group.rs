@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{BatchStep, FilterPlane, PeerLists, SessionDrive, SubscriberSink, WireKey};
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
@@ -556,7 +556,7 @@ fn a_join_refused_after_the_stack_joined_lets_the_stacks_join_go() {
     ));
     *own.lock().unwrap() = Arc::downgrade(&transport);
     let links = app_links(SessionTransport::new(transport, &config.limits));
-    let refused = Engine::open(links, PosixClock, PosixEntropy, config).err();
+    let refused = Engine::open(links, host::Clock, host::Entropy, config).err();
     let owed = super::redial_heap::refusal_owed();
     assert_eq!(refused, Some(OpenError::HeapRefused), "refused by the heap");
     assert!(!owed, "the heap refused the join's batch");
@@ -3389,8 +3389,8 @@ mod cut {
                     Arc::clone(&transport),
                     &config.limits,
                 )),
-                PosixClock,
-                PosixEntropy,
+                host::Clock,
+                host::Entropy,
                 config,
                 policy,
             )
@@ -3858,7 +3858,7 @@ mod woken {
                 &config.limits,
             )),
             clock,
-            PosixEntropy,
+            host::Entropy,
             config,
         )
         .expect("the member joins");
@@ -3885,7 +3885,7 @@ mod woken {
     /// the datagram handed in does, long before its wait is out.
     #[test]
     fn a_datagram_handed_in_wakes_a_read_that_waits_on_the_group() {
-        let (member, stack, transport) = open_alone(PosixClock, 5_000);
+        let (member, stack, transport) = open_alone(host::Clock, 5_000);
         let link = stack.link.lock().unwrap().expect("the group was joined");
         let reading = {
             let member = member.clone();
@@ -3919,7 +3919,7 @@ mod woken {
     /// on its caller's thread.
     #[test]
     fn a_put_on_the_group_is_written_by_the_putting_thread_before_it_returns() {
-        let (member, stack, _transport) = open_alone(PosixClock, 5_000);
+        let (member, stack, _transport) = open_alone(host::Clock, 5_000);
         let here = std::thread::current().id();
         let sent_before = stack.sent.lock().unwrap().len();
         let takes_before = member.takes.core.load(Ordering::SeqCst);
@@ -3959,7 +3959,7 @@ mod woken {
     #[test]
     fn a_wait_over_the_links_after_one_in_a_groups_receive_names_the_groups_input_once() {
         use std::sync::atomic::Ordering::SeqCst;
-        let (member, _stack, _transport) = open_alone(PosixClock, 1);
+        let (member, _stack, _transport) = open_alone(host::Clock, 1);
         let rested = || member.takes.group_inputs_rested.load(SeqCst);
         for _ in 0..3 {
             SessionDrive::read(&*member, false).expect("the session is open");
@@ -3985,11 +3985,11 @@ mod woken {
     #[test]
     fn a_waiting_reads_ask_for_a_turn_takes_no_lock() {
         use std::sync::atomic::Ordering::SeqCst;
-        let (member, _stack, _transport) = open_alone(PosixClock, 5_000);
+        let (member, _stack, _transport) = open_alone(host::Clock, 5_000);
         // A put lets the session go, which writes its due.
         put(&member, "demo/group/now", b"due");
         let takes = member.takes.core.load(SeqCst);
-        let now_us = PosixClock.now_us();
+        let now_us = host::Clock.now_us();
         for at in [0, now_us, u64::MAX] {
             let _ = member.group_read_owed(at);
         }
@@ -4021,7 +4021,7 @@ mod woken {
     #[test]
     fn a_bare_put_through_its_filter_reaches_the_group_the_plain_way() {
         use std::sync::atomic::Ordering::SeqCst;
-        let (member, stack, _transport) = open_alone(PosixClock, 5_000);
+        let (member, stack, _transport) = open_alone(host::Clock, 5_000);
         let hold = member
             .acquire_keyexpr("demo/group/plain")
             .expect("a session with ids left declares a keyexpr");
@@ -4092,7 +4092,7 @@ mod woken {
     /// waits for ends its wait after.
     #[test]
     fn a_put_made_while_a_read_waits_is_written_by_the_putting_thread() {
-        let (member, stack, transport) = open_alone(PosixClock, 5_000);
+        let (member, stack, transport) = open_alone(host::Clock, 5_000);
         let link = stack.link.lock().unwrap().expect("the group was joined");
         let reading = {
             let member = member.clone();
@@ -4142,7 +4142,7 @@ mod woken {
     /// put is written by itself again. Every write is the calling thread's.
     #[test]
     fn inside_a_batch_window_a_put_on_the_group_is_written_at_the_flush() {
-        let (member, stack, _transport) = open_alone(PosixClock, 5_000);
+        let (member, stack, _transport) = open_alone(host::Clock, 5_000);
         let sent = || stack.sent.lock().unwrap().clone();
         let before = sent().len();
         assert_eq!(
@@ -4221,7 +4221,7 @@ mod woken {
     #[test]
     fn a_batch_window_around_a_put_on_the_group_takes_the_session_for_the_put_alone() {
         use std::sync::atomic::Ordering::SeqCst;
-        let (member, stack, _transport) = open_alone(PosixClock, 5_000);
+        let (member, stack, _transport) = open_alone(host::Clock, 5_000);
         let base = stack.sent.lock().unwrap().len();
         let takes = member.takes.core.load(SeqCst);
         assert!(
@@ -4265,7 +4265,7 @@ mod woken {
     /// datagrams, where each put alone was a datagram of its own.
     #[test]
     fn inside_a_batch_window_puts_on_the_group_leave_one_datagram_a_full_frame() {
-        let (member, stack, _transport) = open_alone(PosixClock, 5_000);
+        let (member, stack, _transport) = open_alone(host::Clock, 5_000);
         let sent = || stack.sent.lock().unwrap().clone();
         let payload = |at: usize| format!("{at:08}").into_bytes();
         let key = "demo/group/thr";
@@ -5548,7 +5548,7 @@ mod link_slots {
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
-    use wz_runtime_posix::{PosixClock, PosixEntropy};
+    use wz_runtime_posix::host;
     use wz_session_core::app_link_table::{
         AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
     };
@@ -5638,7 +5638,7 @@ mod link_slots {
         ));
         let links = app_links(SessionTransport::new(transport, &config.limits));
         let engine =
-            Engine::open_with_policy(links, PosixClock, PosixEntropy, config, sets_policy())
+            Engine::open_with_policy(links, host::Clock, host::Entropy, config, sets_policy())
                 .expect("the session joins both groups");
         assert_eq!(sent.groups.lock().unwrap().len(), 2, "both groups joined");
         SessionDrive::start_read_task(&*engine).expect("the read task starts");
@@ -6241,7 +6241,7 @@ mod member_interest {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
         use std::sync::{Mutex, Weak};
 
-        use wz_runtime_posix::{PosixClock, PosixEntropy};
+        use wz_runtime_posix::host;
         use wz_session_core::app_link_table::{
             AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
         };
@@ -6336,8 +6336,8 @@ mod member_interest {
                     Arc::clone(&transport),
                     &config.limits,
                 )),
-                PosixClock,
-                PosixEntropy,
+                host::Clock,
+                host::Entropy,
                 config,
                 policy,
             )

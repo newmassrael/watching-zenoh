@@ -248,8 +248,8 @@ the job bodies' own size, to be cut per cluster against section 1's sub-ceilings
 
 | step | change | deletes | est. B | waits on | lane |
 |---|---|---|---:|---|---|
-| C1 | `wz_host_sync`'s lock and unlock one out-of-line body each; a door and a job take the session's lock once, at entry | 284 + 271 + 271 copies of lock, unlock and the guard's drop, 16,821 B with `with` and `with_called` (reading A) | 0 to -2,700 (section 3.7: the takes are calls already; -8,000 to -12,000 was reading A's) | none; read Ir on the perf matrix first (`base-driver.md` 2 keeps 2,586 B of in-line lock at the doors for Ir) | **unowned** (system job) |
-| C2 | `runtime_cell` (3,680 B in sessions, reading O) one word form per build, not a cell per concurrency inlined at each read | its copies | -1,500 to -2,500 | C1 | **unowned** |
+| C1 | `wz_host_sync`'s lock and unlock one out-of-line body each; a door and a job take the session's lock once, at entry | 284 + 271 + 271 copies of lock, unlock and the guard's drop, 16,821 B with `with` and `with_called` (reading A) | 0 to -2,700 (section 3.7: the takes are calls already; -8,000 to -12,000 was reading A's) | none; read Ir on the perf matrix first (`base-driver.md` 2 keeps 2,586 B of in-line lock at the doors for Ir) | O1 (`o1-one-owner.md`, the owner's ruling of 2026-12-07: one owner, not the lock once) |
+| C2 | `runtime_cell` (3,680 B in sessions, reading O) one word form per build, not a cell per concurrency inlined at each read | its copies | -1,500 to -2,500 | C1 | O1 (`o1-one-owner.md` O4) |
 | C3 | the counting rule: zenoh-pico's lock is `pthread_mutex_lock` in the C library, outside the image, as its allocator was before `size-boundary-and-job-ratchets.md` 2 | none | 0 B; moves 2,000 to 4,000 B of the system job's ceiling if the owner counts it as he counted the allocator | owner | owner's ruling |
 
 ### 3.4 S-D: the group a face kind over one transport common (T3; the multicast job)
@@ -259,10 +259,23 @@ the job bodies' own size, to be cut per cluster against section 1's sub-ceilings
 | D1 | U5-4: the group's open an arm of the open from a plan | `open_group`, `fill_unspecified` (its share), the group's own interface walk | -3,000 to -5,500 (`u456` 4) | U3 TL3, group-face G5 | U5 |
 | D2 | U5-6: the group's step the walk every face row is stepped by | `GroupStep`, `GroupPlace::step`, `MulticastDispatcher::session_duties` | -5,500 to -8,500 (`u456` 4) | U1 S1 (closed), G6 | U5 |
 | D3 | U5-7: the group's machines on the table engine | the table-engine instances | -200 to -400 | SCE ADR 0168 stage 1, TR6 | U5 |
-| D4 | the transport common: one value of sequence numbers, lease, buffers and batching for a link and for a group, a closed tag over it; the group's transmit (`group_send`, `multicast_tx`) the link's transmit with the group's addressing | the group's own transmit and lease, `engine::group`'s placement (`Core::join_group`) | -12,000 to -18,000 | D1, D2, TR6 | **unowned** (TR6 ruled; no step list) |
-| D5 | the group's members the transport's peers (zenoh-pico `transport.h:243`), their reassembly the peer's | `multicast_dispatch`'s member table, `multicast_member_scope`, `multicast_peer_lost` | -4,000 to -6,000 | D4 | **unowned** |
+| D4 | the transport common: one value of sequence numbers, lease, buffers and batching for a link and for a group, a closed tag over it; the group's transmit (`group_send`, `multicast_tx`) the link's transmit with the group's addressing | the group's own transmit and lease, `engine::group`'s placement (`Core::join_group`) | -12,000 to -18,000 | D1, D2 (D4 does not wait on TR6, `d4a-one-send-place.md` 1) | the D4 lane: D4a to D4d in `d4a-one-send-place.md` 1 |
+| D5 | the group's members the transport's peers (zenoh-pico `transport.h:243`), their reassembly the peer's | `multicast_dispatch`'s member table, `multicast_member_scope`, `multicast_peer_lost`, the departed rows and `HeldIds` (MP11) | -4,000 to -6,000 | D4 | **unowned** |
 
 Sum: -24,700 to -38,400 on 47,562, which brings the job to 9,200 to 22,900 against 10,601.
+
+The job read 40,122 B at `8e0b3c7fac` (2026-12-07, the main session's explain). Its largest bodies by
+the job's lines: `TransportState::open_group` 5,128 (7,422 whole, 4,087 of it the POSIX link's lay),
+`GroupStep::read_one`'s walk 4,134 (7,490 whole), `Core::join_group` 2,281, `step_group` 2,076,
+`settle` 1,575, `build_answered_join` 1,478, `group_look` 1,412.
+
+MP11 (`multicast-parity.md`) is done inside D5 (owner, 2026-12-07): a member is a peer of the
+group's transport, and its subscriber, queryable, token and keyexpr declarations are held in the
+session's rows of remote declarations, as a unicast peer's are. D5 deletes the departed rows and
+`HeldIds`. A departed member's retraction is each observer's walk of those rows by the member's
+sender tag (the cooperative engine's registry and the tokio engine's glue), kind by kind in id
+order, with the member's bound a count per kind; that walk is one body of D5 and is counted in its
+estimate, not set against MP11 alone. Order: D4a, D4c, D4d, then D5.
 
 ### 3.5 S-E: the tasks job (T5)
 
@@ -270,6 +283,8 @@ Sum: -24,700 to -38,400 on 47,562, which brings the job to 9,200 to 22,900 again
 |---|---|---|---:|---|---|
 | E1 | the supervisor's link, dial and backoff a column of the face row; `LinkSupervisor` gone | `wz_runtime_coop::faces` 12,734 (reading O) less the column's reads | 0 to -6,000 (section 3.7: `faces.rs` owns 7,773 B by line; R2) | A5, S-D D4 | **unowned** (U1 S1g left the supervisor its link and dial, `u1-one-session-core.md:1120-1127`) |
 | E2 | one executor loop: the read, the lease and the reopen as tasks of one spin | `driver_loop`'s and `session_drive`'s own loops, `transport::state`'s turn | -3,000 to -5,000 | E1 | **unowned** |
+
+Read 2026-12-07 at `8e0b3c7fac`, body by body (`drive`, `transport::state`, `driver_loop`, `session_drive`, `faces`): no two bodies of the tasks job do one job. `TransportState::open_group`'s 1,392 B are `state.rs` lines inlined into the group's open, a multicast job's work the line rule files under tasks.
 
 ### 3.6 S-F, S-G and the edge jobs
 
@@ -392,7 +407,8 @@ The ranges are this note's and the cited notes' estimates; none is a reading.
 | A1, A2, A3 | L3P E1/E2, D1 to D3b, P2; U1 S1 and S2 are their prerequisites, closed | the ceilings 9,483 / 10,129 / 758 as each step's acceptance |
 | A4 | U6-1 to U6-3b, U6-2b; U2 G1's session half | none |
 | A5, A7 | U1 R1, S3, P2 (= U4-12) | S3 judged by bytes, not by types: `CoopEngine`'s bodies gone, not its name |
-| A6, C1, C2, D4, D5, E1, E2, G1 | none | new steps; each needs a lane |
+| A6, C1, C2, D5, E1, E2, G1 | none | new steps; each needs a lane |
+| D4 | `d4a-one-send-place.md` D4a to D4d | its step list and owner |
 | B3 | `u3-closed-link-set.md` TL1 | a structure step with about 0 B; it is not a reason to take a lane for size |
 | B1 | `u1-table-core.md` T1 to T4 | none |
 | D1, D2, D3 | U5-4, U5-6, U5-7 | none |

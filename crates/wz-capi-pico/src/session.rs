@@ -59,11 +59,11 @@ use crate::prelude::*;
 // The read-task doors' refusals, which only the multi-threaded arm has.
 #[cfg(feature = "multi-thread")]
 use crate::result::Z_EINVAL;
+#[cfg(feature = "multi-thread")]
+use crate::result::Z_ERR_SYSTEM_GENERIC;
 use crate::result::{
     ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_OK,
 };
-#[cfg(feature = "multi-thread")]
-use crate::sync::Z_ERR_SYSTEM_GENERIC;
 use wz_capi_port::BatchStep;
 #[cfg(feature = "multi-thread")]
 use wz_capi_port::ReadTaskStartRefused;
@@ -1366,6 +1366,14 @@ pub(crate) fn read_open<'cfg>(
     let tls =
         crate::tls_config::resolve_session_tls(cfg, &open).map_err(OpenRefused::TlsMaterial)?;
     let policy = resolve_open(cfg, stated).map_err(OpenRefused::Resolution)?;
+    // Whether a dial refuses roots that hold no certificate is the session's policy, on in
+    // zenoh-pico's own reading.
+    #[cfg(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    ))]
+    let tls = tls.refusing_empty_roots(policy.tls_empty_roots_refused());
     // A table that gives entities their sets, lent or stated by the document, asks for the
     // policy that lets an entity have one.
     #[cfg(feature = "entity-link-table")]
@@ -1575,6 +1583,15 @@ unsafe fn open_request(
     let entity_links = crate::link_table::LinkTable::of_config(cfg);
     #[cfg(feature = "key-set-closed")]
     let key_set = cfg.key_set;
+    // The table of the config's `zext/e2e`, made from the statement the document door judged,
+    // before anything is dialled or bound.
+    #[cfg(feature = "config-e2e")]
+    let e2e = match cfg.policies.document_e2e() {
+        Some(statement) => Some(alloc::sync::Arc::new(crate::config_e2e::SessionE2e::make(
+            statement,
+        )?)),
+        None => None,
+    };
     Ok(OpenRequest {
         config: placed,
         scouted,
@@ -1609,6 +1626,8 @@ unsafe fn open_request(
         link_settings,
         #[cfg(feature = "gossip")]
         gossip,
+        #[cfg(feature = "config-e2e")]
+        e2e,
     })
 }
 
@@ -2807,6 +2826,10 @@ pub(crate) struct OpenRequest {
     /// with its handle.
     #[cfg(feature = "entity-link-table")]
     entity_links: crate::link_table::LinkTable,
+    /// What the session runs of the `zext/e2e` its config's document states, made from the
+    /// config's statement before anything is dialled or bound.
+    #[cfg(feature = "config-e2e")]
+    e2e: Option<alloc::sync::Arc<crate::config_e2e::SessionE2e>>,
     /// The closed key set the config states, which the engine holds before its open installs
     /// the session's gate.
     #[cfg(feature = "key-set-closed")]
@@ -4607,6 +4630,16 @@ unsafe fn open_on_coop(
                 shared_memory: None,
                 // zenoh-pico's peer answers no Scout.
                 scout_answer: None,
+                // The judge of the end-to-end protection the config's document states.
+                #[cfg(feature = "config-e2e")]
+                sample_judge: request.e2e.clone().map(|e2e| {
+                    wz_capi_coop::SessionSampleJudge(
+                        e2e as alloc::sync::Arc<dyn wz_session_core::sink::SampleJudge>,
+                    )
+                }),
+                // zenoh-pico judges no sample it receives.
+                #[cfg(not(feature = "config-e2e"))]
+                sample_judge: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text, found),
             // What each link states apart from the session's, which the session holds and reads
@@ -4677,6 +4710,8 @@ unsafe fn open_on_coop(
     };
     #[cfg(feature = "entity-link-table")]
     let ext = ext.with_entity_links(request.entity_links);
+    #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
+    let ext = ext.with_e2e(request.e2e);
     // The engine would not tell the connectivity plane its faces.
     #[cfg(feature = "connectivity")]
     if let Some(refused) = ext.face_watch_refused() {

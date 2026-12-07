@@ -18,13 +18,12 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use crate::tests::{host_links, PosixLinks};
+use crate::tests::{host_links, HostLinks};
 use crate::LinkCount;
 use wz_capi_port::SessionDrive;
 use wz_runtime_coop::link_cells::CountKind;
 use wz_runtime_coop::session_drive::{Locator, OpenedLink, SessionLinks};
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_posix::host;
 use wz_session_core::link_life::LinkPhase;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -194,22 +193,22 @@ pub(crate) fn uncounted<T>(f: impl FnOnce() -> T) -> T {
 /// The host's links, whose every dial is refused at once, and counted: the links of an open whose
 /// dials all fail, which reserves and gives back what the host's links take of its arena.
 struct Refusals {
-    inner: PosixLinks,
+    inner: HostLinks,
     dials: Arc<AtomicUsize>,
     /// The times the session asked the links for their waits.
     waits_taken: Arc<AtomicUsize>,
 }
 
 impl SessionLinks<LinkCount> for Refusals {
-    type Pump = <PosixLinks as SessionLinks<LinkCount>>::Pump;
+    type Pump = <HostLinks as SessionLinks<LinkCount>>::Pump;
 
-    type Dial = <PosixLinks as SessionLinks<LinkCount>>::Dial;
+    type Dial = <HostLinks as SessionLinks<LinkCount>>::Dial;
 
-    type Group = <PosixLinks as SessionLinks<LinkCount>>::Group;
+    type Group = <HostLinks as SessionLinks<LinkCount>>::Group;
 
-    type Listener = <PosixLinks as SessionLinks<LinkCount>>::Listener;
+    type Listener = <HostLinks as SessionLinks<LinkCount>>::Listener;
 
-    type Waits = <PosixLinks as SessionLinks<LinkCount>>::Waits;
+    type Waits = <HostLinks as SessionLinks<LinkCount>>::Waits;
 
     fn waits(&self) -> Self::Waits {
         self.waits_taken.fetch_add(1, Ordering::SeqCst);
@@ -227,7 +226,7 @@ impl SessionLinks<LinkCount> for Refusals {
 
     // So do the cells the session lays out for the links' drivers, which are of the tables it
     // lent and of nothing else: a link of the host's opened in none would be refused.
-    const LINK_CELL_BYTES: usize = <PosixLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
+    const LINK_CELL_BYTES: usize = <HostLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
 
     fn link_cell_bytes(&self) -> usize {
         self.inner.link_cell_bytes()
@@ -551,7 +550,7 @@ const THREE: &[&str] = &["tcp/127.0.0.1:1", "tcp/127.0.0.1:2", "tcp/127.0.0.1:3"
 /// Links whose every dial is refused at once.
 fn refusing() -> Refusals {
     Refusals {
-        inner: host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
+        inner: host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         dials: Arc::new(AtomicUsize::new(0)),
         waits_taken: Arc::new(AtomicUsize::new(0)),
     }
@@ -568,8 +567,8 @@ fn open_counted(source: impl OpenSource) -> u64 {
     let allocations = counted(|| {
         refused = CoopEngine::<_, _>::open_made_in(
             refusing(),
-            PosixClock,
-            PosixEntropy,
+            host::Clock,
+            host::Entropy,
             source,
             SessionPolicy::defaults(),
             OpenKeyIds::none(),
@@ -651,8 +650,8 @@ fn an_open_refused_at_its_dials_leaves_nothing_of_the_heap_held() {
         unreachable = matches!(
             CoopEngine::<_, _>::open_made_in(
                 refusing(),
-                PosixClock,
-                PosixEntropy,
+                host::Clock,
+                host::Entropy,
                 config,
                 SessionPolicy::defaults(),
                 OpenKeyIds::none(),
@@ -687,8 +686,8 @@ fn an_open_takes_its_links_waits_once_for_its_wake_and_its_rooms() {
     let (dials, waits_taken) = (links.dials.clone(), links.waits_taken.clone());
     let refused = CoopEngine::<_, _>::open(
         links,
-        PosixClock,
-        PosixEntropy,
+        host::Clock,
+        host::Entropy,
         CoopConfig {
             endpoints: vec![ONE[0].into()],
             ..client_config()
@@ -725,7 +724,7 @@ fn links_without_a_resolver_refuse_a_host_name_before_any_dial() {
 
     let dials = Arc::new(AtomicUsize::new(0));
     let links = Refusals {
-        inner: host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
+        inner: host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         dials: dials.clone(),
         waits_taken: Arc::new(AtomicUsize::new(0)),
     };
@@ -733,8 +732,8 @@ fn links_without_a_resolver_refuse_a_host_name_before_any_dial() {
     let endpoint = "tcp/router.example:7447";
     let refused = CoopEngine::<_, _>::open(
         links,
-        PosixClock,
-        PosixEntropy,
+        host::Clock,
+        host::Entropy,
         CoopConfig {
             endpoints: vec![endpoint.into()],
             ..client_config()
@@ -810,12 +809,12 @@ fn an_origin_past_the_sessions_ring_is_refused_before_anything_is_dialled() {
         let dials = Arc::new(AtomicUsize::new(0));
         let refused = CoopEngine::<_, _>::open_made_in(
             Refusals {
-                inner: host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
+                inner: host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
                 dials: dials.clone(),
                 waits_taken: Arc::new(AtomicUsize::new(0)),
             },
-            PosixClock,
-            PosixEntropy,
+            host::Clock,
+            host::Entropy,
             Stated {
                 config: config(),
                 dial: ONE,

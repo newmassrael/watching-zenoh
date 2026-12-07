@@ -7,6 +7,10 @@
 
 use core::time::Duration;
 use std::io;
+#[cfg(any(
+    feature = "access-downsampling",
+    feature = "routing-interest-pending-gc"
+))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -80,7 +84,12 @@ pub(crate) fn clock_at(offset: Arc<LockCell<TestLocks, Duration>>) -> RouterCloc
 }
 
 /// A router's clock the test moves, and the hand that moves it: it reads the microseconds the hand
-/// holds, and stands until the test sets them.
+/// holds, and stands until the test sets them. Read only by the tests of a rate and of a pending
+/// interest's deadline, each under its own feature.
+#[cfg(any(
+    feature = "access-downsampling",
+    feature = "routing-interest-pending-gc"
+))]
 pub(crate) fn scripted_clock() -> (RouterClock, Arc<AtomicU64>) {
     let hand = Arc::new(AtomicU64::new(0));
     let read = Arc::clone(&hand);

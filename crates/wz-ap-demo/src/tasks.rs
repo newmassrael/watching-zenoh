@@ -79,7 +79,7 @@ const PUBLISHER_BURST_INTERVAL_MS: u64 = 200;
 /// fixture's own barrier, not this cadence, is what a timeout measures; slow
 /// enough that the line is a verdict rather than a stream. The task logs only
 /// CHANGES, so the cadence never appears in the output.
-const MATCHING_POLL_INTERVAL_MS: u64 = 50;
+pub(crate) const MATCHING_POLL_INTERVAL_MS: u64 = 50;
 
 /// R2578 — the poll's own Established wait. Same budget as the query task's, for
 /// the same reason: past it, the session never came up and the poll would report

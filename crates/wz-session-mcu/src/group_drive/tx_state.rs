@@ -100,7 +100,8 @@ pub enum ReplyOffer {
     /// Nothing written, for want of a reply's slot or of the socket's room, or ahead of the
     /// group's first JOIN: the same reply may be offered again.
     Refused,
-    /// Its codec refused it: nothing written, and an offer of it again is refused the same.
+    /// Its codec, or the rules the session judges what the group sends by, refused it: nothing
+    /// written, and an offer of it again is refused the same.
     Unwritten,
 }
 

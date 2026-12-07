@@ -214,6 +214,15 @@ static int check_live_door(void) {
     CHECK(rc == WZ_DISSECT_OK, "live_open rc=%d", rc);
     CHECK(h != NULL, "OK came back with no handle");
 
+    /* (ABI 71) No packet yet, so no instant is settled: the sentinel, not 0. */
+    {
+        uint64_t settled = 0;
+        rc = wz_dissect_live_settled_ns(h, &settled);
+        CHECK(rc == WZ_DISSECT_OK, "live_settled_ns rc=%d", rc);
+        CHECK(settled == WZ_DISSECT_NO_TIMESTAMP, "settled=%llu before any packet",
+              (unsigned long long)settled);
+    }
+
     /* THE HANDLE OUTLIVES THE CALL, which is the revision this ABI made. Three
      * packets, three separate calls, one dissection. */
     frame_len = udp_keepalive_frame(frame);
@@ -273,6 +282,17 @@ static int check_live_door(void) {
     /* Nothing was discarded, so nothing may be reported lost. */
     CHECK(wz_dissect_live_lost(h) == 0, "lost=%llu with no ceiling reached",
           (unsigned long long)wz_dissect_live_lost(h));
+
+    /* (ABI 71) A datagram is read whole, so nothing is in progress and the
+     * settled instant is the latest instant pushed; the unstamped push moved
+     * nothing. */
+    {
+        uint64_t settled = 0;
+        rc = wz_dissect_live_settled_ns(h, &settled);
+        CHECK(rc == WZ_DISSECT_OK, "live_settled_ns rc=%d", rc);
+        CHECK(settled == 3000000u, "settled=%llu, expected the third push's",
+              (unsigned long long)settled);
+    }
 
     /* A SHORT BUFFER takes a prefix and leaves the rest, in order. This is the
      * contract a consumer loops on, and the failure it rules out costs data
@@ -432,6 +452,14 @@ static int check_live_door(void) {
     rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_LIVE_TAP, NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out open rc=%d", rc);
     CHECK(wz_dissect_live_lost(NULL) == 0, "a null handle has lost nothing");
+    {
+        uint64_t settled = 7;
+        rc = wz_dissect_live_settled_ns(NULL, &settled);
+        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null handle settled rc=%d", rc);
+        CHECK(settled == 7, "a refused call wrote the instant");
+        rc = wz_dissect_live_settled_ns(h, NULL);
+        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out settled rc=%d", rc);
+    }
 
     /* Closing null is a no-op, so a cleanup path needs no guard of its own. */
     wz_dissect_live_close(NULL);

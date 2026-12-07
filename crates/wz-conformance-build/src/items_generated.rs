@@ -122,6 +122,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("conformance-digest", &["core", "pico"]),
     ("capability-query", &["core", "pico"]),
     ("config-document", &["core", "pico"]),
+    ("config-e2e", &["core", "pico"]),
     ("device-requires", &["core", "pico"]),
     ("tx-expiry-run", &["core", "pico"]),
     ("tx-fragment-credit", &["core", "pico"]),
@@ -136,6 +137,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("transport_compression", &["core", "c"]),
     ("auth_usrpwd", &["core", "c"]),
     ("interceptors", &["core", "c"]),
+    ("access-acl-multicast", &["core", "c"]),
     ("multicast-locator-keys", &["core", "pico"]),
     ("query-replies-with-final", &["core", "pico"]),
     ("multicast-send-hold", &["core", "pico"]),
@@ -901,6 +903,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "govern-multicast",
+        "WZ_POLICY_GOVERN_MULTICAST",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "link-admission",
         "WZ_POLICY_LINK_ADMISSION",
         &["off", "on"],
@@ -921,6 +929,18 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "outbound-key-canon",
         "WZ_POLICY_OUTBOUND_KEY_CANON",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "tls-material-at-link",
+        "WZ_POLICY_TLS_MATERIAL_AT_LINK",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "tls-empty-roots-refused",
+        "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED",
         &["off", "on"],
         "off",
     ),
@@ -967,6 +987,7 @@ pub const CARRIED: &[(&str, &str)] = &[
     ),
     ("WZ_POLICY_REASSEMBLY_ROUTER", "reassembly-router"),
     ("WZ_POLICY_MULTICAST_SEND_HOLD", "multicast-send-hold"),
+    ("WZ_POLICY_GOVERN_MULTICAST", "access-acl-multicast"),
     ("WZ_POLICY_LINK_ADMISSION", "link-admission"),
     ("WZ_POLICY_HANDSHAKE_REGIONS", "handshake-regions"),
     ("WZ_POLICY_EXT_BODY_RULES", "ext-body-rules"),
@@ -1001,6 +1022,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh-c", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh", "on"),
+    ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh", "on"),
+    ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED", "zenoh-pico", "on"),
     ("WZ_POLICY_DECLARE_QOS_EXT", "zenoh-pico", "implied"),
 ];
 

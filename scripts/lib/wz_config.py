@@ -4983,6 +4983,23 @@ def emit_config_schema(decl: dict) -> str:
                 "additionalProperties": False,
             },
         }
+    # `zext/e2e`, read by the pico ABI's document door in a build with the `config-e2e` capability:
+    # the node the program runs as and the deployment's message catalog, which the door reads by the
+    # catalog's own rules, so the schema states the catalog's shape no further than an object.
+    members["e2e"] = {
+        "description": ("End-to-end protection of the node's messages: the node the program runs "
+                        "as, and the message catalog of its deployment, by which each session "
+                        "protects what it puts on a protected message the node publishes and "
+                        "judges what it receives on one it subscribes to (the config-e2e "
+                        "capability of the pico ABI)."),
+        "type": "object",
+        "properties": {
+            "node": {"type": "string", "minLength": 1},
+            "catalog": {"type": "object"},
+        },
+        "required": ["node", "catalog"],
+        "additionalProperties": False,
+    }
     # `zext/owned-address`, read by every build: the reader refuses text that is no IPv4 address of
     # a node (the unspecified, a multicast and the broadcast address), which `format` does not say.
     members["owned-address"] = {
@@ -9762,7 +9779,7 @@ Close early.
     pschema = json.loads(emit_config_schema(dict(profile_decl, limits=sdecl["limits"])))
     expect("the schema names the profiles a document may start from, before its policies",
            list(pschema["properties"]["zext"]["properties"])
-           == ["version", "profile", "policies", "limits", "owned-address", "transport"]
+           == ["version", "profile", "policies", "limits", "e2e", "owned-address", "transport"]
            and pschema["properties"]["zext"]["properties"]["profile"]["enum"] == ["standard", "quiet"])
     expect("the schema names the node's own address as a dotted IPv4 string",
            pschema["properties"]["zext"]["properties"]["owned-address"]["format"] == "ipv4"

@@ -1144,6 +1144,18 @@ pub const ONLY_CAPI: &[OneSided] = &[
         scope: &[],
     },
     OneSided {
+        name: "the instant before which an OPEN handle hands out no further record",
+        handle: "wz_dissect_live_settled_ns",
+        reason: concat!(
+            "DELIBERATE: the answer exists for a caller that LINKS this library, drains ",
+            "a feed that is still arriving and numbers what it drained in time order, ",
+            "so it must know when no earlier record can still come. The command line ",
+            "reads a capture to its end, where every record is out and the question ",
+            "has one answer.",
+        ),
+        scope: &[],
+    },
+    OneSided {
         name: "an OPEN handle letting go of the containers its capture tool deleted",
         handle: "wz_dissect_live_release_containers",
         reason: concat!(
