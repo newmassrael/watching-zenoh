@@ -915,7 +915,7 @@ const _: () = {
     assert!(size_of::<query::z_owned_closure_query_t>() == 24);
     assert!(
         size_of::<query::z_queryable_options_t>()
-            == if cfg!(feature = "local-queryable") {
+            == if cfg!(feature = "locality-options-query") {
                 8
             } else {
                 1

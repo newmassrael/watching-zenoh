@@ -41,7 +41,9 @@ use wz_capi_coop::{
 use wz_capi_coop::{EngineHandle, EngineHold};
 
 use wz_capi_port::{EntityRow, KeyHolds, SessionApi};
-use wz_open_plan::open_plan::{EngineBuild, OpenPlan, SessionReach, StatedEndpoints};
+use wz_open_plan::open_plan::{
+    EngineBuild, EngineCarries, OpenPlan, SessionReach, StatedEndpoints,
+};
 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
 use wz_open_plan::session_defaults::ShmPromotion;
 use wz_open_plan::session_defaults::{PromotedMessages, PublicationQos};
@@ -69,6 +71,18 @@ use crate::api::{
     sample::{Links, Locality},
     Id,
 };
+
+/// The cooperative engine as this ABI reads a plan for it: [`CoopBuild`]'s carriage, with links
+/// that read the certificate material where each is made, from what the plan kept unread
+/// (`links::made`), where the build has a `tls/` or a `quic/` link.
+enum ZenohCoop {}
+
+impl EngineBuild for ZenohCoop {
+    const CARRIES: EngineCarries = EngineCarries {
+        tls_at_link: cfg!(any(feature = "transport_tls", feature = "transport_quic")),
+        ..CoopBuild::CARRIES
+    };
+}
 
 /// What the host gives the engine: its sockets as the session's links, `tcp/` ones and, where the
 /// build carries them (`transport_udp`), `udp/` ones; the clock that times them; and the random
@@ -331,7 +345,7 @@ impl CoopSession {
         let document = open_document::document_of(&expanded, role, &zid)?;
         open_document::refuse_repeated_ids(&document)?;
         let plan =
-            OpenPlan::resolve_under::<CoopBuild>(role, stated, Some(&document.to_string()), |_| {
+            OpenPlan::resolve_under::<ZenohCoop>(role, stated, Some(&document.to_string()), |_| {
                 snapshot
             })
             .map_err(open_document::refusal_error)?;
@@ -1347,6 +1361,50 @@ mod tests {
                   scouting: {{ multicast: {{ enabled: false }} }} }}"#
         ))
         .expect("a configuration zenoh reads")
+    }
+
+    /// A put past a batch reaches a subscriber of another session as the storage its fragments
+    /// were rejoined in, handed on as a reference to it and not a copy. CONTROL: a put that fits a
+    /// batch, whose receive buffer the engine names no storage of to this crate, is copied.
+    /// Turned red by `payload_of_sample` copying a payload whose storage the engine names, or a
+    /// rejoined message handed up kept rather than lent (`OwnStaging::lend`, the lend of
+    /// `face_rejoin`), or walked without its storage as the frame (`walk_rejoined`).
+    #[test]
+    fn a_put_past_a_batch_is_handed_on_as_the_storage_it_was_rejoined_in() {
+        use std::sync::{mpsc, Mutex};
+
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let key = "lab/coop/rejoined";
+        let (told, heard) = mpsc::channel();
+        let told = Mutex::new(told);
+        let _subscriber = listener
+            .declare_subscriber(key)
+            .callback(move |sample| {
+                let payload = sample.payload();
+                let lent = super::super::port_glue::lies_in_received_storage(payload);
+                let _ = told.lock().map(|told| told.send((payload.len(), lent)));
+            })
+            .wait()
+            .expect("declares");
+        for (size, lent) in [(200_000, true), (64, false)] {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut reached = None;
+            while reached.is_none() && Instant::now() < deadline {
+                dialler.put(key, vec![7u8; size]).wait().expect("puts");
+                reached = heard.recv_timeout(Duration::from_millis(200)).ok();
+            }
+            assert_eq!(reached, Some((size, lent)), "a put of {size} bytes");
+            // What the puts before the first heard left in flight.
+            while heard.recv_timeout(Duration::from_millis(100)).is_ok() {}
+        }
+        dialler.close().wait().expect("closes");
+        listener.close().wait().expect("closes");
     }
 
     /// What a call made inside a callback answered, and how long it took.

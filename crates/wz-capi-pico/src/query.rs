@@ -1173,21 +1173,26 @@ pub unsafe extern "C" fn z_closure_query_drop(closure: *mut z_moved_closure_quer
 /// here: the header declares fields/ops unconditionally, the gates decide what a
 /// default build actually has.
 ///
-/// With `local-queryable` the struct gains `allowed_origin` after `complete`
+/// With `locality-options-query` the struct gains `allowed_origin` after `complete`
 /// (`#if Z_FEATURE_LOCAL_QUERYABLE == 1` upstream), 8 B with its alignment.
 #[repr(C)]
 pub struct z_queryable_options_t {
     pub complete: bool,
-    #[cfg(feature = "local-queryable")]
+    #[cfg(feature = "locality-options-query")]
     pub allowed_origin: crate::locality::z_locality_t,
 }
 
-crate::locality::locality_option_field!(z_queryable_options_t, allowed_origin, "local-queryable");
+crate::locality::locality_option_field!(
+    z_queryable_options_t,
+    allowed_origin,
+    "locality-options-query",
+    "local-queryable"
+);
 
-/// The defaults [`z_queryable_options_default`] writes: not complete, and with `local-queryable`
-/// an `allowed_origin` of `Z_LOCALITY_ANY`.
+/// The defaults [`z_queryable_options_default`] writes: not complete, and with
+/// `locality-options-query` an `allowed_origin` of `Z_LOCALITY_ANY`.
 static QUERYABLE_DEFAULTS: Defaults = Defaults::of::<z_queryable_options_t>(&[
-    #[cfg(feature = "local-queryable")]
+    #[cfg(feature = "locality-options-query")]
     preset!(
         z_queryable_options_t,
         allowed_origin: crate::locality::z_locality_t = crate::locality::Z_LOCALITY_ANY
@@ -1195,7 +1200,7 @@ static QUERYABLE_DEFAULTS: Defaults = Defaults::of::<z_queryable_options_t>(&[
 ]);
 
 /// Fill default queryable options (pico `z_queryable_options_default`):
-/// `complete = false`, the incomplete default, and with `local-queryable` an
+/// `complete = false`, the incomplete default, and with `locality-options-query` an
 /// `allowed_origin` of `Z_LOCALITY_ANY`.
 #[no_mangle]
 pub unsafe extern "C" fn z_queryable_options_default(options: *mut z_queryable_options_t) {
@@ -1476,9 +1481,11 @@ impl_handle_ownership7!(
 /// session hold let go of after the closure, and whether it answers completely and whose queries
 /// it answers, from the options.
 ///
-/// R311y554 — `allowed_origin` is the caller's with `local-queryable` and `Locality::Remote`
-/// without it: `Z_FEATURE_LOCAL_QUERYABLE` defaults to 0 upstream, so a default pico build has no
-/// local queryable at all and its `z_queryable_options_t` carries no `allowed_origin` field.
+/// R311y554 — `allowed_origin` is the caller's with `locality-options-query`. Without it
+/// `z_queryable_options_t` carries no `allowed_origin` field, as `Z_FEATURE_LOCAL_QUERYABLE`
+/// defaults to 0 upstream, and the origin is `Locality::Remote` where the build has no
+/// `local-queryable`, as a default pico build has no local queryable at all, and `Locality::Any`
+/// where it has, the session's policy deciding.
 ///
 /// # Safety
 /// `callback` is a valid moved query closure; `options` null or a queryable's options.
@@ -2179,11 +2186,10 @@ mod tests {
 
     /// A queryable's options are read for what they ask: NULL asks for the default (incomplete,
     /// the build's default origin), and a filled struct's `complete` and, with
-    /// `local-queryable`, its `allowed_origin` reach the order. Turned red by a
+    /// `locality-options-query`, its `allowed_origin` reach the order. Turned red by a
     /// `queryable_asks` that answers `false` for `complete` or ignores `allowed_origin`.
     #[test]
     fn a_queryables_options_are_read_for_what_they_ask() {
-        use wz_session_core::locality::Locality;
         // SAFETY: null options.
         let (complete, origin) = unsafe { queryable_asks(core::ptr::null()) };
         assert!(!complete);
@@ -2194,23 +2200,23 @@ mod tests {
 
         let options = z_queryable_options_t {
             complete: true,
-            #[cfg(feature = "local-queryable")]
+            #[cfg(feature = "locality-options-query")]
             allowed_origin: crate::locality::Z_LOCALITY_SESSION_LOCAL,
         };
         // SAFETY: options of this frame.
         let (complete, origin) = unsafe { queryable_asks(&options) };
         assert!(complete, "the caller's complete flag is read");
-        #[cfg(feature = "local-queryable")]
+        #[cfg(feature = "locality-options-query")]
         assert_eq!(
             origin,
-            Locality::SessionLocal,
+            wz_session_core::locality::Locality::SessionLocal,
             "the caller's origin is read"
         );
-        #[cfg(not(feature = "local-queryable"))]
+        #[cfg(not(feature = "locality-options-query"))]
         assert_eq!(
             origin,
-            Locality::Remote,
-            "no local queryable without the switch"
+            crate::locality::default_locality!("local-queryable"),
+            "without the field, the origin of every queryable of the build"
         );
     }
 
@@ -3122,7 +3128,7 @@ mod tests {
             });
             #[allow(unused_variables)]
             let want = zeroed_with(|want: &mut z_queryable_options_t| {
-                #[cfg(feature = "local-queryable")]
+                #[cfg(feature = "locality-options-query")]
                 {
                     want.allowed_origin = crate::locality::Z_LOCALITY_ANY;
                 }

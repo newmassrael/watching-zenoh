@@ -1,6 +1,8 @@
 # The cooperative engine's open memory on the host: a ledger of the zenoh-c peer
 
-Status: design draft, 2026-12-06, branch `coopmem-1206`. Goal set by the owner on 2026-12-06:
+Status: S1 and S1b adopted and landed (steps C1 to C4, section 6); measured after them in one
+process on 2026-12-07 (section 8), the parity run's cell (C5) pending. Drafted 2026-12-06 on branch
+`coopmem-1206`. Goal set by the owner on 2026-12-06:
 the cooperative engine wins every cell against the tokio engine, and a structure that ends at a tie
 is not adopted. For the resident set of the round-trip cell the target is below the tokio arm's
 12,268 KiB.
@@ -204,3 +206,33 @@ bx -- cargo test --manifest-path crates/Cargo.toml -p wz-capi-c \
 
 The W build's `wz-capi-coop` features are the ones `cargo tree -e features` lists for
 `wz-capi-c --no-default-features --features os-host,peer,interest-answer`.
+
+## 8. After S1: the resident set by its cells
+
+The probe `tests/peer_open_resident.rs` of `wz-capi-c`, built on either engine with the parity
+run's words (`--release --no-default-features --features <engine>,peer,interest-answer`) and read
+with `--ignored --nocapture` (section 7's command with `--release` and the engine named), on the
+workstation, origin/main of 2026-12-07. A listening and a dialling peer in one process, both open
+and linked, KiB resident by cell (`cells` in the probe: the executable's mappings by their
+permissions, an allocator's arena by where it is laid, a thread's stack by its guard):
+
+| cell | cooperative (`os-host`) | tokio (`engine-tokio`) |
+|---|---:|---:|
+| the executable's text | 1,448 | 2,744 |
+| its read-only data | 300 | 392 |
+| its data and `.bss` | 8 | 12 |
+| the libraries | 1,856 | 2,188 |
+| the heap (`[heap]` and the allocator's arenas) | 148 | 780 |
+| the thread stacks | 356 | 508 |
+| the anonymous blocks (the two sessions' arenas) | 304 | 36 |
+| **the process** | **4,444** | **6,684** |
+| over the process before any open | 1,664 | 3,528 |
+| threads | 6 | 13 |
+
+The cooperative arm holds 0.66 of the tokio arm's resident set, and 0.47 of what the two opens
+add. Each arena block is 84 MiB of address space and 128 to 140 KiB resident, as section 4
+predicted (116 KiB written by the open, the rest by the round trip's first frames). The one cell
+the cooperative arm holds more of is the anonymous blocks, by 268 KiB: the state the tokio arm
+keeps on its heap lies in the arena here, and the two cells together are 452 KiB against 780 + 36.
+The parity run's cell reads two processes of the C examples, each with its own libraries and
+text; its reading after S1 is step C5.

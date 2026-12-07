@@ -57,6 +57,21 @@ compile_error!(
      target has none, so enable `no_std` as well, which brings `portable-atomic`."
 );
 
+// `storage-profile` compiles the session tier's modules, whose items are made of one of the
+// two profiles' storage; with neither, they name types no profile defines and the build fails
+// deep inside them. A feature that needs the tier (`peer-row-pools`, `egress-qos-overwrite`,
+// a dependent's verbs) names `storage-profile` and leaves the profile to the image, so a build
+// that chose none is refused here, by name.
+#[cfg(all(
+    feature = "storage-profile",
+    not(any(feature = "alloc", feature = "session-slot"))
+))]
+compile_error!(
+    "wz-session-core: `storage-profile` (asked for by a feature that needs the session tier) \
+     selects no storage profile by itself. Enable `alloc` for the heap profile or \
+     `session-slot` for the per-session slot profile."
+);
+
 // The `alloc` crate is linked by the heap profile (`alloc`) and by nothing else. The
 // per-session slot profile (`session-slot` without `alloc`) compiles the session
 // machinery against fixed storage and links NO allocator: a `Vec`, a `String` or a
@@ -1412,6 +1427,12 @@ pub mod tx_buf;
 // `link`, the module that defines the link driver trait it borrows.
 #[cfg(feature = "storage-profile")]
 pub mod tx_lease;
+
+// The transmit ring of one transport (docs/design/link-tx-ring.md): records a session reserves,
+// writes in place and commits, and its link writes to the wire. No allocation; gated with `link`,
+// whose stream length it frames its records with.
+#[cfg(feature = "storage-profile")]
+pub mod tx_ring;
 
 // Outbound `T_MID_FRAME` envelope encoders (`encode_frame_envelope` +
 // the `encode_frame_with_*` family) hoisted from

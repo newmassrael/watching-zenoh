@@ -1366,6 +1366,14 @@ pub(crate) fn read_open<'cfg>(
     let tls =
         crate::tls_config::resolve_session_tls(cfg, &open).map_err(OpenRefused::TlsMaterial)?;
     let policy = resolve_open(cfg, stated).map_err(OpenRefused::Resolution)?;
+    // Whether a dial refuses roots that hold no certificate is the session's policy, on in
+    // zenoh-pico's own reading.
+    #[cfg(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    ))]
+    let tls = tls.refusing_empty_roots(policy.tls_empty_roots_refused());
     // A table that gives entities their sets, lent or stated by the document, asks for the
     // policy that lets an entity have one.
     #[cfg(feature = "entity-link-table")]
@@ -5793,18 +5801,24 @@ fn entity_id_of(
 ///
 /// The struct is `{ z_locality_t allowed_origin; }` under
 /// `Z_FEATURE_LOCAL_SUBSCRIBER` (4 B) and `{ uint8_t __dummy; }` without it (1 B
-/// MEASURED), and this crate follows the switch with `local-subscriber`. Without
-/// it the field a caller could set does not exist and the subscriber is remote
-/// only, as pico's is with no local path compiled in.
+/// MEASURED), and this crate follows the switch with `locality-options-sub`. Without
+/// it the field a caller could set does not exist and the subscriber takes the
+/// locality of every entity of the build: remote only without `local-subscriber`,
+/// as pico's is with no local path compiled in, and every one with it.
 #[repr(C)]
 pub struct z_subscriber_options_t {
-    #[cfg(feature = "local-subscriber")]
+    #[cfg(feature = "locality-options-sub")]
     pub allowed_origin: crate::locality::z_locality_t,
-    #[cfg(not(feature = "local-subscriber"))]
+    #[cfg(not(feature = "locality-options-sub"))]
     pub __dummy: u8,
 }
 
-crate::locality::locality_option_field!(z_subscriber_options_t, allowed_origin, "local-subscriber");
+crate::locality::locality_option_field!(
+    z_subscriber_options_t,
+    allowed_origin,
+    "locality-options-sub",
+    "local-subscriber"
+);
 
 /// pico `z_open_options_t`, 16 B measured:
 /// `{ bool auto_start_read_task; bool auto_start_lease_task; z_task_attr_t* }`.
@@ -5870,7 +5884,7 @@ pub struct zp_task_lease_options_t {
 const _: () = {
     assert!(
         core::mem::size_of::<z_subscriber_options_t>()
-            == if cfg!(feature = "local-subscriber") {
+            == if cfg!(feature = "locality-options-sub") {
                 4
             } else {
                 1
@@ -5908,10 +5922,10 @@ const _: () = assert!(
         }
 );
 
-/// The defaults [`z_subscriber_options_default`] writes: with `local-subscriber` an
+/// The defaults [`z_subscriber_options_default`] writes: with `locality-options-sub` an
 /// `allowed_origin` of `z_locality_default()`, `Z_LOCALITY_ANY`.
 static SUBSCRIBER_DEFAULTS: Defaults = Defaults::of::<z_subscriber_options_t>(&[
-    #[cfg(feature = "local-subscriber")]
+    #[cfg(feature = "locality-options-sub")]
     crate::option_defaults::preset!(z_subscriber_options_t, allowed_origin: crate::locality::z_locality_t = crate::locality::Z_LOCALITY_ANY),
 ]);
 
@@ -6007,7 +6021,7 @@ mod option_default_tests {
         unsafe {
             #[allow(unused_variables)]
             let want = zeroed_with(|want: &mut z_subscriber_options_t| {
-                #[cfg(feature = "local-subscriber")]
+                #[cfg(feature = "locality-options-sub")]
                 {
                     want.allowed_origin = crate::locality::Z_LOCALITY_ANY;
                 }

@@ -86,6 +86,16 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/lib/size_ledger_gate.py --ceilings"],
+        seconds: "not timed; two git shows of the ledger and one git log and diff of the range, \
+                  no build",
+        why: "the job ceilings of deploy/size_ledger.json are a ratchet the postsubmit sheriff \
+              lowers to each reading of the API twin, and a landing that raised one would open \
+              room no reading judged; this refuses a landing to main that raises a ceiling no \x60Size-Move\x60, \
+              \x60Size-Profile\x60 or \x60Size-Rebase\x60 trailer of its commits accounts for",
+        judges: true,
+    },
+    Required {
         needles: &["wz_fmt_landed"],
         seconds: "0.39 (a landing of 8 commits and 2 .rs files, 2026-12-07; each blob read once)",
         why: "pre-commit formats what each commit carries, and the merge a landing's integrator \

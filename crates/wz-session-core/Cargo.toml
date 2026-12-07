@@ -359,7 +359,8 @@ alloc = [
 # tables, the session bundle) are compiled. There are two: the heap profile
 # (`alloc`, growable `Vec` / `String` / `Box`, the AP's and the default) and the
 # per-session slot profile (`session-slot`, storage of fixed size, NO allocator).
-# It is implied by each of the two and is not meant to be named on its own.
+# It is implied by each of the two and is not meant to be named on its own: a build
+# that has it without either is refused by name (`compile_error!` in `lib.rs`).
 #
 # It is what the module gates say where they used to say `alloc`: the machinery is
 # the same under either profile, and what differs is what it is made of. An item that
