@@ -256,10 +256,10 @@ macro_rules! sentence {
 }
 
 /// Its pieces put to a sink in order ([`crate::text_out::put_all`]), as `write!` writes the same
-/// text: `put_pieces!(out; "at byte ", offset)`.
+/// text: `put_pieces!(out, "at byte ", offset)`.
 #[macro_export]
 macro_rules! put_pieces {
-    ($out:expr; $($piece:expr),+ $(,)?) => {
+    ($out:expr, $($piece:expr),+ $(,)?) => {
         $crate::text_out::put_all($out, &[$(&$piece as &dyn $crate::text_out::Pieces),+])
     };
 }
@@ -1156,7 +1156,7 @@ mod tests {
 
     impl Pieces for Named<'_> {
         fn put_to(&self, out: &mut dyn PieceOut) {
-            crate::put_pieces!(out; "the field `", self.0, "` holds ", self.1);
+            crate::put_pieces!(out, "the field `", self.0, "` holds ", self.1);
         }
     }
 
