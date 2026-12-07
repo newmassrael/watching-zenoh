@@ -3771,6 +3771,13 @@ fn a_node_opens_under_every_key_wire_form() {
         opens(KeyWireForm::Shared, shared()),
         "the session's `shared`"
     );
+    // A router declares no key expression, so `on-use` names every key it sends whole, as
+    // `literal` does.
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    assert!(
+        opens(KeyWireForm::OnUse, OpenKeyIds::none()),
+        "the `on-use` form"
+    );
     assert!(
         opens(
             KeyWireForm::Declared,
