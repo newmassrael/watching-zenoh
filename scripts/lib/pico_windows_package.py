@@ -109,8 +109,8 @@ configuration and, for the debug build, the dev profile with `panic = "abort"`, 
 it (owner, 2026-11-23: docs/c-abi-engine-and-memory.md, E7). A profile that turns on the
 library with `std` (`host-std`) is refused by name. Every package's name and its manifest's `stdlib` say `nostd`; a
 manifest that states another is refused. The split form's additional library is built by the same
-profile and configuration, and a release carries the one library alone. Each DLL's sizes are
-printed as it is packaged.
+profile and configuration, without `std` as the core is, and a release carries the one library
+alone. Each DLL's sizes are printed as it is packaged.
 
 `--measure` builds the size gate's client (`scripts/lib/capability_cost_gate.py`, case
 `pico-client-coop-nostd`: the same features, profile and configuration) for each width `--arch`
@@ -177,15 +177,17 @@ and prints every line its source states it prints (`expect-line:`, `expected_lin
 `scripts/pico-c-program.sh` reads them). A package of the single-threaded arm ships the one example of
 that arm (`package_examples`), a program of one session per process, which it runs as two processes
 on one port (`PAIRED_EXAMPLES`); the examples of the multi-threaded arm pair two sessions in one
-process, which a session of one thread that dials cannot answer. It holds each build's DLL to
-the imports and exports `--build` holds it to (`library_findings`). The check program holds the
+process, which a session of one thread that dials cannot answer. It holds every DLL of each build
+to the imports and exports `--build` holds it to (`library_findings`). The check program holds the
 DLL to the conformance digest of the package's `build-statement.json` and reads the configuration
 sample through it. Last, the no-heap reading of the release build (`no_heap_reading`): the DLL held
 to the imports a count can stand in front of (`allocator_import_findings`), then
-`crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c`, which counts every allocation the DLL asks
-of the system after a session opens through the slots of its import address table, run in its two
-roles, and its families of the package's threading arm judged against their rows of
-`deploy/no_heap_ratchet.json` as Layer C1nh judges the Linux reading.
+`crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c`, which counts every allocation a DLL of the
+package asks of the system after a session opens through the slots of that DLL's import address
+table, held to import from every DLL of the package (`unnamed_libraries`), run in its two roles, and
+its families of the package's threading arm judged against their rows of
+`deploy/no_heap_ratchet.json` as Layer C1nh judges the Linux reading: the split form against the
+rows of the one library, its two DLLs in one count.
 
 `--test ZIP --sanitizer address` runs the same programs compiled with MSVC's AddressSanitizer
 (`/fsanitize=address`, `program_args`) against each build's DLL as it ships, which is not
@@ -218,11 +220,14 @@ on a finding.
   refused, by name, before anything is built.
 * The C library's DLL is linked by the toolchain's own linker (`rust-lld`, `crates/.cargo/capi-nostd.toml`)
   with no library of Visual Studio or the Windows SDK, so it builds where Visual Studio is not
-  installed and imports no C runtime DLL of Visual Studio's. Each build's DLL is read back: a DLL it
-  imports that is not the system's own (`SYSTEM_IMPORTS`; `VCRUNTIME140.dll` above all, which a
-  machine has only with Visual Studio's redistributable), and a name of the C runtime it exports
-  (`RUNTIME_SYMBOLS`), refuse the package. The headers' build and `--test` still compile C with
-  MSVC's `cl`; the split form's additional library links `std` and the C runtime with it.
+  installed and imports no C runtime DLL of Visual Studio's. Every DLL of each build is read back:
+  a DLL it imports that is not the system's own (`SYSTEM_IMPORTS`; `VCRUNTIME140.dll` above all,
+  which a machine has only with Visual Studio's redistributable), and a name of the C runtime it
+  exports (`RUNTIME_SYMBOLS`), refuse the package. The split form's additional library is linked
+  and read back as the core is, and imports the core of its own package beside the system
+  (`package_imports`): a library that linked `std` would import the C runtime and a way to find a
+  function by name, which the no-heap reading cannot stand in front of. The headers' build and
+  `--test` still compile C with MSVC's `cl`.
 * What the compiler's own code asks of the C runtime is that runtime's (`wz-msvc-runtime`), so a
   call of a function it has no label of fails the DLL's link, and only on a Windows host.
   `--runtime-needs ARCHIVE` asks it on Linux of the static library of the same library's debug
@@ -1846,6 +1851,15 @@ def allocator_import_findings(image: bytes) -> list[str]:
     return findings
 
 
+def unnamed_libraries(program: bytes, files: tuple[str, ...]) -> list[str]:
+    """The DLLs of a package (`files`, each by the name it ships as) the no-heap program's image
+    `program` imports nothing from. The program stands in front of the DLLs it imports the open or
+    a door from (`NO_HEAP_PROGRAM`, `stand_in_front`), so what a library it names no function of
+    asks of the system is in no count, whatever the count says."""
+    named = {dll.lower() for dll in pe_imports(program)}
+    return [file for file in files if file.lower() not in named]
+
+
 def program_import_lists(source: str) -> dict[str, tuple[str, ...]]:
     """The names the no-heap program counts (its `HOOKS`) and refuses (`UNCOUNTED_ALLOCATORS`,
     `DYNAMIC_RESOLVERS`), read from its source; a list the reader finds no initializer of is
@@ -1958,15 +1972,25 @@ def library_name_findings(image: bytes, implib: bytes, dll: str) -> list[str]:
     return found
 
 
-def library_findings(image: bytes) -> list[str]:
+def package_imports(libraries: tuple[str, ...], library: str, major: int | None) -> tuple[str, ...]:
+    """The DLLs of its own package the DLL of `library` may import from, by the file each ships
+    as: the core's (the first of `libraries`) for the additional library, which runs over it, and
+    none for the core, which imports nothing of the library that needs it."""
+    return () if library == libraries[0] else (dll_file(libraries[0], major),)
+
+
+def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
     """What keeps the DLL `image` of the C library from loading on a machine that has the system
-    alone: a DLL it imports that is not one of `SYSTEM_IMPORTS` (Visual Studio's C runtime,
-    `VCRUNTIME140.dll`, above all, which a machine has only with Visual Studio's redistributable),
-    and a name of the C runtime it exports, which a program linking its import library would take
-    in place of its own C runtime's."""
+    and its own package alone: a DLL it imports that is neither one of `SYSTEM_IMPORTS` nor one of
+    `package`, the DLLs of its package it may import from (`package_imports`), Visual Studio's C
+    runtime, `VCRUNTIME140.dll`, above all, which a machine has only with Visual Studio's
+    redistributable; and a name of the C runtime it exports, which a program linking its import
+    library would take in place of its own C runtime's."""
+    beside = {dll.lower() for dll in package}
     findings = [f"imports {dll}, which is no DLL of the system a machine has without Visual Studio "
                 f"({', '.join(sorted(SYSTEM_IMPORTS))})"
-                for dll in pe_imports(image) if dll.lower() not in SYSTEM_IMPORTS]
+                + (f" and no DLL of its package it runs over ({', '.join(package)})" if package else "")
+                for dll in pe_imports(image) if dll.lower() not in SYSTEM_IMPORTS | beside]
     findings += [f"exports {name}, a name of the C runtime, which a program linking the library would "
                  f"take in place of its own" for name in pe_exports(image)
                  if name.lstrip("@").split("@")[0] in RUNTIME_SYMBOLS]
@@ -3071,16 +3095,15 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
 
     def packaged(linked: LinkedLibrary, library: str, where: str) -> None:
         """The library of the link `linked` into the package, and the sizes of the release build's
-        DLL printed. The C library's DLL that would not load without Visual Studio's C runtime is
-        refused, and so is one whose export directory or import library names another file than
-        the one it ships as."""
+        DLL printed. A DLL of the package, the core or the additional library, that would not load
+        without Visual Studio's C runtime is refused, and so is one whose export directory or
+        import library names another file than the one it ships as."""
         copy_library(linked, library, where, stage, symbols, major)
         dll = linked.dll
         file = dll_file(library, major)
-        if library != naming.ext_library:
-            findings = library_findings(dll.read_bytes())
-            if findings:
-                raise Refusal(f"the {where} build's {file} " + "; ".join(findings))
+        findings = library_findings(dll.read_bytes(), package_imports(libraries, library, major))
+        if findings:
+            raise Refusal(f"the {where} build's {file} " + "; ".join(findings))
         shipped = (stage / shipped_dll(where, library, major), stage / where / "lib" / f"{library}.lib")
         named = library_name_findings(shipped[0].read_bytes(), shipped[1].read_bytes(), file)
         if named:
@@ -3762,15 +3785,15 @@ def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
         say(f"pico-package-test on Windows {arch}: {LAYOUT_PINS.name}: {verdict}")
         major = manifest_major(manifest)
         for where, _ in NOSTD_BUILDS:
-            first = dll_file(libraries[0], major)
-            findings = library_findings((package / shipped_dll(where, libraries[0], major)).read_bytes())
-            for finding in findings:
-                say(f"pico-package-test on Windows {arch}: {where} {first} {finding}")
-            failed += bool(findings)
-            say(f"pico-package-test on Windows {arch}: {where} {first} imports and exports: "
-                f"{'FAIL' if findings else 'PASS'}")
             for library in libraries:
                 file = dll_file(library, major)
+                findings = library_findings((package / shipped_dll(where, library, major)).read_bytes(),
+                                            package_imports(libraries, library, major))
+                for finding in findings:
+                    say(f"pico-package-test on Windows {arch}: {where} {file} {finding}")
+                failed += bool(findings)
+                say(f"pico-package-test on Windows {arch}: {where} {file} imports and exports: "
+                    f"{'FAIL' if findings else 'PASS'}")
                 named = library_name_findings((package / shipped_dll(where, library, major)).read_bytes(),
                                               (package / where / "lib" / f"{library}.lib").read_bytes(), file)
                 for finding in named:
@@ -3823,10 +3846,12 @@ def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: p
                     libraries: tuple[str, ...], statement: dict, major: int | None) -> int:
     """1 when the no-heap reading of the package's release build failed, 0 when it held: each
     library held to the imports its count can stand in front of (`allocator_import_findings`),
-    then `NO_HEAP_PROGRAM` compiled against the package and run in its two roles, each appending
-    its family's line to a reading, and the families of the package's threading arm judged against
-    their rows (`no_heap_ratchet_gate`, `--check --arm`), a row not filled yet failing as
-    NOT-MEASURED fails Layer C1nh."""
+    then `NO_HEAP_PROGRAM` compiled against the package, held to import from every library of it
+    (`unnamed_libraries`), so the one count of its process is of them all, and run in its two
+    roles, each appending its family's line to a reading, and the families of the package's
+    threading arm judged against their rows (`no_heap_ratchet_gate`, `--check --arm`), a row not
+    filled yet failing as NOT-MEASURED fails Layer C1nh. A form of two libraries is judged against
+    the rows of the one library: what the two ask together is held to what the one may."""
     multi = statement_multi_threaded(statement)
     said = f"pico-package-test on Windows {arch}: {NO_HEAP_BUILD} {NO_HEAP_PROGRAM.name} ({THREAD_WORDS[multi]})"
     findings = [f"{dll_file(library, major)} {finding}" for library in libraries
@@ -3842,6 +3867,11 @@ def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: p
     exe = compile_program(vs, vcvars, package, NO_HEAP_BUILD, NO_HEAP_PROGRAM, work, libraries)
     if exe is None:
         say(f"{said}: did not compile or link: FAIL")
+        return 1
+    unnamed = unnamed_libraries(exe.read_bytes(), tuple(dll_file(library, major) for library in libraries))
+    if unnamed:
+        say(f"{said}: the program imports nothing from {', '.join(unnamed)}, so its count does not stand "
+            "in front of what that library allocates: FAIL")
         return 1
     reading = work / "reading.txt"
     env = {**os.environ, "PATH": os.pathsep.join([str(package / NO_HEAP_BUILD / "bin"), os.environ.get("PATH", "")]),
@@ -4978,6 +5008,26 @@ def selftest() -> int:
     exported = library_findings(pe_with_tables(system, ["z_open", "memcpy", "_DllMainCRTStartup", "__chkstk"]))
     expect("an export of a name of the C runtime is a finding, each one",
            len(exported) == 3 and all(f.startswith("exports ") for f in exported))
+    # The additional library is held as the core is, and imports the core of its own package.
+    split = FORMS["split"]
+    expect("the core imports no DLL of its package, and the additional library the core's, by its file",
+           package_imports(split, split[0], None) == ()
+           and package_imports(split, split[1], None) == (f"{LIBRARY}.dll",)
+           and package_imports(FORMS["single"], LIBRARY, 1) == ())
+    over_core = pe_with_tables(system + [f"{LIBRARY.upper()}.DLL"], ["zext_additional_interface"])
+    expect("an additional library that imports the system and its package's core, of any case, is no finding",
+           library_findings(over_core, package_imports(split, split[1], None)) == [])
+    alone = library_findings(over_core)
+    expect("the same import in a DLL that runs over no library of its package is a finding",
+           len(alone) == 1 and alone[0].startswith(f"imports {LIBRARY.upper()}.DLL"))
+    with_std = library_findings(pe_with_tables(system + [f"{LIBRARY}.dll", "VCRUNTIME140.dll",
+                                                         "api-ms-win-crt-runtime-l1-1-0.dll"],
+                                               ["zext_additional_interface"]),
+                                package_imports(split, split[1], None))
+    expect("an additional library that imports the C runtime, as one linked with std does, is a finding "
+           "that names what it runs over",
+           len(with_std) == 2 and with_std[0].startswith("imports VCRUNTIME140.dll")
+           and all(f"({LIBRARY}.dll)" in finding for finding in with_std))
 
     # The C runtime the DLL links in Visual Studio's place, read from its source: the names of each
     # width, every one of which the export check refuses, and the math functions the library's
@@ -5125,7 +5175,22 @@ def selftest() -> int:
     expect("the late imports are read from the delay-load directory as late",
            pe_import_functions(pe_with_functions([], [("KERNEL32.dll", ["HeapAlloc", 7])]))
            == [("KERNEL32.dll", "HeapAlloc", True), ("KERNEL32.dll", None, True)])
-    held_lists = program_import_lists(NO_HEAP_PROGRAM.read_text(encoding="utf-8"))
+    # The program counts the libraries it imports from: one of the package it names nothing of is
+    # outside its count.
+    both = (f"{LIBRARY}.dll", f"{EXT_LIBRARY}.dll")
+    expect("a program that imports from every library of its package, of any case, leaves none unnamed",
+           unnamed_libraries(pe_with_tables(["KERNEL32.dll", f"{LIBRARY.upper()}.DLL", both[1]], []), both) == []
+           and unnamed_libraries(pe_with_tables([f"{LIBRARY}-1.dll"], []), (f"{LIBRARY}-1.dll",)) == [])
+    expect("a program that imports from the core alone leaves the additional library unnamed",
+           unnamed_libraries(pe_with_tables(["KERNEL32.dll", both[0]], []), both) == [both[1]])
+    expect("a library imported under another major's file name is unnamed",
+           unnamed_libraries(pe_with_tables([f"{LIBRARY}-2.dll"], []), (f"{LIBRARY}-1.dll",)) == [f"{LIBRARY}-1.dll"])
+    no_heap_source = NO_HEAP_PROGRAM.read_text(encoding="utf-8")
+    expect("the no-heap program asks the doors' library its interface before it opens a session, which is "
+           "its import from that library",
+           re.search(r"in_front = stand_in_front\(\);\s*ask_additional\(\);", no_heap_source) is not None
+           and "zext_additional_interface(&needed)" in no_heap_source)
+    held_lists = program_import_lists(no_heap_source)
     expect(f"the no-heap program counts and refuses the names this script holds a DLL to ({held_lists})",
            held_lists == {"counted": COUNTED_ALLOCATORS, "uncounted": UNCOUNTED_ALLOCATORS,
                           "resolvers": DYNAMIC_RESOLVERS})
