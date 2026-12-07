@@ -297,6 +297,19 @@ fn a_detectable_subscriber_holds_its_token_until_it_is_undeclared() {
     });
 }
 
+/// How many `@adv` tokens under `key` a liveliness get of `session` is answered with.
+fn tokens_under(session: &Session, key: &str) -> usize {
+    session
+        .liveliness()
+        .get(format!("{key}/@adv/**"))
+        .timeout(Duration::from_secs(2))
+        .wait()
+        .expect("the get is sent")
+        .iter()
+        .filter(|reply| reply.result().is_ok())
+        .count()
+}
+
 #[test]
 fn an_undeclaration_dropped_unresolved_still_retracts_the_subscriber() {
     let (writer, reader) = pair();
@@ -306,20 +319,46 @@ fn an_undeclaration_dropped_unresolved_still_retracts_the_subscriber() {
         .subscriber_detection()
         .wait()
         .expect("a detectable subscriber is declared");
-    let tokens = || -> usize {
-        writer
-            .liveliness()
-            .get(format!("{key}/@adv/**"))
-            .timeout(Duration::from_secs(2))
-            .wait()
-            .expect("the get is sent")
-            .iter()
-            .filter(|reply| reply.result().is_ok())
-            .count()
-    };
-    until("the subscriber's token", || (tokens() == 1).then_some(()));
+    until("the subscriber's token", || {
+        (tokens_under(&writer, key) == 1).then_some(())
+    });
     drop(subscriber.undeclare());
-    until("the token's retraction", || (tokens() == 0).then_some(()));
+    until("the token's retraction", || {
+        (tokens_under(&writer, key) == 0).then_some(())
+    });
+}
+
+#[test]
+fn a_dropped_subscriber_retracts_and_one_in_the_background_stands() {
+    let (writer, reader) = pair();
+    let dropped = "zext/sub/let-go";
+    let subscriber = reader
+        .declare_subscriber(dropped)
+        .subscriber_detection()
+        .wait()
+        .expect("a detectable subscriber is declared");
+    until("the subscriber's token", || {
+        (tokens_under(&writer, dropped) == 1).then_some(())
+    });
+    drop(subscriber);
+    until("the token's retraction", || {
+        (tokens_under(&writer, dropped) == 0).then_some(())
+    });
+
+    let standing = "zext/sub/background";
+    reader
+        .declare_subscriber(standing)
+        .subscriber_detection()
+        .callback(|_| {})
+        .background()
+        .wait()
+        .expect("a subscriber in the background is declared");
+    until("the background subscriber's token", || {
+        (tokens_under(&writer, standing) == 1).then_some(())
+    });
+    // Its handle went with the declaration; what it declared stands while the session does.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(tokens_under(&writer, standing), 1);
 }
 
 #[test]

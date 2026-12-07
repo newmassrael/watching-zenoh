@@ -484,13 +484,30 @@ impl IntoFuture for AdvancedSubscriberBuilder<'_, '_, '_, Callback<Sample>, true
 /// it runs in the background.
 #[zenoh_macros::unstable]
 pub struct AdvancedSubscriber<Receiver> {
-    // `None` once undeclared; in the background, let stand when dropped.
-    subscriber: Option<EngineSubscriber<EngineHold>>,
+    hosted: HostedSubscriber,
     id: EntityGlobalId,
     key_expr: KeyExpr<'static>,
     session: WeakSession,
     receiver: Receiver,
+}
+
+/// The host's subscriber as the handle keeps it. The drop is this holder's, so that the handle
+/// has none of its own, as upstream's has none: let go of, the host's subscriber retracts what it
+/// declared, and in the background it is let stand until the session closes.
+struct HostedSubscriber {
+    // `None` once undeclared.
+    subscriber: Option<EngineSubscriber<EngineHold>>,
     background: bool,
+}
+
+impl Drop for HostedSubscriber {
+    fn drop(&mut self) {
+        if self.background {
+            if let Some(subscriber) = self.subscriber.take() {
+                subscriber.background();
+            }
+        }
+    }
 }
 
 #[zenoh_macros::unstable]
@@ -500,7 +517,7 @@ impl<Receiver> fmt::Debug for AdvancedSubscriber<Receiver> {
             .field("id", &self.id)
             .field("key_expr", &self.key_expr)
             .field("receiver", &"..")
-            .field("background", &self.background)
+            .field("background", &self.hosted.background)
             .finish()
     }
 }
@@ -561,12 +578,14 @@ impl<Handler> AdvancedSubscriber<Handler> {
         }
         let id = entity_global_id(&subscriber.id())?;
         Ok(AdvancedSubscriber {
-            subscriber: Some(subscriber),
+            hosted: HostedSubscriber {
+                subscriber: Some(subscriber),
+                background: false,
+            },
             id,
             key_expr,
             session: conf.session.downgrade(),
             receiver,
-            background: false,
         })
     }
 
@@ -607,7 +626,7 @@ impl<Handler> AdvancedSubscriber<Handler> {
     #[zenoh_macros::unstable]
     pub fn sample_miss_listener(&self) -> SampleMissListenerBuilder<'_, DefaultHandler> {
         SampleMissListenerBuilder {
-            subscriber: self.subscriber.as_ref(),
+            subscriber: self.hosted.subscriber.as_ref(),
             handler: DefaultHandler::default(),
         }
     }
@@ -631,7 +650,7 @@ impl<Handler> AdvancedSubscriber<Handler> {
             "AdvancedSubscriber{{key_expr: {}}}: Undeclare",
             self.key_expr()
         );
-        let subscriber = self.subscriber.take();
+        let subscriber = self.hosted.subscriber.take();
         hosted_subscriber(&self.session, &self.id, self.key_expr.clone(), move || {
             if let Some(subscriber) = subscriber {
                 // A close of the session had already retracted it, which is no error, as
@@ -644,25 +663,12 @@ impl<Handler> AdvancedSubscriber<Handler> {
     }
 
     fn set_background_impl(&mut self, background: bool) {
-        self.background = background;
+        self.hosted.background = background;
     }
 
     #[zenoh_macros::internal]
     pub fn set_background(&mut self, background: bool) {
         self.set_background_impl(background)
-    }
-}
-
-#[zenoh_macros::unstable]
-impl<Handler> Drop for AdvancedSubscriber<Handler> {
-    fn drop(&mut self) {
-        // Dropped, the host's subscriber retracts what it declared; in the background it is let
-        // stand until the session closes.
-        if self.background {
-            if let Some(subscriber) = self.subscriber.take() {
-                subscriber.background();
-            }
-        }
     }
 }
 
