@@ -197,7 +197,7 @@ mod tests {
         let version = answered(&format!("{STATUS}/version"));
         assert_eq!(version.len(), 1, "{version:?}");
         assert_eq!(version[0].0, format!("{STATUS}/version"));
-        let port = answered(&format!("{STATUS}/p*"));
+        let port = answered(&format!("{STATUS}/p$*"));
         assert_eq!(port.len(), 1, "{port:?}");
         assert_eq!(port[0].0, format!("{STATUS}/port"));
         assert!(answered("@/0102/peer/status/plugins/storage_manager/**").is_empty());
