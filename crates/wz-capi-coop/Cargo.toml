@@ -261,6 +261,14 @@ growing-chains = ["grow-with-peers"]
 # it costs that thread one wait and wakes no other. Off, which is zenoh-pico's one read task, a pass claims every face
 # it owes a turn and one thread steps them in turn.
 read-team = ["concurrent-reads"]
+# `handed-wait`: a session a driver of the program's steps in its own reactor (form C,
+# docs/design/tokio-engine-exit.md 2.6), as `wz-driver-tokio` steps it on a tokio task. Armed
+# (`CoopEngine::arm_handed_driver`), each read gathers its wait as the read task's does, hands it
+# to the driver (`CoopEngine::step_handing`) and makes it as a look of no time. Off, every read
+# waits in the host's own wait, on the library's thread or the program's; no default build carries
+# a driver of the program's reactor, so none carries this. A step runs on whatever thread the
+# driver's task is on, so it asks for `threads`.
+handed-wait = ["threads"]
 # The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os`
 # made of the host's own calls (`os-sys`; the runtime's locks are those calls on any host), and
 # the runtime's critical sections taking no lock (`single-context`), so a host library built

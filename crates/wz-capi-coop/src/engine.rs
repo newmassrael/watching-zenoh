@@ -2818,6 +2818,10 @@ pub struct CoopEngine<
     /// its run returns: what a stop of such a task waits on, as it joins the library's thread.
     #[cfg(feature = "threads")]
     reader_ended: os::Condvar,
+    /// Whether a driver of the program's is armed (`ReadTask::Handed`): what each read reads to
+    /// hand its wait rather than make it, with no lock taken.
+    #[cfg(feature = "handed-wait")]
+    hands: AtomicBool,
     /// The threads handing deliveries out for this engine now, and the callbacks each runs
     /// ([`Deliveries`]): a callback that steps its session again from one of them queues what it
     /// delivers for the outer delivery, and the session's own put or get tells a callback it can
@@ -5997,6 +6001,11 @@ enum ReadTask {
     Armed { run: usize },
     /// Running on the program's thread `id`.
     Running { run: usize, id: ThreadId },
+    /// A driver of the program's steps the session in its own reactor, handed each read's wait
+    /// (`handed-wait`, [`CoopEngine::arm_handed_driver`]): a stop disarms it and waits for
+    /// nothing, as a close meets a read on another thread.
+    #[cfg(feature = "handed-wait")]
+    Handed,
 }
 
 #[cfg(feature = "threads")]
@@ -6006,6 +6015,8 @@ impl ReadTask {
         match self {
             Self::Own { id, .. } | Self::Running { id, .. } => Some(*id),
             Self::Armed { .. } => None,
+            #[cfg(feature = "handed-wait")]
+            Self::Handed => None,
         }
     }
 
@@ -6016,6 +6027,8 @@ impl ReadTask {
         match self {
             Self::Own { team, .. } => team.iter().flatten().any(|(_, id)| *id == here),
             Self::Armed { .. } | Self::Running { .. } => false,
+            #[cfg(feature = "handed-wait")]
+            Self::Handed => false,
         }
     }
 
@@ -6024,6 +6037,8 @@ impl ReadTask {
         match self {
             Self::Armed { run } | Self::Running { run, .. } => Some(*run),
             Self::Own { .. } => None,
+            #[cfg(feature = "handed-wait")]
+            Self::Handed => None,
         }
     }
 }
@@ -12749,6 +12764,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).reader_run).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(feature = "threads")]
             os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).reader_ended)));
+            #[cfg(feature = "handed-wait")]
+            addr_of_mut!((*at).hands).write(AtomicBool::new(false));
             Deliveries::init_at(NonNull::new_unchecked(addr_of_mut!((*at).deliveries)));
             #[cfg(not(wz_on_use))]
             addr_of_mut!((*at).arena_bytes).write(arena_bytes);
@@ -12858,6 +12875,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     reader_run: _,
                 #[cfg(feature = "threads")]
                     reader_ended: _,
+                #[cfg(feature = "handed-wait")]
+                    hands: _,
                 deliveries: _,
                 #[cfg(not(wz_on_use))]
                     arena_bytes: _,
@@ -19090,6 +19109,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             }
                             (Some(thread), stopped)
                         }
+                        // The driver is disarmed: its next step reads it so, which the wake
+                        // below brings at once.
+                        #[cfg(feature = "handed-wait")]
+                        Some(ReadTask::Handed) => {
+                            self.hands.store(false, Ordering::Release);
+                            (None, stopped)
+                        }
                         program => {
                             *reader = program;
                             (None, stopped)
@@ -19230,6 +19256,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(ReadTask::Running { .. }) => Err(ProgramTaskRefused::Begun),
             _ => Err(ProgramTaskRefused::NotArmed),
         }
+    }
+
+    /// Arm the session for a driver of the program's that steps it in its own reactor (form C,
+    /// [`Self::step_handed`]): from here each read hands its wait to the step that made it and
+    /// makes it as a look of no time. [`ProgramTaskRefused::TaskRuns`] while a read task serves the
+    /// session already, the library's, one armed for the program's thread or a driver;
+    /// [`ProgramTaskRefused::Closed`] for a closed session. A stop disarms it.
+    #[cfg(feature = "handed-wait")]
+    pub(crate) fn arm_handed_driver(&self) -> Result<(), ProgramTaskRefused> {
+        if CoopEngine::is_closed(self) {
+            return Err(ProgramTaskRefused::Closed);
+        }
+        let mut reader = lock(&self.reader);
+        if reader.is_some() {
+            return Err(ProgramTaskRefused::TaskRuns);
+        }
+        *reader = Some(ReadTask::Handed);
+        self.hands.store(true, Ordering::Release);
+        Ok(())
     }
 
     /// Declare the entity `order` names on `keyexpr`, limited to the links of `links`: the port's
@@ -20516,6 +20561,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         lock(&self.reader).as_ref().is_some_and(|task| match task {
             ReadTask::Own { thread, .. } => !thread.is_finished(),
             ReadTask::Armed { .. } | ReadTask::Running { .. } => true,
+            #[cfg(feature = "handed-wait")]
+            ReadTask::Handed => true,
         })
     }
 
@@ -21551,6 +21598,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
+/// A session a driver of the program's steps (form C): each step one read that hands its wait.
+#[cfg(feature = "handed-wait")]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    wz_runtime_coop::session_drive::HandsWaits for CoopEngine<L, C, Abi>
+where
+    Self: Send + Sync,
+{
+    fn step_handing(&self, hand: &mut wz_runtime_coop::session_drive::HandedWait) -> bool {
+        self.step_handed(hand)
+    }
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionDrive
     for CoopEngine<L, C, Abi>
 {
@@ -21654,8 +21713,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         most_ms: u32,
     ) -> Option<seat::Seated<'_, ReaderOwn, CoreLock<L, C, Abi>>> {
+        // A driver's step only tries the seat too: it waits for nothing (`Self::step_handed`).
         #[cfg(wz_leaders)]
-        let seat = if most_ms > 0 {
+        let seat = if most_ms > 0 && !self.hands_waits() {
             self.seat
                 .sit_while(&self.core, || !self.closed.load(Ordering::Acquire))
         } else {
@@ -21671,6 +21731,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.seat_refusals.fetch_add(1, Ordering::Relaxed);
         }
         seat
+    }
+
+    /// Whether a driver of the program's is armed, which each read hands its wait to
+    /// (`Self::arm_handed_driver`).
+    #[cfg(feature = "handed-wait")]
+    #[inline(always)]
+    fn hands_waits(&self) -> bool {
+        self.hands.load(Ordering::Acquire)
+    }
+
+    /// A build that carries no driver of the program's makes every wait it gathers.
+    #[cfg(all(
+        not(feature = "handed-wait"),
+        any(
+            wz_leaders,
+            feature = "group",
+            all(feature = "threads", feature = "listen")
+        )
+    ))]
+    #[inline(always)]
+    fn hands_waits(&self) -> bool {
+        false
     }
 
     /// What the session's answering of Scouts counted (`scout-answer`): `None` for a session that
@@ -21825,6 +21907,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     pub fn cancel_program_read_task(&self) -> Result<(), ProgramTaskRefused> {
         self.engine_ref().cancel_program_reader()
+    }
+
+    /// `CoopEngine::arm_handed_driver`: the session is then stepped by a driver of the program's
+    /// that holds [`Self::engine`] (`HandsWaits`).
+    #[cfg(feature = "handed-wait")]
+    pub fn arm_handed_driver(&self) -> Result<(), ProgramTaskRefused> {
+        self.engine_ref().arm_handed_driver()
     }
 
     /// [`SessionDrive::read_task_is_running`].

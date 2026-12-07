@@ -368,8 +368,9 @@ how long; form C hands that value to a driver of the program's instead of waitin
 - **The wakers are L3's** (2.3). An API call that must end the driver's wait (a stop, a deadline
   brought nearer, a row given back) wakes the session's wake, which is one of the entries.
 - **The read task and the driver exclude each other** (`ReadTask`): arming a driver is refused
-  while a read task serves the session, and starting a read task is refused while a driver is armed.
-  A stop disarms the driver and wakes it, and its next step answers `false`. A stop does not wait
+  while a read task serves the session, and a start while a driver is armed starts nothing, as a
+  start while a task armed for the program's thread serves the session starts nothing. A stop
+  disarms the driver and wakes it, and its next step answers `false`. A stop does not wait
   for the driver: a step is a read, which a close already meets on another thread.
 - **D4** holds as it does with one reader: a callback runs on the driver's task, so a wait inside it
   that only the driver could end is refused by name (`crates/wz-zenoh/src/api/handlers/callback.rs`).
