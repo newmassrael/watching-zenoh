@@ -1231,11 +1231,11 @@ dependencies = [
  "wz-app-frame",
  "wz-capi-coop",
  "wz-capi-port",
+ "wz-cdylib-runtime",
  "wz-codecs",
  "wz-conformance-build",
  "wz-ext-pubsub",
  "wz-host-sync",
- "wz-msvc-runtime",
  "wz-node-time",
  "wz-platform",
  "wz-runtime-posix",
@@ -1275,12 +1275,25 @@ name = "wz-cdylib-build"
 version = "0.1.0"
 
 [[package]]
+name = "wz-cdylib-runtime"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+ "wz-msvc-runtime",
+]
+
+[[package]]
 name = "wz-codecs"
 version = "0.1.0"
 dependencies = [
  "sce-forge-runtime",
  "sce-portable-bytes",
 ]
+
+[[package]]
+name = "wz-codegen-build"
+version = "0.1.0"
 
 [[package]]
 name = "wz-conformance-build"
@@ -1533,6 +1546,7 @@ dependencies = [
  "tokio",
  "windows-sys 0.61.2",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-ext-pubsub",
  "wz-host-net",
  "wz-link-cause",

@@ -58,7 +58,9 @@ doctest = false
 default = ["engine-tokio", "transport_tcp", "transport_udp"]
 engine-tokio = ["dep:wz-capi-core", "dep:wz-capi-port", "dep:wz-open-plan", "dep:wz-runtime-tokio", "dep:wz-session-core"]
 # The cooperative engine (`wz-capi-coop`) over the host's sockets and clock (`wz-runtime-posix`),
-# driven by a read task and a keep-alive thread of its own. It opens from the configuration through
+# read by a task of the receive runtime and its keep-alives sent by one of the transmit runtime
+# (`wz-driver-tokio`, `driven-reader`) on a POSIX host, by a read task and a keep-alive thread
+# of the engine's on Windows, where the reactor cannot wait on the stack's handles. It opens from the configuration through
 # the engine's factory of the open plan, as a peer that listens or a client or a peer that dials; what
 # it does not carry yet (the router role, the entities of later slices) is refused by
 # name when it is asked for. Its limits are zenoh's where the document states them
@@ -68,7 +70,13 @@ engine-coop = [
     "wz-capi-coop/open-plan",
     "wz-capi-coop/runtime-plan",
     "wz-capi-coop/lease-beside-read",
+    "wz-capi-coop/driven-reader",
+    "dep:wz-driver-tokio",
     "wz-capi-coop/listen",
+    # The read task as a team whose threads past the first own the faces, so the callbacks of two
+    # faces run at once, as upstream runs each link's receive task on the workers of its receive
+    # runtime (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`).
+    "wz-capi-coop/read-team",
     # zenoh's routing namespace: what the session sends goes out under it, what a node sends
     # outside it is dropped, and the program's keys stay bare, as upstream's face decorator does
     # (`zenoh/src/net/routing/namespace.rs`).
@@ -98,10 +106,20 @@ engine-coop = [
     # The node's clock the roles `timestamping/enabled` names stamp with, built by the open as
     # upstream's runtime builds its HLC and lent as the session's (`Session::hlc`).
     "wz-capi-coop/timestamping",
+    # A Put the session receives takes the node's time where the role stamps: a bare one is
+    # stamped and a stamped one moves the clock, as upstream's node treats a Put it routes.
+    "wz-capi-coop/stamp-received",
     # The runtime admin space a document's `adminspace/enabled` turns on, as upstream's runtime
     # starts it whatever the features: the engine's own space answers it, under what the
     # configuration states at each query, and the session applies the writes under its `config`.
     "wz-capi-coop/admin-space",
+    # What a remote peer adds grows on the allocator, as upstream's does: a message rejoins up to
+    # the session's `transport/link/rx/max_message_size` in a buffer grown as its fragments come
+    # (`io/zenoh-transport/src/common/defragmentation.rs` @ `if new_len > self.capacity {`), and a
+    # group admits members up to its `transport/multicast/max_sessions`, 1000 unless the document
+    # states another, as upstream's multicast transport holds its peers in a map. The fixed rows
+    # of the zenoh-pico preset would refuse that default when a group is joined.
+    "wz-capi-coop/grow-with-peers",
     "dep:wz-capi-port",
     "dep:wz-open-plan",
     "dep:wz-runtime-posix",
@@ -157,8 +175,19 @@ shared-key-ids = [
 # for a router, `tcp/[::]:0` for a peer), as it does upstream; the engine carries the link always.
 transport_tcp = ["zenoh-config/transport_tcp"]
 # `transport_udp` asks the engine for its udp link, which its own default features also carry: this
-# build cannot yet take the link away.
-transport_udp = ["wz-capi-core?/link-udp", "wz-capi-coop?/udp-listen"]
+# build cannot yet take the link away. With it come the UDP multicast groups a session listens on,
+# as upstream's multicast transport comes with its UDP link: the cooperative engine joins each on
+# the host's sockets (`group-host`), beside the session's unicast links and as many groups as the
+# document lists (`multicast-beside-unicast`), each member's declared keys kept apart, as zenoh
+# keeps them on the face it opens for each member (`multicast-declarations`;
+# `zenoh/src/net/runtime/mod.rs` @ `main_handler: self.runtime.state.router.new_peer_multicast(`).
+transport_udp = [
+    "wz-capi-core?/link-udp",
+    "wz-capi-coop?/udp-listen",
+    "wz-capi-coop?/group-host",
+    "wz-capi-coop?/multicast-beside-unicast",
+    "wz-capi-coop?/multicast-declarations",
+]
 # The tls and quic links, which the engine carries when it is asked for them: `listen` and
 # `connect` endpoints of those protocols, and the certificates of `transport/link/tls` they take.
 # The cooperative engine's are the host's secure channel by rustls and its QUIC connections, both
@@ -166,9 +195,20 @@ transport_udp = ["wz-capi-core?/link-udp", "wz-capi-coop?/udp-listen"]
 transport_tls = ["wz-capi-core?/transport_tls", "wz-capi-coop?/tls-rustls", "wz-open-plan?/transport-link-tls"]
 transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic", "wz-open-plan?/transport-link-quic"]
 internal =["zenoh-config/internal", "zenoh-keyexpr/internal", "zenoh-protocol/internal"]
-# Upstream's marker for the plugin interface: with it the configuration's notifier can be
-# subscribed to (`Notifier::subscribe`).
-plugins = []
+# Upstream's marker for the plugin interface, which upstream refuses without `unstable` and
+# `internal`: with it the configuration's notifier can be subscribed to (`Notifier::subscribe`),
+# and a plugin an application starts on the node checks each change of its configuration before
+# it lands (`Session::start_plugin`, `internal::plugins`), as upstream's admin space puts the
+# change to the started plugin. wz's storage intents of the admin space (`storage-add` and the
+# others) are written there as the storage manager's document they leave, which the started
+# storage manager checks as any write of it. The admin space lists the started plugins and answers
+# each one's part of it with what the plugin answers (`adminspace-plugins-handlers`).
+plugins = [
+    "dep:wz-admin",
+    "wz-admin/adminspace-plugins-handlers",
+    "dep:wz-storage",
+    "dep:wz-session-core",
+]
 shared-memory = [
     "dep:zenoh-shm",
     "zenoh-buffers/shared-memory",
@@ -246,6 +286,10 @@ wz-session-core = { path = "../wz-session-core", optional = true, default-featur
 wz-capi-port = { path = "../wz-capi-port", optional = true, features = ["shared-sinks", "key-anchors", "owned-key-rests"] }
 # The cooperative engine and the host it runs over (`engine-coop`).
 wz-capi-coop = { path = "../wz-capi-coop", optional = true }
+# The decoder of wz's storage intents and the storage manager's document each is written as
+# (`plugins`). Neither names a session, so neither closes a cycle back to this crate.
+wz-admin = { path = "../wz-admin", optional = true, default-features = false, features = ["adminspace-config-hotreload"] }
+wz-storage = { path = "../wz-storage", optional = true }
 wz-runtime-posix = { path = "../wz-runtime-posix", optional = true }
 # What the configuration document means for an open, read for the engine the build selects: the
 # one reader every engine's open shares.
@@ -292,6 +336,11 @@ zenoh-sync = { path = "../wz-zenoh-sync" }
 # carrier both engines cross with, so it is taken whichever engine the build selects.
 wz-platform = { path = "../wz-platform" }
 zenoh-util = { path = "../wz-zenoh-util" }
+
+# The cooperative engine's read made by tasks of the receive and transmit runtimes (`engine-coop`):
+# the reactor waits on the stack's descriptors, which only a POSIX host's reactor can (`AsyncFd`).
+[target.'cfg(unix)'.dependencies]
+wz-driver-tokio = { path = "../wz-driver-tokio", optional = true }
 
 # The tests of the cancellation token run on a runtime of several threads.
 [dev-dependencies]

@@ -5442,6 +5442,64 @@ mod facts_lock {
             "CONTROL: a router is told the declared form, so the role was read"
         );
     }
+
+    /// On a link of the `shared` form to a peer that is no router, a key the dictionary holds is
+    /// neither declared nor retracted on the wire; a key outside it is both, the CONTROL that the
+    /// link writes declarations at all; and a router is declared and retracted the dictionary's
+    /// key too. Turned red by a declaration or a retraction of a dictionary key written to a peer
+    /// that holds the dictionary, by one withheld from a router, or by a withheld declaration the
+    /// session no longer resolves by its id.
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "declare-keyexpr",
+        feature = "declare-undeclare"
+    ))]
+    #[test]
+    fn a_shared_link_declares_and_retracts_no_key_of_the_dictionary() {
+        use crate::policy::KeyWireForm;
+        use crate::shared_key_ids::{KeyIds, LinkKeys};
+        use core::sync::atomic::Ordering;
+        let ids = alloc::sync::Arc::new(KeyIds::new([(40, "lab/rig")]).expect("valid"));
+        let (actions, link) = bundle();
+        actions.enter_established();
+        actions.install_link_keys(LinkKeys::new(Some(ids.clone()), KeyWireForm::Shared, 1));
+        let written = || link.written.load(Ordering::SeqCst);
+
+        let before = written();
+        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
+        assert_eq!(actions.resend_declare_keyexpr(3, "lab/rig"), Ok(()));
+        assert_eq!(written(), before, "the dictionary's key is not declared");
+        assert_eq!(actions.send_declare_keyexpr(4, "lab/mark"), Ok(()));
+        assert!(written() > before, "CONTROL: a key outside it is declared");
+
+        assert_eq!(
+            actions.resolve_outbound_mapping(3).as_deref(),
+            Some("lab/rig"),
+            "only the frame is withheld: the session resolves its declaration by its id"
+        );
+
+        let before = written();
+        actions.send_undeclare_kexpr(3);
+        assert_eq!(written(), before, "nor retracted");
+        assert_eq!(actions.resolve_outbound_mapping(3), None, "and forgets it");
+        actions.send_undeclare_kexpr(4);
+        assert!(written() > before, "CONTROL: a key outside it is retracted");
+
+        let (actions, link) = bundle();
+        actions.enter_established();
+        actions.install_link_keys(LinkKeys::new(Some(ids), KeyWireForm::Shared, 1));
+        actions.fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Router.to_wire()));
+        let written = || link.written.load(Ordering::SeqCst);
+        let before = written();
+        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
+        assert!(
+            written() > before,
+            "a router is declared the dictionary's key"
+        );
+        let before = written();
+        actions.send_undeclare_kexpr(3);
+        assert!(written() > before, "and told it went");
+    }
 }
 
 /// The send budget is the least of the session's own advertisement, the link's bound and the
@@ -8613,6 +8671,92 @@ mod room_ask {
                     link.sent().len(),
                     1 + stop,
                     "the first fragment, then its stop where the build has one"
+                );
+                assert!(
+                    actions.congestion_close_ordered(),
+                    "the expiry closes the transport"
+                );
+            }
+        }
+    }
+
+    /// A blocking put long enough to be a chain, on a session that tries and names its sender:
+    /// the fragment past its first that finds no room has the chain kept for that sender, the
+    /// put refused as the probe's want of room (`NoRoom`) with nothing closed, and another
+    /// sender refused for room while it is kept. When the sender comes back the chain goes on:
+    /// with room, its next fragment leaves at the number the first left it; past its wait with
+    /// none, the chain is cut, the message's expiry, which closes the transport as upstream's
+    /// does. The CONTROL is the same put with no sender named, cut at once (the test above).
+    /// Turned red by a chain cut while its sender may still come back
+    /// (`PushDeadline::keeps_chain`), a kept chain another sender writes behind, or a sender's
+    /// return that begins the chain again.
+    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[test]
+    fn a_blocking_chain_of_a_named_sender_is_kept_until_it_comes_back() {
+        let blocking = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        );
+        for room_comes in [true, false] {
+            let link = RoomLink::first_only(false);
+            let actions = session(&link);
+            actions.set_room_ask(RoomAsk::Tries);
+            assert_eq!(actions.set_chain_sender(7), 0, "a session names no sender");
+            let (budget, _) = actions
+                .negotiated_tx_limits_for(Reliability::Reliable)
+                .expect("the limits are settled at establishment");
+            let payload = alloc::vec![0x5a; budget + 16];
+            assert_eq!(
+                actions.send_plain_put_qos(key(), &payload, Some(blocking), SEND),
+                Some(Err(SendWireError::NoRoom)),
+                "kept: the probe's want of room (room comes {room_comes})"
+            );
+            assert!(actions.take_room_refused(), "the put is its sender's again");
+            assert_eq!(link.sent().len(), 1, "the first fragment alone");
+            assert!(
+                link.asked().iter().all(|wait| *wait == 0),
+                "no ask waited: {:?}",
+                link.asked()
+            );
+            assert!(!actions.congestion_close_ordered(), "nothing closed");
+
+            assert_eq!(actions.set_chain_sender(8), 7);
+            assert_eq!(
+                put(&actions, 8),
+                Some(Err(SendWireError::NoRoom)),
+                "another sender is refused for room behind the kept chain"
+            );
+            assert_eq!(link.sent().len(), 1, "and writes nothing");
+            actions.set_chain_sender(7);
+
+            if room_comes {
+                link.free();
+                assert_eq!(
+                    actions.send_plain_put_qos(key(), &payload, Some(blocking), SEND),
+                    Some(Ok(()))
+                );
+                let sent = link.sent();
+                assert_eq!(
+                    sent.len(),
+                    2,
+                    "the rest of the chain, not a chain begun again"
+                );
+                // The second byte of a fragment is its SN while it is below 128.
+                assert_eq!(sent[1][1], 1, "at the number the first fragment left it");
+                assert!(!actions.congestion_close_ordered(), "nothing closed");
+            } else {
+                actions.set_room_ask(RoomAsk::Spent);
+                assert_eq!(
+                    actions.send_plain_put_qos(key(), &payload, Some(blocking), SEND),
+                    Some(Ok(())),
+                    "an expiry that closes the transport answers the put as sent"
+                );
+                let stop = usize::from(cfg!(feature = "tx-fragment-credit"));
+                assert_eq!(
+                    link.sent().len(),
+                    1 + stop,
+                    "nothing more of the chain, then its stop where the build has one"
                 );
                 assert!(
                     actions.congestion_close_ordered(),

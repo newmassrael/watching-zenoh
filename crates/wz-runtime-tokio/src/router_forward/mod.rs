@@ -24,3 +24,4 @@ pub use forwarder::RouterDeclarations;
 #[cfg(feature = "adminspace-core")]
 pub use forwarder::RouterSessions;
 pub use forwarder::{HeldQuery, RouterBuild, RouterForwarder, TokioRouter, WeakRouterForwarder};
+pub use router_engine::router_clock;

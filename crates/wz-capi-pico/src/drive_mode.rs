@@ -316,7 +316,13 @@ mod world_tests {
 
     use super::*;
     use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
-    use crate::result::{ZEXT_ERR_APP_DRIVEN, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE};
+    use crate::qos::{
+        z_congestion_control_t, Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP,
+    };
+    use crate::result::{
+        ZEXT_ERR_APP_DRIVEN, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE,
+        Z_ERR_TRANSPORT_TX_FAILED,
+    };
     use crate::session::{engine_held, session_handle};
     use crate::session_step::{zext_session_step, zext_session_step_report_t};
     use crate::sim_world::{Node, World};
@@ -344,19 +350,48 @@ mod world_tests {
 
     /// A put of one byte on `demo/a` on `node`'s session, and what it answered.
     fn put(node: &Node) -> ZResult {
+        let mut owned = z_owned_bytes_t::null_value();
+        // SAFETY: a null payload of this frame, and one byte valid for the call.
+        let copied = unsafe { crate::bytes::z_bytes_copy_from_buf(&mut owned, b"v".as_ptr(), 1) };
+        assert_eq!(copied, Z_OK);
+        put_owned(node, owned, None)
+    }
+
+    /// A put of `payload` on `demo/a` on `node`'s session under `congestion`, the payload
+    /// described where it lies (`z_bytes_from_static_buf`), as a payload past the pools' largest
+    /// block is, and what it answered.
+    fn put_static(
+        node: &Node,
+        payload: &'static [u8],
+        congestion: z_congestion_control_t,
+    ) -> ZResult {
+        let mut owned = z_owned_bytes_t::null_value();
+        // SAFETY: a null payload of this frame, and bytes that stand for the whole run.
+        let described = unsafe {
+            crate::platform::z_bytes_from_static_buf(&mut owned, payload.as_ptr(), payload.len())
+        };
+        assert_eq!(described, Z_OK);
+        put_owned(node, owned, Some(congestion))
+    }
+
+    /// A put of `owned` on `demo/a` on `node`'s session, under `congestion` or the default
+    /// options' congestion control, and what it answered.
+    fn put_owned(
+        node: &Node,
+        owned: z_owned_bytes_t,
+        congestion: Option<z_congestion_control_t>,
+    ) -> ZResult {
         // SAFETY: every pointer is to a live value of this frame or the node's session.
         unsafe {
             let mut key: z_view_keyexpr_t = core::mem::zeroed();
             assert_eq!(z_view_keyexpr_from_str(&mut key, c"demo/a".as_ptr()), Z_OK);
-            let mut owned = z_owned_bytes_t::null_value();
-            assert_eq!(
-                crate::bytes::z_bytes_copy_from_buf(&mut owned, b"v".as_ptr(), 1),
-                Z_OK
-            );
             let mut payload = z_moved_bytes_t { _this: owned };
             let mut options = core::mem::MaybeUninit::<z_put_options_t>::uninit();
             z_put_options_default(options.as_mut_ptr());
-            let options = options.assume_init();
+            let mut options = options.assume_init();
+            if let Some(congestion) = congestion {
+                options.congestion_control = congestion;
+            }
             z_put(
                 z_session_loan(node.place()),
                 z_view_keyexpr_loan(&key),
@@ -666,5 +701,182 @@ mod world_tests {
         );
         assert_eq!(step(&driven), Z_ERR_SESSION_CLOSED);
         world.end([driven]);
+    }
+
+    /// The most bytes the program takes in one send of a link that would block
+    /// (`World::cap_sends`).
+    const SEND_CAP: usize = 16 * 1024;
+
+    /// A sample a frame holds, which the subscribing session reassembles whatever its fragment
+    /// bound (`PICO_FRAG_MAX_BYTES`).
+    static SMALL_PAYLOAD: [u8; 4_000] = [0x5a; 4_000];
+
+    /// A sample past a frame, sent as a chain of fragments.
+    static LARGE_PAYLOAD: [u8; 70_000] = [0xa5; 70_000];
+
+    /// A world whose program takes at most `SEND_CAP` bytes a send and then would block until a
+    /// later step reports the link writable: a listening session, an application-driven one with
+    /// its link to it up, and a subscriber of `demo/a` on the listening one counting into
+    /// `heard`, which a put of one byte reached (the CONTROL), the world at rest and `heard`
+    /// counted anew.
+    fn capped_world(heard: &AtomicUsize) -> (Arc<World>, Node, Node, z_owned_subscriber_t) {
+        let world = World::new();
+        world.cap_sends(SEND_CAP);
+        let listening = world.listening();
+        let driven = world.driven();
+        world.turns_until("the driven session's link to come up", || {
+            faces_up(&driven) == 1
+        });
+        let subscriber = subscribe(&listening, heard);
+        world.turns_until("CONTROL: a put of one byte heard", || {
+            put(&driven);
+            heard.load(Ordering::SeqCst) > 0
+        });
+        world.turns_to_rest();
+        heard.store(0, Ordering::SeqCst);
+        (world, listening, driven, subscriber)
+    }
+
+    /// `count` puts of `payload` under `congestion` on `driven`'s drive thread with no step
+    /// between them: how many were taken and how many refused. Each returns at once, as a wait
+    /// there is one for a step only that thread makes; each is taken or refused with zenoh-pico's
+    /// code for a failed send (`Z_ERR_TRANSPORT_TX_FAILED`), none taken after a refusal, as
+    /// nothing drained between them; the puts whose bytes fit the link's bound with a frame's room
+    /// to spare are taken, and the bound is passed.
+    fn puts_with_no_step(
+        driven: &Node,
+        payload: &'static [u8],
+        congestion: z_congestion_control_t,
+        count: usize,
+    ) -> (usize, usize) {
+        // A put that waited for room would take its blocking wait, a second at the least.
+        let at_once = std::time::Duration::from_millis(500);
+        // The frame the link keeps room for: the longest batch a stream prefixes, with its prefix.
+        let frame = usize::from(u16::MAX) + 2;
+        let held = (wz_session_core::caps::APP_LINK_QUEUE_BYTES - frame) / (payload.len() + 64);
+        let (mut taken, mut refused) = (0_usize, 0_usize);
+        for at in 0..count {
+            let began = std::time::Instant::now();
+            let answer = put_static(driven, payload, congestion);
+            let took = began.elapsed();
+            assert!(
+                took < at_once,
+                "put {at} under {congestion:?} waited {took:?} for a step of its own thread"
+            );
+            match answer {
+                Z_OK => {
+                    assert_eq!(
+                        refused, 0,
+                        "put {at} under {congestion:?} taken after a refusal with nothing \
+                         drained between: the refusal was not the link's bound"
+                    );
+                    taken += 1;
+                }
+                Z_ERR_TRANSPORT_TX_FAILED => refused += 1,
+                other => panic!("put {at} under {congestion:?} answered {other}"),
+            }
+        }
+        assert!(
+            taken >= held,
+            "under {congestion:?} {taken} puts taken, where the link's bound holds {held}"
+        );
+        assert!(
+            refused > 0,
+            "{count} puts under {congestion:?} with no step between pass the bound: one taken \
+             that the link had no room for was answered as sent"
+        );
+        (taken, refused)
+    }
+
+    /// An application-driven session puts on its drive thread over a transport that would block,
+    /// BLOCK and DROP alike (`capped_world`). A hundred puts of a frame's sample made with no step
+    /// between them each return at once, the link holding what its program has not taken up to
+    /// its bound and the puts past it refused (`puts_with_no_step`); every put taken is heard,
+    /// none dropped unseen, and no other. A hundred puts each stepped until heard are all taken.
+    /// Turned red by a put of a session its program drives that waits for room
+    /// (`CoopEngine::until_room` reading the reader alone, `CoopEngine::waits_for_no_room`), and
+    /// by a DROP put answered as sent that its link had no room for
+    /// (`CoopEngine::drops_for_room` left `true` there), in every form of the engine's locks:
+    /// where the faces share the session's lock (`WZ_COOP_VALUE_LOCKS=off`), a face's leg
+    /// (`CoopEngine::put_leg`) reads its put droppable by `drops_for_room` too.
+    #[test]
+    fn an_application_driven_put_on_a_link_that_would_block_waits_for_nothing() {
+        for congestion in [Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP] {
+            let heard = AtomicUsize::new(0);
+            let (world, listening, driven, mut subscriber) = capped_world(&heard);
+            let (taken, refused) = puts_with_no_step(&driven, &SMALL_PAYLOAD, congestion, 100);
+            let all_heard = world.turn_until(|| heard.load(Ordering::SeqCst) == taken);
+            assert!(
+                all_heard,
+                "under {congestion:?} {} of the {taken} puts taken heard ({refused} refused): a \
+                 put answered as sent was dropped",
+                heard.load(Ordering::SeqCst)
+            );
+            world.turns_to_rest();
+            assert_eq!(
+                heard.load(Ordering::SeqCst),
+                taken,
+                "under {congestion:?} only the puts taken are heard"
+            );
+            heard.store(0, Ordering::SeqCst);
+            for at in 1..=100 {
+                assert_eq!(
+                    put_static(&driven, &SMALL_PAYLOAD, congestion),
+                    Z_OK,
+                    "put {at} under {congestion:?}, made with the link drained"
+                );
+                world.turns_until("the put heard", || heard.load(Ordering::SeqCst) == at);
+            }
+            // SAFETY: the subscriber declared above, let go of once, before its counter.
+            unsafe { z_subscriber_drop(z_subscriber_move(&mut subscriber)) };
+            world.end([driven, listening]);
+        }
+    }
+
+    /// The same for puts of a sample past a frame, each a chain of fragments, BLOCK and DROP
+    /// alike: forty made with no step between them each return at once, those the link's bound
+    /// holds taken and the rest refused (`puts_with_no_step`); the session stays up, every step
+    /// after them answers `Z_OK` and a put of one byte made once the world rests is heard, so
+    /// no chain cut short left the session closing or the stream unread; forty made each with
+    /// the world at rest before it are all taken. The subscribing session reassembles no sample
+    /// past its fragment bound (`PICO_FRAG_MAX_BYTES`), so no chain is heard here: what reaches
+    /// a peer that reassembles one is the larger world's to judge. Turned red by a put that waits
+    /// for room, and by a chain past the bound cut as a blocking message's expiry, which closes
+    /// the session (`tx-expiry-keeps-session` off).
+    #[test]
+    fn an_application_driven_chain_on_a_link_that_would_block_waits_for_nothing() {
+        for congestion in [Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP] {
+            let heard = AtomicUsize::new(0);
+            let (world, listening, driven, mut subscriber) = capped_world(&heard);
+            puts_with_no_step(&driven, &LARGE_PAYLOAD, congestion, 40);
+            world.turns_to_rest();
+            assert_eq!(
+                faces_up(&driven),
+                1,
+                "under {congestion:?} the link stays up"
+            );
+            heard.store(0, Ordering::SeqCst);
+            world.turns_until("a put of one byte heard after the chains", || {
+                put(&driven);
+                heard.load(Ordering::SeqCst) > 0
+            });
+            for at in 1..=40 {
+                world.turns_to_rest();
+                assert_eq!(
+                    put_static(&driven, &LARGE_PAYLOAD, congestion),
+                    Z_OK,
+                    "chain {at} under {congestion:?}, made with the link drained"
+                );
+            }
+            world.turns_to_rest();
+            assert_eq!(
+                faces_up(&driven),
+                1,
+                "under {congestion:?} the link stays up"
+            );
+            // SAFETY: the subscriber declared above, let go of once, before its counter.
+            unsafe { z_subscriber_drop(z_subscriber_move(&mut subscriber)) };
+            world.end([driven, listening]);
+        }
     }
 }

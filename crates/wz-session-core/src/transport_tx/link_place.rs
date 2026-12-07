@@ -149,8 +149,9 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
     /// later. So a sender that may not wait (a probe) sends one only where its lane holds every
     /// fragment but the last with the ones before it queued, and puts it down for its sender to
     /// send with a wait otherwise; begun, it would be cut at the same fragment and begun again
-    /// for ever. Where the queue credits fragments the first is paid for here, and a chain the
-    /// budget has none left for leaves nothing.
+    /// for ever. A sender that comes back for its chain has it kept where its lane fills instead
+    /// (`PushDeadline::keeps_chain`), so it sends any. Where the queue credits fragments the
+    /// first is paid for here, and a chain the budget has none left for leaves nothing.
     #[cfg(feature = "transport-fragmentation")]
     fn admit_chain(
         &self,
@@ -159,7 +160,10 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
         deadline: &PushDeadline,
     ) -> Option<Result<PushOutcome, SendWireError>> {
         #[cfg(feature = "alloc")]
-        if deadline.is_probe() && before_last >= self.route.tx.lane_bytes(priority) {
+        if deadline.is_probe()
+            && !deadline.keeps_chain()
+            && before_last >= self.route.tx.lane_bytes(priority)
+        {
             self.put_down.set(true);
             return Some(Ok(PushOutcome::Congested));
         }

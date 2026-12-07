@@ -28,10 +28,11 @@ holds it to the dispatch table, `lane_digest.py` puts each entry into its lane's
                                           (docs/design/two-tier-verification.md, section 4)
     cadence  = "nightly"                  "push" (hosted CI judges the lane on every push to
                                           main) or "nightly" (only a scheduled hosted run does,
-                                          once a day on main); only a postsubmit lane is
-                                          nightly. Read as "push" when absent;
-                                          `lanes_gate.py` holds it to the jobs that run the lane
-                                          and to their workflows' triggers
+                                          once a day on main). A presubmit lane may be
+                                          nightly: the fleet still judges it at the landing
+                                          of each branch that moves it. Read as "push" when
+                                          absent; `lanes_gate.py` holds it to the jobs that run
+                                          the lane and to their workflows' triggers
     reason   = "..."                      E and S only, and required there: what the verdict
                                           depends on that the key does not hold
     nondet   = ["wall-clock"]             S only, and required there: words of NONDET
@@ -241,8 +242,6 @@ def parse(text: str) -> tuple[list[LaneDecl], list[str]]:
         if cadence not in CADENCES:
             bad.append(f"`cadence` is {cadence!r}, want one of {', '.join(CADENCES)}")
             cadence = "push"
-        if cadence == "nightly" and tier != "postsubmit":
-            bad.append("a nightly lane is postsubmit: a lane that gates a landing is judged at every push")
         sample_reason = entry.get("sample_reason", "")
         sample, sample_bad = _sample(entry.get("sample"), cls, sample_reason)
         bad.extend(sample_bad)
@@ -342,10 +341,6 @@ def selftest() -> int:
         (good.replace('id = "E"', 'id = "C1"'), "DUPLICATE", "an id declared twice"),
         (good.replace('"wz-lanes/4"', '"wz-lanes/3"'), "FIELD", "the schema word"),
         (good.replace('cadence = "nightly"', 'cadence = "weekly"'), "FIELD", "the cadence vocabulary check"),
-        (good.replace('tier = "presubmit"', 'tier = "presubmit"\ncadence = "nightly"'), "FIELD",
-         "a nightly lane that gates a landing"),
-        (good.replace('tier = "postsubmit"\n', ''), "FIELD",
-         "a nightly lane that declares no tier"),
         (good.replace('tier = "presubmit"', 'tier = "nightly"'), "FIELD", "the tier vocabulary check"),
         (good.replace('tier = "postsubmit"', 'tier = "presubmit"'), "FIELD", "S is never presubmit"),
         (good.replace('class = "D"\n', 'class = "D"\nsample = { runs = 5, passes = 5 }\n'), "FIELD",
@@ -379,6 +374,11 @@ def selftest() -> int:
     expect("a declared cadence is read, an absent one is push", [e.cadence for e in entries] == ["push", "push", "nightly"], entries)
     # Red if `canonical` puts the cadence in the key: a lane moved to the nightly run keeps its receipts.
     expect("the cadence is not part of the key", canonical(entries[2]) == canonical(entries[2]._replace(cadence="push")))
+    # Red if a nightly lane that gates a landing is refused: the fleet judges it at the landing
+    # whatever the hosted cadence, and a push holds only six runners (ci.yml, PUSH TIER).
+    gating, found = parse(good.replace('tier = "presubmit"', 'tier = "presubmit"\ncadence = "nightly"'))
+    expect("a presubmit lane may be nightly",
+           found == [] and (gating[0].tier, gating[0].cadence) == ("presubmit", "nightly"), found)
     expect("an entry with a finding is left out", [e.id for e in parse(good.replace('class = "D"', 'class = "X"'))[0]] == ["E", "M"])
     legs = row_table.legs_text(["wz-b|lane|f|", "wz-a|hook|f1,f2|filt"])
     expect("a table's legs are read in key order", leg_packages(legs) == ["wz-a", "wz-b"], leg_packages(legs))

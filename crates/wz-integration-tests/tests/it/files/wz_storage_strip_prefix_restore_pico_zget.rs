@@ -161,16 +161,14 @@ async fn wz_storage_restores_the_mount_prefix_on_a_pico_zget() {
     let session = TokioSession::new(opened.actions.clone(), observer, Arc::new(opened.clock));
     let storage = StorageService::declare(&session, &config, [0x01].into())
         .expect("declare the wz strip-prefix storage on home/kitchen/**");
-    let _ = storage
-        .shared_state()
-        .lock()
-        .expect("seed lock")
-        .process_put(
+    let _ = storage.shared_state().with(|st| {
+        st.process_put(
             Some(STRIPPED_KEY),
             STORED_VALUE.as_bytes().to_vec(),
             None,
             TimestampHint::new(1, &[0x02]).unwrap(),
-        );
+        )
+    });
 
     let timeouts = SessionTimeouts::spec_defaults();
     let session_for_dispatch = session.clone();

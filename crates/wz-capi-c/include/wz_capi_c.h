@@ -102,9 +102,14 @@ extern "C" {
  * BUILT library and the number by CALLING it, holding the two against
  * each other rather than inferring one from the other. A symbol added
  * without moving this number is red rather than shipped.
+ *
+ * The number is generated into wz_capi_c_revision.h from the register
+ * of this library's ABI (docs/abi/capi-c/register.toml), which holds
+ * each revision with what it changed and each door with the revision
+ * that brought it; the landing of each change numbers it.
  * ------------------------------------------------------------------ */
 
-#define WZ_CAPI_C_ABI_REVISION 21
+#include "wz_capi_c_revision.h"
 
 /* The revision the LOADED library reports. See the block above for why
  * this exists beside the macro. */
@@ -1492,10 +1497,13 @@ z_result_t wz_capi_c_identity_make(const char *certificate,
  * owned fields of the options are consumed on a refusal as on a
  * success, which is what the z_* twins do on every path.
  *
- * A session that is a node (the `router-node` role) writes to its
- * faces by its own tables and reads none of these statements: a call
- * stating one there answers Z_EUNAVAILABLE, the code every operation a
- * node does not carry answers, and sends or declares nothing.
+ * A session opened as a router (the `router-node` role) routes
+ * between its own faces on the cooperative engine and carries these
+ * statements as any session does. On the tokio engine it is a node
+ * that writes to its faces by its own tables and reads none of them: a
+ * call stating one there answers Z_EUNAVAILABLE, the code every
+ * operation that node does not carry answers, and sends or declares
+ * nothing.
  * ------------------------------------------------------------------ */
 
 /* A call stated something this build's policy does not allow. Nothing

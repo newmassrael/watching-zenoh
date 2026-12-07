@@ -9,7 +9,9 @@
 //! reader names its resource limits in its QoS, and its session reserves only those. A statement
 //! only lowers: a count above what a session opens with is refused, as is one past the build's
 //! value, the most the build reserves memory for. A program that holds more needs a build whose
-//! Kconfig states more, as a zenoh-pico program needs one whose heap holds it.
+//! Kconfig states more, as a zenoh-pico program needs one whose heap holds it. A limit whose
+//! session opens under the build's value (`[limit.opening]` of `deploy/wz-config.toml`, such as
+//! the batch a group's members state alike) is stated up to that value, its capacity.
 //!
 //! The key is read only by a build with the `config-limits` capability, which the zenoh-pico
 //! preset leaves out: zenoh-pico's config holds a key it does not know and its open reads none, and
@@ -66,8 +68,9 @@ impl Stated {
     /// `self` with the count of the limit `name` at `count`; `false`, and `self` as it was,
     /// for a name that is no limit of a session nor a held value of the process pools, a limit
     /// no machine reads from the snapshot, a count the build's domain leaves out, and a count past
-    /// the build's value, the bound the build reserves and what a session opens with
-    /// ([`Self::OPENING`]): a statement only lowers.
+    /// the build's value: the capacity the build sized by it, where it has one, and elsewhere what
+    /// a session opens with ([`Self::OPENING`]), so a statement only lowers but where a session
+    /// opens under the capacity.
     fn select(&mut self, name: &[u8], count: usize) -> bool {
         let Some(at) = position_named(statement_id, name) else {
             return false;
@@ -79,10 +82,11 @@ impl Stated {
         let Some(entry) = SESSION_LIMITS.get(at) else {
             return false;
         };
-        // The session opens at the build's value (`crate::session::opening_limits`), so the
-        // bound is also what the session opens with: a statement only lowers.
-        if let LimitValue::Integer(most) = entry.value_in(&SessionLimits::BUILD) {
-            if count > most {
+        // A session opens at the build's value (`crate::session::opening_limits`), which is
+        // the capacity where the build sized storage by it; a limit with an opening opens under
+        // its capacity and is stated up to it.
+        if let LimitValue::Integer(opened) = entry.value_in(&SessionLimits::BUILD) {
+            if count > entry.capacity().unwrap_or(opened) {
                 return false;
             }
         }
@@ -560,6 +564,25 @@ mod tests {
         assert_eq!(state(None), Ok(opening));
         assert_eq!(state(Some("")), Ok(opening));
         assert_eq!(state(Some(" , ,")), Ok(opening));
+    }
+
+    /// The group batch, whose session opens at zenoh-pico's CMake default under the build's
+    /// capacity, is stated up to that capacity and refused one past it; a session that states
+    /// none opens at the opening. Turned red by a ceiling of what a session opens with, which
+    /// refuses the capacity in a build whose capacity is past the opening (the release's 8192).
+    #[test]
+    fn the_group_batch_is_stated_up_to_the_builds_capacity_and_no_further() {
+        use wz_session_core::caps;
+        let capacity = caps::PICO_MULTICAST_BATCH_BYTES;
+        assert_eq!(
+            opening().limits.pico_multicast_batch_bytes(),
+            wz_session_core::limit_binding::opening_value(2048, capacity)
+        );
+        let up = alloc::format!("PICO_MULTICAST_BATCH_BYTES={capacity}");
+        let stated = state(Some(up.as_str())).expect("the capacity is stated");
+        assert_eq!(stated.limits.pico_multicast_batch_bytes(), capacity);
+        let past = alloc::format!("PICO_MULTICAST_BATCH_BYTES={}", capacity + 1);
+        assert_eq!(state(Some(past.as_str())), Err(Z_ERR_CONFIG_INVALID_VALUE));
     }
 
     /// A held value's count is stated beside the session's limits, and one past the build's value
