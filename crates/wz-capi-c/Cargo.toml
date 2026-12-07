@@ -265,6 +265,9 @@ local-queryable = [
 concurrent-reads = [
     "wz-capi-coop?/concurrent-reads",
     "wz-capi-coop?/read-team",
+    # On Windows each thread of that team that owns faces waits on a completion port of its own
+    # (`wz-runtime-posix`'s `owner-ports`); elsewhere the kernel's sets serve it.
+    "wz-runtime-posix?/owner-ports",
     "wz-session-core/carries-concurrent-reads",
 ]
 # A listen locator the open does not require tried once and the open going on, one the network
