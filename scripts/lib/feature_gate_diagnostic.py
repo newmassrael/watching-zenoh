@@ -384,6 +384,12 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # (`SampleRef`, `QueryRef`, `ReplyRef`) and of a held reply's row: struct fields and
             # their initialisers, never an item with a path of its own.
             "link-peer",
+            # `transport-closed-whole` (0e1a934192, which added the feature and no row here) gates
+            # the private `closed_whole` field of `SessionLinkActions` and the statements that set,
+            # read and clear it (`session_actions.rs`), and a statement of the driver loop under
+            # `all(codec-close, ..)` (`drive.rs`); the public `note_closed_whole` and
+            # `closed_whole` exist in every build and answer `false` without it.
+            "transport-closed-whole",
         )
     } | {
         # Decision D2 of docs/session-lifecycle-intent.md. A marker the secure-channel
@@ -570,6 +576,11 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "tracing-spans",
             "transport-compression",
             "transport-link-tls-keylog",
+            # `routing-interceptor-hotreload` is forwarded to `wz-router-core` (and brings
+            # `routing-peer`) and gates nothing in this package: the interceptor cache it turns on
+            # is the router core's. ea2f0de167 took it off this package's `impl-method` row when
+            # the router moved there and put it in no table.
+            "routing-interceptor-hotreload",
         )
     },
     # The features that gate a crate-root module are probed off the root; this one
@@ -737,7 +748,8 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # dead-code the diagnostic's own probe build found — gave it two
                 # MODULE-LEVEL sites under a simple cfg, which is the shape
                 # `derived_probes` reads off the crate root. So it is probed, not
-                # deferred, and nothing is typed here for it.
+                # deferred, and nothing is typed here for it. That held until the view
+                # type left this crate for the router core; it is on this row now (below).
                 #
                 # R2855 — `transport-stats` LEFT this list by the R2686 route a
                 # third time. R2848 added `pub struct MulticastTransportStats`
@@ -767,10 +779,22 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # `pub struct RouterMessagesView` gave it module-level sites under a simple cfg,
                 # which the axis probes; it had been here for the one method `OpenedSession::
                 # message_reading`, which is still a method and is now one of its sites.
-                # `router-multicast-faces`, `routing-interceptor-hotreload`,
-                # `routing-token-tables` and `transport-fragmentation` LEFT this list when the
-                # router moved to `wz-router-core`: the methods they gated are that crate's, under
-                # its features of the same names, which this package forwards.
+                # `router-multicast-faces`, `routing-token-tables` and `transport-fragmentation`
+                # left this list when the router moved to `wz-router-core` (ea2f0de167) and came
+                # BACK when b6d457a15e compiled the router in this crate: `RouterForwarder`'s entry
+                # points (`router_forward/forwarder.rs`, `entry_points!`) are `pub fn`s of an
+                # `impl` under each feature (`attach_mcast_group`; `host_token` and the token
+                # readers; `set_max_reassembly_bytes`). What else they gate here is trait-impl
+                # methods (`face_forwarder.rs`, `router_engine.rs`), statements, tests and compound
+                # cfgs. `adminspace-router-linkstate` joins them by the same commit: its view type
+                # went to the router core with 11b8f4574a, which took the probe derived off this
+                # crate's module tree, and what it gates here now is the entry points
+                # `linkstate_regions_text` and `routers_net_view`, a statement of the admin read
+                # (`session/mod.rs`) and the crate-private, compound `linkstate_routes`.
+                "adminspace-router-linkstate",
+                "router-multicast-faces",
+                "routing-token-tables",
+                "transport-fragmentation",
                 # `shared-key-ids` gates one method of this package, `Session::install_link_keys`,
                 # which hands a face session the dictionary and its link's key-wire form.
                 "shared-key-ids",
@@ -958,6 +982,12 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # rest is the table's private `grows` field and the claim's room.
                 "growing-chains",
                 "declare-interest",
+                # `link-quic-datagram` (6cf6fa88d2, which added the feature and no row here) gates
+                # the variant `endpoint::Scheme::QuicDatagram` of an enum every build has, as
+                # `declaration-aggregation` gates variants above, and that variant's element and
+                # match arms (`endpoint.rs`); the row count beside it is a `cfg!`. A variant that
+                # goes is an E0599, as a method is.
+                "link-quic-datagram",
                 # `link-loss-count` counts the frames a session handed a link that the link did
                 # not write. What it gates in public is METHODS under a simple cfg: the link's
                 # count, `LinkTx::lost_frames`, and the session's reading of it at a link,
