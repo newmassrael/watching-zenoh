@@ -291,6 +291,47 @@ transmit tasks run there (`start_turns` in `crates/wz-zenoh/src/api/session/coop
 stop or a close waits for the driver to end the run; one made from a callback of a turn waits for
 nothing. Windows keeps form B.
 
+The door for a driver of the program's own (`program-driver`, a wz-only door of `wz-zenoh`, off by
+default; it names the cooperative engine, so it turns `engine-coop` on) hands the same run to the
+program. `open(config).for_driver()` resolves to the session and its `SessionDriver`, the session
+as a `DrivenSession` armed for the program's driver where the open would arm it for its own tasks.
+Its contract:
+
+- **One contract for both drivers.** The open makes the session as every open of this crate does,
+  and arms the read for the program in place of `start_turns`. The driver makes the turns
+  `wz-driver-tokio`'s tasks make: the read's turns, and the keep-alives' turns beside them
+  (`lease_turn`), as upstream sends them from each link's transmit task apart from the callbacks.
+  `SessionDriver::drive` is both on one future for a tokio runtime of the program's; a program on
+  another executor makes the turns itself, on the handles each turn names.
+- **A session nobody turns is not served.** From the open's return until the driver's first turn,
+  and while the driver's task does not run, nothing is read, no callback is called, no get's
+  timeout is judged and no keep-alive leaves; past its lease its peers close it. The program
+  starts the driver as it takes the session.
+- **A callback runs inside the turn** that read what it is handed, on the thread the driver's task
+  is on for that turn, whatever the flavor of the program's runtime. The crate's rule for a
+  delivery made from a thread that drives a single-threaded runtime (queue it to the receive
+  runtime) is not applied in a turn: it would start the receive runtime's threads for a program
+  that asked for none.
+- **D4.** A wait that blocks inside a callback (a receive, an iteration over a get's replies) is
+  refused by name, by the guard the read task's form has: only the turn the callback is inside
+  could end the wait.
+- **What is not refused.** A wait that blocks outside a callback on the thread the driver's task
+  needs (the one thread of a single-threaded runtime): its reply can only come from a turn that
+  thread cannot make. No executor can tell a task that blocks; the async forms (`recv_async`,
+  `.await`) wait in the executor, and a wait on another thread is served by the driver.
+- **Close.** A close waits for the driver to end its run, as it waits for the library's task: the
+  handles a turn named stay registered with the driver's reactor until the run ends. A program
+  therefore closes the session where the driver's task can still run, or ends the driver first:
+  the run ends when the last `SessionDriver` goes, the future of `drive` among them. A close
+  made from a callback of a turn waits for nothing.
+- **Threads that stay the library's:** the one a peer's scouting finds its nodes on, where the
+  document scouts. It reads its own sockets, never the session's faces, and the faces it dials come
+  up in the driver's turns.
+- **A build that runs the tokio engine** (one that names `engine-tokio` too) refuses the open by
+  name: its faces are read by tasks of its own, and it hands out no run.
+- **Not in this door:** the door under `wz::ext`; the measured comparison of form C under a
+  program's executor with form B (A5).
+
 tokio stays in the graph through the family crates whose upstream surface names tokio: `wz-zenoh-runtime`,
 `-task`, `-sync`, `-util`, `-core` and `-shm` each depend on `tokio`. That is the drop-in's API, not an
 engine.
