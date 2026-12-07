@@ -837,7 +837,8 @@ pub enum ReadOne {
 }
 
 /// The reads of one begun step of a group's session as a face's receive (`FaceRx`), so the walk
-/// every face's reads are stepped by steps them (`FaceRead::walk`): each unit one datagram, read
+/// every face's reads are stepped by steps them (`FaceRead::walk`, or its run alone,
+/// `FaceRead::walk_on`): each unit one datagram, read
 /// while the step's bound is not reached, no datagram was kept and the hand takes another. The
 /// step's own bookkeeping lies on both sides of the reads ([`GroupStep::begin`],
 /// [`Self::settle`]): its sends leave before anything it reads is handed out, and the members'
