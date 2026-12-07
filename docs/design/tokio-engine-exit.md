@@ -190,7 +190,9 @@ ratchet counts them (A6); the tables above do not.
     `transport-link-quic`, `transport-link-tls`, `pinning-lock`), and 111 more that forward to it
     weakly (`wz-capi-core?/<feature>`);
   - `wz-capi-c`: 49 of 50 (all but `zenoh-c-no-unstable-api`), and the crate itself without any
-    feature;
+    feature. Read again at `d732dd87fb`: 53 features, `engine-tokio` the one that activates the
+    tokio crates, 50 that forward to them weakly; each has a cooperative or an engine-neutral
+    body but for three parts (`docs/design/t6-capic-on-coop.md`, sections 1 and 2);
   - `wz-zenoh`: 14 of 17 (8 select `engine-tokio`, 6 forward to it weakly).
 - Members with `wz-runtime-tokio` among their dependencies: 10; with `wz-capi-core`: 3.
 
