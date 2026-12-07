@@ -111,8 +111,11 @@
         "shared-memory",
         "tracing-instrument",
         "transport_quic",
+        "transport_serial",
         "transport_tls",
         "transport_udp",
+        "transport_unixpipe",
+        "transport_ws",
         "unstable"
       ]
     }

@@ -170,6 +170,14 @@ transport_udp = ["wz-capi-core?/link-udp", "wz-capi-coop?/udp-listen"]
 # made of that one block, as zenoh feeds it to both links.
 transport_tls = ["wz-capi-core?/transport_tls", "wz-capi-coop?/tls-rustls", "wz-open-plan?/transport-link-tls"]
 transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic", "wz-open-plan?/transport-link-quic"]
+# The links upstream's features of the same names give, each off by default as upstream's
+# `transport_serial` and `transport_unixpipe` are: the `ws/` link over the host's TCP, the
+# `serial/` link over its lines, and the `unixpipe/` link over its named FIFOs (on Linux, Android
+# and macOS on the cooperative engine). The cooperative engine lays them over the host's
+# (`api::session::coop_engine::links`) and refuses an endpoint of a scheme its build lacks.
+transport_ws = ["wz-capi-core?/transport_ws", "wz-runtime-posix?/ws"]
+transport_serial = ["wz-capi-core?/transport-link-serial", "wz-capi-coop?/serial-host"]
+transport_unixpipe = ["wz-capi-core?/transport-link-unixpipe", "wz-capi-coop?/unixpipe-host"]
 internal =["zenoh-config/internal", "zenoh-keyexpr/internal", "zenoh-protocol/internal"]
 # Upstream's marker for the plugin interface: with it the configuration's notifier can be
 # subscribed to (`Notifier::subscribe`).
@@ -309,6 +317,11 @@ wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support" }
 # The witness of `tracing-instrument` over an open: a subscriber that knows the parents of the
 # spans the engine opens. The registry is the smallest; the family's other crates take the same.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+
+# The serial wire of the cooperative engine's `serial/` tests: two pty pairs whose masters the
+# test pumps.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
 
 [lints]
 workspace = true

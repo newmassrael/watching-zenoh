@@ -6097,6 +6097,18 @@
 "zenoh:api::session::coop_engine::links:::17453042 transport_udp" = ""
 "zenoh:api::session::coop_engine::links:::17453042 unstable" = ""
 
+# The cooperative engine's ws/, serial/ and unixpipe/ links beside the host's sockets
+# (`coop_engine::links`): a put crosses each after the same put over tcp/. The legs without
+# them run the module's refusals of their endpoints instead.
+"zenoh:api::session::coop_engine::links:::323764d9" = "zenoh|hook|api::session::coop_engine::links::|"
+"zenoh:api::session::coop_engine::links:::323764d9 -default" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 engine-coop" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 transport_serial" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 transport_tcp" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 transport_udp" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 transport_unixpipe" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 transport_ws" = ""
+
 # A watch of the faces on the cooperative engine, a door of `unstable`.
 "zenoh:api::session::coop_engine::tests::a_face_:be04c196" = "zenoh|hook|api::session::coop_engine::tests::a_face_|"
 "zenoh:api::session::coop_engine::tests::a_face_:be04c196 -default" = ""

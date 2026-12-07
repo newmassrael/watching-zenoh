@@ -6,7 +6,11 @@
 //! (`transport_tls`) and its QUIC connections over its UDP beside them (`transport_quic`), both
 //! made of the one certificate material the document states (`transport/link/tls`), as zenoh feeds
 //! one TLS block to both links. Material that cannot make a channel refuses the open, and never
-//! leaves a session without the protection the document asked for.
+//! leaves a session without the protection the document asked for. Beside those, where the build
+//! has them as upstream's features name them, the `ws/` links over the host's TCP
+//! (`transport_ws`), the `serial/` links over its lines (`transport_serial`) and the
+//! `unixpipe/` links over its named FIFOs (`transport_unixpipe`, on a host that has them); a
+//! build without one refuses an endpoint of its scheme.
 
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
 use std::borrow::Cow;
@@ -34,6 +38,12 @@ use wz_runtime_posix::net::PosixUdpSocket as Udp;
 #[cfg(all(feature = "transport_quic", windows))]
 use wz_runtime_posix::windows::net::WindowsUdpSocket as Udp;
 
+// The WebSocket links the host lays over its TCP connections.
+#[cfg(all(feature = "transport_ws", windows))]
+use wz_runtime_posix::windows::ws::{WindowsWsLinks as HostWs, WindowsWsOpen as HostWsOpen};
+#[cfg(all(feature = "transport_ws", not(windows)))]
+use wz_runtime_posix::ws::{PosixWsLinks as HostWs, PosixWsOpen as HostWsOpen};
+
 /// The secure channel of the host's `tls/` links: rustls's, whose refusals of the material say
 /// which PEM made nothing and why, as upstream's words of them need.
 #[cfg(feature = "transport_tls")]
@@ -45,22 +55,104 @@ type Secured = <host::Links as wz_capi_coop::ComposedLinks>::WithTls<SecureChann
 #[cfg(not(feature = "transport_tls"))]
 type Secured = host::Links;
 
-/// [`Secured`] holding their sockets in a place that holds a QUIC connection too, which they place
-/// for the QUIC links beside them.
-#[cfg(feature = "transport_quic")]
-type Placed = <Secured as wz_capi_coop::ComposedLinks>::PlacedIn<
-    wz_capi_coop::OneOf<
-        <Secured as wz_capi_coop::ComposedLinks>::Place,
-        wz_capi_coop::quic::QuicConnection<Udp>,
-    >,
->;
+/// The place of [`Secured`]'s sockets, and of the line a `serial/` link holds beside them where the
+/// build has serial links. A `ws/` link runs over the host's own TCP stream, so it adds no place.
+#[cfg(feature = "transport_serial")]
+type TtyPlace =
+    wz_capi_coop::host_serial::SerialPlace<<Secured as wz_capi_coop::ComposedLinks>::Place>;
+#[cfg(all(
+    not(feature = "transport_serial"),
+    any(
+        all(
+            feature = "transport_unixpipe",
+            any(target_os = "linux", target_os = "android", target_os = "macos")
+        ),
+        feature = "transport_quic"
+    )
+))]
+type TtyPlace = <Secured as wz_capi_coop::ComposedLinks>::Place;
 
-/// The links a session opens over: [`Secured`], and the host's QUIC connections beside them where
+/// [`TtyPlace`], and the two FIFOs a `unixpipe/` link holds beside it where the build opens them.
+#[cfg(all(
+    feature = "transport_unixpipe",
+    any(target_os = "linux", target_os = "android", target_os = "macos")
+))]
+type PipePlace = wz_capi_coop::host_unixpipe::PipePlace<TtyPlace>;
+#[cfg(all(
+    not(all(
+        feature = "transport_unixpipe",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    )),
+    any(feature = "transport_serial", feature = "transport_quic")
+))]
+type PipePlace = TtyPlace;
+
+/// [`PipePlace`], and the connection a `quic/` link holds beside it where the build has QUIC links.
+#[cfg(feature = "transport_quic")]
+type Place = wz_capi_coop::OneOf<PipePlace, wz_capi_coop::quic::QuicConnection<Udp>>;
+#[cfg(all(
+    not(feature = "transport_quic"),
+    any(
+        feature = "transport_serial",
+        all(
+            feature = "transport_unixpipe",
+            any(target_os = "linux", target_os = "android", target_os = "macos")
+        )
+    )
+))]
+type Place = PipePlace;
+
+/// [`Secured`] holding their sockets in [`Place`], which the links beside them that hold a socket
+/// of their own place theirs in too.
+#[cfg(any(
+    feature = "transport_serial",
+    all(
+        feature = "transport_unixpipe",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ),
+    feature = "transport_quic"
+))]
+type Placed = <Secured as wz_capi_coop::ComposedLinks>::PlacedIn<Place>;
+#[cfg(not(any(
+    feature = "transport_serial",
+    all(
+        feature = "transport_unixpipe",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ),
+    feature = "transport_quic"
+)))]
+type Placed = Secured;
+
+/// [`Placed`], and the WebSocket links over the host's TCP beside them where the build has them.
+#[cfg(feature = "transport_ws")]
+type Net = HostWs<Placed, wz_capi_coop::LinkCount>;
+#[cfg(not(feature = "transport_ws"))]
+type Net = Placed;
+
+/// [`Net`], and the links over the host's serial lines beside them where the build has them.
+#[cfg(feature = "transport_serial")]
+type Tty = wz_capi_coop::host_serial::WithSerial<Net>;
+#[cfg(not(feature = "transport_serial"))]
+type Tty = Net;
+
+/// [`Tty`], and the links over the host's named FIFOs beside them where the build opens them.
+#[cfg(all(
+    feature = "transport_unixpipe",
+    any(target_os = "linux", target_os = "android", target_os = "macos")
+))]
+type Pipe = wz_capi_coop::host_unixpipe::WithUnixpipe<Tty>;
+#[cfg(not(all(
+    feature = "transport_unixpipe",
+    any(target_os = "linux", target_os = "android", target_os = "macos")
+)))]
+type Pipe = Tty;
+
+/// The links a session opens over: [`Pipe`], and the host's QUIC connections beside them where
 /// the build has them.
 #[cfg(feature = "transport_quic")]
-pub(super) type Links = wz_capi_coop::quic::WithQuic<Placed, Udp>;
+pub(super) type Links = wz_capi_coop::quic::WithQuic<Pipe, Udp>;
 #[cfg(not(feature = "transport_quic"))]
-pub(super) type Links = Secured;
+pub(super) type Links = Pipe;
 
 /// The links a session of `plan` opens over, whose timers read `clock`: the host's, over the
 /// secure channel and beside the QUIC connections the build carries, made of the plan's
@@ -72,6 +164,9 @@ pub(super) type Links = Secured;
 /// nothing, is refused as it is made, and a listener's half refuses the open in upstream's words
 /// ([`listener_refused`]); otherwise the material is read whole and any of it that cannot make a
 /// channel refuses the open.
+///
+/// A `ws/` listener answers as many opening requests at once as the session admits handshakes
+/// (`transport/unicast/accept_pending`), read as the open's config reads it.
 pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
     let links = host::links();
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
@@ -100,24 +195,60 @@ pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
         })?)
     };
     #[cfg(feature = "transport_quic")]
-    let links = {
+    let quic_tls = {
         let made = if at_link {
             wz_capi_coop::quic::quic_tls_at_link(&material.tls, material.dials)
         } else {
             wz_capi_coop::quic::quic_tls(&material.tls)
         };
-        let tls = made.map_err(|refused| {
+        made.map_err(|refused| {
             in_upstreams_words(&material, at_link, refused).unwrap_or_else(|refused| {
                 zerror!("`transport/link/tls` cannot make the `quic/` link's TLS: {refused}").into()
             })
-        })?;
-        wz_capi_coop::quic::with_quic::<Placed, Udp>(links.placed_in(), (), tls).waited_by_owner()
+        })?
     };
+    // Every link of the session is the one type the host's links are, a line, a FIFO pair or a
+    // QUIC connection placed as its variant where the build opens them.
+    #[cfg(any(
+        feature = "transport_serial",
+        all(
+            feature = "transport_unixpipe",
+            any(target_os = "linux", target_os = "android", target_os = "macos")
+        ),
+        feature = "transport_quic"
+    ))]
+    let links: Placed = links.placed_in();
+    #[cfg(feature = "transport_ws")]
+    let links: Net = HostWs::<()>::new((), HostWsOpen, handshakes(plan)?)
+        .counted_by::<wz_capi_coop::LinkCount, Placed>(links)
+        .waited_by_owner();
+    #[cfg(feature = "transport_serial")]
+    let links: Tty = wz_capi_coop::host_serial::with_serial(links).waited_by_owner();
+    #[cfg(all(
+        feature = "transport_unixpipe",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    let links: Pipe = wz_capi_coop::host_unixpipe::with_unixpipe(links).waited_by_owner();
+    #[cfg(feature = "transport_quic")]
+    let links: Links =
+        wz_capi_coop::quic::with_quic::<Pipe, Udp>(links, (), quic_tls).waited_by_owner();
     #[cfg(not(feature = "transport_tls"))]
     let _ = clock;
-    #[cfg(not(any(feature = "transport_tls", feature = "transport_quic")))]
+    #[cfg(not(any(
+        feature = "transport_tls",
+        feature = "transport_quic",
+        feature = "transport_ws"
+    )))]
     let _ = plan;
     Ok(links)
+}
+
+/// The opening requests a `ws/` listener of a session of `plan` answers at once: the pending
+/// handshakes the session admits, which its open's config holds too.
+#[cfg(feature = "transport_ws")]
+fn handshakes(plan: &OpenPlan) -> ZResult<usize> {
+    wz_capi_coop::open_plan::accept_pending_of(plan)
+        .map_err(|refused| zerror!("this configuration cannot be opened: {refused:?}").into())
 }
 
 /// The scheme of a listener the secure links carry.
@@ -363,6 +494,233 @@ fn listen_half_refused(tls: &CapiTlsConfig, unread: &TlsUnread) -> Option<String
     None
 }
 
+/// What the tests of the links share: a port to listen on, an open that cannot hang a test, and a
+/// put carried from one session to another.
+#[cfg(test)]
+mod support {
+    use std::time::{Duration, Instant};
+
+    use zenoh_core::Wait;
+
+    use crate::api::config::Config;
+
+    /// A loopback port nothing holds for TCP or UDP, below every platform's ephemeral range, each
+    /// handed out once, as the tests of a process run side by side.
+    pub(super) fn free_port() -> u16 {
+        use std::sync::atomic::{AtomicU16, Ordering};
+
+        static HANDED_OUT: AtomicU16 = AtomicU16::new(0);
+        let start = 34_000 + (std::process::id() % 2_000) as u16;
+        (0..2_000)
+            .map(|_| start + HANDED_OUT.fetch_add(1, Ordering::Relaxed) % 2_000)
+            .find(|port| {
+                std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok()
+                    && std::net::UdpSocket::bind(("127.0.0.1", *port)).is_ok()
+            })
+            .expect("a free port below the ephemeral range")
+    }
+
+    /// The session an open of `config` comes to, or `None` where it has not come to one in ten
+    /// seconds: an open that waits on its dials is a named failure, not a test that never ends.
+    pub(super) fn opened_within(config: Config) -> Option<zenoh_result::ZResult<crate::Session>> {
+        let (opened, open) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = opened.send(crate::open(config).wait());
+        });
+        open.recv_timeout(Duration::from_secs(10)).ok()
+    }
+
+    /// What a put from `from` of `payload` reaches a subscriber of `to` with, put again until
+    /// it arrives or five seconds pass: the subscriber's declaration crosses the link first.
+    pub(super) fn put_reaches(
+        from: &crate::Session,
+        to: &crate::Session,
+        payload: &str,
+    ) -> Option<String> {
+        let key = "lab/coop/links/put";
+        let (sender, received) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let _subscriber = to
+            .declare_subscriber(key)
+            .callback(move |sample| {
+                let payload = sample.payload().to_bytes();
+                let _ = sender
+                    .lock()
+                    .unwrap()
+                    .send(String::from_utf8_lossy(&payload).into_owned());
+            })
+            .wait()
+            .expect("declares");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            from.put(key, payload).wait().expect("puts");
+            if let Ok(heard) = received.recv_timeout(Duration::from_millis(100)) {
+                return Some(heard);
+            }
+        }
+        None
+    }
+}
+
+/// The links the host gives beside its sockets and its secure links, `ws/`, `serial/` and
+/// `unixpipe/`: each carries a put where the build has it, and an endpoint of its scheme is refused
+/// where the build does not. Each test begins with the CONTROL, a put over `tcp/` between the same
+/// two nodes, so a red is the link's and not the harness's.
+#[cfg(test)]
+mod host_link_tests {
+    use super::support::{free_port, opened_within, put_reaches};
+    use crate::api::config::Config;
+
+    /// A node of `mode` that looks for nobody, listening on `listen` and dialling `connect`, each
+    /// a list of endpoints or nothing.
+    fn node(mode: &str, listen: &str, connect: &str) -> Config {
+        Config::from_json5(&format!(
+            r#"{{ mode: "{mode}",
+                  listen: {{ endpoints: [{listen}] }},
+                  connect: {{ endpoints: [{connect}] }},
+                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
+        ))
+        .expect("a configuration zenoh reads")
+    }
+
+    /// The session an open of `config` comes to, failing the test with `what` where it is refused
+    /// or still waits.
+    fn opened(config: Config, what: &str) -> crate::Session {
+        opened_within(config)
+            .unwrap_or_else(|| panic!("{what}: the open still waits"))
+            .unwrap_or_else(|refused| panic!("{what}: {refused}"))
+    }
+
+    /// A client that dials `dialled` reaches a peer listening on `listened`, and its put arrives
+    /// whole at the peer's subscriber.
+    fn carries(listened: &str, dialled: &str) {
+        let listener = opened(
+            node("peer", &format!("\"{listened}\""), ""),
+            "the listening peer opens",
+        );
+        let dialler = opened(
+            node("client", "", &format!("\"{dialled}\"")),
+            "the dialling client opens",
+        );
+        let payload = format!("over {dialled}");
+        assert_eq!(
+            put_reaches(&dialler, &listener, &payload),
+            Some(payload.clone()),
+            "the put of a client at {dialled} reaches the peer at {listened}"
+        );
+    }
+
+    /// The CONTROL: the same two nodes over the host's `tcp/`.
+    fn control() {
+        let tcp = format!("tcp/127.0.0.1:{}", free_port());
+        carries(&tcp, &tcp);
+    }
+
+    /// After the CONTROL, a peer that listens on `endpoint` and a client that dials it are each
+    /// refused, as upstream refuses a locator of a link its build does not carry.
+    #[cfg(any(
+        not(feature = "transport_ws"),
+        not(all(
+            feature = "transport_unixpipe",
+            any(target_os = "linux", target_os = "android", target_os = "macos")
+        )),
+        all(not(feature = "transport_serial"), target_os = "linux")
+    ))]
+    fn refused(endpoint: &str) {
+        control();
+        let quoted = format!("\"{endpoint}\"");
+        for (what, config) in [
+            ("listens", node("peer", &quoted, "")),
+            ("dials", node("client", "", &quoted)),
+        ] {
+            let open = opened_within(config)
+                .unwrap_or_else(|| panic!("the open that {what} on {endpoint} still waits"));
+            assert!(
+                open.is_err(),
+                "a build without the link opened a node that {what} on {endpoint}"
+            );
+        }
+    }
+
+    /// A client reaches a peer's `ws/` listener and its put arrives at the peer's subscriber.
+    /// Turned red by links made without the WebSocket links (`made`'s `HostWs`), where no link
+    /// carries the scheme and the listener's open is refused.
+    #[cfg(feature = "transport_ws")]
+    #[test]
+    fn a_put_crosses_a_ws_link() {
+        control();
+        let ws = format!("ws/127.0.0.1:{}", free_port());
+        carries(&ws, &ws);
+    }
+
+    /// A build without the WebSocket links refuses a `ws/` endpoint at a port a build with them
+    /// opens (`a_put_crosses_a_ws_link`). Turned red by an open that drops the endpoint it cannot
+    /// carry and goes on.
+    #[cfg(not(feature = "transport_ws"))]
+    #[test]
+    fn a_build_without_ws_refuses_a_ws_endpoint() {
+        refused(&format!("ws/127.0.0.1:{}", free_port()));
+    }
+
+    /// A client reaches a peer's `unixpipe/` listener over a pair of named FIFOs of its own, and
+    /// its put arrives at the peer's subscriber. Turned red by links made without the host's FIFOs
+    /// (`made`'s `with_unixpipe`), where no link carries the scheme.
+    #[cfg(all(
+        feature = "transport_unixpipe",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    #[test]
+    fn a_put_crosses_a_unixpipe_link() {
+        control();
+        let base = std::env::temp_dir().join(format!("wz-zenoh-coop-pipe-{}", std::process::id()));
+        let pipe = format!("unixpipe/{}", base.display());
+        carries(&pipe, &pipe);
+    }
+
+    /// A build that opens no named FIFO refuses a `unixpipe/` endpoint. Turned red by an open that
+    /// drops the endpoint it cannot carry and goes on.
+    #[cfg(not(all(
+        feature = "transport_unixpipe",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    )))]
+    #[test]
+    fn a_build_without_unixpipe_refuses_a_unixpipe_endpoint() {
+        refused("unixpipe//tmp/wz-zenoh-coop-no-pipe");
+    }
+
+    /// A client reaches a peer over a serial wire, the peer listening on one end's tty and the
+    /// client dialling the other's, and its put arrives at the peer's subscriber; a listener on a
+    /// path that is no tty opens no line and its open is refused. Turned red by links made without
+    /// the host's serial lines (`made`'s `with_serial`), where no link carries the scheme.
+    #[cfg(all(feature = "transport_serial", target_os = "linux"))]
+    #[test]
+    fn a_put_crosses_a_serial_wire() {
+        control();
+        let (_wire, listened, dialled) = super::serial_wire::Wire::new();
+        carries(
+            &format!("serial/{listened}#baudrate=115200"),
+            &format!("serial/{dialled}#baudrate=115200"),
+        );
+        let none = opened_within(node("peer", "\"serial//dev/null#baudrate=115200\"", ""))
+            .expect("the open on what is no tty ends");
+        assert!(none.is_err(), "a line opened on what is no tty");
+    }
+
+    /// A build without the host's serial lines refuses a `serial/` endpoint at a tty a build with
+    /// them carries a put over (`a_put_crosses_a_serial_wire`). Turned red by an open that drops
+    /// the endpoint it cannot carry and goes on.
+    #[cfg(all(not(feature = "transport_serial"), target_os = "linux"))]
+    #[test]
+    fn a_build_without_serial_refuses_a_serial_endpoint() {
+        let (_wire, end, _) = super::serial_wire::Wire::new();
+        refused(&format!("serial/{end}#baudrate=115200"));
+    }
+}
+
+/// The serial wire of `host_link_tests`.
+#[cfg(all(test, target_os = "linux"))]
+mod serial_wire;
+
 #[cfg(all(test, any(feature = "transport_tls", feature = "transport_quic")))]
 mod tests {
     use std::path::PathBuf;
@@ -374,6 +732,7 @@ mod tests {
     };
     use zenoh_core::Wait;
 
+    use super::support::{free_port, opened_within, put_reaches};
     use crate::api::config::Config;
 
     /// The PEM files of a root and of the chain and key of a server it issued for 127.0.0.1, in a
@@ -416,22 +775,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
-    }
-
-    /// A loopback port nothing holds for TCP or UDP, below every platform's ephemeral range, each
-    /// handed out once, as the tests of a process run side by side.
-    fn free_port() -> u16 {
-        use std::sync::atomic::{AtomicU16, Ordering};
-
-        static HANDED_OUT: AtomicU16 = AtomicU16::new(0);
-        let start = 34_000 + (std::process::id() % 2_000) as u16;
-        (0..2_000)
-            .map(|_| start + HANDED_OUT.fetch_add(1, Ordering::Relaxed) % 2_000)
-            .find(|port| {
-                std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok()
-                    && std::net::UdpSocket::bind(("127.0.0.1", *port)).is_ok()
-            })
-            .expect("a free port below the ephemeral range")
     }
 
     /// A peer that looks for nobody, listening on `listen` and dialling `connect`, under the
@@ -477,33 +820,6 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-    }
-
-    /// What a put from `from` of `payload` reaches a subscriber of `to` with, put again until
-    /// it arrives or five seconds pass: the subscriber's declaration crosses the link first.
-    fn put_reaches(from: &crate::Session, to: &crate::Session, payload: &str) -> Option<String> {
-        let key = "lab/coop/links/put";
-        let (sender, received) = std::sync::mpsc::channel();
-        let sender = std::sync::Mutex::new(sender);
-        let _subscriber = to
-            .declare_subscriber(key)
-            .callback(move |sample| {
-                let payload = sample.payload().to_bytes();
-                let _ = sender
-                    .lock()
-                    .unwrap()
-                    .send(String::from_utf8_lossy(&payload).into_owned());
-            })
-            .wait()
-            .expect("declares");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            from.put(key, payload).wait().expect("puts");
-            if let Ok(heard) = received.recv_timeout(Duration::from_millis(100)) {
-                return Some(heard);
-            }
-        }
-        None
     }
 
     /// The replies a get from `from` is handed by a queryable of `to` that answers `answer`,
@@ -586,16 +902,6 @@ mod tests {
         let material = Material::issued("quic");
         meet_and_carry_over("tcp", &material);
         meet_and_carry_over("quic", &material);
-    }
-
-    /// The session an open of `config` comes to, or `None` where it has not come to one in ten
-    /// seconds: an open that waits on its dials is a named failure, not a test that never ends.
-    fn opened_within(config: Config) -> Option<zenoh_result::ZResult<crate::Session>> {
-        let (opened, open) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = opened.send(crate::open(config).wait());
-        });
-        open.recv_timeout(Duration::from_secs(10)).ok()
     }
 
     /// Why an open of `config` is refused, failing the test when it opens.
