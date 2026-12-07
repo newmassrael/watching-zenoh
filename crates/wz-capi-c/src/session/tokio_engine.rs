@@ -178,6 +178,7 @@ impl SessionHandle {
 
     /// How long a query whose call states no timeout waits, in milliseconds: the
     /// `queries_default_timeout` the open compiled from the configuration.
+    #[cfg(any(feature = "query", feature = "liveliness-get"))]
     pub(crate) fn queries_default_timeout_ms(&self) -> u32 {
         self.session_defaults().query_timeout_ms()
     }

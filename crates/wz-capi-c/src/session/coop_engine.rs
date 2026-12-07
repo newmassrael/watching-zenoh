@@ -622,6 +622,7 @@ impl SessionHandle {
 
     /// How long a query whose call states no timeout waits, in milliseconds: the
     /// `queries_default_timeout` the open compiled from the configuration.
+    #[cfg(any(feature = "query", feature = "liveliness-get"))]
     pub(crate) fn queries_default_timeout_ms(&self) -> u32 {
         self.defaults.query_timeout_ms()
     }
@@ -1592,7 +1593,7 @@ mod tests {
     /// A session holds the `queries_default_timeout` its configuration states, which a query
     /// whose call states none waits, and upstream's ten seconds where it states none (the
     /// CONTROL). Turned red by an open that leaves the key out of the session's defaults.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "query"))]
     #[test]
     fn a_session_holds_the_query_timeout_its_configuration_states() {
         let alone = |extra: &[(&str, &str)]| {
