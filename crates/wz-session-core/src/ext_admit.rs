@@ -952,6 +952,12 @@ pub(crate) struct ChainAdmission<'k, 'a> {
     shown: usize,
     /// How many entries the read had shown when the current chain began.
     chain_at: usize,
+    /// The verdict on a chain of the message whose every entry the rule read past
+    /// (`judge_end` of `carrier`): fixed when the hook is made, where a caller names the
+    /// carrier as a constant, rather than looked up again for the carrier the read shows now. A
+    /// body's chain ends as its message's does, since only a network message, each of which this
+    /// build names, carries one, and every body's space is named.
+    end: ExtAdmission,
     /// Whether the current chain, a Put's, showed its first shared-memory marker, which the rule
     /// judges by the marker's own header, at the place it stands, and keeps nothing of.
     #[cfg(any(
@@ -1283,6 +1289,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             settled: None,
             shown: 0,
             chain_at: 0,
+            end: judge_end(carrier),
             #[cfg(any(
                 all(
                     feature = "codec-frame",
@@ -1471,12 +1478,16 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         I: IntoIterator,
         I::Item: crate::ext_view::ExtEntryView,
     {
-        then_judge(self.verdict(), || match chain {
-            Some(chain) if self.body_screened => {
-                judge_entries(self.rules, ExtCarrier::Declaration(kind), Some(chain))
-            }
-            Some(_) => judge_end(ExtCarrier::Declaration(kind)),
-            None => ExtAdmission::Admissible,
+        // Every declaration's space is named, so a chain whose every entry the rule reads past
+        // ends admissible whatever the kind, and the kind is not looked up again to say so.
+        then_judge(self.verdict(), || {
+            let carrier = ExtCarrier::Declaration(kind);
+            chain
+                .filter(|_| self.body_screened)
+                .into_iter()
+                .flatten()
+                .find_map(|entry| judge_one(self.rules, carrier, &entry))
+                .unwrap_or(ExtAdmission::Admissible)
         })
     }
 
@@ -1561,12 +1572,12 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
 
     /// The verdict on the chain the read shows now.
     fn chain_verdict(&self) -> ExtAdmission {
-        let Some(current) = self.current else {
+        if self.current.is_none() {
             return ExtAdmission::Admissible;
-        };
+        }
         match self.answer {
             Some(answer) => answer,
-            None if self.shown > self.chain_at => judge_end(current),
+            None if self.shown > self.chain_at => self.end,
             None => ExtAdmission::Admissible,
         }
     }
@@ -1727,16 +1738,29 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         }
     }
 
-    /// Judge the entry headed `header` of the current chain, as the read decoded it: by the
-    /// marker's own header (`marker`) where it is a Put's first shared-memory marker, else through
-    /// the rule's screen. Inlined into each read's body, so the entry's type is the read's.
-    #[inline(always)]
-    fn judge_shown<E: crate::ext_view::ExtEntryView>(
+    /// The entry headed `header` the read showed, as the rule reads it (`judged`), of a chain
+    /// judged against `carrier`: the chain it begins or goes on with, and the rule's judgement of
+    /// it. The marker's own header where the entry is a Put's first shared-memory marker
+    /// (`Self::put_marker`), `None` for every other. Out of line, so the entries of every type a
+    /// read shows (`Self::show`, `Self::show_query`) are judged by one body.
+    #[inline(never)]
+    fn note(
         &mut self,
+        carrier: Option<ExtCarrier>,
         header: u8,
-        marker: Option<u8>,
-        entry: &E,
-    ) {
+        judged: JudgedEntry<'_>,
+    ) -> Option<u8> {
+        self.enter(carrier);
+        let marker = self.put_marker(header);
+        self.judge_shown(header, marker, judged);
+        marker
+    }
+
+    /// Judge the entry headed `header` of the current chain, as the read decoded it (`judged`):
+    /// by the marker's own header (`marker`) where it is a Put's first shared-memory marker, else
+    /// through the rule's screen.
+    #[inline(always)]
+    fn judge_shown(&mut self, header: u8, marker: Option<u8>, judged: JudgedEntry<'_>) {
         let Some(carrier) = self.current else {
             return;
         };
@@ -1746,7 +1770,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         self.answer = if let Some(named) = marker {
             judge_one_header(self.rules, carrier, named)
         } else if may_refuse(self.rules, header) {
-            self.judge(carrier, header, JudgedEntry::of(entry))
+            self.judge(carrier, header, judged)
         } else {
             None
         };
@@ -1777,9 +1801,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             self.body_screened |= may_refuse(self.rules, header);
             return;
         }
-        self.enter(carrier);
-        let marker = self.put_marker(header);
-        self.judge_shown(header, marker, entry);
+        let marker = self.note(carrier, header, JudgedEntry::of(entry));
         // A Declare's own chain closes at the entry whose `Z` bit is clear; the chains of the
         // other messages are told apart by their sites.
         #[cfg(all(
@@ -1896,6 +1918,8 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
                 kept.keep_own_entry(entry);
             }
         }
+        // A build that keeps no Push's and no Response's entries has no use for the marker.
+        let _ = marker;
         // A count of the entries one frame holds, each at least a byte of it: it cannot reach the
         // bound, which it would stay at rather than wrap.
         self.shown = self.shown.saturating_add(1);
@@ -1918,8 +1942,11 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         carrier: Option<ExtCarrier>,
         entry: &wz_codecs::query_ext_entry::QueryExtEntryView<'a>,
     ) {
-        self.enter(carrier);
-        self.judge_shown(crate::ext_view::ExtEntryView::header(entry), None, entry);
+        self.note(
+            carrier,
+            crate::ext_view::ExtEntryView::header(entry),
+            JudgedEntry::of(entry),
+        );
         #[cfg(all(
             feature = "codec-frame",
             feature = "codec-request",
@@ -3145,8 +3172,8 @@ mod tests {
     /// An Oam's chain is judged by the same hook against the Oam's space: what its read hands the
     /// walk, the id read and the chain's verdict the rule's over the chain's own walk, the first
     /// offender reported over a later entry. Turned red if the hook stops asking the rule
-    /// (`self.judge(carrier, header, entry)` in `ChainAdmission::show`): the third and fourth
-    /// chains would read as admissible.
+    /// (`self.judge(carrier, header, judged)` in `ChainAdmission::judge_shown`): the third and
+    /// fourth chains would read as admissible.
     #[cfg(all(
         feature = "codec-frame",
         feature = "rx-control",
@@ -3187,6 +3214,95 @@ mod tests {
                 hook.verdict(),
                 judge_entries(ChainRules::BUILD, carrier, walked),
                 "{wire:02x?}: as the rule judges the chain's own walk"
+            );
+        }
+    }
+
+    /// The hook's verdict on a chain whose every entry the rule read past is the one the message's
+    /// own space gives, fixed when the hook is made: admissible for a message this build names,
+    /// unjudged for one it cannot, and a message with no chain admissible either way. A body's
+    /// chain of a named message ends admissible, and the entries of either chain are judged by
+    /// the one body every read shows its entries to (`ChainAdmission::note`). Turned red by an
+    /// `end` taken from anything but `judge_end` of the hook's own carrier in
+    /// `ChainAdmission::new`, or by a `note` that stops asking the rule.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "rx-control",
+        any(feature = "alloc", feature = "session-unicast", wz_group_frames)
+    ))]
+    #[test]
+    fn the_hook_ends_a_chain_read_past_as_its_messages_space_does() {
+        let push = ExtCarrier::Network(NetworkEnvelope::Push);
+        let put = ExtCarrier::Zenoh(ZenohBody::Put);
+        // 0x0F is id 0xF, a unit no rule refuses; 0x1F the same with M.
+        let (past, mandatory) = (unit(0x0F), unit(0x1F));
+        for (carrier, ended) in [
+            (push, ExtAdmission::Admissible),
+            (ExtCarrier::Transport(0x1F), ExtAdmission::Unjudged),
+        ] {
+            let mut hook = ChainAdmission::new(ChainRules::BUILD, carrier);
+            assert_eq!(
+                hook.verdict(),
+                ExtAdmission::Admissible,
+                "{carrier:?}: no chain"
+            );
+            assert_eq!(
+                hook.note(Some(carrier), past.header, JudgedEntry::of(&past)),
+                None
+            );
+            hook.shown += 1;
+            assert_eq!(hook.verdict(), ended, "{carrier:?}: an entry read past");
+        }
+        let mut hook = ChainAdmission::new(ChainRules::BUILD, push);
+        hook.note(Some(push), past.header, JudgedEntry::of(&past));
+        hook.shown += 1;
+        hook.note(Some(put), past.header, JudgedEntry::of(&past));
+        hook.shown += 1;
+        assert_eq!(
+            hook.verdict(),
+            ExtAdmission::Admissible,
+            "a body's chain read past"
+        );
+        hook.note(Some(put), mandatory.header, JudgedEntry::of(&mandatory));
+        hook.shown += 1;
+        assert_eq!(
+            hook.verdict(),
+            ExtAdmission::UnknownMandatory { eid: 0x1F },
+            "the body's chain judged against the Put's space"
+        );
+    }
+
+    /// Every chain the hook judges against a carrier other than its message's is a zenoh body's
+    /// or a declaration's, and each of their spaces is named, so such a chain whose every entry
+    /// is read past ends admissible: what `ChainAdmission::new` fixing the end verdict from the
+    /// message alone, and `ChainAdmission::declaration_verdict` answering admissible for any
+    /// kind, rely on. Turned red by a body or a declaration `space` cannot name.
+    #[test]
+    fn every_chain_inside_a_message_ends_admissible() {
+        use DeclarationKind as K;
+        use ZenohBody as Z;
+        for body in [Z::Put, Z::Del, Z::Query, Z::Reply, Z::Err] {
+            assert_eq!(
+                judge_end(ExtCarrier::Zenoh(body)),
+                ExtAdmission::Admissible,
+                "{body:?}"
+            );
+        }
+        for kind in [
+            K::KeyExpr,
+            K::UndeclKeyExpr,
+            K::Subscriber,
+            K::UndeclSubscriber,
+            K::Queryable,
+            K::UndeclQueryable,
+            K::Token,
+            K::UndeclToken,
+            K::Final,
+        ] {
+            assert_eq!(
+                judge_end(ExtCarrier::Declaration(kind)),
+                ExtAdmission::Admissible,
+                "{kind:?}"
             );
         }
     }
