@@ -7317,6 +7317,14 @@ def cmd_check_presets() -> int:
             print(f"  wz-config presets: {defconfig_path(original).name} reproduces {original}: "
                   f"{len(original_values(decl, original))} capabilities, "
                   f"{', '.join(o['id'] for o in original_choices(decl, original))}")
+    defaults = default_build_findings(decl)
+    for finding in defaults:
+        print(f"  wz-config presets FAIL: {finding}", file=sys.stderr)
+    bad += len(defaults)
+    if not defaults:
+        print(f"  wz-config presets: the cargo default of the {' and '.join(UPSTREAM_DEFAULT_ABIS)} "
+              f"ABIs builds what its original's defconfig builds, and the Kconfig's defaults alone "
+              f"are {kconfig_original()}'s")
     return 1 if bad else 0
 
 
@@ -7346,6 +7354,55 @@ def original_differences(decl: dict, original: str, kconf) -> list[str]:
         if value != own:
             out.append(f"policy {pol['id']} resolves {value}, and {original}'s own build has "
                        f"upstream's behaviour, {own}")
+    return out
+
+
+def default_build_findings(decl: dict, tables: dict[str, dict] | None = None) -> list[str]:
+    """Where the two routes to a build that names nothing disagree, for each ABI of
+    `UPSTREAM_DEFAULT_ABIS`: the crate's cargo default (`tables`, each ABI crate's `[features]`, read
+    from its manifest when not given) against its original's defconfig resolved on the Kconfig tree,
+    and, for the Kconfig's ABI, that defconfig against the tree's defaults alone. Each is compared as
+    the conformance statement of its build says it: the features both turn on in the crate, and every
+    policy the build runs. A limit differs only where the pico ABI's defconfig holds a pico preset
+    (`LIMIT_PRESET_SWITCH`): the limits are the build environment's, so a cargo build that states
+    none holds the declared values. Needs the pinned kconfiglib."""
+    out: list[str] = []
+    presets = limit_presets(decl["limits"])
+    for abi in UPSTREAM_DEFAULT_ABIS:
+        original = ORIGINAL_OF_ABI[abi]
+        table = (tables or {}).get(abi) or manifest_features(MANIFESTS[abi])
+        kconf = resolve([], original=original)
+        args, env_lines = resolved_build(decl, abi, kconf)
+        named = args[args.index("--features") + 1].split(",") if "--features" in args else []
+        via_kconfig = enabled_features(table, named)
+        via_cargo = enabled_features(table, list(table.get("default", [])))
+        where = f"the {abi} ABI's cargo default and {defconfig_path(original).name}"
+        for feature in sorted(via_cargo - via_kconfig):
+            out.append(f"{where}: the cargo default turns `{feature}` on and the defconfig does not")
+        for feature in sorted(via_kconfig - via_cargo):
+            out.append(f"{where}: the defconfig turns `{feature}` on and the cargo default does not")
+        env = dict(line.split("=", 1) for line in env_lines)
+        cargo = env_statement(decl, abi, sorted(via_cargo), {}, {"kind": "cargo-default"})
+        kconfig = env_statement(decl, abi, sorted(via_kconfig), env, {"kind": "defconfig"})
+        for mine, theirs in zip(cargo["policies"], kconfig["policies"]):
+            if mine["value"] != theirs["value"]:
+                out.append(f"{where}: policy {mine['id']} runs {mine['value']} in the cargo default "
+                           f"and {theirs['value']} from the defconfig")
+        held = presets if abi == KCONFIG_ABI and original == LIMIT_PRESET_ORIGINAL else {}
+        for mine, theirs in zip(cargo["limits"], kconfig["limits"]):
+            lid = mine["id"]
+            want = held.get(lid, mine["value"])
+            if theirs["value"] != want:
+                out.append(f"{where}: limit {lid} is {theirs['value']} from the defconfig, and "
+                           f"{'its pico preset is' if lid in held else 'the cargo default holds'} "
+                           f"{want}")
+    plain = resolved_build(decl, KCONFIG_ABI, resolve([]))
+    own = resolved_build(decl, KCONFIG_ABI, resolve([], original=kconfig_original()))
+    if plain != own:
+        out.append(f"the Kconfig tree's defaults alone build {' '.join(plain[0])} with "
+                   f"{' '.join(plain[1]) or 'nothing stated'}, and {defconfig_path(kconfig_original()).name} "
+                   f"builds {' '.join(own[0])} with {' '.join(own[1]) or 'nothing stated'}: every default "
+                   f"of the Kconfig is {kconfig_original()}'s own")
     return out
 
 
@@ -10916,6 +10973,21 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    and {f"{declared[lid]['kconfig']}={value}"
                         for lid, value in limit_presets(decl["limits"]).items()
                         if value != declared[lid]["default"]} <= set(shipped_env))
+            expect("each ABI's cargo default builds what its original's defconfig builds, and the "
+                   "Kconfig's defaults alone are zenoh-pico's",
+                   default_build_findings(decl) == [])
+            pico_table = manifest_features(MANIFESTS["pico"])
+            c_table = manifest_features(MANIFESTS["c"])
+            wider = {**pico_table, "default": [*pico_table["default"], "advanced"]}
+            expect("a cargo default with an extension the defconfig leaves off is named",
+                   any("`advanced` on and the defconfig does not" in f
+                       for f in default_build_findings(decl, {"pico": wider})))
+            narrower = {**c_table, "default": [f for f in c_table["default"] if f != "local-subscriber"]}
+            lost = default_build_findings(decl, {"c": narrower})
+            expect("a cargo default without what the defconfig turns on is named, with the policy it "
+                   "then runs otherwise",
+                   any("`local-subscriber` on and the cargo default does not" in f for f in lost)
+                   and any("policy local-subscriber" in f for f in lost))
             doors_args, _ = build_of(decl, "pico", [], ["device-requires"])
 
             def features_of(args: list[str]) -> set[str]:
