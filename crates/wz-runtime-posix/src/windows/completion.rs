@@ -232,7 +232,7 @@ static MOVES: AtomicU8 = AtomicU8::new(UNASKED);
 /// Whether this host moves a socket between ports, asked of a datagram socket of its own once a
 /// process.
 #[cfg(feature = "owner-ports")]
-pub fn moves_sockets() -> bool {
+pub(crate) fn moves_sockets() -> bool {
     match MOVES.load(Ordering::Relaxed) {
         ALLOWED => true,
         REFUSED => false,
