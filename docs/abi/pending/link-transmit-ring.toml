@@ -9,6 +9,6 @@ link the session may hold, its basis `LINK_TX_SLOTS` in a build that accepts lin
 `TX_POOL_SLOTS`, the slots of the pool), and lists no row of link places or link reserve slots.
 No signature, type or layout changes.
 '''
-change = "break"
+change = "meaning"
 reason = "each link encodes into a transmit ring of its own, so the shared pool's TX_POOL_SLOTS limit is gone and the memory rows count a ring per link"
 approved_by = "owner 2026-12-07"
