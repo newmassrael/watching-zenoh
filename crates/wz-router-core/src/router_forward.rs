@@ -394,8 +394,9 @@ use wz_session_core::wire_id::peer_key;
 #[cfg(test)]
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 use wz_session_core::wireexpr_resolve::{
-    resolve_parts_in, resolve_plain_parts, resolve_wireexpr, wireexpr_is_empty,
-    wireexpr_names_a_declaration, KeyexprBuf, KeyexprPastBound, MappingSpaces, ViewedParts,
+    resolve_parts_in, resolve_plain_parts, resolve_wireexpr, resolve_wireexpr_in,
+    wireexpr_is_empty, wireexpr_names_a_declaration, KeyexprBuf, KeyexprPastBound, MappingSpaces,
+    ViewedParts,
 };
 
 /// One observation of what a router tells its faces about declarations, target `wz::routing`: a
@@ -430,6 +431,7 @@ use crate::future_interest::{FutureQablStore, FutureSubStore, InterestOrigin};
 use crate::hash::RemoteKeyHasher;
 use crate::interceptor::keyexpr::{
     declare_queryable_wireexpr, declare_subscriber_wireexpr, resolve_governed_keyexpr,
+    resolve_governed_keyexpr_in,
 };
 #[cfg(feature = "routing-interceptor-hotreload")]
 use crate::interceptor::InterceptorKeyexprCache;
@@ -496,6 +498,10 @@ mod declaration_ids;
 mod egress;
 #[cfg(test)]
 mod egress_tests;
+#[cfg(feature = "shared-key-ids")]
+mod face_key_form;
+#[cfg(all(test, feature = "shared-key-ids"))]
+mod face_key_form_tests;
 mod face_runtime;
 // Each face's rate limits, which the shared chains cannot hold.
 #[cfg(feature = "access-downsampling")]
@@ -2196,6 +2202,18 @@ impl<F: FaceIo, L: RouterEngine> RouterFaceState<F, L> {
             peer_zid: self.peer_zid,
         }
     }
+
+    /// The spaces a key the face's peer sends is read in: the peer's declarations on the link,
+    /// then the dictionary of key ids every node shares when the link holds one, for an id the
+    /// peer did not declare. The router declares no key expression to a face, so an `M=0` id
+    /// can name only the dictionary's.
+    fn key_spaces(&self) -> MappingSpaces<'_, wz_session_core::bounded::Heap> {
+        #[cfg(feature = "shared-key-ids")]
+        if let Some(ids) = self.runtime.key_form.ids() {
+            return MappingSpaces::peer_only(&self.keyexpr_table).with_shared(ids);
+        }
+        MappingSpaces::peer_only(&self.keyexpr_table)
+    }
 }
 
 /// One EGRESS-only multicast group face — the wz analog of a zenoh
@@ -2351,31 +2369,22 @@ impl<'a, F: FaceIo, L: RouterEngine> RoutedKey<'a, F, L> {
     }
 }
 
-/// The key a Push names by `key`, its parts, against `aliases`, the alias table of the face it
-/// came from, lent where one string already is it: the message's own suffix for a literal, the
-/// face's alias for an alias with no suffix. Only an alias with a suffix is composed, in
-/// `composed`, which on the growable backing is the one allocation of a resolution; one past what
-/// the fixed backing composes is composed as the growable one does.
+/// The key a Push names by `key`, its parts, in `spaces`, the spaces of the face it came from
+/// ([`RouterFaceState::key_spaces`]), lent where one string already is it: the message's own
+/// suffix for a literal, the face's alias or the dictionary's entry for an id with no suffix.
+/// Only an id with a suffix is composed, in `composed`, which on the growable backing is the one
+/// allocation of a resolution; one past what the fixed backing composes is composed as the
+/// growable one does.
 fn lent_keyexpr<'k>(
     key: ViewedParts<'k>,
-    aliases: &'k hashbrown::HashMap<u64, String>,
+    spaces: MappingSpaces<'k, wz_session_core::bounded::Heap>,
     composed: &'k mut KeyexprBuf,
 ) -> Option<Cow<'k, str>> {
-    match resolve_plain_parts(
-        key.senders,
-        key.id,
-        key.suffix,
-        MappingSpaces::peer_only(aliases),
-        composed,
-    ) {
+    match resolve_plain_parts(key.senders, key.id, key.suffix, spaces, composed) {
         Ok(text) => text.map(Cow::Borrowed),
-        Err(KeyexprPastBound) => resolve_parts_in(
-            key.senders,
-            key.id,
-            key.suffix,
-            MappingSpaces::peer_only(aliases),
-        )
-        .map(Cow::Owned),
+        Err(KeyexprPastBound) => {
+            resolve_parts_in(key.senders, key.id, key.suffix, spaces).map(Cow::Owned)
+        }
     }
 }
 
@@ -3500,6 +3509,11 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     alias_legs_served: Counter,
     #[cfg(test)]
     alias_legs_kept: Counter,
+    /// The heads of a fan-out's key named by the dictionary made (`shared-key-ids`): one for each
+    /// fan-out that sent a face under `shared` the shared bytes, however many such faces of one
+    /// dictionary it sent them to. Counted in test builds only, as the legs above are.
+    #[cfg(all(test, feature = "shared-key-ids"))]
+    named_heads: Counter,
     /// Count of the client carriers made by copying the Put routed: one for each fan-out of a Put
     /// that had to be re-keyed or have its source reset, none for a literal that names no source,
     /// which is lent as it came ([`client_carrier`]).
@@ -5820,6 +5834,8 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             alias_legs_served: Counter::new(),
             #[cfg(test)]
             alias_legs_kept: Counter::new(),
+            #[cfg(all(test, feature = "shared-key-ids"))]
+            named_heads: Counter::new(),
             frame_table_reads: Counter::new(),
             recomputes: Counter::new(),
             trees_delay: Self::DEFAULT_TREES_DELAY,
@@ -6383,6 +6399,12 @@ impl<
         (self.alias_legs_served.get(), self.alias_legs_kept.get())
     }
 
+    /// The heads of a fan-out's key named by the dictionary made so far (see the field).
+    #[cfg(all(test, feature = "shared-key-ids"))]
+    fn named_heads(&self) -> usize {
+        self.named_heads.get()
+    }
+
     /// The reads of the tables the faces' frames took for their reading messages (see the field).
     pub fn frame_table_reads(&self) -> usize {
         self.frame_table_reads.get()
@@ -6771,7 +6793,7 @@ impl<
         // takes the direct path, which is also the whole path with the feature
         // off.
         #[cfg(feature = "routing-interceptor-hotreload")]
-        if let Some(keyexpr) = resolve_governed_keyexpr(&facts, &face.keyexpr_table) {
+        if let Some(keyexpr) = resolve_governed_keyexpr_in(&facts, face.key_spaces()) {
             let mut cache = L::guard(&self.ingress_keyexpr_cache);
             let recomputes = &self.interceptor_cache_recomputes;
             let mut compute = || {
@@ -7682,6 +7704,10 @@ impl<
             self.record_route(&mut msg);
             msg
         };
+        // The key named as this face is sent keys, after the egress rules judged its text and
+        // before it is held, so that what is held for the face is what it is sent.
+        let mut msg = msg;
+        face.runtime.name_keys(&mut msg);
         let was_push = matches!(msg, NetworkMessage::Push(_));
         // A message that may not be dropped does not wait for room inside the loop that serves
         // every other face: it leaves now, or it is held for this destination and the face that
@@ -7999,16 +8025,16 @@ impl<
     /// R2876 (step 3e) — resolve a declaration on `inbound` against the hat
     /// that owns it, without touching any table: a mesh hat's to the source it
     /// names ([`resolve_sourced`](Self::resolve_sourced)), a broker hat's to
-    /// the client face that made it. `keyexpr_of` reads the keyexpr from the
-    /// face's alias table (a declare carries it in its wire expr, an undeclare
-    /// in its ext). `None` for a region this router builds no hat for, an
+    /// the client face that made it. `keyexpr_of` reads the keyexpr in the
+    /// face's key spaces ([`RouterFaceState::key_spaces`]; a declare carries it
+    /// in its wire expr, an undeclare in its ext). `None` for a region this router builds no hat for, an
     /// unresolvable alias, or a source-only or gone face.
     fn resolve_declared(
         &self,
         inbound: FaceId,
         region: Region,
         declare: &DeclareOwned,
-        keyexpr_of: impl FnOnce(&hashbrown::HashMap<u64, String>) -> Option<String>,
+        keyexpr_of: impl FnOnce(MappingSpaces<'_, wz_session_core::bounded::Heap>) -> Option<String>,
     ) -> Option<Declared> {
         match self.tables.hats.get(&region)? {
             Hat::Mesh(_) => self
@@ -8036,7 +8062,7 @@ impl<
                     InboundFace::Held(s) => s,
                     InboundFace::SourceOnly | InboundFace::Gone => return None,
                 };
-                keyexpr_of(&s.keyexpr_table).map(Declared::Face)
+                keyexpr_of(s.key_spaces()).map(Declared::Face)
             }
         }
     }
@@ -8119,8 +8145,9 @@ impl<
     /// and wz, which stores no propagated value, derives it from the state
     /// before the change.
     ///
-    /// `keyexpr_of` reads the keyexpr from the face's alias table (a declare
-    /// carries it in its wire expr, an undeclare in its ext). `None` on a
+    /// `keyexpr_of` reads the keyexpr in the face's key spaces
+    /// ([`RouterFaceState::key_spaces`]; a declare carries it in its wire expr,
+    /// an undeclare in its ext). `None` on a
     /// client tier (no net), an unresolvable alias, a source-only or gone face,
     /// or an unresolvable source.
     fn resolve_sourced(
@@ -8128,7 +8155,7 @@ impl<
         inbound: FaceId,
         tier: Region,
         declare: &DeclareOwned,
-        keyexpr_of: impl FnOnce(&hashbrown::HashMap<u64, String>) -> Option<String>,
+        keyexpr_of: impl FnOnce(MappingSpaces<'_, wz_session_core::bounded::Heap>) -> Option<String>,
     ) -> Option<Sourced> {
         let net = self.plane(tier)?; // Client tier: no net -> slice 1d.
                                      // Resolve the keyexpr against the inbound face's alias table + read its
@@ -8148,7 +8175,7 @@ impl<
                 InboundFace::Held(s) => s,
                 InboundFace::SourceOnly | InboundFace::Gone => return None,
             };
-            let keyexpr = keyexpr_of(&s.keyexpr_table)?;
+            let keyexpr = keyexpr_of(s.key_spaces())?;
             (s.peer_zid, s.link, keyexpr)
         };
         // R2893 — the source is resolved without the graph, and the relay psid
@@ -8297,7 +8324,7 @@ impl<
             _ => return,
         };
         let Some(declared) = self.resolve_declared(inbound, region, declare, |t| {
-            resolve_wireexpr(&wireexpr.body, t)
+            resolve_wireexpr_in(&wireexpr.body, t)
         }) else {
             return;
         };
@@ -8469,7 +8496,7 @@ impl<
             _ => return,
         };
         let Some(declared) = self.resolve_declared(inbound, region, declare, |t| {
-            resolve_wireexpr(&wireexpr.body, t)
+            resolve_wireexpr_in(&wireexpr.body, t)
         }) else {
             return;
         };
@@ -8633,7 +8660,7 @@ impl<
             _ => return,
         };
         let Some(declared) = self.resolve_declared(inbound, region, declare, |t| {
-            resolve_wireexpr(&wireexpr.body, t)
+            resolve_wireexpr_in(&wireexpr.body, t)
         }) else {
             return;
         };
@@ -8695,7 +8722,7 @@ impl<
             _ => return,
         };
         let Some(declared) = self.resolve_declared(inbound, region, declare, |t| {
-            resolve_wireexpr(&wireexpr.body, t)
+            resolve_wireexpr_in(&wireexpr.body, t)
         }) else {
             return;
         };
@@ -8920,7 +8947,7 @@ impl<
                 match body
                     .keyexpr
                     .as_option()
-                    .and_then(|w| resolve_wireexpr(&w.body, &s.keyexpr_table))
+                    .and_then(|w| resolve_wireexpr_in(&w.body, s.key_spaces()))
                 {
                     Some(ke) => Some(ke),
                     None => {
@@ -10149,7 +10176,7 @@ impl<
         // ask, so the special case is the enum's rather than this function's.
         match classify_inbound(faces, inbound) {
             InboundFace::Held(s) => {
-                let text = lent_keyexpr(key, &s.keyexpr_table, composed)?;
+                let text = lent_keyexpr(key, s.key_spaces(), composed)?;
                 // A key that resolved from an id with no suffix is the face's alias for that id,
                 // whose legs the face keeps.
                 let alias = (key.id != 0 && key.suffix.is_none())
@@ -13834,7 +13861,7 @@ impl<
             // difference an integrator can observe -- the queryable HANDLER runs,
             // as it does on a zenoh router.
             match classify_inbound(faces, inbound) {
-                InboundFace::Held(s) => resolve_wireexpr(&request.keyexpr.body, &s.keyexpr_table)
+                InboundFace::Held(s) => resolve_wireexpr_in(&request.keyexpr.body, s.key_spaces())
                     .map(|keyexpr| (s.peer_zid, s.link, keyexpr)),
                 // No routing identity and no alias table: literal-only, exactly as
                 // `resolve_inbound_keyexpr` treats the same face for a Push.
@@ -13909,6 +13936,20 @@ impl<
         // entry Rc-shares it, so the closing final aggregates LAST-OUT across all
         // the legs below (mesh tiers + clients): zenoh's one `Arc<Query>` cloned
         // per branch of `compute_final_route`.
+        // A querier whose face names keys by the dictionary, asking by one of its ids, is answered
+        // under the same id on that key (`shared-key-ids`): the fan keeps how it asked.
+        #[cfg(feature = "shared-key-ids")]
+        let fan = QueryFan::asked(
+            inbound,
+            request.rid,
+            wz_session_core::declare_ext_qos::read_request_qos(request),
+            self.tables.faces.get(&inbound).and_then(|s| {
+                s.runtime
+                    .key_form
+                    .asked_key(&request.keyexpr.body, &keyexpr)
+            }),
+        );
+        #[cfg(not(feature = "shared-key-ids"))]
         let fan = QueryFan::new(
             inbound,
             request.rid,
@@ -14595,7 +14636,7 @@ impl<
                 InboundFace::Held(s) => s,
                 InboundFace::SourceOnly | InboundFace::Gone => return,
             };
-            match resolve_wireexpr(&response.keyexpr.body, &s.keyexpr_table) {
+            match resolve_wireexpr_in(&response.keyexpr.body, s.key_spaces()) {
                 Some(k) => Some(k),
                 None => return,
             }
@@ -14615,6 +14656,14 @@ impl<
         ) else {
             return;
         };
+        #[cfg(feature = "shared-key-ids")]
+        let carrier = self.mirror_reply(
+            to,
+            inbound,
+            response.request_id,
+            keyexpr.as_deref(),
+            carrier,
+        );
         // transport-shm -- a reply to a get of the node's own session whose value went through
         // shared memory is read here, from the chunk the pass above holds, as a publication for
         // the node's own subscribers is read: the pass took the reference the sender made for
@@ -14638,6 +14687,54 @@ impl<
         self.send_to_face(to.face, reliable, || {
             NetworkMessage::Response(Box::new(carrier.clone()))
         });
+    }
+
+    /// `carrier`, a reply relayed to the querier `to` on the key `reply`, with that key named as
+    /// the querier's Request named it when the Request came by an id of the dictionary on a face
+    /// that names keys by it (`shared-key-ids`): the same id and rest, the `M` bit turned, read
+    /// from the fan of the branch `qid` on `answerer`. Any other reply keeps the literal, as a
+    /// session's does; a querier whose face names no key by the dictionary takes no look at the
+    /// fan.
+    #[cfg(feature = "shared-key-ids")]
+    fn mirror_reply(
+        &self,
+        to: crate::linkstate_pending::QueryReturn,
+        answerer: FaceId,
+        qid: wz_session_core::wire_id::RequestId,
+        reply: Option<&str>,
+        mut carrier: ResponseOwned,
+    ) -> ResponseOwned {
+        let Some(reply) = reply else {
+            return carrier;
+        };
+        let names_by_ids = self
+            .tables
+            .faces
+            .get(&to.face)
+            .is_some_and(|s| s.runtime.key_form.names_by_ids());
+        if !names_by_ids {
+            return carrier;
+        }
+        let mirrored = L::with(&self.pending, |pending| {
+            pending
+                .asked(answerer, qid)
+                .map(|asked| asked.reply_key(reply))
+        });
+        if let Some(wz_session_core::shared_key_ids::ReplyKey::Mirrored {
+            id,
+            suffix,
+            sender_mapping,
+        }) = mirrored
+        {
+            // A rest the field cannot hold leaves the literal, which every querier reads.
+            let _ = wz_session_core::response_build::set_response_keyexpr_aliased(
+                &mut carrier,
+                id,
+                suffix,
+                sender_mapping,
+            );
+        }
+        carrier
     }
 
     /// A `ResponseFinal` (a queryable's end-of-replies marker) arrived on
@@ -16899,7 +16996,7 @@ impl<F: FaceIo, L: RouterEngine> InterceptorContext for RouterFaceContext<'_, F,
     fn full_keyexpr(&self, facts: &JudgedFacts<'_>) -> Option<String> {
         // Delegates to the shared SSOT, alias-resolved against THIS face's
         // table — one governed-kind match for every interceptor context.
-        resolve_governed_keyexpr(facts, &self.face.keyexpr_table)
+        resolve_governed_keyexpr_in(facts, self.face.key_spaces())
             .or_else(|| self.known.map(str::to_owned))
     }
 
@@ -22114,8 +22211,12 @@ mod tests {
         let unknown = build_push_aliased(6, None, b"x").expect("aliased push");
 
         let mut composed = KeyexprBuf::new();
-        let key = lent_keyexpr(RoutedPush::Held(&literal).key(), &aliases, &mut composed)
-            .expect("a literal resolves");
+        let key = lent_keyexpr(
+            RoutedPush::Held(&literal).key(),
+            MappingSpaces::peer_only(&aliases),
+            &mut composed,
+        )
+        .expect("a literal resolves");
         assert_eq!(&*key, "demo/x");
         let (_, suffix) = id_and_suffix(&literal.keyexpr.body);
         assert_eq!(
@@ -22125,8 +22226,12 @@ mod tests {
         );
 
         let mut composed = KeyexprBuf::new();
-        let key = lent_keyexpr(RoutedPush::Held(&alias).key(), &aliases, &mut composed)
-            .expect("a declared alias resolves");
+        let key = lent_keyexpr(
+            RoutedPush::Held(&alias).key(),
+            MappingSpaces::peer_only(&aliases),
+            &mut composed,
+        )
+        .expect("a declared alias resolves");
         assert_eq!(&*key, "demo/a");
         assert_eq!(
             key.as_ptr(),
@@ -22135,8 +22240,12 @@ mod tests {
         );
 
         let mut composed = KeyexprBuf::new();
-        let key = lent_keyexpr(RoutedPush::Held(&suffixed).key(), &aliases, &mut composed)
-            .expect("an alias and its suffix");
+        let key = lent_keyexpr(
+            RoutedPush::Held(&suffixed).key(),
+            MappingSpaces::peer_only(&aliases),
+            &mut composed,
+        )
+        .expect("an alias and its suffix");
         assert_eq!(&*key, "demo/a/b");
         let at = key.as_ptr();
         drop(key);
@@ -22147,7 +22256,12 @@ mod tests {
         );
 
         let mut composed = KeyexprBuf::new();
-        assert!(lent_keyexpr(RoutedPush::Held(&unknown).key(), &aliases, &mut composed).is_none());
+        assert!(lent_keyexpr(
+            RoutedPush::Held(&unknown).key(),
+            MappingSpaces::peer_only(&aliases),
+            &mut composed
+        )
+        .is_none());
     }
 
     /// The payload the fan-out tests publish.
