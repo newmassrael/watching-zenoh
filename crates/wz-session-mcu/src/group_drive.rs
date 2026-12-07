@@ -1227,12 +1227,11 @@ impl<C: ClockSource> PumpTx<C> {
         }
     }
 
-    /// End the group's keep-alive tick on `transport`: whether it ended. A pump that made no
-    /// transmit state sends nothing, and its ticks end.
-    fn end_keep_alive_tick<T: GroupTransport>(&self, transport: &mut T) -> bool {
-        match self {
-            Self::Own(own) => own.end_keep_alive_tick(transport),
-            Self::Unmade => true,
+    /// End the group's keep-alive tick on `transport`. A pump that made no transmit state sends
+    /// nothing.
+    fn end_keep_alive_tick<T: GroupTransport>(&self, transport: &mut T) {
+        if let Self::Own(own) = self {
+            own.end_keep_alive_tick(transport);
         }
     }
 
@@ -1375,7 +1374,8 @@ where
         link: &mut PumpLink<'_, T>,
         _stats: &R,
     ) -> bool {
-        self.tx.end_keep_alive_tick(&mut *link.0)
+        self.tx.end_keep_alive_tick(&mut *link.0);
+        true
     }
 
     // What the pull seam yields is sent at once while the transmit state has a reply slot for it;

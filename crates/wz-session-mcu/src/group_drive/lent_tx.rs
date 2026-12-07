@@ -236,9 +236,9 @@ impl<C: ClockSource> GroupTransmit<C> {
     }
 
     /// End the group's keep-alive tick on `transport` ([`GroupTxCore::end_keep_alive_tick`]): a
-    /// KeepAlive sent where nothing of the group left in the tick. Whether the tick ended.
-    pub fn end_keep_alive_tick<T: GroupTransport>(&self, transport: &mut T) -> bool {
-        self.lend(transport, |core| core.end_keep_alive_tick())
+    /// KeepAlive sent where nothing of the group left in the tick.
+    pub fn end_keep_alive_tick<T: GroupTransport>(&self, transport: &mut T) {
+        self.lend(transport, |core| core.end_keep_alive_tick());
     }
 
     /// Send `offer`, what a pull seam yields, on `transport` at once, as a reply is sent
@@ -441,15 +441,15 @@ mod tests {
                 .count()
         };
         assert!(transmit.beacon(&mut wire));
-        assert!(transmit.end_keep_alive_tick(&mut wire), "the tick ends");
+        transmit.end_keep_alive_tick(&mut wire);
         assert_eq!(
             keep_alives(&wire),
             0,
             "CONTROL: the beacon spoke in the tick"
         );
-        assert!(transmit.end_keep_alive_tick(&mut wire));
+        transmit.end_keep_alive_tick(&mut wire);
         assert_eq!(keep_alives(&wire), 1, "a quiet tick ends with a KeepAlive");
-        assert!(transmit.end_keep_alive_tick(&mut wire));
+        transmit.end_keep_alive_tick(&mut wire);
         assert_eq!(
             keep_alives(&wire),
             2,
@@ -462,9 +462,9 @@ mod tests {
             Some(wz_codecs::wire_const::T_MID_FRAME),
             "CONTROL: the frame left"
         );
-        assert!(transmit.end_keep_alive_tick(&mut wire));
+        transmit.end_keep_alive_tick(&mut wire);
         assert_eq!(keep_alives(&wire), 2, "the frame spoke in the tick");
-        assert!(transmit.end_keep_alive_tick(&mut wire));
+        transmit.end_keep_alive_tick(&mut wire);
         assert_eq!(keep_alives(&wire), 3);
     }
 }

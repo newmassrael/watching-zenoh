@@ -2935,10 +2935,7 @@ where
         _link: &mut L,
         _stats: &R,
     ) -> bool {
-        let mut ended = false;
-        self.0
-            .lend(&mut |stage| ended = stage.end_keep_alive_tick());
-        ended
+        self.0.lend(&mut |stage| stage.end_keep_alive_tick())
     }
 
     // The Close leaves as the JOIN does, through the stage's driver, which counts it.

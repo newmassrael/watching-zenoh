@@ -390,15 +390,13 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// left in the tick, as zenoh-pico's group does
     /// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @ `if (ztm->_common._transmitted == false) {`).
     /// One the socket has no room for is not owed again: the next tick finds the group as quiet.
-    /// `false`, the tick not ended, while another sender is inside the send place, whose send is
-    /// speech in the tick.
-    pub fn end_keep_alive_tick(&self) -> bool {
-        self.with_place(|place, wire| {
-            self.counts.transmitted.end_tick(|| {
-                let _ = place.send_unframed(wire, &[wz_session_core::wire_const::T_MID_KEEP_ALIVE]);
-            });
-        })
-        .is_some()
+    /// Sent as the group's Close is ([`Self::send_unframed`]), one body for both: the column is
+    /// read with no hold of the send place, as zenoh-pico's keep-alive task reads its flag, and a
+    /// sender found inside the place sends no KeepAlive beside its own speech.
+    pub fn end_keep_alive_tick(&self) {
+        let _ = self.counts.transmitted.end_tick(|| {
+            let _ = self.send_unframed(&[wz_session_core::wire_const::T_MID_KEEP_ALIVE]);
+        });
     }
 
     /// The group's JOIN, written into `beacon` from the numbers `place` states now: `None` where
