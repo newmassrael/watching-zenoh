@@ -472,10 +472,6 @@ impl<S: MulticastSocket, const RX: usize> GroupTransport for GroupSockets<S, RX>
             }
         }
     }
-
-    fn joined_group(&self) -> Option<SocketAddr> {
-        Some(self.group)
-    }
 }
 
 #[cfg(all(test, unix))]
@@ -568,7 +564,7 @@ mod tests {
     /// A transport laid from a link's plan holds the two sockets the plan laid and the group they
     /// were laid for: open, aimed at the group on the joined socket's port, sending from the link's
     /// sender, and let go of as a whole. Turned red by a transport that opens sockets of its own,
-    /// aims at another group or port, or names no group it joined.
+    /// or aims at another group or port.
     #[test]
     fn a_transport_laid_from_its_links_plan_holds_the_links_sockets() {
         let link = crate::multicast::lay_link::<PosixUdpSocket>(
@@ -581,7 +577,6 @@ mod tests {
         let mut transport = GroupSockets::<PosixUdpSocket, 64>::laid(link);
         assert!(transport.open());
         assert_eq!(transport.group(), group);
-        assert_eq!(transport.joined_group(), Some(group));
         assert_eq!(group, SocketAddr::new(IpAddr::from(GROUP), read.port()));
         assert_eq!(transport.sender_port(), Some(write.port()));
         transport.close();

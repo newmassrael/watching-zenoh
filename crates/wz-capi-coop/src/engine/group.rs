@@ -176,15 +176,6 @@ pub(super) struct GroupSlot<
     /// member's row is reported by too (`GroupEndpoints`). `None` before it is read, and for a
     /// group whose endpoint was refused.
     plan: core::cell::UnsafeCell<Option<GroupPlan>>,
-    /// The group and port the group's first join was made on, which a join again keeps
-    /// (`GroupTransport::joined_group`): what the session lists the group by among its locators.
-    /// `None` before the group is joined, and for a group no `udp/` locator names. Kept only
-    /// where a reader lists it (`Self::joined`).
-    #[cfg(any(
-        feature = "host-locators",
-        all(feature = "admin-space", feature = "listen")
-    ))]
-    joined: Cell<Option<SocketAddr>>,
 }
 
 impl<
@@ -212,11 +203,6 @@ impl<
             core::ptr::addr_of_mut!((*at).row).write(GroupRow::vacant());
             core::ptr::addr_of_mut!((*at).row_place).write(Cell::new(None));
             core::ptr::addr_of_mut!((*at).plan).write(core::cell::UnsafeCell::new(None));
-            #[cfg(any(
-                feature = "host-locators",
-                all(feature = "admin-space", feature = "listen")
-            ))]
-            core::ptr::addr_of_mut!((*at).joined).write(Cell::new(None));
             MemberPlace::init_in(
                 &mut *core::ptr::addr_of_mut!((*at).members)
                     .cast::<core::mem::MaybeUninit<MemberPlace>>(),
@@ -507,17 +493,6 @@ impl<
             // SAFETY: as in `Self::plan`: the table is borrowed unique.
             unsafe { *slot.plan.get() = Some(plan) };
         }
-    }
-
-    /// The group and port each of the session's groups was joined on, in the config's order,
-    /// leaving out a group not joined and one no `udp/` locator names: what the session lists
-    /// among its locators, as upstream lists each multicast transport's.
-    #[cfg(any(
-        feature = "host-locators",
-        all(feature = "admin-space", feature = "listen")
-    ))]
-    pub(super) fn joined(&self) -> impl Iterator<Item = SocketAddr> + '_ {
-        self.rows.iter().filter_map(|slot| slot.joined.get())
     }
 
     /// The handle on the row of the config's group `row`; `None` past the table.
@@ -1464,11 +1439,6 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
         // (`EngineHalf::group_pace`).
         let pace: PaceRef = unsafe { PlacedRef::of_place(at) };
         let transport = halves.transport;
-        #[cfg(any(
-            feature = "host-locators",
-            all(feature = "admin-space", feature = "listen")
-        ))]
-        let joined = transport.joined_group();
         let receive = halves.receive;
         #[cfg(any(
             feature = "host-locators",
@@ -1521,11 +1491,6 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
             )
         }
         .ok_or(OpenError::HeapRefused)?;
-        #[cfg(any(
-            feature = "host-locators",
-            all(feature = "admin-space", feature = "listen")
-        ))]
-        slot.slot().joined.set(joined);
         #[cfg(feature = "transport-stats")]
         let stats = tx.part(Stage::<L, C>::stats);
         // A read that hands each record out as it is read needs no room for it: no input gate.

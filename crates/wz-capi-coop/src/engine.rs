@@ -7336,17 +7336,6 @@ fn through_group<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
 /// place holds one; every other face is reached by a try of its own place.
 type LinkTx<'a, C, D> = direct::FaceTx<'a, C, D>;
 
-/// Whether an undeclaration waits for the calls of its row that run on other threads.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Retiring {
-    /// It returns once the row's last call has returned and its row was dropped (P11).
-    Waited,
-    /// It returns at once, and the call that ends last lets the row go, as zenoh's undeclare does
-    /// unless asked to wait for the callbacks (`zenoh/src/api/subscriber.rs` @
-    /// `wait_callbacks: false,`).
-    Detached,
-}
-
 /// The link of a face of a session over `L`, for an engine of callbacks `Abi`, as a read of the
 /// session reaches it: a view of the face's row, which lies apart from the session's state where
 /// the read steps the one link itself (`direct`). Every send of the session on a face lends the
@@ -21675,8 +21664,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "host-locators",
         all(feature = "admin-space", feature = "listen")
     ))]
-    // The groups the session joined list after its ports, as upstream's `get_locators` lists
-    // its multicast transports after its unicast listeners.
     fn listen_locators(&self) -> Vec<String> {
         let (listening, groups): (Vec<wz_runtime_coop::session_drive::Locator>, Vec<_>) =
             self.live().map_or_else(Default::default, |core| {
