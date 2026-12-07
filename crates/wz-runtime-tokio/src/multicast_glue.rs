@@ -5208,6 +5208,141 @@ mod tests {
         }
     }
 
+    /// A compressing group's put leaves as the batch the session core's other form of a group
+    /// writes and reads, the one that sends by a send place and reads a datagram its transport
+    /// keeps, as the cooperative engine runs one: the frame a plain group's link is handed
+    /// (CONTROL), wrapped as `compress_batch` wraps it, which is what a send place offers for it
+    /// (`SendPlace::offer_batch`); and what the group wrote, its JOIN and that batch, read by
+    /// `dispatch_multicast_inbound_kept` admits the member and hands the put. The CONTROL of the
+    /// read is that walk as a plain group's member, which is handed nothing. Turned red by a link
+    /// that wraps a frame otherwise, or a kept walk that reads a compressing group's datagram as
+    /// it lies.
+    #[cfg(all(
+        feature = "codec-push",
+        feature = "transport-compression",
+        feature = "reassembly"
+    ))]
+    #[tokio::test]
+    async fn a_compressing_groups_put_is_the_batch_the_kept_walk_reads() {
+        use wz_session_core::compression::{compress_batch, BATCH_HEADER_COMPRESSION};
+        use wz_session_core::driver_loop::IterationEvent;
+        use wz_session_core::judged::{DataArm, JudgedFacts, JudgedKey, JudgedKind};
+        use wz_session_core::multicast_dispatch::TableRef;
+        use wz_session_core::multicast_rx::{
+            dispatch_multicast_inbound_kept, GroupDatagram, GroupWalk,
+        };
+        use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
+
+        const KEY: &str = "demo/crossed/out";
+
+        /// Every datagram a group of `compression` writes for one put of `payload`, its JOIN
+        /// written before the put is pushed, so the JOIN states the put's own number.
+        async fn written(compression: bool, payload: &[u8]) -> Vec<Vec<u8>> {
+            let mut params = MulticastParams {
+                compression,
+                ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
+            };
+            params.join_interval_ms = 60_000;
+            let group = GatedGroup::start(false, params).await;
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while group.log.sent().is_empty() {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("the beacon's first JOIN is written");
+            group
+                .push(vec![multicast_put_literal(KEY, payload).expect("put")])
+                .await;
+            let (sent, dropped, written) = group.finish().await;
+            assert_eq!((sent, dropped), (1, 0), "an idle group takes the put");
+            written
+        }
+
+        /// The puts the kept walk is handed out of `written`, as a member of a group of
+        /// `compression`, and whether it admitted the member that wrote them.
+        fn read_by_the_kept_walk(
+            written: &[Vec<u8>],
+            compression: bool,
+        ) -> (bool, Vec<(String, usize)>) {
+            let member = MulticastParams {
+                compression,
+                ..params(&[0x01, 0x02, 0x03, 0x04])
+            };
+            let mut reader = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            assert!(reader.create().open());
+            assert!(!reader.notify_link_ready().release());
+            let mut reasm: ReassemblyDispatcher<4, 4096> =
+                ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+            let (mut admitted, mut puts) = (false, Vec::new());
+            for datagram in written {
+                let stopped = dispatch_multicast_inbound_kept(
+                    &mut TableRef::of(&mut reader),
+                    &mut reasm,
+                    &member,
+                    GroupDatagram {
+                        bytes: datagram.as_slice(),
+                        src: src(2),
+                        now_ms: 0,
+                    },
+                    GroupWalk {
+                        resume: None,
+                        may_stop: false,
+                    },
+                    &mut |event: IterationEvent<'_, '_>| {
+                        if let IterationEvent::InPlace(record) = event {
+                            let facts = JudgedFacts::of_record(&record);
+                            if let (
+                                JudgedKind::Push(DataArm::Put),
+                                Some(JudgedKey::Wire {
+                                    suffix: Some(key), ..
+                                }),
+                            ) = (facts.kind(), facts.key())
+                            {
+                                puts.push((key.to_owned(), facts.payload_len()));
+                            }
+                        }
+                    },
+                    &(),
+                );
+                assert!(
+                    stopped.is_none(),
+                    "a walk that may not stop reads to the end"
+                );
+                // Asked after each datagram: the Close the group wrote as it stopped is among them.
+                admitted |= reader.active_peers() == 1;
+            }
+            (admitted, puts)
+        }
+
+        let payload = b"from the link, ".repeat(32);
+        let plain = written(false, &payload).await;
+        let compressing = written(true, &payload).await;
+        let frame = plain
+            .iter()
+            .find(|datagram| datagram[0] & 0x1f == wire_const::T_MID_FRAME)
+            .expect("CONTROL: a plain group's link is handed the put's frame");
+        let batch = compress_batch(frame);
+        assert_ne!(
+            batch[0] & BATCH_HEADER_COMPRESSION,
+            0,
+            "CONTROL: lz4 shortens this frame"
+        );
+        assert!(
+            compressing.contains(&batch),
+            "the compressing group's link wrote that frame as its batch: {compressing:02x?}"
+        );
+
+        let (admitted, puts) = read_by_the_kept_walk(&compressing, true);
+        assert!(admitted, "the kept walk admits the member from its JOIN");
+        assert_eq!(puts, [(KEY.to_owned(), payload.len())]);
+        let (_, puts) = read_by_the_kept_walk(&compressing, false);
+        assert!(
+            puts.is_empty(),
+            "CONTROL: read as a plain group's, they hold no put: {puts:?}"
+        );
+    }
+
     /// The bare classify, whichever RX SSOT this build compiles. The
     /// reassembly-aware wrapper takes a caller-owned Router this test has no
     /// use for (no fragments are involved), so the non-reassembly entry point
