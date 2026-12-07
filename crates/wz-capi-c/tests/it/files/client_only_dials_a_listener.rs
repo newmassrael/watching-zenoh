@@ -5,20 +5,24 @@
 //! listens, and publishes to it and hears from it; a config that asks for a listener or a role
 //! other than the client's is refused.
 //!
-//! Such a build cannot listen, so the node it dials is the `hold_a_listener` example of the FULL
-//! build, run as a process. The two are built by two invocations (a feature set is one per
-//! build), which is why the example's path is a named input:
+//! Such a build cannot listen, so the node it dials is the `hold_a_listener` example of a build
+//! that does, run as a process. The two are built by two invocations (a feature set is one per
+//! build), which is why the example's path is a named input. Layer C1cq runs both on the
+//! cooperative engine, the example in the drop-in's build of it:
 //!
 //! ```text
-//! cargo build --release -p wz-capi-c --example hold_a_listener
-//! WZ_CAPI_C_LISTENER_BIN=target/release/examples/hold_a_listener \
-//!     cargo test --release -p wz-capi-c --no-default-features \
-//!     --features scout --test client_only_dials_a_listener
+//! cargo build -p wz-capi-c $(python3 scripts/lib/wz_config.py --default-on-engine c coop) \
+//!     --example hold_a_listener
+//! WZ_CAPI_C_LISTENER_BIN=target/debug/examples/hold_a_listener \
+//!     cargo test -p wz-capi-c --no-default-features --features os-host \
+//!     --test it files::client_only_dials_a_listener::
 //! ```
+//!
+//! The file asks for no engine: a build without `peer` on either one has the same client to show.
 //!
 //! A missing example is a failure and not a skip: a test that passes by not running would say a
 //! stripped build connects when nothing has shown it.
-#![cfg(all(feature = "engine-tokio", not(feature = "peer")))]
+#![cfg(not(feature = "peer"))]
 
 use crate::opened::Opened;
 use std::collections::BTreeSet;
@@ -110,8 +114,8 @@ impl Listener {
         let binary = listener_binary();
         assert!(
             binary.is_file(),
-            "{} is missing: build it with `cargo build --release -p wz-capi-c --example \
-             hold_a_listener` (the full build) and name it in WZ_CAPI_C_LISTENER_BIN",
+            "{} is missing: build it with `cargo build -p wz-capi-c --example hold_a_listener` \
+             in a build with `peer` and name it in WZ_CAPI_C_LISTENER_BIN",
             binary.display()
         );
         let mut child = Command::new(&binary)

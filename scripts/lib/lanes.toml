@@ -1050,6 +1050,16 @@ reason = "its hosted job (interop) provisions what it runs against on the machin
 packages = ["crates:wz-ap-demo", "crates:wz-capi-c", "crates:wz-integration-tests"]
 
 [[lane]]
+id = "C1cq"
+fn = "layer_c1cq_capi_c_on_the_coop_engine"
+class = "E"
+tier = "postsubmit"
+cadence = "nightly"
+reason = "its hosted job (capi-c-arms) provisions what it runs against on the machine, which the key does not hold"
+# The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
+packages = ["crates:wz-capi-c"]
+
+[[lane]]
 id = "C1by"
 fn = "layer_c1by_replay_engine"
 class = "E"

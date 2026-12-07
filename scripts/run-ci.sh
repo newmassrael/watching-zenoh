@@ -29513,6 +29513,35 @@ layer_c1ce_api_compat_c_unstable_oracle() {
     return "$rc"
 }
 
+# ─── Layer C1cq — the zenoh-c drop-in's own tests on the cooperative engine ──
+#
+# The drop-in's default library runs its sessions on the tokio engine, and Layer C1cc runs the
+# crate's tests in that build. The same ABI on the cooperative engine (`os-host`) is a build of its
+# own (`wz_config.py --default-on-engine c coop`), whose tests nothing ran: this runs every test of
+# the crate in it. Its ignored legs that need zenohd are Layer Z's, which runs them on both engines.
+#
+# Then the build without `peer`: it cannot listen, so the node it dials is the `hold_a_listener`
+# example of the cooperative build, run as a process
+# (`crates/wz-capi-c/tests/it/files/client_only_dials_a_listener.rs`). A feature set is one per
+# build, so the example and the test are two invocations. That count is exact, so a test the
+# client-only build stops compiling is a failure and not a smaller pass.
+layer_c1cq_capi_c_on_the_coop_engine() {
+    local coop
+    coop="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
+    echo "  Layer C1cq: wz-capi-c on the cooperative engine ($coop)"
+    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+    _runci_guarded_test "C1cq wz-capi-c on the coop engine" + \
+        cargo test -p wz-capi-c $coop --quiet || return 1
+    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+    (cd crates && cargo build -p wz-capi-c $coop --example hold_a_listener) || return 1
+    local listener="$WZ_ARTIFACTS/crates/target/debug/examples/hold_a_listener"
+    wz_test_args wz-capi-c client_only_dials_a_listener
+    _runci_guarded_test "C1cq client-only build on a listener" 2 \
+        env WZ_CAPI_C_LISTENER_BIN="$listener" \
+        cargo test -p wz-capi-c --no-default-features --features os-host \
+        "${WZ_TEST_ARGS[@]}" || return 1
+}
+
 # ─── Layer C1cd — §5.27 api-compat-c ATTACHMENT, pico + zenohd ──────
 #
 # R311y500. A SEPARATE lane from C1cc, and the split is about PROVISIONING, not
@@ -31253,6 +31282,7 @@ run_layer C1bv layer_c1bv_dynamic_volume_loading || overall=1
 run_layer C1cc layer_c1cc_api_compat_c || overall=1
 run_layer C1ce layer_c1ce_api_compat_c_unstable_oracle || overall=1
 run_layer C1cd layer_c1cd_api_compat_c_attachment || overall=1
+run_layer C1cq layer_c1cq_capi_c_on_the_coop_engine || overall=1
 run_layer C1by layer_c1by_replay_engine || overall=1
 run_layer Epico layer_epico_library_oracles || overall=1
 run_layer Ewire layer_ewire_pico_wire_dissection || overall=1
