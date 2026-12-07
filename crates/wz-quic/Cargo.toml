@@ -22,11 +22,6 @@ publish = false
 name = "wz_quic"
 path = "src/lib.rs"
 
-[features]
-# The vectors of RFC 9001 appendix A as a check of whatever fills the trait (`conformance`): what
-# the tests of a crate that fills it over a crypto library hold that library to.
-conformance = []
-
 [dev-dependencies]
 # The primitives under the tests' implementation of the trait. Already in this workspace's graph
 # at this version.

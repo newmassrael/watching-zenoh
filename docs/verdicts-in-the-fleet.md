@@ -232,6 +232,7 @@ part of its defect class the column names:
 | Z8 | the e2e lanes against a real zenohd (interop) | 2026-12-07 |
 | C1pl | the pico C library on each engine (C1pc) | 2026-12-07 |
 | C1bn | the analyzer crates' lanes (C1bt, C1bw, C1bx, C1by) | 2026-12-07 |
+| C0det | each Python selftest once, and what a selftest may reach read from its code (C0) | 2026-12-07 |
 
 A postsubmit lane nothing on a push stands in for stays on the push: C1cs and F (sizes), C1cap
 (the wz-capture tests), C1bz (doc links), C1cf (builds with the defaults off). E stays because
