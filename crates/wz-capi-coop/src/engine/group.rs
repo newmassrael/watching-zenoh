@@ -1133,6 +1133,10 @@ impl<G: GroupTransport, R: GroupReceive> GroupTransport for GroupSide<G, R> {
     fn group_addr(&self) -> Option<SocketAddr> {
         self.link.group_addr()
     }
+
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        self.link.interfaces_of(address, each)
+    }
 }
 
 /// What the group's driver waits with when the group's socket has no room for a frame: a pass of
