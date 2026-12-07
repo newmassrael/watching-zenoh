@@ -5237,7 +5237,8 @@ def statement_vectors(decl: dict) -> list[dict]:
       nothing stated); each capability and layout switch on alone.
     - Each limit one above its default (one below, for a parameter at the top of its range), and
       one bound at the largest value read. Each policy at each value other than upstream's.
-      Reading these does not depend on the ABI, so the ABIs take turns; a policy that turns on
+      Reading these does not depend on the ABI, so the ABIs take turns, among those whose build
+      does not already run the value with nothing stated; a policy that turns on
       what a capability carries (`capability`) takes the turns of the ABIs that have it, in a
       build with that capability on, and the same value without it is a refused vector.
     - Seeded random builds: each name, limit and policy stated with probability one half. A
