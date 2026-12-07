@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 use wz_capi_port::SessionDrive;
 use wz_runtime_coop::stream_link::StreamDial;
 use wz_session_core::link_life::OpenRetry;
-use wz_session_core::policy::ListenInBackground;
+use wz_session_core::policy::{ListenInBackground, SessionPolicy};
 use wz_session_core::WhatAmI;
 
 use super::redial_heap::{counted, uncounted};
@@ -25,15 +25,9 @@ use crate::{CoopConfig, OpenPersistence};
 /// The port the session listens on, which the test holds through the open.
 const PORT: u16 = 7447;
 
-/// What the step that listens on `{scheme}/` at [`PORT`] again allocates, for a peer told to
-/// listen there while `hold` keeps the port, under the `listen-in-background` policy and a retry
-/// of a second, in a world of `seed`. CONTROL: the open did not bind the port, a step before the
-/// first wait is over allocates nothing and listens on nothing, and the step after it listens on
-/// the port.
-fn listened_on_again<H>(seed: u64, scheme: &str, hold: impl FnOnce(SocketAddr) -> H) -> u64 {
-    let sim = Sim::new(seed);
-    let at = SocketAddr::new(SESSION_HOST, PORT);
-    let holder = uncounted(|| hold(at));
+/// A peer told to listen on `{scheme}/{at}` under the `listen-in-background` policy, with a
+/// retry of a second and an open that does not require the port.
+fn listening_again_config(scheme: &str, at: SocketAddr) -> (CoopConfig, SessionPolicy) {
     let config = CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(0xa3),
@@ -49,33 +43,63 @@ fn listened_on_again<H>(seed: u64, scheme: &str, hold: impl FnOnce(SocketAddr) -
     policy
         .select_listen_in_background(ListenInBackground::On)
         .expect("a build carrying listen-in-background admits it");
-    let engine = sim
-        .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
-        .unwrap_or_else(|refused| panic!("the open goes on without the port: {refused:?}"));
-    assert!(
-        engine.listening().is_empty(),
-        "CONTROL: the open did not bind the {scheme}/ port another socket holds"
+    (config, policy)
+}
+
+/// What the step that listens on the `{scheme}/` port again allocates, for a session `step`s and
+/// `listening` reads, once `release` let go of the port the open could not take, in a world of
+/// `sim`. CONTROL: the open did not take the port, a step before the first wait is over allocates
+/// nothing and listens on nothing, and the step after it listens on the port.
+fn counted_relisten(
+    sim: &Sim,
+    scheme: &str,
+    release: impl FnOnce(),
+    step: impl Fn(),
+    listening: impl Fn() -> usize,
+) -> u64 {
+    assert_eq!(
+        listening(),
+        0,
+        "CONTROL: the open did not take the {scheme}/ port another holds"
     );
-    uncounted(|| drop(holder));
-    let before = counted(|| {
-        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-    });
+    uncounted(release);
+    let before = counted(&step);
     assert_eq!(
         before, 0,
         "CONTROL: a step with nothing due allocates nothing"
     );
-    assert!(
-        engine.listening().is_empty(),
+    assert_eq!(
+        listening(),
+        0,
         "CONTROL: not listened on again before the first wait"
     );
     sim.advance_ms(100);
-    let again = counted(|| {
-        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-    });
+    let again = counted(&step);
     assert_eq!(
-        engine.listening().len(),
+        listening(),
         1,
         "CONTROL: the {scheme}/ port is listened on again after the first wait"
+    );
+    again
+}
+
+/// What the step that listens on `{scheme}/` at [`PORT`] again allocates, for a peer of the
+/// engine's own IP links told to listen there while `hold` keeps the port, in a world of `seed`
+/// ([`counted_relisten`]).
+fn listened_on_again<H>(seed: u64, scheme: &str, hold: impl FnOnce(SocketAddr) -> H) -> u64 {
+    let sim = Sim::new(seed);
+    let at = SocketAddr::new(SESSION_HOST, PORT);
+    let holder = uncounted(|| hold(at));
+    let (config, policy) = listening_again_config(scheme, at);
+    let engine = sim
+        .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+        .unwrap_or_else(|refused| panic!("the open goes on without the port: {refused:?}"));
+    let again = counted_relisten(
+        &sim,
+        scheme,
+        || drop(holder),
+        || assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(())),
+        || engine.listening().len(),
     );
     uncounted(|| drop(engine));
     again
