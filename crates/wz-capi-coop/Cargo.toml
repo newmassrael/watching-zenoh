@@ -257,15 +257,18 @@ reassembly-router = []
 grow-with-peers = ["std", "wz-runtime-coop/growing-chains"]
 # `growing-chains`: `grow-with-peers`, by the name of the chains it grows.
 growing-chains = ["grow-with-peers"]
-# `read-team`: the library's read task is `READ_TEAM` threads (`src/engine.rs`), each a read that
-# leads and follows the others on the reader's seat (`concurrent-reads`), and a pass that claimed a
-# face leaves the next face it owes a turn to the read that leads the next pass, so the faces of
-# two peers are stepped, their callbacks run, at once, however late a thread of the team comes to
-# the seat: upstream's receive tasks, one a link, on a runtime of two threads (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`), which the
-# zenoh-c preset on a host keeps. A thread that stepped a quiet face while another read sits in the
-# seat watches that face alone until a read needs it back (`src/engine/watch.rs`), so a message to
-# it costs that thread one wait and wakes no other. Off, which is zenoh-pico's one read task, a pass claims every face
-# it owes a turn and one thread steps them in turn.
+# `read-team`: the library's read task is a team of threads (`src/engine.rs`), so the faces of
+# two peers are stepped, their callbacks run, at once: upstream's receive tasks, one a link, on a
+# runtime of worker threads (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`).
+# Where the session takes faces and its stack makes readiness sets, one thread sits in the
+# reader's seat for the ports and the session's own entry, and each of the others owns a share of
+# the faces and waits on them alone in a set of its own (`src/engine/owners.rs`), as many as the
+# CPUs the starting thread may run on, as upstream's `ZENOH_RUNTIME` names its receive runtime's
+# threads, or as a program names; elsewhere `READ_TEAM` threads lead and follow each other on the
+# seat (`concurrent-reads`), and a pass that claimed a face leaves the next face it owes a turn to
+# the read that leads the next pass, however late a thread of the team comes to the seat. Off,
+# which is zenoh-pico's one read task, a pass claims every face it owes a turn and one thread
+# steps them in turn.
 read-team = ["concurrent-reads"]
 # The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os`
 # made of the host's own calls (`os-sys`; the runtime's locks are those calls on any host), and
@@ -532,6 +535,14 @@ get-to-peer = ["query"]
 # message is handed out, in every form (`LINK_PEER_CARRIED`). Without it no message names one and
 # the views keep no byte of it, as the zenoh-pico preset builds it.
 link-peer = ["wz-session-core/link-peer"]
+# `pubsub-ts-stack`: the timestamp stack of a get and its replies (`wz-session-core`'s
+# `pubsub-ts-stack`). A get whose options state a hook for its replies' arrival
+# (`QueryOptions::with_reply_arrival`) has each reply's stack completed by it as the reply is
+# admitted, ahead of the consolidation that may hold it until the get ends, as upstream's node
+# records a reply's receive. The router role records its routing on what it routes, as upstream's
+# dispatcher does (`wz-router-core`'s `pubsub-ts-stack`). Without it no stack is read or
+# written, as the zenoh-pico preset builds it.
+pubsub-ts-stack = ["wz-session-core/pubsub-ts-stack", "wz-router-core?/pubsub-ts-stack"]
 # The answering end of a peer's Interest on a link (`wz-session-core`'s `interest-answer`): what
 # the application registers after a peer asked is staged for that peer's face before each drain.
 # Neither `listen` nor `group` turns it on, as zenoh-pico's unicast session answers none
@@ -828,10 +839,12 @@ local-queryable = ["query", "queryable", "wz-session-core/carries-local-queryabl
 # The faces the session stands on, as a connectivity plane reads them: a snapshot of each
 # transport and its links, and the events a watcher is told when one comes up or goes down. What
 # `wz-capi-core`'s `connectivity` names on its runtime. It needs nothing of session-core that the
-# engine does not already have.
+# engine does not already have. A link's facts name the NICs it sits on, which each link keeps
+# from its making (`wz-runtime-coop`'s `link-interfaces`).
 connectivity = [
     "engine-rows",
     "wz-runtime-coop/connectivity",
+    "wz-runtime-coop/link-interfaces",
     "wz-session-core/face-departures",
 ]
 # A face's departure tells whether its transport was closed whole rather than lost with its link
@@ -1060,9 +1073,11 @@ transport-multilink = ["wz-runtime-coop/transport-multilink"]
 # the policy engine). A group's member is judged by no rule, as upstream governs no multicast
 # transport. The open plan reads the document's policy into the config, and refuses a kind this
 # build does not run. Off, the config's field holds no value, and a plan that states a policy is
-# refused.
+# refused. A rule narrowed by `interfaces` reads the NICs each link keeps from its making
+# (`wz-runtime-coop`'s `link-interfaces`); a link whose stack cannot name them still matches it.
 interceptors = [
     "dep:wz-router-core",
+    "wz-runtime-coop/link-interfaces",
     "wz-router-core/access-acl",
     "wz-open-plan?/interceptors",
     "wz-open-plan?/access-acl",

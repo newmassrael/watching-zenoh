@@ -52,6 +52,8 @@ yet are built by step T0, before any engine code moves.
     engines: arm W on the cooperative engine against arm W on the tokio engine.
   - Those cells are the zenoh-c cells of `docs/parallel-faces-design.md` section 5, the router's
     fan-out of `docs/router-fanout-cost.md`, and the fan-in lane of `scripts/host-bench/fanin.py`.
+    The fan-in lane is a Rust API program, so its cells are the Rust API's swap's (T7), not the
+    router's: its subscriber and publishers are peers, and no router stands between them.
   - They show the cooperative engine better on every cell (owner, 2026-12-06; section 6, decision
     5). A cell is read over alternating boots of the two engines and judged as `kit_compare.py`
     judges a host cell (decision D1 of `docs/upstream-parity.md`): the ratio of the cooperative
@@ -116,7 +118,7 @@ yet are built by step T0, before any engine code moves.
   `pico-default` forbids `TOKIO_ENGINE` (`:1596`). Its budget is still the tokio era's until a reading on
   the cooperative engine moves it (`:1591-1593`).
 
-### 1.2 Capabilities only the tokio engine has (20)
+### 1.2 Capabilities only the tokio engine has (21)
 
 | # | capability | the tokio body | feature | who needs it | on the cooperative engine |
 |---|---|---|---|---|---|
@@ -140,6 +142,7 @@ yet are built by step T0, before any engine code moves.
 | 18 | a tracing span carried onto the drive's threads and tasks | `wz-platform/src/caller_span.rs`, which both engines cross with | `tracing-instrument` (`wz-platform/Cargo.toml`, `wz-runtime-tokio/Cargo.toml:90`) | `wz-zenoh` (`Cargo.toml:137-138`) | carried by the same carrier (section 3.8, row 12) |
 | 19 | plugins, the REST bridge, configuration hot reload and mutation at run time | `plugin` (`lib.rs:161`), the bridge's arms (`lib.rs:765-868`) | `plugin-dynamic-loading` (`:109`), `rest-http-bridge` (`:322`), `adminspace-config-hotreload`, `config-mutate-runtime` (`:1439`) | `wz-ap-demo`, `wz-rest`, `wz` | none |
 | 20 | io_uring and the zero-copy receive | `uring` (`lib.rs:431`), `zero_copy` (`:277`) | `runtime-tokio-uring` (`:819`), `runtime-zero-copy` (`:799`) | `wz` only | none: I/O strategies of the tokio links, which the cooperative pump replaces |
+| 21 | the socket keys of an endpoint's `#config` and of a link kind's configuration: `so_sndbuf`, `so_rcvbuf`, `iface`, `bind`, `dscp` and the QUIC family's three, and the document's `transport/link/tcp` and `transport/link/tls` buffers under them | `LinkSocket` and `LinkDefaults` (`wz-runtime-tokio/src/link_socket.rs` @ `pub async fn resolve(`), over the session core's `LinkSocketOptions` | none of its own: every tcp, tls, udp and quic pipeline of the runtime reads them | a session opened with an endpoint that states one (`wz-zenoh/DEFAULT_CONFIG.json5` @ `/// E.g. tcp/192.168.0.1:7447#so_sndbuf=65000;so_rcvbuf=65000`); the demo's `--link-config` | none: the reader refuses any `#config` part of an IP endpoint (`wz-runtime-coop/src/locator_text.rs` @ `fn socket_addr<const IPV6: bool>(`); section 3.10 designs the two buffers and tables the rest |
 
 ### 1.3 Capabilities the cooperative engine has in part (8)
 
@@ -184,7 +187,7 @@ ratchet counts them (A6); the tables above do not.
 
 ### 1.6 Counts
 
-- 20 capabilities with no cooperative form (1.2), 8 with a part of one (1.3), 5 knobs that retire (1.4).
+- 21 capabilities with no cooperative form (1.2), 8 with a part of one (1.3), 5 knobs that retire (1.4).
 - Features that reach the tokio crates:
   - `wz-capi-pico`: 7 of 122 (`engine-tokio`, `gossip`, `serial-drive-own-thread`, `rx-busy-poll`,
     `transport-link-quic`, `transport-link-tls`, `pinning-lock`), and 111 more that forward to it
@@ -289,6 +292,47 @@ transmit tasks run there (`start_turns` in `crates/wz-zenoh/src/api/session/coop
 stop or a close waits for the driver to end the run; one made from a callback of a turn waits for
 nothing. Windows keeps form B.
 
+The door for a driver of the program's own (`program-driver`, a wz-only door of `wz-zenoh`, off by
+default; it names the cooperative engine, so it turns `engine-coop` on) hands the same run to the
+program. `open(config).for_driver()` resolves to the session and its `SessionDriver`, the session
+as a `DrivenSession` armed for the program's driver where the open would arm it for its own tasks.
+Its contract:
+
+- **One contract for both drivers.** The open makes the session as every open of this crate does,
+  and arms the read for the program in place of `start_turns`. The driver makes the turns
+  `wz-driver-tokio`'s tasks make: the read's turns, and the keep-alives' turns beside them
+  (`lease_turn`), as upstream sends them from each link's transmit task apart from the callbacks.
+  `SessionDriver::drive` is both on one future for a tokio runtime of the program's; a program on
+  another executor makes the turns itself, on the handles each turn names.
+- **A session nobody turns is not served.** From the open's return until the driver's first turn,
+  and while the driver's task does not run, nothing is read, no callback is called, no get's
+  timeout is judged and no keep-alive leaves; past its lease its peers close it. The program
+  starts the driver as it takes the session.
+- **A callback runs inside the turn** that read what it is handed, on the thread the driver's task
+  is on for that turn, whatever the flavor of the program's runtime. The crate's rule for a
+  delivery made from a thread that drives a single-threaded runtime (queue it to the receive
+  runtime) is not applied in a turn: it would start the receive runtime's threads for a program
+  that asked for none.
+- **D4.** A wait that blocks inside a callback (a receive, an iteration over a get's replies) is
+  refused by name, by the guard the read task's form has: only the turn the callback is inside
+  could end the wait.
+- **What is not refused.** A wait that blocks outside a callback on the thread the driver's task
+  needs (the one thread of a single-threaded runtime): its reply can only come from a turn that
+  thread cannot make. No executor can tell a task that blocks; the async forms (`recv_async`,
+  `.await`) wait in the executor, and a wait on another thread is served by the driver.
+- **Close.** A close waits for the driver to end its run, as it waits for the library's task: the
+  handles a turn named stay registered with the driver's reactor until the run ends. A program
+  therefore closes the session where the driver's task can still run, or ends the driver first:
+  the run ends when the last `SessionDriver` goes, the future of `drive` among them. A close
+  made from a callback of a turn waits for nothing.
+- **Threads that stay the library's:** the one a peer's scouting finds its nodes on, where the
+  document scouts. It reads its own sockets, never the session's faces, and the faces it dials come
+  up in the driver's turns.
+- **A build that runs the tokio engine** (one that names `engine-tokio` too) refuses the open by
+  name: its faces are read by tasks of its own, and it hands out no run.
+- **Not in this door:** the door under `wz::ext`; the measured comparison of form C under a
+  program's executor with form B (A5).
+
 tokio stays in the graph through the family crates whose upstream surface names tokio: `wz-zenoh-runtime`,
 `-task`, `-sync`, `-util`, `-core` and `-shm` each depend on `tokio`. That is the drop-in's API, not an
 engine.
@@ -336,9 +380,9 @@ The size columns are estimates unless a cell is 0 by construction; section 3.1 g
 | **T2** | pico's tokio path out, in this order: T2a, the tokio drive's two switches (`serial-drive-own-thread`, `rx-busy-poll`) retire; T2d, `transport-link-tls` answered on host targets by rustls's sans-I/O connection driven by the cooperative link layer, the seam `tls-mbedtls` uses, with the crypto provider upstream zenoh uses at the pinned version, and on MCU images by Mbed TLS (decision 3); T2b, gossip (Q7) as a plane of the cooperative engine; T2c, QUIC (Q6) by quinn-proto's sans-I/O connection on the same link seam; T2e, `engine-tokio` out. No capability leaves the pico library on the way: each of T2b to T2d runs its drop-in legs on the cooperative build before T2e deletes the tokio arm | in `wz-capi-pico`: `engine-tokio`, `serial-drive-own-thread`, `rx-busy-poll`, the optional `wz-capi-core` dependency, pico's arm of the doors' engine type; `fixed-by-engine-tokio` in `wz-session-core` | Layer Z (`pico_c_examples_on_wz_capi_dropin` and the other pico legs); pico's TLS and QUIC legs on the cooperative build; new size cases for the two opt-ins | Q6, Q7; pico's own suites on the cooperative engine (decision 1) | 0 | 0 | 0 |
 | **T3** | the zenoh-c ABI on the cooperative engine beside the tokio one, as D4 of `docs/capi-pico-on-coop-engine.md` grew pico's: features `os-host` and `engine-tokio` in `wz-capi-c`, tokio the default; door families (open, put and subscribe, get and query, liveliness, matching, advanced, scouting, configuration doors) moved from direct runtime calls onto the port, one family a commit; the open plan's cooperative factory | each family's direct `wz_runtime_tokio::` and `wz_capi_core::` uses (281 and 172 at the base) | C1cc on the tokio default, unchanged; the client legs of C1cc on the cooperative build as each family arrives; new `capic-client-coop` and `capic-peer-coop` cases | D3's receiver (D3-8, or the port's traits as pico's doors use them until then); U1 P2 for advanced | -1% to +1% | -1% to +1% | 0 to +0.3% |
 | **T4** | the cooperative engine gains what 1.2 and 1.3 list for zenoh-c's default, one capability a commit (T4a to T4p): the namespace; the QoS extension and the low-latency transport; compression; authentication; multilink; shared memory; interceptors; the scouting responder; QUIC from T2, the Unix-socket and vsock links, and zenoh-c's forwards to the existing WebSocket, serial and unixpipe drivers; zenoh-c's TLS keys and the certificate door on T2's rustls provider; the callback offload as a driver form; the span carried by the driver; the admin space's write half; zenoh-c's callbacks on the bounded, partitioned pool of decision 4 | each capability's tokio-only row in the ratchet | for each: its zenoh-c test on the cooperative build (C1cc legs, the matching `wz-capi-c` test, `parallel_faces_roundtrip.rs` for the drive); Layer C1ax for the namespace | U1 S1 (multilink and the per-face drive are built on face rows); U5-4, U5-6 for the group; D1's `concurrent-reads` (`receive-one-reader.md` 8.4) | 0 | 0 | 0 |
-| **T5** | the router role on the cooperative engine, the intermediate of 2.4, over T1's router tables; a `capic-router-node-coop` case first, the swap of `capic-router-node` only when A5's router cells are all won (else at T8) | the tokio router node (`wz-capi-core/src/drive/router_node.rs` and `router_node/`) at the swap | C1w, C1x, C1y, C1ax on the cooperative router; Z8's router-mode rows; the fan-in lane; the cells of `docs/router-fanout-cost.md`; `router_node/engine/port_tests.rs` carried to the new engine | T1b; U1 S1 and S2; U5-6 | 0 | 0 at landing; at the swap -25% to -50% | 0 |
+| **T5** | the router role on the cooperative engine, the intermediate of 2.4, over T1's router tables; a `capic-router-node-coop` case first, the swap of `capic-router-node` only when A5's router cells are all won (else at T8) | the tokio router node (`wz-capi-core/src/drive/router_node.rs` and `router_node/`) at the swap | C1w, C1x, C1y, C1ax on the cooperative router; Z8's router-mode rows; the cells of `docs/router-fanout-cost.md`; `router_node/engine/port_tests.rs` carried to the new engine | T1b; U1 S1 and S2; U5-6 | 0 | 0 at landing; at the swap -25% to -50% | 0 |
 | **T6** | `wz-capi-c`'s client and peer builds onto the cooperative engine: every capic case without `router-node` built there, C1cc graded there (A3); its default follows with the router's swap (T5, or T8 if a router cell is not won), and C1cc's router legs with it | at T6, `wz-capi-c`'s tokio arm for every build without `router-node`, the tokio multicast form's remaining rows (section 4) and `rx-callback-offload`'s tokio body; at the router's swap, the rest of the arm and its dependencies at `Cargo.toml:451` and `:502`, and `TOKIO_ENGINE` leaves `capic-client`'s require list (`capability_cost_gate.py:1671`) for every capic case's forbid list | C1cc whole (24 programs and the drop-in legs); every `wz-capi-c` test; the Windows legs (A7); the zenoh-c performance cells (A5) | T3, T4; not the router (decision 5) | 0 at T6 (it holds `router-node`); -10% to -30% at the router's swap | 0 at T6; at its swap | 0 |
-| **T7** | `wz-zenoh` onto the cooperative engine with driver C (2.3); its `engine-tokio` feature and the 13 others that reach the tokio crates move to the cooperative engine | `wz-zenoh`'s tokio arm; **`wz-capi-core`, whole**, since this was its last consumer (pico left at T2, zenoh-c with the router's swap) | E18 `zenoh_api_session` (25) and the router-ordering legs; Z8 tests and examples (A3); the D4 rule's test (a blocking get inside a callback) | T4 (namespace, shared memory, QoS); the router's swap (T5, or T8), since `wz-zenoh`'s default holds `router-node`; D3-8 helps but does not block | 0 | 0 | 0 |
+| **T7** | `wz-zenoh` onto the cooperative engine with driver C (2.3); its `engine-tokio` feature and the 13 others that reach the tokio crates move to the cooperative engine | `wz-zenoh`'s tokio arm; **`wz-capi-core`, whole**, since this was its last consumer (pico left at T2, zenoh-c with the router's swap) | E18 `zenoh_api_session` (25) and the router-ordering legs; Z8 tests and examples (A3); the D4 rule's test (a blocking get inside a callback); the fan-in lane (A5) | T4 (namespace, shared memory, QoS); the router's swap (T5, or T8), since `wz-zenoh`'s default holds `router-node`; D3-8 helps but does not block | 0 | 0 | 0 |
 | **T8** | the router thread-per-core (P7): one cooperative engine per core, faces partitioned, rings between cores | the intermediate's single engine as the router default | the router's performance cells; the routing layers again | T5; U1 S1 to S3 | 0 to +2% | +1% to +5% | 0 |
 | **T9** | the rest of `wz-runtime-tokio`'s consumers onto the cooperative engine: storage, plugins, the REST bridge and configuration hot reload over the router preset (`wz-ap-demo`, `wz-rest`, `wz`), the switchboard (`wz-ap-demo-app`), `wz-mesh-client`; then the crate itself. Residual with an end: `wz-rest`'s dev edge to `wz-runtime-tokio` and its test support, for the admin-space test alone, until the Rust API's admin space folds plugin records (section 3.7) | **`wz-runtime-tokio`**, all but the driver of 2.5; `wz-runtime-tokio-multicast-tests`; the test support's tokio harness | `wz-integration-tests`' storage and REST targets; the demo's E-layer legs | T5, T1d | 0 | 0 | 0 |
 
@@ -363,11 +407,11 @@ What the cooperative run refuses by its flag, each a debt of T9 until the run ca
 | transport tuning other than the lease and the batch size, `--connect-retry`, `--connect-timeout` | the same |
 | `--scout` with `--reconnect`, `--scout-listen`, `--gateway-south` | discovery and region options of the tokio run |
 | `--liveliness-get`, `--declare-token`, `--liveliness-subscribe`, `--query-attachment` | entities and options the run does not declare yet |
-| `--advanced-subscribe`, `--advanced-publish`, `--group-join`, `--aggregation-subscribers`/`--aggregation-publishers` | the extensions and the aggregation of the tokio session |
+| `--group-join`, `--aggregation-subscribers`/`--aggregation-publishers` | the group and the aggregation of the tokio session |
 | `--on-remote-subscriber-log`, `--on-remote-queryable-log`, `--on-remote-liveliness-log` | observers of a remote declaration, which the run does not install yet |
 | `--config-queryable` | the admin space the tokio run hosts |
 
-**The demo's sessions mode at T9** stands twice the same way. `--coop-engine` beside `--sessions`, `--check-sessions` or `--device-requires` runs or judges the document's sessions on the zenoh API over the cooperative engine (`wz-ap-demo/src/sessions_coop.rs`): one zenoh session per entry, the same lines as the tokio run (`sessions_run.rs`), and the document keys unchanged, so the rules keep their parity with `deploy_sessions.py`. The engine word is the one argument a document flag takes beside its file, the engine being the whole process's as the document is; a build without `engine-coop`, or whose zenoh crate runs the tokio engine, refuses it. A driver role is written once over the session port (`sessions_driver/port.rs`, `DriverSession`) and played by both engines: `publish`, `put`, `delete`, `subscribe`, `get`, `answer`, `forward`, `replay`. A listening session is one zenoh session with a face per node that dialled it and plays its driver once, as upstream's does; the tokio run plays it once per accepted link.
+**The demo's sessions mode at T9** stands twice the same way. `--coop-engine` beside `--sessions`, `--check-sessions` or `--device-requires` runs or judges the document's sessions on the zenoh API over the cooperative engine (`wz-ap-demo/src/sessions_coop.rs`): one zenoh session per entry, the same lines as the tokio run (`sessions_run.rs`), and the document keys unchanged, so the rules keep their parity with `deploy_sessions.py`. The engine word is the one argument a document flag takes beside its file, the engine being the whole process's as the document is; a build without `engine-coop`, or whose zenoh crate runs the tokio engine, refuses it. A driver role is written once over the session port (`sessions_driver/port.rs`, `DriverSession`) and played by both engines: `publish`, `put`, `delete`, `subscribe`, `get`, `answer`, `query`, `scout` (with `scouting-active`), `liveliness_token`, `liveliness_subscribe`, `liveliness_get`, `pull`, `forward`, `replay`. A listening session is one zenoh session with a face per node that dialled it and plays its driver once, as upstream's does; the tokio run plays it once per accepted link.
 
 The tokio sessions run (`sessions_run.rs` but the loop the two share, `sessions_scouting.rs`, `sessions_access.rs`) and the tokio play of each role are deleted when both hold: the demo's E-layer legs that run `--sessions` give the same verdict with `--coop-engine` on an `engine-coop` build as without it, and the list below is empty.
 
@@ -375,10 +419,9 @@ What the cooperative sessions run refuses, by key path before anything opens (`B
 
 | Refused at | Why | The row goes when |
 |---|---|---|
-| `sessions[i].driver[j].role`: `query`, `pull`, `scout`, `liveliness_token`, `liveliness_subscribe`, `liveliness_get`, `advanced_publish`, `advanced_subscribe`, `group_member`, `group_view` | the role reaches past the session port into the tokio session's own surface (a querier, a buffered subscriber, scouting, liveliness, the extensions) | the role is written over the port, its entity carried by the zenoh crate's cooperative arm |
-| `sessions[i].transport` (a group), `sessions[i].access` | a multicast session and the policy it is held to | the cooperative arm joins a group |
-| `sessions[i].scouting.multicast.listen` | answering Scouts | the cooperative arm answers Scouts |
-| a scheme other than `tcp`, and `udp` without the zenoh crate's `transport_udp` | the cooperative engine's host links (`wz-zenoh`, `api::session::coop_engine`, `mod host`) | the host links carry the scheme |
+| `sessions[i].driver[j].role`: `group_member`, `group_view` | the role reaches past the session port into the tokio session's own surface (a group) | the role is written over the port, its entity carried by the zenoh crate's cooperative arm (section 3.8, row 25) |
+| `sessions[i].transport` (a group), `sessions[i].access` | a multicast session and the policy it is held to | the cooperative arm joins a group (section 3.8, row 25) |
+| a scheme other than `tcp`, and `udp` without the zenoh crate's `transport_udp` | the cooperative engine's host links (`wz-zenoh`, `api::session::coop_engine`, `mod host`) | the host links carry the scheme (section 3.8, row 24) |
 
 ### 3.1 The basis of the size ranges
 
@@ -966,7 +1009,8 @@ Upstream writes the REST plugin and the storage manager over the zenoh API's `Se
 
 What the cooperative engine lacks for them, one item each:
 
-1. the router role (T5): `wz-zenoh`'s cooperative open refuses `mode` = `"router"`;
+1. the router role (T5): carried, `wz-zenoh`'s cooperative open takes `mode` = `"router"` as a node
+   (`docs/design/t5-router-on-coop.md`, R9);
 2. the admin space, its reading half (`@/<zid>/**` answered by the engine) and its writing half
    (a put under `@/<zid>/<whatami>/config/**`): both now stand, the reading half in
    `wz-capi-coop`'s `admin_space` and the writing half in its `admin_space::config` for zenoh-c's
@@ -1038,7 +1082,8 @@ This is read off the cooperative `SessionApi` arm (`crates/wz-zenoh/src/api/sess
 `Engine::Coop`) and off the features that still reach `wz-capi-core`. `ENGINE_DOORS` in
 `crates/wz-zenoh/build.rs` holds no door that only the tokio engine carries. The default moves to
 `engine-coop` when every row but the router's is done. Rows are listed largest first. Each row
-lands alone.
+lands alone. A row added now takes a name, lowercase words joined by `-`, not the next number,
+which another lane takes in parallel (`scripts/lib/doc_rows.py`).
 
 | # | what | on the cooperative arm today | owner | state |
 |---|---|---|---|---|
@@ -1055,8 +1100,18 @@ lands alone.
 | 10 | namespace | refused at the open | the scouting lane | done: `routing-namespace` prefixes what the session sends and strips what it hears |
 | 11 | a publisher's QoS overwrite (`qos/publication`) | refused by key | the QoS and clock lane | done: the open's compiled rules give a put, a delete and a publisher the first rule's settings that includes the key, the others said, through the one mapping both engines read (`port_glue::publisher_qos_overwrite`; `zenoh/src/api/session.rs` @ `pub(crate) fn get_publisher_qos_overwrite(&self, key_expr: &keyexpr) -> PublisherQoSConfig {`); `a_put_is_given_what_its_key_is_configured_with`, `a_put_reaches_a_subscriber_with_the_qos_its_key_is_configured_with` |
 | 12 | the `tracing-instrument` spans of the runtime and its close | tokio-only | this lane | done: one carrier below both engines (`wz-platform/src/caller_span.rs`), which the facade's `tracing-instrument` turns on; the read task, the keep-alive thread, the autoconnect, the router's offloaded sends and a scout run in the span current where they are started, and the facade's close in its caller's, as upstream's spawns and close carry it (`commons/zenoh-task/src/lib.rs` @ `let future = tracing::Instrument::instrument(future, tracing::Span::current());`); `a_session_opened_in_a_span_calls_back_and_closes_in_it_exactly_when_the_feature_is_on` holds both engines to it |
-| 13 | the tests: `session.rs`'s tests module, four of `config.rs`, the scouting tests | built with `engine-tokio` alone | this lane | cooperative variants before the default moves |
-| 14 | `mode` = `"router"` | refused | R8 | depends on R8, not part of this table's close |
+| 13 | the tests: `session.rs`'s tests module, four of `config.rs`, the scouting tests | built with `engine-tokio` alone | this lane | done: the legs `zenoh:api::session::tests:::393d45d5` (173 tests), `zenoh:api::config::tests:::393d45d5` (12) and `zenoh:api::scouting::tests:::393d45d5` (7) run them on the cooperative engine, built with no default features and with the group's `udp/` links, the key ids, `unstable` and `internal` |
+| 14 | `mode` = `"router"` | refused | R9 of `docs/design/t5-router-on-coop.md` | done: `engine-coop` turns on the engine's router (`wz-capi-coop/router`), a router opens as a node whose session is the router's local face, its open held for `scouting/delay`, and a peer or a client that keeps its south apart and fits a node opens as one; what a node's router does not carry (a multicast group) is refused by name, a router opens under every `key-wire-form` with the member's key ids or without them, and the role itself is refused only by a build that carries no node (`refuse_unrouted_router`); `a_router_routes_a_put_and_a_get_between_two_clients`, `a_routers_own_entities_meet_its_clients`, `a_router_routes_a_key_named_by_its_id_between_two_clients`. Z8's reading on this engine is R9's arm, not part of this table's close |
+| 15 | user-password and public-key authentication (`transport/auth/usrpwd`, `transport/auth/pubkey`) | refused by key: `engine-coop` turns on neither of `wz-capi-coop`'s `auth-usrpwd` and `auth-pubkey`, which the tokio arm's `wz-capi-core` carries in its default features | this lane | done: `engine-coop` turns both on; `api::session::coop_engine::tests::auth::` holds a listener's dictionary to the clients it admits, and an identity to the links that present it |
+| 16 | compression (`transport/unicast/compression/enabled`) | refused at the open, naming `transport-compression` (`wz-capi-coop`'s `PlannedOpen::of`) | this lane | done: `engine-coop` turns on `wz-capi-coop`'s `transport-compression`; `api::session::coop_engine::tests::compression::` holds a put across a link that one or both ends compress |
+| 17 | multilink (`transport/unicast/max_links` above one) | refused at the open, naming `transport-multilink` (`wz-capi-coop`'s `PlannedOpen::of`) | this lane | waits for 4.1 (a950): after its lock structure, in a form whose join does not make the session's lock hold every face (`wz_face_joins` makes a threads build `wz_one_lock` today, `wz-capi-coop/build.rs`); a session that admits one link to a node already keeps one transport to it, by its `link-admission` policy, which the zenoh and zenoh-c originals turn on |
+| 18 | gossip (`scouting/gossip`) | a document that states it is refused (`OpenRefusal::GossipNotInBuild`); decision Q7 makes it an opt-in the engine starts | a651 | done: `engine-coop` turns on `wz-capi-coop`'s `gossip`; `api::session::coop_engine::tests::gossip::` holds two peers of one hub introduced by it, none with the hub's gossip off, and a target that names clients refused in upstream's words |
+| 19 | the interceptors: access control, downsampling, quota and the QoS overwrite of `qos/network` | a document that states a traffic policy is refused (`EngineCarries::interceptors`) | unassigned | |
+| 21 | the NICs a link's local address sits on (`LinkSubject::interfaces`), which a rule narrowed by `interfaces` and a link's facts read | `None` on every link, and no group subject: a rule narrowed to one NIC applies on all of them | this lane | designed: `docs/design/coop-link-interfaces.md` (the socket answers its NICs, the link keeps its subject from its making, the addressless families state upstream's answers) |
+| 22 | the socket keys of an endpoint and of a link kind (`tcp/...#so_sndbuf=...;so_rcvbuf=...`, which `DEFAULT_CONFIG.json5` documents; `transport/link/tcp/so_sndbuf`) | the endpoint is refused by its `#config` part, and the document's keys are read and applied nowhere | the socket keys lane | designed, 3.10: the two buffers of a `tcp/` and a `tls/` link in steps r1 to r4; `iface`, `bind`, `dscp` and the QUIC keys are rows of its table |
+| 23 | zenoh-ext's advanced publisher and subscriber (the `zenoh-ext` crate) | `crates/wz-zenoh-ext` carries both over this arm, re-exported as `wz::zenoh_family::zenoh_ext` (`zenoh-ext-advanced`), and the demo's `advanced_publish` and `advanced_subscribe` play on it | af33 | done but for the items section 5 of `docs/design/zenoh-ext-on-the-session-engine.md` leaves out |
+| 24 | the `ws`, `serial` and `unixpipe` links | the host links carry `tcp` and, with `transport_udp`, `udp` (`api::session::coop_engine`, `mod host`) | af70 | the seam row 2 opens for TLS and QUIC |
+| 25 | a multicast group session, and zenoh-ext's group | refused at the open | a6f3 | |
 
 Debts the rows above found and left unassigned:
 
@@ -1074,6 +1129,167 @@ the step turns them on in the same commit series.
 | # | row | judged by |
 |---|---|---|
 | 1 | the routed differential's four combinations with a wz router, of clients and of peers, give the lines two upstream nodes give through an upstream router | `conformance/differential-coop/tests/routed/mod.rs` (`ROUTERS`), run by `zenoh_routed` and `zenoh_routed_peers` |
+
+### 3.10 T4r, the socket keys of an endpoint and of a link kind on the cooperative engine
+
+A capability of T4, the row 21 of 1.2 and the row 22 of 3.8. An endpoint's `#config` part states how the
+socket of its link is made, and a document states the same keys once for every link of a kind
+(`transport/link/tcp`, `transport/link/tls`). They are keys of the zenoh preset, read by upstream's
+own links, and only the tokio runtime acts on them, so the tokio engine cannot leave while a session
+that states one opens here alone. This section is the design of the first of them, the two buffers
+of a stream socket, and the table of the rest. Everything below is read from the code and from
+upstream at the pinned version; nothing of it was run.
+
+**What upstream does (1.10.2).**
+
+- **Five keys are every link's** (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = "bind";`
+  and the four lines after it): `bind`, `iface`, `so_sndbuf`, `so_rcvbuf`, `dscp`. Three more are the
+  QUIC family's (`io/zenoh-link-commons/src/quic/utils.rs` @ `pub const QUIC_INITIAL_MTU: &str = "initial_mtu";`).
+- **The two buffers are a stream socket's.** The tcp link reads them from the endpoint's config
+  (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `if let Some(size) = config.get(TCP_SO_RCV_BUF) {`),
+  each a `u32`, and a value that is none refuses the link. The tls link reads the same two in both of
+  its configs (`io/zenoh-links/zenoh-link-tls/src/utils.rs`). No other link names them.
+- **They are set on the socket before it connects or binds**, after the device and before the DSCP
+  (`io/zenoh-link-commons/src/tcp.rs` @ `fn socket_with_config(&self, addr: &SocketAddr) -> ZResult<TcpSocket> {`),
+  by the dial and by the listener alike (`new_link`, `new_listener`). The listener sets its
+  listening socket, and neither size on a connection it accepts.
+- **A link kind's configuration lies under every endpoint of the kind.** The document's
+  `transport/link/tcp/so_rcvbuf` and `so_sndbuf` are rendered into the kind's parameters
+  (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `ps.push((TCP_SO_RCV_BUF, &rx_buffer_size));`), the tls
+  kind's likewise, and the transport manager lays an endpoint's own parameters over them for every
+  listener and every dial, whatever named the endpoint
+  (`io/zenoh-transport/src/unicast/manager.rs` @ `// Overwrite config with current endpoint parameters`,
+  in `add_listener_unicast` and in `open_transport_unicast_inner`).
+
+**What wz has.**
+
+- **One parser, in the session core.** `LinkSocketOptions` holds the eight keys as one value
+  (`wz-session-core/src/locator.rs` @ `pub struct LinkSocketOptions {`). It is the heap profile's: two of
+  its fields are owned strings.
+- **The tokio runtime applies them**, by a table of scheme and side
+  (`wz-runtime-tokio/src/link_socket.rs` @ `fn of(proto: Proto, side: LinkSide) -> SchemeReader {`), with a
+  link kind's layer under an endpoint's own (`LinkDefaults`).
+- **The cooperative runtime refuses the part.** A `?metadata` or a `#config` part of an IP endpoint
+  is `DialRefused::Unsupported` (`wz-runtime-coop/src/locator_text.rs` @ `fn socket_addr<const IPV6: bool>(`),
+  for the reading of an address, of a dial's host and of a listener, and a `quic/` endpoint's
+  `#config` the same (`fn quic_carriage(`). The host's stream sockets are given `TCP_NODELAY` and
+  nothing else (`wz-runtime-posix/src/stream.rs` @ `pub fn connect(to: SocketAddr) -> Result<Self, PosixNetError> {`),
+  so the kernel's own sizes stand. `PosixTcpSocket::hold_receive_buffer` sets one after the connect,
+  for tests alone.
+- **The document's layer reaches the demo alone.** The reader reads the four buffer keys into
+  `ZenohConfig::link_socket_buffers` (`wz-open-plan/src/zenoh_config.rs` @ `pub struct LinkSocketBuffers {`),
+  and `key_state` answers `Mapped` for the tcp pair on every engine and for the tls pair in a build
+  with the link (`wz-open-plan/src/open_plan.rs` @ `pub fn key_state<E: EngineBuild>(`). The one reader of that field
+  is the demo's tokio run (`wz-ap-demo/src/args.rs` @ `let buffers = cfg.link_socket_buffers;`), and its
+  effect witness runs through the demo (`docs/config-key-effect-witnesses.tsv`, the four
+  `transport/link/*/so_*` rows). `OpenPlan` has no field for the layer, and the tokio engine's open
+  makes its dial and its accept configuration with no layer
+  (`wz-capi-core/src/drive.rs` @ `let cfg = DialConfig::default();`). So a
+  session the C ABI or the Rust API opens from a document that states one of the four reads the
+  key as acted on and sets no buffer, on either engine. The same holds of the layer's other two
+  keys, `transport/link/tls/close_link_on_expiration` and
+  `transport/link/unixpipe/file_access_mask`: beside the reader, the demo alone reads the fields
+  they are read into. This is a debt
+  the reading found, and r3 below pays the buffers' part of it.
+
+**Every key the tokio runtime's `link_socket.rs` takes, and the cooperative engine's answer.** The
+tokio columns are that module's table. "Refused" is `DialRefused::Unsupported`, before anything
+is opened.
+
+| key | upstream's links that read it | tokio | cooperative today | cooperative after T4r | why a refusal stands |
+|---|---|---|---|---|---|
+| `so_sndbuf`, `so_rcvbuf` | tcp and tls, dial and listen | applied to the socket under a tcp or a tls link | refused | **applied**, on `tcp/` and `tls/`, dial and listen | none |
+| the same two on `udp/`, `ws/`, `quic/` | none | read and dropped (`reads_buffers: false`) | refused | refused | upstream's link of the scheme does not read the key, so upstream opens the link and this engine does not. Stricter than upstream, as it is today for every part; whether such a key is read as inert here is the decision below |
+| `iface` | tcp, tls, udp, quic; with `bind` refused on a dial (tcp, tls, udp) and on both sides (quic) | applied (`SO_BINDTODEVICE`); also on `ws/`, a wz extension | refused | refused | a step of its own on the seam r2 makes: the pair's refusal and the hosts without the option, where upstream warns and goes on, each need their witness |
+| `bind` | tcp, tls, udp, quic, a dial's local address | resolved as each scheme resolves it, bound before the connect | refused | refused | a step of its own: the value is a name the dial's resolver reads, and a family that differs from the destination's is refused in upstream's words |
+| `dscp` | tcp, tls, udp, quic | written to `IP_TOS` or `IPV6_TCLASS` by the address's family | refused | refused | a step of its own: it is a datagram socket's too, so it crosses the stack's datagram seam (`DatagramSocket::bind`) as well as the stream's |
+| `initial_mtu`, `mtu_discovery_interval_secs`, `segmentation_offload` | the QUIC family | quinn's `TransportConfig` | refused (`quic_carriage`) | refused | the QUIC lane's: they configure the connection of `wz-link-quic`, not a socket |
+| a kind's `so_rcvbuf`, `so_sndbuf` (`transport/link/tcp`, `transport/link/tls`) | the kind's inspector, under every endpoint | `LinkDefaults`, set by the demo alone | read, applied nowhere | **applied** under every `tcp/` and `tls/` endpoint, on both engines' opens | none |
+| a kind's `close_link_on_expiration` (tls, quic, quic-datagram) | the kinds' inspectors | `LinkDefaults`, set by the demo alone | read, applied nowhere | unchanged | not a socket key: the secure channel's, a row of its own |
+| a kind's `file_mask` (unixpipe) | the kind's inspector | `LinkDefaults`, set by the demo alone | the endpoint's own `#file_mask` is read (`locator_text`); the kind's is applied nowhere | unchanged | not a socket key: the unixpipe link's, a row of its own |
+
+**The design.**
+
+- **One reading of the two keys, with no heap.** `wz_session_core::locator_grammar` gains the reading
+  of a config span's two buffers into a `Copy` value of two `Option<u32>`, beside
+  `unixpipe_file_mask`, which reads one key of a span the same way. A value upstream's parse
+  refuses (empty, not a number, past `u32`) is refused with its key. The heap profile's
+  `parse_socket_options` takes its two buffers from it, so the two engines cannot come to read a
+  value apart.
+- **The config stays the endpoint's, not the locator's.** Upstream's locator is a protocol, an
+  address and metadata; the config is the endpoint's alone. So `Locator` gains nothing. A dial
+  already carries its endpoint to the stack's stream dial (`DialPeer`,
+  `wz-runtime-coop/src/stream_link.rs` @ `pub struct DialPeer<'a> {`), which is where a secure channel
+  reads the host it checks. The dial reads the buffers off that text. A listener's open carries
+  its endpoint's text to `StreamDial::listen` the same way; today it carries the address alone
+  (`wz-runtime-coop/src/ip_stack.rs` @ `LinkProto::Tcp if D::CARRIED => PortListener::Tcp(self.dial.listen(ip.at)?),`).
+- **A stack says whether it sizes a stream.** `StreamDial` gains a constant beside `CARRIED` and
+  `IPV6`, false as provided. The IP stack refuses, as `LinkOpenError::Unsupported`, a dial or a
+  listener whose endpoint states a buffer over a stream dial that does not size one, so no stack
+  can open a link and leave the key unapplied. The MCU stacks keep the provided answer.
+- **The reader takes the part where the build sizes streams.** In a build with the feature below,
+  a `tcp/` or `tls/` endpoint whose `#config` holds the two keys alone leaves no part to refuse,
+  as a `?metadata` span of `prio` and `rel` leaves none under `session-extqos`
+  (`wz-runtime-coop/src/locator_text.rs` @ `fn qos_view(`); the two compose, a text being read when every part of it was.
+  A value the grammar refuses is `DialRefused::BadAddress`, the text naming no link, as a bad
+  `prio` is. Any other key, and the two keys on another scheme, stay `Unsupported`. All three
+  readings take it: an address, a dial's host, a listener.
+- **The host's stream dial holds the kind's layer and applies both.** `wz-runtime-posix` gains a
+  stream dial that holds a kind's two buffers, for POSIX and for Windows, beside `PosixTcpDial` and
+  `WindowsTcpDial`, which stay the unit dials that size nothing. It lays the endpoint's own over
+  its layer, key by key, and sets what results with `SO_SNDBUF` and `SO_RCVBUF` before the
+  connect is begun or the port is bound: set before a connect, the receive buffer bounds the
+  window the connection offers, and upstream relies on an accepted connection starting with its
+  listener's sizes, which r2's test reads back on each host it runs on. A dial no endpoint names (`DialPeer::NONE`) and one found by scouting or gossip
+  take the layer alone, as upstream's manager gives it to every dial. A `tls/` link is sized by
+  the dial its channel runs over (`wz-capi-coop/src/tls.rs` @ `dialer.dial_for(to, peer)`), which holds the
+  tls kind's layer. A `setsockopt` the kernel refuses refuses the link, as upstream's `?` does.
+- **The plan carries the layer, and says who acts on it.** `OpenPlan` gains the reader's
+  `LinkSocketBuffers`, and `EngineCarries` a field for the sizing of a stream. `key_state` answers
+  `Mapped` for the four keys only for an engine that carries it, and `Unmapped` otherwise, so an
+  open that sets no buffer reports the key among `OpenPlan::ignored` as every unmapped key is.
+  Each client that opens from a plan makes its host dial of the plan's layer where it makes its
+  links today (`wz-zenoh/src/api/session/coop_engine/links.rs` @ `pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {`,
+  and `wz-capi-c`'s `session/coop_engine.rs`). The tokio engine's open takes the same field into
+  `DialConfig::with_link_defaults` and `AcceptConfig::with_link_defaults`, which it has and does not
+  call, so the two engines are held to one witness until that engine is deleted.
+
+**The feature boundary.** One feature, `stream-socket-buffers` (the name is fixed with the code,
+against the census and the prose-name gates):
+
+- in `wz-runtime-coop`, the reader's acceptance and the listener's endpoint; without it the reader
+  is today's, to the byte of its refusal;
+- in `wz-runtime-posix`, the sizing dials and the two `setsockopt` calls, each under the same `cfg`;
+- in `wz-capi-coop`, a forward, and `CoopBuild::CARRIES` reads it;
+- turned on by `wz-zenoh`'s `engine-coop` and by `wz-capi-c`'s `os-host`, the two zenoh presets.
+
+`wz-capi-pico` does not name it, so no build of the pico library has it, the preset's or
+another's: its host links keep the unit dials (`wz-capi-pico/src/coop_host.rs`), its reader refuses
+the part as it does today, and `pico-default` is 0 by construction. zenoh-pico's own tcp link
+reads one config key, `tout` (`vendor/zenoh-pico/include/zenoh-pico/link/config/tcp.h` @ `#define TCP_CONFIG_TOUT_STR "tout"`),
+and sizes no buffer, so the pico preset owes neither key. A pico build that wants them is one
+Kconfig switch over the same seam, added when one asks.
+
+**Steps, each its own commit.**
+
+| step | what | judged by |
+|---|---|---|
+| r1 | the grammar's reading of the two buffers; `parse_socket_options` reads through it | unit tests of the reading and of each refused value; the tokio locator tests unchanged |
+| r2 | the feature in the two runtimes: the reader's acceptance, the listener's endpoint, the stack's constant, the sizing dials on POSIX and on Windows | the reader's table with and without the feature (a key alone, both, with `prio`, a bad value, another key, another scheme, a dial's host, a listener); a dialled and an accepted socket's two sizes read back from the kernel against a socket set directly; the endpoint's over the layer; a dial that sizes nothing refusing the key |
+| r3 | the plan's field, `EngineCarries`, `key_state`; the tokio open's two `with_link_defaults` | the plan's tests per engine build; `config-key-effect-witnesses.tsv` unchanged |
+| r4 | `wz-zenoh`'s and `wz-capi-c`'s cooperative opens make their dials of the plan; the forwards; row 21 of 1.2 and row 22 of 3.8 close | a session of each opened with an endpoint's keys, with the document's, and with both, its socket's sizes read from the kernel; a build without the feature refusing the endpoint |
+
+**Left after r4**, each a row of the table above: the demo's cooperative run writing
+`--link-config` into its configuration, with the differential's cooperative leg (section 3, the list of what that run refuses);
+`iface`, `bind`, `dscp`; the QUIC family's three keys; the two kind keys that are no socket's.
+
+**Decided by the coordinator (2026-12-07).**
+
+1. A key upstream's link of a scheme does not read (a buffer on `udp/`) stays refused, as the
+   table keeps it: reading it as inert would widen what opens, and is one line of the reader's
+   table if it is ever asked for.
+2. r3 gives the tokio engine's open the layer, so the Rust API on the tokio engine does not come
+   to refuse a document it opens today while that engine stands.
 
 ## 4. Interlocks: rows of other lanes that close by deletion
 
@@ -1117,7 +1333,7 @@ The steps the exit waits on:
   The note gives most of the difference to the hand-off to a writer task. The cooperative engine
   writes from the caller's thread under the face's send lock, with no writer task
   (`u1-one-session-core.md:188-193`). That is expected to remove the hand-off; it is not measured.
-- **The router's fan-out and fan-in.**
+- **The router's fan-out.**
   - The tokio router routes a frame under one table read and writes no face's frames on the routing
     thread (`docs/router-fanout-cost.md` rows 1, 2 and 4).
   - The intermediate (2.4) writes every face's leg from the routing thread, under that face's lock.

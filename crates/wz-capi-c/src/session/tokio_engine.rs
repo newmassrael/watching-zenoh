@@ -15,11 +15,12 @@ use wz_capi_core::drive::{FaceDrive, OpenError, SessionState};
 use wz_capi_core::drive::{NodeRole, RouterState};
 use wz_capi_core::faces::{no_shm_clients, OpenShmClients};
 use wz_capi_core::open_plan::{AbiChoices, IntoArguments, TokioEngine};
+use wz_open_plan::open_plan::{EngineBuild, EngineCarries};
 use wz_runtime_tokio::session::LocalDeliveryDrain;
 use wz_runtime_tokio::session_glue::TxQueueConf;
 use wz_session_core::policy::SessionPolicy;
 
-use super::{plan_of, refusal_code, session_handle, take_config};
+use super::{library_carries, plan_of, refusal_code, session_handle, take_config};
 use crate::abi::{z_loaned_session_t, z_moved_config_t, z_owned_session_t, Handle};
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 
@@ -382,8 +383,13 @@ fn abi_choices(
     }
 }
 
-/// This engine, as a plan is read for it.
-pub(crate) type Build = TokioEngine;
+/// This library over this engine, as a plan is read for it: the engine's carriage, with the roles
+/// the library's own features state.
+pub(crate) enum Build {}
+
+impl EngineBuild for Build {
+    const CARRIES: EngineCarries = library_carries(TokioEngine::CARRIES);
+}
 
 /// The link schemes a session of this build opens a link of: those the runtime was compiled with.
 #[cfg(feature = "config-verdict")]
@@ -428,7 +434,7 @@ pub(crate) unsafe fn open_session(
         Err(code) => return code,
     };
     // Everything the document decides, and every refusal, before anything is bound or dialled.
-    let plan = plan_of::<TokioEngine>(&cfg);
+    let plan = plan_of(&cfg);
     // The time base the config names, which the session holds from here on.
     #[cfg(feature = "time-base")]
     let time_base = cfg.time_base.clone();
@@ -582,7 +588,7 @@ mod policy_document_tests {
         z_config_default, z_config_loan_mut, zc_config_from_str, zc_config_insert_json5,
     };
     use crate::session::*;
-    use wz_runtime_tokio_test_support::free_port;
+    use wz_host_test_support::free_port;
     use wz_session_core::policy::SubscriberOverload;
     use wz_session_core::policy_binding::PolicyValue;
 
@@ -932,70 +938,5 @@ mod locator_tests {
             assert!(info_locators(std::ptr::null()).is_none());
             assert!(info_locators(z_session_loan(&gravestone)).is_none());
         }
-    }
-}
-
-/// A session that scouts for nobody and connects to nobody, for the tests of the doors that declare
-/// on a session: a peer, the registry's, or a router, a node's.
-#[cfg(test)]
-pub(crate) mod quiet_peer {
-    use std::ffi::CString;
-
-    use crate::abi::{z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t};
-    use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
-    use crate::result::Z_OK;
-    use crate::session::{z_close, z_open, z_session_drop, z_session_loan_mut};
-
-    /// Open a peer.
-    ///
-    /// # Safety
-    /// None of the caller's: every handle it passes is a local of its own.
-    pub(crate) unsafe fn open() -> z_owned_session_t {
-        open_as("peer")
-    }
-
-    /// Open a session of `mode`, listening on a loopback port of its own.
-    ///
-    /// # Safety
-    /// As [`open`].
-    pub(crate) unsafe fn open_as(mode: &str) -> z_owned_session_t {
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
-        let listen = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
-        for (key, value) in [
-            ("scouting/multicast/enabled", "false".to_owned()),
-            ("mode", format!("\"{mode}\"")),
-            ("listen/endpoints", listen),
-        ] {
-            let key = CString::new(key).unwrap();
-            let value = CString::new(value).unwrap();
-            assert_eq!(
-                zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), value.as_ptr()),
-                Z_OK,
-                "{mode}"
-            );
-        }
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        assert_eq!(
-            z_open(
-                &mut session,
-                (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
-                std::ptr::null()
-            ),
-            Z_OK
-        );
-        session
-    }
-
-    /// Close `session`, whether or not it was closed already, and let it go.
-    ///
-    /// # Safety
-    /// `session` is one [`open`] answered.
-    pub(crate) unsafe fn close(mut session: z_owned_session_t) {
-        let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-        z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
     }
 }

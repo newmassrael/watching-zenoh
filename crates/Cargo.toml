@@ -106,6 +106,9 @@ members = [
     "wz-shm-host",
     "wz-zenoh-util",
     "wz-zenoh-config",
+    # The ecosystem crate `zenoh-ext` over `zenoh`, its advanced entities hosted on the session's
+    # engine by `wz-ext-pubsub` (docs/design/zenoh-ext-on-the-session-engine.md).
+    "wz-zenoh-ext",
     # R311y578 (G1) — pcap ingest + link/IP/TCP decapsulation + TCP flow
     # reassembly, feeding `wz_session_core::passive`. Knows nothing about
     # zenoh; the seam is a byte stream plus a direction, so a live tap can
@@ -263,6 +266,9 @@ members = [
     "wz-storage-host",
     "wz-runtime-tokio",
     "wz-runtime-tokio-test-support",
+    # The port pickers and TLS certificates of the tests, naming no engine, so a test build of
+    # the cooperative engine reaches them without the tokio test-support crate.
+    "wz-host-test-support",
     # R311mo (Level B) — isolated multicast-only test crate for the tokio
     # Session API. Like the wz-mcu-* crates it CANNOT join the `--workspace`
     # unification (the workspace pulls transport-unicast in from siblings,

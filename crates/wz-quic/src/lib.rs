@@ -18,8 +18,8 @@
 #[cfg(test)]
 extern crate std;
 
-#[cfg(test)]
-mod conformance;
+#[cfg(any(test, feature = "conformance"))]
+pub mod conformance;
 pub mod crypto;
 pub mod keys;
 pub mod protect;

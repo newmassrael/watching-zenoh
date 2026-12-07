@@ -191,6 +191,9 @@ pub enum WindowsNetError {
     PeerName(i32),
     /// A stream's `WSASend` failed with this code.
     Write(i32),
+    /// `setsockopt(SO_SNDBUF)` or `setsockopt(SO_RCVBUF)` of a buffer an endpoint states failed
+    /// with this code.
+    Buffer(i32),
 }
 
 impl WindowsNetError {
@@ -212,7 +215,8 @@ impl WindowsNetError {
             | Self::Connect(code)
             | Self::NoDelay(code)
             | Self::PeerName(code)
-            | Self::Write(code) => Some(code),
+            | Self::Write(code)
+            | Self::Buffer(code) => Some(code),
             Self::InterfaceFamily | Self::NoPortChosen => None,
         }
     }
@@ -873,6 +877,13 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
             on: wz_runtime_coop::session_drive::WaitOn::Wake(port.wake_id()),
             waker: core::task::Waker::from(alloc::sync::Arc::clone(port)),
         })
+    }
+
+    // Every set of events is made; one the system refuses answers no set then, and the link stays
+    // with the seat.
+    #[cfg(feature = "alloc")]
+    fn makes_ready_sets(&self) -> bool {
+        true
     }
 }
 }

@@ -41,11 +41,12 @@ use core::ffi::{c_char, c_void, CStr};
 
 use wz_app_frame::segment_sender::{Rollover, SegmentSender, Split, SplitError};
 use wz_host_sync::{Mutex, MutexGuard};
+use wz_session_core::sentence;
 
 use crate::abi::{z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t};
 use crate::bytes::{bytes_copy_from_parts, store_owned_string, ByteBuf};
 use crate::ffi::{guard_val, guarded};
-use crate::prelude::{format, Box, ToString};
+use crate::prelude::Box;
 use crate::pubsub::{
     z_loaned_publisher_t, z_publisher_put, z_publisher_put_options_default,
     z_publisher_put_options_t, z_timestamp_t,
@@ -300,7 +301,7 @@ pub unsafe extern "C" fn zext_segment_sender_new(
                 Z_OK
             }
             Err(why) => {
-                write_refusal(refusal, &why.to_string());
+                write_refusal(refusal, &sentence![why]);
                 Z_ERR_CONFIG_INVALID_VALUE
             }
         }
@@ -359,7 +360,7 @@ unsafe fn split_reporting(
             },
         ),
         Err(SplitError::Refused(why)) => {
-            write_refusal(refusal, &why.to_string());
+            write_refusal(refusal, &sentence![why]);
             return Z_EINVAL;
         }
         Err(SplitError::Emit {
@@ -370,11 +371,17 @@ unsafe fn split_reporting(
         }) => {
             write_refusal(
                 refusal,
-                &format!(
-                    "piece {} of {pieces} of transfer {transfer} was not sent (code {error}); \
-                     the transfer number is used",
-                    sent.saturating_add(1)
-                ),
+                &sentence![
+                    "piece ",
+                    sent.saturating_add(1),
+                    " of ",
+                    pieces,
+                    " of transfer ",
+                    transfer,
+                    " was not sent (code ",
+                    error,
+                    "); the transfer number is used"
+                ],
             );
             (
                 error,

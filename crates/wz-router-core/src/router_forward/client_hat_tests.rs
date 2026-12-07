@@ -83,7 +83,13 @@ fn subscriber_ids(sink: &RecordingLinkDriver) -> Vec<u64> {
 
 fn declare_sub(keyexpr: &str) -> NetworkMessage {
     NetworkMessage::Declare(Box::new(
-        build_declare_subscriber(0, 0, Some(keyexpr)).expect("build declare"),
+        build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            0,
+            0,
+            Some(keyexpr),
+        )
+        .expect("build declare"),
     ))
 }
 
@@ -404,7 +410,13 @@ fn a_client_node_resolves_the_routers_withdrawal_by_its_id() {
             .subs
             .source_count("demo/w")
     };
-    let declared = build_declare_subscriber(3, 0, Some("demo/w")).expect("build declare");
+    let declared = build_declare_subscriber(
+        wz_session_core::policy::DeclareQosExt::Stamped,
+        3,
+        0,
+        Some("demo/w"),
+    )
+    .expect("build declare");
     bring(
         &node,
         FaceId(0),
@@ -414,7 +426,10 @@ fn a_client_node_resolves_the_routers_withdrawal_by_its_id() {
     bring(
         &node,
         FaceId(0),
-        NetworkMessage::Declare(Box::new(build_undeclare_subscriber(3))),
+        NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            3,
+        ))),
     );
     assert_eq!(held(&node), 0, "and withdrawn by the id alone");
 }

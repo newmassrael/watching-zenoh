@@ -386,7 +386,7 @@ mod tests {
         unsafe fn config_of(key_set: &CStr, with_set: bool) -> z_owned_config_t {
             let locator = CString::new(format!(
                 "tcp/127.0.0.1:{}",
-                wz_runtime_tokio_test_support::free_port()
+                wz_host_test_support::free_port()
             ))
             .expect("a locator");
             let mut config: z_owned_config_t = core::mem::zeroed();

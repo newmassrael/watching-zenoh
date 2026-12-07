@@ -123,7 +123,7 @@ named; the routing layers (C1w, C1x, C1y, C1ax), E18 and Z8 run as lanes on the 
 | **R5** | `FaceRouter` with its submodules and admin rows into `wz-router-core` (the move T1 (b) names), the tokio crate keeping `RouterForwarder = FaceRouter<TokioFace, ..>` and its adapter; the hosted handlers' self-echo queue moved off its thread-local (`HOSTED_ECHO`, whose fixed type is why `Hosted` keeps the tokio mutex and not the router's lock family) so that `Hosted` takes the family. Its first part (R5a) is landed: the queue keeps each refused sample as the redelivery it is owed, the owed deliveries of a route are held as `Any` as the owed sends are, and `Hosted` and the local namespace take the router's family. Its second part (R5b, first module) gives `RouterEngine` the runtime the node's link registry is kept on, the reassembly bound and the interceptors' clock, so the forwarder names none of the tokio crate's `link_registry`, `reassembly` or `interceptor_now`; the shared-memory relay is the router core's (`shm_relay`, under its `transport-shm`), over the router's locks, with the engine naming the reader it holds chunks through and handing the relay to a face as shared among threads (`RouterEngine::relay_holds`); a multicast group is held as the engine's `GroupTx` and pushed through `RouterEngine::group_push`, under the router core's `router-multicast-faces`; the CURRENT interest replies and the reading of a peer's role and name are the router core's (`linkstate_routes`). Its third part (R5c) is landed: the router and its unit tests are `wz-router-core`'s `router_forward`, over a test engine of their own (`test_engine.rs`, `test_session.rs`); the tokio crate keeps, in `router_forward/`, the adapter (`mod.rs`, `face_forwarder.rs`, `router_engine.rs`), `engine_face.rs` and the two test modules over its own write queue and links | size 0 on every case; the moved unit tests by name in `wz-router-core`; no source file under `wz-runtime-tokio/src/router_forward` but the adapter and `engine_face.rs` |
 | **R6** | the cooperative `DirectFace` implements `FaceIo` behind a `router` feature of `wz-capi-coop`, writing each leg under the face's own send lock. Decided with it: the engine the router runs on is the router core's host family (`host_router`, under its `std`: the host's locks, wake and dial queue), which the router's own tests run on too, and the cooperative engine names only its side of it (its runtime, a send run where it is asked, its reassembly bound); no lock family is written twice. A face is a handle on its row, `CoopFace`, which the engine alone makes, for the router it owns: the engine declares the router before its rows, so the drop order, not a caller's promise, keeps every handle from outliving its row. The items of the face and of its engine under a feature of the router core are written under the core's own statement of that feature (its `links` metadata, read by `wz-capi-coop`'s build script), since Cargo unifies the core's features: the face lends what each reads, the counters an interceptor's drop is charged to are lent to the charge (`FaceIo::with_transport_stats`), the face is its own close target, a group has no handle value until T4 joins it, and without this crate's `transport-shm` the relay holds no segment | the existing cases 0 (the feature is off in each); a new test in `wz-capi-coop` that installs `FaceRouter` over two cooperative faces and forwards a put from one to the other, run by name |
 | **R7** | the cooperative read hands a router face's records to the inbound seam under the session's lock, and writes the legs from the plan after letting it go (section 2.4's lock order). It also carries what R6 left: the router's reads that wait for a face's place while they hold the tables (`RouterMessagesView::reading`, the close directory's `with_links`) take their place in that order; the count of a face whose link went before the router let go of it is read as none when it is retired (`message_reading`); and the relay's reader is the process's (`RouterEngine::shm_resolver` takes no router), so a session over a storage of the program's own is relayed through the process's until the router is handed the session's reader (T4) | a new size case `capic-router-node-coop` at its reading; a test that a slow face's legs never wait behind another face's I/O. The program's own session as a face of the router (its local entities in the router's tables) and `router_node::engine::port_tests` carried to the cooperative node moved to R8, as the core of the node's composition: R7's router routes between the session's remote faces |
-| **R8** | the cooperative router node in the C ABI (the case of R7 as a library), with the program's own session as the router's local face, and the A5 reading of the router cells (`docs/router-fanout-cost.md`, the fan-in lane) on both engines | `router_node::engine::port_tests` carried to the cooperative node and run by name; the reading recorded in `deploy/engine_swap_perf.json`; the swap of `capic-router-node` waits for every router cell to be won (decision 5), otherwise for T8 |
+| **R8** | the cooperative router node in the C ABI (the case of R7 as a library), with the program's own session as the router's local face, and the A5 reading of the router cells (`docs/router-fanout-cost.md`) on both engines | `router_node::engine::port_tests` carried to the cooperative node and run by name; the reading recorded in `deploy/engine_swap_perf.json`; the swap of `capic-router-node` waits for every router cell to be won (decision 5), otherwise for T8 |
 
 R1 can start now: `routing_region` names no engine type and no seam. `route_cache` and
 `linkstate_routes` hold the engine's locks (section 1.2, item 6), so they move with the lock seam, in R2. R2 and R3 can run beside each other; R4 needs
@@ -296,6 +296,125 @@ the session's `local-queryable` policy as without the router).
 | `an_undeclare_inside_another_sessions_callback_waits_for_the_call` | covered by a shared test | `local::an_undeclare_inside_another_sessions_callback_waits_for_the_call`. |
 | `the_node_lends_a_subscriptions_key_as_its_own_literal_until_it_is_retracted` | covered by a shared test | `entity_tables::a_key_handed_as_a_borrow_is_kept_in_the_sessions_own_row`, `held_keys::a_subscribers_row_is_the_one_holder_of_the_declaration_its_key_is_named_by`. |
 | `the_node_lends_a_queryables_key_as_its_own_literal_until_it_is_retracted` | covered by a shared test | `entity_tables::a_key_handed_as_a_borrow_is_kept_in_the_sessions_own_row`, `held_keys::a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by`. |
+
+### R9: the zenoh API's router on the cooperative engine
+
+R8 made the node the engine's and opened it through the C ABI. The zenoh API (`wz-zenoh`) on the
+cooperative engine (`engine-coop`) opens the same node from the same plan. It is row 14 of the
+table of T7 in `docs/design/tokio-engine-exit.md`, and the router's swap waits on it twice: the swap
+names the package `zenoh` among its builds (`deploy/engine_swap_perf.json`), whose default engine
+cannot move while `mode: "router"` is refused on the engine it would move to, and Z8's files that
+open a router cannot be read on an engine that opens none.
+
+What stands below the facade, and is the engine's alone:
+
+- The factory of the open plan states the node. A plan whose role is a node
+  (`OpenPlan::node_role`: a router always, a peer or a client that keeps its south apart and fits
+  one) becomes `CoopConfig::node` in `PlannedOpen::of`, and the session makes its router before it
+  opens a link (R8d's second landing).
+- What a node's router does not carry is refused by name: a multicast group, by the factory
+  (`PlanNotOpened::NotOnNode`). A node opens under every `key-wire-form`, with the key ids every
+  node shares or without them, its router naming each key it sends a face as that face's link
+  names keys (`FaceKeyForm`, `docs/design/router-face-key-form.md`).
+- Every entity of the session is the router's local face's (R8a to R8g) inside the engine: the
+  port the facade declares, publishes and asks through is the one a peer's session uses, so no
+  door of `coop_engine.rs` names the router.
+
+So the facade's part is the build, the open and its words.
+
+**The feature.** `engine-coop` turns on `wz-capi-coop/router`, and the facade has no feature of its
+own for it. Upstream's crate opens a router whatever its features, and the tokio arm carries the
+node in every build (`wz-capi-core`'s `router-node` in its dependency). A feature of the facade's
+own would make a build of this engine that refuses `mode: "router"`, a difference from upstream
+for a choice no program written against upstream can state. Of what `router` implies, `listen`,
+`timestamping` and `host-locators` are `engine-coop`'s already; it adds the router core, the
+routing graph and the node's clock to the build. No size case builds the package, so no budget
+moves; the rust-api swap's cells are read on it (T7).
+
+With it `CoopBuild::CARRIES.router_node` holds in every build of the facade on this engine. Two
+readers follow it: `OpenPlan::node_role`, and `OpenPlan::refuse_uncarried_south`, which the
+facade's open already calls with the constant.
+
+**The open**, by what the document states:
+
+| document | without the router | with it |
+|---|---|---|
+| `mode: "router"` | refused by the mode | opens as a node, its open held for `scouting/delay` in full |
+| a router that joins a multicast group | refused by the mode | refused by name: the router does not carry a multicast group |
+| a router under a `key-wire-form` other than `declared` | refused by the mode | opens, each face's keys named in its link's form |
+| a router handed `zext/key-ids` | refused by the mode | opens, reading and naming a key by its id where a link is `shared` |
+| a peer or a client whose `gateway/south` names subregions and that fits a node | refused by `gateway/south` | opens as a node of its role |
+| a peer or a client whose `gateway/south` names subregions and that fits none | refused by `gateway/south` | the same refusal |
+| a peer or a client that states no subregion | a session | the same session |
+
+The refusal by the mode does not go: it becomes a statement of what the engine's build carries. A
+router opened on an engine that carries no node would announce the role and forward nothing, so
+the open refuses `mode: "router"` when `CoopBuild::CARRIES.router_node` does not hold, by one
+function of the mode and the constant, which a test calls with each value. In the facade's builds
+the constant holds; the function is what keeps a build that lost the feature from the silent
+fallback.
+
+A router's open is held for `scouting/delay` in full, whatever it reached, as upstream's router
+start ends and as the C ABI's open on this engine holds it (`wz-capi-c`'s `ScoutedPlan`,
+`OpenPlan::dial.router_hold`). The facade's open on this engine runs no scouting to connect by and
+no start window for a peer; those are not this step's.
+
+**What a node's session answers that this step does not change.** The runtime admin space is the
+engine's own (`wz-capi-coop/admin-space`), declared under the session's role, so a router answers
+its root, its `config` and its entity legs under `@/<zid>/router/**`. Its `linkstate` leg reads the
+session's gossip and its routes are not answered (`successors` is empty); what a router's graph
+and routes answer is read by Z8's `adminspace` file on this engine and owed from there.
+
+A node's traffic policy is its router's, both flows (R8d's second landing). A rule that names
+`interfaces` is matched against the subject of the face's link, and the cooperative runtime states
+a link's subject by its kind alone, the interfaces its address sits on left undetermined
+(`crates/wz-runtime-coop/src/session_drive.rs`, `subject`), where the tokio engine resolves them
+as the link opens (`crates/wz-runtime-tokio/src/link_interfaces.rs`, `ip_link_subject`). So a
+router's rule conditioned on an interface matches no link on this engine until the runtime reads
+them. That repair is the runtime's and not this step's; the interface rows of Z8's `acl`,
+`interceptors` and `authentication` files on this arm depend on it.
+
+**Tests**, in `api::session::coop_engine::tests`, which the legs
+`zenoh:api::session::coop_engine::` of `scripts/lib/nondefault_test_legs.toml` run by the module:
+
+- a router opens, and a put and a get of one client reach the subscriber and the queryable of
+  another through it; turned red by an open that leaves `CoopConfig::node` unset;
+- the router's own subscriber hears a client's put and its own queryable answers a client's get;
+  turned red by a session that is not the router's local face;
+- CONTROL: `mode: "router"` is refused by name for a build that carries no node, and taken for
+  one that does, by the function of the mode and the constant;
+- a router that joins a multicast group is refused by name and opens nothing;
+- a router and two clients, each handed the same `zext/key-ids` under `shared`, route a put on
+  the key the dictionary names (`shared-key-ids`); the first test is its CONTROL under
+  `declared`;
+- a router's open is held for its `scouting/delay`, and one that states a delay of zero is not.
+
+**Z8 on this engine.** The test bridge of `scripts/lib/z8_upstream_suite.py` builds upstream's
+tests over `wz-zenoh` with its default features, which is the tokio engine. An engine arm reads
+the same files on the cooperative one:
+
+- `Z8_ENGINE=coop`, read where `Z8_STOCK` is. The generated manifest names `zenoh` without its
+  default features and with `engine-coop` and the two transports the default gives
+  (`transport_tcp`, `transport_udp`).
+- A build that selects both engines runs the tokio one (`wz-zenoh`'s `build.rs`), and one
+  dependency on `zenoh` with its default features anywhere in the graph selects it. So every
+  member that names `zenoh` states the arm's features (the helper `zenoh-test`, the ecosystem
+  workspace), and the bridge refuses to measure a graph whose `zenoh` resolves with
+  `engine-tokio`: a report of the arm is never the tokio engine's.
+- The arm writes under a directory of its own (`target/z8-suite-coop`) and is graded against a
+  table of its own, `docs/z8-expected-coop.tsv`, by `z8_expectation_gate.py --check` with the
+  engine named. The table has the rows of `docs/z8-expected.tsv`, each `unmeasured`: the gate
+  reads a measurement of such a row as a note that says what to set, never a failure, so the
+  first run of the lane is the reading and the rows are set from it.
+- The lane is Layer Z8's, as a second pair of legs (`measure-coop`, `expectation-coop`) after the
+  first, under the same opt-in; a part of the fleet's plan runs both arms of its rows.
+
+The rows that open a router are the reading the swap waits for; the rest are row 13 of T7's table
+(the cooperative variants before the default moves), read by the same arm.
+
+**Accepted when.** The tests above pass by name in the leg's build, in place of the test that held
+the refusal by the mode; both Z8 modules' selftests pass with the arm; the lane's first reading of
+the arm is recorded in its table. The swap itself stays decision 5's.
 
 ## 4. Open questions
 
