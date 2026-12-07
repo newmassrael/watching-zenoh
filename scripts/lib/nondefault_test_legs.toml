@@ -2431,6 +2431,9 @@
 # open over the program's transport and are stepped from the test's thread.
 "wz-capi-pico:connectivity::history_tests:::50997a15" = "wz-capi-pico|hook|connectivity::history_tests::|"
 "wz-capi-pico:connectivity::history_tests:::50997a15 app-transport" = ""
+"wz-capi-pico:connectivity::history_tests:::50997a15 config-drive" = ""
+"wz-capi-pico:connectivity::history_tests:::50997a15 connectivity" = ""
+"wz-capi-pico:connectivity::history_tests:::50997a15 session-step" = ""
 "wz-capi-pico:device_requires:::ee3ced12" = "wz-capi-pico|lane|device_requires::|"
 "wz-capi-pico:device_requires:::ee3ced12 -default" = ""
 "wz-capi-pico:device_requires:::ee3ced12 advanced" = ""
@@ -2811,13 +2814,6 @@
 "wz-capi-pico:key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives:8d914869 unstable-api" = ""
 "wz-capi-pico:key_set:::86cab9f8" = "wz-capi-pico|hook|key_set::|"
 "wz-capi-pico:key_set:::86cab9f8 key-set-closed" = ""
-
-# A key whose tables take their memory on use (`tables-on-use`, the engine's, which the library
-# forwards): a share or a copy of a declared key is a text of its own rather than the arena's
-# block, and its places are taken of the allocator (`keyexpr::arena_key_tests`), which only that
-# feature compiles. The module path.
-"wz-capi-pico:keyexpr:::e2cf5b5a" = "wz-capi-pico|hook|keyexpr::|"
-"wz-capi-pico:keyexpr:::e2cf5b5a tables-on-use" = ""
 
 # The cause's own module in the same build (`link_cause::tests::`, compiled with
 # `link-event-cause`): the kinds' numbers are the table's and the struct is laid out as the
