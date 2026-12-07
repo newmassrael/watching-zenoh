@@ -139,3 +139,118 @@ fn a_tcp_port_listened_on_again_after_the_open_takes_nothing_of_the_heap() {
         );
     });
 }
+
+/// The ports of a transport the program supplies, listened on again after the open.
+#[cfg(feature = "app-transport")]
+mod app {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use wz_session_core::app_link_table::{
+        AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
+    };
+    use wz_session_core::app_transport::{
+        AppPort, AppTransport, LockedCall, SessionTransport, TableLock,
+    };
+
+    use super::*;
+    use crate::tests::app_links;
+    use crate::CoopEngine;
+
+    /// The program's table of links, behind a lock of the test's own.
+    struct Table(Mutex<AppLinkTable>);
+
+    impl TableLock for Table {
+        fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall {
+            f(&mut self.0.lock().unwrap())
+        }
+    }
+
+    /// A program that refuses to listen while another holds its ports (`.0`), as a stack refuses
+    /// a port another socket holds, and takes every other open.
+    struct Holding(Arc<AtomicBool>);
+
+    impl AppPort for Holding {
+        fn open(&self, _link: LinkHandle, kind: AppLinkKind, _locator: &str) -> ProgramOpen {
+            let listens = matches!(
+                kind,
+                AppLinkKind::StreamListen | AppLinkKind::DatagramListen
+            );
+            if listens && self.0.load(Ordering::Relaxed) {
+                ProgramOpen::Refused
+            } else {
+                ProgramOpen::Up
+            }
+        }
+
+        fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+            ProgramSend::Wrote(bytes.len())
+        }
+
+        fn close(&self, _link: LinkHandle) {}
+    }
+
+    /// What the step that listens on `{scheme}/` at [`PORT`] again allocates, for a peer over the
+    /// program's transport told to listen there while the program holds the port, in a world of
+    /// `seed` ([`counted_relisten`]).
+    fn listened_on_again_over_the_program(seed: u64, scheme: &str) -> u64 {
+        let sim = Sim::new(seed);
+        let at = SocketAddr::new(SESSION_HOST, PORT);
+        let held = Arc::new(AtomicBool::new(true));
+        let (config, policy) = listening_again_config(scheme, at);
+        let transport = Arc::new(AppTransport::new(
+            Box::new(Table(Mutex::new(AppLinkTable::new()))),
+            Box::new(Holding(Arc::clone(&held))),
+        ));
+        let links = app_links(SessionTransport::new(transport, &config.limits));
+        let engine = CoopEngine::open_with_key_ids(
+            links,
+            sim.clock(),
+            sim.entropy(),
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+        )
+        .unwrap_or_else(|refused| panic!("the open goes on without the port: {refused:?}"));
+        let again = counted_relisten(
+            &sim,
+            scheme,
+            || held.store(false, Ordering::Relaxed),
+            || assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(())),
+            || engine.listening().len(),
+        );
+        uncounted(|| drop(engine));
+        again
+    }
+
+    /// A `tcp/` port of the program's transport listened on again after the open takes nothing
+    /// of the heap ([`listened_on_again_over_the_program`]): the port lies in the row the open
+    /// reserved. Turned red by a port of `AppLinks` held as a block of the heap
+    /// (`SessionLinks::open_listener`).
+    #[test]
+    fn a_tcp_port_of_the_programs_transport_listened_on_again_takes_nothing_of_the_heap() {
+        each_seed(|seed| {
+            let again = listened_on_again_over_the_program(seed, "tcp");
+            assert_eq!(
+                again, 0,
+                "a tcp/ port of the program's transport listened on again allocated {again} \
+                 block(s) of the heap"
+            );
+        });
+    }
+
+    /// A `udp/` port of the program's transport listened on again after the open takes nothing
+    /// of the heap, as a `tcp/` one ([`listened_on_again_over_the_program`]).
+    #[cfg(feature = "udp-listen")]
+    #[test]
+    fn a_udp_port_of_the_programs_transport_listened_on_again_takes_nothing_of_the_heap() {
+        each_seed(|seed| {
+            let again = listened_on_again_over_the_program(seed, "udp");
+            assert_eq!(
+                again, 0,
+                "a udp/ port of the program's transport listened on again allocated {again} \
+                 block(s) of the heap"
+            );
+        });
+    }
+}
