@@ -213,7 +213,9 @@ threads = []
 # keep-alives sent by a turn a thread of the ABI's runs beside the read (`CoopEngine::lease_turn`),
 # as upstream zenoh's transmit task sends them apart from the task that calls the callbacks. Off,
 # which is zenoh-pico's one executor, the read sends them and the type the config holds has no value.
-lease-beside-read = ["threads"]
+# The same thread writes the windows the session's senders pace (`wz-session-core`'s
+# `paced-window`), which no build without it carries.
+lease-beside-read = ["threads", "wz-session-core/paced-window"]
 # `driven-reader`: the session's read made turn by turn by a driver of the program's executor
 # (`CoopEngine::arm_driven_reader`, `wz_capi_port::DrivenSession`): each turn steps the session
 # with no wait and hands the driver the handles the read would wait on next, so the program's async
