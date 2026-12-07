@@ -113,9 +113,10 @@ impl<T, R: RawMutex> Mutex<T, R> {
         }
     }
 
-    /// Wait until the lock is the calling thread's: the raw lock's take. `RawLock`'s is a call of
-    /// its one body, so a typed lock carries no copy of the take or the wait.
-    #[inline]
+    /// Wait until the lock is the calling thread's: the raw lock's take. Out of line, one body per
+    /// lock type, so a take is a call at each site whatever the raw lock inlines (the flag of a
+    /// build of one thread inlines its test and store).
+    #[inline(never)]
     pub fn lock(&self) -> MutexGuard<'_, T, R> {
         self.raw.lock();
         MutexGuard::taken(self)
