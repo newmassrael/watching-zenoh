@@ -4,8 +4,9 @@ A pico C ABI program protects and judges its messages end to end with doors it c
 it makes a sender (`zext_e2e_sender_new` or `zext_e2e_sender_from_catalog`) and a receiver, protects
 each payload before `z_put` and judges each frame its subscriber hands it. This note states the
 member of the config document (and so of the config file, `pico-config-file.md`) that states the
-same per key expression, and what the library then does on its own. It fixes the format, the
-behaviour and the four rules before the code; the points marked **Decision** are open.
+same per key expression, and what the library then does on its own: the format, the behaviour,
+the four rules, the decisions taken (section 6) and the forms this first one does not take yet
+(section 7).
 
 ## 1. The member: the deployment's message catalog and the node this program is
 
@@ -38,7 +39,8 @@ two statements of one deployment that can disagree, so the member embeds the cat
 names the node the program runs as. Every node of the deployment hands the same catalog and its own
 `node`.
 
-**Decision D1**: this shape (`zext/e2e` with `node` and `catalog`) against a new per-key format.
+**Decision D1** (taken): this shape (`zext/e2e` with `node` and `catalog`), not a new per-key
+format.
 
 The repository carries the format and synthetic values only: the sample document beside the C
 example uses the synthetic profile of `e2e_profile.rs`'s tests, and a deployment's own profiles
@@ -60,14 +62,22 @@ key protect the payload under the message's sender, on its stream 0, and put the
 written into the message's area under the sender's lock, which is held until the frame is handed to
 the engine, so the counters go out in the order they were taken. A payload the profile refuses (too
 long for the length field or for `frame.max_bytes`) is refused with `Z_EINVAL` and consumes no
-counter. A publisher resolves its message once, when it is declared; `z_put` looks the key up in a
-table sorted at the open. `z_delete` carries no payload and is not protected. A message of the
-catalog with an instance key is refused in this first form (the stream of an instance is a
-statement `z_put` has no place for).
+counter. Every put looks its key up in the table the open sorted, a publisher's too: the table is
+the session's, reached through the engine (`SampleJudge::protect` of `wz-session-core`), and a
+publisher holds no row of its own. `z_delete` carries no payload and is not protected. A session
+delivers its own put to its own subscribers inside the put, so a closure that puts on the same
+message again would wait on the lock its own put holds: the row notes the thread that holds it, and
+that put is refused with `ZEXT_ERR_UNSUPPORTED`, nothing sent. A session's streams count on past
+the counter's largest value (`Rollover::Wrap`), which a judge reads as a step of one, as a session
+runs for as long as its program does.
 
-**Receiving.** A sample a subscriber of the session receives on such a message's key is judged by
-the message's receiver before the program's closure runs, at the session's clock in milliseconds
-(its time base where the config states one). The closure gets the sample as it arrived, the frame
+**Receiving.** A sample of such a message's key the session hands out is judged by the message's
+receiver ONCE, before the first of the program's closures runs, at the host's monotonic clock in
+milliseconds from the open; every subscriber the sample reaches reads that one verdict, which rides
+the session's record of the sample (`SampleRef::verdict`, `sample-verdict` of `wz-session-core`),
+asked of the session's judge at the engine's one hand-out point (`call_pinned` of
+`wz-capi-coop`). The judge is a field of the session's config, absent without the capability, so a
+build without it pays nothing.. The closure gets the sample as it arrived, the frame
 whole, as a zenoh-pico peer would hand it, and reads the verdict with a new door:
 
 ```c
@@ -80,21 +90,27 @@ its verdict, as `zext_e2e_receiver_judge` hands it: whether it reaches the appli
 program's choice. This is the shape `zext_replay_subscriber` already hands (the frame, and a verdict
 that names the body).
 
-**Decision D2**: the closure gets the frame whole and the verdict door, against a sample whose payload
-is the body alone.
+`ZEXT_ERR_NOT_FOUND` too for a delete, a frame of no stream of its message, and a sample the
+program kept past its callback (`z_sample_clone`): the verdict lives in the record of the call.
 
-**Supervision.** Each frame judged intact marks its stream received. The program reaches the
+**Decision D2** (taken): the closure gets the frame whole and the verdict door, not a sample whose
+payload is the body alone.
+
+**Supervision.** Each frame judged intact and new (`Ok`, `First`, and `OutOfRange` with no
+failed check) marks its stream received; a repeated frame and a counter error do not. The program reaches the
 session's supervisor with
 
 ```c
-const zext_loaned_stream_supervisor_t *zext_session_get_stream_supervisor(const z_loaned_session_t *session);
+zext_loaned_stream_supervisor_t *zext_session_get_stream_supervisor(const z_loaned_session_t *session);
 ```
 
 (NULL when the node supervises no message) and sets its loss callback, condition and senders present
 with the supervisor's own doors, and polls it as it polls one it made.
 
-**Decision D3**: the supervisor reached through the session, against a callback and condition stated
-on the config.
+The session holds the supervisor until `z_close`; the program never drops it.
+
+**Decision D3** (taken): the supervisor reached through the session, not a callback and condition
+stated on the config.
 
 ## 3. The four rules
 
@@ -106,37 +122,74 @@ program that does both protects twice.
 
 **Rule 2, unknown names refused.** `node` and `catalog` are the member's only names; the catalog
 reader refuses every name its schema does not have (`additionalProperties: false` at each level),
-with the refusal word and the JSON pointer it gives `zext_message_catalog_new`. A `node` the catalog
-does not name, a protected message of the node whose profile states no `frame.max_bytes` (the area
-it is written into is made at the open), and a message with an instance key are refused.
+with the refusal word and the JSON pointer it gives `zext_message_catalog_new`, logged with the
+member's path (`zext/e2e/catalog/...`). A form the catalog door refuses and a `node` the catalog
+does not name answer `ZEXT_ERR_CONFIG_INVALID_VALUE`; a catalog of a shape this form does not take
+yet (section 7) answers `ZEXT_ERR_UNSUPPORTED`, the key path of the shape logged, so a program
+tells a document that is wrong from one that is ahead of the library. A runtime document
+(`zext_runtime_limits_apply_document`) refuses the member.
 
 **Rule 3, the file.** As for every member: `zext_config_apply_file` reads the file and hands its
 text to the same reader.
 
 **Rule 4, all or nothing.** The member is read whole, the catalog judged against the process's
-`MESSAGE_CATALOG_ENTRIES` and the build's limits, and the node's senders and receivers made and
-dropped once, before the layer is written: a refused document leaves the config as it was. The
-config keeps the judged catalog (shared by `z_config_clone`), and the open makes the session's own.
+`MESSAGE_CATALOG_ENTRIES` and the build's limits, and the node's table made and dropped once,
+before the layer is written: a refused document leaves the config as it was. The config keeps the
+judged catalog (shared by `z_config_clone`), and each open makes the session's own table.
 
 ## 4. Build and memory
 
 A capability, `config-e2e`, implies `config-document`, `message-catalog`, `e2e-sender` and
 `e2e-receiver`; the supervisor and its door need `e2e-supervision` as well, and a supervised message
 in a build without it is protected and judged but not supervised. A build without `config-e2e`
-refuses `zext/e2e` by key path. The release build compiles it; nothing runs unless a document
-states the member.
+refuses `zext/e2e` by key path. Nothing runs unless a document states the member.
 
 The catalog is read, and allocates, when the document is applied, before the open. The open makes
 the senders, receivers, frame areas and supervisor slots, sized by the catalog. After the open a
 put and a reception allocate nothing: the frame is written into its area and judged in the
 receiver's state.
 
-**Decision D4**: one capability `config-e2e`, compiled by the release build.
+The `config-e2e` family of `deploy/no_heap_ratchet.json` reads what a put and a judged reception
+of a pair opened from such a document allocate after the open.
 
-## 5. Where the code goes
+**Decision D4** (taken): one capability `config-e2e`. The release profiles
+(`host-peer-ext-admin`, its single-threaded arm and `host-peer-ext`) leave it off: a landing may
+not grow the release library (owner, 2026-12-07), so the capability joins them in the step that
+pays its bytes back, with its row of `RELEASE_DOORS`, its rows of
+`deploy/pico_host_ceiling.json`, the reading of its no-heap family and a C example the package's
+test runs. Until then the `host-peer-all` profiles carry it.
 
-- `src/config_e2e.rs`: the member's reader (rule 2 and 4) and the session's table of messages.
-- `src/config_policy.rs`: the walker hands `zext/e2e` to it; `src/config.rs`: the field of
-  `ConfigState` that keeps the judged catalog.
-- `src/session_ext.rs`: the table the open makes; `src/pubsub.rs`: the put and the sample's verdict.
-- `zext/config.h` (the member), `zext/e2e.h` (the two doors), a sample document and C example.
+## 5. Where the code is
+
+- `wz-session-core`: `frame_verdict.rs` (the verdict as a value, and `ProtectRefused`), the
+  `SampleJudge` trait of `sink.rs` (`judge` and `protect`) and the record's `verdict`.
+- `wz-capi-coop`: the judge of the session's config (`SessionSampleJudge`), asked once in
+  `call_pinned`, and `CoopEngine::sample_judge` for the put paths.
+- `wz-capi-pico`: `src/config_e2e.rs` (the member's statement, the session's table, the put and
+  the two doors), the walker's `e2e` arm of `src/config_policy.rs`, the table the open makes
+  (`src/session.rs`, `src/session_ext.rs`) and the put paths of `src/pubsub.rs`.
+- `zext/config.h` (the member), `zext/e2e.h` (the two doors).
+
+## 6. Decisions taken
+
+- R1: the record carries the verdict as a concrete `Option<&Verdict>` field, not a type
+  parameter.
+- R2 (a): the judge is an optional field of the session's config, asked once per sample in
+  `call_pinned`; a build without the capability has no field and pays nothing.
+- R3 (a): the test of the hand-out reaches a sample by a wildcard subscriber and a literal one
+  and reads one verdict in both.
+
+## 7. Forms this one does not take yet
+
+Each answers `ZEXT_ERR_UNSUPPORTED` with its key path logged, and is a later form of the member:
+
+- a message with an instance key (`/instance_key`): the stream of an instance is a statement
+  `z_put` has no place for;
+- a message with a segment profile (`/segment_profile`);
+- senders named for a message the node receives, in a build without `e2e-sender-demux`
+  (`/senders`);
+- a protection whose profile states no frame bound (`/protection/profile`): the area the frame is
+  written into is made at the open;
+- the session's time base for the judges and the supervisor, where the config states one: this form
+  reads the host's monotonic clock;
+- the verdict of a sample the program kept (`z_sample_clone`), which answers `ZEXT_ERR_NOT_FOUND`.

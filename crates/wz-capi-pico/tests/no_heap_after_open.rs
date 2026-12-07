@@ -397,11 +397,12 @@ enum Round {
     TxExpiryRun,
     LinkTls,
     LeaseExpiryClose,
+    ConfigE2e,
 }
 
 impl Round {
     /// Every round, in the order they are counted.
-    const ALL: [Round; 73] = [
+    const ALL: [Round; 74] = [
         Round::Idle,
         Round::PublisherDeclare,
         Round::PutSmall,
@@ -475,6 +476,7 @@ impl Round {
         Round::TxExpiryRun,
         Round::LinkTls,
         Round::LeaseExpiryClose,
+        Round::ConfigE2e,
     ];
 
     /// The stage whose pair the round calls through.
@@ -522,6 +524,7 @@ impl Round {
             Round::TxExpiryRun => Stage::TxExpiry,
             Round::LinkTls => Stage::Tls,
             Round::LeaseExpiryClose => Stage::LeaseExpiry,
+            Round::ConfigE2e => Stage::E2eDocument,
             _ => Stage::Pipe,
         }
     }
@@ -609,6 +612,7 @@ impl Round {
                 feature = "time-base",
                 feature = "link-facts"
             )),
+            Round::ConfigE2e => cfg!(feature = "config-e2e"),
             Round::InstanceKey => {
                 cfg!(all(
                     feature = "instance-key",
@@ -646,7 +650,7 @@ enum Part {
 }
 
 /// The operation families the gate holds, each named as `deploy/no_heap_ratchet.json` names it.
-const FAMILIES: [(&str, Round, Part); 77] = [
+const FAMILIES: [(&str, Round, Part); 78] = [
     ("idle", Round::Idle, Part::All),
     ("publisher-declare", Round::PublisherDeclare, Part::All),
     ("put-small", Round::PutSmall, Part::Calling),
@@ -756,6 +760,8 @@ const FAMILIES: [(&str, Round, Part); 77] = [
     ("link-tls", Round::LinkTls, Part::All),
     // A lease that expired, told to the peer with a Close, and the link let go by both sessions.
     ("lease-expiry-close", Round::LeaseExpiryClose, Part::All),
+    // A put the dialler's document protects and the frame the listener's document judges.
+    ("config-e2e", Round::ConfigE2e, Part::All),
 ];
 
 /// The allocations and bytes of `part` of what a window saw.
@@ -3907,11 +3913,14 @@ enum Stage {
     /// Two sessions over the program's pipe on a time base the program supplies, whose link each
     /// round lets expire and the dialler dials again.
     LeaseExpiry,
+    /// Two sessions over the program's pipe whose configs' document states the protection of the
+    /// key the listener hears.
+    E2eDocument,
 }
 
 impl Stage {
     /// Every stage, in the order its pair is opened.
-    const ALL: [Stage; 15] = [
+    const ALL: [Stage; 16] = [
         Stage::Pipe,
         Stage::Group,
         Stage::SharedKeyIds,
@@ -3927,6 +3936,7 @@ impl Stage {
         Stage::TxExpiry,
         Stage::Tls,
         Stage::LeaseExpiry,
+        Stage::E2eDocument,
     ];
 
     /// The stage's pair, open; `None` in a build without the stage's capability, whose rounds are
@@ -4096,6 +4106,16 @@ impl Stage {
                     None
                 }
             }
+            Stage::E2eDocument => {
+                #[cfg(feature = "config-e2e")]
+                {
+                    Some(Open::E2eDocument(Pair::open_shaped(true, state_e2e)))
+                }
+                #[cfg(not(feature = "config-e2e"))]
+                {
+                    None
+                }
+            }
         }
     }
 }
@@ -4147,6 +4167,8 @@ enum Open {
         feature = "link-facts"
     ))]
     LeaseExpiry(TimeBasePair),
+    #[cfg(feature = "config-e2e")]
+    E2eDocument(Pair),
 }
 
 impl Open {
@@ -4195,6 +4217,8 @@ impl Open {
                 feature = "link-facts"
             ))]
             Open::LeaseExpiry(pair) => pair.expire_and_redial(),
+            #[cfg(feature = "config-e2e")]
+            Open::E2eDocument(pair) => pair_put_and_hear(pair),
         }
     }
 
@@ -4259,6 +4283,8 @@ impl Open {
                 feature = "link-facts"
             ))]
             Open::LeaseExpiry(pair) => pair.close(),
+            #[cfg(feature = "config-e2e")]
+            Open::E2eDocument(pair) => pair.close(),
         }
     }
 }
@@ -4326,13 +4352,50 @@ unsafe fn state_key_ids(config: &mut wz_capi_pico::z_owned_config_t) {
     );
 }
 
+/// The document both sessions of the protected pair open with: one node, which publishes the key
+/// the listener hears and subscribes to it, under a profile of a three-byte header, so the
+/// dialler's put is the frame that protects it and the listener judges that frame before its
+/// subscriber is handed it. The programs' pipe carries the links. Synthetic.
+#[cfg(feature = "config-e2e")]
+const E2E_DOCUMENT: &CStr = c"{ zext: { transport: 'application', e2e: { node: 'node', catalog: {
+  nodes: [{name: 'node'}],
+  e2e_profiles: {
+    ev: {name: 'ev',
+         fields: [{name: 'crc', bytes: 1}, {name: 'counter', bytes: 1}, {name: 'length', bytes: 1}],
+         crc: {field: 'crc', width: 8, poly: '0x2F', init: '0xFF', refin: false, refout: false,
+               xorout: '0x00', cover: ['counter', 'length', '@payload']},
+         length: {field: 'length', counts: 'frame'},
+         counter: {field: 'counter', max_gap: 2, timeout_ms: 0},
+         frame: {max_bytes: 128}},
+  },
+  messages: [
+    {key_expr: 'faults/data', id: 1, publishers: ['node'], subscribers: ['node'],
+     protection: {profile: 'ev', values: {}}},
+  ],
+} } } }";
+
+/// Hand a config of the protected pair the document that states the protection of `DATA_KEY`.
+#[cfg(feature = "config-e2e")]
+unsafe fn state_e2e(config: &mut wz_capi_pico::z_owned_config_t) {
+    use wz_capi_pico::config_policy::zext_config_apply_document;
+    assert_eq!(
+        zext_config_apply_document(
+            wz_capi_pico::z_config_loan_mut(config),
+            E2E_DOCUMENT.as_ptr()
+        ),
+        Z_OK,
+        "the config takes the document that protects the key"
+    );
+}
+
 /// Put from `pair`'s dialler on the key its listener hears and wait for the listener to hear it.
 #[cfg(any(
     feature = "shared-key-ids",
     all(feature = "config-policy", feature = "key-set-closed"),
     feature = "object-pool-region",
     feature = "link-settings",
-    feature = "tx-expiry-run"
+    feature = "tx-expiry-run",
+    feature = "config-e2e"
 ))]
 unsafe fn pair_put_and_hear(pair: &Pair) {
     let counts = &pair.counts;
