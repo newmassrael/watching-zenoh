@@ -796,7 +796,9 @@ mod world_tests {
     /// Turned red by a put of a session its program drives that waits for room
     /// (`CoopEngine::until_room` reading the reader alone, `CoopEngine::waits_for_no_room`), and
     /// by a DROP put answered as sent that its link had no room for
-    /// (`CoopEngine::drops_for_room` left `true` there).
+    /// (`CoopEngine::drops_for_room` left `true` there), in every form of the engine's locks:
+    /// where the faces share the session's lock (`WZ_COOP_VALUE_LOCKS=off`), a face's leg
+    /// (`CoopEngine::put_leg`) reads its put droppable by `drops_for_room` too.
     #[test]
     fn an_application_driven_put_on_a_link_that_would_block_waits_for_nothing() {
         for congestion in [Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP] {

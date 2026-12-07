@@ -128,10 +128,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`zext/session.h`, THE DRIVE OF A SESSION): what such a link cannot take now is held up to
     /// its bound by the link itself and refused past it.
     pub(super) fn waits_for_no_room(&self) -> bool {
-        self.program_drive
-            .drives
-            .load(core::sync::atomic::Ordering::Relaxed)
-            || self.reads_here()
+        self.program_drives() || self.reads_here()
     }
 
     /// Whether a send that may be dropped is dropped on a link with no room for it, as zenoh drops
@@ -141,8 +138,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`): what
     /// such a session answers as sent was taken by its link.
     pub(super) fn drops_for_room(&self) -> bool {
-        !self
-            .program_drive
+        !self.program_drives()
+    }
+
+    /// Whether the program drives the session: opened with `OpenUntil::DialBegun`, its links
+    /// stepped by the program's own calls on its drive thread.
+    fn program_drives(&self) -> bool {
+        self.program_drive
             .drives
             .load(core::sync::atomic::Ordering::Relaxed)
     }
