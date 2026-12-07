@@ -31,11 +31,10 @@ The textbook form for a bounded store of variable-length messages without a heap
 fixed-size chunks, each message a chain of them. This is BSD's mbuf cluster chain and lwIP's
 pbuf pool.
 
-- **The block table.** The session's cache memory is a class of `N` chunks of `C` bytes in the
-  session's one table of fixed chunks, laid out by the open (section 3). Today the cache ring is
-  one cell of `ADVANCED_CACHE_BYTES` (`crates/wz-capi-coop/src/engine.rs` @
-  `cache: Option<LentByteCells>,`). Chunks of one size never fragment the table: any free chunk
-  serves any request.
+- **The block table.** The session's cache memory is the cache's class of a table of fixed chunks,
+  laid out by the open (section 3). Today the cache ring is one cell of `ADVANCED_CACHE_BYTES`
+  (`crates/wz-capi-coop/src/engine.rs` @ `cache: Option<LentByteCells>,`). Chunks of one size
+  never fragment the table: any free chunk serves any request.
 - **A cache.** A cache is its queue: the index of its first and last sample, how many it holds,
   and its depth. The queue lies in one chunk of the table, taken at the declaration, so
   `CacheRows` stays plain data of the publisher's row (the chunk's index, the depth, the reply
@@ -83,32 +82,40 @@ pbuf pool.
   (`ADVANCED_SUBSCRIBER_PENDING_BYTES`). It hands a held sample to a program's callback as one
   slice, which a chain cannot give without a copy. It is not part of this step.
 
-## 3. The block table's API (settled with the heap lane, branch size-small-jobs-1207)
+## 3. The block table's API (fixed by the heap lane, branch size-chunks-1207 at `a5b5e5987a`)
 
-The session has one table of fixed chunks, which the process pools and the caches take from:
-`wz_session_core::chunks::ChunkTable`, laid once at the open by a `ChunkPlan` of classes (chunk
-bytes, count) derived from the build's limits, over memory the open reserved; nothing is taken
-after it. The heap lane owns the table; the cache uses it as below.
+`wz_session_core::chunks::ChunkTable<N>` (`f35d61a125`) is one table of fixed chunks in `N`
+classes (`ChunkClass { size, count }`), laid over a span by `over(base, &classes)`. It writes
+nothing into the span when it is laid. The process pools take from one instance in the process's
+memory (`a5b5e5987a`). The session's caches take from another in the session's arena, laid at
+the open where the cache ring lies today (`ArenaPart::CacheRing`). Nothing is taken after the
+open.
 
 | call | what the cache uses it for |
 |---|---|
-| `ChunkId(u32)` | an index across the table; a chain's links and a queue's ends are ids |
-| `take_in(class) -> Option<ChunkId>` | the chunk a cache's queue lies in, taken at the declaration |
-| `take_chain(total, class) -> Option<ChunkId>` | a sample's chain, all or nothing, taken at the put's admission |
+| `ChunkId` | an index across the table; a chain's links and a queue's ends are ids |
+| `class_for(bytes)` | the cache's class: the smallest class with chunks that holds a sample's fixed header and one byte |
+| `take_in(class)` | the chunk a cache's queue lies in, taken at the declaration; none refuses the declaration |
+| `take_chain(class, bytes)` | a sample's chain, all or nothing, taken at the put's admission |
+| `free_in(class)` | how many chunks of the class are free, kept by the table; the admission reads it to refuse before letting anything go |
 | `give(id)`, `give_chain(head)` | a queue's chunk at the retraction; an evicted or withdrawn sample's chain |
-| `bytes(id) -> &mut [u8]`, `chain(head)` | a chunk's payload; a chain's payload pieces in order, which the answer hands to the gathered write (section 4) |
-| `free_in(class) -> usize` | how many chunks of the class are free, one word of the table; the admission reads it to refuse before letting anything go |
-| `over(span, chunk_bytes)` | the same table laid over bytes a program lent (`LentCache`) |
+| `chained(id)`, `next(id)` | a chunk's bytes past its link, and the chain's next chunk; the answer hands them to the gathered write (section 4) |
+| `over(base, &[ChunkClass { size, count: len / size }])` | the same table over bytes a program lent (`LentCache`) |
 
-The free list is intrusive: a free chunk's first word names the next free one, so a take and a
-give are each a step, with no flags beside the chunks. A taken chunk's first word is its chain's
-next link. The cache's class is one class of the plan. It is shared with a pool class of the same
-size, or else added. Its payload holds a sample's fixed header whole (at most 96 bytes), so the
-header is read in place.
+A free chunk's first word names the next free chunk and a taken chunk's names its chain's next
+one, so the table keeps no bytes beside its chunks. The table is `&mut self` throughout with no
+atomics: the session's table is reached only under the session's cache lock, as the ring is today
+(`with_cache_bytes`), and a lent cache's under its own lock. So the port's
+`with_cache_bytes(&mut [u8])` becomes a call handing the table itself.
 
-Every take, give, write and read of the cache runs under the session's cache lock, as the ring's
-do today (`with_cache_bytes`). Whether the table's own free list is atomic is the pools' rule,
-since a pool's buffer may be given back on another thread.
+**The cache's class.** There is no setting of the cache's own. The session's plan derives the
+class where it lays the table, in one place (the arena's plan):
+- size = a sample's fixed header at its longest, plus one, rounded up to eight: 104 bytes, or 112
+  where a sample may be a buffer of shared memory;
+- count = `ADVANCED_CACHE_BYTES / size`, plus one chunk per cache for its queue.
+
+Every consumer asks the table for the class (`class_for(header + 1)`), so the lent table and the
+session's agree by the same rule.
 
 ## 4. The reply path's gathered bytes
 
@@ -129,25 +136,26 @@ header, error code or layout changes.
 
 ## 5. Settings
 
-- `ADVANCED_CACHE_CHUNK_BYTES`, new unless a pool class of the same size serves, the chunk size
-  `C`: `[estimate]` default 128 (124 bytes of payload past the link), so a sample of the
-  reference arithmetic (a 15-byte payload, no key stored) takes one chunk.
+- No new setting: the cache's class is derived by the session's plan (section 3).
 - `ADVANCED_CACHE_BYTES` keeps its name and meaning, the bytes a session reserves for its
-  caches at its open. The class's count is `ADVANCED_CACHE_BYTES / C`, the free list costing no
-  bytes beside the chunks. Both are read once at the open; nothing is taken after it.
-- `zext_history_storage_size(samples, sample_bytes, out)` keeps its meaning: the bytes lent
-  storage takes for `samples` samples of at most `sample_bytes` each. Its value is computed by
-  the chunk arithmetic, so a program that asks it is given enough. Its result changes as a
-  number only. The subscriber's storage, which the same call sizes, is sized as today.
-
-The reference arithmetic of `ADVANCED_CACHE_BYTES`'s reason (ten records of 168 bytes, 1,712
-bytes) is restated in chunks with the new default. If the default no longer holds ten such
-samples, the default moves in the same step, and the reason says why.
+  caches at its open. Its reason's arithmetic is restated in chunks. Ten samples of the
+  reference (a 15-byte payload, no key stored) take one chunk each: 1,040 bytes and a queue
+  chunk, under today's 1,712. Whether the default moves is read from that arithmetic in the same
+  step.
+- `zext_history_storage_size(samples, sample_bytes, out)` keeps its contract (the coordinator
+  agreed): the bytes lent storage takes for `samples` samples of at most `sample_bytes` each.
+  - The question is the program's, not the table's.
+  - The same storage serves the subscriber's hold-back, which stores a key per sample. So a
+    sample's bytes counted with its key bound both uses.
+  - Only the number it answers changes, by the chunk arithmetic: no break.
 
 ## 6. Constraints this step keeps
 
-- No public surface changes: no `z_*`/`zext_*` symbol, header, error code or struct layout
-  changes meaning or goes away. `zext_history_storage_size` keeps its meaning (section 5).
+- Public ABI (owner, 2026-12-07): it may change where the changed form is the right one.
+  - Such a change is recorded in `abi_register` as a meaning or a break, with headers, docs and
+    C examples matched on the same branch.
+  - This design changes none: the history storage contract is kept (section 5). Every other
+    change is inside the library.
 - No pico or Windows release size grows at any landing. The steps below land as one branch
   whose sum shrinks the advanced job, or not at all.
 - No heap after open: the table is laid by the open; keep, evict, answer and withdraw take
@@ -156,16 +164,18 @@ samples, the default moves in the same step, and the reason says why.
   - A cache never loses a sample to another cache's put.
   - A put whose cache cannot make room from its own samples is refused before it is sent, as
     today for a record past the whole ring.
+- A step that changes the pico path reports the `wz-capi-pico` named tests and the C example
+  run on it.
 
 ## 7. Steps (one branch, one landing)
 
 | step | what | removes | adds |
 |---|---|---|---|
-| T1 | the session's chunk table (section 3), the heap lane's, landed first | | |
+| T1 | the chunk table (section 3), the heap lane's `f35d61a125`, landed first | | |
 | T2 | the chained cache: queue, keep, admit, withdraw, evict, answer over one table | | one module, `advanced_cache/chunks.rs` |
 | T3 | gathered reply bytes (section 4) in the reply encoder and the coop sink | | `ByteRun` and the gathered write |
 | T4 | `CacheRows` and `LentCache` over T2; `advanced_block` passes the publisher's key to the answer | `MadeStore`/`CacheOf` two-arm code where the forms now agree; the ring's cache paths (`live` and `forget` owner walks, `Room::Bounded`/`Within`, `room_ahead`), per-record keys | |
-| T5 | settings (section 5), the generator's output, the parity row | | `ADVANCED_CACHE_CHUNK_BYTES` |
+| T5 | the plan's cache class (section 3), `ADVANCED_CACHE_BYTES`'s reason, the parity row | the ring's cache span (`CacheSpan`, `CacheRing`) | the class's derivation |
 
 `[estimate]` The advanced job's cache side today is ring 8,179, of which about 5,500 is the
 cache's rather than the hold-back's, plus advanced_cache 2,264 and lent 1,318 `[measured]`.
