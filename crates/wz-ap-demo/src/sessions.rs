@@ -256,12 +256,6 @@ fn coop_schemes(features: &str) -> Vec<&'static str> {
 /// of the sessions table of docs/design/tokio-engine-exit.md, T9, until the engine carries it.
 fn coop_refusals(path: &str, session: &SessionSpec, out: &mut Vec<Refusal>) {
     const ON_COOP: &str = "on the cooperative engine (--coop-engine)";
-    if session.scouting.is_some() {
-        out.push(Refusal::new(
-            format!("{path}.scouting.multicast.listen"),
-            format!("answering Scouts is not carried {ON_COOP}"),
-        ));
-    }
     if session.access.is_some() {
         out.push(Refusal::new(
             format!("{path}.access"),
@@ -1402,8 +1396,8 @@ mod reader_tests {
         assert!(judge_sessions_document("not json5 {", &everything).is_err());
     }
 
-    /// The sessions the tests below run on the cooperative engine: a client with a role both
-    /// engines play and one only the tokio engine plays, a listener on port 0 that answers Scouts,
+    /// The sessions the tests below run on the cooperative engine: a client with a role the
+    /// engine is given and one it is not, a listener on port 0 that answers Scouts,
     /// a listener on a named port, and a group held to a policy.
     const ON_COOP: &str = r#"{
         sessions: [
@@ -1432,11 +1426,11 @@ mod reader_tests {
     }
 
     /// On the cooperative engine a document is refused, by key path, for each thing that engine
-    /// does not carry and for nothing else: a role only the tokio engine plays, answering Scouts,
-    /// a group and its policy, each once and in the engine's words; a listener on port 0 is
-    /// carried, its READY line naming the port the host chose. Turned red by a refusal missing,
-    /// one said twice (the tokio build's feature sentence beside the engine's), or a carried
-    /// role, port 0 or a named port refused.
+    /// does not carry and for nothing else: a role it is not given, a group and its policy, each
+    /// once and in the engine's words. Turned red by a refusal missing, one said twice (the tokio
+    /// build's feature sentence beside the engine's), or a carried role, a named port, port 0 or
+    /// answering Scouts refused: the engine lists the port the host chose and answers on the
+    /// group its session names.
     #[test]
     fn the_cooperative_engine_refuses_what_it_does_not_carry_by_key_path() {
         let plan = read_sessions_document(ON_COOP).expect("passes the rules");
@@ -1453,7 +1447,6 @@ mod reader_tests {
             paths,
             vec![
                 "sessions[0].driver[1].role",
-                "sessions[1].scouting.multicast.listen",
                 "sessions[3].access",
                 "sessions[3].transport",
             ],
