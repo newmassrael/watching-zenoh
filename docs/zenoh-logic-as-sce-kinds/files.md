@@ -615,6 +615,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/group/host.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/lib.rs` | S6, S10 | |
 | `crates/wz-ext-pubsub/src/pico_time_range.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/sample_head.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/sync.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/test_alloc.rs` | excluded: test | Allocation counter of the lib test binary, reached only by `#[cfg(all(test, feature = "advanced-recovery"))] mod test_alloc` (`lib.rs:65`). |
 | `crates/wz-ext-pubsub/src/time_range.rs` | S6, S10 | |
