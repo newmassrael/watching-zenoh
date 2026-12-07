@@ -33,9 +33,9 @@
 //!
 //! What builds each face's set ([`Sets`]), what the faces' departures count ([`Departed`]), the
 //! read of the session's own queryables' replies, its delivery and its declaration watches are parts
-//! of the session's state, each written at its place by the open (`PartsAt`), and this module keeps no
-//! value of its own beside them. A dispatch of a face is handed the session's state and the face
-//! table together, each borrowed for it ([`Dispatch`]).
+//! of the session's state, each written at its place by the open (`lend_session`), and this module
+//! keeps no value of its own beside them. A dispatch of a face is handed the session's state and
+//! the face table together, each borrowed for it ([`Dispatch`]).
 //!
 //! A matching listener on a publisher matches while ANY face's peer holds a subscriber for it,
 //! so the verdicts that one face's dispatch reaches count the other faces' declarations beside
@@ -83,7 +83,7 @@ use wz_session_core::slot_observer::{ObserverSinks, SlotObserverOf, TakenAhead};
 
 #[cfg(feature = "query")]
 use super::GetCall;
-use super::{RoundDelivery, SubscriberRow};
+use super::{OwnGetDelivery, SubscriberRow};
 #[cfg(wz_face_spans)]
 use crate::arena::FacePeers;
 use wz_session_core::session_state::{MatchingRead, SessionState};
@@ -381,12 +381,11 @@ impl Departed {
         }
     }
 
-    /// The next token a face whose link was lost owes the liveliness subscribers, its row
-    /// unbound and its `Delete` written into `news`, for a read that hands it to them one row at
-    /// a time with the session let go of: whether there was one. They go in the order
-    /// `Dispatch::retract_owed` hands them where the round does: the sets `faces` walks
-    /// (`FaceSets::each_retracting`), each face's in ascending id. A face left owing none retracts
-    /// no more.
+    /// The next token a face whose link was lost owes the liveliness subscribers, its row unbound
+    /// and its `Delete` written into `news`, for a read that hands it to them one row at a time
+    /// with the session let go of: whether there was one. They go in the order of the sets `faces`
+    /// walks (`FaceSets::each_retracting`), each face's in ascending id. A face left owing none
+    /// retracts no more.
     #[cfg(feature = "liveliness")]
     pub(super) fn take_lost_token(
         &mut self,
@@ -1145,7 +1144,7 @@ impl<Abi: EngineCallbacks> ObserverSinks for CoopSinks<Abi> {
     type LivelinessSubscriber =
         <super::CoopRows<Abi> as wz_session_core::session_tables::RowCallbacks>::LivelinessSubscriber;
     type LivelinessSubscriberId = wz_session_core::session_tables::LivelinessSubscriberHandle;
-    type Delivery = RoundDelivery<Abi>;
+    type Delivery = OwnGetDelivery<Abi>;
     type Tables<P: wz_session_core::bounded::Storage> =
         wz_session_core::session_tables::SessionTables<super::CoopRows<Abi>, P>;
     type Queryable =
@@ -1267,6 +1266,10 @@ pub(super) struct Peers<'a> {
     /// ([`Self::routed`]).
     #[cfg(feature = "router")]
     routed: Option<&'a super::router_role::RoutedMatches>,
+    /// Whether a listener on a key counts a peer's queryable only where its key includes the
+    /// listener's ([`Self::including`]); an entity's write filter never reads it.
+    #[cfg(feature = "key-matching-listener")]
+    includes: bool,
     /// Where the tests count each search.
     #[cfg(test)]
     looks: &'a core::cell::Cell<usize>,
@@ -1285,9 +1288,21 @@ impl<'a> Peers<'a> {
             nodes: None,
             #[cfg(feature = "router")]
             routed: None,
+            #[cfg(feature = "key-matching-listener")]
+            includes: false,
             #[cfg(test)]
             looks: &state.delivery.counts.peer_looks,
         }
+    }
+
+    /// These peers, a matching status of a querier counting each one's queryables as the
+    /// session's `querier-matching-includes` policy says: with `includes` only a queryable whose
+    /// key includes the querier's, as zenoh's tables count them
+    /// (`zenoh/src/net/routing/hat/broker/queries.rs` @ `ke.includes(key_expr)`), and without it
+    /// every queryable a get on the key is sent to, as zenoh-pico's filter does.
+    #[cfg(feature = "key-matching-listener")]
+    pub(super) fn including(self, includes: bool) -> Self {
+        Self { includes, ..self }
     }
 
     /// These peers as the router answers for them (`router_role::RoutedMatches`): the faces' peers
@@ -1348,8 +1363,50 @@ impl PeerDeclarations for Peers<'_> {
         false
     }
 
+    #[cfg(feature = "key-matching-listener")]
+    fn matching_declares(&self, plane: Plane, key: &str) -> bool {
+        // The subscribers are counted one way under either value.
+        let (true, Plane::Queryables { complete_required }) = (self.includes, plane) else {
+            return self.declares(plane, key);
+        };
+        // The router's own tables answer by its rule once it speaks for the session.
+        #[cfg(feature = "router")]
+        if self.routed.is_some() {
+            return self.declares(plane, key);
+        }
+        #[cfg(test)]
+        self.looks.set(self.looks.get() + 1);
+        let mut declared = false;
+        self.faces.each(&mut |_, face| {
+            declared = declared || face_includes(face, key, complete_required);
+        });
+        declared
+    }
+
     fn written(&self) -> u64 {
         self.matching.written()
+    }
+}
+
+/// Whether the peer of the face whose row is `face` declared a queryable whose key includes
+/// `keyexpr`, a complete one where `complete_required`: what a querier's matching status counts
+/// under `querier-matching-includes` ([`Peers::including`]).
+#[cfg(feature = "key-matching-listener")]
+fn face_includes(face: &FaceRow, keyexpr: &str, complete_required: bool) -> bool {
+    #[cfg(any(feature = "query", feature = "queryable"))]
+    {
+        face.peer.remote_queryables().has_matching_at(
+            keyexpr,
+            wz_session_core::locality::Locality::Remote,
+            complete_required,
+            true,
+        )
+    }
+    // A build without a querier or a queryable holds no queryable a peer declared.
+    #[cfg(not(any(feature = "query", feature = "queryable")))]
+    {
+        let _ = (face, keyexpr, complete_required);
+        false
     }
 }
 
@@ -1381,13 +1438,10 @@ fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str) -> bool {
 }
 
 /// What the read takes of a face's records itself, ahead of the face's dispatch: every query of
-/// the face (`queries`), with queryables its Final owed in the query's row of the plane, handed
-/// to the queryables by the read where it steps its one link itself and by
-/// `Dispatch::dispatch_query_record` where the round hands them, and without them dropped
-/// unread, so no plane stages a reply or a Final the engine would have to drain; and, in a build
-/// whose read steps its link itself, every peer token, handed to the liveliness subscribers
-/// (`tokens`) with liveliness. A build without leaves the tokens to their plane, which hands them
-/// through the round.
+/// the face (`queries`), with queryables its Final owed in the query's row of the plane and
+/// handed to the queryables by the read, and without them dropped unread, so no plane stages a
+/// reply or a Final the engine would have to drain; and, with liveliness, every peer token,
+/// handed to the liveliness subscribers by the read (`tokens`).
 const READ_TAKES: TakenAhead = TakenAhead {
     queries: true,
     tokens: cfg!(feature = "liveliness"),
@@ -1395,7 +1449,7 @@ const READ_TAKES: TakenAhead = TakenAhead {
 };
 
 /// What the tests count of the dispatches of the faces' records and of the searches of what the
-/// peers declared: held by the session's delivery (`RoundDelivery::counts`), which every dispatch
+/// peers declared: held by the session's delivery (`OwnGetDelivery::counts`), which every dispatch
 /// borrows, so each is counted where the work it counts is done.
 #[cfg(test)]
 #[derive(Default)]
@@ -1584,7 +1638,7 @@ pub(super) fn peer_link(
 /// What a dispatch of one face does with the parts [`Dispatch::with_face`] hands it: the
 /// application's part, the delivery, the face's set, what the observer's fan reads of the session's
 /// gets on that face and the sets of the faces beside it.
-type WithFace<'w, Abi> = dyn FnMut(&mut App<Abi>, &mut RoundDelivery<Abi>, &mut FaceRow, &mut FaceAsks, &dyn OtherSets)
+type WithFace<'w, Abi> = dyn FnMut(&mut App<Abi>, &mut OwnGetDelivery<Abi>, &mut FaceRow, &mut FaceAsks, &dyn OtherSets)
     + 'w;
 
 impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
@@ -1660,7 +1714,8 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
     /// What a lost link of face `id` takes with it: what its peer declared, the gets asked of it,
     /// each leg on it ended on its get's row (`SessionTables::lose_face_legs`) as its peer can send
     /// no Final now, the last leg of a get ending it answered, which the delivery after the hold hands
-    /// out; and its peer's tokens, retracted as the round of deliveries takes each, the rest owed.
+    /// out; and its peer's tokens, retracted as the session hands each out
+    /// (`CoopEngine::hand_lost_tokens`), the rest owed.
     /// The face's tables keep their rows for the link that comes up next.
     pub(super) fn lose_face(&mut self, id: FaceId) {
         self.flush_declarations_on_link_loss(id);
@@ -1828,7 +1883,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
     }
 
     /// Ask the session's own queryables `query`, a get of the session's own aimed at `target`:
-    /// each that matches begins a call and holds the get's Final (`QueryPlane::arrive`), so none
+    /// each that matches begins a call and holds the get's Final (`QueryPlane::arrive_own`), so none
     /// writes a reply into `replies`. How many matched.
     #[cfg(feature = "local-queryable")]
     pub(super) fn ask_own_queryables(
@@ -1867,9 +1922,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
 
     /// What a face's legs and the gets' rows take of `record`, lent where its frame lies, which
     /// the dispatch of a Declare or a reply hands it after the planes: a ResponseFinal ends its leg at the
-    /// last its face owes, and then that leg of its get's row, a DeclFinal a snapshot's alike; in a
-    /// build that keeps a round, a Response and an alive token answering a pending snapshot are
-    /// admitted to their get's row and offered to the round.
+    /// last its face owes, and then that leg of its get's row, a DeclFinal a snapshot's alike.
     #[cfg(feature = "query")]
     fn take_lent_answer(&mut self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
         if let Some(response_final) = record.response_final() {
@@ -1916,15 +1969,21 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
     }
 
     /// A Push of face `face` lent where its frame lies, read into the sample its subscribers are
-    /// handed, over the frame, the face's peer and `room` (`SubscriberPeer::lend_in_place`), for
-    /// a walk that hands it to one subscriber at a time with the session let go of (`pinned`).
-    /// A face the face table no longer holds lends nothing.
-    pub(super) fn lend_push<'s, 'a: 's>(
-        &'s mut self,
+    /// handed, over the frame, `room` and `key`, the key written into `key` wherever it does
+    /// not lie in the frame (`SubscriberPeer::lend_in_place_apart`), for a walk that hands it to
+    /// one subscriber at a time with the session let go of (`pinned`): the sample borrows nothing
+    /// of the face's peer, whose row another hold of the session writes meanwhile. A face the face
+    /// table no longer holds lends nothing. Where `kept` is named, what the lend read of the
+    /// peer's naming is kept there, for the Pushes of the face's link read after it with nothing of
+    /// the session held (`KeptNaming::lend`).
+    pub(super) fn lend_push<'r, 'a: 'r>(
+        &mut self,
         face: HeldFace,
         record: &InPlaceRecord<'a, '_>,
-        room: &'s mut PeerRoom,
-    ) -> LentPush<'s> {
+        room: &'r mut PeerRoom,
+        key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
+        #[cfg(wz_pushes_apart)] kept: Option<&mut wz_session_core::pubsub::KeptNaming>,
+    ) -> LentPush<'r> {
         match face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
@@ -1934,9 +1993,13 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
             false,
         ) {
             Some(set) => {
-                let peer = &mut set.peer;
-                peer.subscribers_mut()
-                    .lend_in_place(&self.state.app.tables, record, room)
+                let side = set.peer.subscribers_mut();
+                let tables = &self.state.app.tables;
+                #[cfg(wz_pushes_apart)]
+                if let Some(kept) = kept {
+                    return side.lend_in_place_kept(tables, record, room, key, kept);
+                }
+                side.lend_in_place_apart(tables, record, room, key)
             }
             None => Ok(None),
         }
@@ -2078,8 +2141,11 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
                 return TokenLent::Nothing;
             }
         }
-        let told =
-            tokens.take_token_view(&declare.body, spaces, declare.interest_id.is_some(), news);
+        // A peer's declarations of the initial interest are news to every row, as a live one is.
+        let historical = wz_session_core::extbound::answers_current_interest(
+            declare.interest_id.as_option().copied(),
+        );
+        let told = tokens.take_token_view(&declare.body, spaces, historical, news);
         if told {
             TokenLent::News
         } else {
@@ -2206,6 +2272,24 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
             face.at(),
             reply,
         )
+    }
+
+    /// The stack `reply` is admitted to its get with and handed on with: its own, completed by
+    /// what the get's options state completes it (`QueryOptions::with_reply_arrival`), here,
+    /// ahead of the consolidation that may hold the reply until the get ends, as upstream's node
+    /// records a reply's receive on its arrival. `None` for a reply its get completes nothing of,
+    /// one that carries no stack, and one that names no get.
+    #[cfg(all(feature = "query", feature = "pubsub-ts-stack"))]
+    pub(super) fn arrived_stack(
+        &self,
+        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+    ) -> Option<wz_session_core::ts_stack::TsStack> {
+        // A reply that carries no stack names no row to look at.
+        if reply.ts_stack.is_none() {
+            return None;
+        }
+        let (_, row) = self.state.app.tables.pending_get(reply.rid)?;
+        row.callback().shown.arrival()?.arrived(reply)
     }
 
     /// Admit `reply`, made by one of the session's own queryables, to the get its leg on the
@@ -2391,7 +2475,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
 
     /// Admit `reply`, the alive token claimed for the snapshot `interest_id` names on face `face`
     /// (`Self::claim_token`), to that snapshot's row, as [`Self::admit_reply`] admits a peer's
-    /// reply: the call begun for it, to make once the session is let go of, or to offer the round.
+    /// reply: the call begun for it, to make once the session is let go of.
     /// A face the face table no longer holds, and a snapshot no leg of it names, begin none.
     #[cfg(feature = "liveliness-get")]
     pub(super) fn admit_token(
@@ -2623,7 +2707,7 @@ pub(super) mod test_faces {
         )
     ))]
     fn watches_beside(
-        _: &RoundDelivery<wz_capi_port::PortCallbacks>,
+        _: &OwnGetDelivery<wz_capi_port::PortCallbacks>,
     ) -> wz_session_core::placed::Placed<
         crate::engine::decl_watch::DeclWatches<wz_capi_port::DeclWatchSink>,
     > {
@@ -2648,15 +2732,14 @@ pub(super) mod test_faces {
         )
     ))]
     fn watches_beside(
-        _: &RoundDelivery<wz_capi_port::PortCallbacks>,
+        _: &OwnGetDelivery<wz_capi_port::PortCallbacks>,
     ) -> crate::engine::NoDeclWatches {
         crate::engine::NoDeclWatches
     }
 
     /// A session's state of `app`, what the faces' departures count `departed`, the table of its faces
     /// `faces`, the key store `keys` and the legs of its gets `gets`, as the engine's
-    /// state is made: its round and its queryables' plane, and a delivery of the two before them,
-    /// the declaration watches of the build, and a plane of watchers of the faces with none, each
+    /// state is made: its queryables' plane and a delivery of it before it, the declaration watches of the build, and a plane of watchers of the faces with none, each
     /// the state's own and placed in memory the test leaks. What a test hands a dispatch.
     #[cfg(any(
         wz_face_spans,
@@ -2678,10 +2761,10 @@ pub(super) mod test_faces {
             // one owner.
             unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) }
         };
-        let delivery = RoundDelivery {
+        let delivery = OwnGetDelivery {
             abi: core::marker::PhantomData,
-            // SAFETY: as the round's, the plane's field being after the delivery's too.
-            #[cfg(feature = "queryable")]
+            // SAFETY: the plane's field is after the delivery's, so the delivery is dropped first.
+            #[cfg(feature = "local-queryable")]
             plane: unsafe { plane.share() },
             counts: DispatchCounts::default(),
         };
@@ -2722,7 +2805,6 @@ pub(super) mod test_faces {
             #[cfg(not(feature = "queryable"))]
             plane: (),
             gets,
-            lane: (),
         }
     }
 
@@ -3635,10 +3717,8 @@ mod tests {
     /// A face that went before its lost link's tokens were retracted keeps its place, with its set
     /// and the tokens' rows in the session's pool, read by no lookup of the faces, and taken by no
     /// face that comes; the tokens are retracted from the places in their order, each face's in
-    /// ascending id, and the place goes once it is owed nothing. Where the round is kept they are
-    /// handed through it, and the CONTROL is a retraction refused for room, which hands nothing
-    /// and keeps every token owed. Where the read hands each token itself it takes them one at a
-    /// time (`Departed::take_lost_token`), and the CONTROL is that the session still owes them once
+    /// ascending id, and the place goes once it is owed nothing. The read takes them one at a time
+    /// (`Departed::take_lost_token`), and the CONTROL is that the session still owes them once
     /// both faces went. Turned red by a set given back as its face goes rather than kept with its
     /// place (`EngineHalf::keep_departed`), by a retraction that skips a departed face's set
     /// (`FaceSets::each_retracting`), by a place let go of while its tokens are owed
@@ -3873,7 +3953,7 @@ mod tests {
     }
 
     /// A dispatch hands its planes the delivery it borrows, the one the session's state holds, and
-    /// no copy of it: what a plane offers the round goes through the state's own handles. Turned
+    /// no copy of it: what a plane reaches through it is the state's own. Turned
     /// red by a dispatch that hands `with` a delivery of its own.
     #[test]
     fn a_dispatch_hands_its_planes_the_states_own_delivery() {

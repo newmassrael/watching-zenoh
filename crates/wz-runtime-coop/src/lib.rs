@@ -250,6 +250,23 @@ macro_rules! with_heap_link_seams {
     ($($tokens:tt)*) => {};
 }
 
+/// The items given, compiled exactly where `with_heap_link_seams!` compiles none: the other form
+/// of an item a platform crate keeps in both, such as the type a socket holds for the heap
+/// profile's waits and its form that holds nothing, for the same reason that macro is this crate's.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[macro_export]
+macro_rules! without_heap_link_seams {
+    ($($tokens:tt)*) => {};
+}
+
+/// See the heap-profile form of this macro: the items given, on a build with no heap profile's link
+/// seams.
+#[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
+#[macro_export]
+macro_rules! without_heap_link_seams {
+    ($($tokens:tt)*) => { $($tokens)* };
+}
+
 // The session's link over UDP datagrams, written once for every stack that has BSD-style sockets
 // under a cooperative loop: a platform crate supplies the socket (`udp_link::DatagramSocket`),
 // the driver and the slot profile's stack over it are here.

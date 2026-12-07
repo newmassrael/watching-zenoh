@@ -151,6 +151,13 @@ pub struct PushDeadline {
     /// ([`TxQueueConf::fragment_credit`]).
     #[cfg(feature = "tx-fragment-credit")]
     credits_fragments: bool,
+    /// The sender that comes back for the message where it found no room ([`Self::of_sender`]),
+    /// zero for one that does not.
+    #[cfg(feature = "alloc")]
+    sender: u64,
+    /// Whether the sender spent the message's wait before it sent ([`Self::spent`]).
+    #[cfg(feature = "alloc")]
+    spent: bool,
 }
 
 impl PushDeadline {
@@ -170,6 +177,10 @@ impl PushDeadline {
                 covered: false,
                 #[cfg(feature = "tx-fragment-credit")]
                 credits_fragments: conf.fragment_credit,
+                #[cfg(feature = "alloc")]
+                sender: 0,
+                #[cfg(feature = "alloc")]
+                spent: false,
             }
         } else {
             Self {
@@ -184,6 +195,10 @@ impl PushDeadline {
                 covered: false,
                 #[cfg(feature = "tx-fragment-credit")]
                 credits_fragments: conf.fragment_credit,
+                #[cfg(feature = "alloc")]
+                sender: 0,
+                #[cfg(feature = "alloc")]
+                spent: false,
             }
         }
     }
@@ -191,6 +206,37 @@ impl PushDeadline {
     /// Whether the message it is the deadline of may be dropped when its link has no room.
     pub fn droppable(&self) -> bool {
         self.droppable
+    }
+
+    /// This deadline, of a message whose sender `sender` names: a sender that may not wait under
+    /// the place it sends from, lets it go to wait for room, and comes back with the same message.
+    /// The place keeps for it a blocking chain whose fragment past its first found no room
+    /// ([`Self::keeps_chain`]) and goes on with it when that sender comes back, so a chain is
+    /// waited for between its fragments as upstream's queue waits for each fragment's batch, with
+    /// nothing held. Zero names no sender.
+    #[cfg(feature = "alloc")]
+    pub fn of_sender(self, sender: u64) -> Self {
+        Self { sender, ..self }
+    }
+
+    /// The sender that comes back for the message ([`Self::of_sender`]), zero for none.
+    pub fn sender(&self) -> u64 {
+        #[cfg(feature = "alloc")]
+        {
+            self.sender
+        }
+        #[cfg(not(feature = "alloc"))]
+        {
+            0
+        }
+    }
+
+    /// Whether a chain of the message whose fragment past its first finds no room is kept for its
+    /// sender rather than cut: a blocking message of a sender that may not wait now
+    /// ([`Self::probe`]) and comes back for it ([`Self::of_sender`]). A droppable one is cut, as
+    /// its queue profile drops it.
+    pub fn keeps_chain(&self) -> bool {
+        self.sender() != 0 && !self.droppable && self.is_probe()
     }
 
     /// Whether this deadline belongs to a sender that may not wait (`Self::probe`, which a build
@@ -230,7 +276,8 @@ impl PushDeadline {
     /// A message that is a chain of fragments longer than the queue can hold is not sent at all:
     /// a chain cannot be abandoned and begun again without end, which is what a sender that does
     /// not wait would do to it, so the sender is told to send it waiting. A chain the queue can
-    /// hold whole is asked for like any frame.
+    /// hold whole is asked for like any frame, and so is any chain of a blocking message whose
+    /// sender comes back for it ([`Self::keeps_chain`]), which is kept, not abandoned.
     ///
     /// Once its first fragment left, a blocking message's chain asks for the room of each next
     /// one with [`Self::new`]'s waits, `wait_before_close` and the no-progress window: a chain
@@ -282,7 +329,22 @@ impl PushDeadline {
             window_left_us: 0,
             probing: false,
             covered: false,
+            spent: true,
             ..Self::new(droppable, conf)
+        }
+    }
+
+    /// Whether this is the deadline of a blocking message whose sender spent its whole wait before
+    /// it sent ([`Self::spent`]): one that waited at least as long as a chain kept for another
+    /// sender of the place may wait ([`Self::keeps_chain`]) once it met that chain.
+    pub fn waited_out(&self) -> bool {
+        #[cfg(feature = "alloc")]
+        {
+            self.spent && !self.droppable
+        }
+        #[cfg(not(feature = "alloc"))]
+        {
+            false
         }
     }
 
@@ -328,9 +390,11 @@ impl PushDeadline {
     /// the message's for every fragment (`io/zenoh-transport/src/common/pipeline.rs` @
     /// `deadline.on_next_fragment();`).
     pub fn next_fragment(&mut self) {
+        // A chain kept for its sender asks for each next fragment's room without a wait, as its
+        // first: its sender waits for room with nothing held and comes back for the rest.
         #[cfg(feature = "alloc")]
         {
-            self.probing = false;
+            self.probing = self.keeps_chain();
         }
         if !self.droppable {
             if let Some(window_us) = self.window_us {
@@ -350,6 +414,53 @@ impl PushDeadline {
 mod tests {
     use super::*;
     use crate::session_init_params::WAIT_BEFORE_CLOSE_US;
+
+    /// A chain is kept only for a blocking probe that names its sender, and stays one past each
+    /// fragment, so each next fragment asks for room without a wait; a probe that names none asks
+    /// with the message's waits from its second fragment on. Only a blocking spent deadline has
+    /// waited out a kept chain. Red if `keeps_chain` drops its droppable or sender test, or if
+    /// `next_fragment` stops keeping the probe of a keeper.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn only_a_blocking_probe_of_a_named_sender_keeps_its_chain() {
+        let conf = blocking_conf(None);
+        let keeper = PushDeadline::probe(false, &conf).of_sender(7);
+        assert!(keeper.keeps_chain());
+        assert_eq!(keeper.sender(), 7);
+        assert!(
+            !PushDeadline::probe(false, &conf).keeps_chain(),
+            "no sender"
+        );
+        assert!(
+            !PushDeadline::probe(true, &conf).of_sender(7).keeps_chain(),
+            "droppable"
+        );
+        assert!(
+            !PushDeadline::spent(false, &conf).of_sender(7).keeps_chain(),
+            "spent"
+        );
+        assert!(
+            !PushDeadline::new(false, &conf).of_sender(7).keeps_chain(),
+            "waits"
+        );
+
+        let mut keeper = keeper;
+        keeper.next_fragment();
+        assert!(
+            keeper.keeps_chain(),
+            "a keeper stays one past its first fragment"
+        );
+        assert_eq!(keeper.ask(), RoomWait::Block { wait_us: 0 });
+        let mut unnamed = PushDeadline::probe(false, &conf);
+        unnamed.next_fragment();
+        assert!(!unnamed.is_probe());
+        assert_eq!(unnamed.ask(), RoomWait::Block { wait_us: 1_000 });
+
+        assert!(PushDeadline::spent(false, &conf).waited_out());
+        assert!(!PushDeadline::spent(true, &conf).waited_out(), "droppable");
+        assert!(!PushDeadline::probe(false, &conf).waited_out(), "probe");
+        assert!(!PushDeadline::new(false, &conf).waited_out(), "waits");
+    }
 
     /// A covered deadline is the ordinary one of the same message apart from the mark, which
     /// neither the ordinary nor the probing deadline carries.

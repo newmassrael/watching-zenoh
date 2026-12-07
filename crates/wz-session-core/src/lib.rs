@@ -918,16 +918,15 @@ pub mod column_out;
 // and a column's hole name it in every build (`sample::EntityGlobalId` re-exports it).
 pub mod entity_global_id;
 
-// The session's round of deliveries: what the session hands its callbacks under its lock, held
-// until the lock is let go and handed to them after it, with the calls it owes and the kinds of
-// record it keeps named by the engine. Its rows are shared with the deliveries across threads,
-// so it is gated as [`face`] is.
+// The calls the rows of the session's tables are made through, as the engine names them, and the
+// drops under way of the rows the session took out of them. Its calls end on other threads than
+// the one that began them, so it is gated as [`face`] is.
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 pub mod round;
 
 // The answering end of the session's queries: the Finals its queryables still owe, held by link
 // generation and request id, the generation each query belongs to, and the calls a get of the
-// session's own hands its queryables. Gated as [`round`] is, which holds the queries.
+// session's own hands its queryables. Gated as [`round`] is, whose calls it holds.
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 pub mod query_plane;
 
@@ -1146,6 +1145,10 @@ pub mod deferred_fire;
 // Request(Query) builder and the application-layer query API.
 // no_std + no_alloc clean (pure value types with wire_byte helpers).
 pub mod query_mode;
+
+// The few acts zenoh and zenoh-pico write apart on the wire, and the dialect a session writes
+// them in, which the ABI it is opened through states. Pure value type, no_std + no_alloc clean.
+pub mod wire_dialect;
 
 // Wire-encode-time metadata bundles (PushMetadata + QueryMetadata)
 // routed from session API through the codec layer. Uses Sample +

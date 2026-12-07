@@ -17,7 +17,8 @@
 // admin space of a session: `@/<zid>/<whatami>/**` and its `config/**` writes, started when the
 // configuration enables it, in every mode and whatever the features, as upstream's runtime starts
 // it. The answers are the `wz-admin` answerer's over views of the engine the session runs on,
-// where upstream's handlers read its runtime; the handler table and the plugins are not here.
+// where upstream's handlers read its runtime, and the started plugins' (`plugins`); the handler
+// table is not here.
 
 #[cfg(feature = "engine-tokio")]
 use zenoh_config::WhatAmI;
@@ -80,6 +81,11 @@ pub(crate) fn start(session: &WeakSession) {
     if !admin_enabled {
         return;
     }
+    // A change of a plugin's document is put to the plugin first, as upstream's admin space
+    // checks it (`zenoh/src/net/runtime/adminspace.rs` @
+    // `config.set_plugin_validator(Arc::downgrade(&admin));`): how a running plugin is reloaded.
+    #[cfg(feature = "plugins")]
+    session.started_plugins().check_changes_of(&config);
     let own_zid = session.zid().into_keyexpr();
     let own_config: OwnedKeyExpr = format!("@/{own_zid}/{whatami}/config/**")
         .try_into()
@@ -162,6 +168,10 @@ fn on_config_write(session: &WeakSession, own_config: &keyexpr, sample: Sample) 
             return;
         }
     };
+    #[cfg(feature = "plugins")]
+    if write_storage_intent(session, &config, &sample) {
+        return;
+    }
     match sample.kind() {
         SampleKind::Put => match std::str::from_utf8(&sample.payload().to_bytes()) {
             Ok(json) => {
@@ -193,6 +203,76 @@ fn on_config_write(session: &WeakSession, own_config: &keyexpr, sample: Sample) 
     }
 }
 
+/// Write wz's storage intent `sample` carries (`storage-add`, `storage-del`, `volume-add`,
+/// `volume-del` below the config space) as the storage manager's document it leaves,
+/// `plugins/storage_manager`, which the started storage manager checks and applies as any write
+/// of its document; whether `sample` was one. The intent is decoded as every wz host decodes it,
+/// and read and rewritten under one hold of the configuration, so two intents do not lose each
+/// other's change. Any other key is the configuration's, written as upstream writes it.
+#[cfg(feature = "plugins")]
+fn write_storage_intent(
+    session: &WeakSession,
+    config: &crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
+    sample: &Sample,
+) -> bool {
+    use wz_admin::adminspace::{
+        parse_admin_config_write, AdminConfigWrite, AdminConfigWriteBody, AdminConfigWriteOutcome,
+        AdminConfigWriteSpace,
+    };
+    use wz_session_core::json5::Json5Value;
+
+    let payload = sample.payload().to_bytes();
+    let body = match sample.kind() {
+        SampleKind::Put => AdminConfigWriteBody::Put(&payload[..]),
+        SampleKind::Delete => AdminConfigWriteBody::Del,
+    };
+    let space =
+        AdminConfigWriteSpace::new(&session.zid().to_string(), config.lock().mode().to_str());
+    // The permission was read before; a key that is no intent decodes as one of the configuration's.
+    let AdminConfigWriteOutcome::Apply(intent) =
+        parse_admin_config_write(&space, sample.key_expr().as_str(), body, true, &|_| true)
+    else {
+        return false;
+    };
+    if !matches!(
+        intent,
+        AdminConfigWrite::AddStorage { .. }
+            | AdminConfigWrite::RemoveStorage(_)
+            | AdminConfigWrite::AddVolume { .. }
+            | AdminConfigWrite::RemoveVolume(_)
+    ) {
+        return false;
+    }
+    let key = format!(
+        "plugins/{}",
+        wz_storage::storage_plugin_config::STORAGE_MANAGER_PLUGIN
+    );
+    let written = {
+        let mut held = config.lock();
+        let current = match held.get_json(&key) {
+            Ok(json) => wz_session_core::json5::parse(&json)
+                .map_err(|e| format!("{key} is no JSON5 document: {e}")),
+            Err(_) => Ok(Json5Value::Object(Vec::new())),
+        };
+        current
+            .and_then(|current| {
+                intent
+                    .storage_manager_document(current)
+                    .expect("a storage intent leaves a document or a refusal")
+                    .map_err(|refusal| refusal.to_string())
+            })
+            .and_then(|document| {
+                held.insert_json5(&key, &document.to_json5_text())
+                    .map_err(|e| e.to_string())
+            })
+    };
+    match written {
+        Ok(()) => config.notify(&key),
+        Err(e) => tracing::error!("Error applying {}: {}", sample.key_expr(), e),
+    }
+    true
+}
+
 /// Host the admin space of the session on `@/<own_zid>/<whatami>/**`, rooted at the session's own
 /// mode as upstream roots it in every mode (`zenoh/src/net/runtime/adminspace.rs` @
 /// `let whatami_str = runtime.state.whatami.to_str();`): the root with the sessions and locators
@@ -208,7 +288,7 @@ fn on_config_write(session: &WeakSession, own_config: &keyexpr, sample: Sample) 
 fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
     use wz_runtime_tokio::adminspace::{
         admin_queryable_key, answer_admin_query, answer_router_admin_query, AdminAnswerCtx,
-        AdminAnswerOutcome, AdminDeclaration, AdminEntityKind, AdminPlugin, AdminRouterCtx,
+        AdminAnswerOutcome, AdminDeclaration, AdminEntityKind, AdminRouterCtx,
     };
     use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
@@ -219,6 +299,8 @@ fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
     let key = admin_queryable_key(&zid_hex, whatami);
     let config = session.config_notifier();
     let version = env!("CARGO_PKG_VERSION").to_owned();
+    #[cfg(feature = "plugins")]
+    let started = session.started_plugins().admin_status(&zid_hex, whatami);
     let handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
         let QueryStatement {
             read,
@@ -260,7 +342,10 @@ fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
                     .collect()
             })
             .unwrap_or_default();
-        let plugins: Vec<AdminPlugin> = Vec::new();
+        #[cfg(feature = "plugins")]
+        let plugins = started.records(view.keyexpr);
+        #[cfg(not(feature = "plugins"))]
+        let plugins = Vec::<wz_runtime_tokio::adminspace::AdminPlugin>::new();
         let sessions = views.admin_sessions();
         if answer_admin_query(
             view,

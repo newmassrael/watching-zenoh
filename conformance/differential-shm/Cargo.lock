@@ -3611,6 +3611,7 @@ dependencies = [
  "wz-router-core",
  "wz-runtime-coop",
  "wz-runtime-core",
+ "wz-runtime-posix",
  "wz-session-core",
  "wz-session-mcu",
  "wz-shm-host",
@@ -3650,6 +3651,10 @@ dependencies = [
  "sce-forge-runtime",
  "sce-portable-bytes",
 ]
+
+[[package]]
+name = "wz-codegen-build"
+version = "0.1.0"
 
 [[package]]
 name = "wz-dgram-dest"
@@ -3817,6 +3822,17 @@ name = "wz-runtime-core"
 version = "0.1.0"
 
 [[package]]
+name = "wz-runtime-posix"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+ "wz-host-sync",
+ "wz-runtime-coop",
+ "wz-session-core",
+]
+
+[[package]]
 name = "wz-runtime-tokio"
 version = "0.1.0"
 dependencies = [
@@ -3846,11 +3862,13 @@ dependencies = [
  "wz-admin",
  "wz-auth",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-ext-pubsub",
  "wz-host-net",
  "wz-link-cause",
  "wz-node-time",
  "wz-open-plan",
+ "wz-platform",
  "wz-router-core",
  "wz-routing-graph",
  "wz-runtime-core",
@@ -3914,6 +3932,7 @@ name = "wz-storage"
 version = "0.1.0"
 dependencies = [
  "log",
+ "wz-platform",
  "wz-session-core",
 ]
 

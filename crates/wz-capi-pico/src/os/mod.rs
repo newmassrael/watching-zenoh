@@ -78,14 +78,6 @@ mod windows;
 #[cfg(all(feature = "os-host", windows))]
 pub(crate) use windows::*;
 
-// What a host build without `std` links in its place: the host's heap as the global allocator,
-// and a panic that writes its report and aborts. Compiled where the tests run, which take blocks of
-// it and format reports.
-#[cfg(any(feature = "os-host", all(test, any(unix, windows))))]
-mod no_std_host;
-#[cfg(feature = "os-host")]
-pub use no_std_host::{abort, panicked, Heap};
-
 // Zephyr is no target of the compiler's own (an image's Rust is built for the bare core), so the
 // image names it: `os-zephyr`. A build that names a host as well is refused (`src/lib.rs`), and an
 // `--all-features` build, which names the tokio engine too, keeps its host's layer.

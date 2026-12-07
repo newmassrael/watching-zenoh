@@ -103,6 +103,7 @@ EXEMPT: dict[str, str] = {
     "wz-replay": "the capture replayer's live mode, a host tool",
     "wz-runtime-tokio": "the tokio runtime, whose hosts install a logger",
     "wz-storage": "the storage plane of the tokio runtime's router",
+    "wz-storage-host": "the drivers of a storage hosted by a program on the Rust API",
 }
 
 _ROOT = r"(?<![\w:])(?:::\s*)?" + FACADE

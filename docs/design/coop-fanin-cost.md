@@ -1,9 +1,9 @@
 # The cooperative engine's fan-in: where each message's cost goes (design draft)
 
 Status: design draft, 2026-12-06, on origin/main `eb6b065edd`. Nothing here is built or measured
-by this note. Section 1 is the one reading it starts from; sections 2 to 4 are read off the code,
-file:line on that commit; the effects in section 4 are estimates marked [estimate], which the
-measurements of section 5 judge before any code is written.
+by this note but 4.1's **Measured**. Section 1 is the one reading it starts from; sections 2 to 4
+are read off the code, file:line on that commit; the effects in section 4 are estimates marked
+[estimate], which the measurements of section 5 judge before any code is written.
 
 ## 1. The reading
 
@@ -152,6 +152,16 @@ thread keeps the plain form (no reader beside it), as `routing-table-sharing` ke
 
 **Expected.** No take of a shared lock per Push; futex calls per message from at least 1 to
 about 0; about 3.6 us of the 7.0 us per message gone [estimate]. Alone it does not win (4.5).
+
+**Measured (2026-12-07).** The Push handed out off the session's lock is built only where a read
+team steps faces beside each other (`wz_pushes_apart`, `crates/wz-capi-coop/build.rs`). A build
+of concurrent reads without a team was measured both ways on one host, release, the two-peer
+fan-in of `src/tests/listen_host.rs` at 200,000 puts, ten runs a form in two alternating
+sittings. The lock taken per Push (200,000 takes a run): median 1.04 M msgs/s, range 0.92 to
+1.25 M. Handed out apart (2 takes a run): median 1.20 M msgs/s, range 0.94 to 1.27 M. The
+medians differ by 15%, the ranges overlap almost whole and a rank-sum test reads U = 66 of 100
+(two-sided p about 0.2): within this host's noise. Without a team the session's lock is not
+contended per message, so that form keeps the lock and not the code the apart path adds.
 
 ### 4.2 One transport batch per message from the cooperative publisher
 

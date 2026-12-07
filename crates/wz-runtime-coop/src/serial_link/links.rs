@@ -1284,7 +1284,7 @@ mod tests {
 
     /// The batch a receive lends lies where it was lent, unwritten, until the link is next asked
     /// to receive: a service in between, with the peer's next frame waiting on the line, leaves it
-    /// as it was. What a session's round relies on to read a sample where it lies. Turned red by a
+    /// as it was. What a session's read relies on to read a sample where it lies. Turned red by a
     /// link that answers the provided `false`, or by a service that reads the line into the
     /// destuffing buffer.
     #[test]

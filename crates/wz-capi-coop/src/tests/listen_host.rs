@@ -2047,6 +2047,212 @@ fn two_owners(session: &Engine) {
     in_pool(session, pool_of(2));
 }
 
+/// What a run of puts from two peers came to on a listener read by `readers` program threads while
+/// a subscriber of its was declared and undeclared over and over
+/// ([`puts_heard_while_a_subscriber_churns`]).
+#[cfg(wz_pushes_apart)]
+struct Churned {
+    /// The steady subscriber's samples: the peer and the number of each put.
+    heard: Vec<(u8, u16)>,
+    /// The calls of a churned subscriber begun after its undeclaration returned.
+    late: usize,
+    /// The calls the churned subscribers were handed.
+    churned_calls: usize,
+    /// The churned subscribers declared.
+    declared: usize,
+    /// The Pushes the listener handed, and of them those it handed with nothing of the session held.
+    pushes: usize,
+    apart: usize,
+}
+
+/// Every put of two peers is heard once, in each peer's order, by a listener's steady subscriber,
+/// read by `readers` program threads at once, while another subscriber on the same key is declared
+/// and undeclared over and over from a thread of the test's: what the run came to.
+#[cfg(wz_pushes_apart)]
+fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Mutex;
+    use wz_session_core::driver_loop::RecordKind;
+
+    const PUTS: u16 = 400;
+    let listener = open_with(CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(0xa4),
+        listen: vec!["tcp/127.0.0.1:0".to_owned()],
+        max_faces: 2,
+        lease_ms: 60_000,
+        ..client_config()
+    });
+    let endpoint = listener.listening().pop().expect("one port is bound");
+    let heard = Arc::new(Mutex::new(Vec::<(u8, u16)>::new()));
+    let into = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    if let [from, high, low] = *sample.payload {
+                        into.lock()
+                            .unwrap()
+                            .push((from, u16::from_be_bytes([high, low])));
+                    }
+                }),
+            },
+        )
+        .expect("the listener declares the steady subscriber");
+    let (late, churned_calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let mut declared = 0;
+    let stop = AtomicBool::new(false);
+    let churning = AtomicBool::new(true);
+    let hands = || listener.takes.record_hands[RecordKind::Push as usize].load(Ordering::SeqCst);
+    let aparts = || listener.takes.pushes_apart.load(Ordering::SeqCst);
+    let (mut pushes, mut apart) = (0, 0);
+    std::thread::scope(|scope| {
+        for _ in 0..readers {
+            scope.spawn(|| {
+                while !stop.load(Ordering::SeqCst) {
+                    SessionDrive::read(&*listener, false).expect("the session stays open");
+                }
+            });
+        }
+        let stopping = StopOnDrop(&stop);
+        let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+        for peer in &peers {
+            until_known(peer);
+        }
+        let (hands_before, apart_before) = (hands(), aparts());
+        let churn = scope.spawn(|| {
+            let mut declared = 0;
+            while churning.load(Ordering::SeqCst) {
+                let gone = Arc::new(AtomicBool::new(false));
+                let (seen, calls, late) = (gone.clone(), churned_calls.clone(), late.clone());
+                let row = listener
+                    .declare_entity_on_wire(
+                        QUIET,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::EntityOrder::Subscriber {
+                            allowed_origin: Locality::Any,
+                            sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                                calls.fetch_add(1, Ordering::SeqCst);
+                                if seen.load(Ordering::SeqCst) {
+                                    late.fetch_add(1, Ordering::SeqCst);
+                                }
+                            }),
+                        },
+                    )
+                    .expect("the listener declares a churned subscriber")
+                    .id;
+                declared += 1;
+                std::thread::sleep(Duration::from_micros(200));
+                let _ = listener.undeclare_entity(row);
+                gone.store(true, Ordering::SeqCst);
+            }
+            declared
+        });
+        let opts = remote().with_congestion_control(CongestionControl::Block);
+        std::thread::scope(|puts| {
+            for (from, peer) in (0u8..).zip(&peers) {
+                let opts = &opts;
+                puts.spawn(move || {
+                    for n in 0..PUTS {
+                        let [high, low] = n.to_be_bytes();
+                        peer.publish_on_wire_all(
+                            QUIET,
+                            &WireKey::literal(),
+                            &[from, high, low],
+                            opts,
+                        )
+                        .expect("a put the link carries");
+                    }
+                });
+            }
+        });
+        let expected = usize::from(PUTS) * peers.len();
+        until_reporting("every put heard", &[("listener", &*listener)], || {
+            heard.lock().unwrap().len() >= expected
+        });
+        churning.store(false, Ordering::SeqCst);
+        declared = churn.join().expect("the churn ran");
+        (pushes, apart) = (hands() - hands_before, aparts() - apart_before);
+        drop(stopping);
+        drop(peers);
+    });
+    SessionDrive::close(&*listener);
+    let heard = std::mem::take(&mut *heard.lock().unwrap());
+    Churned {
+        heard,
+        late: late.load(Ordering::SeqCst),
+        churned_calls: churned_calls.load(Ordering::SeqCst),
+        declared,
+        pushes,
+        apart,
+    }
+}
+
+/// Two program threads read a listener's two client links at once while a subscriber on the key
+/// the clients put on is declared and undeclared over and over, each Push handed with nothing of
+/// the session held (`pinned`'s `hand_push_apart`) over the rows its tables tell
+/// (`published`): every put is heard once and in each peer's order by the steady subscriber, and
+/// no churned subscriber's call begins after its undeclaration returned. The session's lock is not
+/// handed from Push to Push: a link's Pushes after the first that keeps what they are read by are
+/// handed apart. The CONTROL is the same run read by one thread, and that the churned subscribers
+/// were declared and handed samples. Turned red by a list that names a row after its withdrawal
+/// returned, by a withdrawal that does not wait for a reading (`PublishedRows::change`), by a key
+/// copy kept past a record that is no Push, or by a Push handed under the session's lock each time.
+#[cfg(wz_pushes_apart)]
+#[test]
+fn puts_from_two_links_are_each_heard_once_apart_from_the_lock_while_subscribers_churn() {
+    for readers in [1, 2] {
+        let run = puts_heard_while_a_subscriber_churns(readers);
+        println!(
+            "{readers} reader(s): {} of {} Pushes handed under the session's lock",
+            run.pushes - run.apart,
+            run.pushes
+        );
+        assert!(
+            run.declared > 0 && run.churned_calls > 0,
+            "CONTROL ({readers} reader(s)): the churned subscribers were declared and handed samples"
+        );
+        assert_eq!(
+            run.heard.len(),
+            800,
+            "{readers} reader(s): each put heard once"
+        );
+        for from in 0u8..2 {
+            let sent: Vec<u16> = run
+                .heard
+                .iter()
+                .filter(|(by, _)| *by == from)
+                .map(|(_, n)| *n)
+                .collect();
+            assert_eq!(
+                sent,
+                (0..400).collect::<Vec<u16>>(),
+                "{readers} reader(s): peer {from}'s puts, each heard once, in order"
+            );
+        }
+        assert_eq!(
+            run.late, 0,
+            "{readers} reader(s): a churned subscriber was handed a sample after its undeclaration"
+        );
+        assert!(
+            run.pushes >= 800,
+            "CONTROL ({readers} reader(s)): the Pushes were counted: {}",
+            run.pushes
+        );
+        assert!(
+            (run.pushes - run.apart) * 8 <= run.pushes,
+            "{readers} reader(s): {} of {} Pushes were handed under the session's lock",
+            run.pushes - run.apart,
+            run.pushes
+        );
+    }
+}
+
 /// With `read-team` the read task is threads that read the faces at once, so the callbacks of two
 /// peers run at once with no read of the program's: each put's callback waits for the other's to
 /// begin, and the two puts are sent back to back. Where the team's threads own the faces
@@ -2125,8 +2331,16 @@ struct Flood {
     /// The Pushes a record's dispatch handed to their subscribers, each under a take through
     /// `CoopEngine::live` of its own (`Takes::pushes_handed`).
     pushes: usize,
+    /// The Pushes the read handed, under a take of the session's lock or apart from it
+    /// (`Takes::record_hands`).
+    handed: usize,
+    /// The faces turned whole (`Takes::face_turns`).
+    face_turns: usize,
     /// The takes through `CoopEngine::live` by the file and line of the call (`Takes::live_sites`).
     live: Vec<((&'static str, u32), usize)>,
+    /// The sites the session's lock was taken from, the most taken first
+    /// (`CoopEngine::lock_sites`).
+    lock: Vec<(&'static str, u32, usize)>,
     /// The takes of the first four sites above from the listener's open to the first put.
     #[cfg(wz_owners)]
     opened: [usize; 4],
@@ -2178,6 +2392,13 @@ fn two_peers_flood(puts: u32) -> Flood {
     listener.takes.track_sites.store(true, Ordering::SeqCst);
     let before = Flood::sites(&listener);
     let pushes = listener.takes.pushes_handed.load(Ordering::SeqCst);
+    let handed = || {
+        listener.takes.record_hands[wz_session_core::driver_loop::RecordKind::Push as usize]
+            .load(Ordering::SeqCst)
+    };
+    let handed_before = handed();
+    let face_turns = listener.takes.face_turns.load(Ordering::SeqCst);
+    listener.note_lock_sites(true);
     let started = Instant::now();
     std::thread::scope(|scope| {
         for peer in &peers {
@@ -2195,11 +2416,15 @@ fn two_peers_flood(puts: u32) -> Flood {
     });
     let took = started.elapsed();
     let after = Flood::sites(&listener);
+    listener.note_lock_sites(false);
+    let handed = handed() - handed_before;
+    let face_turns = listener.takes.face_turns.load(Ordering::SeqCst) - face_turns;
     let pushes = listener.takes.pushes_handed.load(Ordering::SeqCst) - pushes;
     listener.takes.track_sites.store(false, Ordering::SeqCst);
     let live = std::mem::take(&mut *listener.takes.live_sites.lock().unwrap())
         .into_iter()
         .collect();
+    let lock = listener.lock_sites();
     drop(peers);
     assert_eq!(
         heard.load(Ordering::SeqCst),
@@ -2215,7 +2440,10 @@ fn two_peers_flood(puts: u32) -> Flood {
         polls,
         core,
         pushes,
+        handed,
+        face_turns,
         live,
+        lock,
         #[cfg(wz_owners)]
         opened: before,
     }
@@ -2245,18 +2473,26 @@ fn two_peers_puts_heard_a_second() {
     for ((file, line), takes) in &flood.live {
         println!("  live {file}:{line} {takes}");
     }
+    println!(
+        "the session's lock taken at these sites over {} face turns, {} Pushes handed:",
+        flood.face_turns, flood.handed
+    );
+    for (file, line, count) in flood.lock.iter().take(16) {
+        println!("  {count:>7} {file}:{line}");
+    }
 }
 
 /// Where the faces go to the pool's owners (`owners`), the puts two peers flood a listener with
-/// take the session's lock once a put for its dispatch alone, as the face's turn hands the Push to
-/// its subscribers under the session's lock (zenoh-pico takes its session's mutex to hand a sample
-/// on, upstream reads its tables), and at no site of the read's own once a put: the reader's seat
+/// take the session's lock at most once a put, for its dispatch where the face's turn hands the
+/// Push to its subscribers under the session's lock (zenoh-pico takes its session's mutex to hand a
+/// sample on, upstream reads its tables) and not apart from it (`pinned`'s `hand_push_apart`),
+/// and at no site of the read's own once a put: the reader's seat
 /// waits on the session's own entries alone, an owner's pass ends in no turn of the session's,
 /// its wait is its own set's, gathered by no read of the session's, and the takes through `live`
 /// other than the dispatches are not one a put. Each of those sites, and every take through
 /// `live` but the dispatches together, takes the lock at most once in `PER` puts, a bound a site
 /// that takes it once a put, or once a pass of a face that read one put, passes by far. CONTROL:
-/// every put heard once and each dispatched once under a take of its own, and the seat's takes and
+/// every put heard once and each handed once, under a take of its own or apart, and the seat's takes and
 /// the takes through `live` counted as the listener took its two faces before the flood. Turned
 /// red by an owner's pass that tells the seat what it read or serves the session's own entry once
 /// a put (`CoopEngine::own_pass`), or by a face the pool never takes, so the seat's reads step it.
@@ -2271,7 +2507,12 @@ fn two_peers_puts_take_the_session_at_no_site_once_a_put() {
     let [seat, _, _, live] = flood.opened;
     assert!(seat > 0, "CONTROL: the seat's takes are counted");
     assert!(live > 0, "CONTROL: the takes through live are counted");
-    assert_eq!(flood.pushes, puts, "CONTROL: each put dispatched once");
+    assert_eq!(flood.handed, puts, "CONTROL: each put handed once");
+    assert!(
+        flood.pushes <= puts,
+        "CONTROL: {} dispatches under the session's lock for {puts} puts",
+        flood.pushes
+    );
     let sites = [
         ("the reader's seat", flood.seat),
         ("the session's turn", flood.turns),
@@ -2405,7 +2646,8 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
 /// by the seat to the thread that owns it as its link is up. CONTROL: the seat gave faces to the
 /// team's owners, so the order is read across the gift. Turned red by a face stepped by two reads
 /// at once, or a face given whose input its owner does not wait on (`CoopEngine::give_owner`,
-/// the set's hold), which stalls or drops the puts behind it.
+/// the set's hold), which stalls or drops the puts behind it, and, with owners, by a seat that
+/// leaves a face to a thread that never comes to it (`CoopEngine::team_follows`).
 #[cfg(all(wz_leaders, feature = "read-team"))]
 #[test]
 fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
@@ -2465,6 +2707,16 @@ fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
         listener.takes.faces_owned.load(Ordering::SeqCst) > 0,
         "CONTROL: the seat gave faces to the team's owners"
     );
+    // A team whose threads own faces has no thread that follows on the seat to leave a face to.
+    #[cfg(wz_owners)]
+    assert_eq!(
+        listener
+            .takes
+            .faces_left_to_followers
+            .load(Ordering::SeqCst),
+        0,
+        "the seat of a team of owners left no face to a follower"
+    );
     assert_eq!(
         listener.takes.rows_stepped_twice.load(Ordering::SeqCst),
         0,
@@ -2517,6 +2769,109 @@ fn a_read_teams_stop_ends_every_thread_at_once() {
         SessionDrive::start_read_task(&*listener).expect("the team starts again");
     }
     drop(peers);
+}
+
+/// A read team whose stack makes it no readiness set owns no face (a host whose waits make none;
+/// here the test has the listener's make none), so its two threads lead and follow each other,
+/// and a link in its handshake opens while a callback of another face blocks one of them: the
+/// thread left free reads the handshake. The listener's read is stopped while the first peer's
+/// put and the second peer's first message come to lie in its links, the second link taken by a
+/// read of the test's, so the team's first pass finds both faces owed a turn. CONTROL: the team
+/// owned no face, and the callback blocked from before the open was looked for until after.
+/// Turned red by a pass that claims both faces, whose one thread turns the second only once the
+/// first's callback returned: the second peer's open then waits for the callback, and its
+/// deadline ends it where the callback outlasts that.
+#[cfg(wz_owners)]
+#[test]
+fn a_team_that_owns_no_face_opens_a_link_while_another_faces_callback_blocks() {
+    /// How long the second peer's open may take once the callback blocks: its handshake is a few
+    /// reads of a loopback link, and the callback blocks until the test lets it go.
+    const OPENS: Duration = Duration::from_secs(3);
+    let engine = open_with(CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(0xa5),
+        listen: vec!["tcp/127.0.0.1:0".to_owned()],
+        lease_ms: 60_000,
+        ..client_config()
+    });
+    engine.takes.no_owner_sets.store(true, Ordering::SeqCst);
+    let endpoint = engine.listening().pop().expect("one port is bound");
+    let listener = Stepped::new(engine);
+    let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (into, held) = (entered.clone(), release.clone());
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        into.store(true, Ordering::SeqCst);
+                        let stalled = Instant::now() + STALL;
+                        while !held.load(Ordering::SeqCst) && Instant::now() < stalled {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let first = client(&endpoint, 0xc1);
+    until_known(&first);
+    SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+    let taken = listener.takes.links_taken.load(Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        // Let go of at the scope's end, an unwind among the ways, so the callback returns.
+        let releasing = Ending(&release);
+        let second = scope.spawn(|| client(&endpoint, 0xc2));
+        // A pass takes a link after it claimed its faces, so the read that takes the second
+        // link reads nothing of it: its first message is left for the team.
+        until("the listener to take the second link", || {
+            SessionDrive::read(&*listener, false).expect("the session stays open");
+            listener.takes.links_taken.load(Ordering::SeqCst) > taken
+        });
+        put(&first);
+        // The margin lets the put and the second link's first message reach the listener's
+        // sockets: a pass that found one of them alone would claim one face in any build.
+        std::thread::sleep(Duration::from_millis(100));
+        SessionDrive::start_read_task(&*listener).expect("the read task starts");
+        until("the put's callback entered", || {
+            entered.load(Ordering::SeqCst)
+        });
+        let bound = Instant::now() + OPENS;
+        while !second.is_finished() && Instant::now() < bound {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let opened = second.is_finished();
+        assert!(
+            !release.load(Ordering::SeqCst),
+            "CONTROL: the callback blocked until the open was looked for"
+        );
+        drop(releasing);
+        let second = second.join().expect("the second peer's open");
+        assert!(
+            opened,
+            "the second peer's open waited for the first peer's callback to return"
+        );
+        drop(second);
+    });
+    drop(first);
+    assert_eq!(
+        listener.takes.faces_owned.load(Ordering::SeqCst),
+        0,
+        "CONTROL: the team owned no face"
+    );
+    assert!(
+        listener
+            .takes
+            .faces_left_to_followers
+            .load(Ordering::SeqCst)
+            > 0,
+        "a pass left a face it owed a turn to the team's other thread"
+    );
 }
 
 /// A subscriber of the listener's on [`QUIET`] that counts what it hears, its count returned.

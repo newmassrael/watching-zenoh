@@ -351,8 +351,8 @@ impl<D: ?Sized + DynSink, N: CountKind, W: WordCell, G> GatedHold<D, N, W, G> {
 
 /// The handle on a session's actions a cooperative session's parts hold
 /// ([`SessionRuntime::ActionsHandle`]): a reference that counts nothing to the actions where their
-/// holder keeps them (a face's row, the cell a held session's owner keeps, a round link's end),
-/// which outlives every handle and drops the actions once.
+/// holder keeps them (a face's row, the cell a held session's owner keeps), which
+/// outlives every handle and drops the actions once.
 ///
 /// `Clone` and not `Copy`, though it counts nothing: its interface is the trait's, as the slot
 /// profile's counted handle has it, so code written once for both profiles clones a handle and
