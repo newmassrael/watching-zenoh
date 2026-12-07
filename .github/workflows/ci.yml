@@ -1745,10 +1745,19 @@ jobs:
         # `defaults-off` copy gives: `reason_citation_gate.py` reads the full
         # history to tell a deleted path from one wz never had, and the pico
         # submodule is read by the gates that cite it.
+        #
+        # `filter: blob:none`, as the `ci` job's: what reads the history here
+        # reads its shape (the commits and the names each added or deleted,
+        # `reason_citation_gate.py` without rename detection), not an old
+        # blob's content; a blob something does ask for is fetched then. MEASURED
+        # on hosted run 47750295603: this step 339 s with every blob of the
+        # history (232 s of it this repository's fetch), the `ci` job's 114 s.
+        # To be read off the next run: this step's seconds, and Layer C0's.
         uses: actions/checkout@v4
         with:
           submodules: recursive
           fetch-depth: 0
+          filter: blob:none
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
         id: apt-archives
