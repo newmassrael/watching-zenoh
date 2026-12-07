@@ -96,8 +96,6 @@ wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde 0  # wz-capi-coop --fe
 wz-capi-coop:tests::shared_key_ids:::da050f60 2  # wz-capi-coop --features <6> tests::shared_key_ids::
 wz-capi-core:*:1119f98e 3  # wz-capi-core --features <2> <whole crate>
 wz-capi-core:drive::router_node:::3bd2a72b 0  # wz-capi-core --features <1> drive::router_node::
-wz-capi-core:drive::router_node::engine::port_tests:::cd349f1e 2  # wz-capi-core --features <2> drive::router_node::engine::port_tests::
-wz-capi-core:drive::router_node::engine::port_tests::shared_memory:::9567c493 2  # wz-capi-core --features <3> drive::router_node::engine::port_tests::shared_memory::
 wz-capi-core:faces::ext_listener_tests:::8ddc8707 0  # wz-capi-core --features <1> faces::ext_listener_tests::
 wz-capi-core:open_plan:::6a211afb 0  # wz-capi-core --features <3> open_plan::
 wz-capi-core:open_plan:::bbc7d74d 0  # wz-capi-core --features <2> open_plan::

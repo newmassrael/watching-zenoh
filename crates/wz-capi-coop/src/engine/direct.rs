@@ -2681,7 +2681,33 @@ struct Claim<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     /// entry is the claim's. Set by the turn (`CoopEngine::step_lent`).
     #[cfg(any(feature = "listen", feature = "group"))]
     quiet: bool,
+    /// Whether the face could go to a thread of the read team as it was claimed
+    /// (`CoopEngine::ownable`): a turn that brings it up gives it to one as the claim is given
+    /// back (`CoopEngine::returning`).
+    #[cfg(wz_owners)]
+    was_ownable: bool,
 }
+
+/// A face a thread of the read team owns (`owners`), as that thread keeps it: its row, its link's
+/// own entry of a wait, which the thread's set holds it by, whether the set waits on its room as
+/// well, and whether its first turn is still owed.
+#[cfg(wz_owners)]
+#[derive(Clone, Copy)]
+struct Owned {
+    at: usize,
+    on: wz_runtime_coop::session_drive::WaitOn,
+    room: bool,
+    fresh: bool,
+}
+
+/// The faces one thread of the read team owns, each row once at most.
+#[cfg(wz_owners)]
+type OwnedFaces = BoundedVec<Owned, { crate::arena::MAX_FACE_SETS }, Static>;
+
+/// The most faces one wait of an owner's set answers: one that finds more answers the rest at the
+/// next, which finds them ready at once.
+#[cfg(wz_owners)]
+const OWNED_KEYS: usize = 16;
 
 /// What a read gives back of the faces it claimed (`CoopEngine::returning`).
 #[cfg(wz_leaders)]
@@ -3400,6 +3426,27 @@ fn end_cause_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     records_of(read).map_or(wz_session_core::link::LinkCause::UNSTATED, |records| {
         records.actions.end_cause()
     })
+}
+
+/// Whether the link's session closed its transport whole, read off the read's own handle on its
+/// actions as [`end_cause_of`] reads why it ended; `false` while no pump is written. A build
+/// that does not tell the two ends apart reads nothing: every departure there is a lost link's.
+#[cfg(feature = "transport-closed-whole")]
+#[inline(always)]
+fn closed_whole_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    read: &RowRead<L, C, Abi>,
+) -> bool {
+    records_of(read).is_some_and(|records| records.actions.closed_whole())
+}
+
+/// [`closed_whole_of`] in a build that does not tell a transport closed whole from one lost with
+/// its link: not, with nothing read.
+#[cfg(not(feature = "transport-closed-whole"))]
+#[inline(always)]
+fn closed_whole_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    _read: &RowRead<L, C, Abi>,
+) -> bool {
+    false
 }
 
 /// Drop the pump of the row `read`, when one is written, and what its steps are handed, the link
@@ -4911,8 +4958,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // below: the face holds no wire to read it from.
             // A get whose last leg the face held ended with it: the look that lost the link
             // reads it as its hold ends and hands it out after (`LinkTurn::gets_ended`).
-            self.half
-                .lose_face_link(state, at, id, end_cause_of(self.slot));
+            self.half.lose_face_link(
+                state,
+                at,
+                id,
+                end_cause_of(self.slot),
+                closed_whole_of(self.slot),
+            );
         }
         self.face.drop_recorded_link(
             state,
@@ -5712,6 +5764,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     held,
                     entry,
                     quiet: false,
+                    #[cfg(wz_owners)]
+                    was_ownable,
                 };
                 if claims.push(claim).is_ok() {
                     own.lent.lend(at);
@@ -5801,6 +5855,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 held,
                 entry: Some(on),
                 quiet: false,
+                #[cfg(wz_owners)]
+                was_ownable: self.ownable(face),
             };
             if claims.push(claim).is_ok() {
                 lent.lend(at);
@@ -6065,6 +6121,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         for claim in claims.iter() {
             let face = claim.face;
+            // A face whose link came up in its turn goes to a thread of the read team now, as a
+            // pass gathered whole gives it: a quiet face's next such pass comes only at its wait's
+            // bound. Its row stays lent, as the walk leaves what it gives, and the kept set,
+            // which names it, is gathered whole again.
+            #[cfg(wz_owners)]
+            if !claim.was_ownable && self.gives_up(claim) {
+                back.quiet = false;
+                continue;
+            }
             back.rows.lend(face.at());
             let facts = face.site.facts();
             // Where faces are found quiet a face names its own entry of the wait; elsewhere the
@@ -6129,6 +6194,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let read = face.site.facts().read();
         read.established && !read.waits_for_buffer && !face.end.over()
+    }
+
+    /// Give the face of `claim`, a read's in the seat, to a thread of the read team where its turn
+    /// left it ownable (`Self::ownable`) with an entry of its own (`Self::give_owner`).
+    #[cfg(wz_owners)]
+    fn gives_up(&self, claim: &Claim<'_, L, C, Abi>) -> bool {
+        let face = claim.face;
+        self.ownable(face)
+            && claim
+                .held
+                .0
+                .rx()
+                .input_on
+                .is_some_and(|on| self.give_owner(face.at(), on))
     }
 
     /// Give the face of row `at`, whose link's own entry of a wait is `on`, to the pool's owner
@@ -7390,6 +7469,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         all && any
     }
 
+    /// Whether the stack under `face`'s link is due now (`FaceWire::step_due_ms`): input a call
+    /// over another user of its socket took off it into the stack, or a timer of the stack's own
+    /// that came due. Read through a try of the face's place: a link another thread holds now is
+    /// that holder's to step, and reads as not due here.
+    #[cfg(all(
+        feature = "quic",
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    fn stack_due_now(face: &DirectFace<L, C, Abi>) -> bool {
+        let due = face
+            .site
+            .try_lend(|held| held.lend(|parts| parts.wire().and_then(FaceWire::step_due_ms)));
+        matches!(due, Lend::Lent(Some(0)))
+    }
+
     /// Whether `face` is quiet: its link's session established and its life looked at at no time,
     /// so a read steps it with no look until its step tells an event or its life's entry is armed.
     #[cfg(all(
@@ -7482,10 +7577,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return ControlFlow::Continue(most_ms);
             }
             let read = facts.read();
+            // A link that waits for a buffer, or for its `udp/` port to take a source its read
+            // sorted there, is waited on by no wait on the set
+            // (`SessionDatagramLink::waits_for_buffer`).
             if read.waits_for_buffer || !read.established {
                 return ControlFlow::Continue(most_ms);
             }
             holds_input |= read.holds_input;
+            // What a call over another user of the link's socket took off it waits in the stack,
+            // where the wait on the kept set does not find it (`LinkSupervisor::idle_wait` reads
+            // it so).
+            #[cfg(feature = "quic")]
+            {
+                holds_input = holds_input || Self::stack_due_now(face);
+            }
         }
         // A test may have every read find input held, as the gathered wait does
         // (`Self::faces_hold_input`); a read that finds it so waits for nothing, which it counts.
@@ -8553,7 +8658,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let established = established_of(slot) || face.carried.load(Ordering::Acquire);
         #[cfg(not(wz_face_joins))]
         let established = established_of(slot);
-        core.end_closed_facts(face.at(), established, end_cause_of(slot));
+        core.end_closed_facts(
+            face.at(),
+            established,
+            end_cause_of(slot),
+            closed_whole_of(slot),
+        );
         if let Some(wait) = wait {
             self.tell_found(core, wait);
         }
@@ -9665,7 +9775,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "routing-namespace")]
             namespace: half.config.namespace.as_ref(),
             #[cfg(feature = "interceptors")]
-            traffic_policy: half.config.traffic_policy.as_ref(),
+            traffic_policy: half.config.link_traffic_policy(),
         };
         let placed = half.transport.place_wire(
             &mut calls,

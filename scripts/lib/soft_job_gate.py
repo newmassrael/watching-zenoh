@@ -62,14 +62,29 @@ expiry by at most MAX_TERM_DAYS from the day it was made, with a reason).
               name, an observe-only key that is not an instance of the job
   READERS     the text scan and the YAML parse disagree on the soft sites
   EMPTY       no workflow was read
+  OVERSIZE    a workflow file larger than WORKFLOW_SIZE_CEILING bytes
 
 The expiry makes the check depend on the calendar on purpose: a soft site that
 nobody revisits turns Layer C0 red on its own date.
 
+A workflow file too large loses every verdict of its jobs at once, more quietly
+than a soft site does. GitHub starts no run of a workflow file larger than 500 KB:
+"Each workflow file in the .github/workflows directory must be 500 KB or smaller
+to trigger a run" (https://docs.github.com/en/actions/reference/limits, "Workflow
+file size"). A push then makes a run with no job whose only word is "workflow file
+issue", and so does every push after it. ci.yml reached the limit one job at a
+time: a run of it at 510,000 bytes started and one at 517,361 bytes did not, so the
+500 KB is WORKFLOW_SIZE_LIMIT, 512,000 bytes. OVERSIZE fails a file at
+WORKFLOW_SIZE_CEILING, a few jobs short of the limit, so the file is split (into a
+second workflow, a reusable workflow or a composite action, as GitHub advises)
+while each of its runs still starts. The size is the file's on disk.
+
 ## Hosted (--hosted <run-id>... | --hosted-last [N])
 
-Reads each named run, or the last N completed push runs on main of every
-workflow with a declared site (N defaults to the largest window a declaration
+Reads each named run, or the last N completed push runs and the last N completed
+scheduled runs on main of every workflow with a declared site (a lane judged once a
+night runs only in the scheduled ones, and a job a run did not start is left out of
+its reading) (N defaults to the largest window a declaration
 needs), through `gh api repos/<owner>/<repo>/actions/...` with the owner and repo
 read from `git remote get-url origin`. A job-level site is read from its job's
 conclusion; a step-level one from its section of the job log, from
@@ -114,6 +129,10 @@ WORKFLOWS_DIR = ".github/workflows"
 DECLARATIONS = "deploy/soft_jobs.json"
 
 MAX_TERM_DAYS = 90
+#: GitHub's 500 KB per workflow file, in the bytes a run of ci.yml measured it at.
+WORKFLOW_SIZE_LIMIT = 512_000
+#: The largest workflow file OVERSIZE passes: about 30 KB, a few jobs, under the limit.
+WORKFLOW_SIZE_CEILING = 480_000
 SOON_DAYS = 14
 MIN_PROSE = 20
 GH_TIMEOUT_S = 120
@@ -643,12 +662,42 @@ def check(texts: dict, doc, today: date):
     return problems, scan, decls
 
 
-def read_tree():
+def oversize(sizes: dict) -> list:
+    """The OVERSIZE problems of workflow files, given each file's size in bytes by its path."""
+    problems = []
+    for rel in sorted(sizes):
+        size = sizes[rel]
+        if size <= WORKFLOW_SIZE_CEILING:
+            continue
+        if size > WORKFLOW_SIZE_LIMIT:
+            past = f"past GitHub's limit of {WORKFLOW_SIZE_LIMIT:,}, so no run of it starts"
+        else:
+            past = (
+                f"{WORKFLOW_SIZE_LIMIT - size:,} bytes under GitHub's limit of "
+                f"{WORKFLOW_SIZE_LIMIT:,}"
+            )
+        problems.append(
+            f"OVERSIZE {rel}: {size:,} bytes, over the ceiling of {WORKFLOW_SIZE_CEILING:,} "
+            f"({past}); move jobs to another workflow, a reusable workflow or a composite action"
+        )
+    return problems
+
+
+def _workflow_files() -> list:
     wf_dir = ROOT / WORKFLOWS_DIR
+    if not wf_dir.is_dir():
+        return []
+    return sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml")))
+
+
+def workflow_sizes() -> dict:
+    return {f"{WORKFLOWS_DIR}/{p.name}": p.stat().st_size for p in _workflow_files()}
+
+
+def read_tree():
     texts = {}
-    if wf_dir.is_dir():
-        for p in sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml"))):
-            texts[f"{WORKFLOWS_DIR}/{p.name}"] = p.read_text(encoding="utf-8")
+    for p in _workflow_files():
+        texts[f"{WORKFLOWS_DIR}/{p.name}"] = p.read_text(encoding="utf-8")
     path = ROOT / DECLARATIONS
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -669,6 +718,7 @@ def run_check(today: date) -> int:
         print(f"soft-job gate FAIL: {DECLARATIONS} is missing", file=sys.stderr)
         return EXIT_FAIL
     problems, scan, decls = check(texts, doc, today)
+    problems += oversize(workflow_sizes())
     if problems:
         print(f"soft-job gate FAIL: {len(problems)} problem(s)", file=sys.stderr)
         for p in problems:
@@ -939,6 +989,20 @@ def origin_repo() -> tuple:
     return m.group(1), m.group(2)
 
 
+#: The events of a main run: a push judges the lanes a push runs, a schedule the lanes judged
+#: once a night. The API filters one event a request, so each is read and the two are merged.
+MAIN_EVENTS = ("push", "schedule")
+
+
+def newest_first(by_event) -> list:
+    """The runs of every event in one list, newest first, each run once."""
+    seen: dict = {}
+    for runs in by_event:
+        for run in runs:
+            seen.setdefault(run.get("id"), run)
+    return sorted(seen.values(), key=lambda r: str(r.get("created_at") or ""), reverse=True)
+
+
 class Api:
     def __init__(self, owner: str, repo: str):
         self.base = f"repos/{owner}/{repo}/actions"
@@ -951,12 +1015,16 @@ class Api:
 
     def main_runs(self, workflow: str, n: int) -> list:
         name = workflow.rsplit("/", 1)[-1]
-        doc = _gh_json(
-            f"{self.base}/workflows/{name}/runs?branch=main&event=push&status=completed&per_page={n}"
-        )
-        if not isinstance(doc, dict) or not isinstance(doc.get("workflow_runs"), list):
-            raise Unreadable(f"{workflow}: the answer carries no `workflow_runs` list")
-        return doc["workflow_runs"]
+        by_event = []
+        for event in MAIN_EVENTS:
+            doc = _gh_json(
+                f"{self.base}/workflows/{name}/runs?branch=main&event={event}"
+                f"&status=completed&per_page={n}"
+            )
+            if not isinstance(doc, dict) or not isinstance(doc.get("workflow_runs"), list):
+                raise Unreadable(f"{workflow}: the {event} answer carries no `workflow_runs` list")
+            by_event.append(doc["workflow_runs"])
+        return newest_first(by_event)
 
     def jobs(self, run_id) -> list:
         out: list = []
@@ -1001,7 +1069,7 @@ def run_hosted(argv: list) -> int:
             for rid in argv[1:]:
                 run = api.run(rid)
                 wf = str(run.get("path") or "").split("@", 1)[0]
-                if run.get("head_branch") != "main" or run.get("event") != "push":
+                if run.get("head_branch") != "main" or run.get("event") not in MAIN_EVENTS:
                     print(
                         f"soft-job hosted: run {rid} is a {run.get('event')} run on "
                         f"{run.get('head_branch')}; read as given"
@@ -1013,7 +1081,7 @@ def run_hosted(argv: list) -> int:
             n = int(argv[1]) if len(argv) == 2 else window
             for wf in sorted({s.workflow for s, _ in entries}):
                 runs_by_wf[wf] = api.main_runs(wf, n)
-                print(f"soft-job hosted: {wf}: {len(runs_by_wf[wf])} completed main push run(s)")
+                print(f"soft-job hosted: {wf}: {len(runs_by_wf[wf])} completed main push or scheduled run(s)")
     except Unreadable as exc:
         print(f"soft-job hosted NOT-MEASURED: {exc}", file=sys.stderr)
         return EXIT_NOT_MEASURED
@@ -1210,6 +1278,32 @@ def _selftest_static(say) -> None:
     got = run(_fixture_decls(), texts={})
     say("EMPTY: no workflow read", has(got, "EMPTY"), got)
 
+    ci = f"{WORKFLOWS_DIR}/ci.yml"
+    got = oversize({ci: 431_179, f"{WORKFLOWS_DIR}/nightly.yml": 93_582})
+    say("control: workflow files under the size ceiling", not got, got)
+    got = oversize({ci: WORKFLOW_SIZE_CEILING})
+    say("control: a workflow file at the size ceiling exactly", not got, got)
+    got = oversize({ci: WORKFLOW_SIZE_CEILING + 1, FX: 10_000})
+    say(
+        "OVERSIZE: a workflow file one byte over the ceiling, and only it",
+        len(got) == 1 and got[0].startswith(f"OVERSIZE {ci}: 480,001 bytes")
+        and "31,999 bytes under GitHub's limit" in got[0],
+        got,
+    )
+    got = oversize({ci: 517_361})
+    say(
+        "OVERSIZE: a workflow file past GitHub's limit says no run starts",
+        len(got) == 1 and "517,361 bytes" in got[0] and "no run of it starts" in got[0],
+        got,
+    )
+    got = oversize({f"{WORKFLOWS_DIR}/b.yaml": 500_000, f"{WORKFLOWS_DIR}/a.yml": 490_000})
+    say(
+        "OVERSIZE: each workflow file over the ceiling is named, in path order",
+        [p.split(":")[0] for p in got]
+        == [f"OVERSIZE {WORKFLOWS_DIR}/a.yml", f"OVERSIZE {WORKFLOWS_DIR}/b.yaml"],
+        got,
+    )
+
 
 def _api_job(jid, name, conclusion, steps=(), started=True):
     return {
@@ -1240,6 +1334,14 @@ def _selftest_hosted(say) -> None:
 
     def no_log(_):
         raise Unreadable("no log in this arm")
+
+    pushes = [{"id": 3, "created_at": "2026-12-07T09:00:00Z"}, {"id": 1, "created_at": "2026-12-06T09:00:00Z"}]
+    nights = [{"id": 2, "created_at": "2026-12-07T02:43:00Z"}, {"id": 3, "created_at": "2026-12-07T09:00:00Z"}]
+    say(
+        "main runs: the push and the scheduled runs are one list, newest first, each run once",
+        [r["id"] for r in newest_first([pushes, nights])] == [3, 2, 1],
+    )
+    say("main runs: a workflow with no scheduled run reads its push runs", newest_first([pushes, []]) == pushes)
 
     def reading(site, job, log=no_log):
         return read_site(site, job, log)[0]

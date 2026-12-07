@@ -152,11 +152,7 @@ pub(crate) struct Publication<'a> {
     pub(crate) wire_ts_stack: Option<zenoh_protocol::network::timestamp_stack::TimestampStack>,
     /// What copies a large payload into shared memory for a peer that could read it, when the
     /// configuration asks for the optimisation.
-    #[cfg(all(
-        feature = "unstable",
-        feature = "shared-memory",
-        feature = "engine-tokio"
-    ))]
+    #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
     pub(crate) shm_promoter: Option<&'a crate::api::shm::transport::Promoter>,
 }
 
@@ -238,11 +234,7 @@ pub(crate) struct QueryableDeclaration<'a> {
     pub(crate) timestamps: Arc<TimestampSource>,
     /// What copies a large reply into shared memory for a peer that could read it, when the
     /// configuration asks for the optimisation. Held for as long as the queryable is.
-    #[cfg(all(
-        feature = "unstable",
-        feature = "shared-memory",
-        feature = "engine-tokio"
-    ))]
+    #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
     pub(crate) shm_promoter: Option<Arc<crate::api::shm::transport::Promoter>>,
 }
 
@@ -296,11 +288,7 @@ pub(crate) struct QueryRequest<'a> {
     pub(crate) querier_notifier: Option<SyncGroupNotifier>,
     /// What copies a large value into shared memory for a peer that could read it, when the
     /// configuration asks for the optimisation.
-    #[cfg(all(
-        feature = "unstable",
-        feature = "shared-memory",
-        feature = "engine-tokio"
-    ))]
+    #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
     pub(crate) shm_promoter: Option<&'a crate::api::shm::transport::Promoter>,
 }
 
@@ -571,15 +559,9 @@ impl AdminViews {
 #[cfg(feature = "engine-tokio")]
 pub(crate) struct RouterAdminViews {
     /// The sessions the router holds, one for each face.
-    pub(crate) sessions: wz_runtime_tokio::router_forward::RouterSessionsView<
-        wz_runtime_tokio::router_forward::TokioFace,
-        wz_runtime_tokio::sync::PlainLocks,
-    >,
+    pub(crate) sessions: wz_runtime_tokio::router_forward::RouterSessions,
     /// What the faces declared, by kind, folded by tier as the pin folds them.
-    pub(crate) declarations: wz_runtime_tokio::router_forward::RouterDeclarationsView<
-        wz_runtime_tokio::router_forward::TokioFace,
-        wz_runtime_tokio::sync::PlainLocks,
-    >,
+    pub(crate) declarations: wz_runtime_tokio::router_forward::RouterDeclarations,
     /// The graph of the north region: the routers.
     pub(crate) routers: wz_runtime_tokio::router_forward::LinkstateNetView,
     /// Where the router's listeners can be reached.
@@ -1191,7 +1173,7 @@ impl Engine {
                 #[cfg(feature = "shared-memory")]
                 if publication.kind == SampleKind::Put {
                     let engine = state.shared.as_engine();
-                    let shared = tokio_engine::put_buffer(publication, || engine.has_shm_peer());
+                    let shared = port_glue::put_buffer(publication, || engine.has_shm_peer());
                     if let Some(handle) = shared {
                         return engine
                             .publish_shm_on_wire_all(publication.key, &wire, handle, &options)
@@ -1396,7 +1378,7 @@ impl Engine {
                 // The node is held weakly: the queryable lives in it.
                 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
                 let promotion = shm_promoter.map(|promoter| {
-                    let forwarder = Arc::downgrade(&router.node.shared_forwarder());
+                    let forwarder = router.node.forwarder().downgrade();
                     query_glue::ReplyPromotion::new(promoter, move || {
                         forwarder
                             .upgrade()
@@ -2059,12 +2041,23 @@ impl Engine {
     fn open(
         config: &Config,
         snapshot: wz_session_core::policy_document::Resolved,
-        #[cfg(feature = "shared-memory")] _shm_clients: Option<
+        #[cfg(feature = "shared-memory")] shm_clients: Option<
             Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
         >,
     ) -> ZResult<(Engine, ZenohId)> {
-        let (session, zid) = coop_engine::CoopSession::open(config, snapshot)?;
+        let (session, zid) = coop_engine::CoopSession::open(
+            config,
+            snapshot,
+            #[cfg(feature = "shared-memory")]
+            shm_clients,
+        )?;
         Ok((Engine::Coop(Box::new(session)), zid))
+    }
+
+    /// Which large payloads the session copies into its provider, as the open compiled it.
+    #[cfg(all(feature = "unstable", feature = "shared-memory"))]
+    fn shm_promotion(&self) -> wz_open_plan::session_defaults::ShmPromotion {
+        self.coop().shm_promotion()
     }
 
     /// The session the engine is: the one variant a build that selects this engine alone has.
@@ -2606,9 +2599,9 @@ mod span_witness;
 mod tokio_engine {
     #[cfg(feature = "unstable")]
     use super::port_glue::engine_stack_of;
-    use super::port_glue::{attachment_bytes, publish_options};
     #[cfg(feature = "shared-memory")]
-    use super::query_glue::shm_buffer_of;
+    use super::port_glue::put_buffer;
+    use super::port_glue::{attachment_bytes, publish_options};
     use super::query_glue::{asked_of, reply_callback, Asked};
     pub(super) use wz_capi_core::drive::{FaceDrive, NodeRole};
     pub(super) use wz_capi_core::runtime::declare::LivelinessSample;
@@ -2764,22 +2757,6 @@ mod tokio_engine {
             )
             .into()
         })
-    }
-
-    /// [`shm_buffer_of`] for a put of `publication`.
-    #[cfg(feature = "shared-memory")]
-    pub(super) fn put_buffer(
-        publication: &Publication<'_>,
-        peer_shares_memory: impl FnOnce() -> bool,
-    ) -> Option<wz_session_core::extshm::ShmSendHandle> {
-        shm_buffer_of(
-            &publication.payload,
-            #[cfg(feature = "unstable")]
-            publication
-                .shm_promoter
-                .map(|promoter| (promoter, zenoh_config::DataMessage::Put)),
-            peer_shares_memory,
-        )
     }
 
     /// Ask the query `request` says as the node's own face of a router node: the router routes
@@ -3093,7 +3070,7 @@ pub(crate) struct SessionInner {
     /// The configuration the session was opened with, as the application reads it
     /// ([`Session::config`]), and as the runtime admin space reads and writes it, which every
     /// build on the engine hosts ([`WeakSession::config_notifier`]).
-    #[cfg(any(feature = "unstable", feature = "engine-tokio"))]
+    #[cfg(any(feature = "unstable", wz_engine))]
     config: crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
     /// What a node records on a message it intercepts: its role, the callback of the user if the
     /// session was opened with one, and the clock of a node that holds none.
@@ -3109,11 +3086,7 @@ pub(crate) struct SessionInner {
     shm_provider: Option<Arc<crate::api::shm::LazyShmProvider>>,
     /// What copies a large put, query value or reply into the provider for a peer that could read
     /// it, when the configuration asks for the optimisation (`transport_optimization`).
-    #[cfg(all(
-        feature = "unstable",
-        feature = "shared-memory",
-        feature = "engine-tokio"
-    ))]
+    #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
     shm_promoter: Option<Arc<crate::api::shm::transport::Promoter>>,
     /// The clients of shared memory segments the application opened the session with
     /// ([`OpenBuilder::with_shm_clients`](crate::session::OpenBuilder::with_shm_clients)). The
@@ -3702,11 +3675,7 @@ impl SessionInner {
             eid,
             #[cfg(feature = "unstable")]
             timestamps: Arc::clone(&self.timestamps),
-            #[cfg(all(
-                feature = "unstable",
-                feature = "shared-memory",
-                feature = "engine-tokio"
-            ))]
+            #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter: self.shm_promoter.clone(),
         })?;
         self.queryables().push((eid, engine_id));
@@ -3840,11 +3809,7 @@ impl SessionInner {
             ts_stack,
             #[cfg(feature = "unstable")]
             wire_ts_stack,
-            #[cfg(all(
-                feature = "unstable",
-                feature = "shared-memory",
-                feature = "engine-tokio"
-            ))]
+            #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter: self.shm_promoter.as_deref(),
         })
     }
@@ -3954,11 +3919,7 @@ impl SessionInner {
             cancellation_token,
             owner,
             querier_notifier,
-            #[cfg(all(
-                feature = "unstable",
-                feature = "shared-memory",
-                feature = "engine-tokio"
-            ))]
+            #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter: self.shm_promoter.as_deref(),
         });
         // A close or an undeclaration that ran while the query was being asked may have looked
@@ -4079,7 +4040,7 @@ impl Session {
         // The runtime's admin space first, as upstream's runtime starts it before the session's
         // own is declared (`zenoh/src/net/runtime/mod.rs` @
         // `let start_admin_space = *config.adminspace.enabled();`).
-        #[cfg(feature = "engine-tokio")]
+        #[cfg(wz_engine)]
         crate::api::runtime_admin::start(&session.downgrade());
         #[cfg(feature = "unstable")]
         crate::api::admin::init(session.downgrade());
@@ -4107,17 +4068,13 @@ impl Session {
             queries_default_timeout: core.queries_default_timeout,
             #[cfg(feature = "open-policies")]
             policies: core.policies,
-            #[cfg(any(feature = "unstable", feature = "engine-tokio"))]
+            #[cfg(any(feature = "unstable", wz_engine))]
             config: core.config,
             #[cfg(feature = "unstable")]
             timestamps: core.timestamps,
             #[cfg(feature = "internal")]
             hlc,
-            #[cfg(all(
-                feature = "unstable",
-                feature = "shared-memory",
-                feature = "engine-tokio"
-            ))]
+            #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter: core.shm_promoter,
             #[cfg(all(feature = "unstable", feature = "shared-memory"))]
             shm_provider: core.shm_provider,
@@ -4154,17 +4111,13 @@ pub(crate) struct RuntimeCore {
     /// The policies the node was opened under, with the layer each value came from.
     #[cfg(feature = "open-policies")]
     policies: wz_session_core::policy_document::Resolved,
-    #[cfg(any(feature = "unstable", feature = "engine-tokio"))]
+    #[cfg(any(feature = "unstable", wz_engine))]
     config: crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
     #[cfg(feature = "unstable")]
     timestamps: Arc<TimestampSource>,
     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
     shm_provider: Option<Arc<crate::api::shm::LazyShmProvider>>,
-    #[cfg(all(
-        feature = "unstable",
-        feature = "shared-memory",
-        feature = "engine-tokio"
-    ))]
+    #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
     shm_promoter: Option<Arc<crate::api::shm::transport::Promoter>>,
     #[cfg(feature = "shared-memory")]
     shm_clients: Option<Arc<zenoh_shm::api::client_storage::ShmClientStorage>>,
@@ -4248,11 +4201,7 @@ impl RuntimeCore {
         engine.install_interception_source(&timestamps);
         // The copy of a large message decides by what the engine's open compiled, the decision the
         // C ABI takes as well, and copies into this crate's provider.
-        #[cfg(all(
-            feature = "unstable",
-            feature = "shared-memory",
-            feature = "engine-tokio"
-        ))]
+        #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
         let shm_promoter = crate::api::shm::transport::Promoter::new(
             engine.shm_promotion(),
             shm_provider.as_ref(),
@@ -4264,15 +4213,11 @@ impl RuntimeCore {
             queries_default_timeout,
             #[cfg(feature = "open-policies")]
             policies,
-            #[cfg(any(feature = "unstable", feature = "engine-tokio"))]
+            #[cfg(any(feature = "unstable", wz_engine))]
             config: crate::api::config::Notifier::new(config.0.clone().expanded()),
             #[cfg(feature = "unstable")]
             timestamps,
-            #[cfg(all(
-                feature = "unstable",
-                feature = "shared-memory",
-                feature = "engine-tokio"
-            ))]
+            #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter,
             #[cfg(all(feature = "unstable", feature = "shared-memory"))]
             shm_provider,
@@ -4480,7 +4425,7 @@ impl WeakSession {
 
     /// The configuration the session was opened with, as the session itself reads and writes it,
     /// which the admin space reads the permissions from and applies the writes to.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     pub(crate) fn config_notifier(
         &self,
     ) -> crate::api::config::Notifier<zenoh_config::ExpandedConfig> {
@@ -4640,6 +4585,16 @@ impl WeakSession {
         self.0.engine.host_admin_queryable(key, handler)
     }
 
+    /// Declare the admin space the cooperative engine's open enabled, answering each query under
+    /// what the session's configuration states at that query.
+    #[cfg(wz_engine_coop)]
+    pub(crate) fn host_engine_admin_space(&self) {
+        self.0
+            .engine
+            .coop()
+            .host_admin_space(self.config_notifier());
+    }
+
     /// Declare a transport events listener. The id of the engine's watch, released at undeclare or
     /// at close.
     #[cfg(feature = "unstable")]
@@ -4655,7 +4610,7 @@ impl WeakSession {
 
     /// Take the samples for `key_expr` into `callback` as [`Session::declare_subscriber_inner`]
     /// does, for an entity of the session that holds it by this reference.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     pub(crate) fn declare_subscriber_inner(
         &self,
         key_expr: &KeyExpr,
@@ -7837,11 +7792,7 @@ mod tests {
             ts_stack: None,
             #[cfg(feature = "unstable")]
             wire_ts_stack: None,
-            #[cfg(all(
-                feature = "unstable",
-                feature = "shared-memory",
-                feature = "engine-tokio"
-            ))]
+            #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter: None,
         }
     }
@@ -11492,6 +11443,7 @@ mod tests {
                 is_multicast: false,
                 is_shm: false,
                 links,
+                closed_whole: false,
             }
         }
 

@@ -816,6 +816,17 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         *to_engine = Some(event);
         return DriverLoopOutcome::LinkRefused;
     }
+    // A Close at session scope on an established session closes its transport whole, which
+    // the face's departure tells apart from a link that is lost, as upstream does
+    // (`io/zenoh-transport/src/unicast/universal/rx.rs:69-81`).
+    #[cfg(all(feature = "codec-close", feature = "transport-closed-whole"))]
+    if matches!(
+        facts,
+        crate::inbound::ControlFacts::Close { session: true, .. }
+    ) && actions.is_established()
+    {
+        actions.note_closed_whole();
+    }
     // A Close at session scope on an established session deletes the whole transport:
     // this link takes it as a peer Close, and the links beside it are told through the
     // session (see `SessionLinkActions::peer_deleted_transport`).
@@ -913,7 +924,9 @@ fn awaited_in(
 
 /// The two gates a decoded `Frame` passes before its payload is read, in the
 /// order the copying path has always run them: `Some` is the outcome of a frame
-/// that did not pass.
+/// that did not pass. Of one that passes, `follows` is set to whether the SN gate found it the
+/// next on its channel, one past the last `Frame` or `Fragment` it admitted there or the first
+/// it saw, rather than past a gap: zenoh-pico's `consecutive`, which a fragment is read under.
 ///
 /// - R311y215 / R2927 — a non-DEFAULT priority on a session that negotiated no
 ///   QoS is link-fatal (see [`crate::link::LostCause::UnknownPriority`]).
@@ -928,6 +941,7 @@ fn awaited_in(
 fn refuse_frame<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
     to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
+    follows: &mut bool,
     head: crate::peer_rx::RxHead,
 ) -> Option<DriverLoopOutcome> {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
@@ -937,15 +951,16 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource>(
             crate::link::LostCause::UnknownPriority,
         ));
     }
-    refuse_by_sn(actions, to_engine, head)
+    refuse_by_sn(actions, to_engine, follows, head)
 }
 
 /// What [`admit_head_in_place`] made of the head of a `Frame` or a `Fragment`.
 #[cfg(feature = "codec-frame")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HeadAdmission {
-    /// The head passed both gates of [`refuse_frame`]: its payload is read.
-    Admitted,
+    /// The head passed both gates of [`refuse_frame`]: its payload is read. `follows` is whether
+    /// the SN gate found it the next on its channel.
+    Admitted { follows: bool },
     /// The SN gate dropped it: what follows its payload in the batch is read on.
     Dropped,
     /// Its link ended: nothing more of the unit is read.
@@ -984,8 +999,9 @@ fn admit_head_in_place<
     note_rx_transport_message(actions);
     actions.stamp_rx_activity_at(received_ms);
     let mut to_engine = None;
-    let Some(refused) = refuse_frame(actions, &mut to_engine, head) else {
-        return HeadAdmission::Admitted;
+    let mut follows = false;
+    let Some(refused) = refuse_frame(actions, &mut to_engine, &mut follows, head) else {
+        return HeadAdmission::Admitted { follows };
     };
     if let Some(event) = to_engine {
         step_session(engine, event);
@@ -1001,7 +1017,8 @@ fn admit_head_in_place<
 /// The per-(priority, reliable) conduit SN gate of a `Frame` or `Fragment`: `Some` is the outcome
 /// of a frame that did not pass.
 ///
-/// A stale, duplicate or reordered frame is [`DriverLoopOutcome::RxSnRejected`]. A frame that
+/// `follows` is set to whether the gate found the head the next on its channel. A stale,
+/// duplicate or reordered frame is [`DriverLoopOutcome::RxSnRejected`]. A frame that
 /// jumped forward on the RELIABLE channel passes, as upstream's does, unless the
 /// `reliable-gap-reconnect` policy reacts to it ([`crate::sn::reacts_to_gap`]): then the frames
 /// the jump skipped are lost for good on a channel that promises them, so the link ends as lost
@@ -1011,6 +1028,7 @@ fn admit_head_in_place<
 fn refuse_by_sn<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
     to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
+    follows: &mut bool,
     head: crate::peer_rx::RxHead,
 ) -> Option<DriverLoopOutcome> {
     use crate::policy::ReliableGapReconnect as Mode;
@@ -1021,7 +1039,9 @@ fn refuse_by_sn<R: SessionRuntime, T: TimeSource>(
     let mode = actions.params.policy.reliable_gap_reconnect();
     // One judgement of the gate whatever the mode: a gap passes unless the mode reacts to it on
     // the reliable channel.
-    match actions.admit_rx_head(head) {
+    let verdict = actions.admit_rx_head(head);
+    *follows = verdict == RxAdmit::Accept;
+    match verdict {
         RxAdmit::Accept => None,
         RxAdmit::Stale => Some(DriverLoopOutcome::RxSnRejected {
             priority: head.priority,
@@ -1511,7 +1531,7 @@ fn dispatch_unit<
     match read_unit(unit, actions) {
         Unit::Frame(head, payload_at) => {
             let (priority, reliable) = (head.priority(), head.reliable);
-            let (admitted, used, stopped) = frame_in_place(
+            let (dropped, used, stopped) = frame_in_place(
                 unit,
                 frame,
                 head,
@@ -1520,7 +1540,7 @@ fn dispatch_unit<
                 engine,
                 on_event,
             );
-            if admitted == HeadAdmission::Dropped {
+            if dropped {
                 stage.frame_dropped(actions, priority, reliable);
             }
             (DatagramPath::InPlace, used, stopped)
@@ -1639,7 +1659,10 @@ fn fragment_without_router<
         },
         received_ms,
     };
-    if admit_head_in_place(actions, engine, gates, on_event) == HeadAdmission::Admitted {
+    if matches!(
+        admit_head_in_place(actions, engine, gates, on_event),
+        HeadAdmission::Admitted { .. }
+    ) {
         on_event.event(crate::driver_loop::IterationEvent::Poll(
             &DriverLoopOutcome::SideEffectOnly,
         ));
@@ -1897,9 +1920,11 @@ where
 /// The admissible `Fragment` at the front of a unit, read into its face's buffer for its
 /// reliability from where it lies ([`dispatch_datagram_rejoining_in`]), in zenoh-pico's order: the
 /// channel's gates first, a fragment they drop clearing the channel's buffer; then the buffer's own
-/// checks (`FaceRejoin::fragment`), and the message a last fragment completes walked where the
-/// buffer holds it. A first fragment that finds no buffer free closes the session, as zenoh-pico
-/// drops a peer whose buffer it cannot allocate, rather than reading on past a lost message.
+/// checks (`FaceRejoin::fragment`), the first of which reads the SN gate's verdict of whether the
+/// fragment is the next on its channel, a `Frame` before it counted as zenoh-pico counts one; and
+/// the message a last fragment completes walked where the buffer holds it. A first fragment that
+/// finds no buffer free closes the session, as zenoh-pico drops a peer whose buffer it cannot
+/// allocate, rather than reading on past a lost message.
 // Cold and out of line, as `fragment_in_place` is: a datagram's unit is a Frame on the traffic's
 // path.
 #[cfg(feature = "reassembly")]
@@ -1943,28 +1968,27 @@ where
         },
         received_ms: step.received_ms,
     };
-    match admit_head_in_place(actions, engine, gates, on_event) {
-        HeadAdmission::Admitted => {}
+    let follows = match admit_head_in_place(actions, engine, gates, on_event) {
+        HeadAdmission::Admitted { follows } => follows,
         HeadAdmission::Dropped => {
             rejoin.clear_channel(reliable, priority);
             return (DatagramPath::FragmentInPlace, unit.len(), false);
         }
         HeadAdmission::Ended => return (DatagramPath::FragmentInPlace, unit.len(), false),
-    }
+    };
     on_event.fragment(crate::driver_loop::InPlaceFragment::of_head(
         unit, payload_at, &head,
     ));
     // What the handshake settled, read off the receive state the admitted Open wrote it in: the
-    // markers rule and the SN ring; and the session's configured message bound.
+    // markers rule; and the session's configured message bound.
     let fragment = FaceFragment {
         reliable,
-        sn,
+        follows,
         more,
         priority,
         markers: actions.rx_fragment_markers().then_some(markers),
         payload: unit.get(payload_at..).unwrap_or_default(),
     };
-    let ring = crate::sn::to_wire(actions.rx_ring());
     let max_bytes = actions.params.link_rx.max_message_size;
     // A rejoined message's records count nothing: its fragments were counted as they came.
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
@@ -1983,7 +2007,7 @@ where
     #[cfg(feature = "routing-namespace")]
     let face = face.with_admission(&mut admit);
     let mut dropped_by_decode = None;
-    let rejoined = rejoin.fragment(fragment, ring, max_bytes, |chain| {
+    let rejoined = rejoin.fragment(fragment, max_bytes, |chain| {
         dropped_by_decode = crate::driver_loop::walk_rejoined(
             chain,
             (reliable, sn, priority),
@@ -2309,8 +2333,8 @@ fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
         .map_or(payload.len(), |(read, _)| read)
 }
 
-/// The admissible `Frame` at the front of a unit, read where it lies: what the gates made of its
-/// head ([`admit_head_in_place`]), how far into the unit the read went, and whether it stopped
+/// The admissible `Frame` at the front of a unit, read where it lies: whether the SN gate dropped
+/// its head ([`admit_head_in_place`]), how far into the unit the read went, and whether it stopped
 /// before a record of the `Frame` because the host had no room for it (`may_stop`, a link that
 /// keeps its datagram). `read` names where the next record starts in a `Frame` an earlier step
 /// stopped in (its head was admitted then, and its records are read on from there) and when the
@@ -2324,7 +2348,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
     on_event: &mut F,
-) -> (HeadAdmission, usize, bool) {
+) -> (bool, usize, bool) {
     use crate::driver_loop::IterationEvent;
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     let FrameRead {
@@ -2342,9 +2366,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         ..
     } = head;
     // A resumed frame's head was admitted by the step that stopped in it.
-    let admitted = if resumed {
-        HeadAdmission::Admitted
-    } else {
+    if !resumed {
         let gates = HeadGates {
             head: crate::peer_rx::RxHead {
                 priority,
@@ -2353,24 +2375,24 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
             },
             received_ms,
         };
-        admit_head_in_place(actions, engine, gates, on_event)
-    };
-    match admitted {
-        HeadAdmission::Admitted => {}
-        // A frame the SN gate refused is dropped with its records, and the batch goes on behind
-        // them: a frame of the other reliability may follow it in the same batch. Upstream drains
-        // the refused frame's reader and reads on (`commons/zenoh-codec/src/transport/frame.rs` @
-        // `impl<R: BacktrackableReader> Drop for FrameReader<'_, R> {`).
-        HeadAdmission::Dropped => {
-            let end = records_at.saturating_add(pass_over_records(
-                actions.chain_rules(),
-                unit.get(records_at..).unwrap_or_default(),
-                on_event,
-            ));
-            return (admitted, end, false);
+        match admit_head_in_place(actions, engine, gates, on_event) {
+            HeadAdmission::Admitted { .. } => {}
+            // A frame the SN gate refused is dropped with its records, and the batch goes on
+            // behind them: a frame of the other reliability may follow it in the same batch.
+            // Upstream drains the refused frame's reader and reads on
+            // (`commons/zenoh-codec/src/transport/frame.rs` @
+            // `impl<R: BacktrackableReader> Drop for FrameReader<'_, R> {`).
+            HeadAdmission::Dropped => {
+                let end = records_at.saturating_add(pass_over_records(
+                    actions.chain_rules(),
+                    unit.get(records_at..).unwrap_or_default(),
+                    on_event,
+                ));
+                return (true, end, false);
+            }
+            // A refusal that ends the link reads nothing more.
+            HeadAdmission::Ended => return (false, unit.len(), false),
         }
-        // A refusal that ends the link reads nothing more.
-        HeadAdmission::Ended => return (admitted, unit.len(), false),
     }
     let carrier = RecordCarrier {
         reliable,
@@ -2400,13 +2422,13 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         // The walk ends at a transport message of the same batch (a second Frame header, a
         // KeepAlive): the unit goes on from there. Or it stopped before a record, which the next
         // step reads from.
-        Ok((read, stopped)) => (admitted, records_at.saturating_add(read), stopped),
+        Ok((read, stopped)) => (false, records_at.saturating_add(read), stopped),
         Err(parse_err) => {
             step_session(engine, E::FramingError);
             on_event.event(IterationEvent::Poll(&DriverLoopOutcome::ParseError(
                 parse_err,
             )));
-            (admitted, unit.len(), false)
+            (false, unit.len(), false)
         }
     }
 }
@@ -2639,7 +2661,7 @@ where
         received_ms: now_ms,
     };
     match admit_head_in_place(actions, engine, gates, on_event) {
-        HeadAdmission::Admitted => {}
+        HeadAdmission::Admitted { .. } => {}
         HeadAdmission::Dropped => {
             abort_rejected_channel(reasm, actions, priority, reliable);
             return (DatagramPath::FragmentInPlace, unit.len(), false);
@@ -2884,6 +2906,7 @@ pub fn check_requested_close<R: SessionRuntime, T: TimeSource>(
 ) -> bool {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     if actions.take_requested_close() {
+        actions.note_closed_whole();
         step_session(engine, E::SessionClose);
         true
     } else {
@@ -2918,6 +2941,7 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     // before and which, as zenoh 1.10.2 deletes the transport, sends no Close frame.
     if actions.take_congestion_close() {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+        actions.note_closed_whole();
         step_session(engine, E::TxCongestionExhaust);
         return true;
     }
@@ -2926,6 +2950,7 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     #[cfg(feature = "transport-multilink")]
     if actions.take_transport_deleted() {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+        actions.note_closed_whole();
         step_session(engine, E::PeerClose);
         return true;
     }

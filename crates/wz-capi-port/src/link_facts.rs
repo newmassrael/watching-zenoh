@@ -85,6 +85,7 @@ mod tests {
             mtu: 0,
             group: None,
             cause: LinkCause::UNSTATED,
+            closed_whole: false,
         }
     }
 

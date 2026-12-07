@@ -3,8 +3,10 @@
 
 //! The system's fresh pages: a block mapped for its caller alone, every byte of it zero as the
 //! system hands it, and resident a page at a time as each is first written. An anonymous private
-//! `mmap` on a POSIX host, `VirtualAlloc` reserved and committed on Windows; given back with
-//! `munmap` and `VirtualFree`, which return its pages to the system at once.
+//! `mmap` on a POSIX host, `VirtualAlloc` reserved and committed on Windows (the whole block
+//! charged to the commit limit at once, the working set grown by the pages touched); given back
+//! with `munmap` and `VirtualFree`, which return its pages to the system at once.
+//! [`resident_bytes`] reads how much of a block is resident, on Linux, Android and Windows.
 //!
 //! What a block whose untouched bytes must read zero is reserved from: the allocator's zeroed
 //! block is written whole when the allocator hands it from memory given back to it before (glibc's
@@ -23,10 +25,24 @@ pub const ALIGN: usize = 4096;
 /// A block of `bytes` bytes of fresh pages, aligned to [`ALIGN`], every byte zero and no page
 /// resident until it is written; `None` for no bytes, or when the system has none to map.
 pub fn reserve(bytes: usize) -> Option<NonNull<u8>> {
-    if bytes == 0 {
-        return None;
-    }
+    // No bytes are refused by the system's own call on every host, so they are not asked about
+    // here again: POSIX's `mmap` fails with `EINVAL` for a length of zero (since its 2008 issue),
+    // and `VirtualAlloc` fails for a size of zero.
     sys::map_pages(bytes)
+}
+
+/// The bytes of the host's page: what a block is made resident by, one at a time.
+pub fn page_bytes() -> usize {
+    sys::page_bytes()
+}
+
+/// The bytes of the block of `bytes` at `base` that are resident now, in whole pages, as the
+/// system states it: `mincore` on Linux and Android, the working set (`QueryWorkingSetEx`) on
+/// Windows. A page of a block [`reserve`] gave is resident once it is written, so this is what
+/// the block's owner wrote of it. `None` where the system does not say, on another host, or
+/// when `base` is not the start of a page of a mapping of this process.
+pub fn resident_bytes(base: NonNull<u8>, bytes: usize) -> Option<usize> {
+    sys::resident_bytes(base, bytes)
 }
 
 /// Give back the block at `base`: its pages return to the system, and its bytes are no longer
@@ -69,57 +85,191 @@ mod tests {
         unsafe { release(base, bytes) };
     }
 
-    /// No block is mapped for no bytes. Turned red by a reservation of nothing that answers.
+    /// No block is mapped for no bytes, which the system's own call refuses. Turned red by a
+    /// system that maps a block of nothing, which `reserve` would then hand out.
     #[test]
     fn no_block_is_reserved_for_no_bytes() {
         assert_eq!(reserve(0), None);
     }
 
-    /// The host's page size.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn page_bytes() -> usize {
-        // SAFETY: `sysconf` reads a value of the system and writes nothing.
-        let bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        usize::try_from(bytes).expect("the system names its page size")
-    }
-
-    /// Whether each page of the `bytes` at `base` is resident, read with `mincore`, which a
-    /// process may ask of its own mappings with no privilege.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn resident(base: NonNull<u8>, bytes: usize) -> std::vec::Vec<bool> {
-        let mut pages = std::vec![0_u8; bytes.div_ceil(page_bytes())];
-        // SAFETY: `base` starts a page of a mapping of this process at least `bytes` long, and
-        // `pages` holds a byte for each page of it, which is what the call writes.
-        let read = unsafe { libc::mincore(base.as_ptr().cast(), bytes, pages.as_mut_ptr()) };
-        assert_eq!(read, 0, "mincore reads the mapping");
-        pages.iter().map(|page| page & 1 == 1).collect()
-    }
-
-    /// No page of a block is resident before it is written, and a page written is. The block is
-    /// smaller than a huge page, so no page is made resident beside the one written. The CONTROL
-    /// is the page written, which is then resident. Turned red by a reservation that writes its
-    /// block (the allocator's zeroed block of a reused chunk) or maps it populated.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    /// No page of a block is resident before it is written, and a page written is, read through
+    /// [`resident_bytes`] on each host that states it: the system makes a fresh page resident at
+    /// its first write, on Linux as on Windows, whose reservation commits the block and maps no
+    /// page of it. The block is smaller than a huge page, so no page is made resident beside the
+    /// one written. The CONTROL is the page written, which is then resident. Turned red by a
+    /// reservation that writes its block (the allocator's zeroed block of a reused chunk) or maps
+    /// it populated, or by a reading of residency that counts pages not written.
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
     #[test]
     fn a_page_of_a_block_is_resident_only_once_written() {
         const PAGES: usize = 64;
-        let bytes = PAGES * page_bytes();
+        let page = page_bytes();
+        let bytes = PAGES * page;
         let base = reserve(bytes).expect("the system has the pages");
-        let before = resident(base, bytes);
-        assert_eq!(before.len(), PAGES, "a byte for each page");
         assert_eq!(
-            before.iter().filter(|page| **page).count(),
-            0,
+            resident_bytes(base, bytes),
+            Some(0),
             "a page no one wrote is resident"
         );
         let written = PAGES / 2;
         // SAFETY: a byte inside the block, which is this test's alone.
-        unsafe { base.as_ptr().add(written * page_bytes()).write_volatile(1) };
-        assert!(
-            resident(base, bytes)[written],
-            "CONTROL: a written page is resident"
+        unsafe { base.as_ptr().add(written * page).write_volatile(1) };
+        assert_eq!(
+            resident_bytes(base, bytes),
+            Some(page),
+            "CONTROL: the written page alone is resident"
         );
         // SAFETY: given back once, and nothing reads it after.
         unsafe { release(base, bytes) };
+    }
+
+    /// A reading of more pages than one call of the system reads at once counts every page
+    /// written, the last among them. Turned red by a reading that stops after its first batch.
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
+    #[test]
+    fn a_reading_past_one_batch_counts_the_last_page_written() {
+        const PAGES: usize = 1000;
+        let page = page_bytes();
+        let bytes = PAGES * page;
+        let base = reserve(bytes).expect("the system has the pages");
+        // SAFETY: bytes inside the block, which is this test's alone.
+        unsafe {
+            base.as_ptr().write_volatile(1);
+            base.as_ptr().add((PAGES - 1) * page).write_volatile(1);
+        }
+        assert_eq!(resident_bytes(base, bytes), Some(2 * page));
+        // SAFETY: given back once, and nothing reads it after.
+        unsafe { release(base, bytes) };
+    }
+    /// A block several huge pages long, written at one byte in its middle, is resident by that one
+    /// page, whatever the system's transparent huge page setting: the mapping is advised to take
+    /// none (`MADV_NOHUGEPAGE`). The CONTROL is the same block written nowhere, which holds no
+    /// page. Turned red by a mapping left to the system's setting where it is `always`, whose
+    /// write makes a whole huge page resident.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_block_past_a_huge_page_written_once_holds_one_page() {
+        const BYTES: usize = 8 << 20;
+        let page = page_bytes();
+        let base = reserve(BYTES).expect("the system has the pages");
+        assert_eq!(
+            resident_bytes(base, BYTES),
+            Some(0),
+            "CONTROL: nothing written"
+        );
+        // SAFETY: a byte inside the block, which is this test's alone.
+        unsafe { base.as_ptr().add(BYTES / 2).write_volatile(1) };
+        assert_eq!(resident_bytes(base, BYTES), Some(page));
+        // SAFETY: given back once, and nothing reads it after.
+        unsafe { release(base, BYTES) };
+    }
+
+    /// The mapping a block lies in is marked to take no huge page (`nh` among its `VmFlags` in
+    /// `/proc/self/smaps`), so the reading above holds under any setting and not only under this
+    /// host's. Turned red by a mapping made without the advice.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_blocks_mapping_is_marked_to_take_no_huge_page() {
+        const BYTES: usize = 4 << 20;
+        let base = reserve(BYTES).expect("the system has the pages");
+        let start = base.as_ptr() as usize;
+        let smaps = std::fs::read_to_string("/proc/self/smaps").expect("the system lists them");
+        let mut inside = false;
+        let mut flags = None;
+        for line in smaps.lines() {
+            if let Some((from, to)) = line
+                .split_whitespace()
+                .next()
+                .and_then(|range| range.split_once('-'))
+                .and_then(|(from, to)| {
+                    Some((
+                        usize::from_str_radix(from, 16).ok()?,
+                        usize::from_str_radix(to, 16).ok()?,
+                    ))
+                })
+            {
+                inside = from <= start && start < to;
+            } else if inside {
+                if let Some(rest) = line.strip_prefix("VmFlags:") {
+                    flags = Some(rest.split_whitespace().any(|flag| flag == "nh"));
+                }
+            }
+        }
+        // SAFETY: given back once, and nothing reads it after.
+        unsafe { release(base, BYTES) };
+        assert_eq!(flags, Some(true), "the block's mapping says nh");
+    }
+
+    /// Where the system maps transparent huge pages `always`, a block several huge pages long
+    /// written at one byte is resident by that one page, as the advice keeps it (`map_pages`). The
+    /// CONTROL is the same mapping made without the advice, as `map_pages` made it before, written
+    /// at the same byte: resident by the whole huge page around it. On a host whose setting is not
+    /// `always`, or that gives the control no huge page, nothing is shown, and the test says so
+    /// in the run's log by its name rather than passing as if it had. Turned red by a reservation
+    /// left to the system's setting.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_advice_keeps_a_block_to_its_page_where_huge_pages_are_always_mapped() {
+        use std::io::Write as _;
+        const BYTES: usize = 8 << 20;
+        // Written past the harness's capture, which shows a passing test's own lines only when
+        // asked: a run that showed nothing must say so in every log.
+        let not_shown = |why: &str| {
+            let _ = writeln!(
+                std::io::stderr(),
+                "pages::tests::the_advice_keeps_a_block_to_its_page_where_huge_pages_are_always_mapped: \
+                 NOT SHOWN on this host: {why}"
+            );
+        };
+        let setting = std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled");
+        let chosen = setting.as_deref().ok().and_then(|line| {
+            line.split_whitespace()
+                .find_map(|word| word.strip_prefix('[')?.strip_suffix(']'))
+        });
+        if chosen != Some("always") {
+            not_shown(&std::format!(
+                "the transparent huge page setting is {}, not `always`",
+                chosen.unwrap_or("not stated")
+            ));
+            return;
+        }
+        let page = page_bytes();
+        // SAFETY: an anonymous mapping names no file and no address, so it overlays nothing.
+        let bare = unsafe {
+            libc::mmap(
+                core::ptr::null_mut(),
+                BYTES,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(bare, libc::MAP_FAILED, "the system has the pages");
+        let bare = NonNull::new(bare.cast::<u8>()).expect("a mapping is not at zero");
+        // SAFETY: a byte inside the control's mapping, which is this test's alone.
+        unsafe { bare.as_ptr().add(BYTES / 2).write_volatile(1) };
+        let unadvised = resident_bytes(bare, BYTES);
+        // SAFETY: the whole mapping made above, unmapped once and not read after.
+        unsafe { libc::munmap(bare.as_ptr().cast(), BYTES) };
+        match unadvised {
+            Some(bytes) if bytes > page => {}
+            Some(bytes) if bytes == page => {
+                not_shown("the system gave the unadvised control no huge page (none was free)");
+                return;
+            }
+            other => panic!("CONTROL: the written page is resident, read {other:?}"),
+        }
+        let base = reserve(BYTES).expect("the system has the pages");
+        // SAFETY: a byte inside the block, which is this test's alone.
+        unsafe { base.as_ptr().add(BYTES / 2).write_volatile(1) };
+        let advised = resident_bytes(base, BYTES);
+        // SAFETY: given back once, and nothing reads it after.
+        unsafe { release(base, BYTES) };
+        assert_eq!(
+            advised,
+            Some(page),
+            "the advised block is resident by its written page, the control by {unadvised:?}"
+        );
     }
 }

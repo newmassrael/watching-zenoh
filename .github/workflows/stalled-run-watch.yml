@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# Stalled run watch -- a CI or Platform run that will never start is cancelled, so it stops
+# Stalled run watch -- a CI, Nightly or Platform run that will never start is cancelled, so it stops
 # holding its concurrency group.
 #
-# ci.yml and platform.yml run one run per ref at a time and queue the next behind it. A run that
+# ci.yml, nightly.yml and platform.yml run one run per ref at a time and queue the next behind it. A run that
 # stands `queued` with no job ever created holds the group for as long as it stands: on
 # 2026-11-29 one stood from 05:11Z, every CI run of main after it waited `pending` for more than
 # six hours, four landings went ungraded and their reds surfaced together. What a stall is, and

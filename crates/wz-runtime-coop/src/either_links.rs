@@ -650,6 +650,19 @@ where
         on_side!(EitherListener, self, listener => listener.asked_when_ready())
     }
 
+    fn accept_may_start_work(&self) -> bool {
+        on_side!(EitherListener, self, listener => listener.accept_may_start_work())
+    }
+
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        on_side!(EitherListener, self, listener => listener.waits_for_room())
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        on_side!(EitherListener, self, listener => listener.wake_on_progress(waker));
+    }
+
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]
     fn step_due_ms(&self) -> Option<u64> {
         on_side!(EitherListener, self, listener => listener.step_due_ms())
@@ -853,6 +866,19 @@ where
             Self::Both(both) => {
                 both.system.lend_groups(groups);
                 both.program.lend_groups(groups);
+            }
+        }
+    }
+
+    #[cfg(feature = "quic")]
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        match self {
+            Self::Left(links) => links.wake_on_progress(waker),
+            Self::Right(links) => links.wake_on_progress(waker),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.wake_on_progress(waker);
+                both.program.wake_on_progress(waker);
             }
         }
     }

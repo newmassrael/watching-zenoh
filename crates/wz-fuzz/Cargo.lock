@@ -30,12 +30,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
-name = "arc-swap"
-version = "1.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69f7f8c3906b62b754cd5326047894316021dcfe5a194c8ea52bdd94934a3457"
-
-[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -160,37 +154,6 @@ name = "foldhash"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
-
-[[package]]
-name = "futures-core"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
-
-[[package]]
-name = "futures-sink"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1944426bf7d03f1d14f708785e4b33efd750b36d48a157b836b3efc15ede8e1d"
-
-[[package]]
-name = "futures-task"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd"
-
-[[package]]
-name = "futures-util"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
-dependencies = [
- "futures-core",
- "futures-sink",
- "futures-task",
- "pin-project-lite",
- "slab",
-]
 
 [[package]]
 name = "generator"
@@ -584,6 +547,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
 
 [[package]]
+name = "sce-contract-observer"
+version = "0.1.0"
+
+[[package]]
 name = "sce-decimal"
 version = "0.1.0"
 
@@ -617,6 +584,7 @@ dependencies = [
  "heapless",
  "log",
  "portable-atomic",
+ "sce-contract-observer",
  "sce-json-text",
  "sce-portable-bytes",
  "thiserror",
@@ -713,12 +681,6 @@ name = "siphasher"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
-
-[[package]]
-name = "slab"
-version = "0.4.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "smallvec"
@@ -1211,7 +1173,6 @@ dependencies = [
  "wz-conformance-build",
  "wz-node-time",
  "wz-open-plan",
- "wz-runtime-tokio",
  "wz-session-core",
 ]
 
@@ -1225,6 +1186,7 @@ dependencies = [
  "wz-host-sync",
  "wz-node-time",
  "wz-platform",
+ "wz-router-core",
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-runtime-posix",
@@ -1243,7 +1205,6 @@ dependencies = [
  "wz-codecs",
  "wz-open-plan",
  "wz-platform",
- "wz-routing-graph",
  "wz-runtime-core",
  "wz-runtime-tokio",
  "wz-session-core",
@@ -1269,7 +1230,6 @@ dependencies = [
  "wz-abi-stamp",
  "wz-app-frame",
  "wz-capi-coop",
- "wz-capi-core",
  "wz-capi-port",
  "wz-codecs",
  "wz-conformance-build",
@@ -1507,8 +1467,8 @@ dependencies = [
 name = "wz-router-core"
 version = "0.1.0"
 dependencies = [
- "log",
  "wz-codecs",
+ "wz-node-time",
  "wz-routing-graph",
  "wz-session-core",
 ]
@@ -1518,11 +1478,11 @@ name = "wz-routing-graph"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.15.5",
- "log",
  "petgraph",
  "sce-forge-runtime",
  "siphasher",
  "wz-codecs",
+ "wz-session-core",
 ]
 
 [[package]]
@@ -1532,6 +1492,7 @@ dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
+ "sce-portable-bytes",
  "wz-heap",
  "wz-host-sync",
  "wz-runtime-core",
@@ -1559,8 +1520,6 @@ name = "wz-runtime-tokio"
 version = "0.1.0"
 dependencies = [
  "allocator-api2",
- "arc-swap",
- "futures-util",
  "getrandom 0.2.17",
  "hashbrown 0.15.5",
  "libc",
@@ -1568,6 +1527,7 @@ dependencies = [
  "parking_lot",
  "portable-atomic",
  "sce-forge-runtime",
+ "sce-portable-bytes",
  "sce-rust-runtime",
  "socket2",
  "tokio",
@@ -1582,7 +1542,6 @@ dependencies = [
  "wz-routing-graph",
  "wz-runtime-core",
  "wz-session-core",
- "wz-storage",
  "zeroize",
 ]
 
@@ -1625,14 +1584,6 @@ dependencies = [
 [[package]]
 name = "wz-session-wire-fixtures"
 version = "0.1.0"
-
-[[package]]
-name = "wz-storage"
-version = "0.1.0"
-dependencies = [
- "log",
- "wz-session-core",
-]
 
 [[package]]
 name = "wz-tls-mbedtls"

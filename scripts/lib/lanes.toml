@@ -20,17 +20,23 @@
 # measured is postsubmit until it is. runci_plan.py --check refuses a dispatch lane with no tier,
 # lane_decl.py a presubmit S lane, lane_digest.py --check a presubmit lane that is opaque.
 #
+# cadence: how often hosted CI judges the lane on main. push (the default, left unwritten): every
+# push, by ci.yml. nightly: once a day, by a scheduled run (nightly.yml, mutation.yml), for a
+# postsubmit lane whose job-hours no push can afford; its red is printed on the next push run
+# (ci.yml's nightly-verdict job). lanes_gate.py holds it to the jobs that run the lane.
+#
 # sample: S only, how an S lane is judged after the merge (RFC 0001 section 5.5): runs of it at one
 # tree, a pass when at least `passes` of them pass. Every S lane writes it out (lanes_gate.py); every
 # run must pass unless a `sample_reason` in the entry says why fewer may.
 
-schema = "wz-lanes/3"
+schema = "wz-lanes/4"
 
 [[lane]]
 id = "0"
 fn = "layer_0_preflight_lints"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it runs shellcheck and actionlint, programs the machine provides and the key does not hold"
 
 [[lane]]
@@ -104,6 +110,7 @@ id = "C0mut"
 fn = "layer_c0mut_verdict_legs"
 class = "D"
 tier = "postsubmit"
+cadence = "nightly"
 # verdict_leg_mutation.py tests the members of crates/ each recipe names, in crates/.
 packages = ["crates:*"]
 
@@ -112,6 +119,7 @@ id = "Cmut"
 fn = "layer_cmut_code_mutation"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it runs the machine's cargo-mutants (the pin of bx.toml), which the key does not hold"
 # cargo-mutants mutates and tests the members of crates/ that deploy/mutation_ratchet.json scopes.
 packages = ["crates:*"]
@@ -429,6 +437,7 @@ id = "C1bn"
 fn = "layer_c1bn_passive_dissection_features"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it arms an oracle the machine provides (a WZ_*_REQUIRE), which the key does not hold"
 # feature_gate_diagnostic.py builds probe crates that depend on members of crates/ by path, offline
 # from the workspace lock.
@@ -439,6 +448,7 @@ id = "C1bnl"
 fn = "layer_c1bnl_all_nondefault_test_legs"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "its legs link the shared RocksDB engine, built with cmake, a C++ compiler and curl and linked to the codec libraries the machine provides, which the key does not hold"
 legs = "scripts/lib/nondefault_test_legs.toml"
 
@@ -536,6 +546,7 @@ id = "C1bzr"
 fn = "layer_c1bzr_reduced_docs_resolve"
 class = "D"
 tier = "postsubmit"
+cadence = "nightly"
 # reduced_docs_gate.py documents members of crates/ under the feature sets doc_feature_sets.py reads.
 packages = ["crates:*"]
 
@@ -679,6 +690,7 @@ id = "C1pl"
 fn = "layer_c1pl_pinned_library"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "its git-source leg snapshots this checkout and its vendor/sce submodule with the machine's git program, which the key does not hold"
 # The fixture is a workspace of its own, which no package of crates/ names.
 packages = ["crates:wz-capi-pico-lib"]
@@ -689,6 +701,7 @@ id = "Z8"
 fn = "layer_z8_upstream_suite"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it runs the upstream suite of the pinned zenoh checkout the machine provides, which the key does not hold"
 # z8_upstream_suite.py generates the suite's manifests and runs cargo over them from argv lists
 # its reader cannot follow: what they build of this tree is the drop-in family it patches in
@@ -728,6 +741,7 @@ id = "C1cn"
 fn = "layer_c1cn_nondefault_features"
 class = "D"
 tier = "postsubmit"
+cadence = "nightly"
 packages = ["crates:*"]
 
 [[lane]]
@@ -975,6 +989,7 @@ id = "C1ob"
 fn = "layer_c1ob_offline_build_entry"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it builds in a bwrap sandbox with the machine's C toolchain and libclang, which the key does not hold"
 # offline_build.py builds the bundles of deploy/offline-build.json, whose packages are these.
 packages = ["crates:wz-ap-demo", "crates:wz-capi-c", "crates:wz-capi-dissect", "crates:wz-capi-replay"]
@@ -1271,6 +1286,7 @@ id = "Vcov"
 fn = "layer_vcov_coverage"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it runs rustup's pinned nightly, which the machine provides and the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico-lib", "crates:zenoh-pico-sys"]
@@ -1280,6 +1296,7 @@ id = "Vtsan"
 fn = "layer_vtsan_thread_sanitizer"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it runs rustup's pinned nightly and the machine's C toolchain, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico-lib", "crates:zenoh-pico-sys"]
@@ -1289,6 +1306,7 @@ id = "Vasan"
 fn = "layer_vasan_address_sanitizer"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it runs rustup's pinned nightly and the machine's C toolchain, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico-lib", "crates:zenoh-pico-sys"]
@@ -1298,6 +1316,7 @@ id = "Vmiri"
 fn = "layer_vmiri_interpreter"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it runs rustup's pinned nightly, which the machine provides and the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico-lib", "crates:zenoh-pico-sys"]
