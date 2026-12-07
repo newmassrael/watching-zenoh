@@ -78,9 +78,8 @@ end state is the twin's advanced bodies at or under 40,151.
 
 ### 1.3 Steps
 
-"Bodies" are the twin's at `def2719abe`, whole. U4-1 to U4-3 were written on `adv-kind-1130`; their
-figures are the lane's expectations. All three are on main since (4.1), and the hashes in their rows
-are main's commits, not the lane's.
+"Bodies" are the twin's at `def2719abe`, whole. U4-1 to U4-3 were written on `adv-kind-1130` and are
+on main (4.1); their figures are the lane's expectations, and their rows' hashes are main's commits.
 
 | step | change | bodies (B) | twin (est.) | waits on | tests |
 |---|---|---|---:|---|---|
@@ -405,7 +404,7 @@ all in sessions.
 | U4-9 | -800 to -1,500 | U4-8 | done (1.4) |
 | U4-10 (U4f) | -600 to -1,200 | U4-3 | done (1.4) |
 | U4-11 | -1,800 to -3,000 | U6-1, U4-4 | done (1.4) |
-| U4-12 (U1 P2) | in U1 | U4-11, U1 P1 | open |
+| U4-12 (U1 P2) | in U1 | U4-11, U1 P1 | partly (U1 5.14) |
 | U4-13 (B8c) | 0 | U4-1 | open |
 | U4-14 | not priced | none | done |
 | U4-15 | not priced | none | done |
@@ -443,7 +442,7 @@ cooperative engine's form; what another engine still holds is named under "left"
 
 | step | state | commit | held by | left |
 |---|---|---|---|---|
-| U4-12 | open | | | waits on U1 P2 (advanced-as-kind AS5 to AS7) |
+| U4-12 | open at this reading; partly at `9d23f37f95` | | | it is U1 P2 (`u1-one-session-core.md` 5.14): the lodge half is done, the host's bound (`EngineHolder` over `SessionApi`) is D3-8's |
 | U4-13 | open | | | waits on D3-4 |
 | U4-14 | done | `05c92e54e4` | `a_sporadic_beacon_is_declared_blocking_and_a_periodic_one_dropping` | nothing |
 | U4-15 | done | `8bbd3a75f5` | `a_zenoh_pico_periodic_beacon_runs_before_the_first_sample_with_the_wrapped_number`, `the_doors_periodic_beacon_beats_before_the_first_sample` | nothing: the rule is data, `heartbeat_due` takes the contract (`AdvancedContract`) the door hands |
@@ -471,9 +470,9 @@ cooperative engine's form; what another engine still holds is named under "left"
 | U5-7 | open | | | the table-engine instances of `MulticastPeerPolicy` and `SessionFsmMulticastPolicy` are on main (`multicast_dispatch.rs`). The pinned SCE compiles the chart's class (ADR 0168 stages 1 to 3) and reads host words as inputs (ADR 0172), so nothing waits on SCE: `transport.scxml` takes `heard_ms` and `sent_ms` as inputs and one lease superstate (transport-l2 6.10), and moves up after D5 |
 
 **Read again on main at `9d23f37f95` (2026-12-07)**, by grep of the names each row deletes: the rows
-whose state 1.4 and 3.3 held, and the three open rows above. U4-12 (`EngineHolder` stands, 51 uses),
-U4-13 (`CachedSample`, `HeapSamples`, `SampleBody::to_cached` stand in `advanced_cache.rs`) and U5-7
-(both policies stand in `multicast_dispatch.rs`) are open as read at `ecad8ad83b`.
+whose state 1.4 and 3.3 held, and the three open rows above. U4-13 (`CachedSample`, `HeapSamples`,
+`SampleBody::to_cached` stand in `advanced_cache.rs`) and U5-7 (both policies stand in
+`multicast_dispatch.rs`) are open as read at `ecad8ad83b`; U4-12 is partly (`EngineHolder` stands).
 
 | step | state | commit | held by | left |
 |---|---|---|---|---|
@@ -497,9 +496,9 @@ U4-13 (`CachedSample`, `HeapSamples`, `SampleBody::to_cached` stand in `advanced
 | U6-5 | done | `522b38a8e3` | `a_cancelled_get_ends_without_a_step`, `a_get_cancelled_before_its_answer_is_handed_nothing_after_the_cancel`; the row's third test, `a_fan_cancelled_inside_its_issue_is_ended_by_the_issue`, is not on main | nothing: `CancellableFan` is gone; one `TokenLink` names its engine and the get's row (`crates/wz-capi-port/src/cancellation.rs` @ `pub const fn of_row(word: u64) -> Self`). `FanCanceller::cancel_fan` stands as the call an engine's canceller answers by that key |
 
 Totals over section 4's 44 steps: 40 done (U5-1 to U5-5 in the twin's form, each with the rest another
-engine holds named above), 1 partly (U5-6), 3 open (U4-12, U4-13, U5-7), 0 withdrawn. None of the four
-can start in this note alone: U4-12 waits on U1 P2, U4-13 on D3-4, U5-6's rest and U5-7 on D5 (U5-7
-on TR6 too).
+engine holds named above), 2 partly (U4-12, U5-6), 2 open (U4-13, U5-7), 0 withdrawn. None of the four
+can start in this note alone: U4-12's rest is D3-8's, U4-13 waits on D3-4, U5-6's rest and U5-7 on D5
+(U5-7 on TR6 too).
 
 The prerequisites, read the same way: group-face G1 done (`group-face.md` 5.4;
 `a_joined_group_is_the_face_row_at_its_place_and_holds_no_link`), G2 and G4 done (5.5); G3 partly
