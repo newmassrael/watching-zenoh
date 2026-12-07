@@ -296,6 +296,9 @@ mod room_wait;
 // The reads of several threads that lead and follow each other on that seat.
 #[cfg(wz_leaders)]
 mod leader_seat;
+// The subscribers' rows such reads hand a Push to with nothing of the session held.
+#[cfg(wz_pushes_apart)]
+mod published;
 // The faces a read team's threads own, each waited on in its owner's own readiness set.
 #[cfg(wz_owners)]
 mod owners;
@@ -2815,6 +2818,11 @@ pub struct CoopEngine<
     /// delivers for the outer delivery, and the session's own put or get tells a callback it can
     /// call at once from one the asking thread is inside of.
     deliveries: Deliveries,
+    /// The subscribers' rows of the session's tables as a Push's read finds them with nothing of
+    /// the session held (`published`): declared after the state, whose tables tell them, so they
+    /// outlive the tables.
+    #[cfg(wz_pushes_apart)]
+    published: published::PublishedRows<CoopSubscriber<Abi>>,
     /// The bytes the open reserved for the session's arena ([`Self::arena_bytes`]).
     #[cfg(not(wz_on_use))]
     arena_bytes: usize,
@@ -2974,6 +2982,10 @@ pub(crate) struct Takes {
     pub(crate) pinned_samples: core::sync::atomic::AtomicUsize,
     /// Of the samples handed one row at a time, those read where their frame lies.
     pub(crate) pinned_lent: core::sync::atomic::AtomicUsize,
+    /// The lent Pushes handed with nothing of the session held (`pinned`'s `hand_push_apart`),
+    /// each to the subscribers' plane alone with no lookup of its face.
+    #[cfg(wz_pushes_apart)]
+    pub(crate) pushes_apart: core::sync::atomic::AtomicUsize,
     /// The callbacks the subscribers' one hand-out (`pinned`) handed a sample, one for each
     /// callback, whatever the sample's source.
     pub(crate) pinned_calls: core::sync::atomic::AtomicUsize,
@@ -3563,6 +3575,32 @@ struct CoreLock<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     ways: FilterWays,
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     due: direct::SessionDue<L, C, Abi>,
+    /// Where the lock was taken from, while a test asks ([`CoopEngine::note_lock_sites`]).
+    #[cfg(all(test, feature = "std"))]
+    sites: LockSites,
+}
+
+/// The sites the session's lock was taken from, each with its count, noted while `on`: what a
+/// measurement of the takes a message costs reads, by the line of the take.
+#[cfg(all(test, feature = "std"))]
+#[derive(Default)]
+struct LockSites {
+    on: AtomicBool,
+    taken: std::sync::Mutex<std::collections::BTreeMap<(&'static str, u32), usize>>,
+}
+
+#[cfg(all(test, feature = "std"))]
+impl LockSites {
+    /// Count a take at the site that called the take, while noting is on.
+    #[track_caller]
+    fn note(&self) {
+        if self.on.load(Ordering::Relaxed) {
+            let at = core::panic::Location::caller();
+            if let Ok(mut taken) = self.taken.lock() {
+                *taken.entry((at.file(), at.line())).or_default() += 1;
+            }
+        }
+    }
 }
 
 /// A value reached through a hold of the lock beside it ([`CoreLock`]).
@@ -3618,6 +3656,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
             addr_of_mut!((*at.as_ptr()).ways).write(FilterWays::new());
             #[cfg(feature = "threads")]
             os::monitor::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).changed)));
+            #[cfg(all(test, feature = "std"))]
+            addr_of_mut!((*at.as_ptr()).sites).write(LockSites::default());
             <SessionMutex<()>>::init_lock_at(NonNull::new_unchecked(addr_of_mut!(
                 (*at.as_ptr()).lock
             )));
@@ -3635,6 +3675,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
     /// The session's lock, its hold made in line: for the paths a message takes (a program's call
     /// through [`CoopEngine::live`], a read's steps and its deliveries). Where threads take the
     /// lock its take is a call of the lock's one body; on one thread it is the flag's, in line.
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn lock(&self) -> CoreGuard<'_, L, C, Abi> {
         self.hold(|lock| lock.lock())
     }
@@ -3645,6 +3686,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
     /// Out of line where threads take the lock: inlined, each site held the hold's mark, rank and
     /// guard as well as the take. On one thread the flag's take is smaller than a call.
     #[cfg_attr(feature = "threads", inline(never))]
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn lock_called(&self) -> CoreGuard<'_, L, C, Abi> {
         self.hold(|lock| lock.lock())
     }
@@ -3653,18 +3695,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
     /// take on the thread that holds the lock already fails a debug build instead of waiting on
     /// itself.
     #[inline(always)]
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn hold<'a>(
         &'a self,
         take: impl FnOnce(&'a SessionMutex<()>) -> SessionGuard<'a, ()>,
     ) -> CoreGuard<'a, L, C, Abi> {
+        #[cfg(all(test, feature = "std"))]
+        self.sites.note();
         let held = wz_platform::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
         let rank = crate::form::rank_waited(HoldRank::Session).naming(self);
         CoreGuard::taken(take(&self.lock), self, held, rank)
     }
 
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn try_lock(&self) -> Option<CoreGuard<'_, L, C, Abi>> {
         // A word handed to a take that waits is refused as a held one: the try never passes it.
         let guard = self.lock.try_lock()?;
+        #[cfg(all(test, feature = "std"))]
+        self.sites.note();
         let held = wz_platform::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
         Some(CoreGuard::taken(
             guard,
@@ -5752,6 +5800,12 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     type GetPresence = wz_session_core::session_tables::Absent;
     // A get's legs are a column of its row: a bit for each place of the face table.
     type GetLegs = registry::GetColumn;
+    // Where several threads read the session's links, a Push of a link is handed with nothing of
+    // the session held, over the rows the tables tell (`published`).
+    #[cfg(wz_pushes_apart)]
+    type Published<Row> = published::PublishedTo<Row>;
+    #[cfg(not(wz_pushes_apart))]
+    type Published<Row> = wz_session_core::session_tables::Unpublished;
 }
 
 /// A matching listener's callback as its row of the one table of entities holds it: called where
@@ -5908,31 +5962,54 @@ fn filter_plane_of(plane: Plane) -> FilterPlane {
 /// (`AppHold`), read through [`tables`].
 pub(crate) type CoopTables<Abi> = SessionTables<CoopRows<Abi>, RowPolicy>;
 
+/// A subscriber's row of the session's tables, as they tell it to the engine's lists (`published`).
+#[cfg(wz_pushes_apart)]
+type CoopSubscriber<Abi> = wz_session_core::session_tables::Subscriber<CoopRows<Abi>, RowPolicy>;
+
 /// A get's row of the session's tables, as its retirement hands it back.
 #[cfg(feature = "query")]
 pub(crate) type CoopGet<Abi> =
     wz_session_core::session_tables::PendingGet<CoopRows<Abi>, RowPolicy>;
 
-/// `reply`, read under the session's lock, held past the borrow of the registry that read it, for
-/// as long as the read lends `_frame`: what the admission of the reply to its get and its call
-/// read, the registry written in between.
+/// What the session's lock reads off a record the read lends and hands on past that lock, for as
+/// long as the record is lent ([`past_the_lock`]): a peer's query to the queryables it reaches, a
+/// reply to the get it answers.
 ///
 /// # Safety
 ///
-/// Nothing the reply borrows is written or let go of while the result is held.
+/// `Past` is `Self` with the lifetime of its borrow of what the lock read made `'r` and every
+/// other part the same, so the two are laid out alike.
+#[cfg(any(feature = "query", feature = "queryable"))]
+unsafe trait HeldPast<'r> {
+    type Past;
+}
+
+#[cfg(feature = "queryable")]
+// SAFETY: the two differ in the query's one lifetime alone.
+unsafe impl<'r> HeldPast<'r> for wz_session_core::query::pinned::PinnedQuery<'_> {
+    type Past = wz_session_core::query::pinned::PinnedQuery<'r>;
+}
+
 #[cfg(feature = "query")]
-unsafe fn reply_past_the_read<'r, 'f>(
-    reply: wz_session_core::reply::LentReply<'_, 'f>,
-    _frame: &'r wz_session_core::driver_loop::InPlaceRecord<'_, 'f>,
-) -> wz_session_core::reply::LentReply<'r, 'f> {
-    // SAFETY: the two types differ in one lifetime alone, so they are laid out alike; what the
-    // result borrows is the caller's to keep where it lies.
-    unsafe {
-        core::mem::transmute::<
-            wz_session_core::reply::LentReply<'_, 'f>,
-            wz_session_core::reply::LentReply<'r, 'f>,
-        >(reply)
-    }
+// SAFETY: the two differ in the borrow of the registry that read the reply alone; the frame's
+// lifetime is kept.
+unsafe impl<'r, 'f: 'r> HeldPast<'r> for wz_session_core::reply::LentReply<'_, 'f> {
+    type Past = wz_session_core::reply::LentReply<'r, 'f>;
+}
+
+/// `value`, read under the session's lock, held past it for as long as `_record`, the record it
+/// was read off, is lent: what a hand-out after the lock reads, the tables written in between.
+///
+/// # Safety
+///
+/// Nothing the value borrows is written or let go of while the result is held.
+#[cfg(any(feature = "query", feature = "queryable"))]
+unsafe fn past_the_lock<'r, T: HeldPast<'r>, R: ?Sized>(value: T, _record: &'r R) -> T::Past {
+    const { assert!(core::mem::size_of::<T>() == core::mem::size_of::<T::Past>()) };
+    let value = core::mem::ManuallyDrop::new(value);
+    // SAFETY: `HeldPast`'s contract lays the two out alike, and `value` is not dropped here, so
+    // it is moved once; what the result borrows is the caller's to keep where it lies.
+    unsafe { core::mem::transmute_copy::<core::mem::ManuallyDrop<T>, T::Past>(&value) }
 }
 
 /// End the next get at or after `cursor` that `picks` names in `hand`'s tables, standing or ended,
@@ -6706,6 +6783,21 @@ fn link_peer_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
         return None;
     }
     place.face.facts(place.row)?.peer
+}
+
+/// The head of the buffer of the links' receive pool `pool` that `payload` lies in, as
+/// [`Core::payload_cell`] names it: one body for a read under the session's hold and for one that
+/// keeps the pool's handle apart from it.
+#[cfg(not(wz_on_use))]
+fn payload_cell_in(
+    pool: Option<&wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>>,
+    payload: &[u8],
+) -> Option<wz_session_core::byte_cells::PayloadCell> {
+    let pool = pool?;
+    if payload.is_empty() || pool.in_use() >= pool.capacity() {
+        return None;
+    }
+    pool.payload_cell(payload.as_ptr())
 }
 
 /// The parts of the coop engine's session state, each `()` where the build leaves it out, the
@@ -9017,6 +9109,9 @@ impl<Rec: 'static, Abi: EngineCallbacks> LinkMaking<'_, Rec, Abi> {
             generation: self.session.plane.next_generation(),
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes: false,
+            // A new link: nothing of its peer's naming is kept yet.
+            #[cfg(wz_pushes_apart)]
+            apart: pinned::PushApart::new(),
         };
         (dispatch, LinkSession { actions })
     }
@@ -9866,11 +9961,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// payload or one that lies in no buffer of the pool.
     #[cfg(not(wz_on_use))]
     fn payload_cell(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell> {
-        let pool = self.engine.rx_shares.as_ref()?;
-        if payload.is_empty() || pool.in_use() >= pool.capacity() {
-            return None;
-        }
-        pool.payload_cell(payload.as_ptr())
+        payload_cell_in(self.engine.rx_shares.as_ref(), payload)
     }
 
     /// The links of the faces that are up, each with its face's place: what a put is sent over.
@@ -13008,6 +13099,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "threads")]
             os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).reader_ended)));
             Deliveries::init_at(NonNull::new_unchecked(addr_of_mut!((*at).deliveries)));
+            #[cfg(wz_pushes_apart)]
+            published::PublishedRows::init_at(NonNull::new_unchecked(addr_of_mut!(
+                (*at).published
+            )));
             #[cfg(not(wz_on_use))]
             addr_of_mut!((*at).arena_bytes).write(arena_bytes);
             #[cfg(feature = "advanced")]
@@ -13117,6 +13212,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "threads")]
                     reader_ended: _,
                 deliveries: _,
+                #[cfg(wz_pushes_apart)]
+                    published: _,
                 #[cfg(not(wz_on_use))]
                     arena_bytes: _,
                 handle_place: _,
@@ -13133,7 +13230,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // SAFETY: every field of the engine is written: its state by the open, the rest above.
         let engine = unsafe { claim.written() };
-        EngineHold::of(engine)
+        let hold = EngineHold::of(engine);
+        #[cfg(wz_pushes_apart)]
+        hold.publish_rows();
+        hold
+    }
+
+    /// Have the session's tables tell their subscribers' rows to the engine's lists, from which a
+    /// Push's read hands it with nothing of the session held (`pinned`'s `hand_push_apart`).
+    #[cfg(wz_pushes_apart)]
+    fn publish_rows(&self) {
+        let mut held = self.core.lock();
+        tables_mut(&mut held.0.session.app).publish_rows_to(self.published.told());
     }
 
     /// How many places of the faces' rooms are made, and how many rows their table counts
@@ -13215,8 +13323,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.core.lock().0.engine.places.counts(kind)
     }
 
-    /// Run `f` while this thread holds the session's lock, as a drop made under it would.
-    #[cfg(all(test, feature = "std"))]
+    /// Note the site of each take of the session's lock from here (`on`), or no more, keeping
+    /// what was noted: what the listener's measurement of its fan-in reads (`listen_host`).
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn note_lock_sites(&self, on: bool) {
+        self.core.sites.on.store(on, Ordering::SeqCst);
+    }
+
+    /// The sites the session's lock was taken from while noted, the most taken first.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn lock_sites(&self) -> Vec<(&'static str, u32, usize)> {
+        let taken = self
+            .core
+            .sites
+            .taken
+            .lock()
+            .map(|taken| taken.clone())
+            .unwrap_or_default();
+        let mut sites: Vec<_> = taken
+            .into_iter()
+            .map(|((file, line), count)| (file, line, count))
+            .collect();
+        sites.sort_by(|a, b| b.2.cmp(&a.2));
+        sites
+    }
+
+    /// Run `f` while this thread holds the session's lock, as a drop made under it would: what
+    /// the test of a take made again on the holding thread runs, which a debug build has alone.
+    #[cfg(all(test, feature = "std", debug_assertions))]
     pub(crate) fn under_the_lock<R>(&self, f: impl FnOnce() -> R) -> R {
         let _held = self.core.lock();
         f()
@@ -13983,7 +14131,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// sample counts.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn push_dispatches(&self) -> (usize, usize, usize) {
-        self.core.lock().0.session.delivery.counts.push_dispatches()
+        let (alone, lookups, fanned) = self.core.lock().0.session.delivery.counts.push_dispatches();
+        #[cfg(wz_pushes_apart)]
+        let alone = alone + self.takes.pushes_apart.load(Ordering::Relaxed);
+        (alone, lookups, fanned)
     }
 
     /// The lent Responses and ResponseFinals the session's links handed to the pending gets alone
@@ -14088,6 +14239,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: every entry point of the engine takes the session through it, each a copy
     // inlined.
     #[inline(never)]
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn live(&self) -> Option<LiveCore<'_, L, C, Abi>> {
         if self.closed.load(Ordering::Acquire) {
             return None;
@@ -14118,6 +14270,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`), so an undeclaration still reaches
     /// the session (`vendor/zenoh-pico/src/net/session.c` @
     /// `if (!_Z_RC_IS_NULL(&sess_rc) && _z_session_is_closed(_Z_RC_IN_VAL(&sess_rc))) {`).
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn unreleased(&self) -> Option<CoreGuard<'_, L, C, Abi>> {
         let guard = self.core.lock();
         #[cfg(test)]

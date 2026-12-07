@@ -404,6 +404,10 @@ pub(crate) struct FaceRecords<A, Abi: EngineCallbacks> {
     /// test counts the runs a frame's own record ends by (`DirectSink::end_push_run`).
     #[cfg(all(test, feature = "std", feature = "queryable"))]
     pub(super) after_pushes: bool,
+    /// What the read keeps of the face for the link's Pushes it hands with nothing of the session
+    /// held (`pinned`'s `hand_push_apart`).
+    #[cfg(wz_pushes_apart)]
+    pub(super) apart: super::pinned::PushApart,
 }
 
 /// The records of a link, answered by its session's actions.
@@ -444,6 +448,8 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             generation,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes,
+            #[cfg(wz_pushes_apart)]
+            apart,
         } = self;
         // A build that answers no record lends no answer, and reads the face's actions for none.
         #[cfg(not(wz_record_answers))]
@@ -458,6 +464,8 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             generation: *generation,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes,
+            #[cfg(wz_pushes_apart)]
+            apart,
             lent: core::marker::PhantomData,
         }
     }
@@ -479,6 +487,10 @@ pub(super) struct RecordsLent<'a, X, Abi: EngineCallbacks> {
     /// Whether a run of Pushes was dispatched that no later record of the frame ended yet.
     #[cfg(all(test, feature = "std", feature = "queryable"))]
     after_pushes: &'a mut bool,
+    /// What the read keeps of the face for the link's Pushes it hands with nothing of the session
+    /// held.
+    #[cfg(wz_pushes_apart)]
+    apart: &'a mut super::pinned::PushApart,
     /// The step's lend of the face's records and the read's answer type, which a build that
     /// answers no record and lends no query plane holds nothing else of.
     lent: core::marker::PhantomData<RecordsLend<'a, X, Abi>>,
@@ -798,6 +810,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if passed_over(&event) {
             return;
         }
+        // An event of the link may change what its Pushes are read by.
+        #[cfg(wz_pushes_apart)]
+        self.records.apart.forget();
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         self.end_push_run(true);
         let Some(mut held) = self.engine.live() else {
@@ -819,6 +834,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[inline(always)]
     fn hand_record(&mut self, record: InPlaceRecord<'_, '_>) {
         let kind = record.kind();
+        // Only the link's own records write its peer's naming, and a Push writes none of it.
+        #[cfg(wz_pushes_apart)]
+        if kind != RecordKind::Push {
+            self.records.apart.forget();
+        }
         // A Push is one of the run; any other record ends it.
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         if kind != RecordKind::Push {
@@ -842,6 +862,20 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.engine.end_gets(owed.gets_ended);
         if owed.watches {
             self.engine.tell_decl_watches();
+        }
+    }
+
+    /// Whether this step's Pushes may be handed with nothing of the session held: a link's, and
+    /// not a group's, whose members' naming its records write under the step's hold.
+    #[cfg(wz_pushes_apart)]
+    fn reads_apart(&self) -> bool {
+        #[cfg(feature = "group")]
+        {
+            self.group.is_none()
+        }
+        #[cfg(not(feature = "group"))]
+        {
+            true
         }
     }
 
@@ -880,6 +914,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             RecordKind::Push => *self.records.after_pushes = true,
             _ => {}
         }
+        // A link's Push is handed with nothing of the session held where what its earlier Pushes
+        // kept reads it, so the reads of several links do not meet on the session's lock for it.
+        #[cfg(wz_pushes_apart)]
+        if kind == RecordKind::Push
+            && self.reads_apart()
+            && self.engine.hand_push_apart(self.records.apart, record)
+        {
+            return AfterRecord::NOTHING;
+        }
         // A closed session hands the record nothing. Only the arms that write through the hold take
         // it mutably, and a build may leave out all of them.
         let Some(held) = self.engine.live() else {
@@ -889,7 +932,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         match kind {
             // Handed to its subscribers one row at a time (`pinned`).
             RecordKind::Push => {
-                self.engine.hand_lent_push_held(held, face, record);
+                #[cfg(wz_pushes_apart)]
+                let apart = self.reads_apart().then_some(&mut *self.records.apart);
+                self.engine.hand_lent_push_held(
+                    held,
+                    face,
+                    record,
+                    #[cfg(wz_pushes_apart)]
+                    apart,
+                );
                 AfterRecord::NOTHING
             }
             #[cfg(feature = "queryable")]
@@ -1003,8 +1054,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if self.engine.closed.load(Ordering::Acquire) {
             return;
         }
-        self.engine
-            .hand_lent_push_held(super::LiveCore::of(held), self.records.face, record);
+        self.engine.hand_lent_push_held(
+            super::LiveCore::of(held),
+            self.records.face,
+            record,
+            #[cfg(wz_pushes_apart)]
+            None,
+        );
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         {
             *self.records.after_pushes = true;
@@ -1044,7 +1100,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // frame, and the face's peer and its buffer are neither written nor let go of while it
             // runs (`queries`).
             Ok(Some(query)) => {
-                let mut query = unsafe { super::queries::past_the_lock(query, record) };
+                let mut query = unsafe { super::past_the_lock(query, record) };
                 self.engine.hand_query(held, &self.records, &mut query);
             }
             Ok(None) => self.records.end_arrivals(),
@@ -1072,7 +1128,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // the pump the read holds through it, `room` stays in this frame, and the face's peer
             // is neither written nor let go of while it runs (`replies`).
             Ok(Some(reply)) => {
-                let reply = unsafe { super::reply_past_the_read(reply, record) };
+                let reply = unsafe { super::past_the_lock(reply, record) };
                 self.engine.hand_reply(held, face, &reply.record());
             }
             Ok(None) => {}
