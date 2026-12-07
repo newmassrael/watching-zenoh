@@ -1878,9 +1878,13 @@ fn two_faces_are_processed_in_parallel() {
         while most.load(Ordering::SeqCst) < 2 {
             assert!(
                 Instant::now() < begun,
-                "the second callback had not begun 5 s after its put:\n listener: {}\n first \
-                 peer: {}\n second peer: {}",
+                "the second callback had not begun 5 s after its put:\n listener: {} (faces \
+                 stepped now {}, readers in a pass now {}, seat refusals {})\n first peer: {}\n \
+                 second peer: {}",
                 read_state(&listener),
+                listener.takes.steps_inside.load(Ordering::SeqCst),
+                listener.takes.readers_inside.load(Ordering::SeqCst),
+                listener.takes.seat_refusals.load(Ordering::SeqCst),
                 read_state(&peers[0]),
                 read_state(&peers[1])
             );
