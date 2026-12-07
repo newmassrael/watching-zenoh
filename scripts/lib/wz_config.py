@@ -253,6 +253,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+from collections.abc import Callable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
@@ -7216,13 +7217,25 @@ def resolved_policy_env(decl: dict, kconf, abi: str, features: list[str]) -> lis
     unstated allowance keeps the default alone (`policy_defaults_only`); the default's own
     allowance has no prompt and is never assigned. A
     domain without the policy's value is refused, as the build would refuse it on either target."""
+    return policy_env(
+        decl, kconf,
+        lambda pol: kconf.syms[policy_carrier_symbol(decl, pol)].tri_value == 2,
+        lambda pol, allows: unstated_policy_value(pol, abi, features, allows))
+
+
+def policy_env(decl: dict, kconf, carries: Callable[[dict], bool],
+               unstated: Callable[[dict, dict[str, str]], str]) -> list[str]:
+    """The policy environment of one build of a configuration (`resolved_policy_env`,
+    `linked_policy_env`): for each policy the build carries (`carries`, asked only of a policy
+    a capability carries), its value by `policy_env_value` over the value the build runs it at
+    unstated (`unstated`, given the policy and the allowances stated of it), and its allowances.
+    A policy the build does not carry is not stated: the build has only upstream's value of it, and
+    a statement of any other would be refused there, so the value and the allowances of a policy
+    reach a build by one rule, over what that build carries."""
     out: list[str] = []
     for pol in decl["policies"]:
         value = resolved_policy(kconf, pol)
-        carried = "capability" not in pol or kconf.syms[policy_carrier_symbol(decl, pol)].tri_value == 2
-        if not carried:
-            # The capability's absent feature already leaves the domain upstream's value alone,
-            # and the symbol's `depends on` holds the value there.
+        if "capability" in pol and not carries(pol):
             continue
         allows: dict[str, str] = {}
         domain = resolved_policy_domain(kconf, pol)
@@ -7233,10 +7246,9 @@ def resolved_policy_env(decl: dict, kconf, abi: str, features: list[str]) -> lis
             elif v != value and kconf.syms[symbol].user_value == 2:
                 allows[symbol] = "on"
         try:
-            unstated = unstated_policy_value(pol, abi, features, allows)
+            stated = policy_env_value(pol, value, unstated(pol, allows))
         except ValueError as exc:
             raise PresetError(str(exc)) from exc
-        stated = policy_env_value(pol, value, unstated)
         env = {} if stated is None else {pol["kconfig"]: stated}
         env.update(allows)
         try:
@@ -7245,6 +7257,59 @@ def resolved_policy_env(decl: dict, kconf, abi: str, features: list[str]) -> lis
         except ValueError as exc:
             raise PresetError(str(exc)) from exc
         out += [f"{name}={text}" for name, text in env.items()]
+    return out
+
+
+def linked_session_core(crate: str, features: list[str]) -> set[str]:
+    """The capabilities whose code the session core carries in a build of `crate` with `features`
+    and no defaults, which links the session core for itself (the split form's additional library):
+    each whose `carries-<id>` that build can turn on (`reached_features`, which over-reads, so a
+    capability it names may be stated there and is refused by the build if it is not, never left
+    unstated where its code runs). A build that reaches an original's feature
+    (`original_feature`) opens at that original's values, which no rule of a linked build states,
+    and is refused."""
+    # The crate itself is entered with no feature, so its fixed dependencies count with none named.
+    reached = {feature for of, feature in reached_features(crate, ["", *features]) if of == SESSION_CORE}
+    originals = sorted(f for f in reached if f.startswith(ORIGINAL_FEATURE_PREFIX))
+    if originals:
+        raise ValueError(f"{crate} turns on {', '.join(originals)} of {SESSION_CORE}: a crate that "
+                         "links the session core beside a library stands in for no original")
+    return {f.removeprefix(CARRIER_FEATURE_PREFIX) for f in reached if f.startswith(CARRIER_FEATURE_PREFIX)}
+
+
+def linked_policy_env(decl: dict, kconf, carries: set[str]) -> list[str]:
+    """The policy environment of a crate built beside a configuration's library that links the
+    session core for itself, carrying the capabilities `carries` (`linked_session_core`): each
+    policy at the configuration's value, by the rule of the library's own build (`policy_env`),
+    over what that crate carries and the value it runs unstated, the build default, as it stands in
+    for no original. So the two builds run every policy both carry at one value, and the crate is
+    told nothing of a policy whose code it has not."""
+    return policy_env(decl, kconf, lambda pol: pol["capability"] in carries,
+                      lambda pol, _allows: pol["default"])
+
+
+def linked_route_findings(decl: dict, kconf, carries: set[str], env: dict[str, str]) -> list[str]:
+    """Where the environment `env` of a crate that links the session core for itself, carrying
+    `carries`, would not build or would run a policy it carries at another value than the
+    configuration's (`linked_policy_env` writes the one that does neither): a value or an
+    allowance of a policy it does not carry other than upstream's, which its build refuses, a
+    domain without the value its build runs, and a value other than the configuration's."""
+    out: list[str] = []
+    for pol in decl["policies"]:
+        names = {pol["kconfig"]} | {policy_allows_symbol(pol, v) for v in policy_values(pol)}
+        own = {k: v for k, v in env.items() if k in names}
+        carried = "capability" not in pol or pol["capability"] in carries
+        built = own.get(pol["kconfig"], pol["default"])
+        try:
+            policy_domain(pol, own, carried=carried)
+        except ValueError as exc:
+            out.append(str(exc))
+            continue
+        if not carried and built != policy_values(pol)[0]:
+            out.append(f"policy {pol['id']} is {built} in a build without capability {pol['capability']}")
+        elif carried and built != resolved_policy(kconf, pol):
+            out.append(f"policy {pol['id']} is {resolved_policy(kconf, pol)} in the configuration and "
+                       f"{built} in the build of a crate that links the session core for itself")
     return out
 
 
@@ -11493,6 +11558,32 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                        "zenoh-pico's own build"]
                    and holds_pico_own_policies("unrefusing", release_feats)
                    and not holds_pico_own_policies("host-peer", ["peer"]))
+            core_policies = {name: text for name, text in env_of_lines(resolved_build(
+                decl, "pico", release_kconf)[1]).items() if name.startswith("WZ_POLICY_")}
+            unlinked = env_of_lines(linked_policy_env(decl, release_kconf, set()))
+            linked = env_of_lines(linked_policy_env(decl, release_kconf, {"tls-empty-roots-refused"}))
+            expect("a crate that links the session core for itself is told each policy it carries at the "
+                   "configuration's value and nothing of one whose code it has not",
+                   "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED" not in unlinked
+                   and linked.get("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED") == "on"
+                   and unlinked.get("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION") == "on"
+                   and linked_route_findings(decl, release_kconf, set(), unlinked) == []
+                   and linked_route_findings(decl, release_kconf, {"tls-empty-roots-refused"}, linked) == [])
+            expect("the library's own environment, given to a crate without the TLS code, is found as "
+                   "its build refuses it, and one that leaves out a value the crate carries is found",
+                   any("tls-empty-roots-refused" in f and "outside the domain" in f
+                       for f in linked_route_findings(decl, release_kconf, set(), core_policies))
+                   and linked_route_findings(decl, release_kconf, {"tls-empty-roots-refused"}, unlinked)
+                   == ["policy tls-empty-roots-refused is on in the configuration and off in the build "
+                       "of a crate that links the session core for itself"])
+            try:
+                linked_session_core("wz-capi-pico", [])
+                stands_in = False
+            except ValueError as exc:
+                stands_in = "original-zenoh-pico" in str(exc)
+            expect("a linked crate carries what its features reach of the session core, and one that "
+                   "stands in for an original is refused",
+                   linked_session_core("wz-capi-pico-ext", []) == set() and stands_in)
             shipped_args, shipped_env = build_of(decl, "pico", [])
             expect("a build of the pico ABI that names no preset is its defconfig's: the "
                    "arguments --resolve-features gives it and every pico preset limit",
