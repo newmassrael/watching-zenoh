@@ -77,8 +77,10 @@ humantime = "2"
 # the two transports (`transport_tcp` and `transport_udp`, for the multicast group of a refused
 # configuration) that the `session` module's tests open sessions over. The
 # `shared-memory` arm is in `../differential-shm`, because it changes the types of the protocol.
+# wz's crate is given the same two transports, and the engine its sessions run on is this
+# package's feature (`[features]` below), so one build compares upstream with either engine.
 up_zenoh = { package = "zenoh", version = "=1.10.2", default-features = false, features = ["unstable", "internal", "plugins", "transport_tcp", "transport_udp"] }
-wz_zenoh = { package = "zenoh", path = "../../crates/wz-zenoh", features = ["unstable", "internal", "plugins"] }
+wz_zenoh = { package = "zenoh", path = "../../crates/wz-zenoh", default-features = false, features = ["unstable", "internal", "plugins", "transport_tcp", "transport_udp"] }
 bytes = "1.11.0"
 # The channels of the `handlers` module are `flume`'s, whose pair one of the handlers takes as it is,
 # and their futures and streams are `futures`'s: one package for both crates, so the tests name them.
@@ -125,6 +127,15 @@ token-cell = { version = "2", default-features = false }
 # Push and a Response whose extension's length disagrees with its fields with
 # (`zenoh_ext_body_extent.rs`). The `wz` crate above is built on it, so it adds nothing to the graph.
 wz_session_core = { package = "wz-session-core", path = "../../crates/wz-session-core", features = ["pubsub-ts-stack", "codec-frame", "codec-keep-alive", "codec-push", "codec-response"] }
+
+# The engine wz's `zenoh` runs its sessions on: the tokio engine, its crate's default, unless the
+# build names the cooperative one with `--no-default-features --features engine-coop` (a build
+# that selects both runs the tokio engine, `crates/wz-zenoh/build.rs`). Only the tests that open
+# a session read the choice; the rest compare what no engine touches.
+[features]
+default = ["engine-tokio"]
+engine-tokio = ["wz_zenoh/engine-tokio"]
+engine-coop = ["wz_zenoh/engine-coop"]
 
 # The exhaustive comparisons run every string of a small alphabet to a length, which is millions of
 # calls of two dynamic programs; optimised, they take seconds.
