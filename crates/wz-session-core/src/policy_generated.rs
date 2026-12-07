@@ -5068,6 +5068,16 @@ impl PolicyValue for QuerierMatchingIncludes {
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -5103,6 +5113,17 @@ impl QuerierMatchingIncludes {
         } else {
             Self::DEFAULT
         }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 
