@@ -161,6 +161,37 @@ pub(crate) unsafe fn push(chunk: NonNull<u8>, at: u32, free: &mut u32) {
     *free = at;
 }
 
+/// How many chunks of a class laid as in [`pop`] are free, and whether chunk `find` is one of
+/// them: a walk of its free list, of at most `count` steps however its links lie.
+///
+/// # Safety
+/// As [`pop`].
+#[inline(never)]
+pub(crate) unsafe fn walk(
+    first: NonNull<u8>,
+    size: u32,
+    count: u32,
+    free: u32,
+    find: u32,
+) -> (u32, bool) {
+    let (mut at, mut free_count, mut found) = (free, 0u32, false);
+    while at < count && free_count < count {
+        found |= at == find;
+        free_count = free_count.wrapping_add(1);
+        // SAFETY: `at` is below the count, so the chunk is the class's, and it is free, so its
+        // first bytes are its link (the caller's).
+        let past = unsafe {
+            first
+                .as_ptr()
+                .add((at as usize).wrapping_mul(size as usize))
+                .cast::<u32>()
+                .read_unaligned()
+        };
+        at = at.wrapping_add(1).wrapping_add(past);
+    }
+    (free_count, found)
+}
+
 /// A table of chunks of `N` classes over a span of memory. A value of two words and four words
 /// per class: the span is the memory's owner's, which lends it for as long as the table and every
 /// chunk taken from it live.

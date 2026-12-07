@@ -40,8 +40,8 @@
 //!   a batch or something it was asked to keep; and a transmit ring for each link, [`LINK_TX_SLOTS`]
 //!   buffers of that length its frames are encoded into and written from in the order they were
 //!   lent, which the link claims as it opens and no other link takes, so a peer that reads slowly
-//!   fills its own ring and none of another link's; each table with the flags that say which
-//!   buffers are lent (`TransportRows::links_from`). The batch is
+//!   fills its own ring and none of another link's; each table with the record of which buffers
+//!   are free (`TransportRows::links_from`). The batch is
 //!   the config's, held to the session's `PICO_UNICAST_BATCH_BYTES` under the build's; these are
 //!   the rows lent when the session opens, first. Where the tables take their memory on use none
 //!   of them is laid out: each link holds a receive buffer and [`LINK_TX_SLOTS`] slots of the
@@ -72,7 +72,7 @@
 //!   fragment arrives and given back when the chain ends, times out or the read lets its message
 //!   go, and when its face's link is lost; each as long as the
 //!   largest message the session rejoins (`PICO_FRAG_MAX_BYTES`, under the build's, which a
-//!   chain past it is ended at, as pico ends one), with the flags that say which are lent
+//!   chain past it is ended at, as pico ends one), with the record of which are free
 //!   (`TransportRows::lent_from`), lent with the links' tables. Where the tables take their
 //!   memory on use none is laid out: each chain takes a buffer of its own of that length at its
 //!   first fragment, counted against a table of the same count, which a kept message holds its
@@ -81,7 +81,7 @@
 //!   none free for (`OwnStaging` of `wz_session_core::chain_staging`);
 //! - with `listen` or `group`, the places of the droppable publishes the session keeps for the
 //!   faces they were not dropped on while a send holds it (`HANDED_LEG_BYTES`, under the build's),
-//!   each a link's batch long, with their flags and a row beside each for the rest of the
+//!   each a link's batch long, with their record and a row beside each for the rest of the
 //!   publish (`wz_session_core::handed`), lent with the links' tables. Where the tables take their
 //!   memory on use none of them is laid out: the rows are the table's own, counted to the same
 //!   and taken at its first publish, and each place a link's batch of its own, taken as it is
@@ -164,6 +164,11 @@ use wz_session_core::bounded::{Arena, LendRefused, ARENA_ALIGN};
 #[cfg(any(wz_on_use, feature = "grow-with-peers"))]
 use wz_session_core::byte_cells::HeapByteCells;
 use wz_session_core::byte_cells::LentByteCells;
+use wz_session_core::chunks::LINK_BYTES;
+
+// A table's record takes whole spans of the arena, so its two rows take the one span the arena
+// lends the table.
+const _: () = assert!(LentByteCells::RECORD_BYTES % ARENA_ALIGN == 0);
 #[cfg(not(wz_on_use))]
 use wz_session_core::byte_cells::{CountedByteCells, CELL_HEAD};
 use wz_session_core::caps;
@@ -247,29 +252,28 @@ impl ArenaRow {
     }
 }
 
-/// What a row of an arena holds, a table's flags and its entries two parts: a byte for each row a
+/// What a row of an arena holds, a table's record and its entries two parts: a byte for each row a
 /// plan lays out, so laying a plan out passes no text, and only what reports a row reads the names
 /// [`Self::part`] and [`Self::basis`] give, from the one table of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArenaPart {
     EndpointTexts,
-    LinkReceiveFlags,
     LinkReceiveBuffers,
     LinkReceiveHeads,
-    LinkTransmitFlags,
+    LinkTransmitRecord,
     LinkTransmitSlots,
-    LinkGroupReceiveFlags,
+    LinkGroupReceiveRecord,
     LinkGroupReceiveBuffers,
-    LinkPortDatagramFlags,
+    LinkPortDatagramRecord,
     LinkPortDatagramSlots,
     UdpPortPeers,
     UdpPortQueue,
     DirectFaces,
     GroupRows,
     LinkRooms,
-    ReassemblyFlags,
+    ReassemblyRecord,
     ReassemblyBuffers,
-    HandedLegFlags,
+    HandedLegRecord,
     HandedLegPlaces,
     HandedLegs,
     PeerTables,
@@ -279,20 +283,20 @@ pub enum ArenaPart {
     PeerDeclarationPools,
     PeerInterestPool,
     PeerRowDirectory,
-    CacheRingFlag,
+    CacheRingRecord,
     CacheRing,
     GossipNodes,
     GossipFaces,
     GossipOwed,
-    LinkCellFlags,
+    LinkCellRecord,
     LinkCells,
-    SessionHandleFlag,
+    SessionHandleRecord,
     SessionHandle,
-    AdvancedPublisherPlaceFlags,
+    AdvancedPublisherPlaceRecord,
     AdvancedPublisherPlaces,
-    AdvancedSubscriberPlaceFlags,
+    AdvancedSubscriberPlaceRecord,
     AdvancedSubscriberPlaces,
-    AbiValueFlag,
+    AbiValueRecord,
     AbiValue,
     RuntimeState,
     LinkAdmissionState,
@@ -313,27 +317,26 @@ impl ArenaPart {
     const fn names(self) -> (&'static str, &'static str) {
         match self {
             Self::EndpointTexts => ("endpoint texts", "MAX_STATIC_CONNECT + MAX_ADMIN_LOCATORS"),
-            Self::LinkReceiveFlags => ("link receive flags", RX_BASIS),
             Self::LinkReceiveBuffers => ("link receive buffers", RX_BASIS),
             Self::LinkReceiveHeads => ("link receive heads", RX_BASIS),
-            Self::LinkTransmitFlags => ("link transmit flags", TX_BASIS),
+            Self::LinkTransmitRecord => ("link transmit record", TX_BASIS),
             Self::LinkTransmitSlots => ("link transmit slots", TX_BASIS),
-            Self::LinkGroupReceiveFlags => {
-                ("link group receive flags", "PICO_MULTICAST_BATCH_BYTES")
+            Self::LinkGroupReceiveRecord => {
+                ("link group receive record", "PICO_MULTICAST_BATCH_BYTES")
             }
             Self::LinkGroupReceiveBuffers => {
                 ("link group receive buffers", "PICO_MULTICAST_BATCH_BYTES")
             }
-            Self::LinkPortDatagramFlags => ("link port datagram flags", "UDP_PORT_SLOTS"),
+            Self::LinkPortDatagramRecord => ("link port datagram record", "UDP_PORT_SLOTS"),
             Self::LinkPortDatagramSlots => ("link port datagram slots", "UDP_PORT_SLOTS"),
             Self::UdpPortPeers => ("udp port peers", LINK_BASIS),
             Self::UdpPortQueue => ("udp port queue", "UDP_PORT_SLOTS"),
             Self::DirectFaces => ("direct faces", "MAX_FACES"),
             Self::GroupRows => ("group rows", "MAX_TASKS"),
             Self::LinkRooms => ("link rooms", ""),
-            Self::ReassemblyFlags => ("reassembly flags", "REASSEMBLY_CHAINS"),
+            Self::ReassemblyRecord => ("reassembly record", "REASSEMBLY_CHAINS"),
             Self::ReassemblyBuffers => ("reassembly buffers", "REASSEMBLY_CHAINS"),
-            Self::HandedLegFlags => ("handed leg flags", "HANDED_LEG_BYTES"),
+            Self::HandedLegRecord => ("handed leg record", "HANDED_LEG_BYTES"),
             Self::HandedLegPlaces => ("handed leg places", "HANDED_LEG_BYTES"),
             Self::HandedLegs => ("handed legs", "HANDED_LEG_BYTES"),
             Self::PeerTables => ("peer tables", ""),
@@ -343,29 +346,29 @@ impl ArenaPart {
             Self::PeerDeclarationPools => ("peer declaration pools", DECL_LIMITS.session.name()),
             Self::PeerInterestPool => ("peer interest pool", INTEREST_LIMITS.session.name()),
             Self::PeerRowDirectory => ("peer row directory", ""),
-            Self::CacheRingFlag => ("cache ring flag", "ADVANCED_CACHE_BYTES"),
+            Self::CacheRingRecord => ("cache ring record", "ADVANCED_CACHE_BYTES"),
             Self::CacheRing => ("cache ring", "ADVANCED_CACHE_BYTES"),
             Self::GossipNodes => ("gossip nodes", "MAX_GOSSIP_NODES + 1"),
             Self::GossipFaces => ("gossip faces", "MAX_FACES + 1"),
             Self::GossipOwed => ("gossip owed", "MAX_GOSSIP_NODES + 1, MAX_GOSSIP_LOCATORS"),
-            Self::LinkCellFlags => ("link cell flags", LINK_BASIS),
+            Self::LinkCellRecord => ("link cell record", LINK_BASIS),
             Self::LinkCells => ("link cells", LINK_BASIS),
-            Self::SessionHandleFlag => ("session handle flag", ""),
+            Self::SessionHandleRecord => ("session handle record", ""),
             Self::SessionHandle => ("session handle", ""),
-            Self::AdvancedPublisherPlaceFlags => {
-                ("advanced publisher place flags", "MAX_ADVANCED_PUBLISHERS")
+            Self::AdvancedPublisherPlaceRecord => {
+                ("advanced publisher place record", "MAX_ADVANCED_PUBLISHERS")
             }
             Self::AdvancedPublisherPlaces => {
                 ("advanced publisher places", "MAX_ADVANCED_PUBLISHERS")
             }
-            Self::AdvancedSubscriberPlaceFlags => (
-                "advanced subscriber place flags",
+            Self::AdvancedSubscriberPlaceRecord => (
+                "advanced subscriber place record",
                 "MAX_ADVANCED_SUBSCRIBERS",
             ),
             Self::AdvancedSubscriberPlaces => {
                 ("advanced subscriber places", "MAX_ADVANCED_SUBSCRIBERS")
             }
-            Self::AbiValueFlag => ("ABI value flag", ""),
+            Self::AbiValueRecord => ("ABI value record", ""),
             Self::AbiValue => ("ABI value", ""),
             Self::RuntimeState => ("runtime state", "MAX_TASKS + MAX_TIMERS"),
             Self::LinkAdmissionState => ("link admission", ""),
@@ -380,11 +383,11 @@ impl ArenaPart {
 /// The texts of the endpoints the session dials and listens on: one row of both tables, none where
 /// the tables take their memory on use, whose texts take their own rows as they are written.
 const ENDPOINT_ROWS: usize = !cfg!(wz_on_use) as usize;
-/// The links' receive flags, buffers and the heads that count each buffer's holders, and the
-/// flags of their transmit rings and the rings: none where the tables take their memory on use,
-/// whose links take their own as they open.
-const LINK_ROWS: usize = 5 * !cfg!(wz_on_use) as usize;
-/// The reassembly buffers' flags and the buffers: none where the tables take their memory on use
+/// The links' receive buffers and the heads that count each buffer's holders, and the record of
+/// their transmit rings and the rings: none where the tables take their memory on use, whose
+/// links take their own as they open.
+const LINK_ROWS: usize = 4 * !cfg!(wz_on_use) as usize;
+/// The reassembly buffers' record and the buffers: none where the tables take their memory on use
 /// or chains grow (`grow-with-peers`), whose chains each take a buffer of their own at their first
 /// fragment.
 const REASSEMBLY_ROWS: usize = 2 * !(cfg!(wz_on_use) || cfg!(feature = "grow-with-peers")) as usize;
@@ -393,18 +396,18 @@ const REASSEMBLY_ROWS: usize = 2 * !(cfg!(wz_on_use) || cfg!(feature = "grow-wit
 /// build of the dial role's face alone has none, its one row lying inline in the engine's place. A session whose tables take their
 /// memory on use makes each such face at its place's first face, in an allocation of its own.
 const DIRECT_FACE_ROWS: usize = (TAKES_FACES && !cfg!(wz_on_use)) as usize;
-/// The receive buffers of the groups the session may join and their flags (`group`): none where
+/// The receive buffers of the groups the session may join and their record (`group`): none where
 /// the tables take their memory on use, whose groups take their own as they are joined.
 const GROUP_RX_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as usize;
 /// The rows of the groups the session may join (`group`), laid out at the open
 /// ([`ArenaPlan::lay_group_rows`]): none where the tables take their memory on use, whose table
 /// of groups the open takes of the allocator.
 const GROUP_ROW_ROWS: usize = cfg!(all(feature = "group", not(wz_on_use))) as usize;
-/// The slots of the datagrams the udp ports of a session that listens hold and their flags, and the
+/// The slots of the datagrams the udp ports of a session that listens hold and their record, and the
 /// rows of the peers the ports took and of the datagrams sorted for them (`udp-listen`): none
 /// where the tables take their memory on use, whose ports take theirs of the heap.
 const PORT_RX_ROWS: usize = 4 * cfg!(all(feature = "udp-listen", not(wz_on_use))) as usize;
-/// The places of the publishes the session keeps for its other faces, their flags and the rows
+/// The places of the publishes the session keeps for its other faces, their record and the rows
 /// beside them (`listen` or `group`, in the one-lock form, `wz_one_lock`): a build of the dial
 /// face alone owes no other face, nor does one that sends each face under its own lock. None where
 /// the tables take their memory on use, whose table takes its own as publishes are kept.
@@ -429,12 +432,12 @@ const FACE_TABLE_ROWS: usize = cfg!(wz_face_spans) as usize;
 /// (`group`), lent apart from the table where faces come and go (`wz_face_spans`); a session
 /// whose tables take their memory on use takes them at its first member.
 const FACE_PEER_ROWS: usize = cfg!(all(feature = "group", wz_face_spans)) as usize;
-/// The links' drivers' cells, a table of flags and cells ([`ArenaPlan::holding_cells`]).
+/// The links' drivers' cells, a table's record and its cells ([`ArenaPlan::holding_cells`]).
 const CELL_ROWS: usize = 2;
-/// The ABI's handle's flag and place ([`ArenaPlan::holding`]): none where the tables take their
+/// The ABI's handle's record and place ([`ArenaPlan::holding`]): none where the tables take their
 /// memory on use, whose handle's place is an allocation of its own (`OwnHandle`).
 const HANDLE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
-/// The flags and the places the ABI keeps its objects of the session's entities in, of each kind
+/// The record and the places the ABI keeps its objects of the session's entities in, of each kind
 /// the build keeps rows of ([`build_keeps`]) and that keeps a place of its own
 /// ([`ArenaPlan::holding`], [`EntityKind::keeps_place`]), as many as the ABI asks places of, at
 /// most these. Read off the two rules the plan lays the places by, so the count and the plan name
@@ -533,11 +536,11 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + RUNTIME_ROWS
     + ADMISSION_ROWS;
 
-/// The flag and the place of the ABI's one value the engine keeps for its life
+/// The record and the place of the ABI's one value the engine keeps for its life
 /// ([`HeldPlaces::with_abi_value`]): none where the tables take their memory on use, whose value
 /// takes a place of its own at the open.
 const ABI_VALUE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
-/// The flag and the span of the ring the advanced publishers' caches keep their samples in
+/// The record and the span of the ring the advanced publishers' caches keep their samples in
 /// (`advanced-cache`): none where the tables take their memory on use, whose ring takes its own
 /// bytes at the caches' first use.
 const CACHE_RING_ROWS: usize = 2 * cfg!(all(feature = "advanced-cache", not(wz_on_use))) as usize;
@@ -556,7 +559,7 @@ const ADMISSION_ROWS: usize = cfg!(all(feature = "link-admission", not(wz_on_use
 
 pub use wz_capi_port::{EntityKind, EntityPlace, ENTITY_KINDS};
 
-/// The two parts of `kind`'s places, the flags and the places; none for a kind that keeps no
+/// The two parts of `kind`'s places, the record and the places; none for a kind that keeps no
 /// place ([`EntityKind::keeps_place`]).
 #[cfg(not(wz_on_use))]
 const fn place_parts(kind: EntityKind) -> Option<[ArenaPart; 2]> {
@@ -574,11 +577,11 @@ const fn place_parts(kind: EntityKind) -> Option<[ArenaPart; 2]> {
         | EntityKind::TransportEventsListener
         | EntityKind::LinkEventsListener => return None,
         EntityKind::AdvancedPublisher => [
-            ArenaPart::AdvancedPublisherPlaceFlags,
+            ArenaPart::AdvancedPublisherPlaceRecord,
             ArenaPart::AdvancedPublisherPlaces,
         ],
         EntityKind::AdvancedSubscriber => [
-            ArenaPart::AdvancedSubscriberPlaceFlags,
+            ArenaPart::AdvancedSubscriberPlaceRecord,
             ArenaPart::AdvancedSubscriberPlaces,
         ],
     })
@@ -1486,7 +1489,7 @@ pub(crate) struct TransportTables {
     /// memory on use, each group's own of the plan's group batch, taken as it is joined.
     #[cfg(feature = "group")]
     pub(crate) groups: <crate::LinkCount as CountKind>::Groups,
-    /// The cells of the links' drivers, `None` for a plan with no such table: each cell's flag the
+    /// The cells of the links' drivers, `None` for a plan with no such table: the table's hold the
     /// one the session's lock kind counts a link's handles by, so a handle let go of on any thread
     /// that may hold it gives its cell back. None where the tables take their memory on use, whose
     /// links' parts are made on the heap.
@@ -2192,8 +2195,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 Some(cell) => cell.saturating_sub(CELL_HEAD),
                 None => usize::MAX,
             };
-            self.put_table(
-                [ArenaPart::LinkReceiveFlags, ArenaPart::LinkReceiveBuffers],
+            self.put(
+                ArenaPart::LinkReceiveBuffers,
                 self.transport.rx_buffers,
                 buffer,
             );
@@ -2205,7 +2208,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             // A ring for each link, which bounds the links that open: a link the table has none
             // left for is not opened.
             self.put_table(
-                [ArenaPart::LinkTransmitFlags, ArenaPart::LinkTransmitSlots],
+                [ArenaPart::LinkTransmitRecord, ArenaPart::LinkTransmitSlots],
                 links,
                 link_bytes,
             );
@@ -2233,7 +2236,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             #[cfg(not(wz_on_use))]
             self.put_table(
                 [
-                    ArenaPart::LinkGroupReceiveFlags,
+                    ArenaPart::LinkGroupReceiveRecord,
                     ArenaPart::LinkGroupReceiveBuffers,
                 ],
                 buffers,
@@ -2267,7 +2270,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 {
                     self.put_table(
                         [
-                            ArenaPart::LinkPortDatagramFlags,
+                            ArenaPart::LinkPortDatagramRecord,
                             ArenaPart::LinkPortDatagramSlots,
                         ],
                         slots,
@@ -2285,7 +2288,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // and none is laid out.
         #[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
         self.put_table(
-            [ArenaPart::ReassemblyFlags, ArenaPart::ReassemblyBuffers],
+            [ArenaPart::ReassemblyRecord, ArenaPart::ReassemblyBuffers],
             self.transport.reassembly_chains,
             self.transport.reassembly_bytes,
         );
@@ -2308,7 +2311,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             #[cfg(not(wz_on_use))]
             {
                 self.put_table(
-                    [ArenaPart::HandedLegFlags, ArenaPart::HandedLegPlaces],
+                    [ArenaPart::HandedLegRecord, ArenaPart::HandedLegPlaces],
                     legs,
                     link_bytes,
                 );
@@ -2443,7 +2446,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             #[cfg(not(wz_on_use))]
             if self.session.cache_bytes != 0 {
                 self.put_table(
-                    [ArenaPart::CacheRingFlag, ArenaPart::CacheRing],
+                    [ArenaPart::CacheRingRecord, ArenaPart::CacheRing],
                     1,
                     self.session.cache_bytes,
                 );
@@ -2499,7 +2502,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// The one buffer of `handle`, a table of one buffer the plan's lender lent whole
     /// ([`PlaceTables::handle`]), claimed for the session's life: the handle's place when the plan
     /// holds one. The claim is never given back: what holds the buffer holds it until the session
-    /// is let go, and a buffer dropped then would write its cell's flag into an arena given back
+    /// is let go, and a buffer dropped then would write its table's record into an arena given back
     /// before it. Refused as an arena with no room for a table lent no buffer.
     /// The place of the ABI's one value the engine keeps ([`PlaceTables::abi_value`]) is claimed
     /// the same way, beside it.
@@ -2633,16 +2636,22 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         };
     }
 
-    /// Add the two rows of a table of `count` entries of `entry_bytes`, the parts `flags` and
-    /// `entries`: its flags, then its entries, as an arena lends a table of cells.
+    /// Add the two rows of a table of `count` entries of `entry_bytes`, the parts `record` and
+    /// `entries`: its record, then its entries, each at least a link long, as an arena lends a
+    /// table of cells in one span (`Arena::byte_cells_bytes`). A table of no entry takes neither.
     #[inline(never)]
     const fn put_table(
         &mut self,
-        [flags, entries]: [ArenaPart; 2],
+        [record, entries]: [ArenaPart; 2],
         count: usize,
         entry_bytes: usize,
     ) {
-        self.put(flags, count, LentByteCells::FLAG_BYTES);
+        let entry_bytes = if entry_bytes < LINK_BYTES {
+            LINK_BYTES
+        } else {
+            entry_bytes
+        };
+        self.put(record, (count != 0) as usize, LentByteCells::RECORD_BYTES);
         self.put(entries, count, entry_bytes);
     }
 
@@ -2729,7 +2738,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 // from the arena (`OwnHandle`), and none is laid out.
                 #[cfg(not(wz_on_use))]
                 self.put_table(
-                    [ArenaPart::SessionHandleFlag, ArenaPart::SessionHandle],
+                    [ArenaPart::SessionHandleRecord, ArenaPart::SessionHandle],
                     1,
                     handle.size(),
                 );
@@ -2771,7 +2780,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 // from the arena (`OwnHandle`), as the handle's is, and none is laid out.
                 #[cfg(not(wz_on_use))]
                 self.put_table(
-                    [ArenaPart::AbiValueFlag, ArenaPart::AbiValue],
+                    [ArenaPart::AbiValueRecord, ArenaPart::AbiValue],
                     1,
                     value.size(),
                 );
@@ -2797,7 +2806,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             return;
         }
         self.put_table(
-            [ArenaPart::LinkCellFlags, ArenaPart::LinkCells],
+            [ArenaPart::LinkCellRecord, ArenaPart::LinkCells],
             self.transport.cell_count(),
             bytes,
         );
@@ -4534,9 +4543,9 @@ mod tests {
     }
 
     /// A session's arena over zeroed memory lends its tables of buffers as the block lies: the
-    /// lend writes none of their flags or bytes, so a buffer no link claims is never written.
-    /// Turned red by the arena made over its block as memory not said to be zero (`Arena::over`),
-    /// whose lend writes them.
+    /// lend writes a table's record and none of its cells, so a buffer no link claims is never
+    /// written. Turned red by the arena made over its block as memory not said to be zero
+    /// (`Arena::over`), whose lend writes them.
     #[cfg(all(not(wz_on_use), feature = "std"))]
     #[test]
     fn a_session_arena_lends_its_buffers_without_writing_them() {
@@ -4546,14 +4555,17 @@ mod tests {
         lend.finish().expect("the arena holds the table");
         assert!(arena.arena.high_water() > 3 * 1024, "the table was lent");
         assert!(
-            arena.lying().iter().all(|byte| *byte == MARK),
-            "the lend wrote the table"
+            arena.lying()[LentByteCells::RECORD_BYTES..]
+                .iter()
+                .all(|byte| *byte == MARK),
+            "the lend wrote the table's cells"
         );
     }
 
     /// The caches' span is claimed as its table lent it and written by nothing more: bytes put in
-    /// the table's one buffer before the claim are still there after it (a buffer of a fresh table
-    /// is lent zero, which the claim then keeps). Turned red by a claim that writes the span over.
+    /// the table's one buffer before the claim are still there after it, past the link its give
+    /// back wrote (a buffer of a fresh table is lent zero, which the claim then keeps). Turned red
+    /// by a claim that writes the span over.
     #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
     #[test]
     fn the_caches_span_is_claimed_as_its_table_lent_it() {
@@ -4570,7 +4582,10 @@ mod tests {
         // SAFETY: the span is this test's alone, and the arena it lies in stands past its use.
         let bytes = unsafe { span.bytes() };
         assert_eq!(bytes.len(), 64, "the table's one buffer");
-        assert!(bytes.iter().all(|b| *b == MARK), "the claim wrote the span");
+        assert!(
+            bytes[LINK_BYTES..].iter().all(|b| *b == MARK),
+            "the claim wrote the span"
+        );
     }
 
     /// A plan lays out `ARENA_ROWS` rows and refuses the one past them, keeping those it holds.
@@ -4757,9 +4772,9 @@ mod tests {
         plan.holding(&held).expect("the places fit");
         let parts: alloc::vec::Vec<_> = plan.rows().map(ArenaRow::part).collect();
         let named = [
-            "advanced publisher place flags",
+            "advanced publisher place record",
             "advanced publisher places",
-            "advanced subscriber place flags",
+            "advanced subscriber place record",
             "advanced subscriber places",
         ];
         assert_eq!(parts, named);
@@ -4781,7 +4796,7 @@ mod tests {
         assert_eq!(plan.holding(&held), Err(ArenaRefused::TooLarge));
     }
 
-    /// The ABI's handle is laid out on the plan where the plan lies, once: its flag before its
+    /// The ABI's handle is laid out on the plan where the plan lies, once: its record before its
     /// place, and a second ask of the same place adds no row. Turned red by a place laid out
     /// again, or a plan the ask leaves without the place it laid.
     #[cfg(not(wz_on_use))]
@@ -4794,11 +4809,11 @@ mod tests {
         plan.holding(&HeldPlaces::handle(place))
             .expect("held already");
         let parts: alloc::vec::Vec<_> = plan.rows().map(ArenaRow::part).collect();
-        assert_eq!(parts, ["session handle flag", "session handle"]);
+        assert_eq!(parts, ["session handle record", "session handle"]);
         assert_eq!(plan.handle_bytes(), place.size());
     }
 
-    /// A plan lays out the table of the links' drivers' cells once, its flags before its cells,
+    /// A plan lays out the table of the links' drivers' cells once, its record before its cells,
     /// a cell of the asked size for each link, and none for a size of `0`. Turned red by a table
     /// laid out twice, one laid out for a size of `0`, or a later size that replaces the first.
     #[test]
@@ -4813,7 +4828,7 @@ mod tests {
         plan.holding_cells(40).expect("the cells fit");
         plan.holding_cells(56).expect("held already");
         let parts: alloc::vec::Vec<_> = plan.rows().map(ArenaRow::part).collect();
-        assert_eq!(parts, ["link cell flags", "link cells"]);
+        assert_eq!(parts, ["link cell record", "link cells"]);
         assert_eq!(plan.rows().nth(1).map(|row| row.entry_bytes), Some(40));
         assert_eq!(plan.rows().nth(1).map(|row| row.count), Some(3));
     }
