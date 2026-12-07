@@ -223,6 +223,15 @@ pub trait StreamSocket: Sized {
         (true, 0)
     }
 
+    /// Have the stream answer room ([`Self::wait_writable`]) only while it can take `bytes`
+    /// more: the most one frame of its link takes, which the link learns once its session has
+    /// negotiated its batch (`BoxedLinkDriver::shape_tx_queue`), as a socket's send low-water
+    /// mark (`SO_SNDLOWAT`) is the room its writability asks for. A stream whose room its
+    /// platform answers keeps nothing, the provided form.
+    fn set_send_low_water(&self, bytes: usize) {
+        let _ = bytes;
+    }
+
     /// Read what is queued into `buf` without blocking: `Ok(Some(n))` for `n` bytes, `Ok(Some(0))`
     /// when the peer has closed the stream, `Ok(None)` when nothing is queued.
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Self::Error>;
@@ -1017,6 +1026,20 @@ pub enum StreamFraming {
 }
 
 impl StreamFraming {
+    /// The most bytes the frame of a batch of `batch` bytes takes on the stream: the batch itself
+    /// behind its length, which the batch counts ([`STREAM_BATCH_LENGTH_BYTES`]), and a WebSocket
+    /// message with the head in front of it. `None` for a serial line, whose frame grows with the
+    /// bytes it stuffs.
+    fn frame_bound(&self, batch: usize) -> Option<usize> {
+        match self {
+            Self::LengthPrefix => Some(batch),
+            #[cfg(feature = "ws")]
+            Self::Ws(_) => Some(batch.saturating_add(crate::ws_link::WsFraming::HEADROOM)),
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => None,
+        }
+    }
+
     /// The room a send asks the session to leave in front of a batch.
     fn headroom(&self) -> usize {
         match self {
@@ -2753,6 +2776,15 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     pub(crate) fn link_rx_capacity(&self) -> usize {
         self.framing.rx_capacity(self.rx.len).min(DEFAULT_LINK_MTU)
     }
+
+    // The batch is settled once the session is established: the stream is told the most one frame
+    // of it takes, so a stream that holds what its peer has not taken answers room for a frame of
+    // that batch rather than for the largest a stream carries.
+    pub(crate) fn shape_tx_queue(&self, shape: wz_session_core::link::TxQueueShape) {
+        if let Some(frame) = self.framing.frame_bound(shape.batch_bytes) {
+            self.socket.set_send_low_water(frame);
+        }
+    }
 }
 
 // The frames of a class the connection carries apart (`StreamSocket::apart_mtu`): the session's
@@ -3293,6 +3325,8 @@ mod tests {
         /// What the next wait for room leaves the writes that do not wait taking, the peer having
         /// read meanwhile; `None` leaves them as they were.
         room_after_wait: Cell<Option<usize>>,
+        /// The most one frame of its link takes, as the link last told it; `None` before.
+        low_water: Cell<Option<usize>>,
         /// The stream holds input unread where no wait finds it, as a secure channel may.
         #[cfg(all(
             feature = "secure-stream",
@@ -3365,6 +3399,10 @@ mod tests {
             }
             let room = !self.full.get() && self.takes.get() != Some(0);
             (room, if room { 0 } else { timeout_us })
+        }
+
+        fn set_send_low_water(&self, bytes: usize) {
+            self.low_water.set(Some(bytes));
         }
 
         fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
@@ -6514,6 +6552,31 @@ mod tests {
             let (actions, held) = owned(link, runtime);
             actions.enter_established();
             (actions, held)
+        }
+
+        /// The stream is told the most one frame of its session's negotiated batch takes once the
+        /// session is established, the batch behind its length, which the batch counts: what a
+        /// stream that holds what its peer has not taken answers room by. CONTROL: nothing is
+        /// told before. Turned red by a link that keeps the queue's shape from its stream, or a
+        /// frame counted other than its batch.
+        #[test]
+        fn an_established_session_tells_its_stream_the_frame_of_its_batch() {
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = owned(link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            assert_eq!(
+                pipe(&link).low_water.get(),
+                None,
+                "CONTROL: nothing told before the session is established"
+            );
+            actions.enter_established();
+            let batch = actions.negotiated_batch_mtu();
+            assert!(
+                batch < STREAM_RX_CAPACITY,
+                "CONTROL: a batch below the largest a stream carries ({batch})"
+            );
+            assert_eq!(pipe(&link).low_water.get(), Some(batch));
         }
 
         /// A droppable message on a stream that takes no more bytes is owed whole, nothing written
