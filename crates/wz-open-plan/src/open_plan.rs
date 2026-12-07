@@ -2533,7 +2533,8 @@ mod tests {
     }
 
     /// An engine with neither certificate-bearing link reads none of the files the document names
-    /// for them; one with a link reads them, and refuses one it cannot read.
+    /// for them; one with a link that reads them at the open reads them, and refuses one it cannot
+    /// read.
     #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
     #[test]
     fn an_engine_without_a_tls_link_reads_no_certificate() {
@@ -2544,7 +2545,7 @@ mod tests {
         assert!(plan.tls.root_ca_pem.is_none());
         assert!(plan.read_files.is_empty(), "{:?}", plan.read_files);
         assert_eq!(
-            refusal_of::<Everything>(WhatAmI::Client, &[DIAL], &[], &document),
+            refusal_of::<NoTlsAtLink>(WhatAmI::Client, &[DIAL], &[], &document),
             OpenRefusal::TlsMaterial
         );
     }
@@ -3137,7 +3138,7 @@ mod tests {
         }
     }
 
-    /// A path that cannot be read is an error, which fails the open.
+    /// A path that cannot be read is an error, which fails an open that reads the material there.
     #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
     #[test]
     fn a_certificate_path_that_cannot_be_read_is_refused() {
@@ -3155,7 +3156,7 @@ mod tests {
         .is_err());
         // And the open names it.
         assert_eq!(
-            refusal_of::<Everything>(
+            refusal_of::<NoTlsAtLink>(
                 WhatAmI::Client,
                 &["tcp/127.0.0.1:1"],
                 &[],
