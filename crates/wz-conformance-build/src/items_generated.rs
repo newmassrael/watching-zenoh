@@ -905,6 +905,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["off", "on"],
         "off",
     ),
+    (
+        "declare-qos-ext",
+        "WZ_POLICY_DECLARE_QOS_EXT",
+        &["stamped", "implied"],
+        "stamped",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
@@ -974,6 +980,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh", "on"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh", "on"),
     ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED", "zenoh-pico", "on"),
+    ("WZ_POLICY_DECLARE_QOS_EXT", "zenoh-pico", "implied"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.
