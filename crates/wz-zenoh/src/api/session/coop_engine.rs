@@ -285,13 +285,10 @@ impl CoopSession {
                 snapshot
             })
             .map_err(open_document::refusal_error)?;
-        // The router node is the tokio engine's alone: announcing the role over a session that
-        // does not forward between its faces would be the silent fallback this refuses. Refused
-        // after the document is read, so a router's document that no engine opens is refused in
-        // upstream's words first, as upstream's runtime refuses it before it runs any role.
-        if mode == WhatAmI::Router {
-            bail!("`mode` = \"router\": the cooperative engine does not run a router");
-        }
+        // Refused after the document is read, so a router's document that no engine opens is
+        // refused in upstream's words first, as upstream's runtime refuses it before it runs any
+        // role.
+        refuse_unrouted_router(mode, CoopBuild::CARRIES.router_node)?;
         plan.refuse_uncarried_south(role, CoopBuild::CARRIES.router_node)
             .map_err(open_document::refusal_error)?;
         open_document::refuse_unmapped::<CoopBuild>(&plan.ignored, &document, SESSION_REACH)?;
