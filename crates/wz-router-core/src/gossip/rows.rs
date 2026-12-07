@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A peer's gossip held in rows, with nothing taken from the heap: the rules of
-//! [`super::GossipCore`] in its single-hop form, over a table whose rows a store holds
-//! (`docs/design/gossip-fixed-rows.md`, step 2).
+//! [`super::GossipCore`], single hop or multihop as its policy states, over a table whose rows a
+//! store holds (`docs/design/gossip-fixed-rows.md`, steps 2 and 3).
 //!
 //! [`GossipTable`] is told what [`GossipCore`](super::GossipCore) is told (a face came up, went
 //! down, a list arrived) and answers the same lists and the same nodes to dial. A list arrives as
@@ -20,7 +20,13 @@
 //! A node's number on the wire is its row, given as the graph gives its indices: a row a node let
 //! go of goes to the next node, the latest freed first, and a fresh row only when none is free
 //! (`wz_routing_graph`'s `node_indices_are_reused_as_petgraph_0_6_5_reuses_them`), so a peer
-//! reads the same numbers from either.
+//! reads the same numbers from either. Under multihop a list's entry can name, among its links,
+//! nodes the table holds no row of; each takes a row as it is named, in the order the entry
+//! lists them, where the graph takes them in the order of its own map: the numbers differ, the
+//! nodes do not.
+
+use core::fmt::Write as _;
+use core::ops::DerefMut;
 
 use sce_forge_runtime::codec::{Bounded, FrameBytes, FrameRun, FrameSlice, FrameText, SliceSink};
 use wz_codecs::linkstate::{LinkstateOptionsH, LinkstateParts, LinkstateView};
@@ -33,6 +39,8 @@ use wz_routing_graph::{AutoConnect, WhatAmI, Zid};
 use wz_session_core::extbound::{region_and_bound_of, Bound};
 use wz_session_core::linkstate_oam::{read_linkstate_oam, LinkstateOamIn};
 use wz_session_core::locator_directory::LocatorText;
+use wz_session_core::text_out::TextOut;
+use wz_session_core::zid_hex::write_zenoh_hex;
 
 use super::{role_of_wire, FaceIdentity, GossipCore, GossipPolicy, WhatAmIMatcher};
 
@@ -159,11 +167,21 @@ pub struct NodeRow<L, K> {
 impl<L: KeptLocators, K: LinkedRows> NodeRow<L, K> {
     fn new(zid: Zid, whatami: WhatAmI, sn: u64, gateway: bool) -> Self {
         Self {
-            zid,
             whatami: Some(whatami),
-            sn,
+            ..Self::named(zid)
+        }
+        .with(sn, gateway)
+    }
+
+    /// A node a link names before any entry of its own: no role, sequence number 0, as the graph
+    /// introduces it.
+    fn named(zid: Zid) -> Self {
+        Self {
+            zid,
+            whatami: None,
+            sn: 0,
             links_sn: 0,
-            gateway,
+            gateway: false,
             locators: L::default(),
             links: K::default(),
             new_at: 0,
@@ -171,6 +189,12 @@ impl<L: KeptLocators, K: LinkedRows> NodeRow<L, K> {
             links_from: 0,
             reached: false,
         }
+    }
+
+    fn with(mut self, sn: u64, gateway: bool) -> Self {
+        self.sn = sn;
+        self.gateway = gateway;
+        self
     }
 }
 
@@ -214,6 +238,15 @@ pub trait GossipStore {
     /// The face rows, to change.
     fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers>>];
 }
+
+/// A node row of the shapes [`FixedGossipStore`] and [`HeldGossipStore`] hold: links to up to
+/// `NODES` rows and `LOCATORS` locator rows.
+pub type NodeSlotOf<const NODES: usize, const LOCATORS: usize> =
+    NodeSlot<FixedLocators<LOCATORS>, FixedLinks<NODES>>;
+
+/// A face row of the shape [`FixedGossipStore`] and [`HeldGossipStore`] hold: numbers for up to
+/// `NODES` nodes.
+pub type FaceSlotOf<const NODES: usize> = Option<FaceRow<FixedNumbers<NODES>>>;
 
 /// The locators of a node row of [`FixedGossipStore`]: `N` rows of a locator each.
 pub struct FixedLocators<const N: usize> {
@@ -437,6 +470,58 @@ impl<const NODES: usize, const LOCATORS: usize, const FACES: usize> GossipStore
     }
 }
 
+/// A store over rows a host holds in containers of its own, of the shapes [`FixedGossipStore`]
+/// holds: as many node rows as `nodes` holds, at most `NODES`, the first the session's own, and
+/// as many face rows as `faces` holds. A host whose rows lie in memory it reserved, as a
+/// session's arena lends them, holds them so; the containers hold their rows before the table is
+/// made over them, which sets each.
+pub struct HeldGossipStore<Nodes, Faces, const NODES: usize, const LOCATORS: usize> {
+    nodes: Nodes,
+    faces: Faces,
+}
+
+impl<Nodes, Faces, const NODES: usize, const LOCATORS: usize>
+    HeldGossipStore<Nodes, Faces, NODES, LOCATORS>
+{
+    /// A store over `nodes` and `faces`.
+    pub fn new(nodes: Nodes, faces: Faces) -> Self {
+        // A link keeps a row as a u16.
+        const { assert!(NODES <= 1 << 16, "rows a u16 numbers") };
+        Self { nodes, faces }
+    }
+}
+
+impl<Nodes, Faces, const NODES: usize, const LOCATORS: usize> GossipStore
+    for HeldGossipStore<Nodes, Faces, NODES, LOCATORS>
+where
+    Nodes: DerefMut<Target = [NodeSlotOf<NODES, LOCATORS>]>,
+    Faces: DerefMut<Target = [FaceSlotOf<NODES>]>,
+{
+    type Locators = FixedLocators<LOCATORS>;
+    type Links = FixedLinks<NODES>;
+    type Numbers = FixedNumbers<NODES>;
+
+    // A row past `NODES` is none of the table's: a node's links and a face's numbers have room
+    // for `NODES` rows alone.
+    fn nodes(&self) -> &[NodeSlot<Self::Locators, Self::Links>] {
+        let nodes = &*self.nodes;
+        nodes.get(..NODES).unwrap_or(nodes)
+    }
+
+    fn nodes_mut(&mut self) -> &mut [NodeSlot<Self::Locators, Self::Links>] {
+        let len = self.nodes.len().min(NODES);
+        self.nodes.get_mut(..len).unwrap_or_default()
+    }
+
+    fn faces(&self) -> &[Option<FaceRow<Self::Numbers>>] {
+        &self.faces
+    }
+
+    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers>>] {
+        &mut self.faces
+    }
+}
+
 /// The record tags of an owed span.
 const TAG_LIST: u8 = 1;
 const TAG_DIAL: u8 = 2;
@@ -444,6 +529,38 @@ const TAG_DIAL: u8 = 2;
 const LIST_HEAD: usize = 13;
 /// A dial's record before its body: the tag and the body's length (4 bytes).
 const DIAL_HEAD: usize = 5;
+
+/// The most bytes a vle writes of a number below 2^16: a row's number, and a count of rows or of
+/// locators.
+const ROW_VLE: usize = 3;
+/// The longest zid an entry carries.
+const ZID_BYTES: usize = 16;
+/// The longest locator a locator row keeps (`KeptLocators::keep`).
+const LOCATOR_BYTES: usize = if MAX_DECODED_LOCATOR_LEN < wz_session_core::caps::MAX_LOCATOR_LEN {
+    MAX_DECODED_LOCATOR_LEN
+} else {
+    wz_session_core::caps::MAX_LOCATOR_LEN
+};
+
+/// The most bytes one node's entry takes in a list a table of `nodes` node rows, each keeping
+/// `locators` locators, writes: every field carried, the sequence number at its longest, each
+/// locator at its longest and a link to every row.
+pub const fn longest_entry_bytes(nodes: usize, locators: usize) -> usize {
+    // The options byte, the number, the sequence number, the zid behind its length, the role.
+    let head = 1 + ROW_VLE + VLE_LEN + 1 + ZID_BYTES + 1;
+    // A locator's length is below 2^14, two bytes of vle.
+    let locators = ROW_VLE + locators * (2 + LOCATOR_BYTES);
+    let links = ROW_VLE + nodes * ROW_VLE;
+    head + locators + links
+}
+
+/// The bytes of the span a table of `nodes` node rows, each keeping `locators` locators, is lent
+/// to owe what it decides in ([`Owed`]): two lists of every node with every field, one for a new
+/// face and one more for what a list read is passed on. What a turn owes past it is not sent and
+/// is counted ([`GossipCounts::lists_unsent`], [`GossipCounts::dials_unsent`]).
+pub const fn owed_span_bytes(nodes: usize, locators: usize) -> usize {
+    2 * (LIST_HEAD + ROW_VLE + nodes * longest_entry_bytes(nodes, locators))
+}
 
 /// What a table owes once its caller lets go of it, written into a span the caller lends: lists,
 /// each with the face it is for, and the nodes named to dial. Records are read back in the order
@@ -457,6 +574,18 @@ impl<'s> Owed<'s> {
     /// Nothing owed, in `span`.
     pub fn new(span: &'s mut [u8]) -> Self {
         Self { span, used: 0 }
+    }
+
+    /// The records an earlier `Owed` wrote in its first `used` bytes, still owed, and room for
+    /// more after them in `span`: what a caller that keeps its span between calls owes into.
+    pub fn resume(span: &'s mut [u8], used: usize) -> Self {
+        let used = used.min(span.len());
+        Self { span, used }
+    }
+
+    /// The bytes the records owed take, from the span's first.
+    pub fn used(&self) -> usize {
+        self.used
     }
 
     /// Whether nothing is owed.
@@ -617,6 +746,14 @@ pub struct OwedRecords<'a> {
     rest: &'a [u8],
 }
 
+impl<'a> OwedRecords<'a> {
+    /// The records an [`Owed`] wrote in `bytes`, the span's first [`Owed::used`] bytes: what a
+    /// caller reads back of a span it kept once it let go of the table.
+    pub fn of(bytes: &'a [u8]) -> Self {
+        Self { rest: bytes }
+    }
+}
+
 impl<'a> Iterator for OwedRecords<'a> {
     type Item = OwedRecord<'a>;
 
@@ -685,7 +822,21 @@ fn link_psids<'e, 'f>(entry: &'e LinkstateView<'f>) -> impl Iterator<Item = u64>
     links.iter().map(|link| link.psid)
 }
 
-/// The gossip rules of one node over the rows of `S`, single hop. See the module documentation.
+/// Write the line of the node `zid` numbered `index` of a graph's text.
+fn write_node(out: &mut dyn TextOut, index: usize, zid: &Zid) {
+    let _ = write!(out, "    {index} [ label = \"");
+    write_zenoh_hex(zid.as_slice(), out);
+    out.push_str("\" ]\n");
+}
+
+/// Whether `node` links to the row `row`.
+fn links_to<L, K: LinkedRows>(node: &NodeRow<L, K>, row: usize) -> bool {
+    (0..)
+        .map_while(|at| node.links.get(at))
+        .any(|linked| linked == row)
+}
+
+/// The gossip rules of one node over the rows of `S`. See the module documentation.
 pub struct GossipTable<S: GossipStore> {
     store: S,
     /// The roles this node sends topology to.
@@ -693,6 +844,9 @@ pub struct GossipTable<S: GossipStore> {
     /// The roles it dials, and the tie-break under them.
     autoconnect: AutoConnect,
     counts: GossipCounts,
+    /// Whether every node's announcement is passed on, with its links and its locators, and
+    /// not only a direct neighbour's.
+    multihop: bool,
     /// How many rows were let go of: the order a freed row is taken in.
     freed: u64,
     /// How many nodes the list being read changed so far.
@@ -707,17 +861,13 @@ impl<S: GossipStore> GossipTable<S> {
     }
 
     /// [`Self::new`] under a policy a config stated. `None` when `self_zid` is not a zid
-    /// ([`GossipCore::new`]'s rule), when the store has no row for the session's own node, or
-    /// when the policy floods past the next hop, which these rows do not hold yet.
+    /// ([`GossipCore::new`]'s rule), or when the store has no row for the session's own node.
     pub fn with_policy(
         mut store: S,
         self_zid: &[u8],
         whatami: WhatAmI,
         policy: GossipPolicy,
     ) -> Option<Self> {
-        if policy.multihop {
-            return None;
-        }
         let zid = Zid::try_from(self_zid).ok()?;
         for slot in store.nodes_mut().iter_mut() {
             *slot = NodeSlot::Fresh;
@@ -733,6 +883,7 @@ impl<S: GossipStore> GossipTable<S> {
             target: policy.target,
             autoconnect: AutoConnect::with_strategies(zid, policy.autoconnect, policy.strategies),
             counts: GossipCounts::default(),
+            multihop: policy.multihop,
             freed: 0,
             changed: 0,
         })
@@ -749,17 +900,101 @@ impl<S: GossipStore> GossipTable<S> {
     }
 
     /// Where this node can be reached: the locators that ride every entry it sends about itself,
-    /// in place of the ones it had. A locator a row cannot hold is skipped and counted.
-    pub fn set_self_locators<'l>(&mut self, locators: impl IntoIterator<Item = &'l str>) {
+    /// in place of the ones it had, each the text its `Display` writes, written into a locator's
+    /// row with nothing of the heap. A locator a row cannot hold is skipped and counted.
+    pub fn set_self_locators<D: core::fmt::Display>(
+        &mut self,
+        locators: impl IntoIterator<Item = D>,
+    ) {
         let refused = &mut self.counts.locators_refused;
         if let Some(NodeSlot::Held(node)) = self.store.nodes_mut().get_mut(SELF_ROW) {
             node.locators.clear();
             for locator in locators {
-                if !node.locators.keep(locator) {
+                let mut text = LocatorText::new();
+                // A text longer than a row is refused by the write, as `keep` refuses it.
+                let written = write!(text, "{locator}").is_ok();
+                if !(written && node.locators.keep(&text)) {
                     bump(refused);
                 }
             }
         }
+    }
+
+    /// The graph the table holds, written into `out` as the text an admin space answers a
+    /// `linkstate` query with, as [`GossipCore::graph_text`] writes it. Single hop: the
+    /// session's node and the far end of each face, in the order of the faces' ids, each once,
+    /// numbered from 0. Multihop: every node, numbered by its row, and an edge between each two
+    /// that link to each other, of the cost the graph gives it ([`wz_routing_graph::edge_cost`]),
+    /// at the weight of a link that states none, as the table keeps no weight.
+    pub fn write_graph(&self, out: &mut dyn TextOut) {
+        out.push_str("graph {\n");
+        if self.multihop {
+            for row in self.held_rows() {
+                if let Some(node) = self.node(row) {
+                    write_node(out, row, &node.zid);
+                }
+            }
+            for row in self.held_rows() {
+                let Some(node) = self.node(row) else {
+                    continue;
+                };
+                for other in (0..).map_while(|at| node.links.get(at)) {
+                    let Some(far) = self
+                        .node(other)
+                        .filter(|far| other > row && links_to(far, row))
+                    else {
+                        continue;
+                    };
+                    let cost = wz_routing_graph::edge_cost(
+                        &node.zid,
+                        &far.zid,
+                        wz_routing_graph::LinkEdgeWeight::DEFAULT,
+                    );
+                    let _ = writeln!(out, "    {row} -- {other} [ label = \"{cost:?}\" ]");
+                }
+            }
+        } else {
+            let Some(own) = self.node(SELF_ROW) else {
+                out.push_str("}\n");
+                return;
+            };
+            write_node(out, 0, &own.zid);
+            let mut index = 1;
+            let mut after = None;
+            while let Some(at) = self.next_face_after(after) {
+                let Some(face) = self.face_row(at) else {
+                    break;
+                };
+                after = Some(face.face);
+                let Some(zid) = face.zid else {
+                    continue;
+                };
+                let told = zid == own.zid
+                    || self
+                        .store
+                        .faces()
+                        .iter()
+                        .flatten()
+                        .any(|earlier| earlier.face < face.face && earlier.zid == Some(zid));
+                if !told {
+                    write_node(out, index, &zid);
+                    index += 1;
+                }
+            }
+        }
+        out.push_str("}\n");
+    }
+
+    /// The slot of the face with the lowest id past `after`, or the lowest of all.
+    fn next_face_after(&self, after: Option<u64>) -> Option<usize> {
+        self.store
+            .faces()
+            .iter()
+            .enumerate()
+            .filter_map(|(at, slot)| slot.as_ref().map(|face| (at, face.face)))
+            .filter(|&(_, id)| after.is_none_or(|after| id > after))
+            .min_by_key(|&(_, id)| id)
+            .map(|(at, _)| at)
     }
 
     fn node(&self, row: usize) -> Option<&NodeRow<S::Locators, S::Links>> {
@@ -891,6 +1126,9 @@ impl<S: GossipStore> GossipTable<S> {
         // or when the two roles put it there.
         let gateway = region_and_bound_of(self_whatami, whatami, who.remote_bound)
             .is_some_and(|(_, bound)| bound.is_south());
+        // Whether the far end is new to the table and not merely a new face: under multihop, a
+        // second link to a node already held tells the other links less.
+        let was_new = self.row_of(&neighbour).is_none();
         let at = match self.row_of(&neighbour) {
             Some(at) => at,
             None => {
@@ -899,7 +1137,10 @@ impl<S: GossipStore> GossipTable<S> {
                     self.put_face(slot, row);
                     return;
                 };
-                self.hold(at, NodeRow::new(neighbour, whatami, 0, gateway));
+                // Only single-hop gossip reads the bit off the face; a multihop node's own entry
+                // brings it, as a link-state node's does.
+                let bit = gateway && !self.multihop;
+                self.hold(at, NodeRow::new(neighbour, whatami, 0, bit));
                 at
             }
         };
@@ -922,11 +1163,12 @@ impl<S: GossipStore> GossipTable<S> {
                 continue;
             }
             if id == face {
-                // The new link is told every node, and the session's own links where it leads to
-                // a gateway.
+                // The new link is told every node: under multihop each with its links, and
+                // otherwise by its zid, with the session's own links where it leads to a gateway.
+                let multihop = self.multihop;
                 self.owe_list(owed, id, |table, each| {
                     table.held_rows().all(|row| {
-                        let details = if row == SELF_ROW && gateway {
+                        let details = if multihop || (row == SELF_ROW && gateway) {
                             Details::Full
                         } else {
                             Details::ZidOnly
@@ -938,10 +1180,16 @@ impl<S: GossipStore> GossipTable<S> {
                 // Another link to the same node: it learns of this one from the new link's own
                 // bootstrap.
                 continue;
-            } else if linked && south {
-                self.owe_list(owed, id, |_, each| {
-                    each(at, Details::ZidOnly) && each(SELF_ROW, Details::LinksOnly)
-                });
+            } else if linked && (south || self.multihop) {
+                // Single hop tells a gateway the new node with the session's links, always; under
+                // multihop every link hears it, and of a node already held only the links.
+                if was_new || !self.multihop {
+                    self.owe_list(owed, id, |_, each| {
+                        each(at, Details::ZidOnly) && each(SELF_ROW, Details::LinksOnly)
+                    });
+                } else {
+                    self.owe_list(owed, id, |_, each| each(SELF_ROW, Details::LinksOnly));
+                }
             }
         }
     }
@@ -1028,12 +1276,15 @@ impl<S: GossipStore> GossipTable<S> {
     /// lies, its lists and dials owed in `owed`. A list from a face that is not linked is
     /// dropped.
     ///
-    /// The list is walked three times: the far end's numbers are registered, then each entry is
-    /// taken under the sequence gate, then each node an entry set takes that entry's links, so a
-    /// link naming a node a later entry introduced resolves. A number with no room left drops
+    /// The list is walked twice, and single hop three times: the far end's numbers are
+    /// registered, then each entry is taken under the sequence gate, and single hop then gives
+    /// each node an entry set that entry's links, so a link naming a node a later entry
+    /// introduced resolves. Under multihop an entry's links are taken with it, a node they name
+    /// that the table does not hold introduced as the graph introduces it, and the nodes no link
+    /// reaches any longer are let go of once the list is read. A number with no room left drops
     /// its entry ([`GossipCounts::entries_refused`]), a node with no row left is not kept
-    /// ([`GossipCounts::nodes_refused`]), and a link to a node the table does not hold is not
-    /// kept. A number a list restates resolves, in that whole list, to what it last says.
+    /// ([`GossipCounts::nodes_refused`]), and a single-hop link to a node the table does not hold
+    /// is not kept. A number a list restates resolves, in that whole list, to what it last says.
     pub fn received(&mut self, face: u64, list: &LinkstateListView<'_>, owed: &mut Owed<'_>) {
         let Some(at) = self.face_at(face) else {
             return;
@@ -1058,7 +1309,13 @@ impl<S: GossipStore> GossipTable<S> {
             self.take_entry(at, index + 1, &entry);
         }
 
+        if self.multihop {
+            self.let_go_of_detached();
+        }
         for (index, entry) in list.link_states.iter().enumerate() {
+            if self.multihop {
+                break;
+            }
             let Some(row) = self.store.nodes().iter().position(
                 |slot| matches!(slot, NodeSlot::Held(node) if node.links_from == index + 1),
             ) else {
@@ -1094,8 +1351,9 @@ impl<S: GossipStore> GossipTable<S> {
             if !self.gossips_to(role) {
                 continue;
             }
+            let source = id == face;
             let mut count = 0;
-            self.passed_on(target, &mut |_| {
+            self.passed_on(target, source, &mut |_, _| {
                 count += 1;
                 true
             });
@@ -1103,7 +1361,7 @@ impl<S: GossipStore> GossipTable<S> {
                 continue;
             }
             self.owe_list(owed, id, |table, each| {
-                table.passed_on(target, &mut |row| each(row, Details::ZidOnly))
+                table.passed_on(target, source, each)
             });
         }
 
@@ -1117,7 +1375,8 @@ impl<S: GossipStore> GossipTable<S> {
     }
 
     /// Take the entry `index` (counted from 1) of a list read on the face row `face`, under the
-    /// sequence gate of the graph's single-hop ingest.
+    /// sequence gate of the graph's ingest: single hop's, or under multihop the link-state one,
+    /// which restates the role and the gateway bit and takes the entry's links with it.
     fn take_entry(&mut self, face: usize, index: usize, entry: &LinkstateView<'_>) {
         let Some(numbers) = self.face_row(face).map(|row| &row.numbers) else {
             return;
@@ -1170,19 +1429,24 @@ impl<S: GossipStore> GossipTable<S> {
                 (row, Change::New)
             }
             Some(row) => {
+                let multihop = self.multihop;
                 let Some(node) = self.node_mut(row) else {
                     return;
                 };
-                // The pin's gate, with the graph's one exception: an entry of the same sn that
-                // carries the links no entry of that sn has set yet.
-                let completes_hearsay = node.sn == sn && names_links && node.links_sn < sn;
+                // The pin's gate, with the graph's one exception single hop has: an entry of the
+                // same sn that carries the links no entry of that sn has set yet.
+                let completes_hearsay =
+                    !multihop && node.sn == sn && names_links && node.links_sn < sn;
                 if node.sn > sn || (node.sn == sn && !completes_hearsay) {
                     return;
                 }
                 let was_placeholder = node.sn == 0;
                 node.sn = sn;
                 node.links_sn = sn;
-                if node.whatami.is_none() {
+                if multihop {
+                    node.whatami = Some(whatami);
+                    node.gateway = entry.g();
+                } else if node.whatami.is_none() {
                     node.whatami = Some(whatami);
                 }
                 let change = if was_placeholder {
@@ -1193,6 +1457,9 @@ impl<S: GossipStore> GossipTable<S> {
                 (row, change)
             }
         };
+        if self.multihop {
+            self.take_links(face, row, entry);
+        }
         self.changed += 1;
         let stamp = self.changed;
         let refused = &mut self.counts.locators_refused;
@@ -1210,6 +1477,38 @@ impl<S: GossipStore> GossipTable<S> {
                 Change::New if node.new_at == 0 => node.new_at = stamp,
                 Change::Updated if node.updated_at == 0 => node.updated_at = stamp,
                 _ => {}
+            }
+        }
+    }
+
+    /// The links of `entry` as the node of `row`'s, under multihop: each a node the face's
+    /// numbers name, and one the table does not hold introduced as a link-state graph introduces
+    /// it, with no role and sequence number 0, and made new by the list. A node with no row left
+    /// is not linked and is counted.
+    fn take_links(&mut self, face: usize, row: usize, entry: &LinkstateView<'_>) {
+        if let Some(node) = self.node_mut(row) {
+            node.links.clear();
+        }
+        for psid in link_psids(entry) {
+            let Some(zid) = self.face_row(face).and_then(|face| face.numbers.get(psid)) else {
+                continue;
+            };
+            let target = match self.row_of(&zid) {
+                Some(target) => target,
+                None => {
+                    let Some(target) = self.free_row() else {
+                        bump(&mut self.counts.nodes_refused);
+                        continue;
+                    };
+                    let mut named = NodeRow::named(zid);
+                    self.changed += 1;
+                    named.new_at = self.changed;
+                    self.hold(target, named);
+                    target
+                }
+            };
+            if let Some(node) = self.node_mut(row) {
+                node.links.insert(target);
             }
         }
     }
@@ -1234,21 +1533,36 @@ impl<S: GossipStore> GossipTable<S> {
     }
 
     /// Hand `each` the nodes the list being read changed that a face whose far end is `target`
-    /// is told of, in the order the graph passes them on: those it made new, then those it
-    /// updated, never the far end's own, and only the session's direct neighbours. `false` as
-    /// soon as `each` answers it.
-    fn passed_on(&self, target: Option<Zid>, each: &mut dyn FnMut(usize) -> bool) -> bool {
+    /// is told of, with the fields each carries, in the order the graph passes them on: those it
+    /// made new, then those it updated, never the far end's own. Single hop passes on only the
+    /// session's direct neighbours, by their zid; multihop passes on every node, a new one whole
+    /// and an updated one by its links, and tells the face the list came on (`source`) only of
+    /// the new. `false` as soon as `each` answers it.
+    fn passed_on(
+        &self,
+        target: Option<Zid>,
+        source: bool,
+        each: &mut dyn FnMut(usize, Details) -> bool,
+    ) -> bool {
         for kind in [Change::New, Change::Updated] {
+            if self.multihop && source && kind == Change::Updated {
+                continue;
+            }
+            let details = match (self.multihop, kind) {
+                (false, _) => Details::ZidOnly,
+                (true, Change::New) => Details::Full,
+                (true, Change::Updated) => Details::LinksOnly,
+            };
             let mut after = 0;
             while let Some((stamp, row)) = self.next_changed(kind, after) {
                 after = stamp;
                 let Some(zid) = self.node(row).map(|node| node.zid) else {
                     continue;
                 };
-                if target == Some(zid) || !self.is_direct_neighbour(&zid) {
+                if target == Some(zid) || !(self.multihop || self.is_direct_neighbour(&zid)) {
                     continue;
                 }
-                if !each(row) {
+                if !each(row, details) {
                     return false;
                 }
             }
@@ -1308,15 +1622,16 @@ impl<S: GossipStore> GossipTable<S> {
 
     /// Write the entry of the node of `row` with `details`'s fields into `sink`, as the graph
     /// makes it: numbered by its row, the zid where it is carried, the role, the locators where
-    /// the node is the session or a direct neighbour, the links (only the session's own are ever
-    /// asked for) and the gateway bit.
+    /// the node is the session or a direct neighbour or the policy is multihop, the links where
+    /// they are carried, and the gateway bit.
     fn write_entry(&self, sink: &mut SliceSink<'_>, row: usize, details: Details) -> bool {
         let Some(node) = self.node(row) else {
             return false;
         };
         let (want_zid, want_links) = details.fields();
         let carry_locators =
-            (row == SELF_ROW || self.is_direct_neighbour(&node.zid)) && !node.locators.is_empty();
+            (self.multihop || row == SELF_ROW || self.is_direct_neighbour(&node.zid))
+                && !node.locators.is_empty();
         let zid_bytes = FrameBytes::new(node.zid.as_slice());
         let zid = if want_zid {
             let Some(zid) = Bounded::new(FrameRun::one(&zid_bytes)) else {
@@ -1489,23 +1804,27 @@ mod tests {
         wires: BTreeMap<(usize, u64), (usize, u64)>,
         next_face: u64,
         compared: usize,
+        multihop: bool,
     }
 
     impl Twins {
-        fn new() -> Self {
+        fn new(multihop: bool) -> Self {
             Self {
                 nodes: Vec::new(),
                 wires: BTreeMap::new(),
                 next_face: 0,
                 compared: 0,
+                multihop,
             }
         }
 
         fn node(&mut self, id: u8, wire: u8, locators: &[String]) -> usize {
             let whatami = WhatAmI::from_wire(wire).expect("a role");
-            let mut core = GossipCore::new(&zid(id), whatami).expect("a zid");
+            let policy = policy_of(whatami, self.multihop);
+            let mut core = GossipCore::with_policy(&zid(id), whatami, policy).expect("a zid");
             core.set_self_locators(locators.to_vec());
-            let mut table = GossipTable::new(Ample::new(), &zid(id), whatami).expect("a zid");
+            let mut table =
+                GossipTable::with_policy(Ample::new(), &zid(id), whatami, policy).expect("a zid");
             table.set_self_locators(locators.iter().map(String::as_str));
             self.nodes.push(Twin {
                 id,
@@ -1588,12 +1907,34 @@ mod tests {
                 );
                 out.push((node, sent.face, list));
             }
-            let dials: Vec<(Vec<u8>, Vec<String>)> = effects
+            let mut dials: Vec<(Vec<u8>, Vec<String>)> = effects
                 .dials
                 .into_iter()
                 .map(|dial| (dial.zid, dial.locators))
                 .collect();
-            let (owed_lists, owed_dials) = owed_said(owed);
+            let (mut owed_lists, mut owed_dials) = owed_said(owed);
+            if self.multihop {
+                // The two number the nodes an entry introduces in orders of their own, so each
+                // number is read as the node it stands for, and the entries and the dials as sets.
+                let twin = &self.nodes[node];
+                let by_core: BTreeMap<u64, Vec<u8>> = twin
+                    .core
+                    .net
+                    .node_zids()
+                    .filter_map(|z| Some((twin.core.net.local_psid_of(&z)?, z.as_slice().to_vec())))
+                    .collect();
+                let by_table: BTreeMap<u64, Vec<u8>> = twin
+                    .table
+                    .held_rows()
+                    .filter_map(|row| {
+                        Some((row as u64, twin.table.node(row)?.zid.as_slice().to_vec()))
+                    })
+                    .collect();
+                lists = named(lists, &by_core);
+                owed_lists = named(owed_lists, &by_table);
+                dials.sort();
+                owed_dials.sort();
+            }
             assert_eq!(owed_lists, lists, "node {node}: the lists the core sends");
             assert_eq!(owed_dials, dials, "node {node}: the nodes the core dials");
             assert_eq!(
@@ -1624,6 +1965,90 @@ mod tests {
         }
     }
 
+    /// The policy a node of the twins runs: the shipped one, multihop or not.
+    fn policy_of(whatami: WhatAmI, multihop: bool) -> GossipPolicy {
+        GossipPolicy {
+            multihop,
+            ..GossipPolicy::shipped(whatami)
+        }
+    }
+
+    /// `lists` with each number read as the node it stands for in `names` (an entry's own, and
+    /// its links'), and each list's entries as a set.
+    fn named(
+        lists: BTreeMap<u64, Vec<Entry>>,
+        names: &BTreeMap<u64, Vec<u8>>,
+    ) -> BTreeMap<u64, Vec<Entry>> {
+        let name = |psid: u64| names.get(&psid).map_or(0, |zid| u64::from(zid[0]) << 32);
+        lists
+            .into_iter()
+            .map(|(face, entries)| {
+                let mut entries: Vec<Entry> = entries
+                    .into_iter()
+                    .map(|entry| {
+                        let mut links: Vec<u64> = entry.links.iter().map(|&l| name(l)).collect();
+                        links.sort_unstable();
+                        Entry {
+                            psid: name(entry.psid),
+                            links,
+                            ..entry
+                        }
+                    })
+                    .collect();
+                entries.sort_by_key(|entry| entry.psid);
+                (face, entries)
+            })
+            .collect()
+    }
+
+    /// A seeded mesh of four peers and a router, linked and unlinked in the seed's order, parallel
+    /// links among them: how many events the twins compared.
+    fn seeded_mesh(seed: u64, multihop: bool) -> usize {
+        let mut twins = Twins::new(multihop);
+        twins.node(1, WIRE_PEER, &[locator(1)]);
+        twins.node(2, WIRE_PEER, &[locator(2), "udp/10.0.1.2:7447".to_string()]);
+        twins.node(3, WIRE_PEER, &[]);
+        twins.node(4, WIRE_ROUTER, &[locator(4)]);
+        twins.node(5, WIRE_PEER, &[locator(5)]);
+        let mut held: Vec<(usize, u64)> = Vec::new();
+        let mut rng = seed;
+        for _ in 0..24 {
+            rng = rng
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let pick = (rng >> 33) as usize;
+            if held.is_empty() || pick % 3 != 0 {
+                let a = pick % 5;
+                let b = (pick / 5) % 5;
+                if a != b {
+                    let face = twins.link(a, b, None, None);
+                    held.push((a, face));
+                }
+            } else {
+                let (a, face) = held.swap_remove((pick / 3) % held.len());
+                twins.down(a, face);
+            }
+        }
+        twins.compared
+    }
+
+    /// Multihop, the table is held to the core the same way, with each number read as the node it
+    /// stands for and the entries of a list and the dials of an event compared as sets: the
+    /// nodes an entry introduces take numbers in the order the entry lists them in the table
+    /// and in the order of a hash map in the graph. Turned red by any rule of the table that
+    /// differs from the graph's multihop gossip: the link-state sequence gate, the role and
+    /// gateway bit an update restates, the nodes a link introduces, what a bootstrap, a new link
+    /// or a passed-on list carries, whose locators ride, which nodes are let go of.
+    #[test]
+    fn the_table_answers_what_the_core_answers_in_seeded_multihop_meshes() {
+        let seeds = [0x5eed_0001_u64, 0x5eed_0002, 0x5eed_0003, 0x5eed_0004];
+        let compared: usize = seeds.iter().map(|&seed| seeded_mesh(seed, true)).sum();
+        assert!(
+            compared > 100,
+            "CONTROL: the meshes carried lists: {compared}"
+        );
+    }
+
     /// The table is held to the core it replaces: in meshes of peers and a router linked and
     /// unlinked in seeded orders, parallel links among them, each event answers the same lists on
     /// the same faces (every field, a node by the same number) and names the same nodes to dial,
@@ -1635,32 +2060,7 @@ mod tests {
     fn the_table_answers_what_the_core_answers_in_seeded_meshes() {
         let mut compared = 0;
         for seed in [0x5eed_0001_u64, 0x5eed_0002, 0x5eed_0003, 0x5eed_0004] {
-            let mut twins = Twins::new();
-            twins.node(1, WIRE_PEER, &[locator(1)]);
-            twins.node(2, WIRE_PEER, &[locator(2), "udp/10.0.1.2:7447".to_string()]);
-            twins.node(3, WIRE_PEER, &[]);
-            twins.node(4, WIRE_ROUTER, &[locator(4)]);
-            twins.node(5, WIRE_PEER, &[locator(5)]);
-            let mut held: Vec<(usize, u64)> = Vec::new();
-            let mut rng = seed;
-            for _ in 0..24 {
-                rng = rng
-                    .wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(1_442_695_040_888_963_407);
-                let pick = (rng >> 33) as usize;
-                if held.is_empty() || pick % 3 != 0 {
-                    let a = pick % 5;
-                    let b = (pick / 5) % 5;
-                    if a != b {
-                        let face = twins.link(a, b, None, None);
-                        held.push((a, face));
-                    }
-                } else {
-                    let (a, face) = held.swap_remove((pick / 3) % held.len());
-                    twins.down(a, face);
-                }
-            }
-            compared += twins.compared;
+            compared += seeded_mesh(seed, false);
         }
         assert!(
             compared > 100,
@@ -1675,7 +2075,15 @@ mod tests {
     /// numbers a link otherwise.
     #[test]
     fn the_table_answers_what_the_core_answers_where_a_gateway_hears_links() {
-        let mut twins = Twins::new();
+        for multihop in [false, true] {
+            assert!(gateway_hears_links(multihop) > 8, "CONTROL: lists crossed");
+        }
+    }
+
+    /// A hub's gateway hearing of a peer that comes and goes and comes back, and of a router:
+    /// how many events the twins compared.
+    fn gateway_hears_links(multihop: bool) -> usize {
+        let mut twins = Twins::new(multihop);
         let hub = twins.node(1, WIRE_PEER, &[locator(1)]);
         let gateway = twins.node(2, WIRE_PEER, &[locator(2)]);
         let peer = twins.node(3, WIRE_PEER, &[locator(3)]);
@@ -1685,16 +2093,23 @@ mod tests {
         twins.link(router, hub, None, None);
         twins.down(peer, face);
         twins.link(hub, peer, None, None);
-        assert!(twins.compared > 8, "CONTROL: lists crossed");
+        twins.compared
     }
 
     /// The list a hub (zid 1, reachable at `locator(1)`) tells a new face from node 9, once each
     /// of `neighbours` linked to it and told it where it is reachable.
     fn hub_bootstrap(hub_locators: &[String], neighbours: &[u8]) -> Vec<u8> {
-        let mut hub = GossipCore::new(&zid(1), WhatAmI::Peer).expect("a zid");
+        hub_list(hub_locators, neighbours, false)
+    }
+
+    /// [`hub_bootstrap`], every node of it multihop or not.
+    fn hub_list(hub_locators: &[String], neighbours: &[u8], multihop: bool) -> Vec<u8> {
+        let policy = policy_of(WhatAmI::Peer, multihop);
+        let core = |n: u8| GossipCore::with_policy(&zid(n), WhatAmI::Peer, policy).expect("a zid");
+        let mut hub = core(1);
         hub.set_self_locators(hub_locators.to_vec());
         for (face, &n) in (0u64..).zip(neighbours) {
-            let mut peer = GossipCore::new(&zid(n), WhatAmI::Peer).expect("a zid");
+            let mut peer = core(n);
             peer.set_self_locators(vec![locator(n)]);
             let _ = hub.face_up(face, &identity(n, WIRE_PEER, None));
             for sent in peer.face_up(0, &identity(1, WIRE_PEER, None)).sends {
@@ -1857,18 +2272,69 @@ mod tests {
         assert_eq!(table.node_count(), 4, "CONTROL: the list was taken in");
     }
 
-    /// A policy that floods past the next hop is refused, as these rows hold one hop alone, and
-    /// a zid that is none is refused as the core refuses it.
+    /// A zid that is none is refused as the core refuses it, under either policy, and a policy
+    /// that floods past the next hop is taken. Turned red by a table that refuses a policy the
+    /// core runs, or takes a zid the core refuses.
     #[test]
-    fn a_table_of_one_hop_refuses_a_multihop_policy() {
-        let multihop = GossipPolicy {
-            multihop: true,
-            ..GossipPolicy::shipped(WhatAmI::Peer)
-        };
+    fn a_table_refuses_the_zid_the_core_refuses_under_either_policy() {
         let store = || FixedGossipStore::<4, 2, 4>::new();
-        assert!(GossipTable::with_policy(store(), &zid(9), WhatAmI::Peer, multihop).is_none());
-        assert!(GossipTable::new(store(), &[0; 16], WhatAmI::Peer).is_none());
-        assert!(GossipTable::new(store(), &zid(9), WhatAmI::Peer).is_some());
+        for multihop in [false, true] {
+            let policy = policy_of(WhatAmI::Peer, multihop);
+            assert!(GossipTable::with_policy(store(), &[0; 16], WhatAmI::Peer, policy).is_none());
+            assert!(GossipCore::with_policy(&[0; 16], WhatAmI::Peer, policy).is_none());
+            let table = GossipTable::with_policy(store(), &zid(9), WhatAmI::Peer, policy);
+            assert_eq!(table.map(|table| table.multihop), Some(multihop));
+        }
+    }
+
+    /// Multihop, a list's links name nodes the table holds no row of: each takes a row as it is
+    /// named, and one that finds none is counted with the entry that comes for it later, a
+    /// number the face has no room for drops its entry, and the node kept is named to dial at
+    /// the locators the list carried for it. Turned red by a node introduced past the rows, a
+    /// refusal not counted, or a kept node not dialled.
+    #[test]
+    fn multihop_links_past_the_rows_are_refused_and_counted() {
+        // The hub's list: itself, linked to 2, 3 and this node, then 2, 3 and this node, numbered
+        // 0 to 3; the face keeps three numbers, and the table has a row for two besides its own.
+        let list = hub_list(&[locator(1)], &[2, 3], true);
+        let hub = zid(1);
+        let policy = policy_of(WhatAmI::Peer, true);
+        let mut table = GossipTable::with_policy(
+            FixedGossipStore::<3, 2, 4>::new(),
+            &zid(9),
+            WhatAmI::Peer,
+            policy,
+        )
+        .expect("a zid");
+        let mut span = vec![0u8; 4096];
+        let mut owed = Owed::new(&mut span);
+        table.face_up(5, hub_seen(&hub), &mut owed);
+        owed.clear();
+        table.received(5, &view(&list), &mut owed);
+        assert_eq!(
+            table.counts(),
+            GossipCounts {
+                nodes_refused: 2,
+                entries_refused: 1,
+                ..GossipCounts::default()
+            },
+            "the node past the rows, named by the hub's links and by its own entry; this node's \
+             own entry, whose number found no room"
+        );
+        assert_eq!(table.node_count(), 3);
+        let (_, dials) = owed_said(&owed);
+        let [(dialled, at)] = dials.as_slice() else {
+            panic!("one node is dialled: {dials:?}");
+        };
+        assert!(
+            *dialled == zid(2) || *dialled == zid(3),
+            "a node the hub linked"
+        );
+        assert_eq!(*at, vec![locator(dialled[0])]);
+        assert!(
+            table.row_of(&Zid::from_slice(dialled)).is_some(),
+            "it is kept"
+        );
     }
 
     /// The records of a span read back as they were written: a list's face and bytes, a dial's
@@ -1907,12 +2373,33 @@ mod tests {
     /// anywhere in the three.
     #[test]
     fn a_face_comes_and_goes_with_the_heap_refusing() {
-        let list = hub_bootstrap(&[locator(1)], &[2, 3]);
+        // Single hop: the bootstrap and two dials. Multihop: those, and the two nodes the list
+        // introduced passed back on the face it came on.
+        for (multihop, expected) in [(false, (3, 2, 1)), (true, (4, 2, 1))] {
+            assert_eq!(
+                heap_refusing(multihop),
+                Some(expected),
+                "multihop {multihop}: only the session's own node once the hub left"
+            );
+        }
+    }
+
+    /// What `a_face_comes_and_goes_with_the_heap_refusing` reads: the records owed, the dials
+    /// among them and the nodes held once the face went down.
+    fn heap_refusing(multihop: bool) -> Option<(usize, usize, usize)> {
+        let list = hub_list(&[locator(1)], &[2, 3], multihop);
         let hub = zid(1);
         let mut span = vec![0u8; 4096];
-        let mut table = table_of::<12, 4, 12>(9);
+        let policy = policy_of(WhatAmI::Peer, multihop);
+        let mut table = GossipTable::with_policy(
+            FixedGossipStore::<12, 4, 12>::new(),
+            &zid(9),
+            WhatAmI::Peer,
+            policy,
+        )
+        .expect("a zid");
         table.set_self_locators([locator(9).as_str()]);
-        let answered = crate::test_heap::refused(|| {
+        crate::test_heap::refused(|| {
             let mut owed = Owed::new(&mut span);
             table.face_up(5, hub_seen(&hub), &mut owed);
             let view = LinkstateListView::decode(&mut SceCursor::new(&list)).ok()?;
@@ -1924,11 +2411,219 @@ mod tests {
                 .count();
             table.face_down(5);
             Some((records, dials, table.node_count()))
-        });
+        })
+    }
+
+    /// A table over rows a host holds answers what one over the fixed store answers, row for row,
+    /// and holds no node row past `NODES` however many its container holds; a container of no
+    /// node row has none for the session's own node, and no table is made over it. Turned red by
+    /// a held store that reads its container's rows past `NODES` (a node kept that the fixed
+    /// store refuses), or one that hands the table other rows than its own.
+    #[test]
+    fn a_held_store_answers_what_the_fixed_store_answers() {
+        let list = hub_bootstrap(&[locator(1)], &[2, 3, 4]);
+        let hub = zid(1);
+        let policy = policy_of(WhatAmI::Peer, false);
+        let mut fixed = GossipTable::with_policy(
+            FixedGossipStore::<4, 2, 3>::new(),
+            &zid(9),
+            WhatAmI::Peer,
+            policy,
+        )
+        .expect("a zid");
+        // Two node rows more than `NODES`, which the table must not take.
+        let nodes: Vec<NodeSlotOf<4, 2>> = (0..6).map(|_| NodeSlot::Fresh).collect();
+        let faces: Vec<FaceSlotOf<4>> = (0..3).map(|_| None).collect();
+        let mut held = GossipTable::with_policy(
+            HeldGossipStore::<_, _, 4, 2>::new(nodes, faces),
+            &zid(9),
+            WhatAmI::Peer,
+            policy,
+        )
+        .expect("a zid");
+        fn said(table: &mut dyn FnMut(&mut Owed<'_>)) -> Vec<u8> {
+            let mut span = vec![0u8; 4096];
+            let used = {
+                let mut owed = Owed::new(&mut span);
+                table(&mut owed);
+                owed.used()
+            };
+            span.truncate(used);
+            span
+        }
+        let up_fixed = said(&mut |owed| fixed.face_up(5, hub_seen(&hub), owed));
+        let up_held = said(&mut |owed| held.face_up(5, hub_seen(&hub), owed));
+        assert!(!up_fixed.is_empty(), "CONTROL: the hub is told the session");
+        assert_eq!(up_held, up_fixed);
+        let heard_fixed = said(&mut |owed| fixed.received(5, &view(&list), owed));
+        let heard_held = said(&mut |owed| held.received(5, &view(&list), owed));
+        assert_eq!(heard_held, heard_fixed);
+        assert_eq!(held.counts(), fixed.counts());
         assert_eq!(
-            answered,
-            Some((3, 2, 1)),
-            "the bootstrap and two dials; only the session's own node once the hub left"
+            fixed.counts().nodes_refused,
+            1,
+            "CONTROL: the rows refuse a node"
         );
+        assert_eq!(held.node_count(), fixed.node_count());
+
+        let none: Vec<NodeSlotOf<4, 2>> = Vec::new();
+        let faces: Vec<FaceSlotOf<4>> = (0..3).map(|_| None).collect();
+        assert!(
+            GossipTable::with_policy(
+                HeldGossipStore::<_, _, 4, 2>::new(none, faces),
+                &zid(9),
+                WhatAmI::Peer,
+                policy,
+            )
+            .is_none(),
+            "no row for the session's own node"
+        );
+    }
+
+    /// The graph's text of a single-hop table is the core's, character for character: the
+    /// session's node and each face's far end in the order of the faces' ids, a node two faces
+    /// reach written once. Turned red by faces written in the order of their slots, by a far end
+    /// written twice, or by a label that is not the zid's zenoh text.
+    #[test]
+    fn a_single_hop_graph_reads_as_the_cores() {
+        let mut core = GossipCore::new(&zid(1), WhatAmI::Peer).expect("a zid");
+        let mut table = table_of::<6, 2, 4>(1);
+        let mut span = vec![0u8; 4096];
+        // Slots fill in the order the faces come; ids are not in that order.
+        for (face, n) in [(9, 3), (2, 2), (5, 3), (7, 4)] {
+            let _ = core.face_up(face, &identity(n, WIRE_PEER, None));
+            table.face_up(
+                face,
+                identity(n, WIRE_PEER, None).seen(),
+                &mut Owed::new(&mut span),
+            );
+        }
+        let mut text = String::new();
+        table.write_graph(&mut text);
+        assert_eq!(text, core.graph_text());
+        assert_eq!(text.matches("label").count(), 4, "{text}");
+    }
+
+    /// A multihop table writes each node once and an edge between each two that link to each
+    /// other, costed as the graph costs it: the same labels and the same edges as the core's
+    /// graph, whose numbers for the nodes are its own. Turned red by an edge written for a link
+    /// only one end states, by an edge written twice, or by a cost that is not the graph's.
+    #[test]
+    fn a_multihop_graph_holds_the_cores_nodes_and_edges() {
+        let policy = policy_of(WhatAmI::Peer, true);
+        let list = hub_list(&[locator(1)], &[2, 3], true);
+        let hub = zid(1);
+        let mut core = GossipCore::with_policy(&zid(9), WhatAmI::Peer, policy).expect("a zid");
+        let mut table =
+            GossipTable::with_policy(Ample::new(), &zid(9), WhatAmI::Peer, policy).expect("a zid");
+        let mut span = vec![0u8; 8192];
+        let _ = core.face_up(5, &identity(1, WIRE_PEER, None));
+        table.face_up(5, hub_seen(&hub), &mut Owed::new(&mut span));
+        let owned = LinkstateListOwned::decode(&mut SceCursor::new(&list)).expect("a list");
+        let _ = core.received(5, owned);
+        table.received(5, &view(&list), &mut Owed::new(&mut span));
+        // Each line without its numbers: a node's label, or an edge's cost.
+        let shape = |text: &str| {
+            let mut lines: Vec<String> = text
+                .lines()
+                .filter_map(|line| line.split_once("label").map(|(_, rest)| rest.to_string()))
+                .collect();
+            lines.sort_unstable();
+            lines
+        };
+        let mut text = String::new();
+        table.write_graph(&mut text);
+        let ours = shape(&text);
+        assert_eq!(ours, shape(&core.graph_text()));
+        assert_eq!(
+            text.matches(" -- ").count(),
+            3,
+            "the hub to each and to this node: {text}"
+        );
+        let cost = wz_routing_graph::edge_cost(
+            &Zid::from_slice(&zid(1)),
+            &Zid::from_slice(&zid(9)),
+            wz_routing_graph::LinkEdgeWeight::DEFAULT,
+        );
+        assert!(
+            text.contains(&format!("[ label = \"{cost:?}\" ]")),
+            "{text}"
+        );
+    }
+
+    /// A span kept between calls is owed into again where its records end, and its records are
+    /// read back from its bytes alone. Turned red by a `resume` that writes over what was owed,
+    /// or by a `used` that is not where the records end.
+    #[test]
+    fn a_resumed_span_owes_after_its_records() {
+        let mut span = vec![0u8; 256];
+        let first = {
+            let mut owed = Owed::new(&mut span);
+            assert!(owed.push_list(7, 0, |_| true));
+            owed.used()
+        };
+        let mut kept = FixedLocators::<1>::default();
+        assert!(kept.keep("tcp/1.2.3.4:5"));
+        let used = {
+            let mut owed = Owed::resume(&mut span, first);
+            assert!(owed.push_dial(&Zid::from_slice(&zid(3)), &kept));
+            owed.used()
+        };
+        assert!(used > first);
+        let records: Vec<OwedRecord<'_>> =
+            OwedRecords::of(span.get(..used).expect("within")).collect();
+        assert_eq!(records.len(), 2, "{records:?}");
+        assert_eq!(
+            records[0],
+            OwedRecord::List {
+                face: 7,
+                list: &[0]
+            }
+        );
+        assert!(matches!(records[1], OwedRecord::Dial(dial) if dial.zid() == zid(3)));
+        // A record count past the span is held to the span.
+        assert_eq!(Owed::resume(&mut span, 999).used(), 256);
+    }
+
+    /// An entry with every field at its longest fits the bound the owed span is sized by: the
+    /// longest sequence number, a zid of sixteen bytes, every locator row full and a link to every
+    /// row, numbered by the highest row. Turned red by a bound that leaves out a field, or counts
+    /// a vle short.
+    #[test]
+    fn the_longest_entry_fits_its_bound() {
+        fn longest<const NODES: usize, const LOCATORS: usize>() -> (usize, usize) {
+            let text = "x".repeat(LOCATOR_BYTES);
+            let zid = [0xab; ZID_BYTES];
+            let zid_bytes = FrameBytes::new(&zid);
+            let locators: Vec<LocatorParts<'_>> = (0..LOCATORS)
+                .map(|_| LocatorParts {
+                    locator: Bounded::new(FrameText::new(&text)).expect("a row's text"),
+                })
+                .collect();
+            let links: Vec<LinkstateLinkParts> = (0..NODES)
+                .map(|_| LinkstateLinkParts {
+                    psid: (NODES - 1) as u64,
+                })
+                .collect();
+            let parts = LinkstateParts {
+                options: OPT_P | OPT_W | OPT_L | OPT_G,
+                psid: (NODES - 1) as u64,
+                sn: u64::MAX,
+                zid: Some(Bounded::new(FrameRun::one(&zid_bytes)).expect("a zid")).into(),
+                whatami: Some(WhatAmI::Router.to_api()).into(),
+                locators: Some(Bounded::new(FrameSlice::new(&locators)).expect("locators")).into(),
+                options_h: LinkstateOptionsH::NotH {
+                    links: Bounded::new(FrameSlice::new(&links)).expect("links"),
+                },
+            };
+            let mut buffer = vec![0u8; 1 << 20];
+            let mut sink = SliceSink::new(&mut buffer);
+            assert!(parts.encode(&mut sink).is_ok());
+            (sink.position(), longest_entry_bytes(NODES, LOCATORS))
+        }
+        for (written, bound) in [longest::<17, 4>(), longest::<1, 0>(), longest::<300, 2>()] {
+            assert!(written <= bound, "{written} bytes past the bound {bound}");
+        }
+        assert!(owed_span_bytes(17, 4) >= 2 * (LIST_HEAD + 17 * longest_entry_bytes(17, 4)));
     }
 }

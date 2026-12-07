@@ -761,6 +761,27 @@ config WZ_LIMIT_MAX_MEMBER_KEYEXPRS
 	  its MAX_GROUP_MEMBERS members when the session opens. The default is
 	  MAX_PEER_KEYEXPR_ALIASES, one peer's.
 
+config WZ_LIMIT_MAX_GOSSIP_NODES
+	int "MAX_GOSSIP_NODES"
+	default 16
+	help
+	  The nodes a session's gossip holds beside its own, each the row of a node a
+	  face reached or a list told of: its zid, role, sequence number, locators and
+	  links. A node told of when every row is held is not kept, not dialled and
+	  counted, and is told of again by the next list that names it. A face whose
+	  far end finds no row is held and told nothing. Read only by a build with
+	  gossip, and reserved only by a session that gossips.
+
+config WZ_LIMIT_MAX_GOSSIP_LOCATORS
+	int "MAX_GOSSIP_LOCATORS"
+	default 4
+	help
+	  The locators a session's gossip keeps of one node, each a row of
+	  MAX_LOCATOR_LEN bytes, in the order the node advertised them. A locator past
+	  them, or longer than a row, is skipped whole and counted, never cut short;
+	  the node is dialled at the first of the kept locators a dial begins to. Read
+	  only by a build with gossip, and reserved only by a session that gossips.
+
 config WZ_LIMIT_MAX_SCOUT_INTERFACES
 	int "MAX_SCOUT_INTERFACES"
 	default 10
