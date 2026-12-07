@@ -7,7 +7,7 @@
 # MSVC against it and run, one verdict line per scenario in the step summary. The Platform
 # workflow's `pico-upstream-windows` and `pico-upstream-windows-single-thread` jobs run it every
 # night on the packages their `package-windows*` jobs uploaded, with zenoh-pico itself as the
-# control; ci.yml's `release-dll-windows` runs it on every push on the package it has just built,
+# control; ci.yml's `pico-dll-windows` runs it on every push on the packages it has just built,
 # without the control (that job says why). The caller checks the repository out with its
 # submodules first (a local action is read from the checkout). Composite steps take no
 # `timeout-minutes` and a soft site is declared on a workflow's step (deploy/soft_jobs.json), so
