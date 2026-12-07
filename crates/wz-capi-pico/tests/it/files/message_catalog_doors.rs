@@ -219,6 +219,7 @@ mod e2e {
     use wz_app_frame::message_catalog::{build_limits, Catalog};
     use wz_capi_pico::e2e_receiver::*;
     use wz_capi_pico::e2e_sender::*;
+    use wz_capi_pico::e2e_verdict::*;
 
     /// The profile and values texts a program would hand the e2e doors by hand for the pose
     /// message, as the node at `address`.
