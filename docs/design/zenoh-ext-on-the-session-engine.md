@@ -5,7 +5,7 @@ row of the cooperative sessions run's refusals (`docs/design/tokio-engine-exit.m
 "What the cooperative sessions run refuses"): wz ships a crate under upstream's name `zenoh-ext` that
 hosts `wz-ext-pubsub` over the zenoh crate (`wz-zenoh`), and the demo's `advanced_publish` and
 `advanced_subscribe` roles are written over it, so the row "the role is written over the port, its
-entity carried by the zenoh crate's cooperative arm" can go. It is row 22 of section 3.8 of that note.
+entity carried by the zenoh crate's cooperative arm" can go. It is row 23 of section 3.8 of that note.
 The steps are: (1) this note, (2) the publisher, (3) the subscriber, (4) the demo's two roles. Nothing
 here was built or run; every fact is read from the tree at the base, cited where it lies, and upstream
 is the pinned 1.10.2 checkout.
