@@ -22,6 +22,7 @@ use core::ffi::c_int;
 use core::net::IpAddr;
 
 use wz_capi_port::ScoutAsk;
+#[cfg(feature = "scout-survey")]
 use wz_runtime_coop::udp_link::unspecified_like;
 use wz_runtime_coop::ClockSource;
 use wz_runtime_posix::group::MulticastSocket;
@@ -141,42 +142,47 @@ pub fn scout_window<S: MulticastSocket + ReadableAmong, C: ClockSource>(
 }
 
 /// The sockets a window of `ask` reads: one asking by the first IPv4 address of every interface
-/// that is up and can carry multicast, walked where the host holds its list (`members_over`).
+/// that is up and can carry multicast, walked where the host holds its list, and the IPv4
+/// wildcard in their stead as `asks_by_the_wildcard` rules (`members_over`).
 #[inline(always)]
 fn members_of<S: MulticastSocket + ReadableAmong>(ask: &ScoutAsk) -> ScoutMembers<S> {
     wz_runtime_posix::interfaces::walk_multicast_interface_addresses(|locals| {
-        members_over::<S>(ask, Some(locals))
+        // Read as for a walk that found none: the stand-in is asked only where it gave nothing.
+        members_over::<S>(ask, locals, asks_by_the_wildcard(Some(false), ask.wildcard))
     })
-    .unwrap_or_else(|| members_over::<S>(ask, None))
+    .unwrap_or_else(|| {
+        let stand_in = asks_by_the_wildcard(None, ask.wildcard);
+        members_over::<S>(
+            ask,
+            &mut core::iter::empty::<core::net::Ipv4Addr>(),
+            stand_in,
+        )
+    })
 }
 
-/// The sockets a window of `ask` reads over the addresses `walked`, the walk of the host's
-/// interfaces, gave, `None` where the host has no list to walk (Windows) or could not read it.
-/// Where the walk gave none of the group's family, the window asks by that family's wildcard, its
-/// egress the system's choice, as `asks_by_the_wildcard` rules: zenoh-pico's scout opens its one
-/// link on no interface where its platform has no interface iterator
+/// The sockets a window of `ask` reads over the addresses `walked` gives, and, where it gives
+/// none and `stand_in`, over the IPv4 wildcard, its egress the system's choice: zenoh-pico's
+/// scout opens its one link on no interface where its platform has no interface iterator
 /// (`vendor/zenoh-pico/src/session/scout.c` @
 /// `z_result_t ret = _z_scout_add_link(scout, locator, NULL);`), so a window with no list to walk
-/// still asks.
+/// still asks. IPv4 alone, as the walk is: an IPv6 group is asked by no window. Every case opens
+/// through the one `ScoutMembers::open` of a `dyn` iterator, so the stand-in costs the window
+/// no second copy of it.
 fn members_over<S: MulticastSocket + ReadableAmong>(
     ask: &ScoutAsk,
-    walked: Option<&mut dyn Iterator<Item = core::net::Ipv4Addr>>,
+    walked: &mut dyn Iterator<Item = core::net::Ipv4Addr>,
+    stand_in: bool,
 ) -> ScoutMembers<S> {
-    let mut walked = walked.map(Iterator::peekable);
-    // The walk gives IPv4 addresses alone, of which an IPv6 group leaves by none.
-    let found = walked
-        .as_mut()
-        .map(|locals| ask.group.is_ipv4() && locals.peek().is_some());
-    if asks_by_the_wildcard(found, ask.wildcard) {
-        let wildcard = [unspecified_like(ask.group)];
-        return ScoutMembers::<S>::open(ask.group, ask.port, wildcard, ask.on_group);
-    }
-    ScoutMembers::<S>::open(
-        ask.group,
-        ask.port,
-        walked.into_iter().flatten(),
-        ask.on_group,
-    )
+    let mut stand_in = stand_in.then_some(core::net::Ipv4Addr::UNSPECIFIED);
+    let mut asked = core::iter::from_fn(|| match walked.next() {
+        Some(local) => {
+            stand_in = None;
+            Some(local)
+        }
+        None => stand_in.take(),
+    });
+    let asked: &mut dyn Iterator<Item = core::net::Ipv4Addr> = &mut asked;
+    ScoutMembers::<S>::open(ask.group, ask.port, asked, ask.on_group)
 }
 
 /// Whether a window asks by its group family's wildcard, given whether the walk of the host's
