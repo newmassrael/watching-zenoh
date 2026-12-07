@@ -1882,14 +1882,13 @@ config WZ_POLICY_TX_FRAGMENT_CREDIT
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
 	depends on WZ_CAP_TX_FRAGMENT_CREDIT
 	help
-	  Whether a session holds a budget of fragments and tells a peer that a chain was
-	  cut. Off, as zenoh-pico, a chain is never cut for want of credit, and one its
-	  link cuts ends where it was cut. On, a chain draws on the session's fragment
-	  budget, and a chain cut once some of it left is ended by a stop fragment the
-	  peer reads. A build without the tx-fragment-credit capability has only off.
-	  Upstream: zenoh-pico's chain of fragments draws on no budget and ends at the
-	  fragment whose write failed, with no fragment that tells the peer the chain
-	  was cut.
+	  Whether a session holds a budget of fragments. Off, as zenoh-pico, a chain is
+	  never cut for want of credit. On, a chain draws on the session's fragment
+	  budget, and one the budget cuts once some of it left is ended by a stop
+	  fragment the peer reads, as every chain its link cuts is in a build with the
+	  tx-fragment-credit capability, whatever this policy says. A build without the
+	  capability has only off.
+	  Upstream: zenoh-pico's chain of fragments draws on no budget.
 
 config WZ_POLICY_TX_FRAGMENT_CREDIT_ALLOWS_OFF
 	bool "tx-fragment-credit allows off" if WZ_POLICY_TX_FRAGMENT_CREDIT

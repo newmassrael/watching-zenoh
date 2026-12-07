@@ -1,0 +1,756 @@
+# The numbers of wz-capi-c's own C ABI: each revision with its major and what it changed, and
+# each wz_capi_c_* door with the revision that brought it. Written by the landing of each
+# change (scripts/lib/abi_register.py), never by hand; the revision the library and its header
+# state is generated from it (docs/design/abi-revision-at-landing.md).
+#
+# The doors are the functions crates/wz-capi-c/include/wz_capi_c.h declares with the prefix
+# its include guard names (capi_c_wz_door_header.declared), read with no compiler. That the
+# built library exports exactly these, in every profile, and answers this revision from
+# wz_capi_c_abi_version is held by scripts/lib/capi_c_abi_pin.py, which reads the library
+# with nm and loads it. The z_* / zc_* / ze_* doors are upstream zenoh-c's contract and have
+# no row; a change of what one does, as wz_capi_c.h states it, is a revision of meaning.
+family = "capi-c"
+released_majors = []
+
+[[revision]]
+revision = 1
+major = 1
+summary = '''
+The first revision: the wz-own door set of wz-capi-c had no revision before, so there was no
+earlier number to be compatible with. Its doors: the revision door (`wz_capi_c_abi_version`),
+the layout report (`wz_capi_c_layout`, `wz_capi_c_layout_name`), the config keys the reader
+honours, and the doors that emit a stock-zenoh config and judge one.
+'''
+
+[[revision]]
+revision = 2
+major = 1
+summary = '''
+It moved to 2 for `wz_capi_c_config_disposition`, the honoured config keys asked by name: a new
+door under the old revision is a library whose version cannot answer the only question a new door
+raises.
+'''
+
+[[revision]]
+revision = 3
+major = 1
+summary = '''
+It moved to 3 for the group membership doors of zenoh-ext (`crate::group`).
+'''
+
+[[revision]]
+revision = 4
+major = 1
+summary = '''
+It moved to 4 for the config verdict as rows (`crate::config_verdict_rows`), fifteen new
+symbols: a table of (variant, node, key path, endpoint) read a column at a time from an owned
+handle.
+'''
+
+[[revision]]
+revision = 5
+major = 1
+summary = '''
+It moved to 5 for the sender of an end-to-end protected message (`crate::e2e_sender`), eight
+new symbols.
+'''
+
+[[revision]]
+revision = 6
+major = 1
+summary = '''
+It moved to 6 for the size of a message (`crate::limits`), one new symbol, and for the code
+`z_put`, `z_delete` and the publisher's put and delete answer with when a message is larger than
+the session sends (`WZ_CAPI_C_E_VALUE_TOO_LARGE`, which was `Z_EINVAL` before).
+'''
+
+[[revision]]
+revision = 7
+major = 1
+summary = '''
+It moved to 7 for what an open of a configuration would ask of the operating system
+(`wz_capi_c_config_device_requires`), one new symbol.
+'''
+
+[[revision]]
+revision = 8
+major = 1
+summary = '''
+It moved to 8 for the four instruments of the observation plane (`crate::clock_source`,
+`crate::event_log`, `crate::supervision`, `crate::snapshot`), eighteen new symbols and the code
+`WZ_CAPI_C_E_FULL`. Each set is a feature that is off in a build made as the reference is, so a
+library without it exports none of its doors and the number says which header the library was
+built against, not which doors it has.
+'''
+
+[[revision]]
+revision = 9
+major = 1
+summary = '''
+It moved to 9 for the conformance digest of the build (`crate::conformance`,
+`wz_capi_c_conformance_digest`), one new symbol present in every build.
+'''
+
+[[revision]]
+revision = 10
+major = 1
+summary = '''
+It moved to 10 for a node's lifecycle verbs from a client (`crate::lifecycle`): the key a verb
+is asked by (`wz_capi_c_lifecycle_key`) and the answer read back (`wz_capi_c_lifecycle_read`),
+two new symbols and the two structs they take, in a build with `lifecycle-doors` (off by
+default since the doors cost every build about 19 KB; zenoh-c has none).
+'''
+
+[[revision]]
+revision = 11
+major = 1
+summary = '''
+It moved to 11 for the identity a client presents over TLS, made on the computer it runs on
+(`crate::identity`, `wz_capi_c_identity_make`), one new symbol and the struct it fills, in a
+build with `identity-make` (off by default, as the observation plane's features are) on unix.
+'''
+
+[[revision]]
+revision = 12
+major = 1
+summary = '''
+It moved to 12 for the statements a call makes beyond the zenoh-c options
+(`crate::switch_doors`): seven `wz_capi_c_*_ext` doors, three `_default` functions and the three
+statement structs, ten new symbols, and the code `WZ_CAPI_C_E_POLICY_OFF`, in a build with
+`switch-doors` (off by default, as the features above are).
+'''
+
+[[revision]]
+revision = 13
+major = 1
+summary = '''
+It moved to 13 for the two doors that state the links of a liveliness entity
+(`wz_capi_c_liveliness_declare_token_ext`, `wz_capi_c_liveliness_declare_subscriber_ext`), two
+new symbols taking the revision-12 `wz_capi_c_entity_ext_t`, in a build with `switch-doors`,
+which now names the liveliness capability as it names query and queryable.
+'''
+
+[[revision]]
+revision = 14
+major = 1
+summary = '''
+It moved to 14 for the sender of a declared segment profile (`crate::segment_sender`): ten new
+symbols (seven `wz_capi_c_segment_sender_*`, `wz_capi_c_segment_put_options_default` and the two
+internal doors) and the structs they take, in a build with `segment-sender` (off by default).
+'''
+
+[[revision]]
+revision = 15
+major = 1
+summary = '''
+It moved to 15 with no new symbol: `wz_capi_c_config_disposition` has a fourth answer,
+`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`, and `wz_capi_c_config_honoured` lists the keys THIS library
+honours, which leaves out the keys of a capability it was built without (the traffic policy's in
+a build without `interceptors`, for one).
+'''
+
+[[revision]]
+revision = 16
+major = 1
+summary = '''
+It moved to 16 with no new symbol: the rule `wz_capi_c.h` states for the clock a program
+registers changed. `z_timestamp_new` gives a program the node clock's time (the registered clock
+where one is), whatever the clock's standing, and the `clock-quality-stamping` policy holds back
+only the data the node stamps; before it, `z_timestamp_new` read the system clock. Under that
+policy an advanced publisher, every sample of which carries a time, refuses its put
+(`Z_EGENERIC`) and its delete until the clock is reported synchronised, and sends nothing;
+before it, the sample went out stamped with the system clock.
+'''
+
+[[revision]]
+revision = 17
+major = 1
+summary = '''
+It moved to 17 for a subscriber whose callback runs off the receive path (`crate::offload`):
+`wz_capi_c_declare_subscriber_offloaded`, `wz_capi_c_offload_options_default` and
+`wz_capi_c_subscriber_offload_stats`, three new symbols and the two structs they take, in a build
+with `rx-callback-offload` (off by default).
+'''
+
+[[revision]]
+revision = 18
+major = 1
+summary = '''
+It moved to 18 for the door that states the links of a liveliness get
+(`wz_capi_c_liveliness_get_ext`), one new symbol taking the revision-12
+`wz_capi_c_entity_ext_t`, in a build with `switch-doors` and `liveliness-get`.
+'''
+
+[[revision]]
+revision = 19
+major = 1
+summary = '''
+It moved to 19 for a time base the program supplies (`crate::time_base`): eight new symbols
+(`wz_capi_c_time_base_new`, `_advanced`, `_loan`, `_move`, `_drop`,
+`wz_capi_c_config_time_base` and the two internal doors) and the structs they take, in a build
+with `time-base` (off by default).
+'''
+
+[[revision]]
+revision = 20
+major = 1
+summary = '''
+It moved to 20 for what a config's access control decides for a list of messages
+(`crate::acl_verdict`, `wz_capi_c_config_acl_verdicts`), one new symbol answering refusals in the
+revision-4 verdict rows, in a build with `config-verdict` and `interceptors` (both on by
+default).
+'''
+
+[[revision]]
+revision = 21
+major = 1
+summary = '''
+It moved to 21 with no new symbol: the reading a program's resource source writes
+(`wz_capi_c_resource_reading_t`) starts with `struct_size`, which the library sets before it
+calls the source and past which the source writes nothing, so a source built against 20 writes
+its readings where the library reads the size and the availability bits.
+'''
+
+[[symbol]]
+name = "wz_capi_c_abi_version"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_honoured"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_honoured_count"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_link_scheme"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_link_scheme_count"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_to_json5"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_validate"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_validate_for_build"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_validate_topology"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_validate_topology_with_external"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_zenoh_link_scheme"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_zenoh_link_scheme_count"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_layout"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_layout_name"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_disposition"
+since = 2
+
+[[symbol]]
+name = "wz_capi_c_closure_group_event"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_closure_group_event_call"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_closure_group_event_drop"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_closure_group_event_loan"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_closure_member"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_closure_member_call"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_closure_member_drop"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_closure_member_loan"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_drop"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_event_kind"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_event_member"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_event_member_id"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_group_id"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_join"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_leader"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_loan"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_local_member_id"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_size"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_subscribe"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_view"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_wait_for_view_size"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_internal_closure_group_event_check"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_internal_closure_group_event_null"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_internal_closure_member_check"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_internal_closure_member_null"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_internal_group_check"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_internal_group_null"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_internal_member_check"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_internal_member_null"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_clone"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_drop"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_id"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_info"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_lease_ms"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_liveliness"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_loan"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_new"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_options_default"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_refresh_ratio"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_config_validate_for_build_rows"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_validate_rows"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_validate_topology_rows"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_drop"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_finding_count"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_len"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_loan"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_row_endpoint"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_row_finding"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_row_key"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_row_message"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_row_node"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_row_variant"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_internal_config_verdict_check"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_internal_config_verdict_null"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_e2e_sender_drop"
+since = 5
+
+[[symbol]]
+name = "wz_capi_c_e2e_sender_loan"
+since = 5
+
+[[symbol]]
+name = "wz_capi_c_e2e_sender_new"
+since = 5
+
+[[symbol]]
+name = "wz_capi_c_e2e_sender_next"
+since = 5
+
+[[symbol]]
+name = "wz_capi_c_e2e_sender_set"
+since = 5
+
+[[symbol]]
+name = "wz_capi_c_e2e_sender_wrap"
+since = 5
+
+[[symbol]]
+name = "wz_capi_c_internal_e2e_sender_check"
+since = 5
+
+[[symbol]]
+name = "wz_capi_c_internal_e2e_sender_null"
+since = 5
+
+[[symbol]]
+name = "wz_capi_c_session_max_message_bytes"
+since = 6
+
+[[symbol]]
+name = "wz_capi_c_config_device_requires"
+since = 7
+
+[[symbol]]
+name = "wz_capi_c_clock_report"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_clock_source_register"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_clock_source_unregister"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_event_dropped"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_event_emit"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_event_read"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_event_release"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_snapshot_poll"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_snapshot_read"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_snapshot_set_source"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_snapshot_size"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_supervision_check"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_supervision_feed"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_supervision_healthy"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_supervision_set_hook"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_supervision_start"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_supervision_state"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_supervision_stop"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_conformance_digest"
+since = 9
+
+[[symbol]]
+name = "wz_capi_c_lifecycle_key"
+since = 10
+
+[[symbol]]
+name = "wz_capi_c_lifecycle_read"
+since = 10
+
+[[symbol]]
+name = "wz_capi_c_identity_make"
+since = 11
+
+[[symbol]]
+name = "wz_capi_c_declare_publisher_ext"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_declare_querier_ext"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_declare_queryable_ext"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_declare_subscriber_ext"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_delete_ext"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_entity_ext_default"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_get_ext"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_publish_ext_default"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_put_ext"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_query_ext_default"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_liveliness_declare_subscriber_ext"
+since = 13
+
+[[symbol]]
+name = "wz_capi_c_liveliness_declare_token_ext"
+since = 13
+
+[[symbol]]
+name = "wz_capi_c_internal_segment_sender_check"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_internal_segment_sender_null"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_segment_put_options_default"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_segment_sender_drop"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_segment_sender_loan"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_segment_sender_new"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_segment_sender_next"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_segment_sender_put"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_segment_sender_set"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_segment_sender_split"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_declare_subscriber_offloaded"
+since = 17
+
+[[symbol]]
+name = "wz_capi_c_offload_options_default"
+since = 17
+
+[[symbol]]
+name = "wz_capi_c_subscriber_offload_stats"
+since = 17
+
+[[symbol]]
+name = "wz_capi_c_liveliness_get_ext"
+since = 18
+
+[[symbol]]
+name = "wz_capi_c_config_time_base"
+since = 19
+
+[[symbol]]
+name = "wz_capi_c_internal_time_base_check"
+since = 19
+
+[[symbol]]
+name = "wz_capi_c_internal_time_base_null"
+since = 19
+
+[[symbol]]
+name = "wz_capi_c_time_base_advanced"
+since = 19
+
+[[symbol]]
+name = "wz_capi_c_time_base_drop"
+since = 19
+
+[[symbol]]
+name = "wz_capi_c_time_base_loan"
+since = 19
+
+[[symbol]]
+name = "wz_capi_c_time_base_move"
+since = 19
+
+[[symbol]]
+name = "wz_capi_c_time_base_new"
+since = 19
+
+[[symbol]]
+name = "wz_capi_c_config_acl_verdicts"
+since = 20

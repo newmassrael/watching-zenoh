@@ -357,10 +357,13 @@ where
     SessionReassembly::<P, S>::with_staging(session_reassembly_config(policy), chains)
 }
 
-/// The config of a session's Router: the MCU pool's, a chain ended at its deadline.
+/// The config of a session's Router: the MCU pool's, a best-effort chain ended at its deadline
+/// and a reliable one at its last fragment, a gap, its sender's stop fragment or its link's end
+/// alone (`ReassemblyConfig::untimed_reliable`): its sender was answered that the message left,
+/// and its next fragment may wait behind a slow read of its face for longer than the window.
 #[cfg(not(feature = "growing-chains"))]
 fn session_reassembly_config(policy: &SessionPolicy) -> ReassemblyConfig {
-    mcu_reassembly_config(policy)
+    mcu_reassembly_config(policy).with_untimed_reliable(true)
 }
 
 /// The config of a session's Router where chains grow to the session's bound: the MCU pool's
@@ -1780,5 +1783,63 @@ mod tests {
         // At/after the 500 ms deadline: the chain is reclaimed.
         assert_eq!(reasm.sweep(500), 1);
         assert_eq!(reasm.active_chains(), 0);
+    }
+
+    /// A session's Router ends a reliable chain by its fragments alone and a best-effort one at
+    /// the window: past the window the best-effort chain is swept (the CONTROL) while the reliable
+    /// one opened beside it stays open and completes. Turned red by a session config that leaves
+    /// the reliable channel timed (`session_reassembly_config` without `with_untimed_reliable`).
+    #[cfg(not(feature = "growing-chains"))]
+    #[test]
+    fn a_sessions_reliable_chain_outlives_the_window_and_a_best_effort_one_does_not() {
+        use core::ptr::NonNull;
+        use wz_session_core::bounded::Arena;
+
+        #[repr(C, align(16))]
+        struct Memory([u8; 256]);
+
+        let mut memory = Memory([0; 256]);
+        // SAFETY: the memory is aligned as an arena's spans start, 256 bytes long, used by nothing
+        // else, and outlives the arena, the table and the Router, which are dropped before it.
+        let mut arena = unsafe { Arena::over(NonNull::from(&mut memory).cast::<u8>(), 256) };
+        let cells = arena
+            .lend_byte_cells(16, LENT_CHAINS)
+            .expect("the memory holds the table");
+        let policy = SessionPolicy::defaults();
+        let mut router =
+            session_reassembly::<OnePeer, _>(&policy, SessionChains::over(&cells, LENT_CHAINS));
+        let window = mcu_reassembly_config(&policy).reassembly_timeout_ms;
+        let best_effort = |sn: u64, more: u8, payload: &'static [u8]| Fragment {
+            reliable: false,
+            ..frag(sn, more, payload)
+        };
+        assert_eq!(
+            router.ingest(frag(1, 1, b"rel-"), MASK, 0, |_| {}),
+            IngestOutcome::Begun
+        );
+        assert_eq!(
+            router.ingest(best_effort(1, 1, b"be-"), MASK, 0, |_| {}),
+            IngestOutcome::Begun
+        );
+        assert_eq!(
+            router.sweep(window),
+            1,
+            "CONTROL: the best-effort chain ends at the window"
+        );
+        assert_eq!(router.active_chains(), 1);
+        assert_eq!(
+            router.sweep(u64::MAX - 1),
+            0,
+            "no time ends the reliable chain"
+        );
+        let mut rejoined = false;
+        assert_eq!(
+            router.ingest(frag(2, 0, b"end"), MASK, window * 10, |message| {
+                assert_eq!(message, &b"rel-end"[..]);
+                rejoined = true;
+            }),
+            IngestOutcome::Reassembled
+        );
+        assert!(rejoined);
     }
 }

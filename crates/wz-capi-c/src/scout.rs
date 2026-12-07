@@ -87,7 +87,7 @@ fn scout_plan(cfg: &ConfigState, what: u8) -> Option<(ScoutingPlan, SessionPolic
 /// under `policy`, lending every Hello to `each` as it arrives, and returns once the budget has
 /// passed; `false` for a scout that could not be run.
 #[cfg(feature = "engine-tokio")]
-mod window {
+mod tokio_window {
     use wz_capi_core::runtime::runtime_impl::TokioTime;
     use wz_capi_core::scouting_node::scout_for;
     use wz_open_plan::scouting_plan::ScoutingPlan;
@@ -130,10 +130,10 @@ mod window {
     }
 }
 
-/// [`window`] of the cooperative engine: its scout on the host's sockets and clock, whose config
-/// names no time base.
+/// The scout window of the cooperative engine, as `tokio_window` is the tokio engine's: its
+/// scout on the host's sockets and clock, whose config names no time base.
 #[cfg(feature = "os-host")]
-mod window {
+mod coop_window {
     use wz_capi_coop::scout::AskSockets;
     use wz_capi_port::ScoutAsk;
     use wz_open_plan::scouting_plan::ScoutingPlan;
@@ -170,9 +170,16 @@ mod window {
     }
 }
 
+// The scout window of the engine this build runs its sessions on: one name for the two engines'
+// modules, which the lint of module names holds apart although the two engines exclude each other.
+#[cfg(feature = "os-host")]
+use coop_window as window;
+#[cfg(feature = "engine-tokio")]
+use tokio_window as window;
+
 /// What a client's lookup scouts with, as `z_scout` does.
 #[cfg(feature = "os-host")]
-pub(crate) use window::sockets_of;
+pub(crate) use coop_window::sockets_of;
 
 /// `Z_WHATAMI_ROUTER` = 1.
 pub const Z_WHATAMI_ROUTER: c_int = 1;
