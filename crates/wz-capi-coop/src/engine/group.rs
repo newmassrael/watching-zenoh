@@ -2953,14 +2953,9 @@ where
     ) -> bool {
         let join = sends.join.is_some();
         // The stage counts the datagram where the socket takes it.
-        let lent = self.0.lend(&mut |stage| {
-            if join {
-                let _ = stage.join_at_once();
-            }
-            if sends.end_tick {
-                stage.end_keep_alive_tick();
-            }
-        });
+        let lent = self
+            .0
+            .lend(&mut |stage| stage.own_sends(join, sends.end_tick));
         if !lent && join {
             self.0.owe_join();
         }

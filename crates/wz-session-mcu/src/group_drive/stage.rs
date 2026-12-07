@@ -727,6 +727,36 @@ mod tests {
         assert_eq!(advertised(stage), 1, "CONTROL: the message took 0");
     }
 
+    /// A step's own sends leave through the stage in their order: the JOIN, then the tick's end,
+    /// which reads the JOIN as speech in the tick and sends no KeepAlive, and a quiet tick's end
+    /// sends one; a step that owes neither sends nothing. The CONTROL is the quiet tick's
+    /// KeepAlive. Turned red by a tick ended before the JOIN (`GroupTxCore::own_sends`), which
+    /// sends a KeepAlive ahead of it.
+    #[test]
+    fn a_steps_own_sends_leave_the_join_first_and_a_quiet_tick_alone_keeps_alive() {
+        let wire = wire(8);
+        let stage_placed = joined(&wire, &SessionLimits::defaults());
+        let stage = &stage_placed.core;
+        stage.own_sends(true, true);
+        assert_eq!(
+            taken(&wire),
+            ["join"],
+            "the JOIN spoke in the tick it ended"
+        );
+        stage.own_sends(false, true);
+        assert_eq!(
+            taken(&wire),
+            ["join", "other"],
+            "CONTROL: a quiet tick ends with a KeepAlive"
+        );
+        assert_eq!(
+            wire.borrow().seen.last().map(Vec::as_slice),
+            Some(&[wz_session_core::wire_const::T_MID_KEEP_ALIVE][..])
+        );
+        stage.own_sends(false, false);
+        assert_eq!(taken(&wire).len(), 2, "nothing owed, nothing sent");
+    }
+
     /// A JOIN the full socket has no room for, or that a link the session no longer holds open
     /// cannot carry, does not leave, and the call answers so, for its holder to owe it the
     /// session's next step; nothing leaves, and the state is not announced. The CONTROL is the same
