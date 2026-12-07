@@ -982,18 +982,6 @@ pub const RX_POOL_BUFFERS: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
-/// Where [`super::TX_POOL_SLOTS`] is bound.
-pub const TX_POOL_SLOTS: LimitBinding = LimitBinding {
-    kind: LimitKind::Parameter,
-    driven: None,
-    range: Some((1, 4294967295)),
-    storage: Storage::Both,
-    scope: &[Scope::Session],
-    binding_heap: Some(Binding::Open),
-    binding_fixed: Some(Binding::Open),
-    wire: Wire::None,
-};
-
 /// Where [`super::REASSEMBLY_CHAINS`] is bound.
 pub const REASSEMBLY_CHAINS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,

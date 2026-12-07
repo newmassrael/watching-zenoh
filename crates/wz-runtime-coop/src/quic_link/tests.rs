@@ -685,8 +685,9 @@ fn a_connection_without_the_companion_carries_both_classes_on_its_streams() {
 }
 
 /// A best-effort frame carried apart finds room while the streams owe a frame they did not take,
-/// and a droppable frame of the streams does not. Turned red by a companion frame held behind the
-/// streams' debt, or a streams' frame that overtakes it.
+/// and leaves at once, out of the ring's turn, the streams' debt still waiting; a frame of the
+/// streams finds room too, to be published behind the debt. Turned red by a companion frame held
+/// behind the streams' debt, or a streams' frame that overtakes it.
 #[test]
 fn a_frame_carried_apart_finds_room_behind_the_streams_debt() {
     let open = TestOpen::default();
@@ -702,11 +703,20 @@ fn a_frame_carried_apart_finds_room_behind_the_streams_debt() {
     let apart = sink.wait_for_room_for(Reliability::BestEffort, Priority::Data, wait);
     assert!(matches!(apart.room, LinkRoom::Free));
     let streams = sink.wait_for_room_for(Reliability::Reliable, Priority::Data, wait);
-    assert!(matches!(streams.room, LinkRoom::Congested));
+    assert!(matches!(streams.room, LinkRoom::Free));
     let (room, grant) = sink.wait_for_room_lent(Reliability::BestEffort, Priority::Data, wait);
     assert!(matches!(room.room, LinkRoom::Free));
-    let lent = grant.expect("the slot the frame apart is written in");
+    let lent = grant.expect("the frame apart is written in the ring");
     sink.tx_slot_abort(lent.grant.slot);
+    assert_eq!(
+        send_frame(&dialled, Priority::Data, Reliability::BestEffort, b"be"),
+        LinkSendOutcome::Sent
+    );
+    assert_eq!(open.0.sent_apart.borrow().as_slice(), [b"be".to_vec()]);
+    assert!(
+        open.0.written.borrow().is_empty(),
+        "the streams' debt still waits"
+    );
 }
 
 /// A link its owner waits on reports when its connection's next timer falls due, through every

@@ -1517,19 +1517,6 @@
               "x-zext-binding-fixed": "open",
               "x-zext-wire": "none"
             },
-            "TX_POOL_SLOTS": {
-              "description": "How many spare outbound slots, each of the batch a session advertises, the links of a session share beyond the place each link holds of its own, when its engine lends their buffers from the session's memory at open: the pool is the links and the fewer of this and the links, as a spare slot no link can borrow is memory nothing uses.",
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 4294967295,
-              "default": 4,
-              "x-zext-kind": "parameter",
-              "x-zext-storage": "both",
-              "x-zext-scope": "session",
-              "x-zext-binding-heap": "open",
-              "x-zext-binding-fixed": "open",
-              "x-zext-wire": "none"
-            },
             "REASSEMBLY_CHAINS": {
               "description": "How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of a session share to rejoin fragmented messages in when its engine lends them from the session's memory at open: one pool for the session, whatever its faces.",
               "oneOf": [

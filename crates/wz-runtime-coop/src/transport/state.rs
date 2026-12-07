@@ -319,12 +319,6 @@ impl GroupPlan {
 /// tables, its replay and its watchers is the session's to carry out, with the values this
 /// answers.
 pub struct TransportState<T: TransportFaces> {
-    /// Whether the links' spare outbound slots are fewer than the links (`TX_POOL_SLOTS`), so that
-    /// a link may find every spare slot held by another link's frame being written:
-    /// a publish that may not be dropped then waits for a slot with nothing of the session held
-    /// (the engine's publish to a link).
-    #[cfg(feature = "listen")]
-    pub tx_pool_short: bool,
     /// The session's faces, each at the place the session's tables name it by for as long as it
     /// is held, the dial role's at the first, which is never taken out, over the network their
     /// links are opened on: the faces' links, the dials

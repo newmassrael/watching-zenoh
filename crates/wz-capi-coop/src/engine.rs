@@ -2160,18 +2160,6 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     let transport = plan.transport().counted()?;
     #[cfg(all(feature = "udp-listen", wz_on_use))]
     let ports = plan.transport().ports_sized();
-    // The count of the outbound slots the links share lies in the state, which outlives every
-    // link (`Core::_state`, after the transport and the tasks).
-    #[cfg(all(wz_on_use, feature = "listen"))]
-    let transport = TransportTables {
-        // SAFETY: the state's flags are zero, so free; nothing else reaches them; and the state
-        // stands until after the last link the source bounds is dropped.
-        links: unsafe {
-            plan.transport()
-                .bound_links(transport.links, OwnState::tx_slots(state.as_ptr()))
-        },
-        ..transport
-    };
     #[cfg(not(wz_on_use))]
     let StateTables {
         #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
@@ -2419,8 +2407,6 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
             NonNull::new_unchecked(addr_of_mut!((*engine_at).handed)),
             |table| table.write(handed),
         );
-        #[cfg(feature = "listen")]
-        addr_of_mut!((*transport).tx_pool_short).write(plan.tx_pool_short());
         addr_of_mut!((*session).keys).write(keys);
         #[cfg(not(any(wz_face_spans, wz_on_use)))]
         addr_of_mut!((*session).faces).write(faces);
@@ -13222,8 +13208,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             groups: _,
                         transport:
                             TransportState {
-                                #[cfg(feature = "listen")]
-                                    tx_pool_short: _,
                                 links: _,
                                 endpoints: _,
                                 #[cfg(feature = "link-admission")]
@@ -14235,7 +14219,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many of the session's links owe their stack the rest of a frame it took only in part,
-    /// each keeping it in its own place where it has one. Compiled where its readers are (`tests::tx_pool`).
+    /// each keeping it in its own ring. Compiled where its readers are (`tests::tx_pool`).
     #[cfg(all(test, feature = "std", feature = "listen"))]
     pub(crate) fn links_owing(&self) -> usize {
         self.live().map_or(0, |core| {

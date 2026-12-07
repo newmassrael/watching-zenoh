@@ -86,14 +86,14 @@ fn pooled(pool: usize, links: usize) -> usize {
 }
 
 /// How many links `plan` holds: the count every form keeps (`ArenaPlan::links`), which in a form
-/// that lays the links' tables out is also its row of places.
+/// that lays the links' tables out is also its row of transmit rings.
 #[cfg(feature = "listen")]
 fn link_places(plan: &ArenaPlan) -> usize {
     #[cfg(not(wz_on_use))]
     assert_eq!(
         laid_link_places(plan),
         plan.links(),
-        "a place laid out for each link"
+        "a ring laid out for each link"
     );
     plan.links()
 }
@@ -104,13 +104,10 @@ fn link_places(plan: &ArenaPlan) -> usize {
     laid_link_places(plan)
 }
 
-/// The places laid out for `plan`'s links: its row of places in a build that listens, and its
-/// transmit rows, one for each link, in a build that only dials.
+/// The places laid out for `plan`'s links: its transmit rows, a ring for each link.
 #[cfg(not(wz_on_use))]
 fn laid_link_places(plan: &ArenaPlan) -> usize {
-    plan.rows()
-        .find(|row| row.part() == "link places")
-        .map_or_else(|| row(plan, "link transmit slots").count, |row| row.count)
+    row(plan, "link transmit slots").count
 }
 
 /// How many receive buffers `plan`'s links hold at most: the row of the pool the arena lends, or,
@@ -914,14 +911,12 @@ fn a_group_session_lays_one_group_and_no_link_rows() {
         assert_eq!(row(&opened, "group rows").count, 1);
         assert_eq!(row(&opened, "link group receive buffers").count, 1);
     }
-    const LINK_PARTS: [&str; 7] = [
+    const LINK_PARTS: [&str; 5] = [
         "link receive flags",
         "link receive buffers",
         "link receive heads",
         "link transmit flags",
         "link transmit slots",
-        "link places",
-        "link reserve slots",
     ];
     assert!(
         plan.rows()
@@ -1947,7 +1942,7 @@ fn a_session_that_only_dials_is_refused_a_face_beside_its_dial() {
 }
 
 /// The links' rows are what the open lends first: their tables take exactly the rows' spans, a
-/// receive buffer of the batch and [`LINK_TX_SLOTS`] slots of it for each link the config admits,
+/// receive buffer of the batch and a ring of [`LINK_TX_SLOTS`] buffers of it for each link the config admits,
 /// and the rest of the plan fills the arena to its size, so the reservation is still the plan.
 #[cfg(not(wz_on_use))]
 #[test]
@@ -1970,8 +1965,8 @@ fn the_links_rows_are_lent_first_and_the_reservation_is_still_the_plan() {
     assert_eq!(link_places(&plan), held);
     assert_eq!(
         row(&plan, "link transmit slots").count,
-        pooled(caps::TX_POOL_SLOTS, held),
-        "the links share a pool of outbound slots, of no more than links"
+        held,
+        "a transmit ring for each link, which no other link shares"
     );
     assert_eq!(
         row(&plan, "link transmit slots").entry_bytes,
@@ -2218,12 +2213,7 @@ fn pico_value(id: &str) -> usize {
 #[test]
 fn the_pico_presets_arena_lends_the_presets_rows() {
     let presets = pico_preset();
-    for id in [
-        "MAX_FACES",
-        "MAX_ACCEPT_PENDING",
-        "RX_POOL_BUFFERS",
-        "TX_POOL_SLOTS",
-    ] {
+    for id in ["MAX_FACES", "MAX_ACCEPT_PENDING", "RX_POOL_BUFFERS"] {
         assert!(
             preset_of(&presets, id).is_some(),
             "the generated Kconfig states the pico preset of {id}"
@@ -2270,7 +2260,7 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
         });
         if let Some(value) = value {
             // A pool the links share holds no more than the links: the client's one.
-            let value = if row.basis() == "RX_POOL_BUFFERS" || row.basis() == "TX_POOL_SLOTS" {
+            let value = if row.basis() == "RX_POOL_BUFFERS" {
                 value.min(1)
             } else {
                 value
@@ -2412,10 +2402,9 @@ const POOL_PARTS: [&str; 3] = [
     "peer interest pool",
 ];
 
-/// The parts of an arena held once for each link: its place among the session's links, and its
-/// reserved slot.
+/// The parts of an arena held once for each link: its transmit ring.
 #[cfg(feature = "listen")]
-const LINK_PARTS: [&str; 2] = ["link places", "link reserve slots"];
+const LINK_PARTS: [&str; 2] = ["link transmit flags", "link transmit slots"];
 
 /// The parts of the pool of receive buffers the links share (`RX_POOL_BUFFERS`, at most one for
 /// each link).
@@ -2425,11 +2414,6 @@ const RX_PARTS: [&str; 3] = [
     "link receive buffers",
     "link receive heads",
 ];
-
-/// The parts of the spare outbound slots the links share beyond each link's place
-/// (`TX_POOL_SLOTS`, at most one for each link).
-#[cfg(feature = "listen")]
-const TX_PARTS: [&str; 2] = ["link transmit flags", "link transmit slots"];
 
 /// The pico preset holds a session's faces to zenoh-pico's own bounds: ten peers on a listener
 /// (`Z_LISTEN_MAX_CONNECTION_NB`) and one handshake at a time, and a client its one transport. A
@@ -2510,8 +2494,8 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
     {
         assert_eq!(
             row(&peer, "link transmit slots").count,
-            pooled(preset("TX_POOL_SLOTS"), faces + handshakes),
-            "the peer's links share the preset's outbound pool"
+            faces + handshakes,
+            "a transmit ring for each of the peer's links"
         );
         assert_eq!(
             row(&peer, "link receive buffers").count,
@@ -2586,8 +2570,6 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         // share the preset's pool of receive buffers, of which the client's one link takes one.
         let count = if RX_PARTS.contains(&theirs.part()) {
             pooled(preset("RX_POOL_BUFFERS"), faces + handshakes)
-        } else if TX_PARTS.contains(&theirs.part()) {
-            pooled(preset("TX_POOL_SLOTS"), faces + handshakes)
         } else if LINK_PARTS.contains(&theirs.part()) {
             ours.count * (faces + handshakes)
         } else if theirs.part() == "peer tables" {

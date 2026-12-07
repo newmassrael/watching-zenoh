@@ -2602,20 +2602,12 @@ impl IdleWait {
 /// the publishing thread's own frame: publishes on several threads may wait at once, each with
 /// nothing of the session held, so none shares a buffer of the session's, and none takes one of
 /// the heap. The wait is for the first of them, and the write that follows looks at every link,
-/// so the room is the fewer of the spare slots a listening session's links borrow
-/// (`TX_POOL_SLOTS`) and the faces a session holds (`MAX_FACES` and the dial role's): a link that
-/// owes past it is written by that write as any other.
+/// so the room is the faces a session holds (`MAX_FACES` and the dial role's), each link's ring
+/// its own.
 pub type OwingWaits = BoundedVec<LinkWait, OWING_WAITS, Static>;
 
-/// The room of [`OwingWaits`]: the fewer of the build's outbound slots and its faces.
-const OWING_WAITS: usize = {
-    let faces = caps::MAX_FACES.saturating_add(1);
-    if caps::TX_POOL_SLOTS < faces {
-        caps::TX_POOL_SLOTS
-    } else {
-        faces
-    }
-};
+/// The room of [`OwingWaits`]: the build's faces.
+const OWING_WAITS: usize = caps::MAX_FACES.saturating_add(1);
 
 /// The faces of a session by their places, as the session core's table of its faces holds them:
 /// each place's record of its face ([`TablePlace`]) beside the face's row and what its watchers

@@ -830,9 +830,10 @@ impl BoxedLinkDriver for SimEnd {
         LinkSendOutcome::Sent
     }
 
-    fn tx_lend(&self, _want: usize, priority: Priority) -> Option<TxLent> {
-        // A datagram carries no framing of the link's own, so the frame starts at the slot's front.
-        self.tx.lend_for(0, priority)
+    fn tx_lend(&self, want: usize, _priority: Priority) -> Option<TxLent> {
+        // A datagram carries no framing of the link's own, so the frame starts at the record's
+        // front.
+        self.tx.lend(want, 0)
     }
 
     fn tx_slot_send(
@@ -843,14 +844,15 @@ impl BoxedLinkDriver for SimEnd {
         reliability: Reliability,
         _priority: Priority,
     ) -> LinkSendOutcome {
-        match self.tx.take(slot, start, len) {
-            Some(frame) => self.send_blocking(frame, reliability),
-            None => LinkSendOutcome::Dropped(LinkDropCause::Oversize),
-        }
+        self.tx
+            .send_now(slot, start, len, |frame| {
+                self.send_blocking(frame, reliability)
+            })
+            .unwrap_or(LinkSendOutcome::Dropped(LinkDropCause::Oversize))
     }
 
     fn tx_slot_abort(&self, slot: TxSlot) {
-        self.tx.release(slot);
+        self.tx.abort(slot);
     }
 
     fn open_blocking(&self) {}
