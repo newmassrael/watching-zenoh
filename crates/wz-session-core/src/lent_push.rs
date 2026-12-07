@@ -578,8 +578,10 @@ fn lay_push(
     });
     #[cfg(not(feature = "pubsub-ts-stack"))]
     let stack_entry = None;
-    let mut outer = [crate::lent_layout::UNUSED_ENTRY; OUTER_ENTRIES];
-    let outer = crate::lent_layout::filled(&mut outer, [qos_entry, stack_entry]);
+    let mut outer =
+        crate::lent_layout::EntrySlots::new([crate::lent_layout::UNUSED_ENTRY; OUTER_ENTRIES]);
+    outer.push(qos_entry);
+    outer.push(stack_entry);
     let stamp_zid: Option<Bytes<'_, 16>> = body
         .timestamp
         .map(|stamp| crate::codec_owned::sent(stamp.zid_prefix()))
@@ -627,8 +629,10 @@ fn lay_push(
             value: Bounded::lent(attachment),
         }),
     });
-    let mut chain = [crate::lent_layout::UNUSED_ENTRY; BODY_ENTRIES];
-    let chain = crate::lent_layout::filled(&mut chain, [source_info_entry, attachment_entry]);
+    let mut chain =
+        crate::lent_layout::EntrySlots::new([crate::lent_layout::UNUSED_ENTRY; BODY_ENTRIES]);
+    chain.push(source_info_entry);
+    chain.push(attachment_entry);
     let envelope = PushEnvelopeParts {
         // The flags its writer writes: `M` for the sender's space, `N` when a suffix rides, `Z`
         // when the outer chain holds an entry.
@@ -638,7 +642,7 @@ fn lay_push(
             | if outer.is_empty() { 0 } else { FLAG_PUSH_Z },
         keyexpr,
         // A chain of no entry is none: the bounds of a chain hold one entry or more.
-        extensions: Bounded::new(FrameSlice::new(outer)).into(),
+        extensions: Bounded::new(FrameSlice::new(outer.as_slice())).into(),
     };
     if put {
         let schema: Option<Bytes<'_, 255>> = body
@@ -657,7 +661,7 @@ fn lay_push(
             encoding: encoding.into(),
             extensions_has_0x12: MsgPutExtensionsHas0x12::NotHas0x12 {
                 // `None` for a chain of no entry.
-                extensions: sce_forge_runtime::codec::Chain::new(&*chain),
+                extensions: sce_forge_runtime::codec::Chain::new(chain.as_slice()),
                 payload: Bounded::lent(&payload),
             },
         };
@@ -667,7 +671,7 @@ fn lay_push(
         let message = MsgDelParts {
             header: DEL_HEADER,
             timestamp: timestamp().into(),
-            extensions: Bounded::new(FrameSlice::new(chain)).into(),
+            extensions: Bounded::new(FrameSlice::new(chain.as_slice())).into(),
         };
         let Ok(()) = PushWire::encode_codec_zenoh_msg_del(&envelope, &message, out);
     }
